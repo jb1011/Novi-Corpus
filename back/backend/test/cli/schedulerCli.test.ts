@@ -142,7 +142,6 @@ function supersededReview(): number {
 /** The Stripe Identity block, in test mode, as a sandbox box holds it: placeholder keys. */
 function withStripe(): void {
   process.env.STRIPE_IDENTITY_KEY = `rk_test_${"x".repeat(24)}`;
-  process.env.STRIPE_IDENTITY_FLOW_ID = `vf_${"x".repeat(24)}`;
   process.env.STRIPE_IDENTITY_WEBHOOK_SECRET = `whsec_${"x".repeat(32)}`;
   process.env.WEB_ORIGIN = "https://testnet.example.com";
 }
@@ -357,11 +356,7 @@ describe("scheduler:run", () => {
     const { output } = await run(["scheduler:run", "identity_sweep", "--yes"]);
     expect(output).toMatchObject({ name: "identity_sweep", ran: true });
     // Without the Stripe block it is not a job of this deployment at all.
-    for (const name of [
-      "STRIPE_IDENTITY_KEY",
-      "STRIPE_IDENTITY_FLOW_ID",
-      "STRIPE_IDENTITY_WEBHOOK_SECRET",
-    ])
+    for (const name of ["STRIPE_IDENTITY_KEY", "STRIPE_IDENTITY_WEBHOOK_SECRET"])
       Reflect.deleteProperty(process.env, name);
     expect(await refusal(["scheduler:run", "identity_sessions_sync", "--yes"])).toBe(
       "refusing: no scheduled job named identity_sessions_sync",

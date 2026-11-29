@@ -1,8 +1,10 @@
 /**
  * The Stripe Identity client (identity check plan, Task 4). What is pinned here:
  *  1. the exact requests: the URL, the method, the headers (and no other: no `Stripe-Version`, the
- *     account's default version applies), the form body of a create, the expand parameters of a
- *     read (both forms of ruling R3: with the birth date and without it);
+ *     account's default version applies), the form body of a create (the document settings in code,
+ *     no dashboard flow), the expand parameters of a read (both forms of ruling R3: with the birth
+ *     date and without it);
+ *  1b. the create's answer checked against the settings it was sent with (`settingsMismatch`);
  *  2. the four error classes, by HTTP status, all of them `StripeError`s carrying the status;
  *  3. the 10 s deadline, which aborts the request;
  *  4. what never leaves the client: the key, a response body, Stripe's `last_error.reason`.
@@ -13,6 +15,7 @@
 import { inspect } from "node:util";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
+  DOCUMENT_CHECK,
   STRIPE_IDENTITY_SESSIONS_URL,
   STRIPE_TIMEOUT_MS,
   StripeError,
@@ -30,12 +33,37 @@ const KEY = toSecret(KEY_TEXT);
 const SESSION_ID = "0123456789abcdef0123456789abcdef";
 const VS = "vs_1FixtureSessionAbc";
 const RETURN_URL = "https://app.example.com/legal-body?identityCheck=returned";
-const FLOW_ID = "vf_1FixtureFlow";
 /** The session's URL, spelled out rather than built, so the test pins it. */
 const SESSION_URL =
   "https://api.stripe.com/v1/identity/verification_sessions/vs_1FixtureSessionAbc";
 /** RETURN_URL, form-encoded. */
 const RETURN_URL_FORM = "https%3A%2F%2Fapp.example.com%2Flegal-body%3FidentityCheck%3Dreturned";
+/** The create's form body, byte for byte: the document settings, our reference, the return URL. */
+const CREATE_BODY = [
+  "type=document",
+  "options%5Bdocument%5D%5Ballowed_types%5D%5B0%5D=passport",
+  "options%5Bdocument%5D%5Ballowed_types%5D%5B1%5D=id_card",
+  "options%5Bdocument%5D%5Ballowed_types%5D%5B2%5D=driving_license",
+  "options%5Bdocument%5D%5Brequire_live_capture%5D=true",
+  "options%5Bdocument%5D%5Brequire_matching_selfie%5D=true",
+  "options%5Bdocument%5D%5Brequire_id_number%5D=false",
+  `client_reference_id=${SESSION_ID}`,
+  `return_url=${RETURN_URL_FORM}`,
+].join("&");
+/** The settings as Stripe echoes them in a create's answer (test mode, 29 November 2026). */
+const ECHOED_OPTIONS = {
+  document: {
+    allowed_types: ["passport", "id_card", "driving_license"],
+    require_id_number: false,
+    require_live_capture: true,
+    require_matching_selfie: true,
+  },
+};
+const CREATE_INPUT = {
+  clientReferenceId: SESSION_ID,
+  returnUrl: RETURN_URL,
+  idempotencyKey: SESSION_ID,
+};
 
 interface Recorded {
   url: string;
@@ -80,6 +108,7 @@ const CREATED = {
   last_error: null,
   last_verification_report: null,
   livemode: false,
+  options: ECHOED_OPTIONS,
   redaction: null,
   status: "requires_input",
   type: "document",
@@ -120,16 +149,12 @@ afterEach(() => {
 describe("the requests, pinned", () => {
   test("a create posts the form body to the sessions URL with exactly the three headers", async () => {
     const { c, calls } = client([{ status: 200, body: CREATED }]);
-    const out = await c.createSession({
-      flowId: FLOW_ID,
-      clientReferenceId: SESSION_ID,
-      returnUrl: RETURN_URL,
-      idempotencyKey: SESSION_ID,
-    });
+    const out = await c.createSession(CREATE_INPUT);
     expect(out).toEqual({
       providerRef: VS,
       url: "https://verify.stripe.com/start/test_fixtureUrl",
       livemode: false,
+      settingsMismatch: null,
     });
     expect(calls).toHaveLength(1);
     const call = calls[0]!;
@@ -142,11 +167,16 @@ describe("the requests, pinned", () => {
       "Content-Type": "application/x-www-form-urlencoded",
       "Idempotency-Key": SESSION_ID,
     });
-    // No type, no options, no metadata, no provided_details: the flow carries the settings.
-    expect(call.body).toBe(
-      `verification_flow=${FLOW_ID}&client_reference_id=${SESSION_ID}&return_url=${RETURN_URL_FORM}`,
-    );
-    expect(new URLSearchParams(call.body).get("return_url")).toBe(RETURN_URL);
+    // The document settings, our reference and the return URL; no verification flow (a dashboard
+    // flow's own Return URL replaces ours), no metadata, no provided_details.
+    expect(call.body).toBe(CREATE_BODY);
+    const sent = new URLSearchParams(call.body);
+    expect(sent.get("return_url")).toBe(RETURN_URL);
+    expect([...sent.keys()].filter((k) => !k.startsWith("options[document]"))).toEqual([
+      "type",
+      "client_reference_id",
+      "return_url",
+    ]);
   });
 
   test("a read with the birth date expands the verified outputs, the birth date and the report", async () => {
@@ -256,14 +286,7 @@ describe("the errors, by status", () => {
 
   test("the create maps its failures the same way", async () => {
     const { c } = client([{ status: 401, body: {} }]);
-    await expect(
-      c.createSession({
-        flowId: FLOW_ID,
-        clientReferenceId: SESSION_ID,
-        returnUrl: RETURN_URL,
-        idempotencyKey: SESSION_ID,
-      }),
-    ).rejects.toBeInstanceOf(StripeKeyRejected);
+    await expect(c.createSession(CREATE_INPUT)).rejects.toBeInstanceOf(StripeKeyRejected);
   });
 
   test("cancel and redact map their failures the same way", async () => {
@@ -293,14 +316,90 @@ describe("the errors, by status", () => {
       StripeUnavailable,
     );
     const noUrl = client([{ status: 200, body: { ...CREATED, url: null } }]);
-    await expect(
-      noUrl.c.createSession({
-        flowId: FLOW_ID,
-        clientReferenceId: SESSION_ID,
-        returnUrl: RETURN_URL,
-        idempotencyKey: SESSION_ID,
-      }),
-    ).rejects.toBeInstanceOf(StripeUnavailable);
+    await expect(noUrl.c.createSession(CREATE_INPUT)).rejects.toBeInstanceOf(StripeUnavailable);
+  });
+});
+
+describe("the settings, checked on the create's answer", () => {
+  test("the document check is pinned: a passport, an identity card or a driving licence, captured live, with a matching selfie, no ID number", () => {
+    expect(DOCUMENT_CHECK).toEqual({
+      allowedTypes: ["passport", "id_card", "driving_license"],
+      requireLiveCapture: true,
+      requireMatchingSelfie: true,
+      requireIdNumber: false,
+    });
+  });
+
+  const doc = ECHOED_OPTIONS.document;
+  const cases: Array<[string, Record<string, unknown>, string | null]> = [
+    ["the settings echoed as sent", {}, null],
+    [
+      "the same document types in another order",
+      {
+        options: {
+          document: { ...doc, allowed_types: ["driving_license", "passport", "id_card"] },
+        },
+      },
+      null,
+    ],
+    [
+      "a setting Stripe adds that we did not send",
+      { options: { document: { ...doc, require_something_new: true } } },
+      null,
+    ],
+    ["a session made from a dashboard flow", { type: "verification_flow", options: null }, "type"],
+    ["no type", { type: undefined }, "type"],
+    ["no options", { options: undefined }, "options.document"],
+    ["a document check whose options are null", { options: null }, "options.document"],
+    ["options without a document part", { options: { email: {} } }, "options.document"],
+    [
+      "the selfie not required",
+      { options: { document: { ...doc, require_matching_selfie: false } } },
+      "options.document.require_matching_selfie",
+    ],
+    [
+      "the selfie setting absent",
+      { options: { document: { ...doc, require_matching_selfie: undefined } } },
+      "options.document.require_matching_selfie",
+    ],
+    [
+      "uploads allowed",
+      { options: { document: { ...doc, require_live_capture: false } } },
+      "options.document.require_live_capture",
+    ],
+    [
+      "an ID number asked for",
+      { options: { document: { ...doc, require_id_number: true } } },
+      "options.document.require_id_number",
+    ],
+    [
+      "a document type missing",
+      { options: { document: { ...doc, allowed_types: ["passport", "id_card"] } } },
+      "options.document.allowed_types",
+    ],
+    [
+      "a document type added",
+      {
+        options: {
+          document: { ...doc, allowed_types: ["passport", "id_card", "driving_license", "visa"] },
+        },
+      },
+      "options.document.allowed_types",
+    ],
+    [
+      "every type allowed (no list)",
+      { options: { document: { ...doc, allowed_types: undefined } } },
+      "options.document.allowed_types",
+    ],
+  ];
+  test.each(cases)("%s", async (_name, change, expected) => {
+    const answer: Record<string, unknown> = { ...CREATED, ...change };
+    for (const k of Object.keys(answer)) if (answer[k] === undefined) delete answer[k];
+    const { c } = client([{ status: 200, body: answer }]);
+    const out = await c.createSession(CREATE_INPUT);
+    // A mismatch is reported, not thrown: the session exists at Stripe, and the caller cancels it.
+    expect(out.providerRef).toBe(VS);
+    expect(out.settingsMismatch).toBe(expected);
   });
 });
 

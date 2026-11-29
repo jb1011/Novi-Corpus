@@ -36,12 +36,10 @@ const PII = {
 };
 const TEST_KEY = `rk_test_${"x".repeat(24)}`;
 const LIVE_KEY = `rk_live_${"x".repeat(24)}`;
-const FLOW_ID = `vf_${"q".repeat(24)}`;
 const WEBHOOK_SECRET = `whsec_${"x".repeat(32)}`;
 const SCREENING_KEY = `osk${"z".repeat(29)}`;
 const STRIPE_TEST = {
   STRIPE_IDENTITY_KEY: TEST_KEY,
-  STRIPE_IDENTITY_FLOW_ID: FLOW_ID,
   STRIPE_IDENTITY_WEBHOOK_SECRET: WEBHOOK_SECRET,
 };
 
@@ -82,7 +80,6 @@ const PRODUCTION_CHECK = {
   // anvil's published account #0.
   NOVI_ATTESTATION_KEY: "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
   STRIPE_IDENTITY_KEY: LIVE_KEY,
-  STRIPE_IDENTITY_FLOW_ID: FLOW_ID,
   STRIPE_IDENTITY_WEBHOOK_SECRET: WEBHOOK_SECRET,
   OPENSANCTIONS_API_KEY: SCREENING_KEY,
   WEB_ORIGIN: "https://app.example.com",
@@ -142,7 +139,7 @@ describe("identityWiringOf", () => {
     expect(check?.screener).toBeUndefined();
     expect(check?.world).toBe(WORLD);
     expect(check?.tasks).toBe(tasks);
-    expect(check?.flowId).toBe(FLOW_ID);
+    expect(check).not.toHaveProperty("flowId");
     expect(check?.webOrigin).toBe("https://testnet.example.com");
     expect(check?.limits).toEqual({
       sessionDays: cfg.identity.sessionDays,
@@ -220,10 +217,10 @@ describe("identityCheckBootLine", () => {
     expect(identityCheckBootLine(loadConfig(BASE))).toBeUndefined();
   });
 
-  test("never the key, the flow id or the webhook secret", () => {
+  test("never the key or the webhook secret", () => {
     for (const env of [SANDBOX_CHECK, PRODUCTION_CHECK]) {
       const line = identityCheckBootLine(loadConfig(env)) ?? "";
-      for (const secret of [TEST_KEY, LIVE_KEY, FLOW_ID, WEBHOOK_SECRET, "vf_", "rk_", "whsec_"])
+      for (const secret of [TEST_KEY, LIVE_KEY, WEBHOOK_SECRET, "rk_", "whsec_"])
         expect(line).not.toContain(secret);
     }
   });
