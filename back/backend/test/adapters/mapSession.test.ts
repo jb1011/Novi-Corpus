@@ -30,12 +30,18 @@ const STARTED = {
   last_verification_report: null,
   livemode: false,
   metadata: {},
-  options: {},
+  options: {
+    document: {
+      allowed_types: ["passport", "id_card", "driving_license"],
+      require_id_number: false,
+      require_live_capture: true,
+      require_matching_selfie: true,
+    },
+  },
   redaction: null,
   status: "requires_input",
   type: "document",
   url: "https://verify.stripe.com/start/test_fixtureStarted",
-  verification_flow: "vf_1FixtureFlow",
   verified_outputs: null,
 };
 

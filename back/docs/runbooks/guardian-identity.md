@@ -113,16 +113,23 @@ In the Stripe dashboard, in the mode of the box (the founder who holds the accou
    ```
 
    Copy its signing secret (`whsec_…`).
-3. **The verification flow** of that mode (`vf_…`), made once in the dashboard. It asks for a
-   document (passport, identity card or driving licence) and a selfie. On production a pass needs
-   the face match: from a flow without the selfie, a verified session is refused by the record's
-   rules (`identity_session_refused`, 0.4).
+3. **No verification flow for the automatic check.** Each session carries its own settings, set in
+   the backend's code (`DOCUMENT_CHECK`): a passport, an identity card or a driving licence,
+   captured live by the camera, with a live selfie matched to its photo, and no ID number. Stripe
+   echoes them when it makes the session, and the backend refuses and cancels a session whose
+   settings differ (`identity_provider_settings_mismatch`, 0.4). A session made from a dashboard
+   flow would send the person to the flow's own Return URL (or nowhere, when it is blank), never
+   back to the page they started from, so none is used. The dashboard flow serves the operator's
+   link only (section 1): keep its settings equal to these, and its Return URL the site's home
+   page or blank. `STRIPE_IDENTITY_FLOW_ID` is no longer read, and a box that still has it refuses
+   to boot, and every CLI command refuses too: delete the line before the box runs this backend.
+   After the build and before the restart, run `npm run cli -- scheduler:list`: it prints the same
+   refusal while the old process still serves, so the restart is never the first to find it.
 
 Then the box's settings, in its environment file (`.env.example` describes each):
 
 ```
 STRIPE_IDENTITY_KEY=rk_test_…             # rk_live_… on mainnet
-STRIPE_IDENTITY_FLOW_ID=vf_…
 STRIPE_IDENTITY_WEBHOOK_SECRET=whsec_…
 FORMATION_PII_KEY=…                       # openssl rand -base64 32, generated for this box
 IDENTITY_NAME_HMAC_KEY=…                  # openssl rand -hex 32, generated for this box
@@ -151,12 +158,12 @@ environment is not the box's (`/production` on mainnet), or the block is not set
 shows `identity_sessions_sync`, with its note "runs in the API process only", beside
 `identity_sweep`.
 
-The boot refuses, with the reason: one or two of the three `STRIPE_IDENTITY_*` settings without the
-others; a live key on a testnet box, or a test key on a mainnet box; the block without
-`FORMATION_PII_KEY`; the PII key without `IDENTITY_NAME_HMAC_KEY`; the block on mainnet without
-`OPENSANCTIONS_API_KEY`; a `WEB_ORIGIN` that is not exactly a scheme and a host. A box whose doola
-block is in sandbox (the testnet box) takes the PII key only with the block, and its formation still
-refuses any SSN.
+The boot refuses, with the reason: one of the two `STRIPE_IDENTITY_*` settings without the other;
+`STRIPE_IDENTITY_FLOW_ID`, which is no longer read; a live key on a testnet box, or a test key on a
+mainnet box; the block without `FORMATION_PII_KEY`; the PII key without `IDENTITY_NAME_HMAC_KEY`;
+the block on mainnet without `OPENSANCTIONS_API_KEY`; a `WEB_ORIGIN` that is not exactly a scheme
+and a host. A box whose doola block is in sandbox (the testnet box) takes the PII key only with the
+block, and its formation still refuses any SSN.
 
 > **⚠ A testnet box never holds a production key.** Its `FORMATION_PII_KEY` and
 > `IDENTITY_NAME_HMAC_KEY` are generated for it alone, and its Stripe key is a test key. The
@@ -168,8 +175,8 @@ The testnet box runs in Stripe's legacy **test mode**, not in a Stripe sandbox: 
 asked for its own Identity application, and its account-holder verification step failed.
 
 - Test mode shares its settings with live mode. Change settings in live mode only.
-- In test mode, create only what belongs to the mode: the flow, the restricted key, and the webhook
-  endpoint with its signing secret.
+- In test mode, create only what belongs to the mode: the restricted key, the webhook endpoint with
+  its signing secret, and the operator's flow (section 1).
 - The test page lets the person choose the outcome (a success, an expired document, and others): no
   document, no real person. Every row a sandbox writes is `synthetic`, and no production door ever
   counts one.
@@ -263,6 +270,7 @@ journalctl -u legalbody-api --since '7 days ago' | grep <sessionId>
 | `identity_provider_error { op, status, code, requestId }` (error) | Stripe refused the call (another 4xx), with its machine code; `requestId` finds the request in Stripe's logs. |
 | `identity_provider_key_rejected { op, status, code, requestId }` (CRITICAL) | Stripe refused the key (401, 403): wrong, revoked, or missing a permission. No check moves until the key is fixed (0.1). |
 | `identity_provider_mode_mismatch { tenant, sessionId, livemode, environment }` (CRITICAL) | Stripe made a session in the other mode than the box's; nothing written. Check the key's prefix against `ARC_NETWORK`. |
+| `identity_provider_settings_mismatch { tenant, sessionId, field }` (CRITICAL) | Stripe made a session whose settings differ from those the backend sent (`field`: `type`, or the `options.document` setting that differs): it is canceled at once (an `identity_session_orphan_not_canceled` line if Stripe refused the cancel), the guardian's start answers 503, and nothing is written. No check starts until it is understood: find the session by our reference (`stripe get /v1/identity/verification_sessions -d client_reference_id=<sessionId>`) and give its `vs_` id to Stripe's support. |
 | `identity_redaction_refused { sessionId, op, status, code }` (warn) | Stripe refused a redaction for good; it is asked again a week later. A session Stripe canceled on its own cannot be redacted, and its line comes back each week: delete that session in the dashboard. |
 | `identity_review_waiting { sessionId, days }` (warn) | A review of the automatic check has waited more than 7 days for your decision; written at each pass until it is decided. Its session stays at Stripe until then (0.5, "The queue"). |
 | `identity_sessions_sweep_error { step, sessionId, failure }` (warn) | One session failed in the job's pass (`sync`, `decision` or `redact`), with a refusal's code or an error's class; the others went on. The lines before it say why. |
@@ -297,7 +305,9 @@ row, even should the search answer later. Check with `identity:session` and `ide
 
 **A result the rules refuse** (`identity_session_refused`, CRITICAL on production, warn on a
 sandbox). With `plan_refused`, the record's rules refused a verified result. On production that is
-a session without the face match: the flow lacks the selfie (0.1), so fix the flow. The session
+a session without the face match. Every session asks for the selfie, and the start checks that
+Stripe took that setting (0.1), so a verified report without the face match is Stripe's to
+explain: give Stripe's support the session's `vs_` id and report id (`identity:session`). The session
 stays open, waiting for an operator: it is not read or searched again until an operator writes a
 row for that guardian, and each pass of the job says so again
 (`identity_session_waiting_operator { sessionId, ageHours }`, at the same level, whatever read the
@@ -446,7 +456,9 @@ On a box without the Stripe Identity block, during a Stripe outage, or to finish
 automatic path could not (0.4), an operator runs the check by hand, one guardian at a time:
 
 1. **The link.** In the Stripe dashboard, open the guardian-check Verification Flow and copy its
-   static link. Append a fresh opaque reference and the person's email address:
+   static link. This path is the flow's only use: the automatic check never names a flow (0.1).
+   Keep the flow's settings equal to the automatic check's, and its Return URL the site's home
+   page or blank. Append a fresh opaque reference and the person's email address:
 
    ```
    <flow link>?client_reference_id=<reference>&prefilled_email=<the person's address>
@@ -782,7 +794,7 @@ every `IDENTITY_SYNC_EVERY_MS`. Only the webhook delivery itself is not exercise
 API already uses port 8789, set `PORT` in the run's env file and use that port in every command.
 
 A one-off run on a builder's machine, before the testnet box gets the block. It needs the
-test-mode restricted key and flow (0.1, 0.2), the Stripe CLI signed in to the account
+test-mode restricted key (0.1, 0.2), the Stripe CLI signed in to the account
 (`stripe login`; `stripe listen` stays in test mode unless told otherwise), and a test wallet. It
 confirms eight facts the tests cannot:
 
@@ -792,7 +804,10 @@ confirms eight facts the tests cannot:
 4. Stripe makes a new VerificationReport (`vr_`) for every failed attempt, in test mode too: the
    count of attempts rests on it.
 5. A read after a failed attempt returns a fresh `url` that opens Stripe's page again.
-6. Stripe takes `return_url` beside `verification_flow` when it creates a session.
+6. After a check on Stripe's page, the browser comes back to the return address the backend sent
+   (`<WEB_ORIGIN><path>?identityCheck=returned`). Stripe accepting the create proves nothing here:
+   a session made from a dashboard flow is accepted too, and sends the person to the flow's own
+   Return URL.
 7. Test mode returns one sample person for everyone (0.2): the same names for every verified
    session, whatever was typed. The testnet does not compare names.
 8. A verified session's passed row carries `liveness` `passed`, a `documentCountry` and a
@@ -821,7 +836,6 @@ WEB_ORIGIN=http://localhost:3000
 FORMATION_PII_KEY=<openssl rand -base64 32>      # fresh, for this run only
 IDENTITY_NAME_HMAC_KEY=<openssl rand -hex 32>    # fresh, for this run only
 STRIPE_IDENTITY_KEY=rk_test_…
-STRIPE_IDENTITY_FLOW_ID=vf_…                     # the test-mode flow
 STRIPE_IDENTITY_WEBHOOK_SECRET=whsec_…           # the one stripe listen printed
 IDENTITY_SESSION_MAX_PER_DAY=10                  # the run opens three sessions on one account
 IDENTITY_SYNC_EVERY_MS=60000                     # the job every minute
@@ -879,8 +893,7 @@ stripe get /v1/identity/verification_sessions/<vs_…>
 ```
 
 The start answers 201 with `sessionId`, `url` and `expiresAt` (`lastStatus` is null until the first
-read). Fact 6 holds when it does: the session was created with the flow and the return URL. Fact 2
-holds when the read shows `"status": "canceled"` beside its `redaction`. The
+read). Fact 2 holds when the read shows `"status": "canceled"` beside its `redaction`. The
 `.redacted` event arrives (`identity_webhook_received` with `type`
 `identity.verification_session.redacted`); its read writes no row, and `identity:session` shows
 `redactedAt` once Stripe says `redacted`.
@@ -913,8 +926,11 @@ The test page offers five outcomes: "Verification success", "Verification failur
 success async", "Verification failure async" and "Consent declined". "Consent declined" closes the
 session at once (a final code). The async variants pass through `processing` first.
 
-**7. "Verification success" (facts 1, 3, 7 and 8).** Start again, with any test name, and choose
-"Verification success". The `processing` and `verified` events arrive, then
+**7. "Verification success" (facts 1, 3, 6, 7 and 8).** Start again, with any test name, open the
+start's `url` in a browser, and choose "Verification success". Fact 6 holds when the browser then
+lands on `http://localhost:3000/legal-body?identityCheck=returned` (the start's default path; a
+page that does not load there is fine, the address is what counts), not on Stripe's "You can now
+close this tab". The `processing` and `verified` events arrive, then
 `identity_session_completed` with `status` `passed`: the testnet does not compare the typed name
 with the sample's (0.2), so a name that differs from it passes too, recorded as typed. Fact 7 holds
 when the dashboard's verified outputs for this session are a sample name you did not type, the
@@ -949,7 +965,7 @@ grep -E '"opslog":"(identity_|person_screen_error|job_ran|job_failed)' ~/identit
 
 the eight facts (each holds, or the line that says it does not), and the `identity:session` outputs
 with `providerRef` and `reportId` cut to their prefix. Never the output of `identity:show` or
-`/world-id/me` (they print the names), a key, the `whsec_` secret, the flow id or a session `url`.
+`/world-id/me` (they print the names), a key, the `whsec_` secret or a session `url`.
 
 Afterwards, the run's database is disposable (`rm -rf back/backend/data-sandbox`), and so is the
 log.

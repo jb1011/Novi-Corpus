@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import {
+  type CreatedSession,
   type IdentityProviderClient,
   StripeError,
   StripeKeyRejected,
@@ -93,8 +94,6 @@ export interface IdentitySessionDeps {
   /** Always set on production (the boot rule); absent on a sandbox, the search is not run. */
   screener: PersonScreener | undefined;
   environment: "sandbox" | "production";
-  /** The provider's verification flow the sessions are created under (`STRIPE_IDENTITY_FLOW_ID`). */
-  flowId: string;
   /** Our site's origin: the person comes back to a path on it. */
   webOrigin: string;
   limits: {
@@ -567,12 +566,11 @@ async function createAtProvider(
   tenantId: string,
   sessionId: string,
   returnUrl: string,
-): Promise<{ providerRef: string; url: string; livemode: boolean }> {
+): Promise<CreatedSession> {
   const ids = { tenant: tenantTag(tenantId), sessionId };
-  let created: { providerRef: string; url: string; livemode: boolean };
+  let created: CreatedSession;
   try {
     created = await deps.provider.createSession({
-      flowId: deps.flowId,
       clientReferenceId: sessionId,
       returnUrl,
       idempotencyKey: sessionId,
@@ -592,10 +590,24 @@ async function createAtProvider(
     });
     providerUnavailable();
   }
+  // The session would check less, or other, than the document settings sent (the client compares
+  // Stripe's answer with them): it is canceled before its URL reaches anyone, and nothing is
+  // written from it.
+  if (created.settingsMismatch !== null) {
+    opsLog("identity_provider_settings_mismatch", {
+      level: "error",
+      severity: "CRITICAL",
+      ...ids,
+      field: created.settingsMismatch,
+    });
+    await cancelOrphan(deps, created.providerRef, sessionId);
+    providerUnavailable();
+  }
   return created;
 }
 
-/** A provider session no row points at (a start lost the race to another): canceled, best effort. */
+/** A provider session no row points at (a start lost the race to another, or Stripe made it with
+ *  settings other than those sent): canceled, best effort. */
 async function cancelOrphan(
   deps: IdentitySessionDeps,
   providerRef: string,

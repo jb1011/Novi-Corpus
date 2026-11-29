@@ -495,9 +495,11 @@ const EnvSchema = z.object({
    *  cannot be cleared by accident. */
   SCREENING_BLOCKED_COUNTRIES: z.string().default("CUB,IRN,PRK"),
 
-  // --- THE AUTOMATIC IDENTITY CHECK (the Stripe Identity adapter). The key, the flow id and the
-  // webhook secret are ALL-OR-NOTHING (`cfg.stripeIdentity`, the doola twin), and the block needs
-  // FORMATION_PII_KEY: the names of record are sealed under it. A blank value is unset. ---------
+  // --- THE AUTOMATIC IDENTITY CHECK (the Stripe Identity adapter). The key and the webhook secret
+  // are ALL-OR-NOTHING (`cfg.stripeIdentity`, the doola twin), and the block needs
+  // FORMATION_PII_KEY: the names of record are sealed under it. A blank value is unset. The
+  // sessions' document settings are in code (`DOCUMENT_CHECK`), not in a dashboard flow:
+  // STRIPE_IDENTITY_FLOW_ID is refused by name (`loadConfig`). ----------------------------------
   /** A secret or restricted key: sk_test_ or rk_test_ (test mode, a sandbox deployment only),
    *  sk_live_ or rk_live_ (live mode, a production deployment only). The prefix decides the mode.
    *  A secret: masked by redact(). */
@@ -508,16 +510,6 @@ const EnvSchema = z.object({
       .regex(/^(?:sk|rk)_(?:test|live)_[A-Za-z0-9]+$/, {
         message:
           "must be a Stripe secret or restricted key (sk_test_, rk_test_, sk_live_ or rk_live_)",
-      })
-      .optional(),
-  ),
-  /** The verification flow every session is created from, made in the Stripe dashboard. */
-  STRIPE_IDENTITY_FLOW_ID: z.preprocess(
-    blankAsUnset,
-    z
-      .string()
-      .regex(/^vf_[A-Za-z0-9]+$/, {
-        message: "must be a verification flow id (vf_ and letters or digits)",
       })
       .optional(),
   ),
@@ -679,7 +671,8 @@ const EnvSchema = z.object({
     z.coerce.number().int().positive().optional(),
   ),
   /** How many customer companies one tenant may hold open (not abandoned) at once: a positive
-   *  whole number. Unset or blank, DEFAULT_BYO_MAX_OPEN_PER_TENANT (3). */
+   *  whole number. Unset or blank, DEFAULT_BYO_MAX_OPEN_PER_TENANT (3). A sandbox company declared
+   *  under another version of the declaration than the one served takes no place. */
   BYO_MAX_OPEN_PER_TENANT: z.preprocess(
     blankAsUnset,
     z.coerce.number().int().positive().default(DEFAULT_BYO_MAX_OPEN_PER_TENANT),
@@ -1277,14 +1270,13 @@ export interface Config {
     syncEveryMs: number;
   };
   /**
-   * The automatic identity check (the Stripe Identity adapter): all-or-nothing over the key, the
-   * flow id and the webhook secret; absent when none is set. `mode` is read from the key's prefix
+   * The automatic identity check (the Stripe Identity adapter): all-or-nothing over the key and
+   * the webhook secret; absent when neither is set. `mode` is read from the key's prefix
    * and agrees with the deployment (a boot rule): `test` on a sandbox, `live` on production.
    */
   stripeIdentity?: {
     key: Secret;
     mode: "test" | "live";
-    flowId: string;
     webhookSecret: Secret;
     /** During a webhook secret rotation only. */
     webhookSecretPrevious?: Secret;
@@ -1524,6 +1516,15 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
         `Invalid config: ${name} is no longer read. Remove it; it is replaced by ${replacement}`,
       );
   }
+  // The identity check's sessions once named a dashboard verification flow. A session made from
+  // one goes back to the flow's own Return URL, never to the page the person started from, so the
+  // settings are now sent with each session (`DOCUMENT_CHECK`). An env file still naming a flow
+  // would read as if one were used: refused by name (a blank line is unset, as the other Stripe
+  // settings). The value is never echoed.
+  if (blankAsUnset(env.STRIPE_IDENTITY_FLOW_ID) !== undefined)
+    throw new Error(
+      "Invalid config: STRIPE_IDENTITY_FLOW_ID is no longer read. Remove it; it is replaced by the document settings the backend sends with each session (a dashboard flow's own Return URL would replace the site's return address)",
+    );
 
   // The explorer default is chains.ts's, so the chain facts stay in one place. viem types the
   // explorer as optional; a chain definition without one is refused rather than guessed.
@@ -1580,17 +1581,16 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   // last line exactly as it does on a box with no key, and never seals or sends one.
   const formationPii = doola && doola.environment !== "production" ? undefined : pii;
 
-  // The automatic identity check (Stripe Identity). All-or-nothing over the key, the flow id and
-  // the webhook secret, refused below when half set; the PREVIOUS secret only exists during a
+  // The automatic identity check (Stripe Identity). All-or-nothing over the key and the webhook
+  // secret, refused below when half set; the PREVIOUS secret only exists during a
   // rotation. The schema has already refused a key of any other shape, so the prefix is a mode.
   const stripeIdentity =
-    e.STRIPE_IDENTITY_KEY && e.STRIPE_IDENTITY_FLOW_ID && e.STRIPE_IDENTITY_WEBHOOK_SECRET
+    e.STRIPE_IDENTITY_KEY && e.STRIPE_IDENTITY_WEBHOOK_SECRET
       ? {
           key: toSecret(e.STRIPE_IDENTITY_KEY),
           mode: /^(?:sk|rk)_live_/.test(e.STRIPE_IDENTITY_KEY)
             ? ("live" as const)
             : ("test" as const),
-          flowId: e.STRIPE_IDENTITY_FLOW_ID,
           webhookSecret: toSecret(e.STRIPE_IDENTITY_WEBHOOK_SECRET),
           webhookSecretPrevious: e.STRIPE_IDENTITY_WEBHOOK_SECRET_PREVIOUS
             ? toSecret(e.STRIPE_IDENTITY_WEBHOOK_SECRET_PREVIOUS)
@@ -2240,11 +2240,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   // ── THE AUTOMATIC IDENTITY CHECK (the Stripe Identity adapter) ──────────────────────────────
   //
   // Six rules, in this order, all AFTER the mainnet block so a mainnet box missing its provider
-  // hears about that first. 1: the three Stripe settings come as a set (the doola twin): a half
+  // hears about that first. 1: the two Stripe settings come as a set (the doola twin): a half
   // block would fail at the first session instead of at boot.
   const stripeVars: Array<[string, string | undefined]> = [
     ["STRIPE_IDENTITY_KEY", e.STRIPE_IDENTITY_KEY],
-    ["STRIPE_IDENTITY_FLOW_ID", e.STRIPE_IDENTITY_FLOW_ID],
     ["STRIPE_IDENTITY_WEBHOOK_SECRET", e.STRIPE_IDENTITY_WEBHOOK_SECRET],
   ];
   const stripeSet = stripeVars.filter(([, value]) => value).map(([name]) => name);
@@ -2639,14 +2638,12 @@ export function redact(cfg: Config): Record<string, unknown> {
         }
       : undefined,
     // The Stripe key and the webhook secrets are bearer credentials (a `Secret` already prints as
-    // "[redacted]"; masked here by name all the same). The flow id is not a credential, but the
-    // boot line never prints it and no log needs it (the runbook keeps it out of what is sent
-    // back): masked too. The mode is what an operator checks, and stays.
+    // "[redacted]"; masked here by name all the same). The mode is what an operator checks, and
+    // stays.
     stripeIdentity: cfg.stripeIdentity
       ? {
           ...cfg.stripeIdentity,
           key: "REDACTED",
-          flowId: "REDACTED",
           webhookSecret: "REDACTED",
           webhookSecretPrevious: cfg.stripeIdentity.webhookSecretPrevious ? "REDACTED" : undefined,
         }

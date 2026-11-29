@@ -50,7 +50,6 @@ const MINUTE = 60_000;
 /** 20 November 2026, 12:00 UTC: when the first session starts. */
 const T0 = Date.UTC(2026, 10, 20, 12);
 const ORIGIN = "https://testnet.example.com";
-const FLOW = "vf_test_flow";
 
 /** The guardian's typed name, made up, and the document's as the provider extracts it. */
 const TYPED = { firstName: "Ottilie", lastName: "Brandwick" } as const;
@@ -106,7 +105,7 @@ class FakeProvider implements IdentityProviderClient {
       outputs: null,
       report: null,
     });
-    return { providerRef: id, url: this.#freshUrl(), livemode: false };
+    return { providerRef: id, url: this.#freshUrl(), livemode: false, settingsMismatch: null };
   }
 
   async retrieveSession(ref: string, opts: { withDob: boolean }): Promise<ProviderSession> {
@@ -198,7 +197,6 @@ beforeEach(() => {
     // A sandbox without a screener key: the search is not run.
     screener: undefined,
     environment: "sandbox",
-    flowId: FLOW,
     webOrigin: ORIGIN,
     limits: { sessionDays: 14, maxPerDay: 3, attemptsPerSession: 3, redactAfterDays: 7 },
     tasks: new TaskTracker("identity_session"),
@@ -319,7 +317,6 @@ describe("the identity check routes", () => {
     // The provider's session is created under our id, and returns the person to the path given.
     expect(provider.created).toEqual([
       {
-        flowId: FLOW,
         clientReferenceId: answer.body.sessionId,
         returnUrl: `${ORIGIN}/legal-body/orders?identityCheck=returned`,
         idempotencyKey: answer.body.sessionId,

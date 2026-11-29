@@ -49,7 +49,6 @@ const MINUTE = 60_000;
 const T0 = Date.UTC(2026, 10, 20, 12);
 const SECRET = "whsec_test_current";
 const PREVIOUS = "whsec_test_previous";
-const FLOW = "vf_test_flow";
 
 /** The guardian's typed name, made up, and the document's as the provider extracts it. */
 const TYPED = { firstName: "Ottilie", lastName: "Brandwick" } as const;
@@ -106,7 +105,7 @@ class FakeProvider implements IdentityProviderClient {
       outputs: null,
       report: null,
     });
-    return { providerRef: id, url: this.#freshUrl(), livemode: false };
+    return { providerRef: id, url: this.#freshUrl(), livemode: false, settingsMismatch: null };
   }
 
   async retrieveSession(ref: string, opts: { withDob: boolean }): Promise<ProviderSession> {
@@ -226,7 +225,6 @@ beforeEach(() => {
     // A sandbox without a screener key: the search is not run.
     screener: undefined,
     environment: "sandbox",
-    flowId: FLOW,
     webOrigin: "https://testnet.example.com",
     limits: { sessionDays: 14, maxPerDay: 3, attemptsPerSession: 3, redactAfterDays: 7 },
     tasks,
