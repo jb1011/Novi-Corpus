@@ -41,7 +41,6 @@ const SANDBOX_CHECK = {
   FORMATION_PII_KEY: Buffer.alloc(32, 7).toString("base64"),
   IDENTITY_NAME_HMAC_KEY: Buffer.alloc(32, 5).toString("hex"),
   STRIPE_IDENTITY_KEY: `rk_test_${"x".repeat(24)}`,
-  STRIPE_IDENTITY_FLOW_ID: `vf_${"x".repeat(24)}`,
   STRIPE_IDENTITY_WEBHOOK_SECRET: `whsec_${"x".repeat(32)}`,
   WEB_ORIGIN: "https://testnet.example.com",
 };
@@ -50,7 +49,6 @@ const SANDBOX_CHECK = {
 function withoutStripe(): Config {
   const {
     STRIPE_IDENTITY_KEY: _key,
-    STRIPE_IDENTITY_FLOW_ID: _flow,
     STRIPE_IDENTITY_WEBHOOK_SECRET: _secret,
     ...rest
   } = SANDBOX_CHECK;
@@ -145,7 +143,6 @@ function sessionDeps(): IdentitySessionDeps {
     provider,
     screener: undefined,
     environment: "sandbox",
-    flowId: SANDBOX_CHECK.STRIPE_IDENTITY_FLOW_ID,
     webOrigin: SANDBOX_CHECK.WEB_ORIGIN,
     limits: { sessionDays: 14, maxPerDay: 3, attemptsPerSession: 3, redactAfterDays: 7 },
     tasks: new TaskTracker("identity_session"),

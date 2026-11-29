@@ -99,7 +99,6 @@ export function identityWiringOf(
         })
       : undefined,
     environment,
-    flowId: stripe.flowId,
     webOrigin: cfg.webOrigin,
     limits: {
       sessionDays: cfg.identity.sessionDays,
@@ -119,8 +118,8 @@ export function identityWiringOf(
 
 /**
  * The boot line, where the Stripe block is set: the provider's mode, and whether the check is
- * offered (a sandbox, where the gate stays skipped) or required (production). Never the key, the
- * flow id or a secret.
+ * offered (a sandbox, where the gate stays skipped) or required (production). Never the key or a
+ * secret.
  */
 export function identityCheckBootLine(
   cfg: Pick<Config, "stripeIdentity" | "arcNetwork">,

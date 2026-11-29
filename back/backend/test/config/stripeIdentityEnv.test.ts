@@ -26,15 +26,15 @@ const PII = {
 
 const TEST_KEY = `rk_test_${"x".repeat(24)}`;
 const LIVE_KEY = `rk_live_${"x".repeat(24)}`;
+/** A dashboard flow id: the setting retired on 29 November 2026, refused by name. */
 const FLOW_ID = `vf_${"x".repeat(24)}`;
 const WEBHOOK_SECRET = `whsec_${"x".repeat(32)}`;
 const WEBHOOK_SECRET_PREVIOUS = `whsec_${"y".repeat(32)}`;
 const SCREENING_KEY = `osk${"z".repeat(29)}`;
 
-/** The three Stripe settings, in test mode. */
+/** The two Stripe settings, in test mode. */
 const STRIPE_TEST = {
   STRIPE_IDENTITY_KEY: TEST_KEY,
-  STRIPE_IDENTITY_FLOW_ID: FLOW_ID,
   STRIPE_IDENTITY_WEBHOOK_SECRET: WEBHOOK_SECRET,
 };
 const STRIPE_LIVE = { ...STRIPE_TEST, STRIPE_IDENTITY_KEY: LIVE_KEY };
@@ -107,17 +107,11 @@ function without(env: Record<string, string>, ...names: string[]): Record<string
   return Object.fromEntries(Object.entries(env).filter(([name]) => !names.includes(name)));
 }
 
-test("the three Stripe settings are all or nothing", () => {
+test("the two Stripe settings are all or nothing", () => {
   const names = Object.keys(STRIPE_TEST);
-  // Every one or two of the three: six half blocks, each refused with what is missing named.
-  const halves = [
-    [names[0]],
-    [names[1]],
-    [names[2]],
-    [names[0], names[1]],
-    [names[0], names[2]],
-    [names[1], names[2]],
-  ] as string[][];
+  expect(names).toEqual(["STRIPE_IDENTITY_KEY", "STRIPE_IDENTITY_WEBHOOK_SECRET"]);
+  // Either one alone: two half blocks, each refused with what is missing named.
+  const halves = [[names[0]], [names[1]]] as string[][];
   for (const kept of halves) {
     const missing = names.filter((name) => !kept.includes(name));
     const message = thrownBy(() => loadConfig(without(SANDBOX_CHECK, ...missing)));
@@ -125,12 +119,17 @@ test("the three Stripe settings are all or nothing", () => {
     expect(message, kept.join("+")).toContain("(all-or-nothing)");
     for (const name of missing) expect(message, kept.join("+")).toContain(name);
   }
-  // None of the three is the shape every deployment has today.
+  // Neither is the shape every deployment has today.
   expect(loadConfig(BASE).stripeIdentity).toBeUndefined();
-  // All three boot, and the block holds them.
+  // Both boot, and the block holds them, and nothing else: no flow id.
   const cfg = loadConfig(SANDBOX_CHECK);
+  expect(Object.keys(cfg.stripeIdentity ?? {}).sort()).toEqual([
+    "key",
+    "mode",
+    "webhookSecret",
+    "webhookSecretPrevious",
+  ]);
   expect(cfg.stripeIdentity?.key.reveal()).toBe(TEST_KEY);
-  expect(cfg.stripeIdentity?.flowId).toBe(FLOW_ID);
   expect(cfg.stripeIdentity?.webhookSecret.reveal()).toBe(WEBHOOK_SECRET);
   expect(cfg.stripeIdentity?.webhookSecretPrevious).toBeUndefined();
   const rotating = loadConfig({
@@ -140,16 +139,33 @@ test("the three Stripe settings are all or nothing", () => {
   expect(rotating.stripeIdentity?.webhookSecretPrevious?.reveal()).toBe(WEBHOOK_SECRET_PREVIOUS);
 });
 
-test("a key, a flow id or a webhook secret of the wrong shape is refused", () => {
+test("STRIPE_IDENTITY_FLOW_ID is no longer read: refused by name, with or without the block, its value never echoed", () => {
+  const expected =
+    "Invalid config: STRIPE_IDENTITY_FLOW_ID is no longer read. Remove it; it is replaced by the document settings the backend sends with each session (a dashboard flow's own Return URL would replace the site's return address)";
+  for (const env of [
+    { ...SANDBOX_CHECK, STRIPE_IDENTITY_FLOW_ID: FLOW_ID },
+    { ...BASE, STRIPE_IDENTITY_FLOW_ID: FLOW_ID },
+    { ...PRODUCTION_CHECK, STRIPE_IDENTITY_FLOW_ID: FLOW_ID },
+    // Any value at all, even one of the wrong shape: the name is what is refused.
+    { ...SANDBOX_CHECK, STRIPE_IDENTITY_FLOW_ID: "anything" },
+  ]) {
+    const message = thrownBy(() => loadConfig(env));
+    expect(message).toBe(expected);
+    expect(message).not.toContain("x".repeat(24));
+  }
+  // A blank line is unset, as every other setting: it boots.
+  expect(loadConfig({ ...SANDBOX_CHECK, STRIPE_IDENTITY_FLOW_ID: "" }).stripeIdentity?.mode).toBe(
+    "test",
+  );
+});
+
+test("a key or a webhook secret of the wrong shape is refused", () => {
   for (const [name, bad] of [
     ["STRIPE_IDENTITY_KEY", `pk_test_${"x".repeat(24)}`],
     ["STRIPE_IDENTITY_KEY", `sk_${"x".repeat(24)}`],
     ["STRIPE_IDENTITY_KEY", `rk_prod_${"x".repeat(24)}`],
     ["STRIPE_IDENTITY_KEY", `${TEST_KEY} `],
     ["STRIPE_IDENTITY_KEY", "rk_test_"],
-    ["STRIPE_IDENTITY_FLOW_ID", `vs_${"x".repeat(24)}`],
-    ["STRIPE_IDENTITY_FLOW_ID", "vf_"],
-    ["STRIPE_IDENTITY_FLOW_ID", `vf_${"x".repeat(8)}-${"x".repeat(8)}`],
     ["STRIPE_IDENTITY_WEBHOOK_SECRET", "x".repeat(32)],
     ["STRIPE_IDENTITY_WEBHOOK_SECRET", "whsec_"],
     ["STRIPE_IDENTITY_WEBHOOK_SECRET", `${WEBHOOK_SECRET} `],
@@ -364,15 +380,13 @@ test("redact hides the key, the webhook secrets and the screening key", () => {
     screening: { openSanctions: Record<string, unknown> };
     identity: Record<string, unknown>;
   };
-  // The mode stays; the flow id is masked too: the boot line never prints it, and no log needs it.
+  // The mode stays.
   expect(view.stripeIdentity).toEqual({
     key: "REDACTED",
     mode: "test",
-    flowId: "REDACTED",
     webhookSecret: "REDACTED",
     webhookSecretPrevious: "REDACTED",
   });
-  expect(printed).not.toContain(FLOW_ID);
   expect(view.screening.openSanctions).toEqual({
     apiKey: "REDACTED",
     dataset: "default",
