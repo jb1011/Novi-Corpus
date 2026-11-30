@@ -27,7 +27,7 @@ import { arcTestnet } from "@/lib/chain";
 import { sendAllowedCall, type CallContext, type WriteRequest } from "@/lib/legalBody/chain";
 import { orderPollInterval, retryRead } from "@/lib/legalBody/polling";
 import { type PotAddresses, potAddresses } from "@/lib/legalBody/safePot";
-import { type PotRaw, readPotRaw } from "@/lib/legalBody/safePotRules";
+import { type PotRaw, readPotRaw, readPotRawAfter } from "@/lib/legalBody/safePotRules";
 import { getTransparency } from "./client";
 import { useAuthToken, usePublicConfigQuery } from "./hooks";
 import { apiKeys } from "./keys";
@@ -344,6 +344,10 @@ export type PotRawRead = {
  * named since, after a transaction), the last read stays as the query's data
  * (`keepPreviousData`), so a card drawn from it stays where it is, with what it says, instead of
  * leaving the page and coming back empty; its data says what it was read for.
+ *
+ * `notBefore`, the block of the last transaction a card saw go through (null for none), keys the
+ * query too: the read is then made at or after it, and asked again a few times while a node behind
+ * it finds no pot (`readPotRawAfter`), so the card never contradicts the Done it just said.
  */
 export function potRawQueryOptions(p: {
   chainId: number;
@@ -351,14 +355,24 @@ export function potRawQueryOptions(p: {
   agentWallet: Address | null;
   client: Parameters<typeof readPotRaw>[0] | undefined;
   addresses: PotAddresses | null;
+  notBefore?: bigint | null;
 }) {
   const { chainId, pot, agentWallet, client, addresses } = p;
+  const notBefore = p.notBefore ?? null;
   return queryOptions({
-    queryKey: apiKeys.potRaw(chainId, pot ?? "", agentWallet ?? ""),
-    queryFn: async (): Promise<PotRawRead> => {
+    queryKey: apiKeys.potRaw(chainId, pot ?? "", agentWallet ?? "", notBefore),
+    queryFn: async ({ signal }): Promise<PotRawRead> => {
       if (!client || addresses === null || pot === null || agentWallet === null)
         throw new Error("no pot to read");
-      const raw = await readPotRaw(client, addresses, { pot, agentWallet });
+      const raw =
+        notBefore === null
+          ? await readPotRaw(client, addresses, { pot, agentWallet })
+          : await readPotRawAfter(
+              client,
+              addresses,
+              { pot, agentWallet, notBefore },
+              { alive: () => !signal.aborted },
+            );
       return { pot, agentWallet, raw, readAt: Date.now() };
     },
     enabled: !!client && addresses !== null && pot !== null && agentWallet !== null,
@@ -376,10 +390,22 @@ export function potRawQueryOptions(p: {
  * never polled, never read again on focus or on reconnect. A failed read is the query's error,
  * never an answer.
  */
-export function usePotRawQuery(chainId: number, pot: Address | null, agentWallet: Address | null) {
+export function usePotRawQuery(
+  chainId: number,
+  pot: Address | null,
+  agentWallet: Address | null,
+  notBefore: bigint | null = null,
+) {
   const client = usePublicClient({ chainId });
   return useQuery(
-    potRawQueryOptions({ chainId, pot, agentWallet, client, addresses: potAddresses(chainId) }),
+    potRawQueryOptions({
+      chainId,
+      pot,
+      agentWallet,
+      client,
+      addresses: potAddresses(chainId),
+      notBefore,
+    }),
   );
 }
 

@@ -13,6 +13,7 @@ import type { PotRaw } from "@/lib/legalBody/safePotRules";
 
 const reads = vi.hoisted(() => ({
   calls: [] as { pot: string; agentWallet: string }[],
+  after: [] as { pot: string; agentWallet: string; notBefore: bigint | null; alive: boolean }[],
   answer: (() => Promise.reject(new Error("not set"))) as (p: {
     pot: string;
     agentWallet: string;
@@ -23,6 +24,15 @@ vi.mock("@/lib/legalBody/safePotRules", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/legalBody/safePotRules")>()),
   readPotRaw: (_client: unknown, _a: unknown, p: { pot: string; agentWallet: string }) => {
     reads.calls.push(p);
+    return reads.answer(p);
+  },
+  readPotRawAfter: (
+    _client: unknown,
+    _a: unknown,
+    p: { pot: string; agentWallet: string; notBefore: bigint | null },
+    o: { alive: () => boolean },
+  ) => {
+    reads.after.push({ ...p, alive: o.alive() });
     return reads.answer(p);
   },
 }));
@@ -38,12 +48,16 @@ const RAW_FOR_P = { allowance: [BigInt(1), BigInt(0), BigInt(0), BigInt(0), BigI
 const RAW_FOR_Q = { allowance: [BigInt(2), BigInt(0), BigInt(0), BigInt(0), BigInt(2)] } as unknown as PotRaw;
 const CLIENT = {} as Parameters<typeof potRawQueryOptions>[0]["client"];
 
-const options = (pot: `0x${string}` | null, agentWallet: `0x${string}` | null) =>
-  potRawQueryOptions({ chainId: CHAIN, pot, agentWallet, client: CLIENT, addresses: T });
+const options = (
+  pot: `0x${string}` | null,
+  agentWallet: `0x${string}` | null,
+  notBefore: bigint | null = null,
+) => potRawQueryOptions({ chainId: CHAIN, pot, agentWallet, client: CLIENT, addresses: T, notBefore });
 
 let client: QueryClient;
 beforeEach(() => {
   reads.calls = [];
+  reads.after = [];
   client = new QueryClient();
 });
 afterEach(() => client.clear());
@@ -102,6 +116,29 @@ describe("the raw pot query", () => {
     const r = await until(observer, (x) => x.isError);
     expect(r.data).toBeUndefined();
     expect(reads.calls).toHaveLength(1);
+    stop();
+  });
+
+  test("after a transaction (its receipt's block given), the read is at or after that block through readPotRawAfter, under its own key; the card keeps the last read meanwhile", async () => {
+    reads.answer = async () => RAW_FOR_P;
+    const observer = new QueryObserver(client, options(POT, P));
+    const stop = observer.subscribe(() => {});
+    await until(observer, (x) => x.data !== undefined);
+    expect(reads.after).toEqual([]);
+
+    const BLOCK = BigInt(74_882_941);
+    let land: (raw: PotRaw) => void = () => {};
+    reads.answer = () => new Promise((done) => (land = done as (raw: PotRaw) => void));
+    observer.setOptions(options(POT, P, BLOCK));
+    expect(observer.getCurrentResult().data).toMatchObject({ agentWallet: P, raw: RAW_FOR_P });
+    await until(observer, () => reads.after.length === 1);
+    expect(reads.after[0]).toEqual({ pot: POT, agentWallet: P, notBefore: BLOCK, alive: true });
+    land(RAW_FOR_Q);
+    const landed = await until(observer, (x) => x.data?.raw === RAW_FOR_Q);
+    expect(landed.isPlaceholderData).toBe(false);
+    expect(reads.calls).toHaveLength(1);
+    expect(options(POT, P, BLOCK).queryKey).not.toEqual(options(POT, P).queryKey);
+    expect(options(POT, P, BLOCK).queryKey.at(-1)).toBe(BLOCK.toString());
     stop();
   });
 

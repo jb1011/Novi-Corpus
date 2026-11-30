@@ -482,7 +482,7 @@ describe("one action at a time on the card (Ruling R25)", () => {
       renderToString(
         createElement(PotActionResultPanel, {
           title: POT.addMoneyTitle,
-          stage: { at: "problem", action: "add_money", lines: [POT.problems.no_receipt], hash, again: { pot: V3_POT, agentWallet: A, ceilingUnits: null, hash, confirmed: false } },
+          stage: { at: "problem", action: "add_money", lines: [POT.problems.no_receipt], hash, again: { pot: V3_POT, agentWallet: A, ceilingUnits: null, hash, confirmed: false, block: null } },
           after: [],
           busy: false,
           disabled,
@@ -619,12 +619,20 @@ describe("the sources", () => {
   test("after the receipt the pot and the key are read again against the click's own key, then the done page reads again", () => {
     const back = code.slice(code.indexOf("async function readBack"), code.indexOf("async function onCheckAgain"));
     expect(back).toContain("const wallet = again.agentWallet;");
-    // Read back at the address the runner checked, never the component's noted one.
-    expect(back).toContain("readPotRaw(client, a, { pot: again.pot, agentWallet: wallet })");
+    // Read back at the address the runner checked, never the component's noted one, at or after
+    // the receipt's block, asked again a few times while a node behind it finds no pot.
+    expect(back).toMatch(
+      /readPotRawAfter\(\s*client,\s*a,\s*\{ pot: again\.pot, agentWallet: wallet, notBefore: again\.block \},\s*\{ alive: \(\) => life\.alive\(\) \},\s*\)/,
+    );
+    expect(back).not.toMatch(/readPotRaw\(/);
+    // The receipt's block is carried from the receipt that went through.
+    expect(code).toContain("block: receipt?.blockNumber ?? again.block,");
+    expect(code).toContain("block: null,");
     expect(back).not.toContain("noted.address");
     expect(back).toContain("potTransferDoneView(");
     expect(code).toContain("pot: result.pot,");
-    expect(back).toContain("latestOnChanged.current()");
+    // The done page reads at or after the same block.
+    expect(back).toContain("latestOnChanged.current(again.block ?? undefined)");
     expect(code).toContain("result.agentWallet");
   });
 

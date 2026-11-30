@@ -1163,7 +1163,17 @@ describe("the step's source", () => {
   });
 
   test("after a setup lands, the pot is read back against the key it was set up for", () => {
-    expect(code).toMatch(/readPotRaw\(client, a, \{ pot: plan\.pot, agentWallet: plan\.agentWallet \}\)/);
+    // At or after the receipt's block, asked again a few times while a node behind it finds no pot.
+    expect(code).toMatch(
+      /readPotRawAfter\(\s*client,\s*a,\s*\{ pot: plan\.pot, agentWallet: plan\.agentWallet, notBefore: block \},\s*\{ alive: \(\) => life\.alive\(\) \},\s*\)/,
+    );
+    expect(code).toContain("await readBack(client, plan, hash, receipt?.blockNumber ?? null);");
+    // The done page reads at or after the same block.
+    expect(code).toContain("latestOnCreated.current(block ?? undefined);");
+    // Check again after a setup that went through reads back at or after its block, never the
+    // code at latest (a node behind the receipt would send the person back to the form).
+    const again = code.slice(code.indexOf("async function onCheckAgain"), code.indexOf("function backToForm"));
+    expect(again).toMatch(/if \(block !== undefined\) \{\s*await readBack\(client, plan, hash, block\);\s*return;\s*\}\s*let code/);
     expect(code).toMatch(/potReading\(raw, \{ addresses: a, guardian: plan\.guardian, agentWallet: plan\.agentWallet \}\)/);
     expect(code).toContain("potCreatedView(reading, plan.ceilingUnits)");
   });

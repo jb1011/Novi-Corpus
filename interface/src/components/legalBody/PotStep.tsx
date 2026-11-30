@@ -28,7 +28,7 @@ import { POT_SETUP_GAS_CAP, potAddresses } from "@/lib/legalBody/safePot";
 import {
   potCeilingCapFromGrant,
   potReading,
-  readPotRaw,
+  readPotRawAfter,
   type PotRaw,
 } from "@/lib/legalBody/safePotRules";
 import {
@@ -111,7 +111,8 @@ export function PotStep({
   /** The record's agent wallet, as the done page read it: for what the form shows only. */
   agentWallet: Address;
   /** Reads the noted pot, its reading and the record again. */
-  onCreated: () => void;
+  /** After a setup that went through, with its receipt's block: the done page reads at or after it. */
+  onCreated: (block?: bigint) => void;
 }) {
   const { config, tenant } = kit;
   const environment = config.environment;
@@ -338,11 +339,11 @@ export function PotStep({
     setStage({ at: "problem", problem: "refused", plan, then: "form" });
   }
 
-  /** The receipt, then the pot read back. A reverted one moved nothing; none in time may still
-   *  land: Check again reads the pot's address. */
+  /** The receipt, then the pot read back at or after its block. A reverted one moved nothing; none
+   *  in time may still land: Check again reads the pot's address. */
   async function afterSend(client: Client, plan: PotPlan, hash: Hex) {
     setStage({ at: "waiting", plan, hash });
-    let receipt: { status?: string } | null;
+    let receipt: { status?: string; blockNumber?: bigint } | null;
     try {
       receipt = await client.waitForTransactionReceipt({ hash, timeout: REGISTER_RECEIPT_TIMEOUT_MS });
     } catch {
@@ -360,17 +361,23 @@ export function PotStep({
       setStage({ at: "problem", problem: "no_receipt", plan, hash, then: "check_again" });
       return;
     }
-    await readBack(client, plan, hash);
+    await readBack(client, plan, hash, receipt?.blockNumber ?? null);
   }
 
   /** The created pot as the chain shows it, read against the key it was set up for (for a noted
-   *  pot made for its first key, that key, never the registry's new one). */
-  async function readBack(client: Client, plan: PotPlan, hash: Hex) {
+   *  pot made for its first key, that key, never the registry's new one), at or after the receipt's
+   *  block, asked again a few times while a node behind it finds no pot (`readPotRawAfter`). */
+  async function readBack(client: Client, plan: PotPlan, hash: Hex, block: bigint | null) {
     const a = potAddresses(config.chainId);
     let raw: PotRaw | null = null;
     if (a !== null) {
       try {
-        raw = await readPotRaw(client, a, { pot: plan.pot, agentWallet: plan.agentWallet });
+        raw = await readPotRawAfter(
+          client,
+          a,
+          { pot: plan.pot, agentWallet: plan.agentWallet, notBefore: block },
+          { alive: () => life.alive() },
+        );
       } catch {
         raw = null;
       }
@@ -382,25 +389,38 @@ export function PotStep({
         : potReading(raw, { addresses: a, guardian: plan.guardian, agentWallet: plan.agentWallet });
     if (reading === null || reading.state === "absent") {
       setLines([POT.readBackFailed]);
-      setStage({ at: "problem", problem: "read_failed", plan, hash, then: "check_again" });
+      setStage({
+        at: "problem",
+        problem: "read_failed",
+        plan,
+        hash,
+        ...(block !== null ? { block } : {}),
+        then: "check_again",
+      });
       return;
     }
     const view = potCreatedView(reading, plan.ceilingUnits);
     setLines([]);
     setStage({ at: "created", plan, lines: view.lines, ok: view.ok });
-    latestOnCreated.current();
+    latestOnCreated.current(block ?? undefined);
   }
 
-  /** "Check again": the code at the pot's address. Code there: read back as a success; none: the
-   *  form again. A read that fails leaves the step as it is. */
+  /** "Check again": after a setup whose receipt went through, the read back again at or after its
+   *  block (its pot exists: a node behind it never sends the person back to the form). Else the
+   *  code at the pot's address: code there, read back as a success; none, the form again. A read
+   *  that fails leaves the step as it is. */
   async function onCheckAgain() {
     if (inFlight.current || stage.at !== "problem" || stage.plan === null || !stage.hash) return;
-    const { plan, hash } = stage;
+    const { plan, hash, block } = stage;
     const client = publicClient;
     if (!client) return;
     inFlight.current = true;
     setBusy(true);
     try {
+      if (block !== undefined) {
+        await readBack(client, plan, hash, block);
+        return;
+      }
       let code: Hex | undefined;
       try {
         code = await client.getCode({ address: plan.pot });
@@ -413,7 +433,7 @@ export function PotStep({
         setStage({ at: "form" });
         return;
       }
-      await readBack(client, plan, hash);
+      await readBack(client, plan, hash, null);
     } finally {
       inFlight.current = false;
       setBusy(false);

@@ -472,6 +472,8 @@ export type PotReadAgain = {
   ceilingUnits: bigint | null;
   hash: Hex;
   confirmed: boolean;
+  /** The receipt's block once it went through (null before): the pot is read at or after it. */
+  block: bigint | null;
 };
 
 /** Where one transaction of the card is, for its actions `A`. `checking` is the click before the

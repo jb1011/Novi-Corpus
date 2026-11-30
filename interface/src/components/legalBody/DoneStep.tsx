@@ -229,7 +229,9 @@ function DonePot({
       });
   const rawPot = exitAt !== null ? exitAt.pot : allowed && verified !== null ? verified : null;
   const rawKey = exitAt !== null ? exitAt.agentWallet : allowed ? wallet : null;
-  const rawQuery = usePotRawQuery(config.chainId, rawPot, rawKey);
+  // The block of the last transaction a card saw go through: the pot is read at or after it.
+  const [readFloor, setReadFloor] = useState<bigint | null>(null);
+  const rawQuery = usePotRawQuery(config.chainId, rawPot, rawKey, readFloor);
   const [open, setOpen] = useState(false);
   const lock = usePotCardLock();
 
@@ -264,9 +266,14 @@ function DonePot({
     reading,
     cap,
   });
-  const reread = () => {
+  const reread = (block?: bigint) => {
     void potQuery.refetch();
-    if (rawPot !== null) void rawQuery.refetch();
+    if (rawPot !== null) {
+      // A transaction's block above the last one: the read's key moves to it, and the pot is read
+      // at or after it (the card stays on its last read meanwhile); else the same read again.
+      if (block !== undefined && (readFloor === null || block > readFloor)) setReadFloor(block);
+      else void rawQuery.refetch();
+    }
     refetchRecord();
   };
   // Ruling R24: a pot the server says is on the record, never one the chain shows was never
@@ -313,7 +320,7 @@ function DonePot({
           <PotCardView
             shown={{ kind: "unreadable" }}
             onOpen={() => {}}
-            onRetry={reread}
+            onRetry={() => reread()}
             retrying={potQuery.isFetching || rawQuery.isFetching}
           />
           {takeOff}
@@ -374,7 +381,7 @@ function DonePot({
         <PotCardView
           shown={shown}
           onOpen={() => setOpen(true)}
-          onRetry={reread}
+          onRetry={() => reread()}
           retrying={potQuery.isFetching || rawQuery.isFetching}
         />
       )}

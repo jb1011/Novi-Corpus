@@ -566,7 +566,7 @@ describe("an action's result", () => {
       action: "stop",
       lines: [POT.problems.no_receipt],
       hash: HASH,
-      again: { pot: V3_POT, agentWallet: A, ceilingUnits: null, hash: HASH, confirmed: false },
+      again: { pot: V3_POT, agentWallet: A, ceilingUnits: null, hash: HASH, confirmed: false, block: null },
     });
     expect(text(again)).toContain(POT.problems.no_receipt);
     expect(again).toContain(HASH);
@@ -676,8 +676,16 @@ describe("the card's source", () => {
   test("after the receipt the pot is read again against the click's own key", () => {
     const back = code.slice(code.indexOf("async function readBack"), code.indexOf("async function onCheckAgain"));
     expect(back).toContain("const wallet = again.agentWallet;");
-    // Read back at the address the runner checked, never the component's noted one.
-    expect(back).toContain("readPotRaw(client, a, { pot: again.pot, agentWallet: wallet })");
+    // Read back at the address the runner checked, never the component's noted one, at or after
+    // the receipt's block, asked again a few times while a node behind it finds no pot.
+    expect(back).toMatch(
+      /readPotRawAfter\(\s*client,\s*a,\s*\{ pot: again\.pot, agentWallet: wallet, notBefore: again\.block \},\s*\{ alive: \(\) => life\.alive\(\) \},\s*\)/,
+    );
+    expect(back).not.toMatch(/readPotRaw\(/);
+    // The receipt's block is carried from the receipt that went through.
+    expect(code).toContain("block: receipt?.blockNumber ?? again.block,");
+    expect(code).toContain("block: null,");
+    expect(back).toContain("latestOnChanged.current(again.block ?? undefined)");
     expect(back).not.toContain("noted.address");
     expect(back).toContain("potActionDoneView(");
     expect(code).toContain("result.agentWallet");

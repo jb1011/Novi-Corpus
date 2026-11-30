@@ -17,7 +17,12 @@ import {
   potAddresses,
   type PotAddresses,
 } from "@/lib/legalBody/safePot";
-import { potReading, readPotRaw, type PotRaw } from "@/lib/legalBody/safePotRules";
+import {
+  potReading,
+  readPotRaw,
+  readPotRawAfter,
+  type PotRaw,
+} from "@/lib/legalBody/safePotRules";
 import {
   potTransferAmount,
   potTransferDoneView,
@@ -93,7 +98,9 @@ export function PotMoney({
   /** The card's one lock, the done page's: one action of the card at a time (Ruling R25). */
   lock: PotCardLock;
   /** Reads the noted pot, its reading and the record again. */
-  onChanged: () => void;
+  /** After a transaction, with its receipt's block when one went through: the done page reads
+   *  the pot again, at or after it. */
+  onChanged: (block?: bigint) => void;
 }) {
   const { config, tenant } = kit;
   const guardian = order.guardian;
@@ -250,6 +257,7 @@ export function PotMoney({
         ceilingUnits: null,
         hash: result.hash,
         confirmed: false,
+        block: null,
       });
     } finally {
       lock.release();
@@ -260,7 +268,7 @@ export function PotMoney({
   /** The receipt, awaited; then what it says. */
   async function afterSend(client: Client, a: PotAddresses, kind: PotTransfer, again: PotReadAgain) {
     setStage({ at: "waiting", action: kind, hash: again.hash });
-    let receipt: { status?: string } | null;
+    let receipt: { status?: string; blockNumber?: bigint } | null;
     try {
       receipt = await client.waitForTransactionReceipt({
         hash: again.hash,
@@ -280,7 +288,7 @@ export function PotMoney({
     a: PotAddresses,
     kind: PotTransfer,
     again: PotReadAgain,
-    receipt: { status?: string } | null,
+    receipt: { status?: string; blockNumber?: bigint } | null,
   ) {
     const outcome = pointerTxStage(receipt);
     if (outcome === "reverted") {
@@ -291,7 +299,11 @@ export function PotMoney({
       setStage({ at: "problem", action: kind, lines: [POT.problems.no_receipt], hash: again.hash, again });
       return;
     }
-    await readBack(client, a, kind, { ...again, confirmed: true });
+    await readBack(client, a, kind, {
+      ...again,
+      confirmed: true,
+      block: receipt?.blockNumber ?? again.block,
+    });
   }
 
   /** What the chain shows after the receipt, read for the click's own key: the pot's balance, or
@@ -300,7 +312,12 @@ export function PotMoney({
     const wallet = again.agentWallet;
     let fresh: PotRaw | null;
     try {
-      fresh = await readPotRaw(client, a, { pot: again.pot, agentWallet: wallet });
+      fresh = await readPotRawAfter(
+        client,
+        a,
+        { pot: again.pot, agentWallet: wallet, notBefore: again.block },
+        { alive: () => life.alive() },
+      );
     } catch {
       fresh = null;
     }
@@ -311,7 +328,7 @@ export function PotMoney({
     }
     const done = potTransferDoneView(kind, fresh);
     setStage({ at: "done", action: kind, ok: done.ok, lines: done.lines, hash: again.hash });
-    latestOnChanged.current();
+    latestOnChanged.current(again.block ?? undefined);
   }
 
   /** "Check again": a receipt not seen in time is asked for first; then the pot read again. A
@@ -328,7 +345,7 @@ export function PotMoney({
         await readBack(client, a, action, again);
         return;
       }
-      let receipt: { status?: string } | null;
+      let receipt: { status?: string; blockNumber?: bigint } | null;
       try {
         receipt = await client.getTransactionReceipt({ hash: again.hash });
       } catch {

@@ -34,6 +34,7 @@ import {
   potCeilingCapFromGrant,
   potReading,
   readPotRaw,
+  readPotRawAfter,
   type PotRaw,
   type PotReading,
 } from "@/lib/legalBody/safePotRules";
@@ -154,7 +155,9 @@ export function PotManage({
   /** The card's one lock, the done page's: one action of the card at a time (Ruling R25). */
   lock: PotCardLock;
   /** Reads the noted pot, its reading and the record again. */
-  onChanged: () => void;
+  /** After a transaction, with its receipt's block when one went through: the done page reads
+   *  the pot again, at or after it. */
+  onChanged: (block?: bigint) => void;
   /** The exit card's offers (`potExitOffers`): when given, the card offers these only. */
   exit?: readonly PotExitOffer[];
 }) {
@@ -324,6 +327,7 @@ export function PotManage({
         ceilingUnits: newCeilingUnits ?? null,
         hash: result.hash,
         confirmed: false,
+        block: null,
       });
     } finally {
       lock.release();
@@ -334,7 +338,7 @@ export function PotManage({
   /** The receipt, awaited; then what it says. */
   async function afterSend(client: Client, a: PotAddresses, action: PotSafeAction, again: PotReadAgain) {
     setStage({ at: "waiting", action, hash: again.hash });
-    let receipt: { status?: string } | null;
+    let receipt: { status?: string; blockNumber?: bigint } | null;
     try {
       receipt = await client.waitForTransactionReceipt({
         hash: again.hash,
@@ -354,7 +358,7 @@ export function PotManage({
     a: PotAddresses,
     action: PotSafeAction,
     again: PotReadAgain,
-    receipt: { status?: string } | null,
+    receipt: { status?: string; blockNumber?: bigint } | null,
   ) {
     const outcome = pointerTxStage(receipt);
     if (outcome === "reverted") {
@@ -365,7 +369,11 @@ export function PotManage({
       setStage({ at: "problem", action, lines: [POT.problems.no_receipt], hash: again.hash, again });
       return;
     }
-    await readBack(client, a, action, { ...again, confirmed: true });
+    await readBack(client, a, action, {
+      ...again,
+      confirmed: true,
+      block: receipt?.blockNumber ?? again.block,
+    });
   }
 
   /** The pot as the chain shows it after the receipt, read against the click's own key (after a
@@ -374,7 +382,12 @@ export function PotManage({
     const wallet = again.agentWallet;
     let reading: PotReading | null;
     try {
-      const fresh = await readPotRaw(client, a, { pot: again.pot, agentWallet: wallet });
+      const fresh = await readPotRawAfter(
+        client,
+        a,
+        { pot: again.pot, agentWallet: wallet, notBefore: again.block },
+        { alive: () => life.alive() },
+      );
       reading = potReading(fresh, { addresses: a, guardian, agentWallet: wallet });
     } catch {
       reading = null;
@@ -386,7 +399,7 @@ export function PotManage({
     }
     const done = potActionDoneView(action, reading, again.ceilingUnits, wallet);
     setStage({ at: "done", action, ok: done.ok, lines: done.lines, hash: again.hash });
-    latestOnChanged.current();
+    latestOnChanged.current(again.block ?? undefined);
   }
 
   /** "Check again": a receipt not seen in time is asked for first; then the pot read again. A
@@ -403,7 +416,7 @@ export function PotManage({
         await readBack(client, a, action, again);
         return;
       }
-      let receipt: { status?: string } | null;
+      let receipt: { status?: string; blockNumber?: bigint } | null;
       try {
         receipt = await client.getTransactionReceipt({ hash: again.hash });
       } catch {
@@ -612,7 +625,9 @@ export function PotRecordAction({
   /** The card's one lock (Ruling R25). */
   lock: PotCardLock;
   /** Reads the noted pot, its reading and the record again. */
-  onChanged: () => void;
+  /** After a transaction, with its receipt's block when one went through: the done page reads
+   *  the pot again, at or after it. */
+  onChanged: (block?: bigint) => void;
   /** The noted address is not a pot only the guardian's wallet owns (Ruling R32): the take off
    *  says only what it does to the record (Ruling R38). */
   notYours?: boolean;
@@ -734,7 +749,9 @@ export function PotTakeOffCard({
   noted: OrderPotView;
   lock: PotCardLock;
   /** Reads the noted pot and the record again. */
-  onChanged: () => void;
+  /** After a transaction, with its receipt's block when one went through: the done page reads
+   *  the pot again, at or after it. */
+  onChanged: (block?: bigint) => void;
   notYours?: boolean;
 }) {
   const address = fillCopy(POT.shownAddress, { address: noted.address });

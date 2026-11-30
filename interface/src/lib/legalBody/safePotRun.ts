@@ -89,7 +89,15 @@ export type PotStage =
   | { at: "sending"; plan: PotPlan }
   | { at: "waiting"; plan: PotPlan; hash: Hex }
   | { at: "created"; plan: PotPlan; lines: string[]; ok: boolean }
-  | { at: "problem"; problem: PotProblem; plan: PotPlan | null; hash?: Hex; then: PotProblemThen };
+  | {
+      at: "problem";
+      problem: PotProblem;
+      plan: PotPlan | null;
+      hash?: Hex;
+      /** The receipt's block, when the setup went through: Check again reads at or after it. */
+      block?: bigint;
+      then: PotProblemThen;
+    };
 
 // ---------------------------------------------------------------------------------------------
 // "Review": the reads of the click

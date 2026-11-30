@@ -285,18 +285,25 @@ const nothingElse = (codeHash: Hex | null): PotRaw => ({
  * `getTokens(pot, agentWallet)` and `getTokenAllowance(pot, agentWallet, usdc)`; the token's
  * `balanceOf(pot)` and `allowance(pot, agentWallet)`. A code hash is keccak256 of `eth_getCode`:
  * Arc's nodes refuse `eth_getProof`. Addresses are taken in any letter case and sent checksummed.
+ *
+ * `notBefore`, a transaction's receipt block, is a floor: a head below it (a node of the public
+ * endpoint a block or two behind) is not read at; the reads are made at the floor instead, and a
+ * node that does not have that block yet answers an error, which throws (`readPotRawAfter` asks
+ * again).
  */
 export async function readPotRaw(
   client: PublicClient,
   a: PotAddresses,
-  p: { pot: Address; agentWallet: Address },
+  p: { pot: Address; agentWallet: Address; notBefore?: bigint | null },
 ): Promise<PotRaw> {
   const pot = checksummed(p.pot);
   const agentWallet = checksummed(p.agentWallet);
   const usdc = checksummed(a.usdc);
   // Read fresh: viem otherwise serves a cached head for its polling interval, and a read right
   // after the guardian's own transaction could see an older block.
-  const blockNumber = await client.getBlockNumber({ cacheTime: 0 });
+  const head = await client.getBlockNumber({ cacheTime: 0 });
+  const floor = p.notBefore ?? null;
+  const blockNumber = floor !== null && head < floor ? floor : head;
   const potCode = await client.getCode({ address: pot, blockNumber });
   if (!hasCode(potCode)) return nothingElse(null);
   const codeHash = keccak256(potCode);
@@ -358,6 +365,49 @@ export async function readPotRaw(
     agentBalanceWei,
     agentHasCode: hasCode(agentCode),
   };
+}
+
+/** The waits between `readPotRawAfter`'s asks, in milliseconds: four asks within about 2.5 s. */
+export const POT_READ_AFTER_WAITS_MS: readonly number[] = [300, 700, 1500];
+
+const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+
+/**
+ * The pot read after one of the guardian's transactions, at or after its receipt's block
+ * (`notBefore`, null when no receipt block is known): `readPotRaw` with that floor, asked again
+ * after each wait of `POT_READ_AFTER_WAITS_MS` while the read throws (a node without the block
+ * yet) or finds no code at the pot (a node behind the receipt), and while `alive()` holds. Answers
+ * the first read that finds code (any code: a code that is not the proxy's is an answer, never
+ * asked again), else the last answer, or throws the last read's error. Found in the live run on Arc
+ * testnet of 30 November 2026: a read right after a setup that went through found no pot.
+ */
+export async function readPotRawAfter(
+  client: PublicClient,
+  a: PotAddresses,
+  p: { pot: Address; agentWallet: Address; notBefore: bigint | null },
+  o: { alive: () => boolean; wait?: (ms: number) => Promise<void> },
+): Promise<PotRaw> {
+  const wait = o.wait ?? sleep;
+  let last: { ok: true; raw: PotRaw } | { ok: false; cause: unknown } = {
+    ok: false,
+    cause: new Error("the pot was not read"),
+  };
+  for (let ask = 0; ask <= POT_READ_AFTER_WAITS_MS.length; ask += 1) {
+    if (ask > 0) {
+      if (!o.alive()) break;
+      await wait(POT_READ_AFTER_WAITS_MS[ask - 1] ?? 0);
+      if (!o.alive()) break;
+    }
+    try {
+      const raw = await readPotRaw(client, a, p);
+      if (raw.codeHash !== null) return raw;
+      last = { ok: true, raw };
+    } catch (cause) {
+      last = { ok: false, cause };
+    }
+  }
+  if (last.ok) return last.raw;
+  throw last.cause;
 }
 
 // ---------------------------------------------------------------------------------------------

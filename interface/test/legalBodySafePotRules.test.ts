@@ -27,8 +27,10 @@ import {
 } from "@/lib/legalBody/safePot";
 import {
   potCeilingCapFromGrant,
+  POT_READ_AFTER_WAITS_MS,
   potReading,
   readPotRaw,
+  readPotRawAfter,
   type GrantSpend,
   type PotRaw,
 } from "@/lib/legalBody/safePotRules";
@@ -769,5 +771,116 @@ describe("readPotRaw: the browser's read of a pot, at one block", () => {
       ).rejects.toThrow();
       await expect(readPotRaw(fakeClient({ answer: withWords(WORD_ZERO, word) }).port, T, WHERE)).rejects.toThrow();
     }
+  });
+});
+
+describe("after a transaction: the read at or after its receipt's block (live run on Arc testnet, 30 Nov 2026)", () => {
+  const AHEAD = REAL_BLOCK + BigInt(2);
+  const atBlocks = (c: ReturnType<typeof fakeClient>["client"]) =>
+    [...c.getCode.mock.calls, ...c.getBalance.mock.calls, ...c.multicall.mock.calls].map(([p]) => p.blockNumber);
+
+  test("readPotRaw with a floor: a head behind it is not read at, every read is at the floor; a head past it is read at", async () => {
+    const behind = fakeClient();
+    await readPotRaw(behind.port, T, { ...WHERE, notBefore: AHEAD });
+    expect(atBlocks(behind.client)).toHaveLength(5);
+    for (const at of atBlocks(behind.client)) expect(at).toBe(AHEAD);
+
+    const past = fakeClient();
+    await readPotRaw(past.port, T, { ...WHERE, notBefore: REAL_BLOCK - BigInt(5) });
+    for (const at of atBlocks(past.client)) expect(at).toBe(REAL_BLOCK);
+
+    const none = fakeClient();
+    await readPotRaw(none.port, T, { ...WHERE, notBefore: null });
+    for (const at of atBlocks(none.client)) expect(at).toBe(REAL_BLOCK);
+  });
+
+  /** A client whose pot read answers, ask by ask, from `asks`: "throw", "none" (no code) or "pot". */
+  function asking(asks: ("throw" | "none" | "pot")[]) {
+    const base = fakeClient();
+    let ask = -1;
+    const getCode = base.client.getCode.getMockImplementation();
+    base.client.getBlockNumber.mockImplementation(async () => {
+      ask += 1;
+      return REAL_BLOCK;
+    });
+    base.client.getCode.mockImplementation(async (p: { address: Address; blockNumber?: bigint }) => {
+      if (p.address.toLowerCase() === SAFE_CREATED.toLowerCase()) {
+        const now = asks[Math.min(ask, asks.length - 1)];
+        if (now === "throw") throw new Error("block not found");
+        if (now === "none") return undefined;
+      }
+      return getCode?.(p);
+    });
+    const waits: number[] = [];
+    const wait = async (ms: number) => {
+      waits.push(ms);
+    };
+    return { ...base, waits, wait, asks: () => ask + 1 };
+  }
+  const AFTER = { ...WHERE, notBefore: AHEAD };
+
+  test("a node without the block yet throws, the next ask answers: the pot, after one wait", async () => {
+    const c = asking(["throw", "pot"]);
+    const raw = await readPotRawAfter(c.port, T, AFTER, { alive: () => true, wait: c.wait });
+    expect(raw.codeHash).toBe(SAFE_PROXY_RUNTIME_CODE_HASH);
+    expect(c.asks()).toBe(2);
+    expect(c.waits).toEqual([POT_READ_AFTER_WAITS_MS[0]]);
+  });
+
+  test("no code yet (a node behind the receipt) is asked again; the first read with the pot answers", async () => {
+    const c = asking(["none", "none", "pot"]);
+    const raw = await readPotRawAfter(c.port, T, AFTER, { alive: () => true, wait: c.wait });
+    expect(raw.codeHash).toBe(SAFE_PROXY_RUNTIME_CODE_HASH);
+    expect(c.asks()).toBe(3);
+    expect(c.waits).toEqual(POT_READ_AFTER_WAITS_MS.slice(0, 2));
+  });
+
+  test("four asks at most, about 2.5 s of waits: four failures throw; four reads with no code answer the last (no pot)", async () => {
+    expect(POT_READ_AFTER_WAITS_MS).toEqual([300, 700, 1500]);
+    const failing = asking(["throw"]);
+    await expect(
+      readPotRawAfter(failing.port, T, AFTER, { alive: () => true, wait: failing.wait }),
+    ).rejects.toThrow("block not found");
+    expect(failing.asks()).toBe(4);
+    expect(failing.waits).toEqual([300, 700, 1500]);
+
+    const empty = asking(["none"]);
+    const raw = await readPotRawAfter(empty.port, T, AFTER, { alive: () => true, wait: empty.wait });
+    expect(raw).toEqual({ codeHash: null, ...EMPTY_REST });
+    expect(empty.asks()).toBe(4);
+  });
+
+  test("a code that is not the proxy's is an answer, never asked again", async () => {
+    const other = fakeClient({ potCode: "0x6000" });
+    const waits: number[] = [];
+    const raw = await readPotRawAfter(other.port, T, AFTER, {
+      alive: () => true,
+      wait: async (ms) => {
+        waits.push(ms);
+      },
+    });
+    expect(raw.codeHash).toBe(keccak256("0x6000"));
+    expect(other.client.getBlockNumber).toHaveBeenCalledTimes(1);
+    expect(waits).toEqual([]);
+  });
+
+  test("a card that is gone stops the asks: the last answer, or its error", async () => {
+    let alive = true;
+    const c = asking(["none", "pot"]);
+    const raw = await readPotRawAfter(c.port, T, AFTER, {
+      alive: () => alive,
+      wait: async () => {
+        alive = false;
+      },
+    });
+    expect(raw.codeHash).toBeNull();
+    expect(c.asks()).toBe(1);
+
+    const gone = asking(["throw", "pot"]);
+    await expect(
+      readPotRawAfter(gone.port, T, AFTER, { alive: () => false, wait: gone.wait }),
+    ).rejects.toThrow("block not found");
+    expect(gone.asks()).toBe(1);
+    expect(gone.waits).toEqual([]);
   });
 });
