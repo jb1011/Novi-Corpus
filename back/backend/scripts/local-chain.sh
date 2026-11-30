@@ -125,12 +125,13 @@ up() {
     sleep 1
   done
 
-  say "creating the deployer, admin, executor and operator keys"
+  say "creating the deployer, admin, executor, operator and statement keys"
   : >"$STATE_DIR/keys.env"
   new_key DEPLOYER
   new_key ADMIN
   new_key EXECUTOR
   new_key OPERATOR
+  new_key ATTESTATION
   # shellcheck disable=SC1091
   source "$STATE_DIR/keys.env"
   local who
@@ -166,6 +167,7 @@ ARC_CHAIN_ID=$CHAIN_ID
 IDENTITY_REGISTRY=$IDENTITY_REGISTRY
 PLATFORM_PRIVATE_KEY=$EXECUTOR_PRIVATE_KEY
 OPERATOR_PRIVATE_KEY=$OPERATOR_PRIVATE_KEY
+NOVI_ATTESTATION_KEY=$ATTESTATION_PRIVATE_KEY
 CONTROLLER_ADDRESS=$controller
 CONTROLLER_DEPLOY_TX=$controller_tx
 CONTROLLER_DEPLOY_BLOCK=$controller_block
