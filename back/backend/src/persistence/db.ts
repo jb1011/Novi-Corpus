@@ -1627,6 +1627,55 @@ const CHARTER_GRANTS_DDL = `
   END;
 `;
 
+/**
+ * THE FIRST PUBLICATIONS OF A LEGAL BODY'S CHARTER (see `charterPublicationRepository.ts`): one row
+ * per legal body and text, saying when this record first showed that text. Written once.
+ *
+ * Its own table, outside `LEGAL_BODIES_DDL`, for the reasons the statement log is (see
+ * `STATEMENT_LOG_DDL`): the legal-body schema step never sees it, `migrate` creates it once
+ * `legal_bodies` exists, and its foreign key holds in place every legal body it has a row for.
+ * Named off the `legal_bod` prefix, as `charter_grants` is, so a listing of the legal-body tables
+ * by that prefix still finds exactly them.
+ *
+ * The key holds the manifest hash, which names the text: a text amended later is another manifest,
+ * so another row, with no change to this table.
+ *
+ * WITHOUT ROWID: the primary key is the row's only identity, so no INSERT can name a rowid and
+ * REPLACE a stored row through it. The triggers refuse an UPDATE, a DELETE, and an INSERT over a
+ * stored key; that last one fires before any conflict resolution, so a REPLACE never reaches a
+ * stored row.
+ *
+ * The shapes. The manifest hash is `0x` and 64 LOWER-CASE hex digits. `published_at` is unix
+ * SECONDS.
+ */
+const CHARTER_PUBLICATIONS_DDL = `
+  CREATE TABLE IF NOT EXISTS charter_publications (
+    legal_body_id TEXT NOT NULL REFERENCES legal_bodies(legal_body_id),
+    manifest_hash TEXT NOT NULL CHECK (${sqlIsHash("manifest_hash")}),
+    published_at  INTEGER NOT NULL CHECK (${sqlIsSeconds("published_at")}),
+    created_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (legal_body_id, manifest_hash)
+  ) WITHOUT ROWID;
+
+  CREATE TRIGGER IF NOT EXISTS trg_charter_publications_no_update
+  BEFORE UPDATE ON charter_publications
+  BEGIN
+    SELECT RAISE(ABORT, 'charter_publications is written once');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_charter_publications_no_delete
+  BEFORE DELETE ON charter_publications
+  BEGIN
+    SELECT RAISE(ABORT, 'charter_publications is written once');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_charter_publications_no_replace
+  BEFORE INSERT ON charter_publications FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM charter_publications
+                WHERE legal_body_id = NEW.legal_body_id AND manifest_hash = NEW.manifest_hash)
+  BEGIN
+    SELECT RAISE(ABORT, 'charter_publications is written once');
+  END;
+`;
+
 /** The smallest time in unix MILLISECONDS the funnel's tables take: past the largest value the
  *  seconds columns take. */
 const MIN_MILLIS = 100_000_000_000;
@@ -2584,6 +2633,9 @@ export function migrate(db: Database.Database): void {
   addAdoptionStatementColumn(db);
   // The grants of an order reference `legal_bodies` as well, and stand outside that step alike.
   db.exec(CHARTER_GRANTS_DDL);
+  // The first publications of a Charter reference `legal_bodies` too, and stand outside that step
+  // alike.
+  db.exec(CHARTER_PUBLICATIONS_DDL);
   // The funnel's tables: the statement reads reference `legal_bodies` as well. The sign-ins are
   // recorded from the moment their table is created, and that moment is kept with it; the
   // accounts the database already knows are filled in with it (`backfillTenantFirstSeen`).
