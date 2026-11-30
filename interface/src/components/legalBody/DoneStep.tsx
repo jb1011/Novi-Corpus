@@ -268,12 +268,11 @@ function DonePot({
   });
   const reread = (block?: bigint) => {
     void potQuery.refetch();
-    if (rawPot !== null) {
-      // A transaction's block above the last one: the read's key moves to it, and the pot is read
-      // at or after it (the card stays on its last read meanwhile); else the same read again.
-      if (block !== undefined && (readFloor === null || block > readFloor)) setReadFloor(block);
-      else void rawQuery.refetch();
-    }
+    // A transaction's block above the last one: the read's key moves to it, and the pot is read
+    // at or after it (the card stays on its last read meanwhile). Raised even while there is no pot
+    // to read yet, so the pot's first read is at or after it too. Else the same read again.
+    if (block !== undefined && (readFloor === null || block > readFloor)) setReadFloor(block);
+    else if (rawPot !== null) void rawQuery.refetch();
     refetchRecord();
   };
   // Ruling R24: a pot the server says is on the record, never one the chain shows was never

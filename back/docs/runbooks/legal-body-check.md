@@ -250,7 +250,10 @@ off it; and the record still names a pot that holds a pot's code, with "Its limi
 - MCP `get_pot` and `prepare_pot_take`: 409 `pot_not_offered`; 404 `not_found`; 409 `pot_not_declared`; 400
   `pot_take_invalid`; 409 `pot_take_body_not_in_force`, `pot_chain_unsupported`, `pot_take_bad_payee`,
   `pot_not_readable` (the reading is not `ceiling_read`), `pot_take_over_ceiling`, `pot_take_over_balance`; 500
-  `internal_error` (a note whose birth details do not give its address); 503 `chain_unavailable`. `get_pot` is a
+  `internal_error` (a note whose birth details do not give its address); 503 `chain_unavailable`. Before any of
+  these, an argument of the wrong type or a missing one (an amount sent as a number, no payee) is refused by the
+  tool's schema: an input error that names the field, with no code. `pot_take_invalid` is for a text the door's rule
+  refuses ("1.5", "0", the zero address). `get_pot` is a
   read and answers for a body in any state; a take is prepared only for a body in force. The prepared take is sent by
   the agent's key itself, to the AllowanceModule, with an empty signature and a gas limit of 200,000.
 

@@ -604,6 +604,29 @@ describe("the card's source", () => {
         expect(file, `${name}: ${reach}`).not.toContain(reach);
   });
 
+  test("the done page reads the pot at or after the block of the last transaction a card saw go through: the floor goes into the read, a card's block raises it (even before there is a pot to read), and a retry passes no block", () => {
+    // Found live on Arc testnet, 30 Nov 2026: a read right after a receipt answered from a node one
+    // block behind. The cards' own read-backs are pinned in their files; this is the page's read.
+    const done = source("DoneStep.tsx");
+    expect(done).toContain("const [readFloor, setReadFloor] = useState<bigint | null>(null);");
+    expect(done).toContain("usePotRawQuery(config.chainId, rawPot, rawKey, readFloor)");
+    const start = done.indexOf("const reread = (block?: bigint) => {");
+    expect(start).toBeGreaterThan(0);
+    const reread = done.slice(start, done.indexOf("refetchRecord();", start));
+    const raise = reread.indexOf(
+      "if (block !== undefined && (readFloor === null || block > readFloor)) setReadFloor(block);",
+    );
+    expect(raise).toBeGreaterThan(0);
+    // Raised whatever the pot: the check for a pot to read comes after it, on the plain refetch only.
+    expect(reread.indexOf("else if (rawPot !== null) void rawQuery.refetch();")).toBeGreaterThan(raise);
+    // A card hands its block over by calling reread itself; a retry button must not hand over its click.
+    const handed = [...done.matchAll(/(\w+)=\{reread\}/g)].map((m) => m[1]);
+    expect(handed.length).toBeGreaterThan(0);
+    for (const prop of handed) expect(["onChanged", "onCreated"], prop).toContain(prop);
+    expect(done.match(/onRetry=\{\(\) => reread\(\)\}/g)).toHaveLength(2);
+    expect(done).not.toMatch(/onRetry=\{reread\}/);
+  });
+
   test("the function useAllowedWrite returns is called in exactly one place, inside the send closure handed to runPotAction", () => {
     expect(code.match(/useAllowedWrite\(/g)).toHaveLength(1);
     const named = /const (\w+) = useAllowedWrite\(\);/.exec(code);
