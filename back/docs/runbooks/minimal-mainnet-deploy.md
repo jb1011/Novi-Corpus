@@ -62,7 +62,9 @@ shorter delay applies. Arc testnet keeps no bound.
    Use a fresh deployer: the Arc RPC refuses well-known development accounts, and a reused key
    could already hold a role somewhere.
 4. **Build the commit you deploy.** From a clean checkout, run `forge build` in `back/` with the
-   repo's own `foundry.toml`. Do not set `FOUNDRY_EVM_VERSION`: the repo pins its deploy EVM
+   repo's own `foundry.toml`. A clean checkout is a full clone with its submodules checked out
+   recursively, not a git worktree whose `lib` is a link to another checkout: compiled code ends
+   with a hash of the build's settings, which include the paths of the libraries. Do not set `FOUNDRY_EVM_VERSION`: the repo pins its deploy EVM
    version there, and another version produces different bytecode from the one the tests ran on.
 5. **Rehearse on Arc testnet with this build.** Run the same script on Arc testnet first, with
    fresh keys for all three roles, and follow every section of this runbook with these values.
@@ -87,6 +89,12 @@ shorter delay applies. Arc testnet keeps no bound.
    controller's deployment transaction, and no full-product factory. Confirm the backend release
    you deploy documents `CONTROLLER_DEPLOY_TX` and `CONTROLLER_DEPLOY_BLOCK` in its `.env.example`
    before starting.
+7. **Have an agreement the backend can prove against this factory.** At start the backend proves
+   on chain what the agreement it serves says of the legal body's contract, and refuses to start
+   when a sentence does not hold. An agreement that says each legal body is a fixed copy of its
+   code is refused against this factory, whose legal bodies are proxies that a guardian can move
+   to a later version. Confirm the backend release carries an agreement written for such legal
+   bodies, and that `LEGAL_BODY_AGREEMENT_VERSION` names it, before starting.
 
 ## Environment
 
@@ -134,6 +142,10 @@ export CONTROLLER_EXECUTOR=<executor address>
    contracts' state and re-runs every post-condition against them, so it is the check that the
    chain holds what the simulation predicted. It must print
    `Post-conditions hold on the deployed contracts`.
+
+   Run it from the build that deployed. One post-condition compares the factory's proxy code with
+   this build's, and a build from a checkout laid out differently fails it with
+   `the factory's proxy code is not this repository's ERC1967Proxy` though the factory is right.
 
    ```bash
    export DEPLOYER=<deployer address>
@@ -270,15 +282,17 @@ Then check on the explorer:
 
 ## Rollback
 
-- **Replace the factory.** The admin can call `setBoundTarget` on the controller for both
-  legal-body selectors and both release selectors, naming a replacement factory owned by the same
-  controller. The executor's
-  grants stay; from that transaction on, the executor reaches only the replacement. Bodies created
-  by the old factory keep their status, their pointer and their guardian's veto and dissolve, and
-  an amendment already scheduled on one still executes. The executor can no longer schedule new
-  amendments on them, so a factory replacement is a migration notice to every guardian. A guardian
-  can still move such a body to a version the old factory already lists; publishing a further
-  version there needs `publishVersion` pinned back to the old factory for that ceremony.
+- **Replace the factory.** The replacement is a fresh run of `DeployMinimal.s.sol`, following this
+  runbook from the top: a new controller, a new factory and a new version 1, each checked by the
+  script before it reports success. The backend then names the new controller, its deployment
+  transaction and block, and the new factory. The old controller and the old factory are not
+  touched. Bodies created by the old factory keep their status, their pointer and their
+  guardian's veto and dissolve, and an amendment already scheduled on one still executes. The
+  backend serves one controller, so it schedules no new amendment on them: a factory replacement
+  is a migration notice to every guardian. A guardian can still move such a body to a version the
+  old factory already lists. On the old controller, `publishVersion(address)` and
+  `withdrawVersion(uint256)` stay pinned to the old factory, so a version can still be published
+  or withdrawn there with the same ceremony.
 - **Re-key a role.** The admin can revoke and grant the selector roles, and hand the admin role
   over after the admin delay.
 - **Nothing else is reversible.** The implementation, the factory's registry and its version 1,
