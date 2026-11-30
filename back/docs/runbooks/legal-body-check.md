@@ -72,6 +72,7 @@ address's own 15-second memo of `legalBody: false` has passed.
 
 ```bash
 curl -s https://api.novicorpus.com/legal-bodies/by-agent/<agentId> | jq '.legalBody, .standing, .statement.message.bindingState'
+curl -s https://api.novicorpus.com/legal-bodies/by-agent/<agentId> | jq '.charter.status, .charter.grants[0].state'
 ```
 
 ## The agent's own wallet at the link
@@ -227,6 +228,16 @@ the `www/backend` hop. Then run the acceptance legs.
 - `legal_body_statement_throttled`: the by-agent route's throttle line, `{"bucket"}`, at most once per 60 s.
 - `legal_body_statement_db_failed`: `{"errorName"}`, a database read of the statement failed: the 503 of the by-agent
   route, or of the address route's Minimal branch (the full-product resolver's own 503 writes no line).
+- `legal_body_charter_published`: `{"legalBodyId"}`, once per text of a legal body: the first answer that showed its
+  Charter wrote when the record first showed it.
+- `legal_body_charter_unavailable`: `{"level":"error","legalBodyId","reason":"row_incomplete"|"version_unknown"|"rows_unknown"}`,
+  the `charter` block read `unavailable` and the statement was served beside it. An operator looks at the stored
+  agreement of that body. A stored file that no longer checks writes `legal_body_agreement_unverifiable` instead, and
+  a grant that does not check `legal_body_grant_unverifiable`; the block reads `unavailable` either way.
+- `legal_body_charter_text_throttled`: the Charter text route's throttle line
+  (`GET /legal-bodies/by-agent/:agentId/charter`), `{"bucket":"client"|"shared"}`, at most once per 60 s.
+- `legal_body_charter_text_db_failed`: `{"errorName"}`, a database read or write failed while the Charter text route
+  answered: its 503. In the two lookups, the same failure is `legal_body_statement_db_failed`.
 - The seller logs nothing per request. It warns ONCE at boot (`console.warn`, same unit log) when
   `legal-bodies-only` has no `agentkit` config or no resolver: "every request is refused 503", and it is.
 

@@ -3,7 +3,7 @@ title: "Legal-body statements"
 description: "The signed statement about an agent's legal body: how to ask for it and how to verify it."
 section: "minimal-novi"
 register: "technical"
-reviewed: 2026-11-06
+reviewed: 2026-11-30
 network: arc-testnet
 ---
 
@@ -193,6 +193,160 @@ Both routes share the same rate limits, one per client and one for all callers t
 ### The transparency list
 
 On a deployment that serves statements, the API's `GET /transparency` also lists, under `legalBodies`, each linked legal body whose statement would read `active`, with its name, its filing number and `links.statement`. `stats.legalBodies` counts them. When the chain could not be read, the list is empty and `legalBodiesAvailable` is `false`. The list is not signed and can be up to about half a minute old; a body linked moments ago is listed once the binding check has recorded the link. Follow `links.statement` for a signed, current answer.
+
+## The Charter and its grant
+
+Each answer with a statement, on either route, also carries `charter`, after the statement. It is **not signed**: it says where the Legal Body Charter of the stated legal body stands in this record. It is read from the statement's own facts, at the statement's moment, with no chain read of its own. Beside `statement: null`, `charter` is `null`. An answer with no `charter` key comes from a deployment that serves no Charter record.
+
+### Where the Charter stands
+
+The legal body was not created under a Charter: its agreement sets out no grant.
+
+```json
+"charter": { "status": "no_charter", "asOf": …, "note": "…" }
+```
+
+The legal body has a Charter, and this record does not show it now:
+
+```json
+"charter": { "status": "not_published", "asOf": …, "firstPublishedAt": …, "note": "…" }
+```
+
+The Charter names the company, so its text is shown only while the statement beside it shows the company's `legalName`. `firstPublishedAt` is when this record first showed the text, or `null` if it never did; `note` says which.
+
+This record cannot show the Charter right now: something it holds for this legal body could not be read, or no longer checks. The statement beside it is served as before.
+
+```json
+"charter": { "status": "unavailable", "asOf": …, "note": "…" }
+```
+
+This record shows the Charter:
+
+```json
+"charter": {
+  "status": "published",
+  "asOf": …,
+  "publishedAt": …,
+  "legalBodyCreatedAt": …,
+  "text": { "id": "…", "version": "…", "status": "…", "manifestHash": "0x…", "url": "https://…/legal-bodies/by-agent/…/charter" },
+  "grants": [
+    {
+      "number": …,
+      "version": …,
+      "digest": "0x…",
+      "wording": "…",
+      "state": "in_force",
+      "stateNote": null,
+      "publishedAt": …,
+      "choices": { … },
+      "limits": { "acts.provideServices": "declared", …, "endsOn": "declared" },
+      "limitsNote": "…",
+      "canonical": "…",
+      "scheduleA": "…"
+    }
+  ],
+  "agentKey": { "state": "separate", "address": "0x…", "readAtBlock": "…", "note": null },
+  "actForm": { "status": "not_published", "url": null, "note": "…" }
+}
+```
+
+`legalBodyCreatedAt` is when the legal body was created, in unix seconds. `text.id`, `text.version` and `text.status` are the manifest's `terms.textId`, `terms.textVersion` and `terms.textStatus`. `text.manifestHash` is the hash frozen when the legal body was created, the statement's `oaManifestHash`, and `text.url` is where the text is served: see [How to check the text](#how-to-check-the-text).
+
+### What you may rely on
+
+* A grant reads `in_force` only while the statement beside it reads `active`, and only until its last day is over.
+* `asOf` is the statement's `issuedAt`, as a number of unix seconds.
+* `publishedAt` is when this record first showed this text, in unix seconds. It does not move: every later answer gives the same time, also after a while in which the text was not shown.
+* Read a `status` or a `state` you do not know as not in force.
+
+### The grant
+
+`grants` is a list, and this record serves one grant in it.
+
+| Key | What it holds |
+| --- | --- |
+| `number`, `version` | The grant's number and version. |
+| `digest` | keccak256 of `canonical`. |
+| `wording` | The id of the wording its Schedule A is written in. |
+| `state`, `stateNote` | `state` is one of the three below. `stateNote` is `null` for `in_force`, and a sentence otherwise. |
+| `publishedAt` | The block's `publishedAt`. |
+| `choices` | The grant's choices, as `canonical` holds them. `choices.endsOn` is the grant's last day (UTC, `YYYY-MM-DD`), or `null`. |
+| `limits`, `limitsNote` | See [Every limit is declared](#every-limit-is-declared). |
+| `canonical` | The grant in RFC 8785 JSON: the text `digest` is taken over. |
+| `scheduleA` | The grant's Schedule A, word for word as the text of the Charter holds it. |
+
+| `state` | When |
+| --- | --- |
+| `in_force` | The statement beside it reads `active`, and the grant's last day is not over. |
+| `standing_not_active` | The statement's `standing` is not `active`, and the grant's last day is not over. |
+| `ended` | The grant's last day (`choices.endsOn`, UTC) is over, whatever the standing. A grant whose `endsOn` is `null` never reads `ended`. |
+
+### Every limit is declared
+
+`limits` holds one key for each line of the grant, in this order: `acts.<name>` for each of the seven keys of `choices.acts`, `heavyActs.<name>` for each of the four keys of `choices.heavyActs`, then `counterparties` and `endsOn`. Every value is `"declared"`, the only value a limit takes. `limitsNote` is served as:
+
+> Every limit in this grant is declared (section 5.5): nothing of Novi Corpus's stops the agent from exceeding it.
+
+### The agent's key
+
+`agentKey` is read from the statement's `agentWallet`, and `readAtBlock` is the statement's `observedAtBlock`. `agentKey.address` is given only when the identity registry names a wallet for the agent that is not the Guardian's:
+
+| `state` | `address` | When |
+| --- | --- | --- |
+| `separate` | the wallet | The registry names a wallet that is neither the zero address nor the Guardian Wallet. |
+| `none` | `null` | The registry names no wallet for the agent. |
+| `same_as_guardian` | `null` | The wallet the registry names is the Guardian Wallet, in any letter case. |
+
+`note` is `null` for `separate`, and a sentence otherwise.
+
+### The form of an agent's act
+
+`actForm` reads `{ "status": "not_published", "url": null, "note": "…" }`: the form of an agent's signed act is not published yet, and the block says so in its `note`.
+
+### How to check the text
+
+While the block reads `published`, the text of the Charter is served at its `text.url`, as the two files this record stores for it:
+
+```text
+GET /legal-bodies/by-agent/<agentId>/charter
+```
+
+```json
+{
+  "agentId": "…",
+  "publicId": "…",
+  "asOf": …,
+  "publishedAt": …,
+  "manifestHash": "0x…",
+  "manifest": "…",
+  "termsDoc": "…",
+  "textId": "…",
+  "textVersion": "…",
+  "textStatus": "…",
+  "notice": "…"
+}
+```
+
+`asOf` and `publishedAt` are the block's. `textId`, `textVersion` and `textStatus` are its `text.id`, `text.version` and `text.status`. `notice` is the line of `termsDoc` that starts with `Notice: ` before its first section, or `null`. Each request is answered from a statement made for it, so this route serves the text exactly when a fresh answer of the lookup by agent carries a `published` block.
+
+Hashes are keccak256 over the UTF-8 bytes of the served string, with nothing added or trimmed (`manifest` ends with a newline). With viem: `keccak256(stringToBytes(text))`.
+
+1. Verify the statement (see [How to verify](#how-to-verify)) and read its `message.oaManifestHash`.
+2. `GET /legal-bodies/by-agent/<agentId>/charter`.
+3. The hash of `manifest` must equal `oaManifestHash`. Hash it yourself: never take the answer's `manifestHash` on trust.
+4. `manifest` is JSON: its `terms.hash` must equal the hash of `termsDoc`. The Schedule A of `termsDoc` holds the `scheduleA` of the block's grant, word for word, and with it the grant's `digest`, which is the hash of the grant's `canonical`.
+
+Only a text that passes all four is the one the signed statement commits to, with the grant the block shows.
+
+| Status | Body | When |
+| --- | --- | --- |
+| 400 | `{ "error": "validation_error", "message": "…" }` | The agent id is malformed: the same answer as the lookup by agent. |
+| 404 | `{ "error": "not_published", "message": "This record publishes no Charter for this agent at this time." }` | No legal body Novi states for this agent, or its `charter` does not read `published`. One body for both. |
+| 404 | any | This deployment does not serve the route. |
+| 429 | `{ "error": "rate_limited", "message": "try again in a few seconds" }` | Too many requests: slow down. This route shares the lookups' rate limits and remembers no answer, so every request counts. |
+| 503 | `{ "error": "unavailable", "message": "could not check right now; try again shortly" }` | Novi's own database could not be read or written, or the chain could not be read (where the lookup by agent answers `unknown` with `statement: null`). |
+
+A 200 carries `Cache-Control: public, max-age=15`. Every other answer carries `no-store`.
 
 ## The signed statement
 
