@@ -1963,9 +1963,13 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
   // They act only on an order its guardian placed in the browser: none places an order, or
   // declares a company. An order is not an entity, so an entity-scoped key is refused by all three.
   //
-  // The arguments a domain rule judges are declared `unknown`, as the door reads its body: each
-  // is refused by its own rule, with its own code, rather than by the schema with the schema's
-  // text. Every throw is answered by `legalBodyToolRefusal`.
+  // A required argument that is a string is declared a string, so the published schema names its
+  // type and an agent sends it as one; a wrong type or a missing one is answered by the SDK as a
+  // tool error naming the field. Its value is still judged by the door's own rule, with its own
+  // code (an id that is not a decimal, an address that is zero, an amount that is not whole
+  // millionths). The arguments a door reads whole or as optional are declared `unknown`, as the
+  // door reads its body: each is refused by its own rule, rather than by the schema with the
+  // schema's text. Every throw is answered by `legalBodyToolRefusal`.
   //
   // Where the deployment wires the company's pot, two more, for the agent's own key: what is left
   // of the pot's ceiling (`get_pot`), and a take for that key to send itself (`prepare_pot_take`),
@@ -1984,7 +1988,7 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
         inputSchema: {
           orderId: z.string(),
           agentId: z
-            .unknown()
+            .string()
             .describe("Required: the identity's ERC-8004 id, as a decimal string."),
           ttlSeconds: z
             .unknown()
@@ -1997,7 +2001,7 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
         try {
           return json(
             await linkMessage(orders, tenant, orderId, {
-              agentId: agentId as string,
+              agentId,
               ttlSeconds: ttlSeconds as number | undefined,
             }),
           );
@@ -2018,7 +2022,7 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
             .unknown()
             .describe("Required: typedData.message, exactly as get_link_message served it."),
           signature: z
-            .unknown()
+            .string()
             .describe("Required: the identity owner's signature of typedData, as 0x-prefixed hex."),
         },
       },
@@ -2110,10 +2114,10 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
           inputSchema: {
             orderId: z.string(),
             to: z
-              .unknown()
+              .string()
               .describe("Required: who is paid, as an address: the agent's own or a payee's."),
             amountUnits: z
-              .unknown()
+              .string()
               .describe("Required: the amount in millionths of a USDC, as a decimal string."),
           },
         },

@@ -774,6 +774,16 @@ describe("what an answer may carry", () => {
     expect(inputs("get_link_message")).toEqual(["agentId", "orderId", "ttlSeconds"]);
     expect(inputs("submit_link")).toEqual(["message", "orderId", "signature"]);
     expect(inputs("get_binding")).toEqual(["orderId"]);
+    // A required string is published as one, so an agent sends the id and the signature as text.
+    const schemaOf = (name: string) =>
+      byName.get(name)?.inputSchema as
+        | { properties?: Record<string, { type?: string }>; required?: string[] }
+        | undefined;
+    expect(schemaOf("get_link_message")?.properties?.agentId?.type).toBe("string");
+    expect(schemaOf("get_link_message")?.required?.sort()).toEqual(["agentId", "orderId"]);
+    expect(schemaOf("get_link_message")?.properties?.ttlSeconds?.type).toBeUndefined();
+    expect(schemaOf("submit_link")?.properties?.signature?.type).toBe("string");
+    expect(schemaOf("submit_link")?.required?.sort()).toEqual(["orderId", "signature"]);
   });
 });
 
@@ -907,8 +917,9 @@ describe("the pot's two tools: get_pot and prepare_pot_take", () => {
       callTool(w, key, "prepare_pot_take", { orderId: row.legalBodyId, ...args });
     for (const args of [
       { to: P, amountUnits: "1.5" },
-      { to: P, amountUnits: 1_000_000 },
-      { to: P },
+      { to: P, amountUnits: "0" },
+      { to: P, amountUnits: "01" },
+      { to: "0x1234", amountUnits: "1" },
       { to: zeroAddress, amountUnits: "1" },
     ])
       expect(await take(args), JSON.stringify(args)).toEqual(answerFor("pot_take_invalid"));
@@ -936,6 +947,35 @@ describe("the pot's two tools: get_pot and prepare_pot_take", () => {
     expect((await callTool(w, key, "get_pot", { orderId: row.legalBodyId })).body).toMatchObject({
       state: "stopped",
     });
+  });
+
+  test("prepare_pot_take declares its address and amount strings: a number or a missing one is answered by the schema, naming the field, before any read or write", async () => {
+    const w = potWorld();
+    const row = withPot(w);
+    const key = keyOf(w, G);
+    potChain.port.readPot.mockClear();
+    const before = potSnapshot(w);
+    for (const [args, field] of [
+      [{ to: P, amountUnits: 1_000_000 }, "amountUnits"],
+      [{ to: P }, "amountUnits"],
+      [{ amountUnits: "1" }, "to"],
+    ] as const) {
+      const out = await callTool(w, key, "prepare_pot_take", { orderId: row.legalBodyId, ...args });
+      expect(out.isError, JSON.stringify(args)).toBe(true);
+      expect(out.text, JSON.stringify(args)).toContain(field);
+      expect(out.text, JSON.stringify(args)).toMatch(/"expected": "string"/);
+      // Not one of the door's codes: the schema answered before the tool ran.
+      expect(out.body?.code, JSON.stringify(args)).toBeUndefined();
+    }
+    expectNoPotRead();
+    expect(potSnapshot(w)).toEqual(before);
+    // The same take with the amount as a decimal string is prepared.
+    const ok = await callTool(w, key, "prepare_pot_take", {
+      orderId: row.legalBodyId,
+      to: P,
+      amountUnits: "1000000",
+    });
+    expect(ok.isError).toBe(false);
   });
 
   test("while the pot is not offered, both answer pot_not_offered before the real-human check, the token and any read", async () => {
@@ -1084,5 +1124,12 @@ describe("the pot's two tools: get_pot and prepare_pot_take", () => {
       Object.keys(byName.get(name)?.inputSchema.properties ?? {}).sort();
     expect(inputs("get_pot")).toEqual(["orderId"]);
     expect(inputs("prepare_pot_take")).toEqual(["amountUnits", "orderId", "to"]);
+    // Both published as strings and required, so an agent sends the amount as a decimal string.
+    const take = byName.get("prepare_pot_take")?.inputSchema as
+      | { properties?: Record<string, { type?: string }>; required?: string[] }
+      | undefined;
+    expect(take?.properties?.to?.type).toBe("string");
+    expect(take?.properties?.amountUnits?.type).toBe("string");
+    expect(take?.required?.sort()).toEqual(["amountUnits", "orderId", "to"]);
   });
 });
