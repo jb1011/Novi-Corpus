@@ -83,7 +83,12 @@ vi.mock("@/lib/api/legalBodyHooks", async (importOriginal) => ({
   },
   usePotRawQuery: (_chainId: number, pot: string | null, agentWallet: string | null) => {
     calls.rawQueries.push({ pot, agentWallet });
-    return settled(calls.raw, calls.rawError ? { isError: true, isPending: false } : {});
+    return settled(
+      pot === null || agentWallet === null || calls.raw === undefined
+        ? undefined
+        : { pot, agentWallet, raw: calls.raw, readAt: Date.parse("2026-11-20T12:00:00Z") },
+      calls.rawError ? { isError: true, isPending: false } : {},
+    );
   },
   useAllowedWrite: () => () => {
     calls.allowedWrites += 1;

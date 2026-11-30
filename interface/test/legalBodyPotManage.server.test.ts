@@ -35,6 +35,9 @@ const calls = vi.hoisted(() => ({
   pot: undefined as unknown,
   grant: undefined as unknown,
   raw: undefined as unknown,
+  /** When set, the raw query's data as it stands (a read made for another key, kept while the
+   *  next one loads); else `raw` read for the pot and the key the page asks. */
+  rawRead: undefined as unknown,
   grantError: false,
 }));
 
@@ -68,7 +71,14 @@ vi.mock("@/lib/api/legalBodyHooks", async (importOriginal) => ({
     calls.grantQueries.push(enabled);
     return settled(calls.grant, calls.grantError ? { isError: true, isPending: false } : {});
   },
-  usePotRawQuery: () => settled(calls.raw),
+  usePotRawQuery: (_chainId: number, pot: string | null, agentWallet: string | null) =>
+    settled(
+      calls.rawRead !== undefined
+        ? calls.rawRead
+        : pot === null || agentWallet === null || calls.raw === undefined
+          ? undefined
+          : { pot, agentWallet, raw: calls.raw, readAt: Date.parse("2026-11-20T12:00:00Z") },
+    ),
   useAllowedWrite: () => () => {
     calls.allowedWrites += 1;
     throw new Error("not in this test");
@@ -139,6 +149,8 @@ const FACTORY = "0x069f4ADEabcBEd3ffFe2cB6Aaf9e7a66E8731456" as const;
 const G = "0x15D4EE6F84b6bf8ceE5A24cCb19FDF8257c22b0A" as const;
 const A = "0x2dDcf8da463526614b9FA5E87Db259a3Bf06667C" as const;
 const P = "0xE886e729CC5C43bE28642827C4e72e660A83C7E8" as const;
+/** A key the registry names since the card was read. */
+const Q = "0x52F78065c3dA03f92132a2Bd3fb51AEac4eFFaB9" as const;
 /** V3 with salt nonce 1: G, A, USDC, 50 USDC in each thirty-day period. */
 const V3_POT = "0x4A13bC20E8596009CA37B897Aaf654C5e0b8e87D" as const;
 const CHAIN = 5042002;
@@ -340,6 +352,7 @@ beforeEach(() => {
   calls.pot = { pot: NOTED };
   calls.grant = GRANT;
   calls.raw = HEALTHY;
+  calls.rawRead = undefined;
   calls.grantError = false;
 });
 
@@ -489,6 +502,29 @@ describe("the done page", () => {
     expect(t).toContain(POT.changeTitle);
     expect(button(m, POT.stopSend)).not.toBeNull();
     expect(button(m, POT.cardTitle)).toBeNull();
+    nothingSent();
+  });
+
+  test("a key named since, while it is read: the card stays, drawn from the last read against the key it was read for; a read of another pot is never drawn", () => {
+    // The registry now names Q; the query still holds the read made for A, kept while Q's loads.
+    calls.byAgent = naming(Q);
+    calls.rawRead = {
+      pot: V3_POT,
+      agentWallet: A,
+      raw: HEALTHY,
+      readAt: Date.parse("2026-11-20T12:00:00Z"),
+    };
+    const kept = text(renderToString(createElement(DoneStep, { kit: kit() })));
+    expect(kept).toContain(POT.changeTitle);
+    expect(kept).toContain(fillCopy(POT.shownAgent, { address: A }));
+    expect(kept).not.toContain(fillCopy(POT.shownAgent, { address: Q }));
+    expect(kept).not.toContain(POT.checking);
+
+    // A read of another pot is not this pot's: the card waits for its own read.
+    calls.rawRead = { pot: P, agentWallet: A, raw: HEALTHY, readAt: Date.parse("2026-11-20T12:00:00Z") };
+    const other = text(renderToString(createElement(DoneStep, { kit: kit() })));
+    expect(other).toContain(POT.checking);
+    expect(other).not.toContain(POT.changeTitle);
     nothingSent();
   });
 });

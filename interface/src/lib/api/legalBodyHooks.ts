@@ -13,15 +13,21 @@
  * makes about time, the poll interval and whether the orders list is asked again after a failure,
  * are `orderPollInterval`'s and `retryRead`'s, pure functions with tests.
  */
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  queryOptions,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useCallback } from "react";
 import { useConfig, usePublicClient, useWriteContract } from "wagmi";
 import { getConnection } from "wagmi/actions";
 import { arcTestnet } from "@/lib/chain";
 import { sendAllowedCall, type CallContext, type WriteRequest } from "@/lib/legalBody/chain";
 import { orderPollInterval, retryRead } from "@/lib/legalBody/polling";
-import { potAddresses } from "@/lib/legalBody/safePot";
-import { readPotRaw } from "@/lib/legalBody/safePotRules";
+import { type PotAddresses, potAddresses } from "@/lib/legalBody/safePot";
+import { type PotRaw, readPotRaw } from "@/lib/legalBody/safePotRules";
 import { getTransparency } from "./client";
 import { useAuthToken, usePublicConfigQuery } from "./hooks";
 import { apiKeys } from "./keys";
@@ -321,29 +327,60 @@ export function useReadOrderPotNow(id: string) {
   }, [queryClient, token, id]);
 }
 
+/** One read of a pot's raw facts, saying what it was read for and when: a card drawn from it judges
+ *  the facts against the key they were read for, never against a key named since. */
+export type PotRawRead = {
+  pot: Address;
+  agentWallet: Address;
+  raw: PotRaw;
+  /** When the read was answered, in milliseconds since the epoch. */
+  readAt: number;
+};
+
 /**
- * A pot's raw facts, as one block answered them (`readPotRaw`), through the public client of
- * `chainId`: the noted pot read for the record's agent wallet. One query keyed by the chain and
- * the two addresses; nothing is read until both are given and the chain has the pot's table. Read
- * once as the done page shows it, and again only when a screen asks after a transaction: never
- * retried, never polled, never read again on focus or on reconnect. A failed read is the query's
- * error, never an answer.
+ * The raw pot query's options, pure so they can be tested on their own: one query keyed by the
+ * chain and the two addresses; nothing is read until both are given and the chain has the pot's
+ * table. Never retried, never read again on focus or on reconnect. While the next read loads (a key
+ * named since, after a transaction), the last read stays as the query's data
+ * (`keepPreviousData`), so a card drawn from it stays where it is, with what it says, instead of
+ * leaving the page and coming back empty; its data says what it was read for.
  */
-export function usePotRawQuery(chainId: number, pot: Address | null, agentWallet: Address | null) {
-  const client = usePublicClient({ chainId });
-  const addresses = potAddresses(chainId);
-  return useQuery({
+export function potRawQueryOptions(p: {
+  chainId: number;
+  pot: Address | null;
+  agentWallet: Address | null;
+  client: Parameters<typeof readPotRaw>[0] | undefined;
+  addresses: PotAddresses | null;
+}) {
+  const { chainId, pot, agentWallet, client, addresses } = p;
+  return queryOptions({
     queryKey: apiKeys.potRaw(chainId, pot ?? "", agentWallet ?? ""),
-    queryFn: () => {
+    queryFn: async (): Promise<PotRawRead> => {
       if (!client || addresses === null || pot === null || agentWallet === null)
         throw new Error("no pot to read");
-      return readPotRaw(client, addresses, { pot, agentWallet });
+      const raw = await readPotRaw(client, addresses, { pot, agentWallet });
+      return { pot, agentWallet, raw, readAt: Date.now() };
     },
     enabled: !!client && addresses !== null && pot !== null && agentWallet !== null,
     retry: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
+    placeholderData: keepPreviousData,
   });
+}
+
+/**
+ * A pot's raw facts, as one block answered them (`readPotRaw`), through the public client of
+ * `chainId`: the noted pot read for the record's agent wallet (`potRawQueryOptions`). Read once as
+ * the done page shows it, and again only when a screen asks after a transaction: never retried,
+ * never polled, never read again on focus or on reconnect. A failed read is the query's error,
+ * never an answer.
+ */
+export function usePotRawQuery(chainId: number, pot: Address | null, agentWallet: Address | null) {
+  const client = usePublicClient({ chainId });
+  return useQuery(
+    potRawQueryOptions({ chainId, pot, agentWallet, client, addresses: potAddresses(chainId) }),
+  );
 }
 
 /** The guardian's note of the pot, before its setup transaction. The answer is the noted pot as the

@@ -13,7 +13,7 @@ import {
 import { formatDate } from "@/lib/format";
 import { doneWalletCard, type DoneWalletCard } from "@/lib/legalBody/agentWalletStep";
 import { LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
-import { isFormedCompany } from "@/lib/legalBody/flow";
+import { isFormedCompany, sameAddress } from "@/lib/legalBody/flow";
 import { noticeSentence } from "@/lib/legalBody/notice";
 import { potAddresses } from "@/lib/legalBody/safePot";
 import { potCeilingCapFromGrant, potReading } from "@/lib/legalBody/safePotRules";
@@ -233,10 +233,20 @@ function DonePot({
   const [open, setOpen] = useState(false);
   const lock = usePotCardLock();
 
-  const raw = rawPot !== null ? rawQuery.data : undefined;
+  // The last read while it is of this pot: while a key named since is read, the read before it
+  // stays (the query keeps it), and the card is drawn from it against the key it was read for, so
+  // the card stays where it is, with what it says, until the next read lands.
+  const rawRead =
+    rawPot !== null && rawQuery.data !== undefined && sameAddress(rawQuery.data.pot, rawPot)
+      ? rawQuery.data
+      : undefined;
   const reading =
-    raw !== undefined && a !== null && rawKey !== null
-      ? potReading(raw, { addresses: a, guardian: order.guardian, agentWallet: rawKey })
+    rawRead !== undefined && a !== null
+      ? potReading(rawRead.raw, {
+          addresses: a,
+          guardian: order.guardian,
+          agentWallet: rawRead.agentWallet,
+        })
       : null;
   const cap =
     grantQuery.data !== undefined
@@ -274,23 +284,23 @@ function DonePot({
   // Ruling R33: the exit card, once the pot reads as the guardian's alone with something to offer.
   if (exitAt !== null) {
     const offers =
-      raw !== undefined && reading !== null && noted
-        ? potExitOffers(raw, reading, {
+      rawRead !== undefined && reading !== null && noted
+        ? potExitOffers(rawRead.raw, reading, {
             chainId: config.chainId,
             guardian: order.guardian,
             onRecord: noted.onRecord === true,
           })
         : null;
-    if (offers !== null && raw !== undefined && reading !== null && noted)
+    if (offers !== null && rawRead !== undefined && reading !== null && noted)
       return (
         <PotManage
           kit={kit}
           order={order}
           noted={noted}
-          agentWallet={exitAt.agentWallet}
-          raw={raw}
+          agentWallet={rawRead.agentWallet}
+          raw={rawRead.raw}
           reading={reading}
-          nowSeconds={Math.floor(rawQuery.dataUpdatedAt / 1000)}
+          nowSeconds={Math.floor(rawRead.readAt / 1000)}
           lock={lock}
           onChanged={reread}
           exit={offers}
@@ -323,7 +333,14 @@ function DonePot({
       <PotStep kit={kit} order={order} agentWallet={wallet} onCreated={reread} />
     </Card>
   );
-  if (!failed && card === "manage" && reading !== null && raw !== undefined && noted && wallet !== null)
+  if (
+    !failed &&
+    card === "manage" &&
+    reading !== null &&
+    rawRead !== undefined &&
+    noted &&
+    wallet !== null
+  )
     return (
       <>
         {step}
@@ -331,11 +348,13 @@ function DonePot({
           kit={kit}
           order={order}
           noted={noted}
-          agentWallet={wallet}
-          raw={raw}
+          // The key the read was made for: until a key named since is read, the card says the one
+          // its facts are about.
+          agentWallet={rawRead.agentWallet}
+          raw={rawRead.raw}
           reading={reading}
           // The time the pot was read: what is left is said of the period it was read in.
-          nowSeconds={Math.floor(rawQuery.dataUpdatedAt / 1000)}
+          nowSeconds={Math.floor(rawRead.readAt / 1000)}
           lock={lock}
           onChanged={reread}
         />
