@@ -16,10 +16,17 @@ import {
  * The requests are pinned to Stripe's documented REST shape, and the tests pin them byte for byte:
  *
  * - Form-encoded bodies, bearer auth with the restricted key. **No `Stripe-Version` header**: the
- *   account's default version applies, the one the dashboard's verification flow was made under.
- * - A create sends `verification_flow`, `client_reference_id` and `return_url` and nothing else:
- *   the flow carries every setting (document types, selfie), so no `type`, `options`, `metadata`
- *   or `provided_details` can disagree with it. Its `Idempotency-Key` is the caller's.
+ *   account's default API version applies.
+ * - A create sends `type=document`, the document settings of `DOCUMENT_CHECK`, `client_reference_id`
+ *   and `return_url`, and nothing else (no `metadata`, no `provided_details`). It never names a
+ *   dashboard verification flow: a session made from one is sent to the flow's own Return URL
+ *   (or nowhere, when that is blank), never to ours, so the person would not come back to the page
+ *   they started from (seen in test mode, 27 and 29 November 2026); and a flow's settings cannot be
+ *   read through the API. Its `Idempotency-Key` is the caller's.
+ * - The create's answer echoes the settings, and the client compares them with `DOCUMENT_CHECK`
+ *   (`settingsMismatch`, the first field that differs): a session that would check less than we
+ *   asked, or more, or other, is reported, never thrown, since it already exists at Stripe and the
+ *   caller cancels it.
  * - A read expands the verified outputs (which Stripe includes only through an expand, ruling
  *   R19) and the last verification report, and the birth date when asked (ruling R3: Stripe
  *   serves the birth date only under the "recent detailed verification results" permission and
@@ -64,14 +71,36 @@ const EXPAND_WITHOUT_DOB = "?expand[]=verified_outputs&expand[]=last_verificatio
 const STRIPE_CODE = /^[a-z][a-z0-9_]{0,99}$/;
 const STRIPE_REQUEST_ID = /^req_[A-Za-z0-9]{1,100}$/;
 
+/**
+ * What every session checks, sent with each create and compared with Stripe's answer: one of the
+ * three documents a guardian may show, captured live by the camera (no upload), with a live selfie
+ * matched to its photo, and no ID number asked for. The operator's dashboard flow is kept to the
+ * same settings (the runbook).
+ */
+export const DOCUMENT_CHECK = {
+  allowedTypes: ["passport", "id_card", "driving_license"],
+  requireLiveCapture: true,
+  requireMatchingSelfie: true,
+  requireIdNumber: false,
+} as const;
+
+/** What a create answers: the session, and how its settings compare with `DOCUMENT_CHECK`. */
+export interface CreatedSession {
+  providerRef: string;
+  url: string;
+  livemode: boolean;
+  /** Null when the answer's settings are `DOCUMENT_CHECK`'s; else the first field that differs,
+   *  `type` or `options.document[.<setting>]`. Never a value. */
+  settingsMismatch: string | null;
+}
+
 /** The provider seam the identity session service calls. Tests fake it; production is Stripe. */
 export interface IdentityProviderClient {
   createSession(input: {
-    flowId: string;
     clientReferenceId: string;
     returnUrl: string;
     idempotencyKey: string;
-  }): Promise<{ providerRef: string; url: string; livemode: boolean }>;
+  }): Promise<CreatedSession>;
   /** `withDob: true` expands `verified_outputs`, `verified_outputs.dob` and
    *  `last_verification_report`; `withDob: false` expands `verified_outputs` and the report, never
    *  the birth date (rulings R3, R19). */
@@ -152,13 +181,19 @@ export class StripeIdentityClient implements IdentityProviderClient {
   }
 
   async createSession(input: {
-    flowId: string;
     clientReferenceId: string;
     returnUrl: string;
     idempotencyKey: string;
-  }): Promise<{ providerRef: string; url: string; livemode: boolean }> {
+  }): Promise<CreatedSession> {
     const body = new URLSearchParams([
-      ["verification_flow", input.flowId],
+      ["type", "document"],
+      ...DOCUMENT_CHECK.allowedTypes.map((t, i): [string, string] => [
+        `options[document][allowed_types][${i}]`,
+        t,
+      ]),
+      ["options[document][require_live_capture]", String(DOCUMENT_CHECK.requireLiveCapture)],
+      ["options[document][require_matching_selfie]", String(DOCUMENT_CHECK.requireMatchingSelfie)],
+      ["options[document][require_id_number]", String(DOCUMENT_CHECK.requireIdNumber)],
       ["client_reference_id", input.clientReferenceId],
       ["return_url", input.returnUrl],
     ]).toString();
@@ -166,12 +201,18 @@ export class StripeIdentityClient implements IdentityProviderClient {
       body,
       idempotencyKey: input.idempotencyKey,
     });
-    const s = sessionOf("create", answer);
+    const json = jsonOf("create", answer);
+    const s = sessionFrom("create", answer, json);
     if (s.url === null)
       throw new StripeUnavailable(answer.status, "Stripe Identity create: the session has no URL", {
         requestId: answer.requestId,
       });
-    return { providerRef: s.id, url: s.url, livemode: s.livemode };
+    return {
+      providerRef: s.id,
+      url: s.url,
+      livemode: s.livemode,
+      settingsMismatch: settingsMismatchOf(json),
+    };
   }
 
   async retrieveSession(providerRef: string, opts: { withDob: boolean }): Promise<ProviderSession> {
@@ -263,6 +304,11 @@ function sessionUrl(providerRef: string): string {
  * quotes the text it failed on.
  */
 function sessionOf(op: Operation, answer: Answer): ProviderSession {
+  return sessionFrom(op, answer, jsonOf(op, answer));
+}
+
+/** A success's body, parsed; an unreadable one is `StripeUnavailable` (no verdict reached us). */
+function jsonOf(op: Operation, answer: Answer): unknown {
   let json: unknown;
   try {
     json = answer.text === null ? undefined : JSON.parse(answer.text);
@@ -273,6 +319,43 @@ function sessionOf(op: Operation, answer: Answer): ProviderSession {
     throw new StripeUnavailable(answer.status, `Stripe Identity ${op}: the answer is not JSON`, {
       requestId: answer.requestId,
     });
+  return json;
+}
+
+/**
+ * The first field of a create's answer whose setting differs from `DOCUMENT_CHECK`, or null when
+ * none does. The document types compare as a set (Stripe may order them its own way); a setting
+ * Stripe adds that we never sent is not ours to judge; a setting absent differs.
+ */
+function settingsMismatchOf(json: unknown): string | null {
+  const answer = json as { type?: unknown; options?: unknown };
+  if (answer.type !== "document") return "type";
+  const options = answer.options;
+  const document =
+    typeof options === "object" && options !== null
+      ? (options as { document?: unknown }).document
+      : undefined;
+  if (typeof document !== "object" || document === null) return "options.document";
+  const d = document as Record<string, unknown>;
+  const types = d.allowed_types;
+  const wanted: readonly string[] = DOCUMENT_CHECK.allowedTypes;
+  if (
+    !Array.isArray(types) ||
+    types.length !== wanted.length ||
+    !wanted.every((t) => types.includes(t))
+  )
+    return "options.document.allowed_types";
+  if (d.require_live_capture !== DOCUMENT_CHECK.requireLiveCapture)
+    return "options.document.require_live_capture";
+  if (d.require_matching_selfie !== DOCUMENT_CHECK.requireMatchingSelfie)
+    return "options.document.require_matching_selfie";
+  if (d.require_id_number !== DOCUMENT_CHECK.requireIdNumber)
+    return "options.document.require_id_number";
+  return null;
+}
+
+/** A session read from a parsed body: an unreadable field is `StripeUnavailable`. */
+function sessionFrom(op: Operation, answer: Answer, json: unknown): ProviderSession {
   try {
     return parseProviderSession(json);
   } catch (e) {

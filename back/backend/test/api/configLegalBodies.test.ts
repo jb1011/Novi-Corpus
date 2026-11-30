@@ -178,7 +178,6 @@ function identityCheck(environment: "sandbox" | "production" = "sandbox"): Ident
     provider,
     screener: undefined,
     environment,
-    flowId: "vf_test_flow",
     webOrigin: "https://app.example.test",
     limits: { sessionDays: 14, maxPerDay: 3, attemptsPerSession: 3, redactAfterDays: 7 },
     tasks: new TaskTracker("identity_session"),
@@ -321,7 +320,6 @@ describe("/config.legalBodies", () => {
       FORMATION_PII_KEY: Buffer.alloc(32, 7).toString("base64"),
       IDENTITY_NAME_HMAC_KEY: Buffer.alloc(32, 5).toString("hex"),
       STRIPE_IDENTITY_KEY: `rk_test_${"x".repeat(24)}`,
-      STRIPE_IDENTITY_FLOW_ID: `vf_${"x".repeat(24)}`,
       STRIPE_IDENTITY_WEBHOOK_SECRET: `whsec_${"x".repeat(32)}`,
       WEB_ORIGIN: "https://testnet.example.com",
     });

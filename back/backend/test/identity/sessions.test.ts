@@ -63,7 +63,6 @@ const MINUTE = 60_000;
 const T0 = Date.UTC(2026, 10, 20, 12);
 const FINGERPRINT_KEY = Buffer.alloc(32, 5);
 const ORIGIN = "https://testnet.example.com";
-const FLOW = "vf_test_flow";
 
 /** The guardian's typed name, made up, and the document's as the provider extracts it. */
 const TYPED = { firstName: "Ottilie", lastName: "Brandwick" } as const;
@@ -95,6 +94,8 @@ class FakeProvider implements IdentityProviderClient {
   readonly redacted: string[] = [];
   /** The mode the provider's sessions report: a sandbox deployment's by default. */
   livemode = false;
+  /** What the client reports of a create's answer against the settings it sent: none by default. */
+  settingsMismatch: string | null = null;
   /** Errors the next calls throw, in order; then the calls answer. */
   readonly failNext = {
     create: [] as Error[],
@@ -122,7 +123,12 @@ class FakeProvider implements IdentityProviderClient {
       outputs: null,
       report: null,
     });
-    return { providerRef: id, url: this.#freshUrl(), livemode: this.livemode };
+    return {
+      providerRef: id,
+      url: this.#freshUrl(),
+      livemode: this.livemode,
+      settingsMismatch: this.settingsMismatch,
+    };
   }
 
   async retrieveSession(ref: string, opts: { withDob: boolean }): Promise<ProviderSession> {
@@ -285,7 +291,6 @@ function deps(over: Partial<IdentitySessionDeps> = {}): IdentitySessionDeps {
     provider,
     screener,
     environment: "sandbox",
-    flowId: FLOW,
     webOrigin: ORIGIN,
     limits: { sessionDays: 14, maxPerDay: 3, attemptsPerSession: 3, redactAfterDays: 7 },
     tasks: new TaskTracker("identity_session"),
@@ -633,12 +638,11 @@ describe("startSession", () => {
     expect(provider.created[0]?.returnUrl).toBe(`${ORIGIN}/legal-body?identityCheck=returned`);
   });
 
-  test("rule 6: the provider session is created with the flow, our session id as reference and idempotency key, and the return URL on our site", async () => {
+  test("rule 6: the provider session is created with our session id as reference and idempotency key, and the return URL on our site", async () => {
     const s = await started(deps(), GUARDIAN, { ...TYPED, returnPath: "/legal-body/human" });
 
     expect(provider.created).toEqual([
       {
-        flowId: FLOW,
         clientReferenceId: s.sessionId,
         returnUrl: `${ORIGIN}/legal-body/human?identityCheck=returned`,
         idempotencyKey: s.sessionId,
@@ -667,6 +671,47 @@ describe("startSession", () => {
       severity: "CRITICAL",
     });
 
+    expect(repo.list(GUARDIAN)).toEqual([]);
+    expect(sessions.openForTenant(GUARDIAN)).toBeUndefined();
+  });
+
+  test("rule 6: a provider session whose settings differ from those sent is canceled at the provider and refused 503 with a CRITICAL line naming the field; nothing written", async () => {
+    provider.settingsMismatch = "options.document.require_matching_selfie";
+    const e = await refusal(startSession(deps(), GUARDIAN, TYPED));
+    expect([e.code, e.status]).toEqual(["identity_provider_unavailable", 503]);
+    expect(opsLines("identity_provider_settings_mismatch")).toHaveLength(1);
+    expect(opsLines("identity_provider_settings_mismatch")[0]).toMatchObject({
+      level: "error",
+      severity: "CRITICAL",
+      field: "options.document.require_matching_selfie",
+    });
+    // The session Stripe made is canceled: no URL to it ever reaches the person.
+    expect(provider.canceled).toEqual(["vs_test1"]);
+    expect(provider.sessions.get("vs_test1")?.status).toBe("canceled");
+    expect(repo.list(GUARDIAN)).toEqual([]);
+    expect(sessions.openForTenant(GUARDIAN)).toBeUndefined();
+
+    // A cancel that fails is logged and changes nothing in the refusal.
+    provider.failNext.cancel.push(new StripeUnavailable(503, "Stripe Identity cancel: HTTP 503"));
+    const again = await refusal(startSession(deps(), GUARDIAN, TYPED));
+    expect([again.code, again.status]).toEqual(["identity_provider_unavailable", 503]);
+    expect(opsLines("identity_provider_settings_mismatch")).toHaveLength(2);
+    expect(opsLines("identity_session_orphan_not_canceled")).toHaveLength(1);
+    expect(repo.list(GUARDIAN)).toEqual([]);
+
+    // Settings as sent: the start goes through.
+    provider.settingsMismatch = null;
+    const ok = await startSession(deps(), GUARDIAN, TYPED);
+    expect(ok.url).toMatch(/^https:/);
+  });
+
+  test("rule 6: a session in the wrong mode and with other settings is refused on its mode first: one CRITICAL mode line, 503, nothing written", async () => {
+    provider.livemode = true;
+    provider.settingsMismatch = "type";
+    const e = await refusal(startSession(deps(), GUARDIAN, TYPED));
+    expect([e.code, e.status]).toEqual(["identity_provider_unavailable", 503]);
+    expect(opsLines("identity_provider_mode_mismatch")).toHaveLength(1);
+    expect(opsLines("identity_provider_settings_mismatch")).toHaveLength(0);
     expect(repo.list(GUARDIAN)).toEqual([]);
     expect(sessions.openForTenant(GUARDIAN)).toBeUndefined();
   });
@@ -1097,6 +1142,16 @@ describe("syncSession", () => {
         client_reference_id: reference,
         last_error: null,
         redaction: null,
+        // A create echoes the settings it was sent (as Stripe's test mode did, 29 November 2026).
+        type: "document",
+        options: {
+          document: {
+            allowed_types: ["passport", "id_card", "driving_license"],
+            require_id_number: false,
+            require_live_capture: true,
+            require_matching_selfie: true,
+          },
+        },
       };
       if (init?.method === "POST") {
         reference = new URLSearchParams(String(init.body)).get("client_reference_id");
