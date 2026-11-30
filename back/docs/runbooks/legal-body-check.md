@@ -47,7 +47,8 @@ appended (`"direct"` if none; 2000 keys), in front of one process-wide `TokenBuc
 line per 60 s names it. A definitive 200 carries `Cache-Control: public, max-age=15`, matching the 15-second
 per-address memo; `standing: "unknown"`, the 400, the 429 and the 503 carry `no-store`. The 503 —
 `{"error":"unavailable","message":"could not check right now; try again shortly"}` — comes only from the local
-database read; every chain failure is `unknown`, not a throw. A deployment with NO resolver wired never mounts the
+database: a failed read, or for a Minimal legal body (below) a failed write of a Charter's first publication; every
+chain failure is `unknown`, not a throw. A deployment with NO resolver wired never mounts the
 route, so it answers 404 — a fourth non-200, read as `null` by the checker like the other three.
 
 **A Minimal legal body** (one the legal-body factory created for an ERC-8004 agent whose owner brought an existing
@@ -207,6 +208,23 @@ It is optional — unset, the lookup's and the wall's links fall back to `METADA
 challenges for whatever base it advertises. `X402_TRUST_POLICY` stays `open`
 (the demo wall pins its own), and **redeploy the interface too** (Vercel): only that lets `X-NOVI-LEGAL-BODY` survive
 the `www/backend` hop. Then run the acceptance legs.
+
+**After a deploy, and after any move or restore of the API's document store: where each Charter stands.** The
+`charter` block is read from each legal body's stored agreement. Read it for every legal body the transparency
+list names, a few seconds apart, since each read takes one token of the lookup's budgets:
+
+```bash
+curl -s https://api.novicorpus.com/transparency | jq -r '.legalBodies[].links.statement' | while read -r url; do
+  curl -s "$url" | jq -r '[.agentId, .charter.status] | @tsv'; sleep 3
+done
+```
+
+On a deployment that has never served the Charter, every line reads `no_charter`. On one that serves it,
+`published` or `not_published`. A line that reads `unavailable` means the stored agreement or grant of that legal
+body is missing or no longer checks: the API's log names it (`legal_body_agreement_unverifiable`,
+`legal_body_grant_unverifiable` or `legal_body_charter_unavailable`, below) and writes the line again on every
+lookup not served from memory, until the stored file is put right. An empty status beside `statement: null` means
+the chain could not be read: ask again. A legal body the list does not name is read the same way, by its agent id.
 
 ## What to watch — `journalctl -u legalbody-api -f | grep opslog`
 

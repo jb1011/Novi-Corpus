@@ -164,6 +164,8 @@ export const MEMO_MAX_ENTRIES = 1000;
  * route. The 429 is the same whichever budget ran out. In the two lookups the 503 is a failed
  * DATABASE read or write only: a chain that cannot be read is `unknown` there, never a 503. The
  * Charter's text route has no `unknown` answer, and answers a chain it cannot read with this 503.
+ * The pilot's cases routes (`pilotCases.ts`) reuse the 503, for a table they cannot read or a
+ * case they cannot show.
  */
 export const RATE_LIMITED_BODY = {
   error: "rate_limited",

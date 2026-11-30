@@ -212,7 +212,7 @@ The legal body has a Charter, and this record does not show it now:
 "charter": { "status": "not_published", "asOf": …, "firstPublishedAt": …, "note": "…" }
 ```
 
-The Charter names the company, so its text is shown only while the statement beside it shows the company's `legalName`. `firstPublishedAt` is when this record first showed the text, or `null` if it never did; `note` says which. A statement that reads `inactive` shows no `legalName` (its binding is `broken`, or it is revoked), so beside it a Charter is not shown: the block reads `not_published` (or `unavailable`), never a grant with a state.
+The Charter names the company, so its text is shown only while the statement beside it shows the company's `legalName`. `firstPublishedAt` is when this record first showed the text, or `null` if it never did; `note` says which. A statement that reads `inactive` shows no `legalName` (its binding is `broken`, or it is revoked), so beside it a Charter is not shown: for a legal body that has a Charter the block reads `not_published` (or `unavailable`), never a grant with a state.
 
 This record cannot show the Charter right now: something it holds for this legal body could not be read, or no longer checks. The statement beside it is served as before.
 
