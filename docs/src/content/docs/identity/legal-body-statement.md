@@ -196,7 +196,7 @@ On a deployment that serves statements, the API's `GET /transparency` also lists
 
 ## The Charter and its grant
 
-Each answer with a statement, on either route, also carries `charter`, after the statement. It is **not signed**: it says where the Legal Body Charter of the stated legal body stands in this record. It is read from the statement's own facts, at the statement's moment, with no chain read of its own. Beside `statement: null`, `charter` is `null`. An answer with no `charter` key comes from a deployment that serves no Charter record.
+Each answer with a statement, on either route, also carries `charter`, after the statement. It is **not signed**: it says where the Legal Body Charter of the stated legal body stands in this record. It is read from the statement's own facts, at the statement's moment, with no chain read of its own. Beside `statement: null`, `charter` is `null`. An answer that carries a `statement` key and no `charter` key comes from a deployment that serves no Charter record.
 
 ### Where the Charter stands
 
@@ -327,7 +327,7 @@ GET /legal-bodies/by-agent/<agentId>/charter
 }
 ```
 
-`asOf` and `publishedAt` are the block's. `textId`, `textVersion` and `textStatus` are its `text.id`, `text.version` and `text.status`. `notice` is the line of `termsDoc` that starts with `Notice: ` before its first section, or `null`. Each request is answered from a statement made for it, so this route serves the text exactly when a fresh answer of the lookup by agent carries a `published` block.
+`asOf` and `publishedAt` are the block's. `textId`, `textVersion` and `textStatus` are its `text.id`, `text.version` and `text.status`. `notice` is the first line of `termsDoc` that starts with `Notice: ` before its first section, or `null`. Each request is answered from a statement made for it, so this route serves the text exactly when a fresh answer of the lookup by agent carries a `published` block.
 
 Hashes are keccak256 over the UTF-8 bytes of the served string, with nothing added or trimmed (`manifest` ends with a newline). With viem: `keccak256(stringToBytes(text))`.
 
@@ -346,7 +346,7 @@ Only a text that passes all four is the one the signed statement commits to, wit
 | 429 | `{ "error": "rate_limited", "message": "try again in a few seconds" }` | Too many requests: slow down. This route shares the lookups' rate limits and remembers no answer, so every request counts. |
 | 503 | `{ "error": "unavailable", "message": "could not check right now; try again shortly" }` | Novi's own database could not be read or written, or the chain could not be read (where the lookup by agent answers `unknown` with `statement: null`). |
 
-A 200 carries `Cache-Control: public, max-age=15`. Every other answer carries `no-store`.
+A 200 carries `Cache-Control: public, max-age=15`. The 400, the 404 with the body above, the 429 and the 503 carry `no-store`.
 
 ## The signed statement
 

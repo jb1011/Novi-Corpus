@@ -231,7 +231,8 @@ the `www/backend` hop. Then run the acceptance legs.
 - `legal_body_charter_published`: `{"legalBodyId"}`, once per text of a legal body: the first answer that showed its
   Charter wrote when the record first showed it.
 - `legal_body_charter_unavailable`: `{"level":"error","legalBodyId","reason":"row_incomplete"|"version_unknown"|"rows_unknown"}`,
-  the `charter` block read `unavailable` and the statement was served beside it. An operator looks at the stored
+  the `charter` block read `unavailable`: in a lookup, beside the statement served as before; at the Charter text
+  route, which reads the same block, its 404. An operator looks at the stored
   agreement of that body. A stored file that no longer checks writes `legal_body_agreement_unverifiable` instead, and
   a grant that does not check `legal_body_grant_unverifiable`; the block reads `unavailable` either way.
 - `legal_body_charter_text_throttled`: the Charter text route's throttle line
