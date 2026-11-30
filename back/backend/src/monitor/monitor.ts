@@ -118,6 +118,9 @@ export class Monitor {
   /** Bodies seen created on chain: the store's table, plus any sighting the store failed to
    *  write, so a full disk cannot drop a body from the watch for the life of the process. */
   private sightedBodies = new Map<string, SeenLegalBody>();
+  /** Version 1 of each factory's code, by lowercased factory. It is fixed when the factory is
+   *  deployed, so an answer is kept for the life of the process; a failed read is not kept. */
+  private firstVersions = new Map<string, Address>();
   private stopped = false;
   private timer?: NodeJS.Timeout;
 
@@ -235,8 +238,23 @@ export class Monitor {
   /**
    * Run each log through the rules and apply what they return. Returns the legal bodies whose
    * creation the logs recorded, already added to the monitor's own set.
+   *
+   * A rule may ask what else its log's transaction emitted. The answer is drawn from `logs` and
+   * from `alreadyRead`: logs of the same window that were evaluated before, and are not evaluated
+   * again here. A transaction sits in one block, so one window holds all of its logs.
    */
-  private async evaluateLogs(logs: readonly RawLog[], ctx: RuleContext): Promise<SeenLegalBody[]> {
+  private async evaluateLogs(
+    logs: readonly RawLog[],
+    ctx: RuleContext,
+    alreadyRead: readonly RawLog[] = [],
+  ): Promise<SeenLegalBody[]> {
+    const byTransaction = new Map<string, RawLog[]>();
+    for (const l of [...alreadyRead, ...logs]) {
+      const key = l.transactionHash.toLowerCase();
+      const group = byTransaction.get(key);
+      if (group) group.push(l);
+      else byTransaction.set(key, [l]);
+    }
     const created: SeenLegalBody[] = [];
     for (const log of logs) {
       try {
@@ -244,6 +262,8 @@ export class Monitor {
           now: this.now,
           currentPayout: (t) => this.readPayoutAddress(t),
           pendingAmendment: (factory, body) => this.readPendingAmendment(factory, body),
+          sameTransaction: (l) => byTransaction.get(l.transactionHash.toLowerCase()) ?? [l],
+          firstVersion: (factory) => this.readFirstVersion(factory),
         });
         for (const body of outcome.legalBodies ?? []) {
           this.recordLegalBody(body);
@@ -404,11 +424,14 @@ export class Monitor {
           return;
         }
         // Only the new bodies' own logs: the registry query fetchWindow always adds was already
-        // read with the window.
+        // read with the window. The window's first read goes along as context, not to be evaluated
+        // again: it holds the factory's log of each creation, which is what tells the `Upgraded` a
+        // body emits as it is built from one nobody recorded.
         const lowered = new Set(unwatched.map((a) => a.toLowerCase()));
         await this.evaluateLogs(
           late.filter((l) => lowered.has(l.address.toLowerCase())),
           ctx,
+          logs,
         );
         // Later windows of this tick read them with everything else.
         own = uniqueAddresses([...own, ...unwatched]);
@@ -497,6 +520,25 @@ export class Monitor {
         body,
         message: (err as Error).message,
       });
+      return undefined;
+    }
+  }
+
+  private async readFirstVersion(factory: Address): Promise<Address | undefined> {
+    const key = factory.toLowerCase();
+    const known = this.firstVersions.get(key);
+    if (known) return known;
+    try {
+      const first = (await this.deps.rpc.readContract({
+        address: factory,
+        abi: legalBodyFactoryAbi,
+        functionName: "implementation",
+      })) as Address;
+      this.firstVersions.set(key, first);
+      return first;
+    } catch (err) {
+      // Unreadable, not matching: the upgrade rule escalates rather than trusting a guess.
+      this.log("monitor_first_version_read_failed", { factory, message: (err as Error).message });
       return undefined;
     }
   }

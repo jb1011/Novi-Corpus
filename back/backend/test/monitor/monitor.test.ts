@@ -9,7 +9,7 @@ import type {
   MonitoredEntity,
 } from "../../src/monitor/entityLookup";
 import { EntityLookupError } from "../../src/monitor/errors";
-import { WILDCARD_ROLE } from "../../src/monitor/events";
+import { WILDCARD_ROLE, beaconUpgradedEvent } from "../../src/monitor/events";
 import { Monitor, type MonitorConfig, watchedLegalBodyFactories } from "../../src/monitor/monitor";
 import type { LogQuery, MonitorRpc, RawLog } from "../../src/monitor/rpc";
 import { type MonitorStore, SqliteMonitorStore } from "../../src/monitor/store";
@@ -1201,6 +1201,163 @@ describe("legal bodies", () => {
       },
     ]);
     expect(alerts.find((a) => a.rule === "legal_body_amendment_scheduled")?.severity).toBe("WARN");
+  });
+
+  describe("a body that is a proxy", () => {
+    const V1 = "0x1010101010101010101010101010101010101010" as Address;
+    const V2 = "0x2020202020202020202020202020202020202020" as Address;
+    const OUTSIDE = "legal_body_upgraded_outside_factory";
+
+    /** The `Upgraded` a proxy emits when its code is set, in the transaction `tx`. */
+    function upgraded(body: Address, implementation: Address, block: bigint, tx: string): RawLog {
+      return makeLog({
+        abi: [beaconUpgradedEvent],
+        eventName: "Upgraded",
+        args: { implementation },
+        address: body,
+        blockNumber: block,
+        transactionHash: `0x${tx.repeat(32)}`,
+        logIndex: 1,
+      });
+    }
+
+    function factoryUpgraded(body: Address, block: bigint, tx: string): RawLog {
+      return makeLog({
+        abi: legalBodyFactoryAbi,
+        eventName: "LegalBodyUpgraded",
+        args: { legalBody: body, version: 2n, implementation: V2 },
+        address: ADDR.legalBodyFactory,
+        blockNumber: block,
+        transactionHash: `0x${tx.repeat(32)}`,
+        logIndex: 2,
+      });
+    }
+
+    /** Answers `implementation()` on the factory with `first`, and counts the reads. */
+    function firstVersion(first: Address) {
+      const reads: string[] = [];
+      return {
+        reads,
+        read: async (p: Parameters<MonitorRpc["readContract"]>[0]) => {
+          reads.push(`${p.address}.${p.functionName}`);
+          return first;
+        },
+      };
+    }
+
+    test("the Upgraded of a body's creation raises nothing, though the body's logs are read after its factory's", async () => {
+      const first = firstVersion(V1);
+      const rpc = rpcStub({
+        head: 1010n,
+        // `created` is in the transaction e1, and so is the body's own log.
+        logsFor: chain([
+          created(ADDR.legalBodyFactory, 1001n),
+          upgraded(NEW_BODY, V1, 1001n, "e1"),
+        ]),
+        read: first.read,
+      });
+      const { monitor, store, alerts } = watcher({ rpc });
+      await monitor.tick();
+      expect(alerts.map((a) => a.rule)).toEqual(["legal_body_created"]);
+      expect(first.reads).toEqual([`${ADDR.legalBodyFactory}.implementation`]);
+      expect(store.getCursor()).toBe(1010n);
+    });
+
+    test("the same creation raises nothing when the window is read again with the body already watched", async () => {
+      const logs = [created(ADDR.legalBodyFactory, 1001n), upgraded(NEW_BODY, V1, 1001n, "e1")];
+      let failNewBody = true;
+      const serve = chain(logs);
+      const rpc = rpcStub({
+        head: 1010n,
+        logsFor: (q) => {
+          const only =
+            Array.isArray(q.address) && q.address.length === 1 ? q.address[0] : undefined;
+          if (failNewBody && only?.toLowerCase() === NEW_BODY.toLowerCase())
+            throw new Error("rpc unavailable");
+          return serve(q);
+        },
+        read: firstVersion(V1).read,
+      });
+      const { monitor, store, alerts } = watcher({ rpc });
+      await monitor.tick();
+      expect(store.getCursor()).toBe(999n);
+      failNewBody = false;
+      await monitor.tick();
+      expect(store.getCursor()).toBe(1010n);
+      expect(alerts.map((a) => a.rule)).not.toContain(OUTSIDE);
+    });
+
+    test("a body created on code that is not its factory's version 1 pages", async () => {
+      const rpc = rpcStub({
+        head: 1010n,
+        logsFor: chain([
+          created(ADDR.legalBodyFactory, 1001n),
+          upgraded(NEW_BODY, V2, 1001n, "e1"),
+        ]),
+        read: firstVersion(V1).read,
+      });
+      const { monitor, alerts } = watcher({ rpc });
+      await monitor.tick();
+      expect(alerts.find((a) => a.rule === OUTSIDE)?.severity).toBe("CRITICAL");
+    });
+
+    test("an upgrade its factory recorded leaves one INFO record and no page", async () => {
+      const rpc = rpcStub({
+        head: 1010n,
+        logsFor: chain([
+          factoryUpgraded(ADDR.body, 1004n, "e3"),
+          upgraded(ADDR.body, V2, 1004n, "e3"),
+        ]),
+      });
+      const { monitor, alerts } = watcher({ rpc, recorded: [RECORDED] });
+      await monitor.tick();
+      expect(alerts.map((a) => `${a.severity} ${a.rule}`)).toEqual(["INFO legal_body_upgraded"]);
+    });
+
+    test("an Upgraded its factory did not record pages", async () => {
+      const rpc = rpcStub({
+        head: 1010n,
+        // The factory recorded an upgrade of this body, in another transaction.
+        logsFor: chain([
+          factoryUpgraded(ADDR.body, 1003n, "e3"),
+          upgraded(ADDR.body, V2, 1004n, "e4"),
+        ]),
+      });
+      const { monitor, alerts } = watcher({ rpc, recorded: [RECORDED] });
+      await monitor.tick();
+      expect(alerts.find((a) => a.rule === OUTSIDE)?.severity).toBe("CRITICAL");
+    });
+
+    test("version 1 of a factory is read once, and a failed read is asked again", async () => {
+      let fail = true;
+      const reads: string[] = [];
+      const second = "0x3030303030303030303030303030303030303030" as Address;
+      const rpc = rpcStub({
+        head: 1010n,
+        logsFor: chain([
+          created(ADDR.legalBodyFactory, 1001n),
+          upgraded(NEW_BODY, V1, 1001n, "e1"),
+          {
+            ...created(ADDR.legalBodyFactory, 1002n, second),
+            transactionHash: `0x${"e5".repeat(32)}`,
+          },
+          upgraded(second, V1, 1002n, "e5"),
+        ]),
+        read: async (p) => {
+          reads.push(p.functionName);
+          if (fail) {
+            fail = false;
+            throw new Error("rpc unavailable");
+          }
+          return V1;
+        },
+      });
+      const { monitor, alerts } = watcher({ rpc });
+      await monitor.tick();
+      // The first body's read failed, so it pages; the second read answers and is kept.
+      expect(alerts.filter((a) => a.rule === OUTSIDE)).toHaveLength(1);
+      expect(reads).toEqual(["implementation", "implementation"]);
+    });
   });
 
   test("a failed legal-body lookup keeps the last known bodies watched", async () => {

@@ -207,6 +207,12 @@ admin with the cold key.
    deployment's addresses.
 7. Clear the key from the shell with `unset OPERATOR_KEY`.
 
+**The backend after a publish.** A publish does not stop the backend. At start it proves what the
+agreement it serves says of version 1, the code every legal body is created on, and that stays
+true whatever is published later. From its next start it prints a warning that the factory lists
+more than one version. The agreement was read against version 1 only: read it against the new
+version before a guardian is offered an upgrade to it.
+
 ## Withdraw
 
 The ceremony is the same with another call. Withdraw as soon as a published version is found to be

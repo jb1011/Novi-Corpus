@@ -38,7 +38,11 @@ import {
  * blind spot on the one granted operation with no timelock and no guardian veto (design §8).
  */
 
-/** `event Upgraded(address indexed implementation)` — OZ UpgradeableBeacon (and every UUPS proxy). */
+/**
+ * `event Upgraded(address indexed implementation)`: OZ UpgradeableBeacon, and every ERC-1967 proxy.
+ * A legal body of a factory that lists versions is such a proxy, so the same fragment decodes the
+ * log a body emits when its code is set: once when it is created, then at each upgrade.
+ */
 export const beaconUpgradedEvent = parseAbiItem(
   "event Upgraded(address indexed implementation)",
 ) as AbiEvent;
@@ -133,6 +137,12 @@ export const TOPIC = {
   dissolved: toEventSelector(legalManagerEvent("Dissolved")),
   // LegalBodyFactory: a new body to add to the watch set.
   legalBodyCreated: toEventSelector(legalBodyFactoryEvent("LegalBodyCreated")),
+  // LegalBodyFactory: the versions of the body's code it lists, and each body's move between them.
+  versionPublished: toEventSelector(legalBodyFactoryEvent("VersionPublished")),
+  versionWithdrawn: toEventSelector(legalBodyFactoryEvent("VersionWithdrawn")),
+  legalBodyUpgradeScheduled: toEventSelector(legalBodyFactoryEvent("LegalBodyUpgradeScheduled")),
+  legalBodyUpgradeCancelled: toEventSelector(legalBodyFactoryEvent("LegalBodyUpgradeCancelled")),
+  legalBodyUpgraded: toEventSelector(legalBodyFactoryEvent("LegalBodyUpgraded")),
 } as const;
 
 function sel(signature: string): Hex {

@@ -130,6 +130,7 @@ describe("on production the body answer states guardianIdentityVerified, unsigne
       "links",
       "checkedAt",
       "guardianIdentityVerified",
+      "bodyCode",
       "statement",
       "treasury",
     ]);

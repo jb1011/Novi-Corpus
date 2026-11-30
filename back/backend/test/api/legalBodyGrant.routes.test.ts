@@ -69,7 +69,7 @@ const agreementPath = (id: string) => `${ORDERS}/${id}/agreement`;
 const DIGEST_A = "0xb88cefedad48bffc885596dc29fb3c8f935774498147ed74e48395e110eb4dc1";
 /** sha256 of the Schedule A of fixture `A` as grant 1, version 1. */
 const SCHEDULE_A_SHA256 = "738f0a878a3e630e697d9b670bab395e80dbfa241fcdb22eed9338c21d509685";
-/** The notice Charter draft 5 states before its first section, written out here on its own. */
+/** The notice Charter draft 6 states before its first section, written out here on its own. */
 const NOTICE =
   "Notice: this document is a fixed form. It is not a substitute for the advice of an attorney. Novi Corpus is not a law firm and does not give legal advice (section 12).";
 
@@ -151,7 +151,7 @@ function makeApp(over: Partial<LegalBodyOrderDeps> = {}) {
 }
 type App = ReturnType<typeof makeApp>;
 
-/** The app whose order doors serve Charter draft 5 with declaration draft 2. */
+/** The app whose order doors serve Charter draft 6 with declaration draft 3. */
 const charterApp = (over: Partial<LegalBodyOrderDeps> = {}) =>
   makeApp({ texts: CHARTER_LEGAL_TEXTS, ...over });
 /** The app whose order doors serve the October pair. */
@@ -194,7 +194,7 @@ describe("the form of a grant", () => {
     expect(charter.status).toBe(200);
     expect(charter.body).toEqual({
       takesGrant: true,
-      text: { id: "legal-body-operating-agreement", version: "2026-11-draft-5", status: "draft" },
+      text: { id: "legal-body-operating-agreement", version: "2026-11-draft-6", status: "draft" },
       schema: "novi.legal-body-grant/1",
       amountMax: 1000000000,
       heavyActModes: {
@@ -290,7 +290,7 @@ describe("an order's grant", () => {
     const token = await sessionOf(guardian);
     const placed = await answerOf(
       await call(app, "POST", ORDERS, token, {
-        companyId: company(guardian, { wordingVersion: "2026-11-draft-2" }),
+        companyId: company(guardian, { wordingVersion: "2026-11-draft-3" }),
         grant: A,
       }),
     );
@@ -307,7 +307,7 @@ describe("an order's grant", () => {
 
     const agreement = await answerOf(await call(app, "GET", agreementPath(id), token));
     expect(agreement.status).toBe(200);
-    expect(agreement.body.textVersion).toBe("2026-11-draft-5");
+    expect(agreement.body.textVersion).toBe("2026-11-draft-6");
     expect(agreement.body.termsDoc).toContain(read.body.grant.scheduleA);
     // The notice its stored terms state, and the words its adoption is signed with.
     expect(agreement.body.notice).toBe(NOTICE);
@@ -325,7 +325,7 @@ describe("an order's grant", () => {
     const token = await sessionOf(guardian);
     const res = await answerOf(
       await call(charterApp(), "POST", ORDERS, token, {
-        companyId: company(guardian, { wordingVersion: "2026-11-draft-2" }),
+        companyId: company(guardian, { wordingVersion: "2026-11-draft-3" }),
         grant: { ...A, endsOn: "1999-01-01" },
       }),
     );
@@ -358,7 +358,7 @@ describe("an order's grant", () => {
   test("another tenant's order has no grant to show", async () => {
     const app = charterApp();
     const id = await ordered(app, await sessionOf(guardian), {
-      companyId: company(guardian, { wordingVersion: "2026-11-draft-2" }),
+      companyId: company(guardian, { wordingVersion: "2026-11-draft-3" }),
       grant: A,
     });
     const theirs = await sessionOf(stranger);
@@ -393,7 +393,7 @@ describe("an order's grant", () => {
     const app = charterApp();
     const token = await sessionOf(guardian);
     const id = await ordered(app, token, {
-      companyId: company(guardian, { wordingVersion: "2026-11-draft-2" }),
+      companyId: company(guardian, { wordingVersion: "2026-11-draft-3" }),
       grant: A,
     });
     s.docStore.put(agreementDocNames(id).terms, "Terms that were never frozen.\n");
@@ -517,7 +517,7 @@ describe("who may use the grant doors", () => {
     const token = await sessionOf(guardian);
     // Placed on an app with room in every throttle, then read on the one with none.
     const id = await ordered(charterApp(), token, {
-      companyId: company(guardian, { wordingVersion: "2026-11-draft-2" }),
+      companyId: company(guardian, { wordingVersion: "2026-11-draft-3" }),
       grant: A,
     });
 

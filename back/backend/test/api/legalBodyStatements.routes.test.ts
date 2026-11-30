@@ -10,6 +10,7 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { buildApiApp } from "../../src/api/app";
 import { verifyPublicStatement } from "../../src/legalBody/publicStatement";
@@ -188,6 +189,7 @@ describe("the three answers", () => {
       "network",
       "links",
       "checkedAt",
+      "bodyCode",
       "statement",
       "treasury",
     ]);
@@ -199,6 +201,7 @@ describe("the three answers", () => {
       network: "testnet",
       links: { transparency: TRANSPARENCY, statement: `${STATEMENT_BASE}42` },
       checkedAt: CHECKED_AT,
+      bodyCode: { kind: "fixed" },
       statement: expect.any(Object),
       treasury: null,
     });
@@ -307,6 +310,75 @@ describe("the three answers", () => {
     clock += 10_000;
     expect(await (await get(app, "42")).json()).toEqual(body);
     expect(budget.calls).toBe(1);
+  });
+});
+
+describe("the body's code, beside the statement and unsigned", () => {
+  const V1 = "0x0000000000000000000000000000000000000E01";
+  const V2 = "0x0000000000000000000000000000000000000e02";
+
+  test("a versioned body with a lapsed upgrade: served on a sandbox, kept by the memo, outside the signed statement", async () => {
+    const row = linkedBody();
+    // Recorded, but its window closed before the snapshot's block.
+    const executableAt = BigInt(CLOCK_S) - 40n * 24n * 3_600n;
+    chain.bodyCodes.set((row.bodyAddress as string).toLowerCase(), {
+      kind: "versioned",
+      version: 1n,
+      implementation: V1,
+      pendingUpgrade: {
+        version: 2n,
+        implementation: V2,
+        executableAt,
+        lapsesAt: executableAt + 2_592_000n,
+        withdrawn: false,
+      },
+    });
+    const budget = countingBudget();
+    const app = makeApp({ readBudget: budget });
+    const body = await (await get(app, "42")).json();
+    expect(body.bodyCode).toEqual({
+      kind: "versioned",
+      version: 1,
+      implementation: getAddress(V1),
+      pendingUpgrade: {
+        version: 2,
+        implementation: getAddress(V2),
+        executableAt: Number(executableAt),
+        lapsesAt: Number(executableAt) + 2_592_000,
+        state: "lapsed",
+      },
+    });
+    expect(body.statement.message.environment).toBe("sandbox");
+    expect("bodyCode" in body.statement.message).toBe(false);
+    await expect(
+      verifyPublicStatement(body.statement, {
+        attestor: TEST_ATTESTOR.address,
+        expectedChainId: CHAIN_ID,
+        nowSeconds: CLOCK_S,
+      }),
+    ).resolves.toBe(true);
+
+    // The memo's replay carries the same field, with no read.
+    clock += 5_000;
+    expect((await (await get(app, "42")).json()).bodyCode).toEqual(body.bodyCode);
+    expect(chain.bodyCodeReads).toHaveLength(1);
+    expect(budget.calls).toBe(1);
+  });
+
+  test("a read of the body's code that fails: unknown, with no bodyCode, never memoised", async () => {
+    linkedBody();
+    chain.beforeBodyCodeRead = () => {
+      throw nodeError();
+    };
+    const app = makeApp();
+    const res = await get(app, "42");
+    expect(res.headers.get("cache-control")).toBe(NO_STORE);
+    const body = await res.json();
+    expect(body).toMatchObject({ standing: "unknown", statement: null });
+    expect("bodyCode" in body).toBe(false);
+    expect(opsLines("legal_body_statement_unavailable")).toEqual([
+      { stage: "code", errorName: "HttpRequestError" },
+    ]);
   });
 });
 

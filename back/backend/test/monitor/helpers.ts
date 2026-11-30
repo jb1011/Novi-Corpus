@@ -133,13 +133,20 @@ export function ruleContext(over: Partial<RuleContext> = {}): RuleContext {
   };
 }
 
-/** Rule deps with a frozen clock and stubbed payout and pending-amendment reads. */
+/**
+ * Rule deps with a frozen clock and stubbed reads: the payout, the pending amendment, the other
+ * logs of a log's transaction (`siblings`; none by default) and version 1 of a factory's code
+ * (`firstVersion`; unreadable by default).
+ */
 export function ruleDeps(
   over: {
     now?: number;
     payout?: Address | undefined;
     pending?: Hex | undefined;
     onPendingRead?: (factory: Address, body: Address) => void;
+    siblings?: readonly RawLog[];
+    firstVersion?: Address | undefined;
+    onFirstVersionRead?: (factory: Address) => void;
   } = {},
 ) {
   return {
@@ -148,6 +155,14 @@ export function ruleDeps(
     pendingAmendment: async (factory: Address, body: Address) => {
       over.onPendingRead?.(factory, body);
       return over.pending;
+    },
+    sameTransaction: (log: RawLog): readonly RawLog[] => [
+      log,
+      ...(over.siblings ?? []).filter((l) => l.transactionHash === log.transactionHash),
+    ],
+    firstVersion: async (factory: Address) => {
+      over.onFirstVersionRead?.(factory);
+      return over.firstVersion;
     },
   };
 }

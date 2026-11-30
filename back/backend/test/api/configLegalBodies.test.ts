@@ -558,6 +558,7 @@ describe("each named answer carries exactly the keys of its type", () => {
         links: true,
         checkedAt: true,
         guardianIdentityVerified: true,
+        bodyCode: true,
         statement: true,
         treasury: true,
       });

@@ -10,21 +10,26 @@ import {
   concatHex,
   getAbiItem,
   getContractAddress,
+  hexToBigInt,
   isAddressEqual,
+  keccak256,
   pad,
   toFunctionSelector,
+  toHex,
   zeroAddress,
   zeroHash,
 } from "viem";
 import {
   agentTreasuryAbi,
   iIdentityRegistryAbi,
+  legalBodyAbi,
   legalBodyFactoryAbi,
   legalManagerAbi,
   legalManagerFactoryAbi,
   noviControllerAbi,
 } from "../../abis/generated";
 import type { LegalBodyContractFacts } from "../../legalBody/texts/sets";
+import { versionCountOf } from "./legalBodyVersions";
 
 /**
  * Boot-time verification that the CHAIN agrees with the env (NoviController design §5/§7).
@@ -114,6 +119,25 @@ export const LEGAL_BODY_GRANTED_SELECTORS: readonly GrantedSelector[] = [
       "LegalBodyFactory",
       "scheduleOperatingAgreementUpdate",
     ),
+  },
+] as const;
+
+/**
+ * The factory's two release functions: list a version of the legal body's code, and withdraw one.
+ * Derived from the generated ABI, never hardcoded. Both are pinned to the factory on the controller
+ * and granted to no one: a listed version is code a guardian can move a legal body to, so listing
+ * one is a cold-key ceremony, and the executor key must never be able to list code. When the
+ * factory lists versions, boot refuses to start unless both are pinned to it and the executor
+ * holds neither.
+ */
+export const LEGAL_BODY_RELEASE_SELECTORS: readonly GrantedSelector[] = [
+  {
+    name: "LegalBodyFactory.publishVersion",
+    selector: selectorOf(legalBodyFactoryAbi, "LegalBodyFactory", "publishVersion"),
+  },
+  {
+    name: "LegalBodyFactory.withdrawVersion",
+    selector: selectorOf(legalBodyFactoryAbi, "LegalBodyFactory", "withdrawVersion"),
   },
 ] as const;
 
@@ -309,6 +333,13 @@ export const LEGAL_BODY_FACTORY_DOMAIN = { name: "Novi LegalBodyFactory", versio
  * and that both executor grants exist and are pinned to it. Every mismatch otherwise surfaces at a
  * customer's first order as an opaque relay revert.
  *
+ * A factory that lists versions of the legal body's code gets three more checks: it lists at least
+ * one version (its constructor lists the first, so a count of zero is not this build's factory),
+ * both release selectors are pinned to it, and the executor holds neither (a release is a cold-key
+ * ceremony). A factory with no list of versions creates fixed copies and gets none of the three;
+ * it still boots. The result says which kind stands at the address: the number of versions
+ * listed, or `null` for no list.
+ *
  * Why the domain and the chain id: every legal-body record stores its chain id, write-once, and
  * every link signature is bound to this domain (name, version, chain id, the factory's address).
  * The factory reports the chain it actually runs on, so a chain id in the config that is not the
@@ -325,7 +356,7 @@ export async function assertLegalBodyFactoryWiring(
     /** The configured chain id (ARC_CHAIN_ID). */
     chainId: number;
   },
-): Promise<void> {
+): Promise<{ versionCount: bigint | null }> {
   let owner: Address;
   let pendingOwner: Address;
   let registry: Address;
@@ -435,6 +466,70 @@ export async function assertLegalBodyFactoryWiring(
     throw new Error(
       `boot: executor ${p.executor} (the address of PLATFORM_PRIVATE_KEY) is missing ${missing.map((s) => `${s.name} (${s.selector})`).join(", ")} on CONTROLLER_ADDRESS ${p.controller} — grant it from the controller admin`,
     );
+
+  let versionCount: bigint | null;
+  try {
+    versionCount = await versionCountOf(publicClient, p.factory);
+  } catch (err) {
+    throw unreadable(`the versions listed by the legal-body factory (factory ${p.factory})`, err);
+  }
+  if (versionCount === null) return { versionCount };
+  if (versionCount < 1n)
+    throw new Error(
+      `boot: LEGAL_BODY_FACTORY_ADDRESS ${p.factory} lists no version of the legal body's code, though a legal-body factory lists its first version when it is deployed — this is not a factory this build can serve`,
+    );
+  let releasePins: readonly Address[];
+  let releaseGrants: readonly boolean[];
+  try {
+    [releasePins, releaseGrants] = await Promise.all([
+      Promise.all(
+        LEGAL_BODY_RELEASE_SELECTORS.map(
+          (s) =>
+            publicClient.readContract({
+              address: p.controller,
+              abi: noviControllerAbi,
+              functionName: "boundTarget",
+              args: [s.selector],
+            }) as Promise<Address>,
+        ),
+      ),
+      Promise.all(
+        LEGAL_BODY_RELEASE_SELECTORS.map(
+          (s) =>
+            publicClient.readContract({
+              address: p.controller,
+              abi: noviControllerAbi,
+              functionName: "hasRole",
+              args: [selectorRole(s.selector), p.executor],
+            }) as Promise<boolean>,
+        ),
+      ),
+    ]);
+  } catch (err) {
+    const refused = contractRefusal(err);
+    if (!refused)
+      throw unreadable(
+        `the release selectors of the legal-body factory (factory ${p.factory})`,
+        err,
+      );
+    throw new Error(
+      `boot: CONTROLLER_ADDRESS ${p.controller} does not answer as the controller of LEGAL_BODY_FACTORY_ADDRESS ${p.factory} on this chain (${refused.reason})`,
+      { cause: err },
+    );
+  }
+  const unpinned = LEGAL_BODY_RELEASE_SELECTORS.filter(
+    (_, i) => !releasePins[i] || !isAddressEqual(releasePins[i]!, p.factory),
+  );
+  if (unpinned.length > 0)
+    throw new Error(
+      `boot: ${unpinned.map((s) => `${s.name} (${s.selector})`).join(", ")} not pinned to LEGAL_BODY_FACTORY_ADDRESS ${p.factory} on CONTROLLER_ADDRESS ${p.controller} — pin each selector to the factory (setBoundTarget) from the controller admin`,
+    );
+  const released = LEGAL_BODY_RELEASE_SELECTORS.filter((_, i) => releaseGrants[i]);
+  if (released.length > 0)
+    throw new Error(
+      `boot: executor ${p.executor} (the address of PLATFORM_PRIVATE_KEY) holds ${released.map((s) => `${s.name} (${s.selector})`).join(", ")} on CONTROLLER_ADDRESS ${p.controller} — a release of legal-body code is a cold-key ceremony and no executor may hold it; revoke the grant from the controller admin`,
+    );
+  return { versionCount };
 }
 
 /** The creation code of a minimal proxy (EIP-1167), before and after the address of the code it
@@ -450,19 +545,122 @@ const STATED_MAX_AMENDMENT_DELAY = 2_592_000n;
  *  dissolution can cancel it. */
 const CANCELLABLE_DISSOLUTION_CODE_MAX_AMENDMENT_DELAY = 31_536_000n;
 
+/** How long, in seconds, an upgrade can be carried out once its delay has passed, as the version
+ *  states it: thirty days. */
+const STATED_UPGRADE_EXECUTION_WINDOW = 2_592_000n;
+
+/** What a factory's `UPGRADE_TYPEHASH()` and `UPGRADE_CANCEL_TYPEHASH()` are the hashes of: what
+ *  the Guardian Wallet signs for an upgrade, and for its cancel, as the version states them. */
+const STATED_UPGRADE_TYPE =
+  "LegalBodyUpgrade(address legalBody,uint256 version,address implementation,uint256 nonce,uint256 deadline)";
+const STATED_UPGRADE_CANCEL_TYPE =
+  "LegalBodyUpgradeCancel(address legalBody,uint256 version,uint256 nonce,uint256 deadline)";
+
+/** What `initializedVersion()` answers on locked code: the largest count, which no setup step can
+ *  follow. */
+const LOCKED_CODE_INITIALIZED_VERSION = 2n ** 64n - 1n;
+
+/** The storage slot an ERC-1967 proxy keeps the address of its code in:
+ *  `keccak256("eip1967.proxy.implementation") - 1`. */
+const ERC1967_IMPLEMENTATION_SLOT: Hex = toHex(
+  hexToBigInt(keccak256(toHex("eip1967.proxy.implementation"))) - 1n,
+  { size: 32 },
+);
+
 /**
- * Proves on chain what a pair's agreement says of the legal body's contract; else throws.
- * Each fact is read from the contracts' own answers. So the proof tells a factory of another kind
- * from this one, and it does not test a contract written to answer falsely: which contract stands
- * at LEGAL_BODY_FACTORY_ADDRESS is the operator's to know.
- *
- * Run at start, after the factory's wiring, for a pair whose agreement states such facts. Each
- * refusal names the version, the factory and the fact that does not hold. A read the contract
- * refused, at any of the reads (no code at the address, or no such function), is a refusal with
- * that read's message. Only a read the node could not answer is a fault: `unreadable`, a
- * verification outage.
- *
- * Each named set of facts has its own proof, and a name with none does not compile.
+ * What the start line says was proved, for each named set of facts. A name without a line here,
+ * or without a proof in {assertLegalBodyContractFacts}, does not compile.
+ */
+export const LEGAL_BODY_CONTRACT_FACTS_PROVED: Readonly<Record<LegalBodyContractFacts, string>> =
+  Object.freeze({
+    fixed_copy_cancellable_dissolution:
+      "fixed copies of one code, amendment delay bounds, a dissolution its starter can cancel",
+    guardian_signed_upgrades_cancellable_dissolution:
+      "a list of versions whose first is the code a legal body is created on, one creation code for every legal body at the address the factory predicts, locked code a legal body can leave by an upgrade, thirty days to carry out an upgrade, what the Guardian Wallet signs for an upgrade and for its cancel, amendment delay bounds, a dissolution its starter can cancel",
+  });
+
+/** One proof's subject, and how it words a refusal and a read the node could not answer. */
+interface ContractFactsSubject {
+  readonly factory: Address;
+  /** Names the facts being read, for a verification outage. */
+  readonly what: string;
+  /** A refusal: the version cannot be served, and `fact` is why. */
+  readonly notServable: (fact: string, cause?: unknown) => Error;
+}
+
+/** `implementation()` on the factory: the address of the code its legal bodies are created on. */
+async function legalBodyCodeOf(publicClient: PublicClient, s: ContractFactsSubject) {
+  try {
+    return (await publicClient.readContract({
+      address: s.factory,
+      abi: legalBodyFactoryAbi,
+      functionName: "implementation",
+    })) as Address;
+  } catch (err) {
+    if (!contractRefusal(err)) throw unreadable(s.what, err);
+    throw s.notServable(
+      `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} does not answer implementation(), the code its legal bodies run`,
+      err,
+    );
+  }
+}
+
+/** `MIN_AMENDMENT_DELAY()` and `MAX_AMENDMENT_DELAY()` on the factory: the bounds of the amendment
+ *  delay a legal body is created with are the ones the version states. */
+async function assertStatedDelayBounds(publicClient: PublicClient, s: ContractFactsSubject) {
+  let minDelay: bigint;
+  let maxDelay: bigint;
+  try {
+    [minDelay, maxDelay] = await Promise.all([
+      publicClient.readContract({
+        address: s.factory,
+        abi: legalBodyFactoryAbi,
+        functionName: "MIN_AMENDMENT_DELAY",
+      }) as Promise<bigint>,
+      publicClient.readContract({
+        address: s.factory,
+        abi: legalBodyFactoryAbi,
+        functionName: "MAX_AMENDMENT_DELAY",
+      }) as Promise<bigint>,
+    ]);
+  } catch (err) {
+    if (!contractRefusal(err)) throw unreadable(s.what, err);
+    throw s.notServable(
+      `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} does not answer the bounds of its amendment delay, and this version states ${STATED_MIN_AMENDMENT_DELAY} to ${STATED_MAX_AMENDMENT_DELAY}`,
+      err,
+    );
+  }
+  if (minDelay !== STATED_MIN_AMENDMENT_DELAY || maxDelay !== STATED_MAX_AMENDMENT_DELAY)
+    throw s.notServable(
+      `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} takes an amendment delay from ${minDelay} to ${maxDelay} seconds, and this version states ${STATED_MIN_AMENDMENT_DELAY} to ${STATED_MAX_AMENDMENT_DELAY}`,
+    );
+}
+
+/** `MAX_AMENDMENT_DELAY()` on the code: a constant the contract gained in the same change as the
+ *  rule that lets the wallet that started a dissolution cancel it. Code that does not answer it,
+ *  or answers another value, is refused as code without that rule. */
+async function assertCancellableDissolution(
+  publicClient: PublicClient,
+  s: ContractFactsSubject,
+  code: Address,
+) {
+  const notCancellable = `the legal bodies of LEGAL_BODY_FACTORY_ADDRESS ${s.factory} run code under which the wallet that started a dissolution cannot cancel it, and this version says the Guardian Wallet can`;
+  let codeMaxDelay: bigint;
+  try {
+    codeMaxDelay = (await publicClient.readContract({
+      address: code,
+      abi: legalManagerAbi,
+      functionName: "MAX_AMENDMENT_DELAY",
+    })) as bigint;
+  } catch (err) {
+    if (!contractRefusal(err)) throw unreadable(s.what, err);
+    throw s.notServable(notCancellable, err);
+  }
+  if (codeMaxDelay !== CANCELLABLE_DISSOLUTION_CODE_MAX_AMENDMENT_DELAY)
+    throw s.notServable(notCancellable);
+}
+
+/**
  * `fixed_copy_cancellable_dissolution`, in four reads and one local computation, in this order:
  * 1. `implementation()` on the factory: the address of the code its legal bodies run.
  * 2. `predictLegalBody` on the factory, with a salt of 32 zero bytes, against the address computed
@@ -475,102 +673,274 @@ const CANCELLABLE_DISSOLUTION_CODE_MAX_AMENDMENT_DELAY = 31_536_000n;
  *    rule that lets the wallet that started a dissolution cancel it. Code that does not answer it,
  *    or answers another value, is refused as code without that rule.
  */
-export async function assertLegalBodyContractFacts(
-  publicClient: PublicClient,
-  p: { factory: Address; facts: LegalBodyContractFacts; agreementVersion: string },
-): Promise<void> {
-  if (p.facts !== "fixed_copy_cancellable_dissolution") {
-    const unknown: never = p.facts;
-    throw new Error(`boot: no proof is written for the contract facts ${String(unknown)}`);
-  }
-  const notServable = (fact: string, cause?: unknown) =>
-    new Error(
-      `boot: LEGAL_BODY_AGREEMENT_VERSION ${p.agreementVersion} cannot be served: ${fact}`,
-      cause === undefined ? undefined : { cause },
-    );
-  const what = `the legal-body contract facts of agreement ${p.agreementVersion} (factory ${p.factory})`;
-
+async function proveFixedCopies(publicClient: PublicClient, s: ContractFactsSubject) {
   // 1. The code the factory's legal bodies run.
-  let code: Address;
-  try {
-    code = (await publicClient.readContract({
-      address: p.factory,
-      abi: legalBodyFactoryAbi,
-      functionName: "implementation",
-    })) as Address;
-  } catch (err) {
-    if (!contractRefusal(err)) throw unreadable(what, err);
-    throw notServable(
-      `LEGAL_BODY_FACTORY_ADDRESS ${p.factory} does not answer implementation(), the code its legal bodies run`,
-      err,
-    );
-  }
+  const code = await legalBodyCodeOf(publicClient, s);
 
   // 2. Each legal body is a fixed copy of that code.
-  const notFixedCopies = `LEGAL_BODY_FACTORY_ADDRESS ${p.factory} does not create each legal body as a fixed copy of the code at ${code}, and this version is written for legal bodies whose code is never replaced`;
+  const notFixedCopies = `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} does not create each legal body as a fixed copy of the code at ${code}, and this version is written for legal bodies whose code is never replaced`;
   let predicted: Address;
   try {
     predicted = (await publicClient.readContract({
-      address: p.factory,
+      address: s.factory,
       abi: legalBodyFactoryAbi,
       functionName: "predictLegalBody",
       args: [zeroHash],
     })) as Address;
   } catch (err) {
-    if (!contractRefusal(err)) throw unreadable(what, err);
-    throw notServable(notFixedCopies, err);
+    if (!contractRefusal(err)) throw unreadable(s.what, err);
+    throw s.notServable(notFixedCopies, err);
   }
   const fixedCopy = getContractAddress({
     opcode: "CREATE2",
-    from: p.factory,
+    from: s.factory,
     salt: zeroHash,
     bytecode: concatHex([MINIMAL_PROXY_CREATION_HEAD, code, MINIMAL_PROXY_CREATION_TAIL]),
   });
-  if (!isAddressEqual(predicted, fixedCopy)) throw notServable(notFixedCopies);
+  if (!isAddressEqual(predicted, fixedCopy)) throw s.notServable(notFixedCopies);
 
   // 3. The bounds of the amendment delay the factory takes.
-  let minDelay: bigint;
-  let maxDelay: bigint;
-  try {
-    [minDelay, maxDelay] = await Promise.all([
-      publicClient.readContract({
-        address: p.factory,
-        abi: legalBodyFactoryAbi,
-        functionName: "MIN_AMENDMENT_DELAY",
-      }) as Promise<bigint>,
-      publicClient.readContract({
-        address: p.factory,
-        abi: legalBodyFactoryAbi,
-        functionName: "MAX_AMENDMENT_DELAY",
-      }) as Promise<bigint>,
-    ]);
-  } catch (err) {
-    if (!contractRefusal(err)) throw unreadable(what, err);
-    throw notServable(
-      `LEGAL_BODY_FACTORY_ADDRESS ${p.factory} does not answer the bounds of its amendment delay, and this version states ${STATED_MIN_AMENDMENT_DELAY} to ${STATED_MAX_AMENDMENT_DELAY}`,
-      err,
-    );
-  }
-  if (minDelay !== STATED_MIN_AMENDMENT_DELAY || maxDelay !== STATED_MAX_AMENDMENT_DELAY)
-    throw notServable(
-      `LEGAL_BODY_FACTORY_ADDRESS ${p.factory} takes an amendment delay from ${minDelay} to ${maxDelay} seconds, and this version states ${STATED_MIN_AMENDMENT_DELAY} to ${STATED_MAX_AMENDMENT_DELAY}`,
-    );
+  await assertStatedDelayBounds(publicClient, s);
 
   // 4. The code lets the wallet that started a dissolution cancel it.
-  const notCancellable = `the legal bodies of LEGAL_BODY_FACTORY_ADDRESS ${p.factory} run code under which the wallet that started a dissolution cannot cancel it, and this version says the Guardian Wallet can`;
-  let codeMaxDelay: bigint;
+  await assertCancellableDissolution(publicClient, s, code);
+}
+
+/** One read of a proof: the contract's answer. A read the contract refuses is a refusal worded
+ *  `refusal`; a read the node could not answer is a verification outage. */
+async function factRead<T>(
+  s: ContractFactsSubject,
+  refusal: string,
+  read: () => Promise<T>,
+): Promise<T> {
   try {
-    codeMaxDelay = (await publicClient.readContract({
-      address: code,
-      abi: legalManagerAbi,
-      functionName: "MAX_AMENDMENT_DELAY",
-    })) as bigint;
+    return await read();
   } catch (err) {
-    if (!contractRefusal(err)) throw unreadable(what, err);
-    throw notServable(notCancellable, err);
+    if (!contractRefusal(err)) throw unreadable(s.what, err);
+    throw s.notServable(refusal, err);
   }
-  if (codeMaxDelay !== CANCELLABLE_DISSOLUTION_CODE_MAX_AMENDMENT_DELAY)
-    throw notServable(notCancellable);
+}
+
+/**
+ * `guardian_signed_upgrades_cancellable_dissolution`, in fifteen reads and one local computation,
+ * in this order:
+ * 1. `implementation()` on the factory: the address of the code a legal body is created on.
+ * 2. `versionCount()` on the factory: it keeps a list of versions of that code. A factory that
+ *    does not answer creates each legal body as a fixed copy, and is refused.
+ * 3. `versionInfo(1)` on the factory: the first version on the list is the code of read 1 and is
+ *    not withdrawn, so a legal body is created on the first version.
+ * 4. `versionOfImplementation` on the factory, for that code: the list files it under version 1
+ *    and under no other number.
+ * 5. `proxyInitCodeHash()` and `predictLegalBody` on the factory, with a salt of 32 zero bytes,
+ *    against the CREATE2 address computed here from the factory, that salt and that hash. Equal,
+ *    the factory says it creates every legal body from one creation code, fixed when the factory
+ *    was deployed, at an address the request alone decides.
+ * 6. `proxiableUUID()` on the code: it names the ERC-1967 slot, so the code is one a legal body
+ *    can leave by an upgrade.
+ * 7. `initializedVersion()` and `manager()` on the code: the code itself is locked, set up by no
+ *    one, and it answers the count of setup steps an upgrade is checked against.
+ * 8. `UPGRADE_EXECUTION_WINDOW()` on the factory: an upgrade can be carried out for thirty days
+ *    once its delay has passed.
+ * 9. `UPGRADE_TYPEHASH()` and `UPGRADE_CANCEL_TYPEHASH()` on the factory: what the Guardian
+ *    Wallet's signature names for an upgrade and for its cancel.
+ * 10. `MIN_AMENDMENT_DELAY()` and `MAX_AMENDMENT_DELAY()` on the factory: the bounds of the
+ *    amendment delay, which is also the delay of an upgrade.
+ * 11. `MAX_AMENDMENT_DELAY()` on the code: the wallet that started a dissolution can cancel it.
+ *
+ * Four limits. What a later version does is not proved, and cannot be: the agreement describes
+ * the version a legal body is created on. The first version's code is not compared with a hash:
+ * a logic contract of this kind holds its own address, so its code differs at each deployment,
+ * and reads 6, 7 and 11 are the proof of what it is. The creation code of read 5 is not compared
+ * with the ERC-1967 proxy's either: compiled code ends with a hash of its build's settings,
+ * which differs between two builds of the same source, so that comparison holds only in the
+ * build that deployed the factory, where the deploy script makes it (`DeployMinimal.s.sol`). And
+ * that the factory's own code cannot be changed rests on which contract stands at the address,
+ * as {assertLegalBodyContractFacts} says.
+ *
+ * That only the controller's admin can add a version to the list or withdraw one, through
+ * selectors pinned to the factory and granted to no one, is proved with the factory's wiring
+ * ({assertLegalBodyFactoryWiring}), not here.
+ */
+async function proveGuardianSignedUpgrades(publicClient: PublicClient, s: ContractFactsSubject) {
+  const factory = { address: s.factory, abi: legalBodyFactoryAbi } as const;
+
+  // 1. The code a legal body is created on.
+  const code = await legalBodyCodeOf(publicClient, s);
+  const logic = { address: code, abi: legalBodyAbi } as const;
+
+  // 2. The factory keeps a list of versions.
+  let versionCount: bigint | null;
+  try {
+    versionCount = await versionCountOf(publicClient, s.factory);
+  } catch (err) {
+    throw unreadable(s.what, err);
+  }
+  if (versionCount === null)
+    throw s.notServable(
+      `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} keeps no list of versions of the legal body's code, so its legal bodies are fixed copies, and this version is written for legal bodies whose code moves to a later version with the Guardian Wallet's signature`,
+    );
+
+  // 3. A legal body is created on the first version.
+  const notCreatedOnFirst = (first: string) =>
+    `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} creates each legal body on the code at ${code}, and its first version is ${first}, while this version says a legal body is created on the factory's first version`;
+  if (versionCount < 1n) throw s.notServable(notCreatedOnFirst("not listed"));
+  const first = await factRead(s, notCreatedOnFirst("not readable"), () =>
+    publicClient.readContract({ ...factory, functionName: "versionInfo", args: [1n] }),
+  );
+  if (!isAddressEqual(first.implementation, code))
+    throw s.notServable(notCreatedOnFirst(`the code at ${first.implementation}`));
+  if (first.withdrawn) throw s.notServable(notCreatedOnFirst("withdrawn"));
+
+  // 4. The list files that code under version 1.
+  const filedUnder = await factRead(
+    s,
+    `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} does not answer which version the code at ${code} is, and this version says a legal body is created on the factory's first version`,
+    () =>
+      publicClient.readContract({
+        ...factory,
+        functionName: "versionOfImplementation",
+        args: [code],
+      }),
+  );
+  if (filedUnder !== 1n)
+    throw s.notServable(
+      `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} lists the code at ${code} as its first version and files that code under version ${filedUnder}, while this version says a legal body is created on the factory's first version`,
+    );
+
+  // 5. Every legal body is created from one creation code, at an address the factory predicts.
+  const notOneCreationCode = (how: string) =>
+    `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} does not create every legal body from one creation code at the address it predicts (${how}), and this version says a legal body keeps one address for its whole life`;
+  const [initCodeHash, predicted] = await factRead(
+    s,
+    notOneCreationCode("it does not answer proxyInitCodeHash() and predictLegalBody"),
+    () =>
+      Promise.all([
+        publicClient.readContract({ ...factory, functionName: "proxyInitCodeHash" }),
+        publicClient.readContract({
+          ...factory,
+          functionName: "predictLegalBody",
+          args: [zeroHash],
+        }),
+      ]),
+  );
+  const createdAt = getContractAddress({
+    opcode: "CREATE2",
+    from: s.factory,
+    salt: zeroHash,
+    bytecodeHash: initCodeHash,
+  });
+  if (!isAddressEqual(predicted, createdAt))
+    throw s.notServable(
+      notOneCreationCode(
+        "predictLegalBody does not answer the CREATE2 address of proxyInitCodeHash()",
+      ),
+    );
+
+  // 6. The code is the logic of a proxy: a legal body can leave it by an upgrade.
+  const notProxyLogic = `the legal bodies of LEGAL_BODY_FACTORY_ADDRESS ${s.factory} run the code at ${code}, which does not answer proxiableUUID() with the ERC-1967 implementation slot, and this version says a legal body keeps one address while its code moves to a later version`;
+  const slot = await factRead(s, notProxyLogic, () =>
+    publicClient.readContract({ ...logic, functionName: "proxiableUUID" }),
+  );
+  if (slot.toLowerCase() !== ERC1967_IMPLEMENTATION_SLOT) throw s.notServable(notProxyLogic);
+
+  // 7. The code itself is locked, and answers the count of setup steps.
+  const notLocked = (answers: string) =>
+    `the legal bodies of LEGAL_BODY_FACTORY_ADDRESS ${s.factory} run the code at ${code}, which ${answers}, while locked legal-body code answers initializedVersion() with ${LOCKED_CODE_INITIALIZED_VERSION} and manager() with the zero address, and this version says an upgrade is carried out only if the version's one-time setup step is counted under its number`;
+  const [initialized, manager] = await factRead(
+    s,
+    notLocked("does not answer initializedVersion() and manager()"),
+    () =>
+      Promise.all([
+        publicClient.readContract({ ...logic, functionName: "initializedVersion" }),
+        publicClient.readContract({ ...logic, functionName: "manager" }),
+      ]),
+  );
+  if (initialized !== LOCKED_CODE_INITIALIZED_VERSION || !isAddressEqual(manager, zeroAddress))
+    throw s.notServable(
+      notLocked(`answers initializedVersion() with ${initialized} and manager() with ${manager}`),
+    );
+
+  // 8. How long an upgrade can be carried out once its delay has passed.
+  const window = await factRead(
+    s,
+    `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} does not answer how long an upgrade can be carried out once its delay has passed, and this version states ${STATED_UPGRADE_EXECUTION_WINDOW} seconds`,
+    () => publicClient.readContract({ ...factory, functionName: "UPGRADE_EXECUTION_WINDOW" }),
+  );
+  if (window !== STATED_UPGRADE_EXECUTION_WINDOW)
+    throw s.notServable(
+      `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} leaves ${window} seconds to carry out an upgrade once its delay has passed, and this version states ${STATED_UPGRADE_EXECUTION_WINDOW}`,
+    );
+
+  // 9. What the Guardian Wallet's signature names, for an upgrade and for its cancel.
+  const otherSignature = (how: string) =>
+    `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} ${how}, and this version says an upgrade's signature names the legal body, the version, the address of that version's code, a number that works once and a time limit, and a cancel's names the legal body, the version, that number and a time limit`;
+  const [upgradeType, cancelType] = await factRead(
+    s,
+    otherSignature(
+      "does not answer what the Guardian Wallet signs for an upgrade and for its cancel",
+    ),
+    () =>
+      Promise.all([
+        publicClient.readContract({ ...factory, functionName: "UPGRADE_TYPEHASH" }),
+        publicClient.readContract({ ...factory, functionName: "UPGRADE_CANCEL_TYPEHASH" }),
+      ]),
+  );
+  if (upgradeType.toLowerCase() !== keccak256(toHex(STATED_UPGRADE_TYPE)))
+    throw s.notServable(
+      otherSignature("takes the Guardian Wallet's signature for an upgrade in another form"),
+    );
+  if (cancelType.toLowerCase() !== keccak256(toHex(STATED_UPGRADE_CANCEL_TYPE)))
+    throw s.notServable(
+      otherSignature("takes the Guardian Wallet's signature to cancel an upgrade in another form"),
+    );
+
+  // 10. The bounds of the amendment delay the factory takes.
+  await assertStatedDelayBounds(publicClient, s);
+
+  // 11. The code lets the wallet that started a dissolution cancel it.
+  await assertCancellableDissolution(publicClient, s, code);
+}
+
+/** The proof of each named set of facts. */
+const CONTRACT_FACTS_PROOFS: Readonly<
+  Record<LegalBodyContractFacts, (c: PublicClient, s: ContractFactsSubject) => Promise<void>>
+> = {
+  fixed_copy_cancellable_dissolution: proveFixedCopies,
+  guardian_signed_upgrades_cancellable_dissolution: proveGuardianSignedUpgrades,
+};
+
+/**
+ * Proves on chain what a pair's agreement says of the legal body's contract; else throws.
+ * Each fact is read from the contracts' own answers. So the proof tells a factory of another kind
+ * from this one, and it does not test a contract written to answer falsely: which contract stands
+ * at LEGAL_BODY_FACTORY_ADDRESS is the operator's to know.
+ *
+ * Run at start, after the factory's wiring, for a pair whose agreement states such facts. Each
+ * refusal names the version, the factory and the fact that does not hold. A read the contract
+ * refused, at any of the reads (no code at the address, or no such function), is a refusal with
+ * that read's message. Only a read the node could not answer is a fault: `unreadable`, a
+ * verification outage.
+ *
+ * Each named set of facts has its own proof ({proveFixedCopies}, {proveGuardianSignedUpgrades}), and
+ * a name with none does not compile. The two sets exclude each other: a factory whose legal
+ * bodies are fixed copies fails the proof written for upgradeable ones, and the reverse.
+ */
+export async function assertLegalBodyContractFacts(
+  publicClient: PublicClient,
+  p: { factory: Address; facts: LegalBodyContractFacts; agreementVersion: string },
+): Promise<void> {
+  const prove = CONTRACT_FACTS_PROOFS[p.facts];
+  if (prove === undefined)
+    throw new Error(`boot: no proof is written for the contract facts ${String(p.facts)}`);
+  await prove(publicClient, {
+    factory: p.factory,
+    what: `the legal-body contract facts of agreement ${p.agreementVersion} (factory ${p.factory})`,
+    notServable: (fact, cause) =>
+      new Error(
+        `boot: LEGAL_BODY_AGREEMENT_VERSION ${p.agreementVersion} cannot be served: ${fact}`,
+        cause === undefined ? undefined : { cause },
+      ),
+  });
 }
 
 /**

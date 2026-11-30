@@ -280,6 +280,29 @@ Then check on the explorer:
    them. Every backend process refuses to start when `CONTROLLER_ADDRESS` is set without its
    deploy transaction and block.
 
+   At start the backend also reads the factory's list of versions. It refuses to start unless the
+   factory lists at least one version of the legal body's code, both release selectors are pinned
+   to the factory, and the executor holds neither. The boot line for the legal-body factory states
+   the number of versions it found.
+
+   If `LEGAL_BODY_AGREEMENT_VERSION` names the Legal Body Charter (`2026-11-draft-6`), the backend
+   proves at start that this factory creates legal bodies as that text describes them, and refuses
+   to start if one fact does not hold. The refusal names the fact. It reads that the factory's
+   first version is the code a legal body is created on, that every legal body is created from
+   one creation code at the address the factory predicts, that the code is locked, that an
+   upgrade can be carried out for thirty days, what the guardian signs for an upgrade and for its
+   cancel, and the bounds of the amendment delay. It does not compare that creation code with the
+   ERC-1967 proxy's: the deploy script makes that comparison, in the build that deployed the
+   factory.
+
+   If the factory lists more than one version, the start goes on and logs a warning: the
+   agreement describes the first version. Read the agreement against each later version before a
+   guardian is offered an upgrade to it.
+
+   On its first scan the monitor records the factory's version 1 as
+   `legal_body_version_published` at INFO. Any later `legal_body_version_published` or
+   `legal_body_version_withdrawn` pages (`docs/runbooks/controller-monitoring.md`).
+
 ## Rollback
 
 - **Replace the factory.** The replacement is a fresh run of `DeployMinimal.s.sol`, following this

@@ -179,7 +179,9 @@ async function refusal(world: Partial<World>, p = wiring): Promise<string> {
 }
 
 test("a fully wired legal-body factory verifies clean", async () => {
-  await expect(assertLegalBodyFactoryWiring(chain(), wiring)).resolves.toBeUndefined();
+  await expect(assertLegalBodyFactoryWiring(chain(), wiring)).resolves.toEqual({
+    versionCount: null,
+  });
 });
 
 test("a factory the controller does not own is refused, naming both env vars", async () => {
@@ -279,7 +281,7 @@ test("the grants are read for the configured executor, whichever account that is
   const grants = LEGAL_BODY_GRANTED_SELECTORS.map((s) => [s.selector, OTHER] as const);
   await expect(
     assertLegalBodyFactoryWiring(chain({ grants }), { ...wiring, executor: OTHER }),
-  ).resolves.toBeUndefined();
+  ).resolves.toEqual({ versionCount: null });
 });
 
 test("a factory address with no code is a wrong address, not an RPC outage", async () => {
