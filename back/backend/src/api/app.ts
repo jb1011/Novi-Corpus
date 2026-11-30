@@ -38,6 +38,7 @@ import { mountFoundingRoutes } from "./routes/founding";
 import { mountIdentityCheckRoutes } from "./routes/identityCheck";
 import { mountJobRoutes } from "./routes/jobs";
 import { mountLegalBodyRoutes } from "./routes/legalBodies";
+import { mountLegalBodyCharterRoutes } from "./routes/legalBodyCharter";
 import { mountLegalBodyOrderRoutes } from "./routes/legalBodyOrders";
 import { mountLegalBodyStatementRoutes } from "./routes/legalBodyStatements";
 import { mountMetadataRoutes } from "./routes/metadata";
@@ -687,6 +688,9 @@ export function buildApiApp(deps: ApiDeps) {
   // The signed statement by agent, beside the lookup by address and public for the same reason.
   // Mounted only where the statement is wired.
   mountLegalBodyStatementRoutes(app, deps);
+  // The adopted Charter's text by agent, beside the statement it is checked against and public for
+  // the same reason. Mounted only where the statement and the Charter record are both wired.
+  mountLegalBodyCharterRoutes(app, deps);
   // The PAID standing check, settled on Hedera (task 6). Public and unauthenticated for the same
   // reason the free lookup above is, and mounted beside it so both sit outside `protect()`.
   mountVerifyRoutes(app, deps);
