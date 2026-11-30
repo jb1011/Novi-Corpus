@@ -91,8 +91,7 @@ afterEach(() => {
   s.db.close();
 });
 
-// biome-ignore lint/suspicious/noExplicitAny: an ops line, read field by field
-type OpsLine = Record<string, any>;
+type OpsLine = Record<string, unknown>;
 
 /** The ops lines printed for `event`, each without its `opslog` and `at` fields. */
 function opsLines(event: string): OpsLine[] {
@@ -436,10 +435,10 @@ describe("the refusals", () => {
     for (let i = 0; i < 5; i += 1) expect((await door(app, String(i))).status).toBe(429);
     expect(opsLines("legal_body_charter_text_throttled")).toHaveLength(1);
     clock += 59_999;
-    await door(app, "5");
+    expect((await door(app, "5")).status).toBe(429);
     expect(opsLines("legal_body_charter_text_throttled")).toHaveLength(1);
     clock += 1;
-    await door(app, "6");
+    expect((await door(app, "6")).status).toBe(429);
     expect(opsLines("legal_body_charter_text_throttled")).toHaveLength(2);
   });
 

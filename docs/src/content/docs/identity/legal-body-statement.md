@@ -176,7 +176,7 @@ A wallet that is not the identity's owner is found by address only once a statem
 | --- | --- | --- |
 | 400 | `{ "error": "validation_error", "message": "…" }` | The agent id or the address is malformed. The message says what is expected. |
 | 429 | `{ "error": "rate_limited", "message": "try again in a few seconds" }` | Too many requests: slow down. |
-| 503 | `{ "error": "unavailable", "message": "could not check right now; try again shortly" }` | Novi's own database could not be read. A chain that cannot be read is never a 503: it is the `unknown` with `statement: null` above. |
+| 503 | `{ "error": "unavailable", "message": "could not check right now; try again shortly" }` | Novi's own database could not be read or written. A chain that cannot be read is never a 503: it is the `unknown` with `statement: null` above. |
 | 404 | any | This deployment does not serve the route: by agent, it signs no statements; by address, it runs no lookup. |
 
 Treat each of them as no answer: never as a no, and never as a yes.
@@ -212,7 +212,7 @@ The legal body has a Charter, and this record does not show it now:
 "charter": { "status": "not_published", "asOf": …, "firstPublishedAt": …, "note": "…" }
 ```
 
-The Charter names the company, so its text is shown only while the statement beside it shows the company's `legalName`. `firstPublishedAt` is when this record first showed the text, or `null` if it never did; `note` says which.
+The Charter names the company, so its text is shown only while the statement beside it shows the company's `legalName`. `firstPublishedAt` is when this record first showed the text, or `null` if it never did; `note` says which. A statement that reads `inactive` shows no `legalName` (its binding is `broken`, or it is revoked), so beside it a Charter is not shown: the block reads `not_published` (or `unavailable`), never a grant with a state.
 
 This record cannot show the Charter right now: something it holds for this legal body could not be read, or no longer checks. The statement beside it is served as before.
 
@@ -255,6 +255,7 @@ This record shows the Charter:
 ### What you may rely on
 
 * A grant reads `in_force` only while the statement beside it reads `active`, and only until its last day is over.
+* A grant's `state` does not look at `agentKey`: read both. While `agentKey.state` is not `separate`, the block gives no address to check an agent's signature against, and `agentKey.note` says what follows.
 * `asOf` is the statement's `issuedAt`, as a number of unix seconds.
 * `publishedAt` is when this record first showed this text, in unix seconds. It does not move: every later answer gives the same time, also after a while in which the text was not shown.
 * Read a `status` or a `state` you do not know as not in force.

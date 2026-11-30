@@ -91,7 +91,8 @@ export type GrantUnverifiable =
 /**
  * The grant the frozen text of a Charter states, read from the order's last row and checked
  * against that text, or the one word that says why it does not check. It writes no line and
- * throws nothing. The checks and their order are those `readOrderGrant` documents.
+ * makes no refusal of its own; a failed read of the rows throws, as from the repository. The
+ * checks and their order are those `readOrderGrant` documents.
  */
 export function storedOrderGrant(
   deps: { grants: Pick<CharterGrantRepository, "list"> },

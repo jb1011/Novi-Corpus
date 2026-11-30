@@ -94,8 +94,10 @@ export class SqliteCharterPublicationRepository implements CharterPublicationRep
       throw new LegalBodyInputError("legalBodyId must be a legal body's id");
     const hash = requireLowerHash("manifestHash", manifestHash);
     const publishedAt = requireSeconds("at", at);
-    // IMMEDIATE (a savepoint, inside a caller's transaction): the write lock is held from the read,
-    // so no other writer can store a first publication between the read and the insert.
+    // IMMEDIATE when called outside a transaction: the write lock is held from the read, so no
+    // other writer can store a first publication between the read and the insert. Inside a
+    // caller's transaction it is a savepoint, and the primary key and the trigger still keep the
+    // first time.
     return this.db
       .transaction((): { publication: CharterPublication; written: boolean } => {
         const stored = this.find(legalBodyId, hash);

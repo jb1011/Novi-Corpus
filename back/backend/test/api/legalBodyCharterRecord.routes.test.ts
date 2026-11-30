@@ -78,8 +78,7 @@ afterEach(() => {
   s.db.close();
 });
 
-// biome-ignore lint/suspicious/noExplicitAny: an ops line, read field by field
-type OpsLine = Record<string, any>;
+type OpsLine = Record<string, unknown>;
 
 /** The ops lines printed for `event`, each without its `opslog` and `at` fields. */
 function opsLines(event: string): OpsLine[] {
@@ -321,9 +320,7 @@ test("the signed statement with the record wired is the one an app without it si
     const without = await (await lookup(makeApp({ record: false }))).json();
     expect(withRecord.charter?.status, name).toBe("published");
     expect(without, name).not.toHaveProperty("charter");
-    expect(Object.keys(withRecord.statement), name).toEqual(Object.keys(without.statement));
-    expect(withRecord.statement.message, name).toEqual(without.statement.message);
-    expect(withRecord.statement.domain, name).toEqual(without.statement.domain);
+    expect(withRecord.statement, name).toEqual(without.statement);
     expect(await signerOf(withRecord.statement), name).toBe(TEST_ATTESTOR.address);
     expect(await signerOf(without.statement), name).toBe(TEST_ATTESTOR.address);
   }

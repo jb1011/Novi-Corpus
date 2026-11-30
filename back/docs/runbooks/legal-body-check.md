@@ -226,8 +226,9 @@ the `www/backend` hop. Then run the acceptance legs.
 - `legal_body_statement_log_failed`: `{"legalBodyId","errorName"}`, the statement was served and its log row not
   written.
 - `legal_body_statement_throttled`: the by-agent route's throttle line, `{"bucket"}`, at most once per 60 s.
-- `legal_body_statement_db_failed`: `{"errorName"}`, a database read of the statement failed: the 503 of the by-agent
-  route, or of the address route's Minimal branch (the full-product resolver's own 503 writes no line).
+- `legal_body_statement_db_failed`: `{"errorName"}`, a database read of the statement, or a read or write of a record
+  served beside it (the treasury of record, the Charter record), failed: the 503 of the by-agent route, or of the
+  address route's Minimal branch (the full-product resolver's own 503 writes no line).
 - `legal_body_charter_published`: `{"legalBodyId"}`, once per text of a legal body: the first answer that showed its
   Charter wrote when the record first showed it.
 - `legal_body_charter_unavailable`: `{"level":"error","legalBodyId","reason":"row_incomplete"|"version_unknown"|"rows_unknown"}`,

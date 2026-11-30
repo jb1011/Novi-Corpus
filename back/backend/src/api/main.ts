@@ -1243,7 +1243,8 @@ async function main() {
    * THE CHARTER IN THE PUBLIC RECORD's dependencies, wherever the statement's are: the statement's
    * own legal-body store, the grants of orders on the Charter and the first publications of a
    * Charter, both over the db handle that store writes through, and the file store every agreement
-   * is in. The two public lookups read it for the `charter` block they serve beside a statement.
+   * is in. The two public lookups read it for the `charter` block they serve beside a statement,
+   * and the Charter's text route reads it for the text.
    */
   const legalBodyCharter: CharterRecordDeps | undefined = legalBodyStatements
     ? {
@@ -1361,7 +1362,8 @@ async function main() {
     legalBodyStatements,
     // The treasury of record: its door beside the order doors, its record read by the lookups.
     legalBodyTreasury,
-    // The Charter in the public record, where the statement is: read by the two lookups.
+    // The Charter in the public record, where the statement is: read by the two lookups and the
+    // Charter's text route.
     legalBodyCharter,
     // The inbound receiver (design §6). Present only with credentials: a box that cannot verify a
     // signature has no business owning the URL.

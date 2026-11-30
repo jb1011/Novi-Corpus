@@ -160,9 +160,10 @@ export const THROTTLE_LOG_WINDOW_MS = 60_000;
 export const MEMO_MAX_ENTRIES = 1000;
 /**
  * The two refusals of the public legal-body routes, in their flat shape. Public contract texts,
- * written once for this route and the statement route by agent beside it. The 429 is the same
- * whichever budget ran out. The 503 is a failed DATABASE read only: a chain that cannot be read is
- * `unknown`, never a 503.
+ * written once for this route, the statement route by agent beside it and the Charter's text
+ * route. The 429 is the same whichever budget ran out. In the two lookups the 503 is a failed
+ * DATABASE read or write only: a chain that cannot be read is `unknown` there, never a 503. The
+ * Charter's text route has no `unknown` answer, and answers a chain it cannot read with this 503.
  */
 export const RATE_LIMITED_BODY = {
   error: "rate_limited",
@@ -479,8 +480,9 @@ export function mountLegalBodyRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     return c.json(RATE_LIMITED_BODY, 429);
   };
 
-  /** A DATABASE read failed, so we cannot tell whether the address is one of ours at all: the
-   *  route's flat 503, never memoised and never reused. */
+  /** A DATABASE read failed, so we cannot tell whether the address is one of ours at all, or the
+   *  write of a Charter's first publication did: the route's flat 503, never memoised and never
+   *  reused. */
   const unavailable = (c: Context) => {
     c.header("Cache-Control", NO_STORE);
     return c.json(UNAVAILABLE_BODY, 503);

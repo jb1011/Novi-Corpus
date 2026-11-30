@@ -373,8 +373,9 @@ export function mountLegalBodyStatementRoutes(
           textUrl: `${st.links.statementBase}${agentId}/charter`,
         }).block;
     } catch (e) {
-      // Only a DATABASE read throws out of the service: we cannot tell whether the agent has a
-      // legal body at all, which no answer here has a value for.
+      // Only the DATABASE throws here: a read by the statement service or of a record served beside
+      // the statement, or the write of a Charter's first publication. No answer here has a value
+      // for that.
       opsLog("legal_body_statement_db_failed", { errorName: errorNameOf(e) });
       c.header("Cache-Control", NO_STORE);
       return c.json(UNAVAILABLE_BODY, 503);

@@ -23,8 +23,8 @@ import { type PublicRowState, TENANT, bodyIn } from "./legalBodyStatementFixture
  * same stores.
  *
  * No version of a text is written here: the Charter is read from the pair the build holds. The
- * company's name and filing number are the inventions every company of `customerCompany` carries,
- * and the grants' amounts are the made-up ones of `grantFixtures.ts`.
+ * company's name and filing number are the inventions the statement fixtures' passed check
+ * records (`passedCheck`), and the grants' amounts are the made-up ones of `grantFixtures.ts`.
  */
 
 /** The Charter pair the build holds, and its Charter, read once. */
@@ -40,8 +40,9 @@ export function charterPair(): { pair: LegalTextSet; charter: LegalText<CharterF
   return CHARTER_PAIR;
 }
 
-/** The agreement's fields of a body made here: the invented company of `customerCompany`, the
- *  tenant as its guardian, the delay `bodyIn` creates with, on the test deployment. */
+/** The agreement's fields of a body made here: the invented company the statement fixtures'
+ *  passed check records, the tenant as its guardian, the delay `bodyIn` creates with, on the
+ *  test deployment. */
 function agreementFields(): AgreementFields {
   return {
     companyName: "Example Holdings LLC",

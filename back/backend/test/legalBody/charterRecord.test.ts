@@ -25,6 +25,7 @@ import {
   SCHEDULE_A_DECLARED_SENTENCE,
   buildGrant,
 } from "../../src/legalBody/grant";
+import { STANDINGS } from "../../src/legalBody/standing";
 import {
   type LegalBodyStatementDeps,
   type StatementOutcome,
@@ -71,8 +72,7 @@ afterEach(() => {
   s.db.close();
 });
 
-// biome-ignore lint/suspicious/noExplicitAny: an ops line, read field by field
-type OpsLine = Record<string, any>;
+type OpsLine = Record<string, unknown>;
 
 /** The ops lines of `lines`, each without its `at` field. */
 function parsed(lines: string[]): OpsLine[] {
@@ -398,6 +398,29 @@ describe("where the Charter stands", () => {
     }
   });
 
+  test("6b. only an active standing reads in_force: pending, unknown and inactive each read standing_not_active", async () => {
+    linkedCharterBody();
+    const active = await stated();
+    expect(active.statement.message.standing).toBe("active");
+
+    for (const standing of STANDINGS) {
+      const respelled: Signed = {
+        ...active,
+        standing,
+        statement: {
+          ...active.statement,
+          message: { ...active.statement.message, standing },
+        },
+      };
+      const [g] = published(charterOf(respelled).block).grants;
+      expect([standing, g?.state, g?.stateNote]).toEqual(
+        standing === "active"
+          ? ["active", "in_force", null]
+          : [standing, "standing_not_active", CHARTER_RECORD_NOTES.standingNotActive],
+      );
+    }
+  });
+
   test("7. the end day: in force through its last second (UTC), ended from the next, ended beside any standing", async () => {
     const endsOn = "2026-10-08";
     const { row } = linkedCharterBody({ ...A, endsOn });
@@ -554,6 +577,34 @@ describe("9. unavailable: the record cannot show the Charter", () => {
         return {
           legalBodyId: row.legalBodyId,
           deps: { ...recordDeps(s), bodies: { findById: () => undefined } },
+        };
+      },
+      line: { opslog: "legal_body_charter_unavailable", reason: "row_incomplete" },
+    },
+    {
+      name: "the row without its manifest hash",
+      setUp: () => {
+        const { row } = linkedCharterBody();
+        return {
+          legalBodyId: row.legalBodyId,
+          deps: {
+            ...recordDeps(s),
+            bodies: { findById: () => ({ ...row, oaManifestHash: null }) },
+          },
+        };
+      },
+      line: { opslog: "legal_body_charter_unavailable", reason: "row_incomplete" },
+    },
+    {
+      name: "the row without its creation time",
+      setUp: () => {
+        const { row } = linkedCharterBody();
+        return {
+          legalBodyId: row.legalBodyId,
+          deps: {
+            ...recordDeps(s),
+            bodies: { findById: () => ({ ...row, deployedAt: null }) },
+          },
         };
       },
       line: { opslog: "legal_body_charter_unavailable", reason: "row_incomplete" },

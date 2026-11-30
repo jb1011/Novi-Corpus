@@ -549,7 +549,7 @@ describe("each named answer carries exactly the keys of its type", () => {
       );
     });
 
-    test("a signed statement: every key on production; on a sandbox all but the unsigned guardianIdentityVerified", async () => {
+    test("a signed statement: every key on production but charter, which this app does not wire; on a sandbox all but the unsigned guardianIdentityVerified too", async () => {
       linkedBody();
       const every = keysOf<Extract<ByAgentAnswer, { publicId: string }>>({
         agentId: true,
