@@ -186,6 +186,11 @@ export type PublicConfig = {
   /** Optional for deploy-order safety: a backend that predates this field means "available"
    *  (every legacy deployment served turnkey). Mainnet ships false — circle-only. */
   turnkeyCustodyAvailable?: boolean;
+  /** Whether this deployment has the full-product factory: false on a box that serves only legal
+   *  bodies, which refuses full-product onboarding at the door. Optional for deploy-order safety:
+   *  a backend that predates it says nothing, and the wizard then runs as it did before. Only an
+   *  explicit `false` closes the wizard (`fullProductGate`). */
+  fullProductAvailable?: boolean;
   /** doola formation. Both are optional for deploy-order safety: a backend that predates them
    *  forms nothing, which is exactly what absent should mean. `formationEnvironment` is non-null
    *  whenever formation is available — the honesty invariant, and the reason the two are served
@@ -1249,6 +1254,10 @@ export type LegalBodyConfig =
       /** The guardian must pass the identity check first (production). Absent from a backend
        *  before PR 1, read as false. */
       identityRequired?: boolean;
+      /** The identity check runs automatically on this deployment: the card offers it rather than
+       *  leaving the record to an operator. Absent from a backend before the automatic identity
+       *  check, read as false. */
+      identityCheckAutomatic?: boolean;
       /** Whether to show the door that forms a company through doola: `cap_reached` when every
        *  gate holds but the deployment has taken all the formed companies it takes. Absent from a
        *  backend before F-A-1, read as "hidden". */
@@ -1271,6 +1280,7 @@ export const LEGAL_BODY_CONFIG_KEYS = [
   "gasSeedOffered",
   "paymentRequired",
   "identityRequired",
+  "identityCheckAutomatic",
   "formedDoor",
   "filingWorkingDays",
   "linkTtl",
