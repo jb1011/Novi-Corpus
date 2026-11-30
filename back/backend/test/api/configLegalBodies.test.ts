@@ -533,6 +533,7 @@ describe("each named answer carries exactly the keys of its type", () => {
       const body = await byAgent("42");
       expect(body.standing).toBe("unknown");
       expect(Object.keys(body).sort()).toEqual(
+        // No Charter record wired: legalBodyCharterRecord.routes.test.ts pins the key where served.
         keysOf<Extract<ByAgentAnswer, { statement: null }>>({
           agentId: true,
           legalBody: true,
@@ -543,7 +544,8 @@ describe("each named answer carries exactly the keys of its type", () => {
           checkedAt: true,
           statement: true,
           treasury: true,
-        }),
+          charter: true,
+        }).filter((key) => key !== "charter"),
       );
     });
 
@@ -560,15 +562,17 @@ describe("each named answer carries exactly the keys of its type", () => {
         guardianIdentityVerified: true,
         statement: true,
         treasury: true,
+        charter: true,
       });
+      // No Charter record wired: legalBodyCharterRecord.routes.test.ts pins the key where served.
       const sandbox = await byAgent("42");
       expect(sandbox.statement).not.toBeNull();
       expect(Object.keys(sandbox).sort()).toEqual(
-        every.filter((key) => key !== "guardianIdentityVerified"),
+        every.filter((key) => key !== "guardianIdentityVerified" && key !== "charter"),
       );
       const production = await byAgent("42", { environment: "production" });
       expect(production.statement).not.toBeNull();
-      expect(Object.keys(production).sort()).toEqual(every);
+      expect(Object.keys(production).sort()).toEqual(every.filter((key) => key !== "charter"));
     });
   });
 });

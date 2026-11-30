@@ -2,6 +2,7 @@ import type { Context, Hono } from "hono";
 import { getAddress, isAddress } from "viem";
 import type { AuthVars } from "../../auth/middleware";
 import type { FormationSummary } from "../../formation/status";
+import { type CharterBlock, charterOfStatement } from "../../legalBody/charterRecord";
 import type { SignedStatementJson } from "../../legalBody/publicStatement";
 import type { Standing } from "../../legalBody/standing";
 import { type StatementOutcome, statementForAddress } from "../../legalBody/statements";
@@ -49,6 +50,14 @@ import { TokenBucket } from "./agentBook";
  * agent's wallet the statement signs, so always the address asked about, and only while that
  * statement is in force (`active` or `pending`); null otherwise, and null whenever there is no
  * statement.
+ *
+ * Where the deployment wires the Charter record (`deps.legalBodyCharter`), a Minimal answer also
+ * carries `charter` after `treasury`, outside the statement and unsigned: where the Legal Body
+ * Charter of the stated legal body stands in this record (`legalBody/charterRecord.ts`), read for
+ * the agent the statement names. It reads the statement's own facts and makes no chain read of its
+ * own. The Charter's text is shown only where the statement shows the company's name. It is null
+ * whenever there is no statement. A database read or write of it that fails is this route's 503.
+ * A full-product answer carries no such key.
  */
 
 /** The lookup's own dependencies. Optional on `ApiDeps` as a whole, so a deployment that never
@@ -210,6 +219,9 @@ type MinimalAnswer =
       checkedAt: string;
       statement: null;
       treasury: null;
+      /** NOT SIGNED, both environments: null, served wherever the deployment wires the Charter
+       *  record. Optional in the type for a deployment that wires none. */
+      charter?: null;
     }
   | {
       address: string;
@@ -226,6 +238,10 @@ type MinimalAnswer =
       /** Not signed: the treasury of record, while the registry shows its address (Ruling 3) and
        *  the statement is in force. */
       treasury: TreasuryBlock | null;
+      /** NOT SIGNED, both environments: where the Legal Body Charter of the stated legal body
+       *  stands in this record, served wherever the deployment wires the Charter record. Optional
+       *  in the type for a deployment that wires none. */
+      charter?: CharterBlock;
     };
 
 /**
@@ -384,7 +400,9 @@ export function formationOf(lb: LegalBodyLookupDeps, e: EntityRecord): Formation
  * The lookup's answer for a Minimal legal body, from what the statement service made of the
  * address. `network` and the transparency link are the lookup's, as on every answer of this
  * route; the statement link is the statement route's, for the agent stated. `treasury` is the
- * block served beside a statement (null without one).
+ * block served beside a statement (null without one). `charter` is the Charter block beside a
+ * statement, where the record is wired (`charterWired`); without a statement a wired record's
+ * answer carries null, and an answer of a deployment that wires none carries no such key.
  */
 function minimalAnswer(
   lb: LegalBodyLookupDeps,
@@ -393,6 +411,8 @@ function minimalAnswer(
   outcome: Exclude<StatementOutcome, { kind: "none" }>,
   checkedAt: string,
   treasury: TreasuryBlock | null,
+  charter: CharterBlock | undefined,
+  charterWired: boolean,
 ): MinimalAnswer {
   if (outcome.kind === "unknown")
     return {
@@ -408,6 +428,7 @@ function minimalAnswer(
       checkedAt,
       statement: null,
       treasury: null,
+      ...(charterWired ? { charter: null } : {}),
     };
   return {
     address,
@@ -427,6 +448,7 @@ function minimalAnswer(
     checkedAt,
     statement: outcome.statement,
     treasury,
+    ...(charter === undefined ? {} : { charter }),
   };
 }
 
@@ -515,6 +537,8 @@ export function mountLegalBodyRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     const statements = deps.legalBodyStatements;
     let minimal: StatementOutcome = { kind: "none" };
     let treasury: TreasuryBlock | null = null;
+    /** The Charter block: set beside a statement, where the record is wired. */
+    let charter: CharterBlock | undefined;
     if (resolved.kind === "none" && statements) {
       try {
         minimal = await statementForAddress(statements, address);
@@ -522,6 +546,13 @@ export function mountLegalBodyRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
         // chain read of its own. A failed read is the database's, so this route's 503.
         if (minimal.kind === "statement")
           treasury = treasuryOfStatement(deps.legalBodyTreasury?.repo, minimal);
+        // The Charter block, where the record is wired: read only beside a statement, for the
+        // agent it names, from that statement's own facts, with no chain read of its own. A failed
+        // database read or write throws, so this route's 503.
+        if (minimal.kind === "statement" && deps.legalBodyCharter)
+          charter = charterOfStatement(deps.legalBodyCharter, minimal, {
+            textUrl: `${statements.links.statementBase}${minimal.agentId}/charter`,
+          }).block;
       } catch (e) {
         opsLog("legal_body_statement_db_failed", { errorName: errorNameOf(e) });
         return unavailable(c);
@@ -530,7 +561,16 @@ export function mountLegalBodyRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     const checkedAt = new Date(now()).toISOString();
     const answer: LookupAnswer =
       statements && minimal.kind !== "none"
-        ? minimalAnswer(lb, statements.links.statementBase, address, minimal, checkedAt, treasury)
+        ? minimalAnswer(
+            lb,
+            statements.links.statementBase,
+            address,
+            minimal,
+            checkedAt,
+            treasury,
+            charter,
+            deps.legalBodyCharter !== undefined,
+          )
         : resolved.kind === "none"
           ? { address, legalBody: false, standing: null, checkedAt }
           : {

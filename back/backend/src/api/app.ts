@@ -9,6 +9,7 @@ import { formedCapReached, formedDoorEnvironment } from "../formation/formedDoor
 import type { FoundingDeps } from "../founding/config";
 import type { IdentitySessionDeps } from "../identity/sessions";
 import type { IdentityDeps } from "../identity/state";
+import type { CharterRecordDeps } from "../legalBody/charterRecord";
 import type { CustomerCompanyDeps } from "../legalBody/customerCompany";
 import type { EvidenceDeps } from "../legalBody/evidence";
 import type { GasSeedDeps } from "../legalBody/gasSeed";
@@ -386,6 +387,12 @@ export interface ApiDeps extends EntityViewDeps {
    * on the one per-client limiter of these deps.
    */
   legalBodyStatements?: LegalBodyStatementDeps;
+  /**
+   * The Charter in the public record: the record the two public lookups read for the `charter`
+   * block they serve beside a signed statement, and the Charter's text door reads. Built wherever
+   * `legalBodyStatements` is. Absent, no answer carries the key and the door is not mounted.
+   */
+  legalBodyCharter?: CharterRecordDeps;
   /**
    * The dispute pilot's cases, public and read only: `GET /pilot/cases` and
    * `GET /pilot/cases/:caseId`. Present only on a box with the pilot block or the Kleros block;

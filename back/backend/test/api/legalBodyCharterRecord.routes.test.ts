@@ -1,0 +1,369 @@
+/**
+ * The `charter` block of the two public lookups: `GET /legal-bodies/by-agent/:agentId` and the
+ * Minimal answer of `GET /legal-bodies/:address`. Where the deployment wires the record, a body
+ * answer carries it after `treasury`, outside the signed statement and unsigned: the block beside a
+ * statement, null on the unsigned `unknown`. A full-product answer, an answer with no legal body,
+ * and every answer of a deployment that wires no record carry no such key. A failed database read
+ * or write of the block is the route's own 503.
+ *
+ * The statement service over a real in-memory database and a fake chain, on a fixed clock; the
+ * full-product resolver is a fake. Every key is one of anvil's published test accounts, every other
+ * address a placeholder, and every name, company and filing number an invention. No version of a
+ * text is named here: the Charter is the pair's.
+ */
+import { type Address, getAddress, recoverTypedDataAddress } from "viem";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { buildApiApp } from "../../src/api/app";
+import {
+  CHARTER_RECORD_NOTES,
+  type CharterRecordDeps,
+  charterOfStatement,
+} from "../../src/legalBody/charterRecord";
+import {
+  LEGAL_BODY_STATEMENT_TYPES,
+  PUBLIC_STATEMENT_PRIMARY_TYPE,
+  type SignedStatementJson,
+  publicStatementDomain,
+  statementFromJson,
+  statementMessage,
+} from "../../src/legalBody/publicStatement";
+import { statementForAgent } from "../../src/legalBody/statements";
+import type { LegalBodyResolution } from "../../src/payments/legalBody";
+import type { EntityRecord } from "../../src/types";
+import { charterBody, octoberBody, recordDeps } from "../helpers/charterRecordFixtures";
+import { CHAIN_ID } from "../helpers/customerCompanyFixtures";
+import {
+  CLOCK_MS,
+  CLOCK_S,
+  FakeStatementChain,
+  OWNER,
+  type StatementStores,
+  TEST_ATTESTOR,
+  openStatementStores,
+  passedCheck,
+  readyCompany,
+  statementDeps,
+} from "../helpers/legalBodyStatementFixtures";
+
+const TRANSPARENCY = "https://www.example.test/transparency";
+const STATEMENT_BASE = "https://api.example.test/legal-bodies/by-agent/";
+/** The link the block names for the text of agent 42's legal body. */
+const TEXT_URL = `${STATEMENT_BASE}42/charter`;
+const CHECKED_AT = new Date(CLOCK_MS).toISOString();
+const FRESH = "public, max-age=15";
+const NO_STORE = "no-store";
+const UNAVAILABLE = {
+  error: "unavailable",
+  message: "could not check right now; try again shortly",
+};
+/** A full-product entity's payment address: a placeholder. */
+const POCKET = getAddress("0x0000000000000000000000000000000000000fee");
+
+let s: StatementStores;
+let chain: FakeStatementChain;
+let clock: number;
+let printed: string[];
+
+beforeEach(() => {
+  s = openStatementStores();
+  chain = new FakeStatementChain();
+  clock = CLOCK_MS;
+  printed = [];
+  vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+    printed.push(args.map(String).join(" "));
+  });
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  s.db.close();
+});
+
+// biome-ignore lint/suspicious/noExplicitAny: an ops line, read field by field
+type OpsLine = Record<string, any>;
+
+/** The ops lines printed for `event`, each without its `opslog` and `at` fields. */
+function opsLines(event: string): OpsLine[] {
+  return printed.flatMap((line) => {
+    try {
+      const { opslog, at: _at, ...fields } = JSON.parse(line) as OpsLine;
+      return opslog === event ? [fields] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** Every first publication the database holds. */
+const publications = () =>
+  s.db.prepare("SELECT legal_body_id, manifest_hash, published_at FROM charter_publications").all();
+
+/** A full-product legal body, as the resolver finds one. */
+const fullProduct = (): LegalBodyResolution =>
+  ({
+    kind: "body",
+    matchedBy: "pocket",
+    standing: "active",
+    entity: {
+      idempotencyKey: "tenant-a:agent",
+      name: "Example Agent",
+      agentId: "7001",
+      publicId: "22222222-2222-2222-2222-222222222222",
+      pocketAddress: POCKET,
+      companyId: null,
+    } as unknown as EntityRecord,
+  }) as LegalBodyResolution;
+
+interface AppOptions {
+  /** The Charter record: the stores' own unless given; false, none, as on a deployment that wires
+   *  none. */
+  record?: CharterRecordDeps | false;
+  /** What the full-product resolver answers for every address: nothing, unless told. */
+  resolve?: () => Promise<LegalBodyResolution>;
+}
+
+/** The two lookups, as the statement route tests build them, with the Charter record added. */
+function makeApp(o: AppOptions = {}) {
+  const readBudget = { take: () => true };
+  return buildApiApp({
+    webOrigin: "https://www.example.test",
+    jwtSecret: "s",
+    now: () => clock,
+    legalBody: {
+      resolver: { resolve: o.resolve ?? (async () => ({ kind: "none" })) },
+      readBudget,
+      links: { transparency: TRANSPARENCY, metadataBase: "https://api.example.test" },
+      network: "testnet",
+    },
+    legalBodyStatements: statementDeps(s, chain, {
+      readBudget,
+      now: () => clock,
+      links: { transparency: TRANSPARENCY, statementBase: STATEMENT_BASE },
+    }),
+    legalBodyCharter: o.record === false ? undefined : (o.record ?? recordDeps(s)),
+  } as never);
+}
+type App = ReturnType<typeof makeApp>;
+
+const byAgent = async (app: App, agentId = "42"): Promise<Response> =>
+  app.request(`/legal-bodies/by-agent/${agentId}`);
+const byAddress = async (app: App, address: Address): Promise<Response> =>
+  app.request(`/legal-bodies/${address}`);
+
+/** A ready customer company of the tenant, with a verified human and a check that passed: the
+ *  statement shows its name. */
+function checkedCompany(): string {
+  const companyId = readyCompany(s);
+  s.checks.append(passedCheck(companyId));
+  return companyId;
+}
+
+/** A Charter body of a checked company, for agent 42, linked on chain too: the agent's wallet is
+ *  the row's identity owner, OWNER. */
+function linkedCharterBody() {
+  const made = charterBody(s, checkedCompany());
+  chain.link(made.row);
+  return made;
+}
+
+/** The signer the statement's signature recovers to, under the statement's own domain and type. */
+const signerOf = (signed: SignedStatementJson): Promise<Address> =>
+  recoverTypedDataAddress({
+    domain: publicStatementDomain(CHAIN_ID),
+    types: LEGAL_BODY_STATEMENT_TYPES,
+    primaryType: PUBLIC_STATEMENT_PRIMARY_TYPE,
+    message: statementMessage(statementFromJson(signed.message)),
+    signature: signed.signature,
+  });
+
+describe("by agent", () => {
+  test("a published Charter: the block after treasury, the one the record gives at the same clock; the memo replays the answer, and one publication is written", async () => {
+    const { row } = linkedCharterBody();
+    const record = recordDeps(s);
+    const app = makeApp({ record });
+    const res = await byAgent(app);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe(FRESH);
+    const body = await res.json();
+    expect(Object.keys(body).slice(-3)).toEqual(["statement", "treasury", "charter"]);
+    expect(body.charter.status).toBe("published");
+    expect(body.charter.text.url).toBe(TEXT_URL);
+
+    // The block the record gives for the statement the service signs at the same instant.
+    const direct = await statementForAgent(statementDeps(s, chain), "42");
+    if (direct.kind !== "statement") throw new Error(`expected a statement, got ${direct.kind}`);
+    expect(body.charter).toEqual(
+      charterOfStatement(recordDeps(s), direct, { textUrl: TEXT_URL }).block,
+    );
+
+    // Within the memo's window the answer is replayed as it was, the block with it: the record
+    // is not read again.
+    const publishOnce = vi.spyOn(record.publications, "publishOnce");
+    const find = vi.spyOn(record.publications, "find");
+    clock += 14_999;
+    const again = await byAgent(app);
+    expect(again.headers.get("cache-control")).toBe(FRESH);
+    expect(await again.json()).toEqual(body);
+    expect(publishOnce).not.toHaveBeenCalled();
+    expect(find).not.toHaveBeenCalled();
+
+    expect(publications()).toEqual([
+      {
+        legal_body_id: row.legalBodyId,
+        manifest_hash: row.oaManifestHash,
+        published_at: CLOCK_S,
+      },
+    ]);
+    expect(opsLines("legal_body_charter_published")).toEqual([{ legalBodyId: row.legalBodyId }]);
+  });
+
+  test("the chain cannot be read: unknown, charter null, no-store, nothing written", async () => {
+    linkedCharterBody();
+    chain.beforeSnapshot = () => {
+      throw Object.assign(new Error("HTTP request failed. URL: https://rpc.example/v2/key"), {
+        name: "HttpRequestError",
+      });
+    };
+    const res = await byAgent(makeApp());
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe(NO_STORE);
+    const body = await res.json();
+    expect(body).toEqual({
+      agentId: "42",
+      legalBody: true,
+      standing: "unknown",
+      publicId: null,
+      network: "testnet",
+      links: { transparency: TRANSPARENCY },
+      checkedAt: CHECKED_AT,
+      statement: null,
+      treasury: null,
+      charter: null,
+    });
+    expect(Object.keys(body).slice(-3)).toEqual(["statement", "treasury", "charter"]);
+    expect(publications()).toEqual([]);
+  });
+
+  test("an agent with no legal body: the four keys of today", async () => {
+    const res = await byAgent(makeApp(), "7");
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body).toEqual({ agentId: "7", legalBody: false, standing: null, checkedAt: CHECKED_AT });
+    expect(Object.keys(body)).toEqual(["agentId", "legalBody", "standing", "checkedAt"]);
+  });
+
+  test("a body on the October agreement: no_charter, and nothing is written", async () => {
+    const { row } = octoberBody(s, checkedCompany());
+    chain.link(row);
+    const res = await byAgent(makeApp());
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe(FRESH);
+    const body = await res.json();
+    expect(body.standing).toBe("active");
+    expect(body.charter).toEqual({
+      status: "no_charter",
+      asOf: CLOCK_S,
+      note: CHARTER_RECORD_NOTES.noCharter,
+    });
+    expect(publications()).toEqual([]);
+  });
+});
+
+describe("by address", () => {
+  test("the agent's wallet: the Minimal answer's block after treasury, equal to the by-agent one at the same clock", async () => {
+    linkedCharterBody();
+    const app = makeApp();
+    const agent = await (await byAgent(app)).json();
+    const res = await byAddress(app, OWNER);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe(FRESH);
+    const body = await res.json();
+    expect(body).toMatchObject({ address: OWNER, legalBody: true, agentId: "42" });
+    expect(Object.keys(body).slice(-3)).toEqual(["statement", "treasury", "charter"]);
+    expect(body.charter.status).toBe("published");
+    expect(body.charter).toEqual(agent.charter);
+    expect(publications()).toHaveLength(1);
+  });
+
+  test("the chain cannot be read: unknown, charter null, no-store", async () => {
+    linkedCharterBody();
+    chain.beforeSnapshot = () => {
+      throw Object.assign(new Error("HTTP request failed. URL: https://rpc.example/v2/key"), {
+        name: "HttpRequestError",
+      });
+    };
+    const res = await byAddress(makeApp(), OWNER);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe(NO_STORE);
+    const body = await res.json();
+    expect(body).toMatchObject({ standing: "unknown", statement: null, treasury: null });
+    expect(Object.keys(body).slice(-3)).toEqual(["statement", "treasury", "charter"]);
+    expect(body.charter).toBeNull();
+  });
+
+  test("a full-product answer carries no charter key", async () => {
+    linkedCharterBody();
+    const res = await byAddress(makeApp({ resolve: async () => fullProduct() }), POCKET);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body).toMatchObject({ address: POCKET, legalBody: true, standing: "active" });
+    expect(body).not.toHaveProperty("charter");
+  });
+});
+
+test("the signed statement with the record wired is the one an app without it signs at the same clock", async () => {
+  linkedCharterBody();
+  const lookups: [string, (app: App) => Promise<Response>][] = [
+    ["by agent", (app) => byAgent(app)],
+    ["by address", (app) => byAddress(app, OWNER)],
+  ];
+  for (const [name, lookup] of lookups) {
+    const withRecord = await (await lookup(makeApp())).json();
+    const without = await (await lookup(makeApp({ record: false }))).json();
+    expect(withRecord.charter?.status, name).toBe("published");
+    expect(without, name).not.toHaveProperty("charter");
+    expect(Object.keys(withRecord.statement), name).toEqual(Object.keys(without.statement));
+    expect(withRecord.statement.message, name).toEqual(without.statement.message);
+    expect(withRecord.statement.domain, name).toEqual(without.statement.domain);
+    expect(await signerOf(withRecord.statement), name).toBe(TEST_ATTESTOR.address);
+    expect(await signerOf(without.statement), name).toBe(TEST_ATTESTOR.address);
+  }
+});
+
+describe("a publications repository that throws", () => {
+  const lookups: [string, (app: App) => Promise<Response>][] = [
+    ["by agent", (app) => byAgent(app)],
+    ["by address", (app) => byAddress(app, OWNER)],
+  ];
+  for (const [name, lookup] of lookups)
+    test(`${name}: the route's flat 503, no-store, one ops line naming the error; a later request answers published`, async () => {
+      linkedCharterBody();
+      const record = recordDeps(s);
+      vi.spyOn(record.publications, "publishOnce").mockImplementationOnce(() => {
+        throw Object.assign(new Error("SQLITE_BUSY: database is locked at /var/lib/example.db"), {
+          name: "SqliteError",
+        });
+      });
+      const app = makeApp({ record });
+      const res = await lookup(app);
+      expect(res.status).toBe(503);
+      expect(res.headers.get("cache-control")).toBe(NO_STORE);
+      const text = await res.text();
+      expect(JSON.parse(text)).toEqual(UNAVAILABLE);
+      expect(text).not.toContain("SQLITE");
+      expect(opsLines("legal_body_statement_db_failed")).toEqual([{ errorName: "SqliteError" }]);
+      expect(printed.join("\n")).not.toContain("database is locked");
+      expect(publications()).toEqual([]);
+
+      // Never memoised: the next request reads again, and the repository works.
+      const next = await lookup(app);
+      expect(next.status).toBe(200);
+      expect(next.headers.get("cache-control")).toBe(FRESH);
+      expect((await next.json()).charter.status).toBe("published");
+      expect(publications()).toHaveLength(1);
+    });
+});
+
+test("an app without the record: a body answer has no charter key", async () => {
+  linkedCharterBody();
+  expect(await (await byAgent(makeApp({ record: false }))).json()).not.toHaveProperty("charter");
+});

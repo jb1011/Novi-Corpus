@@ -1,6 +1,7 @@
 import type { Context, Hono } from "hono";
 import type { AuthVars } from "../../auth/middleware";
 import { verifySession } from "../../auth/session";
+import { type CharterBlock, charterOfStatement } from "../../legalBody/charterRecord";
 import type { SignedStatementJson } from "../../legalBody/publicStatement";
 import type { Standing } from "../../legalBody/standing";
 import {
@@ -80,6 +81,13 @@ import {
  * environments: the treasury of record its guardian declared (`legalBody/treasury.ts`), only while
  * its address is the agent's wallet the statement signs (Ruling 3) and that statement is in force
  * (`active` or `pending`); null otherwise, and null on the unsigned `unknown`.
+ *
+ * Where the deployment wires the Charter record (`deps.legalBodyCharter`), every body answer also
+ * carries `charter` after `treasury`, outside the statement and unsigned: where the Legal Body
+ * Charter of the stated legal body stands in this record (`legalBody/charterRecord.ts`). It reads
+ * the statement's own facts and makes no chain read of its own. The Charter's text is shown only
+ * where the statement shows the company's name. It is null on the unsigned `unknown`. A database
+ * read or write of it that fails is this route's 503, like any other.
  */
 
 /** The read rows the route may write, for all callers together: 600 at once, then 1 a second. */
@@ -191,6 +199,10 @@ export type ByAgentAnswer =
       /** Always served, null. Optional in the type only: an answer stored before this key existed
        *  (the pilot's filed records) has none. */
       treasury?: null;
+      /** NOT SIGNED, both environments: null, served wherever the deployment wires the Charter
+       *  record. Optional in the type for an answer stored before this key existed and for a
+       *  deployment that wires none. */
+      charter?: null;
     }
   | {
       agentId: string;
@@ -210,6 +222,11 @@ export type ByAgentAnswer =
        *  Always served; optional in the type only, for an answer stored before this key existed
        *  (the pilot's filed records). */
       treasury?: TreasuryBlock | null;
+      /** NOT SIGNED, both environments: where the Legal Body Charter of the stated legal body
+       *  stands in this record, served wherever the deployment wires the Charter record. Optional
+       *  in the type for an answer stored before this key existed and for a deployment that wires
+       *  none. */
+      charter?: CharterBlock;
     };
 
 /** What the memo keeps for an agent: the answer, and the legal body it states when it states one,
@@ -340,12 +357,21 @@ export function mountLegalBodyStatementRoutes(
 
     let outcome: StatementOutcome;
     let treasury: TreasuryBlock | null = null;
+    /** The Charter block: set beside a statement, where the record is wired. */
+    let charter: CharterBlock | undefined;
     try {
       outcome = await statementForAgent(st, agentId);
       // The record, read only beside a statement, against the wallet that statement signs: no
       // chain read of its own. A failed read is the database's, so the same 503.
       if (outcome.kind === "statement")
         treasury = treasuryOfStatement(deps.legalBodyTreasury?.repo, outcome);
+      // The Charter block, where the record is wired: read only beside a statement, from that
+      // statement's own facts, with no chain read of its own. A failed database read or write
+      // throws, so the same 503.
+      if (outcome.kind === "statement" && deps.legalBodyCharter)
+        charter = charterOfStatement(deps.legalBodyCharter, outcome, {
+          textUrl: `${st.links.statementBase}${agentId}/charter`,
+        }).block;
     } catch (e) {
       // Only a DATABASE read throws out of the service: we cannot tell whether the agent has a
       // legal body at all, which no answer here has a value for.
@@ -367,6 +393,7 @@ export function mountLegalBodyStatementRoutes(
         checkedAt,
         statement: null,
         treasury: null,
+        ...(deps.legalBodyCharter ? { charter: null } : {}),
       };
       c.header("Cache-Control", NO_STORE);
       return c.json(unknown);
@@ -391,6 +418,7 @@ export function mountLegalBodyStatementRoutes(
               : {}),
             statement: outcome.statement,
             treasury,
+            ...(charter === undefined ? {} : { charter }),
           };
     const legalBodyId = outcome.kind === "statement" ? outcome.legalBodyId : null;
     memo.set(agentId, { answer, legalBodyId });
