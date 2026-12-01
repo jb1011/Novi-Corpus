@@ -4,7 +4,8 @@
  * answer carries it after `pot`, outside the signed statement and unsigned: the block beside a
  * statement, null on the unsigned `unknown`. A full-product answer, an answer with no legal body,
  * and every answer of a deployment that wires no record carry no such key. A failed database read
- * or write of the block is the route's own 503.
+ * or write of the block is the route's own 503. Where the company's pot is wired too, the block is
+ * read after the pot's reads, so a failed database read of the pot is the 503 with nothing written.
  *
  * The statement service over a real in-memory database and a fake chain, on a fixed clock; the
  * full-product resolver is a fake. Every key is one of anvil's published test accounts, every other
@@ -19,6 +20,7 @@ import {
   type CharterRecordDeps,
   charterOfStatement,
 } from "../../src/legalBody/charterRecord";
+import type { LegalBodyPotDeps } from "../../src/legalBody/pot";
 import {
   LEGAL_BODY_STATEMENT_TYPES,
   PUBLIC_STATEMENT_PRIMARY_TYPE,
@@ -29,6 +31,7 @@ import {
 } from "../../src/legalBody/publicStatement";
 import { statementForAgent } from "../../src/legalBody/statements";
 import type { LegalBodyResolution } from "../../src/payments/legalBody";
+import { SqliteLegalBodyPotRepository } from "../../src/persistence/legalBodyPotRepository";
 import type { EntityRecord } from "../../src/types";
 import { charterBody, octoberBody, recordDeps } from "../helpers/charterRecordFixtures";
 import { CHAIN_ID } from "../helpers/customerCompanyFixtures";
@@ -38,12 +41,21 @@ import {
   FakeStatementChain,
   OWNER,
   type StatementStores,
+  TENANT,
   TEST_ATTESTOR,
   openStatementStores,
   passedCheck,
   readyCompany,
   statementDeps,
 } from "../helpers/legalBodyStatementFixtures";
+import {
+  HEALTHY,
+  fakePotChain,
+  fakeRegistry,
+  notePot,
+  potAddressOf,
+  potDeps,
+} from "../helpers/potFixtures";
 
 const TRANSPARENCY = "https://www.example.test/transparency";
 const STATEMENT_BASE = "https://api.example.test/legal-bodies/by-agent/";
@@ -118,6 +130,8 @@ interface AppOptions {
   record?: CharterRecordDeps | false;
   /** What the full-product resolver answers for every address: nothing, unless told. */
   resolve?: () => Promise<LegalBodyResolution>;
+  /** The company's pot, beside the statement: none unless given. */
+  pot?: LegalBodyPotDeps;
 }
 
 /** The two lookups, as the statement route tests build them, with the Charter record added. */
@@ -139,6 +153,7 @@ function makeApp(o: AppOptions = {}) {
       links: { transparency: TRANSPARENCY, statementBase: STATEMENT_BASE },
     }),
     legalBodyCharter: o.record === false ? undefined : (o.record ?? recordDeps(s)),
+    legalBodyPot: o.pot,
   } as never);
 }
 type App = ReturnType<typeof makeApp>;
@@ -359,6 +374,107 @@ describe("a publications repository that throws", () => {
       expect((await next.json()).charter.status).toBe("published");
       expect(publications()).toHaveLength(1);
     });
+});
+
+describe("the company's pot beside the Charter", () => {
+  /** When the pot was declared: an hour before the clock. */
+  const DECLARED_AT = CLOCK_S - 3_600;
+  /** The pot's first ceiling, in units: 50 USDC. */
+  const CEILING_UNITS = 50_000_000n;
+  /** The pot of the Charter body's guardian, TENANT, for its agent's wallet, OWNER, salt 1. */
+  const POT = potAddressOf({ guardian: TENANT, agentWallet: OWNER, ceilingUnits: CEILING_UNITS });
+  /** The pot's own reading of the pot's fixtures, for this guardian and this agent's wallet. */
+  const POT_READ = { ...HEALTHY, owners: [TENANT], delegates: { list: [OWNER], next: 0 } };
+  let potChain: ReturnType<typeof fakePotChain>;
+  beforeEach(() => {
+    potChain = fakePotChain();
+  });
+  const pot = (): LegalBodyPotDeps =>
+    potDeps(s, {
+      registry: { getAgentWallet: fakeRegistry().getAgentWallet },
+      chain: potChain.port,
+      now: () => clock,
+    });
+  /** The Charter body of agent 42, linked, with its pot noted on the record. */
+  function charterBodyWithPot() {
+    const made = linkedCharterBody();
+    notePot(new SqliteLegalBodyPotRepository(s.db), made.row, {
+      at: DECLARED_AT,
+      address: POT,
+      birth: { saltNonce: "1", agentWallet: OWNER, ceilingUnits: CEILING_UNITS.toString() },
+    });
+    return made;
+  }
+
+  const lookups: [string, (app: App) => Promise<Response>][] = [
+    ["by agent", (app) => byAgent(app)],
+    ["by the agent's wallet", (app) => byAddress(app, OWNER)],
+  ];
+  for (const [name, lookup] of lookups)
+    test(`${name}: a database read of the pot that fails is the 503, and the record writes no first publication; the next request publishes`, async () => {
+      charterBodyWithPot();
+      potChain.port.readPot.mockResolvedValue(POT_READ);
+      const deps = pot();
+      vi.spyOn(deps.repo, "latest").mockImplementationOnce(() => {
+        throw Object.assign(new Error("SQLITE_BUSY: database is locked"), { name: "SqliteError" });
+      });
+      const record = recordDeps(s);
+      const publishOnce = vi.spyOn(record.publications, "publishOnce");
+      const app = makeApp({ record, pot: deps });
+      const res = await lookup(app);
+      expect(res.status).toBe(503);
+      expect(res.headers.get("cache-control")).toBe(NO_STORE);
+      expect(await res.json()).toEqual(UNAVAILABLE);
+      expect(opsLines("legal_body_statement_db_failed")).toEqual([{ errorName: "SqliteError" }]);
+      // The pot is read before the Charter: the record was never asked, and nothing was written.
+      expect(publishOnce).not.toHaveBeenCalled();
+      expect(publications()).toEqual([]);
+      expect(opsLines("legal_body_charter_published")).toEqual([]);
+
+      // The same body, the pot read again: the record would show its Charter, and now does.
+      const next = await lookup(app);
+      expect(next.status).toBe(200);
+      const body = await next.json();
+      expect(body.pot).toMatchObject({ state: "ceiling_read", address: POT });
+      expect(body.charter.status).toBe("published");
+      expect(publications()).toHaveLength(1);
+    });
+
+  test("by the pot's address: the Minimal answer's charter is the block the lookup by agent serves at the same clock, and that read of the pot's address is the one that publishes", async () => {
+    const { row } = charterBodyWithPot();
+    potChain.port.readPot.mockResolvedValue(POT_READ);
+    const app = makeApp({ pot: pot() });
+    const res = await byAddress(app, POT);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe(FRESH);
+    const body = await res.json();
+    expect(body).toMatchObject({
+      address: POT,
+      legalBody: true,
+      standing: "active",
+      agentId: "42",
+    });
+    expect(opsLines("legal_body_lookup")).toEqual([{ matchedBy: "pot", standing: "active" }]);
+    expect(body.pot).toMatchObject({ state: "ceiling_read", address: POT });
+    // Never a treasury on an answer found by a pot's address (Ruling R30); the Charter is about the
+    // legal body the statement states, whatever address was asked.
+    expect(body.treasury).toBeNull();
+    expect(Object.keys(body).slice(-4)).toEqual(["statement", "treasury", "pot", "charter"]);
+    expect(body.charter.status).toBe("published");
+    expect(body.charter.text.url).toBe(TEXT_URL);
+    expect(publications()).toEqual([
+      {
+        legal_body_id: row.legalBodyId,
+        manifest_hash: row.oaManifestHash,
+        published_at: CLOCK_S,
+      },
+    ]);
+
+    const agent = await (await byAgent(app)).json();
+    expect(agent.charter.status).toBe("published");
+    expect(body.charter).toEqual(agent.charter);
+    expect(publications()).toHaveLength(1);
+  });
 });
 
 test("an app without the record: a body answer has no charter key", async () => {
