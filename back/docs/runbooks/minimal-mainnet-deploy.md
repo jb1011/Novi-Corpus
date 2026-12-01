@@ -299,8 +299,10 @@ Then check on the explorer:
    agreement describes the first version. Read the agreement against each later version before a
    guardian is offered an upgrade to it.
 
-   On its first scan the monitor records the factory's version 1 as
-   `legal_body_version_published` at INFO. Any later `legal_body_version_published` or
+   The monitor records the factory's version 1 as `legal_body_version_published` at INFO when a
+   scan reaches the deploy block. Its first scan starts `MONITOR_LOOKBACK_BLOCKS` (5,000 by
+   default) before the head, so a monitor started later than that after the deploy never sees
+   it. Any later `legal_body_version_published` or
    `legal_body_version_withdrawn` pages (`docs/runbooks/controller-monitoring.md`).
 
 ## Rollback

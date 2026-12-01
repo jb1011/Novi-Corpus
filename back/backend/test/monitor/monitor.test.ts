@@ -1328,7 +1328,7 @@ describe("legal bodies", () => {
       expect(alerts.find((a) => a.rule === OUTSIDE)?.severity).toBe("CRITICAL");
     });
 
-    test("version 1 of a factory is read once, and a failed read is asked again", async () => {
+    test("a failed read of version 1 pages nothing and keeps the cursor; the next tick reads it once for both creations", async () => {
       let fail = true;
       const reads: string[] = [];
       const second = "0x3030303030303030303030303030303030303030" as Address;
@@ -1352,10 +1352,17 @@ describe("legal bodies", () => {
           return V1;
         },
       });
-      const { monitor, alerts } = watcher({ rpc });
+      const { monitor, store, alerts } = watcher({ rpc });
       await monitor.tick();
-      // The first body's read failed, so it pages; the second read answers and is kept.
-      expect(alerts.filter((a) => a.rule === OUTSIDE)).toHaveLength(1);
+      // The read failed: the creations are recorded from the factory's logs, but no body's code
+      // is judged, so nothing pages, and the cursor stays so the next tick reads the window again.
+      expect(alerts.filter((a) => a.rule === OUTSIDE)).toHaveLength(0);
+      expect(store.getCursor()).toBe(999n);
+      await monitor.tick();
+      // It answers, is kept, and serves both creations: still no page.
+      expect(alerts.filter((a) => a.rule === OUTSIDE)).toHaveLength(0);
+      expect(new Set(alerts.map((a) => a.dedupKey)).size).toBe(2);
+      expect(store.getCursor()).toBe(1010n);
       expect(reads).toEqual(["implementation", "implementation"]);
     });
   });

@@ -29,6 +29,11 @@ const EXECUTOR = "0x000000000000000000000000000000000000000b" as Address;
 const OTHER = "0x00000000000000000000000000000000000000ff" as Address;
 const NO_CODE = "0x00000000000000000000000000000000000dead1" as Address;
 const CHAIN_ID = 5042002;
+/** What the public testnet factory at LB_FACTORY answers: `implementation()`, and
+ *  `predictLegalBody(0)`, the address of a minimal proxy to that code (read on Arc testnet,
+ *  1 Dec 2026). The address a factory that creates fixed copies predicts. */
+const FIXED_COPY_CODE = "0xc2e89ABf562f2EB366e4dde42325af16EeF542a6" as Address;
+const FIXED_COPY_AT_ZERO_SALT = "0xdd86Dca1D42E365eEAb5535078560e1098d7c722" as Address;
 
 test("the legal-body grant set is exactly the factory's two relayed functions, in order", () => {
   expect(LEGAL_BODY_GRANTED_SELECTORS.map((s) => s.name)).toEqual([
@@ -75,6 +80,12 @@ interface World {
   pins: ReadonlyMap<Hex, Address>;
   /** The (selector, account) grants the controller holds. */
   grants: readonly (readonly [selector: Hex, account: Address])[];
+  /** The factory's `implementation()` and `predictLegalBody(0)`. Unset, the read reverts. The
+   *  factory reverts `versionCount()`, so the boot check reads these to prove fixed copies. */
+  implementation?: Address;
+  predicted?: Address;
+  /** Those two reads fail with this, as a node failing mid-check would. */
+  kindDown?: Error;
   /** Every read fails with this, as a dead RPC would. */
   down?: Error;
 }
@@ -101,6 +112,8 @@ function chain(over: Partial<World> = {}): PublicClient {
     },
     pins: new Map(LEGAL_BODY_GRANTED_SELECTORS.map((s) => [s.selector, LB_FACTORY])),
     grants: LEGAL_BODY_GRANTED_SELECTORS.map((s) => [s.selector, EXECUTOR] as const),
+    implementation: FIXED_COPY_CODE,
+    predicted: FIXED_COPY_AT_ZERO_SALT,
     ...over,
   };
   const granted = new Set(
@@ -133,6 +146,14 @@ function chain(over: Partial<World> = {}): PublicClient {
             zeroHash,
             [],
           ];
+        case "implementation":
+          if (world.kindDown) throw world.kindDown;
+          if (world.implementation) return world.implementation;
+          break;
+        case "predictLegalBody":
+          if (world.kindDown) throw world.kindDown;
+          if (world.predicted && args[0] === zeroHash) return world.predicted;
+          break;
       }
     if (isAddressEqual(call.address, CONTROLLER))
       switch (call.functionName) {
@@ -182,6 +203,28 @@ test("a fully wired legal-body factory verifies clean", async () => {
   await expect(assertLegalBodyFactoryWiring(chain(), wiring)).resolves.toEqual({
     versionCount: null,
   });
+});
+
+test("a factory that answers no versionCount() but predicts another address than a fixed copy's is refused, not taken for a factory of fixed copies", async () => {
+  // A factory that lists versions, behind a node that reports a failure of versionCount() as a
+  // revert: it predicts an ERC-1967 proxy's address, so it cannot pass for one of fixed copies.
+  const message = await refusal({ predicted: OTHER });
+  expect(message).toContain(
+    `LEGAL_BODY_FACTORY_ADDRESS ${LB_FACTORY} answers no versionCount(), and does not show that it creates each legal body as a fixed copy of its code`,
+  );
+  expect(message).not.toMatch(/could not verify|RPC read failed/);
+});
+
+test("a factory that answers neither versionCount() nor implementation() is refused, with the contract's refusal", async () => {
+  const message = await refusal({ implementation: undefined });
+  expect(message).toContain(`LEGAL_BODY_FACTORY_ADDRESS ${LB_FACTORY} answers no versionCount()`);
+  expect(message).toMatch(/\(The contract function "implementation" reverted/);
+});
+
+test("a node failing while the boot check proves fixed copies is 'could not verify', never a refusal", async () => {
+  const message = await refusal({ kindDown: new Error("socket hang up") });
+  expect(message).toMatch(/could not verify the kind of the legal-body factory.*RPC read failed/s);
+  expect(message).not.toContain("answers no versionCount()");
 });
 
 test("a factory the controller does not own is refused, naming both env vars", async () => {

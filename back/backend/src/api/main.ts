@@ -273,6 +273,10 @@ async function main() {
       signer: executor.address,
     });
   }
+  // The legal-body factory's kind as the start check proved it: a number of versions, `null` for a
+  // factory of fixed copies, or unset when no legal-body factory is wired. The public statement
+  // states each body's code from it for as long as this process runs.
+  let legalBodyFactoryVersionCount: bigint | null | undefined;
   if (cfg.legalBodyFactory && cfg.controllerAddress) {
     const { versionCount } = await assertLegalBodyFactoryWiring(publicClient, {
       factory: cfg.legalBodyFactory,
@@ -288,6 +292,7 @@ async function main() {
           : `, ${versionCount} version(s) of the legal body's code listed, the 2 release selectors pinned and not granted to the executor`
       }`,
     );
+    legalBodyFactoryVersionCount = versionCount;
     if (legalTexts.contractFacts !== null) {
       await assertLegalBodyContractFacts(publicClient, {
         factory: cfg.legalBodyFactory,
@@ -714,6 +719,10 @@ async function main() {
           identityRegistry: cfg.identityRegistry,
           maxHeadAgeSeconds: 120,
           multicall3: MULTICALL3_BY_CHAIN[cfg.chainId],
+          factoryListsVersions:
+            legalBodyFactoryVersionCount === undefined
+              ? undefined
+              : legalBodyFactoryVersionCount !== null,
         })
       : undefined;
   const legalBodyOrders =

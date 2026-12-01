@@ -842,7 +842,7 @@ describe("bodyCode", () => {
   }
 
   describe.each(MODES)("$mode", ({ deps }) => {
-    test("a factory with no list of versions: fixed, from one read ever, over two calls", async () => {
+    test("a factory with no list of versions, and no answer from the start checks: fixed, and asked again at the next call, since a refusal alone is never kept", async () => {
       const chain = emptyChain();
       const node = nodeOver(chain);
       const reader = chainOver(node, deps);
@@ -854,8 +854,33 @@ describe("bodyCode", () => {
         kind: "fixed",
       });
 
-      expect(node.calls).toEqual(["eth_call"]);
-      expect(viewsRead(chain, node)).toEqual(["factory.versionCount()"]);
+      expect(node.calls).toEqual(["eth_call", "eth_call"]);
+      expect(viewsRead(chain, node)).toEqual(["factory.versionCount()", "factory.versionCount()"]);
+    });
+
+    test("a factory the start checks proved to create fixed copies: fixed, with no read at all", async () => {
+      const chain = emptyChain();
+      const node = nodeOver(chain);
+      const reader = chainOver(node, { ...deps, factoryListsVersions: false });
+
+      await expect(reader.bodyCode(bodyAt(1), HEAD.number)).resolves.toStrictEqual({
+        kind: "fixed",
+      });
+      expect(node.calls).toEqual([]);
+    });
+
+    test("a factory the start checks proved to list versions is never asked its kind, so a refused versionCount() cannot make its bodies fixed", async () => {
+      const chain = versionedChain();
+      chain.failing.add("versionCount");
+      const node = nodeOver(chain);
+      const reader = chainOver(node, { ...deps, factoryListsVersions: true });
+
+      await expect(reader.bodyCode(bodyAt(1), HEAD.number)).resolves.toMatchObject({
+        kind: "versioned",
+        version: 2n,
+        implementation: V2,
+      });
+      expect(viewsRead(chain, node)).not.toContain("factory.versionCount()");
     });
 
     test("a versioned body with no upgrade recorded: its version and that version's code, at the block", async () => {
@@ -941,6 +966,26 @@ describe("bodyCode", () => {
       kind: "versioned",
       version: 2n,
     });
+    expect(viewsRead(chain, node).filter((v) => v === "factory.versionCount()")).toHaveLength(2);
+  });
+
+  test("with no answer from the start checks, a refused kind probe is not kept: once the factory shows its list, its bodies are versioned, and the list is kept", async () => {
+    const chain = versionedChain();
+    chain.failing.add("versionCount");
+    const node = nodeOver(chain);
+    const reader = chainOver(node);
+
+    // The one call a refusal can mislead: production gives the start checks' answer instead.
+    await expect(reader.bodyCode(bodyAt(1), HEAD.number)).resolves.toStrictEqual({
+      kind: "fixed",
+    });
+    chain.failing.delete("versionCount");
+    await expect(reader.bodyCode(bodyAt(1), HEAD.number)).resolves.toMatchObject({
+      kind: "versioned",
+      version: 2n,
+    });
+    await reader.bodyCode(bodyAt(1), HEAD.number);
+
     expect(viewsRead(chain, node).filter((v) => v === "factory.versionCount()")).toHaveLength(2);
   });
 

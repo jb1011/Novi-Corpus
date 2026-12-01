@@ -365,8 +365,11 @@ body accepts a new code only from its factory, so this should not be possible: r
 1. If the note says the factory is unknown or not on the watch list, add the factory to
    `MONITOR_WATCH_LEGAL_BODY_FACTORIES` and compare by hand: the factory's `versionOf(body)` and
    `versionInfo(version).implementation` against the alert's `implementation`.
-2. If the note says version 1 could not be read, the node failed during a creation. Compare the
-   alert's `implementation` with the factory's `implementation()` by hand.
+2. If the note says version 1 could not be read: the monitor reads version 1 before it judges a
+   window that holds a creation, and when that read fails it logs
+   `monitor_first_version_read_failed`, pages nothing and reads the same window again at the next
+   tick. So this note should not appear. If it does, compare the alert's `implementation` with the
+   factory's `implementation()` by hand.
 3. Otherwise treat the body as compromised: stop serving it, and check its code against the
    factory's list before anything else.
 

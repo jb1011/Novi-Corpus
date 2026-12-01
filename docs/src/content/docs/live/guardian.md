@@ -4,7 +4,7 @@ description: "The one person who answers for the company, how World ID checks th
 section: "minimal-novi"
 register: "plain"
 network: "arc-mainnet"
-reviewed: 2026-11-06
+reviewed: 2026-12-01
 ---
 
 <!-- Sources: the HonKit pages product/guardian.md and identity/world.md, with the fact fixes of audit note B (guardian rows 1, 15, 16; World rows 1 to 9; "the mainnet guardian"); LegalBodyFactory.sol (guardian-signed amendments, 48 hours to 30 days, only the guardian dissolves). The testnet controls moved to /testnet/treasury-product/ and AgentBook to /testnet/agentbook/. Rewritten in full at step 2 (design 3.3). -->

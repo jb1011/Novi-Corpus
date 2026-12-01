@@ -3,7 +3,7 @@ title: "Networks and addresses"
 description: "Chains, contracts and addresses."
 section: "developers"
 register: "technical"
-reviewed: 2026-11-06
+reviewed: 2026-12-01
 ---
 
 <!-- Sources: the HonKit page reference/networks.md, with the fact fixes of audit note E (networks rows 1 to 20 and its contract table, checked on chain on 6 November): native gas has 18 decimals, the current contracts replace the June generation, legacy hosts removed. Rewritten at step 2 with Arc mainnet first (design 3.3). -->

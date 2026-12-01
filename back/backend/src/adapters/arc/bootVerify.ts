@@ -336,9 +336,11 @@ export const LEGAL_BODY_FACTORY_DOMAIN = { name: "Novi LegalBodyFactory", versio
  * A factory that lists versions of the legal body's code gets three more checks: it lists at least
  * one version (its constructor lists the first, so a count of zero is not this build's factory),
  * both release selectors are pinned to it, and the executor holds neither (a release is a cold-key
- * ceremony). A factory with no list of versions creates fixed copies and gets none of the three;
- * it still boots. The result says which kind stands at the address: the number of versions
- * listed, or `null` for no list.
+ * ceremony). A factory with no list of versions gets none of the three, and boots only once it
+ * shows it creates fixed copies ({assertCreatesFixedCopies}): a `versionCount()` that comes back
+ * refused is not, alone, taken for a factory without versions. The result says which kind stands
+ * at the address: the number of versions listed, or `null` for a factory proved to create fixed
+ * copies. The backend states each legal body's code from that result for as long as it runs.
  *
  * Why the domain and the chain id: every legal-body record stores its chain id, write-once, and
  * every link signature is bound to this domain (name, version, chain id, the factory's address).
@@ -473,7 +475,10 @@ export async function assertLegalBodyFactoryWiring(
   } catch (err) {
     throw unreadable(`the versions listed by the legal-body factory (factory ${p.factory})`, err);
   }
-  if (versionCount === null) return { versionCount };
+  if (versionCount === null) {
+    await assertCreatesFixedCopies(publicClient, p.factory);
+    return { versionCount };
+  }
   if (versionCount < 1n)
     throw new Error(
       `boot: LEGAL_BODY_FACTORY_ADDRESS ${p.factory} lists no version of the legal body's code, though a legal-body factory lists its first version when it is deployed — this is not a factory this build can serve`,
@@ -530,6 +535,46 @@ export async function assertLegalBodyFactoryWiring(
       `boot: executor ${p.executor} (the address of PLATFORM_PRIVATE_KEY) holds ${released.map((s) => `${s.name} (${s.selector})`).join(", ")} on CONTROLLER_ADDRESS ${p.controller} — a release of legal-body code is a cold-key ceremony and no executor may hold it; revoke the grant from the controller admin`,
     );
   return { versionCount };
+}
+
+/**
+ * The proof that a factory answering no `versionCount()` creates each legal body as a fixed copy:
+ * `predictLegalBody` with a salt of 32 zero bytes answers the CREATE2 address of a minimal proxy
+ * (EIP-1167) to the code `implementation()` names. A factory that lists versions predicts the
+ * address of an ERC-1967 proxy instead, so a `versionCount()` refused by a node that reports a
+ * failure as a revert stops the start here. Without this, the release-selector checks would be
+ * skipped and every legal body of an upgradeable factory would be stated as fixed code.
+ */
+async function assertCreatesFixedCopies(publicClient: PublicClient, factory: Address) {
+  const notFixedCopies = `boot: LEGAL_BODY_FACTORY_ADDRESS ${factory} answers no versionCount(), and does not show that it creates each legal body as a fixed copy of its code: this build serves a factory that lists versions or one that creates fixed copies, and cannot tell which this is`;
+  let code: Address;
+  let predicted: Address;
+  try {
+    [code, predicted] = await Promise.all([
+      publicClient.readContract({
+        address: factory,
+        abi: legalBodyFactoryAbi,
+        functionName: "implementation",
+      }) as Promise<Address>,
+      publicClient.readContract({
+        address: factory,
+        abi: legalBodyFactoryAbi,
+        functionName: "predictLegalBody",
+        args: [zeroHash],
+      }) as Promise<Address>,
+    ]);
+  } catch (err) {
+    const refused = contractRefusal(err);
+    if (!refused) throw unreadable(`the kind of the legal-body factory (factory ${factory})`, err);
+    throw new Error(`${notFixedCopies} (${refused.reason})`, { cause: err });
+  }
+  const fixedCopy = getContractAddress({
+    opcode: "CREATE2",
+    from: factory,
+    salt: zeroHash,
+    bytecode: concatHex([MINIMAL_PROXY_CREATION_HEAD, code, MINIMAL_PROXY_CREATION_TAIL]),
+  });
+  if (!isAddressEqual(predicted, fixedCopy)) throw new Error(notFixedCopies);
 }
 
 /** The creation code of a minimal proxy (EIP-1167), before and after the address of the code it

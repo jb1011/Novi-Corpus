@@ -1,4 +1,4 @@
-import type { Address, Hex } from "viem";
+import { type Address, type Hex, getAddress } from "viem";
 import { agentTreasuryAbi, legalBodyFactoryAbi } from "../abis/generated";
 import { opsLog } from "../observability/opsLog";
 import type { AlertSink } from "./alerts";
@@ -10,7 +10,7 @@ import type {
   WatchedLegalBody,
 } from "./entityLookup";
 import { indexEntities, indexLegalBodies } from "./entityLookup";
-import { standingRoles } from "./events";
+import { TOPIC, standingRoles } from "./events";
 import type { MonitorRpc, RawLog } from "./rpc";
 import {
   type GrantOp,
@@ -385,6 +385,10 @@ export class Monitor {
         return;
       }
 
+      // A body's construction is told from an upgrade nobody recorded by comparing its first code
+      // with version 1 of its factory. Read that before the rules run: unreadable, it would page
+      // the body as compromised. Keep the cursor instead, and the next tick reads the window again.
+      if (!(await this.firstVersionsRead(logs, ctx))) return;
       const created = await this.evaluateLogs(logs, ctx);
 
       // A body created inside this window was not in `own` when the window was read, so anything
@@ -428,11 +432,9 @@ export class Monitor {
         // again: it holds the factory's log of each creation, which is what tells the `Upgraded` a
         // body emits as it is built from one nobody recorded.
         const lowered = new Set(unwatched.map((a) => a.toLowerCase()));
-        await this.evaluateLogs(
-          late.filter((l) => lowered.has(l.address.toLowerCase())),
-          ctx,
-          logs,
-        );
+        const ownLate = late.filter((l) => lowered.has(l.address.toLowerCase()));
+        if (!(await this.firstVersionsRead(ownLate, ctx, logs))) return;
+        await this.evaluateLogs(ownLate, ctx, logs);
         // Later windows of this tick read them with everything else.
         own = uniqueAddresses([...own, ...unwatched]);
       }
@@ -522,6 +524,33 @@ export class Monitor {
       });
       return undefined;
     }
+  }
+
+  /**
+   * Whether version 1 is known for each watched legal-body factory that creates a body in `logs`
+   * or `alreadyRead`, read now if not, when `logs` hold an `Upgraded`: the rule that tells a body's
+   * construction from an upgrade nobody recorded compares the body's first code with it. False
+   * when a read failed (`readFirstVersion` logs it): the caller keeps the cursor, and the next tick
+   * reads the window again, as it does when the late read of a new body fails. A window with no
+   * `Upgraded` needs no read.
+   */
+  private async firstVersionsRead(
+    logs: readonly RawLog[],
+    ctx: RuleContext,
+    alreadyRead: readonly RawLog[] = [],
+  ): Promise<boolean> {
+    const upgraded = TOPIC.upgraded.toLowerCase();
+    if (!logs.some((l) => l.topics[0]?.toLowerCase() === upgraded)) return true;
+    const createdTopic = TOPIC.legalBodyCreated.toLowerCase();
+    const factories = new Set<string>();
+    for (const l of [...alreadyRead, ...logs]) {
+      const address = l.address.toLowerCase();
+      if (l.topics[0]?.toLowerCase() === createdTopic && ctx.legalBodyFactories.has(address))
+        factories.add(address);
+    }
+    for (const factory of factories)
+      if ((await this.readFirstVersion(getAddress(factory))) === undefined) return false;
+    return true;
   }
 
   private async readFirstVersion(factory: Address): Promise<Address | undefined> {

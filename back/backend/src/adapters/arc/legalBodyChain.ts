@@ -63,6 +63,11 @@ export interface LegalBodyChainDeps {
    *  snapshot reads each fact with a call of its own, every one at the same block. The other reads
    *  ignore it. */
   multicall3?: Address;
+  /** Whether the factory lists versions of the legal body's code, as the start checks proved it
+   *  ({assertLegalBodyFactoryWiring}: a count, or a factory shown to create fixed copies). Set, it
+   *  is the only answer {LegalBodyChain.bodyCode} uses. Unset, the factory is asked when a body's
+   *  code is first read (see {LegalBodyChain.bodyCode}). */
+  factoryListsVersions?: boolean;
 }
 
 /** Headroom added to the node's estimate to get the gas limit a create is sent with. */
@@ -470,11 +475,15 @@ async function mapInFlight<T, R>(
  * logs ({findCreation}).
  */
 export class LegalBodyChain {
-  /** Whether the factory lists versions of the body's code, once it has answered. A factory's kind
-   *  never changes, so it is asked once; a failed read is not remembered. */
+  /** Whether the factory lists versions of the body's code: the start checks' answer when given,
+   *  else a list once the factory has shown one. A factory's kind never changes, so a list, once
+   *  seen, is kept. A refused `versionCount()` is never kept: alone it does not prove a factory of
+   *  fixed copies (a node can report a failure as a revert), and keeping it would state every body
+   *  of an upgradeable factory as fixed code until a restart. */
   private factoryListsVersions: boolean | undefined;
 
   constructor(private readonly d: LegalBodyChainDeps) {
+    this.factoryListsVersions = d.factoryListsVersions;
     if (d.chainId !== d.arc.chainId)
       throw new Error(
         `LegalBodyChain: chain id ${d.chainId} differs from the relay seam's ${d.arc.chainId}: refusing to read one chain and sign for another`,
@@ -744,7 +753,8 @@ export class LegalBodyChain {
   /**
    * The code `body` runs at `blockNumber`, as the factory records it.
    *
-   * The factory's kind is asked first, once for this instance (see {versionCountOf}): a factory
+   * The factory's kind comes first: the start checks' answer when the deps carry it (production
+   * always does), else the factory is asked (see {versionCountOf}) until it shows a list. A factory
    * with no list of versions answers `fixed` with no further read. A factory that lists versions is
    * read in two rounds, both at `blockNumber` and through the same path as the snapshot: first
    * `versionOf(body)`, `pendingUpgrade(body)` and `UPGRADE_EXECUTION_WINDOW()`, then `versionInfo`
@@ -759,7 +769,8 @@ export class LegalBodyChain {
       // with no code answers as a factory without versions would, so an old block could not be
       // trusted with the one answer that is kept.
       const count = await versionCountOf(this.d.publicClient, this.d.factory);
-      this.factoryListsVersions = count !== null;
+      if (count === null) return { kind: "fixed" };
+      this.factoryListsVersions = true;
     }
     if (!this.factoryListsVersions) return { kind: "fixed" };
 
