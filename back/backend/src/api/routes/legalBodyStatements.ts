@@ -2,9 +2,11 @@ import type { Context, Hono } from "hono";
 import type { AuthVars } from "../../auth/middleware";
 import { verifySession } from "../../auth/session";
 import { type CharterBlock, charterOfStatement } from "../../legalBody/charterRecord";
+import { type PotBlock, potOfStatement } from "../../legalBody/pot";
 import type { SignedStatementJson } from "../../legalBody/publicStatement";
 import type { Standing } from "../../legalBody/standing";
 import {
+  type BodyCodeView,
   type StatementOutcome,
   isCanonicalAgentId,
   statementForAgent,
@@ -52,6 +54,13 @@ import {
  * On production a body answer also carries `guardianIdentityVerified`, beside the statement and
  * outside it: the signed statement is untouched (statement v3 signs the fact).
  *
+ * Every body answer, on both environments, carries `bodyCode` just before the statement, outside it
+ * and unsigned until a later statement version signs it: the code the body runs, read at the
+ * statement's block (`fixed` for a body whose code nothing can replace, `versioned` with its
+ * version, that version's code, and the upgrade waiting for it with its state at that block). It
+ * moves nothing in the standing. The memo keeps it with the rest of the answer, so a replay carries
+ * it too.
+ *
  * EVERY ANSWER THAT IS A BODY'S SIGNED STATEMENT IS A READ (the funnel's last stage), the memo's
  * replays included, recorded in `statement_reads` where FUNNEL_SALT is set (`deps.statementReads`)
  * and nowhere else: once per body, UTC day, caller kind and caller. The caller is the per-client
@@ -82,8 +91,23 @@ import {
  * its address is the agent's wallet the statement signs (Ruling 3) and that statement is in force
  * (`active` or `pending`); null otherwise, and null on the unsigned `unknown`.
  *
+ * Every body answer carries `pot` after `treasury`, outside the statement and NOT SIGNED, on both
+ * environments: the company's pot its guardian declared (`legalBody/pot.ts`, `PotBlock`), as read
+ * from the chain at the statement's own block, against the agent's wallet the statement signs and
+ * the body's guardian, with the birth details anyone recomputes its address from. The agent's key
+ * may take up to the ceiling in each thirty-day period; the periods are fixed, each starting where
+ * the last one ended. Null without the pot's deps, beside a statement
+ * not in force, for no pot on the record (none noted, or taken off), for a noted address with no
+ * pot's code, and for a Safe that is not the guardian's alone; null on the unsigned `unknown`. While
+ * the pot is not offered it is still named, its limits not read. A former pot is never served here:
+ * the lookup by that pot's own address leads to the body, by the rules of `statementForPotAddress`
+ * (not for a replaced body's pot, nor for one that holds no pot's code). A pot the chain could not
+ * be read for is `{ state: "unavailable" }`: that answer is sent `no-store` and never memoised,
+ * like `unknown`.
+ * One read of the pot per statement, none for a body without one on the record.
+ *
  * Where the deployment wires the Charter record (`deps.legalBodyCharter`), every body answer also
- * carries `charter` after `treasury`, outside the statement and unsigned: where the Legal Body
+ * carries `charter` after `pot`, outside the statement and unsigned: where the Legal Body
  * Charter of the stated legal body stands in this record (`legalBody/charterRecord.ts`). It reads
  * the statement's own facts and makes no chain read of its own. The Charter's text is shown only
  * where the statement shows the company's name. It is null on the unsigned `unknown`. A database
@@ -199,6 +223,8 @@ export type ByAgentAnswer =
       /** Always served, null. Optional in the type only: an answer stored before this key existed
        *  (the pilot's filed records) has none. */
       treasury?: null;
+      /** Always served, null. Optional in the type only, as `treasury`. */
+      pot?: null;
       /** NOT SIGNED, both environments: null, served wherever the deployment wires the Charter
        *  record. Optional in the type for an answer stored before this key existed and for a
        *  deployment that wires none. */
@@ -216,12 +242,20 @@ export type ByAgentAnswer =
        *  the statement's issue. Absent on a sandbox. Statement v3 signs the fact and removes this
        *  key; until then this is the fact. */
       guardianIdentityVerified?: boolean;
+      /** NOT SIGNED, both environments: the code the body runs and the upgrade waiting for it, at
+       *  the statement's block, until a later statement version signs it. Always served; optional
+       *  in the type only, for an answer stored before this key existed. */
+      bodyCode?: BodyCodeView;
       statement: SignedStatementJson;
       /** NOT SIGNED, both environments: the treasury of record while the registry shows its address
        *  as the agent's wallet the statement signs and the statement is in force, else null.
        *  Always served; optional in the type only, for an answer stored before this key existed
        *  (the pilot's filed records). */
       treasury?: TreasuryBlock | null;
+      /** NOT SIGNED, both environments: the company's pot on the record, read from the chain at
+       *  the statement's block (`PotBlock`), or null. Always served; optional in the type only, as
+       *  `treasury`. */
+      pot?: PotBlock | null;
       /** NOT SIGNED, both environments: where the Legal Body Charter of the stated legal body
        *  stands in this record, served wherever the deployment wires the Charter record. Optional
        *  in the type for an answer stored before this key existed and for a deployment that wires
@@ -357,14 +391,19 @@ export function mountLegalBodyStatementRoutes(
 
     let outcome: StatementOutcome;
     let treasury: TreasuryBlock | null = null;
+    let pot: PotBlock | null = null;
     /** The Charter block: set beside a statement, where the record is wired. */
     let charter: CharterBlock | undefined;
     try {
       outcome = await statementForAgent(st, agentId);
-      // The record, read only beside a statement, against the wallet that statement signs: no
-      // chain read of its own. A failed read is the database's, so the same 503.
-      if (outcome.kind === "statement")
+      if (outcome.kind === "statement") {
+        // The record, read only beside a statement, against the wallet that statement signs: no
+        // chain read of its own. A failed read is the database's, so the same 503.
         treasury = treasuryOfStatement(deps.legalBodyTreasury?.repo, outcome);
+        // The pot, read from the chain at the statement's block; a chain read that fails is its
+        // `unavailable`, and only a failed database read throws, to the same 503.
+        pot = await potOfStatement(deps.legalBodyPot, outcome);
+      }
       // The Charter block, where the record is wired: read only beside a statement, from that
       // statement's own facts, with no chain read of its own. A failed database read or write
       // throws, so the same 503.
@@ -394,6 +433,7 @@ export function mountLegalBodyStatementRoutes(
         checkedAt,
         statement: null,
         treasury: null,
+        pot: null,
         ...(deps.legalBodyCharter ? { charter: null } : {}),
       };
       c.header("Cache-Control", NO_STORE);
@@ -417,14 +457,20 @@ export function mountLegalBodyStatementRoutes(
             ...(st.environment === "production"
               ? { guardianIdentityVerified: outcome.guardianIdentityVerified }
               : {}),
+            // Both environments, unsigned, outside the statement.
+            bodyCode: outcome.bodyCode,
             statement: outcome.statement,
             treasury,
+            pot,
             ...(charter === undefined ? {} : { charter }),
           };
     const legalBodyId = outcome.kind === "statement" ? outcome.legalBodyId : null;
-    memo.set(agentId, { answer, legalBodyId });
+    // A pot the chain could not be read for is not an answer anything may reuse, as `unknown`: the
+    // signed statement beside it is served, and recorded as a read, all the same.
+    const definitive = pot?.state !== "unavailable";
+    if (definitive) memo.set(agentId, { answer, legalBodyId });
     if (legalBodyId !== null) await recordRead(c, legalBodyId);
-    c.header("Cache-Control", FRESH_CACHE_CONTROL);
+    c.header("Cache-Control", definitive ? FRESH_CACHE_CONTROL : NO_STORE);
     return c.json(answer);
   });
 }

@@ -9,8 +9,10 @@ import {
 } from "viem";
 import type {
   AgentSnapshot,
+  BodyCode,
   BodySnapshot,
   CodeKind,
+  PendingBodyUpgrade,
   StatementChainPort,
   StatementSnapshot,
 } from "../adapters/arc/legalBodyChain";
@@ -125,7 +127,82 @@ export type StatementOutcome =
        *  on production; always false on a sandbox. The lookup by agent states it beside the
        *  statement until statement v3 signs it. */
       guardianIdentityVerified: boolean;
+      /** Not signed: the code the body runs and the upgrade waiting for it, read at the
+       *  statement's block. The lookup by agent states it beside the statement, on every
+       *  environment, until a later statement version signs it. */
+      bodyCode: BodyCodeView;
     };
+
+/**
+ * The code a legal body runs, as an answer states it: `fixed` for a body whose code nothing can
+ * replace, `versioned` for a body that runs a version its factory lists and can move to a later
+ * one only with its guardian's signature, after its delay. Numbers and addresses in their JSON
+ * form: the versions and the times are small enough for a JSON number, the addresses checksummed.
+ */
+export type BodyCodeView =
+  | { kind: "fixed" }
+  | {
+      kind: "versioned";
+      version: number;
+      /** EIP-55. */
+      implementation: Address;
+      pendingUpgrade: null | {
+        version: number;
+        /** EIP-55. */
+        implementation: Address;
+        /** Unix seconds: the first second the upgrade may execute. */
+        executableAt: number;
+        /** Unix seconds: the last second the upgrade may execute. */
+        lapsesAt: number;
+        state: PendingUpgradeState;
+      };
+    };
+
+/**
+ * Where a recorded upgrade stands at a block: `waiting` for its delay to pass, `executable` by
+ * anyone now, `lapsed` past its window, `withdrawn` because its version was withdrawn. Only an
+ * `executable` upgrade can move the body; the other three stay recorded until a new schedule or a
+ * cancel replaces them.
+ */
+export type PendingUpgradeState = "waiting" | "executable" | "lapsed" | "withdrawn";
+
+/**
+ * The state of `pending` at a block whose timestamp is `blockTimestamp`, by the factory's own
+ * checks in `executeLegalBodyUpgrade`, in this order: a withdrawn version first, then a window that
+ * has passed (`blockTimestamp > lapsesAt`), then a delay still running
+ * (`blockTimestamp < executableAt`). Both ends of the window are executable.
+ */
+export function pendingUpgradeState(
+  pending: Pick<PendingBodyUpgrade, "executableAt" | "lapsesAt" | "withdrawn">,
+  blockTimestamp: bigint,
+): PendingUpgradeState {
+  if (pending.withdrawn) return "withdrawn";
+  if (blockTimestamp > pending.lapsesAt) return "lapsed";
+  if (blockTimestamp < pending.executableAt) return "waiting";
+  return "executable";
+}
+
+/** `code` as an answer states it (see {BodyCodeView}), its pending upgrade's state at
+ *  `blockTimestamp`. */
+export function bodyCodeView(code: BodyCode, blockTimestamp: bigint): BodyCodeView {
+  if (code.kind === "fixed") return { kind: "fixed" };
+  const pending = code.pendingUpgrade;
+  return {
+    kind: "versioned",
+    version: Number(code.version),
+    implementation: getAddress(code.implementation),
+    pendingUpgrade:
+      pending === null
+        ? null
+        : {
+            version: Number(pending.version),
+            implementation: getAddress(pending.implementation),
+            executableAt: Number(pending.executableAt),
+            lapsesAt: Number(pending.lapsesAt),
+            state: pendingUpgradeState(pending, blockTimestamp),
+          },
+  };
+}
 
 /** The stage of a statement that reads the chain, or signs. */
 type Stage = "snapshot" | "code" | "sign";
@@ -271,10 +348,14 @@ async function snapshotOf(
   chain: StatementChainPort,
   agentId: string,
   bodies: readonly Address[],
-): Promise<{ blockNumber: bigint; agent: AgentSnapshot }> {
+): Promise<{ blockNumber: bigint; blockTimestamp: bigint; agent: AgentSnapshot }> {
   const snap = await snapshotAt(chain, [{ agentId, bodies }]);
   // `snapshotAt` answered: the snapshot holds exactly the one agent asked for.
-  return { blockNumber: snap.blockNumber, agent: snap.agents[0] as AgentSnapshot };
+  return {
+    blockNumber: snap.blockNumber,
+    blockTimestamp: snap.blockTimestamp,
+    agent: snap.agents[0] as AgentSnapshot,
+  };
 }
 
 /**
@@ -290,8 +371,9 @@ async function snapshotOf(
  *     When the chain links nothing, the most recent linked stretch: the first candidate ever
  *     linked, or `none`. A body never linked is stated only while the chain links it.
  *  5. The codes at the body's creator and at the agent's wallet, at the snapshot's block (no read
- *     for the zero wallet, one for a wallet that is the creator). A body the factory records no
- *     creator for is refused (`not_ours`) before anything more is read.
+ *     for the zero wallet, one for a wallet that is the creator), then the code the body runs and
+ *     the upgrade waiting for it, at the same block. A body the factory records no creator for is
+ *     refused (`not_ours`) before anything more is read.
  *  6. The recorded facts, each row read once (`recordedFacts`).
  *  7. The statement, assembled and signed. A row the chain disagrees with, or a company this
  *     deployment does not state, is refused, unsigned: `none` and an ops line.
@@ -327,7 +409,7 @@ async function stateAgent(
   if (listed.length === 0) return { kind: "none" };
   const candidates = listed.map(publicRow);
 
-  let { blockNumber, agent } = await snapshotOf(
+  let { blockNumber, blockTimestamp, agent } = await snapshotOf(
     deps.chain,
     agentId,
     candidates.map((r) => r.bodyAddress),
@@ -345,7 +427,7 @@ async function stateAgent(
         return { kind: "none" };
       }
       row = publicRow(recorded);
-      ({ blockNumber, agent } = await snapshotOf(deps.chain, agentId, [linked]));
+      ({ blockNumber, blockTimestamp, agent } = await snapshotOf(deps.chain, agentId, [linked]));
     }
   } else {
     row = candidates.find((r) => r.pointerSeenAt !== null);
@@ -355,7 +437,7 @@ async function stateAgent(
   const body = agent.bodies.find((b) => isAddressEqual(b.body, bodyAddress));
   // Unreachable: the snapshot that answered holds the row's body.
   if (body === undefined) throw new StageFailed("snapshot", new IncompleteSnapshotError());
-  return stateRow(deps, agentId, row, { blockNumber, agent, body });
+  return stateRow(deps, agentId, row, { blockNumber, blockTimestamp, agent, body });
 }
 
 /** Steps 5 to 8 of `statementForAgent`, for the chosen row. */
@@ -363,24 +445,36 @@ async function stateRow(
   deps: LegalBodyStatementDeps,
   agentId: string,
   row: PublicRow,
-  observed: { blockNumber: bigint; agent: AgentSnapshot; body: BodySnapshot },
+  observed: {
+    blockNumber: bigint;
+    blockTimestamp: bigint;
+    agent: AgentSnapshot;
+    body: BodySnapshot;
+  },
 ): Promise<StatementOutcome> {
-  const { blockNumber, agent, body } = observed;
+  const { blockNumber, blockTimestamp, agent, body } = observed;
   const creator = body.creator;
   if (creator === undefined) throw new RowRefused(row.legalBodyId, "not_ours");
   const wallet = agent.agentWallet;
-  const { ownerCode, walletCode } = await attempt("code", async () => {
+  const { ownerCode, walletCode, code } = await attempt("code", async () => {
     const ownerCode = await deps.chain.codeKind(creator, blockNumber);
     const walletCode: CodeKind = isAddressEqual(wallet, zeroAddress)
       ? "none"
       : isAddressEqual(wallet, creator)
         ? ownerCode
         : await deps.chain.codeKind(wallet, blockNumber);
-    return { ownerCode, walletCode };
+    // The body's own code, at the same block: stated beside the statement, never signed in it.
+    const code = await deps.chain.bodyCode(body.body, blockNumber);
+    return { ownerCode, walletCode, code };
   });
 
   const facts = recordedFacts(deps, row);
-  const statement = assembled(deps, row, { ...observed, ownerCode, walletCode }, facts);
+  const statement = assembled(
+    deps,
+    row,
+    { blockNumber, agent, body, ownerCode, walletCode },
+    facts,
+  );
   const signed = await attempt("sign", () => signStatement(statement, deps.signer));
 
   try {
@@ -416,6 +510,8 @@ async function stateRow(
     standing: statement.standing,
     statement: signed,
     guardianIdentityVerified: facts.guardianIdentityVerified,
+    // A scheduled upgrade moves nothing in the body until it executes, so the standing ignores it.
+    bodyCode: bodyCodeView(code, blockTimestamp),
   };
 }
 

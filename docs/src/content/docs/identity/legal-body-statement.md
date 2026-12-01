@@ -3,7 +3,7 @@ title: "Legal-body statements"
 description: "The signed statement about an agent's legal body: how to ask for it and how to verify it."
 section: "minimal-novi"
 register: "technical"
-reviewed: 2026-11-30
+reviewed: 2026-12-01
 network: arc-testnet
 ---
 
@@ -85,6 +85,7 @@ A statement, whatever its standing:
     "statement": "https://…/legal-bodies/by-agent/42"
   },
   "checkedAt": "2026-10-08T15:00:00.000Z",
+  "bodyCode": { "kind": "versioned", "version": 1, "implementation": "0x…", "pendingUpgrade": null },
   "statement": { "domain": { … }, "primaryType": "LegalBodyStatement", "message": { … }, "attestor": "0x…", "signature": "0x…" }
 }
 ```
@@ -105,6 +106,24 @@ No statement could be made just now, because the chain could not be read:
 ```
 
 `standing` is the statement's own. `checkedAt` is when the answer was made. A body the agent's identity no longer points at is still answered, as `inactive`, from the last time it was linked.
+
+#### The body's code
+
+`bodyCode` says which code the legal body runs, read at the same block as the statement. It is served beside the statement, not inside it: it is not signed until a later statement version signs it. Check it against the factory directly, at the statement's `observedAtBlock`, with `versionOf(body)`, `versionInfo(version)` and `pendingUpgrade(body)`.
+
+* `{ "kind": "fixed" }`: a body of a factory that keeps no list of versions. Its code is fixed and nothing can replace it.
+* `{ "kind": "versioned", … }`: the body keeps its address and runs `version`, whose code is at `implementation`. Novi Corpus publishes versions of the code in the factory, and cannot move a legal body to one. Only the body's guardian can, by signing an upgrade to a later version, which can be carried out only once the body's delay has passed. Withdrawn versions cannot be scheduled or carried out.
+
+`pendingUpgrade` is `null` when no upgrade is recorded for the body. Otherwise it gives the `version` the guardian signed for, its `implementation`, `executableAt` and `lapsesAt` (Unix seconds, both included in the window), and its `state` at the statement's block:
+
+| `state` | Meaning |
+|---|---|
+| `waiting` | The body's delay has not passed yet. The upgrade cannot be carried out. |
+| `executable` | The delay has passed, the window is open and the version is not withdrawn: anyone can send the upgrade. The factory still refuses it if the code at the version's address no longer has the hash recorded when the version was published (`VersionCodeChanged`), or if the version's migration does not leave the body on that version (`MigrationNumberMismatch`). |
+| `lapsed` | The window passed without the upgrade being carried out. It can no longer be, and the guardian must sign again. |
+| `withdrawn` | The version was withdrawn after the upgrade was signed. It can no longer be carried out. |
+
+A recorded upgrade changes nothing in the body until it is carried out, so it does not move `standing`.
 
 ### By address
 

@@ -26,9 +26,9 @@ FORK_URL="${LOCAL_CHAIN_FORK_URL:-https://rpc.testnet.arc.io}"
 RPC_URL="http://127.0.0.1:$PORT"
 CHAIN_ID=5042002
 IDENTITY_REGISTRY=0x8004A818BFB912233c491871b3d84c89A494BD9e
-# The October texts by default: the Charter draft the backend holds today is written for legal
-# bodies whose code is never replaced, and today's contracts create upgradeable ones, so the API
-# refuses it here (see the runbook).
+# The October texts by default. LOCAL_CHAIN_AGREEMENT_VERSION=2026-11-draft-6 serves the Legal
+# Body Charter, whose draft is written for the upgradeable legal bodies today's contracts create
+# (see the runbook).
 AGREEMENT_VERSION="${LOCAL_CHAIN_AGREEMENT_VERSION:-2026-10-draft-1}"
 # Your own settings, added to the API's after the chain's (the World ID block goes here). Kept
 # outside .local-chain/ so that `up` does not delete it; git ignores it (.env.*).
@@ -125,12 +125,13 @@ up() {
     sleep 1
   done
 
-  say "creating the deployer, admin, executor and operator keys"
+  say "creating the deployer, admin, executor, operator and statement keys"
   : >"$STATE_DIR/keys.env"
   new_key DEPLOYER
   new_key ADMIN
   new_key EXECUTOR
   new_key OPERATOR
+  new_key ATTESTATION
   # shellcheck disable=SC1091
   source "$STATE_DIR/keys.env"
   local who
@@ -166,6 +167,7 @@ ARC_CHAIN_ID=$CHAIN_ID
 IDENTITY_REGISTRY=$IDENTITY_REGISTRY
 PLATFORM_PRIVATE_KEY=$EXECUTOR_PRIVATE_KEY
 OPERATOR_PRIVATE_KEY=$OPERATOR_PRIVATE_KEY
+NOVI_ATTESTATION_KEY=$ATTESTATION_PRIVATE_KEY
 CONTROLLER_ADDRESS=$controller
 CONTROLLER_DEPLOY_TX=$controller_tx
 CONTROLLER_DEPLOY_BLOCK=$controller_block

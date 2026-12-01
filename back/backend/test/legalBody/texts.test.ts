@@ -6,6 +6,7 @@ import { LegalTextNotApprovedError, assertTextsServable } from "../../src/legalB
 import {
   DECLARATION_OF_AUTHORITY_2026_11_DRAFT_1,
   DECLARATION_OF_AUTHORITY_2026_11_DRAFT_2,
+  DECLARATION_OF_AUTHORITY_2026_11_DRAFT_3,
   STATEMENT_OF_AUTHORITY,
   STATEMENT_OF_AUTHORITY_VERSIONS,
   type StatementFields,
@@ -31,6 +32,7 @@ const TEMPLATE_SHA256_BY_VERSION: Readonly<Record<string, string>> = {
   "2026-10-draft-1": "d52f3f7c91511c81462707c28c35976e1cd8b59f9fda863d342eb39fc48e8075",
   "2026-11-draft-1": "ac384bae187ac5a347e361617a1c2f5933bea85ee4d611031d50ed294559ce48",
   "2026-11-draft-2": "a142a540072ea12fd1fb12e71d9047bc487f39f6f904a465d296b4d3b0dc69f3",
+  "2026-11-draft-3": "293d2fc534a3fc3e72f201e5b39b58183cbf2861fbbc4de0366ee8be79b4b033",
 };
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -91,7 +93,7 @@ test("each version's template is pinned by its sha256, and no version leaves the
   );
   // The served version is one of the listed versions; which one a deployment serves is not this list's order.
   expect(STATEMENT_OF_AUTHORITY_VERSIONS).toContain(STATEMENT_OF_AUTHORITY);
-  expect(STATEMENT_OF_AUTHORITY_VERSIONS.at(-1)).toBe(DECLARATION_OF_AUTHORITY_2026_11_DRAFT_2);
+  expect(STATEMENT_OF_AUTHORITY_VERSIONS.at(-1)).toBe(DECLARATION_OF_AUTHORITY_2026_11_DRAFT_3);
 });
 
 test("the declaration of authority renders its one sentence, each field between quotes", () => {
@@ -134,6 +136,27 @@ test("declaration draft 2 renders its one sentence, with its five points", () =>
   expect(rendered.endsWith("and is not filed with the Secretary of State.")).toBe(true);
   expect(buildStatementMessage(FIELDS, text, 1_800_000_000n).wordingVersion).toBe(
     "2026-11-draft-2",
+  );
+});
+
+test("declaration draft 3 is draft 2 with one more power of the Guardian Wallet: an upgrade of the legal body's code", () => {
+  const text = DECLARATION_OF_AUTHORITY_2026_11_DRAFT_3;
+  expect(text.id).toBe("statement-of-authority");
+  expect(text.version).toBe("2026-11-draft-3");
+  expect(text.status).toBe("draft");
+  const before = "revoking the agent's authority under it, ";
+  const power = "to approve or cancel an upgrade of that legal body's code, ";
+  const draft2 = DECLARATION_OF_AUTHORITY_2026_11_DRAFT_2.template;
+  expect(draft2.split(before)).toHaveLength(2);
+  expect(text.template).toBe(draft2.replace(before, before + power));
+  const rendered = text.render(FIELDS);
+  expect(rendered).toHaveLength(1484 + power.length);
+  // The list of powers still ends as draft 2's does: what is not named is not authorised.
+  expect(rendered).toContain(
+    "where a grant in force under that charter calls for it, and for nothing else; (3)",
+  );
+  expect(buildStatementMessage(FIELDS, text, 1_800_000_000n).wordingVersion).toBe(
+    "2026-11-draft-3",
   );
 });
 

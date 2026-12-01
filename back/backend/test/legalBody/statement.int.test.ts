@@ -620,6 +620,14 @@ describe.each([
     expect(await verifies(signed)).toBe(true);
     // Checked against any other key, it does not verify.
     expect(await verifies(signed, stranger.address)).toBe(false);
+    // Beside the statement and unsigned: a fresh body runs version 1, the factory's own
+    // implementation, with no upgrade waiting.
+    expect(res.body.bodyCode).toEqual({
+      kind: "versioned",
+      version: 1,
+      implementation: stack.implementation,
+      pendingUpgrade: null,
+    });
 
     // Every chain fact equals a direct read of the chain at the statement's block, and that block
     // is at most the head (read uncached: viem keeps a block number for a few seconds).
@@ -696,16 +704,20 @@ describe.each([
     });
 
     // The snapshot: one eth_call, to Multicall3, or one per fact without it, none of them to
-    // Multicall3. Around it, one head read and one code read (the wallet is the creator).
+    // Multicall3. Around it, one head read and one code read (the wallet is the creator). Then the
+    // body's code: the factory's kind, asked once per deployment and on its own, then two rounds,
+    // through Multicall3 or one call per fact.
     const toMulticall3 = during.filter(
       (r) => r.method === "eth_call" && r.to === MULTICALL3_ADDRESS.toLowerCase(),
     );
     if (reads === "multicall3") {
-      expect(byMethod(during)).toEqual({ eth_getBlockByNumber: 1, eth_call: 1, eth_getCode: 1 });
-      expect(toMulticall3).toHaveLength(1);
+      expect(byMethod(during)).toEqual({ eth_getBlockByNumber: 1, eth_call: 4, eth_getCode: 1 });
+      expect(toMulticall3).toHaveLength(3);
     } else {
-      // linkedLegalBody and getAgentWallet; the body's creator, status() and meta().
-      expect(byMethod(during)).toEqual({ eth_getBlockByNumber: 1, eth_call: 5, eth_getCode: 1 });
+      // linkedLegalBody and getAgentWallet; the body's creator, status() and meta(); the factory's
+      // versionCount(); its versionOf(), pendingUpgrade() and UPGRADE_EXECUTION_WINDOW(); and the
+      // versionInfo() of the version the body runs.
+      expect(byMethod(during)).toEqual({ eth_getBlockByNumber: 1, eth_call: 10, eth_getCode: 1 });
       expect(toMulticall3).toHaveLength(0);
     }
   });
@@ -977,9 +989,10 @@ test("a node that answers 429: unknown, unsigned and not stored, with no memo en
     links: { transparency: TRANSPARENCY },
     checkedAt: expect.any(String),
     statement: null,
-    // The unsigned treasury block sits beside the statement on every answer that has one; with
-    // no statement it is null.
+    // The unsigned treasury and pot blocks sit beside the statement on every answer that has one;
+    // with no statement both are null.
     treasury: null,
+    pot: null,
   });
   expect(logRows()).toBe(0);
   expect(opsLines("legal_body_statement_unavailable")).toEqual([

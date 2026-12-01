@@ -7,7 +7,10 @@ import {
   CHARTER_ADOPTION_RULE_2026_11_DRAFT_1,
   CHARTER_ADOPTION_STATEMENT_2026_11_DRAFT_1,
 } from "../../src/legalBody/texts/adoptionStatement";
-import { LEGAL_BODY_CHARTER_2026_11_DRAFT_5 } from "../../src/legalBody/texts/legalBodyCharter";
+import {
+  LEGAL_BODY_CHARTER_2026_11_DRAFT_5,
+  LEGAL_BODY_CHARTER_2026_11_DRAFT_6,
+} from "../../src/legalBody/texts/legalBodyCharter";
 import {
   LEGAL_BODY_OPERATING_AGREEMENT,
   LEGAL_BODY_OPERATING_AGREEMENT_VERSIONS,
@@ -58,17 +61,19 @@ test("every version of the agreement is tagged, in the list's own order", () => 
     ["2026-11-draft-2", "charter", null, null],
     ["2026-11-draft-4", "charter", null, null],
     ["2026-11-draft-5", "charter", "2026-11-draft-4", CHARTER_ADOPTION_STATEMENT_2026_11_DRAFT_1],
+    ["2026-11-draft-6", "charter", "2026-11-draft-4", CHARTER_ADOPTION_STATEMENT_2026_11_DRAFT_1],
   ]);
   expect(agreementTextOfVersion("2026-11-draft-5")?.text).toBe(LEGAL_BODY_CHARTER_2026_11_DRAFT_5);
+  expect(agreementTextOfVersion("2026-11-draft-6")?.text).toBe(LEGAL_BODY_CHARTER_2026_11_DRAFT_6);
   expect(agreementTextOfVersion("2099-01-draft-1")).toBeUndefined();
 });
 
-test("the served pair is the October one, and the Charter is paired with declaration draft 2 by name", () => {
+test("the served pair is the October one, and the Charter is paired with declaration draft 3 by name", () => {
   const served = octoberLegalTexts();
   expect(served.agreement).toEqual({ kind: "plain", text: LEGAL_BODY_OPERATING_AGREEMENT });
   expect(served.declaration).toBe(STATEMENT_OF_AUTHORITY);
-  expect(CHARTER_LEGAL_TEXTS.agreement.text.version).toBe("2026-11-draft-5");
-  expect(CHARTER_LEGAL_TEXTS.declaration.version).toBe("2026-11-draft-2");
+  expect(CHARTER_LEGAL_TEXTS.agreement.text.version).toBe("2026-11-draft-6");
+  expect(CHARTER_LEGAL_TEXTS.declaration.version).toBe("2026-11-draft-3");
   expect(() => assertSetUsable(served)).not.toThrow();
   expect(() => assertSetUsable(CHARTER_LEGAL_TEXTS)).not.toThrow();
 });
@@ -94,9 +99,10 @@ test("no order is placed on a Charter version that has no Schedule A wording", (
 });
 
 test("a version's words of adoption are read by its name", () => {
-  expect(adoptionStatementOfVersion("2026-11-draft-5")).toBe(
-    CHARTER_ADOPTION_STATEMENT_2026_11_DRAFT_1,
-  );
+  for (const version of ["2026-11-draft-5", "2026-11-draft-6"])
+    expect(adoptionStatementOfVersion(version), version).toBe(
+      CHARTER_ADOPTION_STATEMENT_2026_11_DRAFT_1,
+    );
   for (const version of [
     "2026-10-draft-1",
     "2026-11-draft-1",
@@ -108,7 +114,8 @@ test("a version's words of adoption are read by its name", () => {
 });
 
 test("a version's rule of adoption is read by its name", () => {
-  expect(adoptionRuleOfVersion("2026-11-draft-5")).toBe(CHARTER_ADOPTION_RULE_2026_11_DRAFT_1);
+  for (const version of ["2026-11-draft-5", "2026-11-draft-6"])
+    expect(adoptionRuleOfVersion(version), version).toBe(CHARTER_ADOPTION_RULE_2026_11_DRAFT_1);
   for (const version of [
     "2026-10-draft-1",
     "2026-11-draft-1",
@@ -133,18 +140,18 @@ test("no order is placed on a Charter version that has no words of adoption", ()
   expect(() =>
     assertSetUsable({ ...CHARTER_LEGAL_TEXTS, agreement: { ...charter, adoptionStatement: null } }),
   ).toThrow(
-    new Error('legal texts: version "2026-11-draft-5" of the agreement has no words of adoption'),
+    new Error('legal texts: version "2026-11-draft-6" of the agreement has no words of adoption'),
   );
 });
 
 test("a deployment that names no version serves the October pair", () => {
   expect(legalTextsOf(undefined)).toEqual(octoberLegalTexts());
   expect(legalTextsOf("2026-10-draft-1")).toEqual(octoberLegalTexts());
-  expect(legalTextsOf("2026-11-draft-5")).toBe(CHARTER_LEGAL_TEXTS);
+  expect(legalTextsOf("2026-11-draft-6")).toBe(CHARTER_LEGAL_TEXTS);
 });
 
 test("each selectable pair is found by its agreement's version, and can take an order", () => {
-  expect(SELECTABLE_AGREEMENT_VERSIONS).toEqual(["2026-10-draft-1", "2026-11-draft-5"]);
+  expect(SELECTABLE_AGREEMENT_VERSIONS).toEqual(["2026-10-draft-1", "2026-11-draft-6"]);
   for (const version of SELECTABLE_AGREEMENT_VERSIONS) {
     const set = legalTextsOf(version);
     expect(set.agreement.text.version, version).toBe(version);
@@ -156,13 +163,15 @@ test.each([
   [""],
   ["2026-11-draft-4"],
   ["2026-11-draft-2"],
-  ["2026-11-DRAFT-5"],
-  [" 2026-11-draft-5"],
+  // The Charter written for legal bodies that are fixed copies: defined, and paired with nothing.
+  ["2026-11-draft-5"],
+  ["2026-11-DRAFT-6"],
+  [" 2026-11-draft-6"],
   ["latest"],
 ])("a name that is not a selectable version refuses the start: %s", (name) => {
   expect(() => legalTextsOf(name)).toThrow(
     new Error(
-      "Invalid config: LEGAL_BODY_AGREEMENT_VERSION must be one of: 2026-10-draft-1, 2026-11-draft-5",
+      "Invalid config: LEGAL_BODY_AGREEMENT_VERSION must be one of: 2026-10-draft-1, 2026-11-draft-6",
     ),
   );
 });
@@ -171,7 +180,9 @@ test("what each pair needs", () => {
   const october = octoberLegalTexts();
   expect(october.contractFacts).toBeNull();
   expect(october.productionNeeds).toEqual([]);
-  expect(CHARTER_LEGAL_TEXTS.contractFacts).toBe("fixed_copy_cancellable_dissolution");
+  expect(CHARTER_LEGAL_TEXTS.contractFacts).toBe(
+    "guardian_signed_upgrades_cancellable_dissolution",
+  );
   expect(CHARTER_LEGAL_TEXTS.productionNeeds).toEqual([
     "presence_check_at_grant",
     "email_notice_at_grant",
@@ -185,7 +196,7 @@ test("what each pair needs", () => {
 test("a production deployment serves the Charter only once every need is built", () => {
   expect(() => assertProductionNeedsBuilt(CHARTER_LEGAL_TEXTS, "production", new Set())).toThrow(
     new Error(
-      "Invalid config: LEGAL_BODY_AGREEMENT_VERSION 2026-11-draft-5 cannot be served on a production deployment yet. Not built: the presence check before a grant is served for signature; the notice by email before a grant is served for signature; the Guardian's notice shown before the adoption; the check of where the Guardian lives",
+      "Invalid config: LEGAL_BODY_AGREEMENT_VERSION 2026-11-draft-6 cannot be served on a production deployment yet. Not built: the presence check before a grant is served for signature; the notice by email before a grant is served for signature; the Guardian's notice shown before the adoption; the check of where the Guardian lives",
     ),
   );
   const firstThree = new Set<ProductionNeed>([
@@ -195,7 +206,7 @@ test("a production deployment serves the Charter only once every need is built",
   ]);
   expect(() => assertProductionNeedsBuilt(CHARTER_LEGAL_TEXTS, "production", firstThree)).toThrow(
     new Error(
-      "Invalid config: LEGAL_BODY_AGREEMENT_VERSION 2026-11-draft-5 cannot be served on a production deployment yet. Not built: the check of where the Guardian lives",
+      "Invalid config: LEGAL_BODY_AGREEMENT_VERSION 2026-11-draft-6 cannot be served on a production deployment yet. Not built: the check of where the Guardian lives",
     ),
   );
   const all = new Set<ProductionNeed>(PRODUCTION_NEEDS);
@@ -209,7 +220,7 @@ test("a production deployment serves the Charter only once every need is built",
 test("a pair that states contract facts is served only where a legal-body factory is named", () => {
   expect(() => assertContractFactsProvable(CHARTER_LEGAL_TEXTS, undefined)).toThrow(
     new Error(
-      "Invalid config: LEGAL_BODY_AGREEMENT_VERSION 2026-11-draft-5 needs LEGAL_BODY_FACTORY_ADDRESS: what this version says of the legal body's contract is proved against that factory at start",
+      "Invalid config: LEGAL_BODY_AGREEMENT_VERSION 2026-11-draft-6 needs LEGAL_BODY_FACTORY_ADDRESS: what this version says of the legal body's contract is proved against that factory at start",
     ),
   );
   expect(() =>
@@ -246,12 +257,20 @@ test("the pair is chosen once, at start, by the setting", () => {
     "legalBody/texts/sets.ts",
     "legalBody/texts/statementOfAuthority.ts",
   ]);
+  // Draft 5 and declaration draft 2 are versions of their lists, and no pair names them.
   expect(naming("LEGAL_BODY_CHARTER_2026_11_DRAFT_5").sort()).toEqual([
+    "legalBody/texts/legalBodyCharter.ts",
+    "legalBody/texts/operatingAgreement.ts",
+  ]);
+  expect(naming("LEGAL_BODY_CHARTER_2026_11_DRAFT_6").sort()).toEqual([
     "legalBody/texts/legalBodyCharter.ts",
     "legalBody/texts/operatingAgreement.ts",
     "legalBody/texts/sets.ts",
   ]);
-  expect(naming("DECLARATION_OF_AUTHORITY_2026_11_DRAFT_2").sort()).toEqual([
+  expect(naming("DECLARATION_OF_AUTHORITY_2026_11_DRAFT_2")).toEqual([
+    "legalBody/texts/statementOfAuthority.ts",
+  ]);
+  expect(naming("DECLARATION_OF_AUTHORITY_2026_11_DRAFT_3").sort()).toEqual([
     "legalBody/texts/sets.ts",
     "legalBody/texts/statementOfAuthority.ts",
   ]);
@@ -298,7 +317,10 @@ test("a pair accepts a declaration made under its own declaration's version, and
   const cases: [string, boolean, boolean][] = [
     ["2026-10-draft-1", true, false],
     ["2026-11-draft-1", false, false],
-    ["2026-11-draft-2", false, true],
+    // Draft 2 does not give the Guardian Wallet the power to approve an upgrade, so the Charter
+    // pair, whose declaration is draft 3, takes no order on it.
+    ["2026-11-draft-2", false, false],
+    ["2026-11-draft-3", false, true],
     ["2099-01-draft-1", false, false],
     ["", false, false],
   ];

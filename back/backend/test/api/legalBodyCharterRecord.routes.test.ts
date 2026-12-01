@@ -1,7 +1,7 @@
 /**
  * The `charter` block of the two public lookups: `GET /legal-bodies/by-agent/:agentId` and the
  * Minimal answer of `GET /legal-bodies/:address`. Where the deployment wires the record, a body
- * answer carries it after `treasury`, outside the signed statement and unsigned: the block beside a
+ * answer carries it after `pot`, outside the signed statement and unsigned: the block beside a
  * statement, null on the unsigned `unknown`. A full-product answer, an answer with no legal body,
  * and every answer of a deployment that wires no record carry no such key. A failed database read
  * or write of the block is the route's own 503.
@@ -175,7 +175,7 @@ const signerOf = (signed: SignedStatementJson): Promise<Address> =>
   });
 
 describe("by agent", () => {
-  test("a published Charter: the block after treasury, the one the record gives at the same clock; the memo replays the answer, and one publication is written", async () => {
+  test("a published Charter: the block after pot, the one the record gives at the same clock; the memo replays the answer, and one publication is written", async () => {
     const { row } = linkedCharterBody();
     const record = recordDeps(s);
     const app = makeApp({ record });
@@ -183,7 +183,7 @@ describe("by agent", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toBe(FRESH);
     const body = await res.json();
-    expect(Object.keys(body).slice(-3)).toEqual(["statement", "treasury", "charter"]);
+    expect(Object.keys(body).slice(-4)).toEqual(["statement", "treasury", "pot", "charter"]);
     expect(body.charter.status).toBe("published");
     expect(body.charter.text.url).toBe(TEXT_URL);
 
@@ -236,9 +236,10 @@ describe("by agent", () => {
       checkedAt: CHECKED_AT,
       statement: null,
       treasury: null,
+      pot: null,
       charter: null,
     });
-    expect(Object.keys(body).slice(-3)).toEqual(["statement", "treasury", "charter"]);
+    expect(Object.keys(body).slice(-4)).toEqual(["statement", "treasury", "pot", "charter"]);
     expect(publications()).toEqual([]);
   });
 
@@ -268,7 +269,7 @@ describe("by agent", () => {
 });
 
 describe("by address", () => {
-  test("the agent's wallet: the Minimal answer's block after treasury, equal to the by-agent one at the same clock", async () => {
+  test("the agent's wallet: the Minimal answer's block after pot, equal to the by-agent one at the same clock", async () => {
     linkedCharterBody();
     const app = makeApp();
     const agent = await (await byAgent(app)).json();
@@ -277,7 +278,7 @@ describe("by address", () => {
     expect(res.headers.get("cache-control")).toBe(FRESH);
     const body = await res.json();
     expect(body).toMatchObject({ address: OWNER, legalBody: true, agentId: "42" });
-    expect(Object.keys(body).slice(-3)).toEqual(["statement", "treasury", "charter"]);
+    expect(Object.keys(body).slice(-4)).toEqual(["statement", "treasury", "pot", "charter"]);
     expect(body.charter.status).toBe("published");
     expect(body.charter).toEqual(agent.charter);
     expect(publications()).toHaveLength(1);
@@ -295,7 +296,7 @@ describe("by address", () => {
     expect(res.headers.get("cache-control")).toBe(NO_STORE);
     const body = await res.json();
     expect(body).toMatchObject({ standing: "unknown", statement: null, treasury: null });
-    expect(Object.keys(body).slice(-3)).toEqual(["statement", "treasury", "charter"]);
+    expect(Object.keys(body).slice(-4)).toEqual(["statement", "treasury", "pot", "charter"]);
     expect(body.charter).toBeNull();
   });
 
