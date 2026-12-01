@@ -118,10 +118,15 @@ export function AgentWalletStep({
   kit,
   agentId,
   mode = "draft",
+  onWalletSet,
 }: {
   kit: LegalBodyStepKit;
   agentId: string;
   mode?: "draft" | "linked";
+  /** "linked" only: told the wallet each time a read of the registry finds a wallet of the agent's
+   *  own set (the opening read, a click, the paste branch's timed reads, the read after the
+   *  receipt), so the done page asks its record again (`useRecordAfterWallet`). */
+  onWalletSet?: (wallet: Address) => void;
 }) {
   const { config, tenant, derivation } = kit;
   const environment = config.environment;
@@ -157,7 +162,16 @@ export function AgentWalletStep({
         args: [BigInt(agentId)],
       });
     });
-    if (life.alive()) setLinkedRead(read);
+    if (!life.alive()) return;
+    setLinkedRead(read);
+    // A wallet of the agent's own is set: the page's record, read before, is asked for it again.
+    if (
+      read !== "none" &&
+      read !== "unreadable" &&
+      linkedWalletState({ read, signedIn: tenant, identityOwner: kit.order?.identityOwner ?? null })
+        .at === "set"
+    )
+      onWalletSet?.(read);
   }
 
   /** The registry read again, a read only: the shell's for a draft, this step's own when linked. */

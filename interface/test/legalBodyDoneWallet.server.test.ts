@@ -10,6 +10,8 @@
  * is measured against the order's own guardian. Rendering the page opens nothing: no chain read,
  * no wallet, no transaction.
  */
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -33,6 +35,11 @@ const calls = vi.hoisted(() => ({
   walletOpen: false,
   /** The states asked for since the render began. */
   states: 0,
+  /** The record's re-reads (`refetch`) asked, and what each answers in turn (the last repeated). */
+  refetches: 0,
+  refetchAnswers: [] as unknown[],
+  /** When set, the registry's answer to `getAgentWallet` (else the read throws, as every read). */
+  walletAnswer: undefined as unknown,
 }));
 
 vi.mock("react", async (importOriginal) => {
@@ -57,12 +64,24 @@ vi.mock("@/lib/api/legalBodyHooks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/legalBodyHooks")>()),
   useLegalBodyByAgentQuery: (agentId: string | null | undefined, enabled: boolean) => {
     calls.byAgent.push({ agentId, enabled });
-    return { data: calls.data, isFetching: false, refetch: async () => ({}) };
+    return {
+      data: calls.data,
+      isFetching: false,
+      refetch: async () => {
+        calls.refetches += 1;
+        const answers = calls.refetchAnswers;
+        return answers.length === 0 ? {} : { data: answers[Math.min(calls.refetches, answers.length) - 1] };
+      },
+    };
   },
   useAllowedWrite: () => () => {
     calls.allowedWrites += 1;
     throw new Error("not in this test");
   },
+  // The done page reads the noted pot for every order (Ruling R24): none here.
+  useOrderPotQuery: () => ({ data: { pot: null }, isError: false, isFetching: false, refetch: async () => ({}) }),
+  useOrderGrantQuery: () => ({ data: undefined, isError: false, isFetching: false, refetch: async () => ({}) }),
+  usePotRawQuery: () => ({ data: undefined, isError: false, isFetching: false, dataUpdatedAt: 0, refetch: async () => ({}) }),
 }));
 
 vi.mock("wagmi", async (importOriginal) => {
@@ -75,6 +94,10 @@ vi.mock("wagmi", async (importOriginal) => {
     getCode: read,
     readContract: (p?: { functionName?: unknown; args?: unknown }) => {
       calls.contractReads.push({ functionName: p?.functionName, args: p?.args });
+      if (p?.functionName === "getAgentWallet" && calls.walletAnswer !== undefined) {
+        calls.chainReads += 1;
+        return Promise.resolve(calls.walletAnswer);
+      }
       return read();
     },
     simulateContract: read,
@@ -299,6 +322,9 @@ beforeEach(() => {
   calls.data = undefined;
   calls.walletOpen = false;
   calls.states = 0;
+  calls.refetches = 0;
+  calls.refetchAnswers = [];
+  calls.walletAnswer = undefined;
 });
 
 afterEach(() => {
@@ -448,3 +474,73 @@ describe("the card clicked: the step opens in place, in its linked mode", () => 
     expect(calls.chainReads).toBe(0);
   });
 });
+
+describe("the step saw a wallet of the agent's own written: the record is asked again until it names it", () => {
+  // Found live on Arc testnet, 1 Dec 2026: the step wrote the wallet, the page kept the record read
+  // before it, and "Give your agent an allowance" showed only after a reload.
+  async function flush() {
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  }
+  /** The done page with the card clicked, its record naming the guardian, the registry `wallet`. */
+  async function stepSaw(wallet: string) {
+    calls.walletAnswer = wallet;
+    calls.data = naming(GUARDIAN);
+    openMarkup(kit(linkedOrder()));
+    await flush();
+  }
+
+  test("the record still names the guardian's wallet: asked at once, then again until it names it, five asks over 16 s at most, never a sixth", async () => {
+    calls.refetchAnswers = [naming(GUARDIAN)];
+    await stepSaw(AGENT);
+    expect(calls.refetches).toBe(1);
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(calls.refetches).toBe(5);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(calls.refetches).toBe(5);
+  });
+
+  test("the second answer names the agent's wallet: two asks, then none", async () => {
+    calls.refetchAnswers = [naming(GUARDIAN), naming(AGENT)];
+    await stepSaw(AGENT);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(calls.refetches).toBe(2);
+  });
+
+  test("the public limiter refuses: one ask, never again in a loop against it", async () => {
+    calls.refetchAnswers = [{ kind: "could_not_check", reason: "rate_limited" }];
+    await stepSaw(AGENT);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(calls.refetches).toBe(1);
+  });
+
+  test("the registry still names the guardian's own wallet: the record is not asked again", async () => {
+    await stepSaw(GUARDIAN);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(calls.refetches).toBe(0);
+  });
+
+  test("the page rendered with the card closed: the record is not asked again", async () => {
+    calls.walletAnswer = AGENT;
+    calls.data = naming(GUARDIAN);
+    markup(kit(linkedOrder()));
+    await flush();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(calls.refetches).toBe(0);
+  });
+});
+
+describe("the done page's source", () => {
+  test("the step's report starts the record's re-read; the pot is drawn from no record while the record is behind; the record itself is shown as read", () => {
+    const code = readFileSync(
+      fileURLToPath(new URL("../src/components/legalBody/DoneStep.tsx", import.meta.url)),
+      "utf8",
+    );
+    expect(code).toContain("const recordAfterWallet = useRecordAfterWallet(byAgent.data, byAgent.refetch);");
+    expect(code).toContain("onWalletSet={recordAfterWallet.onWalletSet}");
+    expect(code).toContain("read={recordAfterWallet.behind ? undefined : byAgent.data}");
+    expect(code).toContain("read={byAgent.data ?? null}");
+    // The done page's one state stays the render's first (this file's react mock reads it so).
+    expect(code.indexOf("useState(false)")).toBeLessThan(code.indexOf("useRecordAfterWallet(byAgent.data"));
+  });
+});
+
