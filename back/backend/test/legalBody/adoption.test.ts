@@ -485,7 +485,7 @@ describe("the stored adoption is written once", () => {
 });
 
 describe("the adoption in words", () => {
-  /** The words of adoption of Charter draft 5, and the same words with their last character
+  /** The words of adoption of Charter draft 6, and the same words with their last character
    *  changed. */
   const SENTENCE = CHARTER_ADOPTION_STATEMENT_2026_11_DRAFT_1;
   const OTHER_WORDS = `${SENTENCE.slice(0, -1)}!`;
@@ -527,16 +527,16 @@ describe("the adoption in words", () => {
         statement:
           "I control the wallet this message names as guardian, and I am the only member of the Company named in the Legal Body Charter that the manifest hash in this message commits to. For the Company, I adopt that Charter, with the grants set out in its Schedule A, as a supplement to the Company's operating agreement. I intend this signature as a signature, made by electronic means, and as the Company's written and signed adoption of that Charter. I confirm each point of its section 13.",
         orderId: "lb_00000000-0000-4000-8000-000000000001",
-        manifestHash: "0xb744fe1df70acc897080d737cf655b329c52cf33e105bd9c96b3066a951b6f11",
+        manifestHash: "0xd64906f0ec35737aae35f63a39f8eff3b89e11ea221f025b41c6933f59f79607",
         textId: "legal-body-operating-agreement",
-        textVersion: "2026-11-draft-5",
+        textVersion: "2026-11-draft-6",
         guardian: "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
         issuedAt: "1800000000",
       },
     },
-    digest: "0x47b917f5f622fc8bdebb9314275eba21d7f3c87d149cc9e43ea30662c74a75d4",
+    digest: "0x106f5e9ae5351a7d0411b9dbd2b0c9221ba234964a24d92f08c8a4658db92e39",
     signature:
-      "0xfa469fa20726128ce30e05da78cc359a76521c67d5ecd9a21ae1a58c578f48bb1a18bf67fc002d295fcf7708e4b780465fd8c91175eb2dd1761490b7074979111b",
+      "0xbf35d8d0713fa4e2d15846a4c9117ec812bd1fc0619c1a89d877943cf88ba8ec27de913b48b96788e1caf40c5b802429fa378e720b8521bd24d765ac883348fb1b",
   } as const;
 
   /** The order deps of a sandbox deployment that serves the Charter pair. */
@@ -548,7 +548,7 @@ describe("the adoption in words", () => {
   function charterDraft(): LegalBodyRecord {
     const companyId = customerCompany(s, guardian.address, {
       filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
-      wordingVersion: "2026-11-draft-2",
+      wordingVersion: "2026-11-draft-3",
     });
     return rowOf(
       createOrder(charterDeps(), guardian.address, { companyId, grant: structuredClone(A) }).id,
@@ -577,9 +577,9 @@ describe("the adoption in words", () => {
   test("the golden: the wire form, its digest and the guardian's signature", async () => {
     const message: AdoptionMessage = {
       orderId: "lb_00000000-0000-4000-8000-000000000001",
-      manifestHash: "0xb744fe1df70acc897080d737cf655b329c52cf33e105bd9c96b3066a951b6f11",
+      manifestHash: "0xd64906f0ec35737aae35f63a39f8eff3b89e11ea221f025b41c6933f59f79607",
       textId: "legal-body-operating-agreement",
-      textVersion: "2026-11-draft-5",
+      textVersion: "2026-11-draft-6",
       guardian: "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
       issuedAt: 1_800_000_000n,
       statement: GOLDEN.typedData.message.statement,
@@ -593,7 +593,7 @@ describe("the adoption in words", () => {
     // The same six values without the words: another digest, and a message of the six keys alone.
     const sixFields: AdoptionMessage = { ...message, statement: null };
     expect(adoptionDigest(CHAIN_ID, FACTORY, sixFields)).toBe(
-      "0x8a1f80ac176074b2a236be87822965db5815399f91e9d536109e03cd07eadff1",
+      "0x5cf1cecf726958cdfec85564281ce11e34368ed9fdb84aa9dd8ca9c4870f49ab",
     );
     expect(Object.keys(adoptionTypedDataWire(CHAIN_ID, FACTORY, sixFields).message)).toEqual(
       SIX_KEYS,

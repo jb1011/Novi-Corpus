@@ -129,7 +129,7 @@ const company = (opts: Parameters<typeof customerCompany>[2] = {}) =>
 /** An order on the Charter with fixture `A` and that end, placed by the real clock. */
 function order(endsOn: string | null): LegalBodyRecord {
   const grant: GrantChoices = { ...structuredClone(A), endsOn };
-  const companyId = company({ wordingVersion: "2026-11-draft-2" });
+  const companyId = company({ wordingVersion: "2026-11-draft-3" });
   return rowOf(createOrder(deps(), tenant, { companyId, grant }).id);
 }
 

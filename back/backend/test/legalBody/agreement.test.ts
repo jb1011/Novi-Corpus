@@ -49,6 +49,7 @@ const TEMPLATE_SHA256_BY_VERSION: Readonly<Record<string, string>> = {
   "2026-11-draft-2": "acf6cb2415cba17874d3c7505b7289d66dfd9148e6d584783035fad912a2a0b8",
   "2026-11-draft-4": "2bc1eb1c387ef9ac7e2d9ad3bae6365ab7c01fce6d30afd29c562f8382ef9ca6",
   "2026-11-draft-5": "763f52ac1447c7f9f796140586840233d6ef104316360e86545fd3e339e68cfb",
+  "2026-11-draft-6": "d36f8be675af0b9e8baa93ef68c97aa6432027005d628ddacf717c7adaf9180d",
 };
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -121,6 +122,7 @@ test("the notice of each version", () => {
     "2026-11-draft-2": null,
     "2026-11-draft-4": NOTICE,
     "2026-11-draft-5": NOTICE,
+    "2026-11-draft-6": NOTICE,
   });
   expect(agreementNotice("Notice: a\n## 1. x\n")).toBe("Notice: a");
   // A text with no first section: every line stands before it.

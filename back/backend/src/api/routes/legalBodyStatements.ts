@@ -5,6 +5,7 @@ import { type PotBlock, potOfStatement } from "../../legalBody/pot";
 import type { SignedStatementJson } from "../../legalBody/publicStatement";
 import type { Standing } from "../../legalBody/standing";
 import {
+  type BodyCodeView,
   type StatementOutcome,
   isCanonicalAgentId,
   statementForAgent,
@@ -51,6 +52,13 @@ import {
  *
  * On production a body answer also carries `guardianIdentityVerified`, beside the statement and
  * outside it: the signed statement is untouched (statement v3 signs the fact).
+ *
+ * Every body answer, on both environments, carries `bodyCode` just before the statement, outside it
+ * and unsigned until a later statement version signs it: the code the body runs, read at the
+ * statement's block (`fixed` for a body whose code nothing can replace, `versioned` with its
+ * version, that version's code, and the upgrade waiting for it with its state at that block). It
+ * moves nothing in the standing. The memo keeps it with the rest of the answer, so a replay carries
+ * it too.
  *
  * EVERY ANSWER THAT IS A BODY'S SIGNED STATEMENT IS A READ (the funnel's last stage), the memo's
  * replays included, recorded in `statement_reads` where FUNNEL_SALT is set (`deps.statementReads`)
@@ -222,6 +230,10 @@ export type ByAgentAnswer =
        *  the statement's issue. Absent on a sandbox. Statement v3 signs the fact and removes this
        *  key; until then this is the fact. */
       guardianIdentityVerified?: boolean;
+      /** NOT SIGNED, both environments: the code the body runs and the upgrade waiting for it, at
+       *  the statement's block, until a later statement version signs it. Always served; optional
+       *  in the type only, for an answer stored before this key existed. */
+      bodyCode?: BodyCodeView;
       statement: SignedStatementJson;
       /** NOT SIGNED, both environments: the treasury of record while the registry shows its address
        *  as the agent's wallet the statement signs and the statement is in force, else null.
@@ -417,6 +429,8 @@ export function mountLegalBodyStatementRoutes(
             ...(st.environment === "production"
               ? { guardianIdentityVerified: outcome.guardianIdentityVerified }
               : {}),
+            // Both environments, unsigned, outside the statement.
+            bodyCode: outcome.bodyCode,
             statement: outcome.statement,
             treasury,
             pot,

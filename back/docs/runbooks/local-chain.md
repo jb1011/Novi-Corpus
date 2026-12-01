@@ -16,11 +16,10 @@ backend on today's contracts, on your own machine, without touching the testnet 
   public statement, so the lookup by agent answers here.
 
 **The Legal Body Charter.** A Charter text states facts of the legal body's contract, and at start
-the API proves them on the chain it is given. The Charter draft the backend holds today
-(`2026-11-draft-5`) is written for legal bodies whose code is never replaced. Today's contracts
-create legal bodies that can be upgraded, so with that draft the API refuses to start here, and
-its message says why. The Charter runs on this chain once the backend serves a Charter draft
-written for upgradeable legal bodies; this script's default then moves to it.
+the API proves them on the chain it is given. The Charter draft the backend serves
+(`2026-11-draft-6`) is written for legal bodies that a guardian can move to a later version of
+their code, which is what today's contracts create, so the Charter runs on this chain: see
+"Other texts". The script's default stays on the October texts.
 
 Everything stays on your machine.
 
@@ -132,11 +131,15 @@ An agent identity created on Arc testnet after the chain started is not on the l
 To choose the texts, set `LOCAL_CHAIN_AGREEMENT_VERSION` for `up`, for example:
 
 ```bash
-LOCAL_CHAIN_AGREEMENT_VERSION=2026-11-draft-5 scripts/local-chain.sh up
+LOCAL_CHAIN_AGREEMENT_VERSION=2026-11-draft-6 scripts/local-chain.sh up
 ```
 
-On today's contracts the API then refuses to start, as said above. That Charter draft runs on a
-checkout from before the upgradeable legal body was merged.
+The API then serves the Legal Body Charter, and its start prints these lines among others:
+
+```
+[boot] legal texts: agreement 2026-11-draft-6 (draft), declaration 2026-11-draft-3 (draft)
+[boot] legal-body contract facts verified on-chain for agreement 2026-11-draft-6: a list of versions whose first is the code a legal body is created on, ...
+```
 
 ## What `up` does
 

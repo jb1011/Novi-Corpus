@@ -13,7 +13,9 @@ import type { StatementChainPort } from "../../src/adapters/arc/legalBodyChain";
 import { verifyPublicStatement } from "../../src/legalBody/publicStatement";
 import {
   type StatementOutcome,
+  bodyCodeView,
   isCanonicalAgentId,
+  pendingUpgradeState,
   statementForAddress,
   statementForAgent,
 } from "../../src/legalBody/statements";
@@ -782,6 +784,7 @@ describe("when the chain or the signer fails", () => {
         chainId: chain.chainId,
         factory: chain.factory,
         codeKind: (address, blockNumber) => chain.codeKind(address, blockNumber),
+        bodyCode: (body, blockNumber) => chain.bodyCode(body, blockNumber),
         readStatementSnapshot: async (requests) => {
           const snap = await chain.readStatementSnapshot(requests);
           return { ...snap, agents: alter(snap.agents) };
@@ -816,6 +819,27 @@ describe("when the chain or the signer fails", () => {
     expect(logRows()).toEqual([]);
     expect(opsLines("legal_body_statement_unavailable")).toEqual([
       { stage: "code", errorName: "TypeError" },
+    ]);
+  });
+
+  test("a read of the body's code that fails: unknown at the code stage; nothing signed, nothing logged", async () => {
+    linkedBody();
+    const { signer, signed } = countingSigner();
+    chain.beforeBodyCodeRead = () => {
+      throw Object.assign(new Error("HTTP request failed. Status: 429"), {
+        name: "HttpRequestError",
+      });
+    };
+    await expect(agent42(statementDeps(s, chain, { signer }))).resolves.toEqual({
+      kind: "unknown",
+      agentId: "42",
+      stage: "code",
+      errorName: "HttpRequestError",
+    });
+    expect(signed()).toBe(0);
+    expect(logRows()).toEqual([]);
+    expect(opsLines("legal_body_statement_unavailable")).toEqual([
+      { stage: "code", errorName: "HttpRequestError" },
     ]);
   });
 
@@ -1177,6 +1201,7 @@ describe("by address", () => {
         chainId: chain.chainId,
         factory: chain.factory,
         codeKind: (address, blockNumber) => chain.codeKind(address, blockNumber),
+        bodyCode: (body, blockNumber) => chain.bodyCode(body, blockNumber),
         readStatementSnapshot: async (requests) => {
           const snap = await chain.readStatementSnapshot(requests);
           return chain.snapshots.length === 1 ? { ...snap, agents: alter(snap.agents) } : snap;
@@ -1280,4 +1305,99 @@ test("no ops line carries a name, a filing number, an address or an error's text
     "constraint failed",
   ])
     expect(all).not.toContain(secret);
+});
+
+describe("the body's code, stated beside the statement", () => {
+  const V1 = getAddress("0x0000000000000000000000000000000000000e01");
+  const V2 = getAddress("0x0000000000000000000000000000000000000e02");
+
+  test("a body of a factory with no list of versions: fixed, read once at the snapshot's block", async () => {
+    const row = linkedBody();
+    const out = expectStatement(await agent42());
+    expect(out.bodyCode).toStrictEqual({ kind: "fixed" });
+    expect(chain.bodyCodeReads).toEqual([
+      { body: row.bodyAddress, blockNumber: SNAPSHOT_HEAD.number },
+    ]);
+    expect("bodyCode" in out.statement.message).toBe(false);
+  });
+
+  test("a versioned body with an upgrade waiting: its version, its code and the upgrade's state at the snapshot's block, in JSON form; the standing and the signed statement unmoved", async () => {
+    const row = linkedBody();
+    const before = expectStatement(await agent42());
+
+    const executableAt = SNAPSHOT_HEAD.timestamp + 3_600n;
+    chain.bodyCodes.set((row.bodyAddress as Address).toLowerCase(), {
+      kind: "versioned",
+      version: 1n,
+      implementation: V1.toLowerCase() as Address,
+      pendingUpgrade: {
+        version: 2n,
+        implementation: V2.toLowerCase() as Address,
+        executableAt,
+        lapsesAt: executableAt + 2_592_000n,
+        withdrawn: false,
+      },
+    });
+    const out = expectStatement(await agent42());
+
+    expect(out.bodyCode).toStrictEqual({
+      kind: "versioned",
+      version: 1,
+      implementation: V1,
+      pendingUpgrade: {
+        version: 2,
+        implementation: V2,
+        executableAt: Number(executableAt),
+        lapsesAt: Number(executableAt) + 2_592_000,
+        state: "waiting",
+      },
+    });
+    expect(out.standing).toBe(before.standing);
+    expect(out.statement.message).toEqual(before.statement.message);
+    expect(JSON.parse(JSON.stringify(out.bodyCode))).toStrictEqual(out.bodyCode);
+  });
+});
+
+describe("pendingUpgradeState", () => {
+  const EXECUTABLE_AT = 1_900_000_000n;
+  const LAPSES_AT = EXECUTABLE_AT + 2_592_000n;
+  const pending = (withdrawn = false) => ({
+    executableAt: EXECUTABLE_AT,
+    lapsesAt: LAPSES_AT,
+    withdrawn,
+  });
+
+  test.each([
+    ["one second before the delay ends", EXECUTABLE_AT - 1n, "waiting"],
+    ["the first second it may execute", EXECUTABLE_AT, "executable"],
+    ["inside the window", EXECUTABLE_AT + 1_000n, "executable"],
+    ["the last second of the window", LAPSES_AT, "executable"],
+    ["one second after the window", LAPSES_AT + 1n, "lapsed"],
+  ] as const)("%s: %s", (_label, blockTimestamp, state) => {
+    expect(pendingUpgradeState(pending(), blockTimestamp)).toBe(state);
+  });
+
+  test.each([
+    ["waiting", EXECUTABLE_AT - 1n],
+    ["executable", EXECUTABLE_AT],
+    ["lapsed", LAPSES_AT + 1n],
+  ] as const)("a withdrawn version wins over %s", (_otherwise, blockTimestamp) => {
+    expect(pendingUpgradeState(pending(true), blockTimestamp)).toBe("withdrawn");
+  });
+
+  test("bodyCodeView: fixed stays fixed; versioned in JSON form, addresses checksummed, no pending as null", () => {
+    expect(bodyCodeView({ kind: "fixed" }, EXECUTABLE_AT)).toStrictEqual({ kind: "fixed" });
+    const lower = getAddress("0x00000000000000000000000000000000000abcde").toLowerCase() as Address;
+    expect(
+      bodyCodeView(
+        { kind: "versioned", version: 3n, implementation: lower, pendingUpgrade: null },
+        EXECUTABLE_AT,
+      ),
+    ).toStrictEqual({
+      kind: "versioned",
+      version: 3,
+      implementation: getAddress(lower),
+      pendingUpgrade: null,
+    });
+  });
 });

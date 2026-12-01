@@ -8,6 +8,7 @@ import {
   LEGAL_BODY_CHARTER_2026_11_DRAFT_2,
   LEGAL_BODY_CHARTER_2026_11_DRAFT_4,
   LEGAL_BODY_CHARTER_2026_11_DRAFT_5,
+  LEGAL_BODY_CHARTER_2026_11_DRAFT_6,
 } from "../../src/legalBody/texts/legalBodyCharter";
 import {
   type AgreementFields,
@@ -38,6 +39,7 @@ const CHARTERS = [
   LEGAL_BODY_CHARTER_2026_11_DRAFT_2,
   LEGAL_BODY_CHARTER_2026_11_DRAFT_4,
   LEGAL_BODY_CHARTER_2026_11_DRAFT_5,
+  LEGAL_BODY_CHARTER_2026_11_DRAFT_6,
 ];
 const WITH = { ...FIELDS, scheduleA: "No grant is in force." };
 
@@ -46,10 +48,11 @@ const PINS = {
   "2026-11-draft-2": "acf6cb2415cba17874d3c7505b7289d66dfd9148e6d584783035fad912a2a0b8",
   "2026-11-draft-4": "2bc1eb1c387ef9ac7e2d9ad3bae6365ab7c01fce6d30afd29c562f8382ef9ca6",
   "2026-11-draft-5": "763f52ac1447c7f9f796140586840233d6ef104316360e86545fd3e339e68cfb",
+  "2026-11-draft-6": "d36f8be675af0b9e8baa93ef68c97aa6432027005d628ddacf717c7adaf9180d",
 } as const;
 
 test("each version of the Charter is a draft of the agreement text under its own name, and none is the served one", () => {
-  expect(LEGAL_BODY_OPERATING_AGREEMENT_VERSIONS.slice(-4)).toEqual(CHARTERS);
+  expect(LEGAL_BODY_OPERATING_AGREEMENT_VERSIONS.slice(-5)).toEqual(CHARTERS);
   for (const text of CHARTERS) {
     expect(text.id).toBe("legal-body-operating-agreement");
     expect(text.status).toBe("draft");
@@ -62,6 +65,7 @@ test("each version of the Charter is a draft of the agreement text under its own
 test.each([
   ["2026-11-draft-4", LEGAL_BODY_CHARTER_2026_11_DRAFT_4],
   ["2026-11-draft-5", LEGAL_BODY_CHARTER_2026_11_DRAFT_5],
+  ["2026-11-draft-6", LEGAL_BODY_CHARTER_2026_11_DRAFT_6],
 ] as const)("a version that states a notice states it on its sixth line: %s", (_version, text) => {
   expect(text.template.split("\n")[5]).toBe(
     "Notice: this document is a fixed form. It is not a substitute for the advice of an attorney. Novi Corpus is not a law firm and does not give legal advice (section 12).",
@@ -103,19 +107,62 @@ test("draft 2 of the Charter differs from draft 1 in two lines", () => {
   ]);
 });
 
+test("draft 6 of the Charter is draft 5 with nine lines rewritten and six paragraphs added", () => {
+  const before = LEGAL_BODY_CHARTER_2026_11_DRAFT_5.template.split("\n");
+  const after = LEGAL_BODY_CHARTER_2026_11_DRAFT_6.template.split("\n");
+  const opening = (lines: string[]) => lines.map((line) => line.slice(0, 34));
+  // The lines of draft 5 that draft 6 does not keep, and the lines draft 6 brings, in order. A
+  // rewritten line keeps its opening words, but for the paragraph on the Guardian Wallet's record
+  // and the heading of section 9.
+  expect(opening(before.filter((line) => !after.includes(line)))).toEqual([
+    "Nothing in this Charter changes th",
+    "The Legal Body records the Guardia",
+    "The Legal Body records the Factory",
+    "5.7 No grant can give the agent an",
+    "The Legal Body is not a treasury. ",
+    "## 9. Amendments",
+    "While a dissolution is pending, no",
+    "The Company consents to Novi Corpu",
+    "By signing, the Guardian confirms ",
+  ]);
+  expect(opening(after.filter((line) => !before.includes(line)))).toEqual([
+    "Nothing in this Charter changes th",
+    "The Guardian Wallet is recorded on",
+    "The Legal Body keeps one address f",
+    "Where this Charter says what the L",
+    "The Legal Body records the Factory",
+    "5.7 No grant can give the agent an",
+    "The Legal Body is not a treasury. ",
+    "## 9. Amendments and upgrades",
+    "The code of the Legal Body is upgr",
+    "The Guardian Wallet may cancel a r",
+    "The Factory carries out no upgrade",
+    "An upgrade is not an amendment of ",
+    "While a dissolution is pending, no",
+    "The Company consents to Novi Corpu",
+    "By signing, the Guardian confirms ",
+  ]);
+  // Six paragraphs more, each with its blank line. No section is added, moved or renumbered.
+  expect(after.length).toBe(before.length + 12);
+  const headings = (lines: string[]) => lines.filter((line) => line.startsWith("#"));
+  expect(headings(after)).toEqual(
+    headings(before).map((h) => (h === "## 9. Amendments" ? "## 9. Amendments and upgrades" : h)),
+  );
+});
+
 test("Schedule A is rendered in its place, and a value is never read as a placeholder", () => {
-  const doc = LEGAL_BODY_CHARTER_2026_11_DRAFT_5.render(WITH);
+  const doc = LEGAL_BODY_CHARTER_2026_11_DRAFT_6.render(WITH);
   expect(doc).toContain(
     "## Schedule A. Grants in force\n\nNo grant is in force.\n\n## Schedule B.",
   );
   expect(doc).toContain('# Legal Body Charter of "Example Holdings LLC"');
   expect(doc).not.toMatch(/\{[A-Za-z]/);
-  const smuggled = LEGAL_BODY_CHARTER_2026_11_DRAFT_5.render({ ...WITH, scheduleA: "{guardian}" });
+  const smuggled = LEGAL_BODY_CHARTER_2026_11_DRAFT_6.render({ ...WITH, scheduleA: "{guardian}" });
   expect(smuggled).toContain("## Schedule A. Grants in force\n\n{guardian}\n");
 });
 
 test("a Charter without its Schedule A is refused, never rendered", () => {
-  expect(() => LEGAL_BODY_CHARTER_2026_11_DRAFT_5.render(FIELDS as CharterFields)).toThrow(
+  expect(() => LEGAL_BODY_CHARTER_2026_11_DRAFT_6.render(FIELDS as CharterFields)).toThrow(
     'legal text "legal-body-operating-agreement": placeholder {scheduleA} has no string field',
   );
 });

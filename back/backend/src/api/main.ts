@@ -6,6 +6,7 @@ import { ArcAdapter } from "../adapters/arc/arcAdapter";
 import {
   CONTROLLER_GRANTED_SELECTORS,
   CONTROLLER_PINNED_SELECTORS,
+  LEGAL_BODY_CONTRACT_FACTS_PROVED,
   LEGAL_BODY_GRANTED_SELECTORS,
   assertControllerWiring,
   assertLegacyFactoryOwner,
@@ -277,8 +278,12 @@ async function main() {
       signer: executor.address,
     });
   }
+  // The legal-body factory's kind as the start check proved it: a number of versions, `null` for a
+  // factory of fixed copies, or unset when no legal-body factory is wired. The public statement
+  // states each body's code from it for as long as this process runs.
+  let legalBodyFactoryVersionCount: bigint | null | undefined;
   if (cfg.legalBodyFactory && cfg.controllerAddress) {
-    await assertLegalBodyFactoryWiring(publicClient, {
+    const { versionCount } = await assertLegalBodyFactoryWiring(publicClient, {
       factory: cfg.legalBodyFactory,
       controller: cfg.controllerAddress,
       identityRegistry: cfg.identityRegistry,
@@ -286,8 +291,13 @@ async function main() {
       chainId: cfg.chainId,
     });
     console.log(
-      `[boot] legal-body factory wiring verified on-chain: owner, registry, typed-data domain on chain ${cfg.chainId}, ${LEGAL_BODY_GRANTED_SELECTORS.length} pinned executor grants`,
+      `[boot] legal-body factory wiring verified on-chain: owner, registry, typed-data domain on chain ${cfg.chainId}, ${LEGAL_BODY_GRANTED_SELECTORS.length} pinned executor grants${
+        versionCount === null
+          ? ", a factory with no list of versions: its legal bodies are fixed copies"
+          : `, ${versionCount} version(s) of the legal body's code listed, the 2 release selectors pinned and not granted to the executor`
+      }`,
     );
+    legalBodyFactoryVersionCount = versionCount;
     if (legalTexts.contractFacts !== null) {
       await assertLegalBodyContractFacts(publicClient, {
         factory: cfg.legalBodyFactory,
@@ -295,8 +305,15 @@ async function main() {
         agreementVersion: legalTexts.agreement.text.version,
       });
       console.log(
-        `[boot] legal-body contract facts verified on-chain for agreement ${legalTexts.agreement.text.version}: fixed copies of one code, amendment delay bounds, a dissolution its starter can cancel`,
+        `[boot] legal-body contract facts verified on-chain for agreement ${legalTexts.agreement.text.version}: ${LEGAL_BODY_CONTRACT_FACTS_PROVED[legalTexts.contractFacts]}`,
       );
+      // The agreement describes the version a legal body is created on, and a legal body is still
+      // created on the first whatever has been published since. So a longer list does not stop
+      // the start: it is said, because the text served was read against the first version only.
+      if (versionCount !== null && versionCount > 1n)
+        console.warn(
+          `[boot] WARNING: the legal-body factory lists ${versionCount} versions of the legal body's code, and agreement ${legalTexts.agreement.text.version} describes the first. A legal body is still created on the first version. Read the agreement against each later version before a guardian is offered an upgrade to it.`,
+        );
     }
   }
 
@@ -707,6 +724,10 @@ async function main() {
           identityRegistry: cfg.identityRegistry,
           maxHeadAgeSeconds: 120,
           multicall3: MULTICALL3_BY_CHAIN[cfg.chainId],
+          factoryListsVersions:
+            legalBodyFactoryVersionCount === undefined
+              ? undefined
+              : legalBodyFactoryVersionCount !== null,
         })
       : undefined;
   const legalBodyOrders =

@@ -680,7 +680,7 @@ describe("the adoption in words", () => {
     const app = makeApp(orderDeps({ texts: CHARTER_LEGAL_TEXTS }));
     const companyId = customerCompany(s, guardian.address, {
       filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
-      wordingVersion: "2026-11-draft-2",
+      wordingVersion: "2026-11-draft-3",
     });
     const placed = await answerOf(
       await call(app, "POST", "/legal-body-orders", await sessionOf(guardian), {
