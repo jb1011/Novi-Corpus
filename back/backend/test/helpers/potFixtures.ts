@@ -144,7 +144,8 @@ export function potBody(
   const charter = o.grant !== undefined;
   const companyId = customerCompany(s, tenant, {
     filingNumber: `TEST-P${String(n).padStart(4, "0")}`,
-    ...(charter ? { wordingVersion: "2026-11-draft-2" } : {}),
+    // The Charter's own declaration wording, never a copy of its version: a later draft moves it.
+    ...(charter ? { wordingVersion: CHARTER_LEGAL_TEXTS.declaration.version } : {}),
   });
   const orders = legalBodyOrderDeps(s, {
     texts: charter ? CHARTER_LEGAL_TEXTS : octoberLegalTexts(),
