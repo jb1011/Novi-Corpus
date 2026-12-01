@@ -622,6 +622,7 @@ describe("the pot beside the statement", () => {
       "network",
       "links",
       "checkedAt",
+      "bodyCode",
       "statement",
       "treasury",
       "pot",
