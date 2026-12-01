@@ -39,6 +39,8 @@ const calls = vi.hoisted(() => ({
    *  next one loads); else `raw` read for the pot and the key the page asks. */
   rawRead: undefined as unknown,
   grantError: false,
+  /** The record known to be behind the wallet the wallet step just wrote (else the real hook). */
+  behind: false,
 }));
 
 vi.mock("react", async (importOriginal) => {
@@ -63,8 +65,12 @@ const settled = (data: unknown, over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-vi.mock("@/lib/api/legalBodyHooks", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/api/legalBodyHooks")>()),
+vi.mock("@/lib/api/legalBodyHooks", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api/legalBodyHooks")>();
+  return {
+  ...actual,
+  useRecordAfterWallet: (...args: Parameters<typeof actual.useRecordAfterWallet>) =>
+    calls.behind ? { behind: true, onWalletSet: () => {} } : actual.useRecordAfterWallet(...args),
   useLegalBodyByAgentQuery: () => settled(calls.byAgent),
   useOrderPotQuery: () => settled(calls.pot),
   useOrderGrantQuery: (_id: unknown, enabled: boolean) => {
@@ -100,7 +106,8 @@ vi.mock("@/lib/api/legalBodyHooks", async (importOriginal) => ({
     calls.walletReads += 1;
     return { address: "0x15D4EE6F84b6bf8ceE5A24cCb19FDF8257c22b0A", chainId: 5042002 };
   },
-}));
+  };
+});
 
 vi.mock("wagmi", async (importOriginal) => {
   const read = () => {
@@ -354,6 +361,7 @@ beforeEach(() => {
   calls.raw = HEALTHY;
   calls.rawRead = undefined;
   calls.grantError = false;
+  calls.behind = false;
 });
 
 /** Rendering read nothing of the chain and reached no wallet. */
@@ -526,6 +534,44 @@ describe("the done page", () => {
     expect(other).toContain(POT.checking);
     expect(other).not.toContain(POT.changeTitle);
     nothingSent();
+  });
+});
+
+describe("the done page while its record is known to be behind the wallet the step just wrote", () => {
+  // Found live on Arc testnet, 1 Dec 2026: drawn from that record, the pot's place showed no offer
+  // (the record still named the guardian's wallet) or the exit card (it named none) until a reload.
+  const done = (k: LegalBodyStepKit = kit()) => renderToString(createElement(DoneStep, { kit: k }));
+  const switchedOff = (): LegalBodyStepKit => ({ ...kit(), config: config({ pot: false }) });
+
+  test("the record names the guardian's wallet, no pot noted: checking, never the page without an offer", () => {
+    calls.byAgent = naming(G);
+    calls.pot = { pot: null };
+    const asRead = text(done());
+    expect(asRead).not.toContain(POT.checking);
+    calls.behind = true;
+    const m = done();
+    // The checking card (its title, "Reading the pot on the chain."), not the offer one clicks.
+    expect(text(m)).toContain(POT.checking);
+    expect(buttons(m).some((b) => b.words.includes(POT.cardTitle))).toBe(false);
+    nothingSent();
+  });
+
+  test("the record names no wallet, a running pot noted: checking, never the exit card drawn from it", () => {
+    calls.byAgent = naming(zeroAddress);
+    const asRead = done();
+    expect(button(asRead, POT.stopSend)).not.toBeNull();
+    calls.behind = true;
+    const m = done();
+    expect(text(m)).toContain(POT.checking);
+    expect(button(m, POT.stopSend)).toBeNull();
+    nothingSent();
+  });
+
+  test("with the pot switched off, the exit card shows as before, the record behind or not", () => {
+    calls.byAgent = naming(zeroAddress);
+    const asRead = done(switchedOff());
+    calls.behind = true;
+    expect(done(switchedOff())).toBe(asRead);
   });
 });
 

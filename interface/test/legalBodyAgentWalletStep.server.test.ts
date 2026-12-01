@@ -25,6 +25,8 @@ const calls = vi.hoisted(() => ({
   signatures: 0,
   /** Each `readContract` asked: its function and its arguments. */
   contractReads: [] as { functionName: unknown; args: unknown }[],
+  /** When set, the registry's answer to `getAgentWallet` (else the read throws, as every read). */
+  walletAnswer: undefined as unknown,
 }));
 
 vi.mock("react", async (importOriginal) => {
@@ -57,6 +59,10 @@ vi.mock("wagmi", async (importOriginal) => {
     getCode: read,
     readContract: (p?: { functionName?: unknown; args?: unknown }) => {
       calls.contractReads.push({ functionName: p?.functionName, args: p?.args });
+      if (p?.functionName === "getAgentWallet" && calls.walletAnswer !== undefined) {
+        calls.chainReads += 1;
+        return Promise.resolve(calls.walletAnswer);
+      }
       return read();
     },
     simulateContract: read,
@@ -184,6 +190,7 @@ beforeEach(() => {
   calls.effects = 0;
   calls.signatures = 0;
   calls.contractReads = [];
+  calls.walletAnswer = undefined;
 });
 
 afterEach(() => {
@@ -466,6 +473,35 @@ describe("opened from the done page of a legal body that already exists (\"linke
       expect(k.remember).not.toHaveBeenCalled();
       expect(k.startAnother).not.toHaveBeenCalled();
     }
+  });
+
+  /** The step opened in place with the registry answering `answer`: the wallets it told the page. */
+  async function told(answer: unknown, mode: "linked" | "draft" = "linked") {
+    calls.walletAnswer = answer;
+    const seen: string[] = [];
+    const k = mode === "linked" ? linkedKit() : kit(NEEDED);
+    renderToString(
+      createElement(AgentWalletStep, { kit: k, agentId: AGENT_ID, mode, onWalletSet: (w: string) => seen.push(w) }),
+    );
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    return seen;
+  }
+
+  test("a read that finds a wallet of the agent's own set tells the page that wallet, once per read (the done page then asks its record again)", async () => {
+    // Found live on Arc testnet, 1 Dec 2026: the step wrote the wallet and told the page nothing.
+    const own = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8";
+    expect(await told(own)).toEqual([own]);
+    expect(calls.contractReads).toEqual([{ functionName: "getAgentWallet", args: [BigInt(AGENT_ID)] }]);
+  });
+
+  test("the guardian's own wallet, no wallet, an answer that is not an address, or a read that failed: the page is told nothing", async () => {
+    for (const answer of [GUARDIAN, "0x0000000000000000000000000000000000000000", "not an address", undefined])
+      expect(await told(answer), String(answer)).toEqual([]);
+  });
+
+  test("the draft step tells nothing and reads nothing, whatever the registry would answer", async () => {
+    expect(await told("0x70997970C51812dc3A010C7d01b50e0d17dc79C8", "draft")).toEqual([]);
+    expect(calls.contractReads).toEqual([]);
   });
 
   test("the draft path is the default, and reads nothing as it opens", () => {

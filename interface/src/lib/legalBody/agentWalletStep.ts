@@ -17,7 +17,8 @@
  * Nothing here holds a chain, a clock or a wallet: the answers and the time come in as values, or as
  * functions the screen hands in, so every decision has a test.
  */
-import type { Address, Hex, LegalBodyStatementJson } from "@/lib/api/types";
+import type { PublicRead } from "@/lib/api/legalBodyClient";
+import type { Address, Hex, LegalBodyByAgent, LegalBodyStatementJson } from "@/lib/api/types";
 import {
   agentWalletOwed,
   agentWalletStanding,
@@ -44,6 +45,7 @@ import {
   registerSendFailure,
   type OwnerRead,
 } from "./identity";
+import { publicRecordOf } from "./standing";
 
 const AW = LEGAL_BODY_COPY.agentWallet;
 
@@ -543,6 +545,47 @@ export function doneWalletCard(
   if (notice) return null;
   if (record === null || !agentWalletOwed(record.agentWallet, guardian)) return null;
   return sameAddress(record.agentWallet, guardian) ? "guardian" : "none";
+}
+
+/** Whether the public record as read names `wallet` as the agent's wallet, in any letter case:
+ *  never for no read, a read that could not be made, no legal body or no statement. */
+export function recordNamesWallet(
+  read: PublicRead<LegalBodyByAgent> | null | undefined,
+  wallet: Address,
+): boolean {
+  return sameAddress(publicRecordOf(read)?.agentWallet, wallet);
+}
+
+/** The waits between the asks for the record after the step wrote the agent's wallet: five asks,
+ *  the last 16 s after the first, past the server's 15 s memo of the record (made before the write,
+ *  or by the first ask from a node a block behind). */
+export const RECORD_AFTER_WALLET_WAITS_MS = [1_000, 2_000, 4_000, 9_000] as const;
+
+/**
+ * The record asked again until it names the wallet the step just saw written: true on the first
+ * answer that names it; false at once when the public limiter refuses (never asked again in a loop
+ * against it); any other answer, or a throw, is asked again after the next wait; false when the
+ * asks run out or the page is gone (`alive`, asked before and after each wait). The page then
+ * shows the record as read, as a reload would.
+ */
+export async function readRecordUntilWallet(
+  p: { wallet: Address; read: () => Promise<PublicRead<LegalBodyByAgent> | undefined> },
+  o: { alive: () => boolean; wait: (ms: number) => Promise<void> },
+): Promise<boolean> {
+  for (let i = 0; ; i += 1) {
+    if (!o.alive()) return false;
+    let read: PublicRead<LegalBodyByAgent> | undefined;
+    try {
+      read = await p.read();
+    } catch {
+      read = undefined;
+    }
+    if (recordNamesWallet(read, p.wallet)) return true;
+    if (read?.kind === "could_not_check" && read.reason === "rate_limited") return false;
+    const ms = RECORD_AFTER_WALLET_WAITS_MS[i];
+    if (ms === undefined || !o.alive()) return false;
+    await o.wait(ms);
+  }
 }
 
 /** The step opened from the done page: its wallet step and branch, or the wallet already set. */

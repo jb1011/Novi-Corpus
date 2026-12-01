@@ -273,7 +273,9 @@ export async function getLegalBodyByAgent(
   try {
     res = await fetchWithTimeout(
       `${PUBLIC_API_ORIGIN}${path}`,
-      { method: "GET", headers },
+      // Never the browser's copy: the answer is public for 15 s, and a page that has just written
+      // the agent's wallet asks again for the record that names it (`useRecordAfterWallet`).
+      { method: "GET", headers, cache: "no-store" },
       clientBudgetMs("GET", path),
     );
   } catch (e) {

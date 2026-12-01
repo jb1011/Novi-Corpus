@@ -554,6 +554,18 @@ describe("getLegalBodyByAgent reads the public origin and never answers a negati
     expect([...headersOf(seen[0]!).keys()]).toEqual([]);
   });
 
+  test("it never takes the browser's copy (the answer is public for 15 s): no-store, with or without a token, and no other header", async () => {
+    const { calls } = await load();
+    const seen = stubFetch(() => json(200, NO_BODY));
+    await calls.getLegalBodyByAgent(AGENT);
+    await calls.getLegalBodyByAgent(AGENT, TOKEN);
+    expect(seen).toHaveLength(2);
+    for (const call of seen) expect(call.init.cache).toBe("no-store");
+    expect([...headersOf(seen[0]!).keys()]).toEqual([]);
+    expect([...headersOf(seen[1]!).keys()]).toEqual(["authorization"]);
+    expect(headersOf(seen[1]!).get("authorization")).toBe(`Bearer ${TOKEN}`);
+  });
+
   test("a 200 is the answer, as served", async () => {
     const { calls } = await load();
     stubFetch(() => json(200, NO_BODY));

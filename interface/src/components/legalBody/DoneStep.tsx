@@ -9,6 +9,7 @@ import {
   useOrderGrantQuery,
   useOrderPotQuery,
   usePotRawQuery,
+  useRecordAfterWallet,
 } from "@/lib/api/legalBodyHooks";
 import { formatDate } from "@/lib/format";
 import { doneWalletCard, type DoneWalletCard } from "@/lib/legalBody/agentWalletStep";
@@ -60,7 +61,11 @@ const CARD_LINES: Record<DoneWalletCard, string> = {
  * own wallet, or none. For a linked, not revoked order with no notice beside it, whose record was
  * read and says so (`doneWalletCard`, against the order's own guardian), a card above the record
  * says it; a click on the card opens the agent's wallet step here, in place, in its "linked" mode,
- * and the step stays open from then on. The record and its standing are left as they are.
+ * and the step stays open from then on. The record and its standing are left as they are, until
+ * the step sees a wallet of the agent's own written: the record is then asked again until it names
+ * it (`useRecordAfterWallet`, bounded), and meanwhile the pot is drawn from no record, as before the
+ * record's first read (so neither the offer's absence nor an exit card comes from a record known
+ * stale).
  *
  * Under it, the company's pot (`DonePot`): its card where `/config.legalBodies.pot` is true, and
  * wherever the server says a pot is on the record, at least the way to take it off (Ruling R24).
@@ -74,6 +79,8 @@ export function DoneStep({ kit }: { kit: LegalBodyStepKit }) {
     : null;
   // The agent's wallet step, opened by a click on the card; never by itself.
   const [walletOpen, setWalletOpen] = useState(false);
+  // Once the step saw the agent's own wallet written, the record is asked again until it names it.
+  const recordAfterWallet = useRecordAfterWallet(byAgent.data, byAgent.refetch);
   const walletAgentId =
     order !== null && order.state === "linked" && !order.revoked ? order.agentId : null;
   const walletCard =
@@ -93,7 +100,12 @@ export function DoneStep({ kit }: { kit: LegalBodyStepKit }) {
       {walletAgentId !== null &&
         (walletOpen ? (
           <Card className="mb-6 p-6">
-            <AgentWalletStep kit={kit} agentId={walletAgentId} mode="linked" />
+            <AgentWalletStep
+              kit={kit}
+              agentId={walletAgentId}
+              mode="linked"
+              onWalletSet={recordAfterWallet.onWalletSet}
+            />
           </Card>
         ) : (
           walletCard && <WalletCard card={walletCard} onOpen={() => setWalletOpen(true)} />
@@ -102,7 +114,7 @@ export function DoneStep({ kit }: { kit: LegalBodyStepKit }) {
         <DonePot
           kit={kit}
           order={order}
-          read={byAgent.data}
+          read={recordAfterWallet.behind ? undefined : byAgent.data}
           refetchRecord={() => void byAgent.refetch()}
         />
       )}

@@ -20,11 +20,14 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useConfig, usePublicClient, useWriteContract } from "wagmi";
 import { getConnection } from "wagmi/actions";
 import { arcTestnet } from "@/lib/chain";
+import { readRecordUntilWallet, recordNamesWallet } from "@/lib/legalBody/agentWalletStep";
 import { sendAllowedCall, type CallContext, type WriteRequest } from "@/lib/legalBody/chain";
+import { sameAddress } from "@/lib/legalBody/flow";
+import { stepLifetime } from "@/lib/legalBody/lifetime";
 import { orderPollInterval, retryRead } from "@/lib/legalBody/polling";
 import { type PotAddresses, potAddresses } from "@/lib/legalBody/safePot";
 import { type PotRaw, readPotRaw, readPotRawAfter } from "@/lib/legalBody/safePotRules";
@@ -52,6 +55,7 @@ import {
   requestStatementMessage,
   submitLink,
   takePotOffRecord,
+  type PublicRead,
 } from "./legalBodyClient";
 import { ApiError } from "./types";
 import type {
@@ -59,6 +63,7 @@ import type {
   CustomerCompanyInput,
   CustomerStatementInput,
   Hex,
+  LegalBodyByAgent,
   LegalBodyConfig,
   LinkTypedDataWire,
   OrderPotView,
@@ -441,7 +446,9 @@ export function useTakePotOffRecordMutation(id: string) {
 /**
  * The public statement by agent, from the API's own origin with no token. Never polled and never
  * retried: the read never throws, and a "could not check" answer is shown as such, not asked
- * again in a loop against a public limiter.
+ * again in a loop against a public limiter. One exception, bounded: after the agent's wallet step
+ * wrote the agent's wallet on the done page, it is asked again until it names that wallet
+ * (`useRecordAfterWallet`), and never again once the limiter refuses.
  */
 export function useLegalBodyByAgentQuery(agentId: string | null | undefined, enabled: boolean) {
   const token = useAuthToken();
@@ -453,6 +460,51 @@ export function useLegalBodyByAgentQuery(agentId: string | null | undefined, ena
     staleTime: 15_000,
     refetchOnWindowFocus: false,
   });
+}
+
+/**
+ * The done page's record after the agent's wallet step wrote the agent's wallet in place: the step
+ * reports the wallet it saw set (`onWalletSet`), and the record is asked again until it names it
+ * (`readRecordUntilWallet`, bounded). While the record is known to be behind that wallet
+ * (`behind`), the page draws the pot from no record, as before the record's first read, never from
+ * a record known stale; once it names the wallet, or the asks run out, from the record as read.
+ * Nothing is read on mount. React state only.
+ */
+export function useRecordAfterWallet(
+  read: PublicRead<LegalBodyByAgent> | undefined,
+  refetch: () => Promise<{ data?: PublicRead<LegalBodyByAgent> }>,
+): { behind: boolean; onWalletSet: (wallet: Address) => void } {
+  const [life] = useState(() => stepLifetime());
+  useEffect(() => {
+    life.begin();
+    return () => life.end();
+  }, [life]);
+  // The wallet whose record is being asked for, read only in the handler and the loop.
+  const asking = useRef<Address | null>(null);
+  const [awaited, setAwaited] = useState<Address | null>(null);
+  const onWalletSet = useCallback(
+    (wallet: Address) => {
+      if (asking.current !== null && sameAddress(asking.current, wallet)) return;
+      asking.current = wallet;
+      setAwaited(wallet);
+      void readRecordUntilWallet(
+        { wallet, read: async () => (await refetch()).data },
+        {
+          alive: () => life.alive() && asking.current === wallet,
+          wait: (ms) =>
+            new Promise<void>((done) => {
+              if (!life.later(done, ms)) done();
+            }),
+        },
+      ).then(() => {
+        if (asking.current !== wallet) return;
+        asking.current = null;
+        if (life.alive()) setAwaited(null);
+      });
+    },
+    [life, refetch],
+  );
+  return { behind: awaited !== null && !recordNamesWallet(read, awaited), onWalletSet };
 }
 
 /** The public transparency page's data, from the API's own origin with no token. A failure is
