@@ -1,7 +1,7 @@
 # Runbook: a local chain for the legal-body screens
 
-*2026-11-17, updated 2026-11-25. For working on the legal-body screens against a backend on
-today's contracts, on your own machine, without touching the testnet box.*
+*2026-11-17, updated 2026-11-25 and 2026-11-30. For working on the legal-body screens against a
+backend on today's contracts, on your own machine, without touching the testnet box.*
 
 ## What it gives you
 
@@ -12,7 +12,8 @@ today's contracts, on your own machine, without touching the testnet box.*
 - **Today's Minimal Novi contracts deployed on it** (`back/script/DeployMinimal.s.sol`), with
   fresh keys made for this chain only.
 - **The settings the API needs to run against them**, with the agreement set to the October texts
-  (`LEGAL_BODY_AGREEMENT_VERSION=2026-10-draft-1`).
+  (`LEGAL_BODY_AGREEMENT_VERSION=2026-10-draft-1`), and a key made for this chain that signs the
+  public statement, so the lookup by agent answers here.
 
 **The Legal Body Charter.** A Charter text states facts of the legal body's contract, and at start
 the API proves them on the chain it is given. The Charter draft the backend holds today
@@ -109,6 +110,10 @@ The same doors as on the testnet box:
    `AgentWalletSet`, and the identity's owner sends it).
 7. **Link** an agent identity you own. The legal body is created on the local chain, through the
    local controller.
+8. **Read the record.** `curl -s http://localhost:8789/legal-bodies/by-agent/<agentId>` answers
+   the signed statement of the legal body. It is signed with a key made for this chain, not with
+   Novi Corpus's key: it proves nothing outside your machine, and it does not verify against the
+   address Novi Corpus publishes for its statements.
 
 **Your wallet.** In this flow the Guardian only signs (sign-in, declaration, adoption, link), and
 the API sends every transaction. A wallet set to Arc testnet signs for the local chain too,
@@ -140,8 +145,9 @@ checkout from before the upgradeable legal body was merged.
    5042002, on port 8555, making a block every second. The API refuses a chain whose latest block
    is too old, and a chain that made blocks only on transactions would look stalled after a few
    quiet minutes (`503 chain_unavailable`).
-3. Creates four keys (deployer, admin, executor, operator) with `cast wallet new`, writes them to
-   `.local-chain/keys.env` with owner-only permissions, and gives each gas. It never prints a key.
+3. Creates five keys (deployer, admin, executor, operator, and one that signs statements) with
+   `cast wallet new`, writes them to `.local-chain/keys.env` with owner-only permissions, and gives
+   the first four gas. It never prints a key.
 4. Runs `DeployMinimal.s.sol` with the deployer key, the admin and the executor: a LegalManager
    implementation, a LegalBodyFactory owned by a NoviController, and the controller with the two
    legal-body grants to the executor.
