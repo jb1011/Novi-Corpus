@@ -63,6 +63,7 @@ import { foundingFromEnv, foundingLimiter } from "../founding/config";
 import { HederaMirror } from "../hedera/mirror";
 import { identityCheckBootLine, identityWiringOf } from "../identity/wiring";
 import { buildJobDeps } from "../jobs/composition";
+import type { CharterRecordDeps } from "../legalBody/charterRecord";
 import { expireStaleCustomerCompanies } from "../legalBody/customerCompany";
 import { expireEvidenceBytes } from "../legalBody/evidence";
 import type { GasSeedDeps } from "../legalBody/gasSeed";
@@ -101,6 +102,7 @@ import { SqliteApiKeyStore } from "../persistence/apiKeyStore";
 import { SqliteBridgeLegRepository } from "../persistence/bridgeLegRepository";
 import { SqliteChallengeStore } from "../persistence/challengeStore";
 import { SqliteCharterGrantRepository } from "../persistence/charterGrantRepository";
+import { SqliteCharterPublicationRepository } from "../persistence/charterPublicationRepository";
 import { SqliteCompanyCheckRepository } from "../persistence/companyCheckRepository";
 import { SqliteCompanyDeclarationRepository } from "../persistence/companyDeclarationRepository";
 import { SqliteCompanyRepository } from "../persistence/companyRepository";
@@ -1302,6 +1304,22 @@ async function main() {
       : undefined;
 
   /**
+   * THE CHARTER IN THE PUBLIC RECORD's dependencies, wherever the statement's are: the statement's
+   * own legal-body store, the grants of orders on the Charter and the first publications of a
+   * Charter, both over the db handle that store writes through, and the file store every agreement
+   * is in. The two public lookups read it for the `charter` block they serve beside a statement,
+   * and the Charter's text route reads it for the text.
+   */
+  const legalBodyCharter: CharterRecordDeps | undefined = legalBodyStatements
+    ? {
+        bodies: legalBodyStatements.repo,
+        grants: new SqliteCharterGrantRepository(db),
+        publications: new SqliteCharterPublicationRepository(db),
+        docStore,
+      }
+    : undefined;
+
+  /**
    * The dispute pilot's cases, public and read only (`GET /pilot/cases`), only on a box with the
    * pilot block or the Kleros block: elsewhere there is no pilot and both routes are a 404. The
    * table is read through the pilot's own repository (the API never writes it), and the stored
@@ -1411,6 +1429,9 @@ async function main() {
     // The company's pot: its two doors beside the order doors, answering once its contracts are
     // verified.
     legalBodyPot,
+    // The Charter in the public record, where the statement is: read by the two lookups and the
+    // Charter's text route.
+    legalBodyCharter,
     // The inbound receiver (design §6). Present only with credentials: a box that cannot verify a
     // signature has no business owning the URL.
     doola:

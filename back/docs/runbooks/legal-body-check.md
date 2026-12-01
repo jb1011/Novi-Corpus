@@ -47,7 +47,8 @@ appended (`"direct"` if none; 2000 keys), in front of one process-wide `TokenBuc
 line per 60 s names it. A definitive 200 carries `Cache-Control: public, max-age=15`, matching the 15-second
 per-address memo; `standing: "unknown"`, the 400, the 429 and the 503 carry `no-store`. The 503 —
 `{"error":"unavailable","message":"could not check right now; try again shortly"}` — comes only from the local
-database read; every chain failure is `unknown`, not a throw. A deployment with NO resolver wired never mounts the
+database: a failed read, or for a Minimal legal body (below) a failed write of a Charter's first publication; every
+chain failure is `unknown`, not a throw. A deployment with NO resolver wired never mounts the
 route, so it answers 404 — a fourth non-200, read as `null` by the checker like the other three.
 
 **A Minimal legal body** (one the legal-body factory created for an ERC-8004 agent whose owner brought an existing
@@ -72,6 +73,7 @@ address's own 15-second memo of `legalBody: false` has passed.
 
 ```bash
 curl -s https://api.novicorpus.com/legal-bodies/by-agent/<agentId> | jq '.legalBody, .standing, .statement.message.bindingState'
+curl -s https://api.novicorpus.com/legal-bodies/by-agent/<agentId> | jq '.charter.status, .charter.grants[0].state'
 ```
 
 ## The agent's own wallet at the link
@@ -416,6 +418,23 @@ challenges for whatever base it advertises. `X402_TRUST_POLICY` stays `open`
 (the demo wall pins its own), and **redeploy the interface too** (Vercel): only that lets `X-NOVI-LEGAL-BODY` survive
 the `www/backend` hop. Then run the acceptance legs.
 
+**After a deploy, and after any move or restore of the API's document store: where each Charter stands.** The
+`charter` block is read from each legal body's stored agreement. Read it for every legal body the transparency
+list names, a few seconds apart, since each read takes one token of the lookup's budgets:
+
+```bash
+curl -s https://api.novicorpus.com/transparency | jq -r '.legalBodies[].links.statement' | while read -r url; do
+  curl -s "$url" | jq -r '[.agentId, .charter.status] | @tsv'; sleep 3
+done
+```
+
+On a deployment that has never served the Charter, every line reads `no_charter`. On one that serves it,
+`published` or `not_published`. A line that reads `unavailable` means the stored agreement or grant of that legal
+body is missing or no longer checks: the API's log names it (`legal_body_agreement_unverifiable`,
+`legal_body_grant_unverifiable` or `legal_body_charter_unavailable`, below) and writes the line again on every
+lookup not served from memory, until the stored file is put right. An empty status beside `statement: null` means
+the chain could not be read: ask again. A legal body the list does not name is read the same way, by its agent id.
+
 ## What to watch — `journalctl -u legalbody-api -f | grep opslog`
 
 - `legal_body_lookup` — one JSON line per memo MISS: `{"matchedBy":"pocket"|"treasury"|"statement"|"pot"|"none","standing":…}`
@@ -434,8 +453,20 @@ the `www/backend` hop. Then run the acceptance legs.
 - `legal_body_statement_log_failed`: `{"legalBodyId","errorName"}`, the statement was served and its log row not
   written.
 - `legal_body_statement_throttled`: the by-agent route's throttle line, `{"bucket"}`, at most once per 60 s.
-- `legal_body_statement_db_failed`: `{"errorName"}`, a database read of the statement failed: the 503 of the by-agent
+- `legal_body_statement_db_failed`: `{"errorName"}`, a database read of the statement, or a read or write of a record
+  served beside it (the treasury of record, the company's pot, the Charter record), failed: the 503 of the by-agent
   route, or of the address route's Minimal branch (the full-product resolver's own 503 writes no line).
+- `legal_body_charter_published`: `{"legalBodyId"}`, once per text of a legal body: the first answer that showed its
+  Charter wrote when the record first showed it.
+- `legal_body_charter_unavailable`: `{"level":"error","legalBodyId","reason":"row_incomplete"|"version_unknown"|"rows_unknown"}`,
+  the `charter` block read `unavailable`: in a lookup, beside the statement served as before; at the Charter text
+  route, which reads the same block, its 404. An operator looks at the stored
+  agreement of that body. A stored file that no longer checks writes `legal_body_agreement_unverifiable` instead, and
+  a grant that does not check `legal_body_grant_unverifiable`; the block reads `unavailable` either way.
+- `legal_body_charter_text_throttled`: the Charter text route's throttle line
+  (`GET /legal-bodies/by-agent/:agentId/charter`), `{"bucket":"client"|"shared"}`, at most once per 60 s.
+- `legal_body_charter_text_db_failed`: `{"errorName"}`, a database read or write failed while the Charter text route
+  answered: its 503. In the two lookups, the same failure is `legal_body_statement_db_failed`.
 - The seller logs nothing per request. It warns ONCE at boot (`console.warn`, same unit log) when
   `legal-bodies-only` has no `agentkit` config or no resolver: "every request is refused 503", and it is.
 

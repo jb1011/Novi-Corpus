@@ -1,5 +1,8 @@
 import { opsLog } from "../observability/opsLog";
-import type { CharterGrantRepository } from "../persistence/charterGrantRepository";
+import type {
+  CharterGrantRepository,
+  CharterGrantRow,
+} from "../persistence/charterGrantRepository";
 import {
   GRANT_HEAVY_ACTS,
   type Grant,
@@ -32,7 +35,8 @@ import { agreementTextOfVersion } from "./texts/sets";
  * and checks it against the frozen Charter (`readOrderGrant`), and the doors where a legal body
  * could be created under it check its end again: the adoption doors at now
  * (`assertGrantOutlasts`), the link doors at the link's deadline (`assertLinkWithinGrant`). A
- * legal body is created before the last day of its grant begins.
+ * legal body is created before the last day of its grant begins. A reader that answers instead of
+ * refusing makes the same checks through `storedOrderGrant`, which writes no line.
  *
  * This module takes from `orders.ts` nothing but types, so the two never import each other at run
  * time: `orders.ts` calls `grantOfNewOrder`.
@@ -77,7 +81,7 @@ export function grantOfNewOrder(raw: unknown, nowMs: number): Grant {
 }
 
 /** Why a stored grant does not check: the one fixed word its error line holds. */
-type GrantUnverifiable =
+export type GrantUnverifiable =
   | "no_row"
   | "wording_unknown"
   | "not_canonical"
@@ -85,9 +89,34 @@ type GrantUnverifiable =
   | "not_in_terms";
 
 /**
+ * The grant the frozen text of a Charter states, read from the order's last row and checked
+ * against that text, or the one word that says why it does not check. It writes no line and
+ * makes no refusal of its own; a failed read of the rows throws, as from the repository. The
+ * checks and their order are those `readOrderGrant` documents.
+ */
+export function storedOrderGrant(
+  deps: { grants: Pick<CharterGrantRepository, "list"> },
+  legalBodyId: string,
+  termsDoc: string,
+): { grant: Grant; row: CharterGrantRow } | { problem: GrantUnverifiable } {
+  const row = deps.grants.list(legalBodyId).at(-1);
+  if (row === undefined) return { problem: "no_row" };
+  if (row.wording !== SCHEDULE_A_WORDING) return { problem: "wording_unknown" };
+  const grant = grantFromCanonical(row.canonical);
+  if (grant === undefined) return { problem: "not_canonical" };
+  if (grant.digest !== row.digest) return { problem: "digest_mismatch" };
+  if (
+    !termsDoc.includes(`\n## Schedule A. Grants in force\n\n${grant.scheduleA}\n\n## Schedule B.`)
+  )
+    return { problem: "not_in_terms" };
+  return { grant, row };
+}
+
+/**
  * The grant an order's frozen agreement states: null for an agreement that takes none; else the
- * stored grant, rebuilt and checked against the frozen text. A grant that does not check is the
- * refusal `grant_unreadable` (500), after one error line that names the order and a fixed reason.
+ * stored grant, rebuilt and checked against the frozen text (`storedOrderGrant`). A grant that
+ * does not check is the refusal `grant_unreadable` (500), after one error line that names the
+ * order and a fixed reason.
  *
  * In this order: the order's last row (by number, then version); written in SCHEDULE_A_WORDING;
  * its canonical form reads back as a grant (`grantFromCanonical`); the grant's fingerprint is the
@@ -101,23 +130,16 @@ export function readOrderGrant(
 ): Grant | null {
   const text = agreementTextOfVersion(verified.terms.textVersion);
   if (text === undefined || text.kind === "plain") return null;
-  const fail = (reason: GrantUnverifiable): never => {
-    opsLog("legal_body_grant_unverifiable", { level: "error", legalBodyId, reason });
+  const stored = storedOrderGrant(deps, legalBodyId, verified.termsDoc);
+  if ("problem" in stored) {
+    opsLog("legal_body_grant_unverifiable", {
+      level: "error",
+      legalBodyId,
+      reason: stored.problem,
+    });
     throw refusal("grant_unreadable", 500);
-  };
-  const row = deps.grants.list(legalBodyId).at(-1);
-  if (row === undefined) return fail("no_row");
-  if (row.wording !== SCHEDULE_A_WORDING) return fail("wording_unknown");
-  const grant = grantFromCanonical(row.canonical);
-  if (grant === undefined) return fail("not_canonical");
-  if (grant.digest !== row.digest) return fail("digest_mismatch");
-  if (
-    !verified.termsDoc.includes(
-      `\n## Schedule A. Grants in force\n\n${grant.scheduleA}\n\n## Schedule B.`,
-    )
-  )
-    return fail("not_in_terms");
-  return grant;
+  }
+  return stored.grant;
 }
 
 /** Whether `atSec` (unix seconds) is from the first second of the last day of `grant` on: never

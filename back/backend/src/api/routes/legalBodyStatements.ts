@@ -1,6 +1,7 @@
 import type { Context, Hono } from "hono";
 import type { AuthVars } from "../../auth/middleware";
 import { verifySession } from "../../auth/session";
+import { type CharterBlock, charterOfStatement } from "../../legalBody/charterRecord";
 import { type PotBlock, potOfStatement } from "../../legalBody/pot";
 import type { SignedStatementJson } from "../../legalBody/publicStatement";
 import type { Standing } from "../../legalBody/standing";
@@ -47,8 +48,8 @@ import {
  *    shared read budget (the lookup's).
  *
  * A chain read that failed answers `unknown`, unsigned, `no-store` and never memoised: it is the
- * absence of an answer. Only a failed DATABASE read answers 503. No error text reaches an answer
- * or an ops line.
+ * absence of an answer. Only a failed DATABASE read or write answers 503. No error text reaches
+ * an answer or an ops line.
  *
  * On production a body answer also carries `guardianIdentityVerified`, beside the statement and
  * outside it: the signed statement is untouched (statement v3 signs the fact).
@@ -104,6 +105,13 @@ import {
  * be read for is `{ state: "unavailable" }`: that answer is sent `no-store` and never memoised,
  * like `unknown`.
  * One read of the pot per statement, none for a body without one on the record.
+ *
+ * Where the deployment wires the Charter record (`deps.legalBodyCharter`), every body answer also
+ * carries `charter` after `pot`, outside the statement and unsigned: where the Legal Body
+ * Charter of the stated legal body stands in this record (`legalBody/charterRecord.ts`). It reads
+ * the statement's own facts and makes no chain read of its own. The Charter's text is shown only
+ * where the statement shows the company's name. It is null on the unsigned `unknown`. A database
+ * read or write of it that fails is this route's 503, like any other.
  */
 
 /** The read rows the route may write, for all callers together: 600 at once, then 1 a second. */
@@ -217,6 +225,10 @@ export type ByAgentAnswer =
       treasury?: null;
       /** Always served, null. Optional in the type only, as `treasury`. */
       pot?: null;
+      /** NOT SIGNED, both environments: null, served wherever the deployment wires the Charter
+       *  record. Optional in the type for an answer stored before this key existed and for a
+       *  deployment that wires none. */
+      charter?: null;
     }
   | {
       agentId: string;
@@ -244,6 +256,11 @@ export type ByAgentAnswer =
        *  the statement's block (`PotBlock`), or null. Always served; optional in the type only, as
        *  `treasury`. */
       pot?: PotBlock | null;
+      /** NOT SIGNED, both environments: where the Legal Body Charter of the stated legal body
+       *  stands in this record, served wherever the deployment wires the Charter record. Optional
+       *  in the type for an answer stored before this key existed and for a deployment that wires
+       *  none. */
+      charter?: CharterBlock;
     };
 
 /** What the memo keeps for an agent: the answer, and the legal body it states when it states one,
@@ -375,6 +392,8 @@ export function mountLegalBodyStatementRoutes(
     let outcome: StatementOutcome;
     let treasury: TreasuryBlock | null = null;
     let pot: PotBlock | null = null;
+    /** The Charter block: set beside a statement, where the record is wired. */
+    let charter: CharterBlock | undefined;
     try {
       outcome = await statementForAgent(st, agentId);
       if (outcome.kind === "statement") {
@@ -385,9 +404,17 @@ export function mountLegalBodyStatementRoutes(
         // `unavailable`, and only a failed database read throws, to the same 503.
         pot = await potOfStatement(deps.legalBodyPot, outcome);
       }
+      // The Charter block, where the record is wired: read only beside a statement, from that
+      // statement's own facts, with no chain read of its own. A failed database read or write
+      // throws, so the same 503.
+      if (outcome.kind === "statement" && deps.legalBodyCharter)
+        charter = charterOfStatement(deps.legalBodyCharter, outcome, {
+          textUrl: `${st.links.statementBase}${agentId}/charter`,
+        }).block;
     } catch (e) {
-      // Only a DATABASE read throws out of the service: we cannot tell whether the agent has a
-      // legal body at all, which no answer here has a value for.
+      // Only the DATABASE throws here: a read by the statement service or of a record served beside
+      // the statement, or the write of a Charter's first publication. No answer here has a value
+      // for that.
       opsLog("legal_body_statement_db_failed", { errorName: errorNameOf(e) });
       c.header("Cache-Control", NO_STORE);
       return c.json(UNAVAILABLE_BODY, 503);
@@ -407,6 +434,7 @@ export function mountLegalBodyStatementRoutes(
         statement: null,
         treasury: null,
         pot: null,
+        ...(deps.legalBodyCharter ? { charter: null } : {}),
       };
       c.header("Cache-Control", NO_STORE);
       return c.json(unknown);
@@ -434,6 +462,7 @@ export function mountLegalBodyStatementRoutes(
             statement: outcome.statement,
             treasury,
             pot,
+            ...(charter === undefined ? {} : { charter }),
           };
     const legalBodyId = outcome.kind === "statement" ? outcome.legalBodyId : null;
     // A pot the chain could not be read for is not an answer anything may reuse, as `unknown`: the

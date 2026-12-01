@@ -2,6 +2,7 @@ import type { Context, Hono } from "hono";
 import { getAddress, isAddress } from "viem";
 import type { AuthVars } from "../../auth/middleware";
 import type { FormationSummary } from "../../formation/status";
+import { type CharterBlock, charterOfStatement } from "../../legalBody/charterRecord";
 import { type PotBlock, potOfStatement, statementForPotAddress } from "../../legalBody/pot";
 import type { SignedStatementJson } from "../../legalBody/publicStatement";
 import type { Standing } from "../../legalBody/standing";
@@ -73,6 +74,14 @@ import { TokenBucket } from "./agentBook";
  *
  * An answer whose `pot` is `{ state: "unavailable" }` (the chain could not be read for it) is sent
  * `no-store` and never memoised, like `unknown`.
+ *
+ * Where the deployment wires the Charter record (`deps.legalBodyCharter`), a Minimal answer also
+ * carries `charter` after `pot`, outside the statement and unsigned: where the Legal Body
+ * Charter of the stated legal body stands in this record (`legalBody/charterRecord.ts`), read for
+ * the agent the statement names. It reads the statement's own facts and makes no chain read of its
+ * own. The Charter's text is shown only where the statement shows the company's name. It is null
+ * whenever there is no statement. A database read or write of it that fails is this route's 503.
+ * A full-product answer carries no such key.
  */
 
 /** The lookup's own dependencies. Optional on `ApiDeps` as a whole, so a deployment that never
@@ -175,9 +184,12 @@ export const THROTTLE_LOG_WINDOW_MS = 60_000;
 export const MEMO_MAX_ENTRIES = 1000;
 /**
  * The two refusals of the public legal-body routes, in their flat shape. Public contract texts,
- * written once for this route and the statement route by agent beside it. The 429 is the same
- * whichever budget ran out. The 503 is a failed DATABASE read only: a chain that cannot be read is
- * `unknown`, never a 503.
+ * written once for this route, the statement route by agent beside it and the Charter's text
+ * route. The 429 is the same whichever budget ran out. In the two lookups the 503 is a failed
+ * DATABASE read or write only: a chain that cannot be read is `unknown` there, never a 503. The
+ * Charter's text route has no `unknown` answer, and answers a chain it cannot read with this 503.
+ * The pilot's cases routes (`pilotCases.ts`) reuse the 503, for a table they cannot read or a
+ * case they cannot show.
  */
 export const RATE_LIMITED_BODY = {
   error: "rate_limited",
@@ -235,6 +247,9 @@ type MinimalAnswer =
       statement: null;
       treasury: null;
       pot: null;
+      /** NOT SIGNED, both environments: null, served wherever the deployment wires the Charter
+       *  record. Optional in the type for a deployment that wires none. */
+      charter?: null;
     }
   | {
       address: string;
@@ -254,6 +269,10 @@ type MinimalAnswer =
       /** Not signed: the company's pot, read from the chain at the statement's block; on an answer
        *  by a pot's own address, that pot's block, whose address is the address asked. */
       pot: PotBlock | null;
+      /** NOT SIGNED, both environments: where the Legal Body Charter of the stated legal body
+       *  stands in this record, served wherever the deployment wires the Charter record. Optional
+       *  in the type for a deployment that wires none. */
+      charter?: CharterBlock;
     };
 
 /**
@@ -412,7 +431,9 @@ export function formationOf(lb: LegalBodyLookupDeps, e: EntityRecord): Formation
  * The lookup's answer for a Minimal legal body, from what the statement service made of the
  * address. `network` and the transparency link are the lookup's, as on every answer of this
  * route; the statement link is the statement route's, for the agent stated. `treasury` and `pot`
- * are the blocks served beside a statement (null without one).
+ * are the blocks served beside a statement (null without one). `charter` is the Charter block
+ * beside a statement, where the record is wired (`charterWired`); without a statement a wired
+ * record's answer carries null, and an answer of a deployment that wires none carries no such key.
  */
 function minimalAnswer(
   lb: LegalBodyLookupDeps,
@@ -422,6 +443,8 @@ function minimalAnswer(
   checkedAt: string,
   treasury: TreasuryBlock | null,
   pot: PotBlock | null,
+  charter: CharterBlock | undefined,
+  charterWired: boolean,
 ): MinimalAnswer {
   if (outcome.kind === "unknown")
     return {
@@ -438,6 +461,7 @@ function minimalAnswer(
       statement: null,
       treasury: null,
       pot: null,
+      ...(charterWired ? { charter: null } : {}),
     };
   return {
     address,
@@ -458,6 +482,7 @@ function minimalAnswer(
     statement: outcome.statement,
     treasury,
     pot,
+    ...(charter === undefined ? {} : { charter }),
   };
 }
 
@@ -488,8 +513,9 @@ export function mountLegalBodyRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     return c.json(RATE_LIMITED_BODY, 429);
   };
 
-  /** A DATABASE read failed, so we cannot tell whether the address is one of ours at all: the
-   *  route's flat 503, never memoised and never reused. */
+  /** A DATABASE read failed, so we cannot tell whether the address is one of ours at all, or the
+   *  write of a Charter's first publication did: the route's flat 503, never memoised and never
+   *  reused. */
   const unavailable = (c: Context) => {
     c.header("Cache-Control", NO_STORE);
     return c.json(UNAVAILABLE_BODY, 503);
@@ -549,6 +575,8 @@ export function mountLegalBodyRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     let pot: PotBlock | null = null;
     /** The address is a pot a body declared, not an agent's wallet. */
     let byPot = false;
+    /** The Charter block: set beside a statement, where the record is wired. */
+    let charter: CharterBlock | undefined;
     if (resolved.kind === "none" && statements) {
       try {
         minimal = await statementForAddress(statements, address);
@@ -568,6 +596,13 @@ export function mountLegalBodyRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
         // address asked, and a pot is not the agent's wallet.
         if (minimal.kind === "statement" && !byPot)
           treasury = treasuryOfStatement(deps.legalBodyTreasury?.repo, minimal);
+        // The Charter block, where the record is wired: read only beside a statement, for the
+        // agent it names, from that statement's own facts, with no chain read of its own. A failed
+        // database read or write throws, so this route's 503.
+        if (minimal.kind === "statement" && deps.legalBodyCharter)
+          charter = charterOfStatement(deps.legalBodyCharter, minimal, {
+            textUrl: `${statements.links.statementBase}${minimal.agentId}/charter`,
+          }).block;
       } catch (e) {
         opsLog("legal_body_statement_db_failed", { errorName: errorNameOf(e) });
         return unavailable(c);
@@ -584,6 +619,8 @@ export function mountLegalBodyRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
             checkedAt,
             treasury,
             pot,
+            charter,
+            deps.legalBodyCharter !== undefined,
           )
         : resolved.kind === "none"
           ? { address, legalBody: false, standing: null, checkedAt }

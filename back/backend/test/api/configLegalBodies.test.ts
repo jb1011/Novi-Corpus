@@ -586,6 +586,7 @@ describe("each named answer carries exactly the keys of its type", () => {
       const body = await byAgent("42");
       expect(body.standing).toBe("unknown");
       expect(Object.keys(body).sort()).toEqual(
+        // No Charter record wired: legalBodyCharterRecord.routes.test.ts pins the key where served.
         keysOf<Extract<ByAgentAnswer, { statement: null }>>({
           agentId: true,
           legalBody: true,
@@ -597,11 +598,12 @@ describe("each named answer carries exactly the keys of its type", () => {
           statement: true,
           treasury: true,
           pot: true,
-        }),
+          charter: true,
+        }).filter((key) => key !== "charter"),
       );
     });
 
-    test("a signed statement: every key on production; on a sandbox all but the unsigned guardianIdentityVerified", async () => {
+    test("a signed statement: every key on production but charter, which this app does not wire; on a sandbox all but the unsigned guardianIdentityVerified too", async () => {
       linkedBody();
       const every = keysOf<Extract<ByAgentAnswer, { publicId: string }>>({
         agentId: true,
@@ -616,15 +618,17 @@ describe("each named answer carries exactly the keys of its type", () => {
         statement: true,
         treasury: true,
         pot: true,
+        charter: true,
       });
+      // No Charter record wired: legalBodyCharterRecord.routes.test.ts pins the key where served.
       const sandbox = await byAgent("42");
       expect(sandbox.statement).not.toBeNull();
       expect(Object.keys(sandbox).sort()).toEqual(
-        every.filter((key) => key !== "guardianIdentityVerified"),
+        every.filter((key) => key !== "guardianIdentityVerified" && key !== "charter"),
       );
       const production = await byAgent("42", { environment: "production" });
       expect(production.statement).not.toBeNull();
-      expect(Object.keys(production).sort()).toEqual(every);
+      expect(Object.keys(production).sort()).toEqual(every.filter((key) => key !== "charter"));
     });
   });
 });

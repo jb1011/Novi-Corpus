@@ -553,7 +553,8 @@ const COUNTERPARTY_WORDS: Record<GrantChoices["counterparties"], string> = {
 /** The closing line's first sentence, written only when the grant names an amount. */
 const IN_US_DOLLARS =
   "Amounts are in US dollars (USD); one USDC counts as one US dollar (section 5.2).";
-const DECLARED =
+/** The closing line's last sentence, written in every Schedule A. */
+export const SCHEDULE_A_DECLARED_SENTENCE =
   "Every limit in this grant is declared (section 5.5): nothing of Novi Corpus's stops the agent from exceeding it.";
 const MONTHS = [
   "January",
@@ -664,6 +665,8 @@ function writeScheduleA(value: GrantValue, digest: Hex): string {
       `- (k) transferring or encumbering the Company's property, other than paying within this grant: ${heavyWords(heavyActs.transferProperty, "transfer")}`,
     ]),
     "",
-    namesAnAmount(value.choices) ? `${IN_US_DOLLARS} ${DECLARED}` : DECLARED,
+    namesAnAmount(value.choices)
+      ? `${IN_US_DOLLARS} ${SCHEDULE_A_DECLARED_SENTENCE}`
+      : SCHEDULE_A_DECLARED_SENTENCE,
   ].join("\n");
 }
