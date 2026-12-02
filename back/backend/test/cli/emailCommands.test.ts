@@ -204,7 +204,7 @@ const invite = (n: number, to = ADDRESS) =>
 /** Runs the delivery job once over every due row. */
 const deliver = (sender: EmailSender) => outbox.deliverDue(sender, Date.now() + 1);
 
-/** An invite email the provider refused: `failed`, its address and content kept. */
+/** An invite email the provider refused: `failed`, its content kept, its address dropped. */
 async function failedInvite(n = 1, to = ADDRESS): Promise<string> {
   const emailId = invite(n, to);
   await deliver(senderThat("refuses").sender);
@@ -286,6 +286,7 @@ interface ListedEmail {
   lastError: string | null;
   createdAt: string;
   sentAt: string | null;
+  failedAt: string | null;
 }
 interface Listed {
   count: number;
@@ -366,6 +367,9 @@ describe("email:list", () => {
       deliveryState: null,
       sentAt: null,
     });
+    // When it failed: the delivery job deletes it 30 days after.
+    expect(output.emails[0]?.failedAt).toMatch(/Z$/);
+    expect(output.emails[1]?.failedAt).toBeNull();
     expect(output.emails[1]).toMatchObject({
       status: "sent",
       providerMessageId: "re_msg_1",
@@ -490,6 +494,8 @@ describe("email:resend", () => {
       status: "failed",
       attempts: 1,
       lastError: "422 validation_error",
+      // Named before --yes: a console box says so while nothing is written yet.
+      sender: "console",
       next: "nothing was written: run the same command with --yes to re-queue it",
     });
     expect(output.note).toBe(
@@ -624,6 +630,7 @@ describe("email:send-link", () => {
         subject: "Confirm who you are",
         link: LINK,
       },
+      sender: "console",
       next: "nothing was written: run the same command with --yes to queue it",
     });
   });
@@ -719,6 +726,7 @@ describe("email:send-link", () => {
         link: LINK,
       },
       replaces: { emailId: first, status: "failed", deliveryState: null },
+      sender: "console",
       next: "nothing was written: run the same command with --yes to queue it",
     });
     expect(count()).toBe(1);

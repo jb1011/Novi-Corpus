@@ -187,14 +187,21 @@ describe("the table's rules", () => {
     expect(raw("em_x")).toMatchObject({ subject: "s", kind: "invite_code", status: "sent" });
   });
 
-  test("a pending or failed row holds its address and, but for a contact write, its subject, text and HTML", () => {
-    for (const status of ["pending", "failed"]) {
-      const at = status === "pending" ? { next_attempt_at: T0 } : { next_attempt_at: null };
-      expect(() => insert({ status, ...at, to_address: null })).toThrow(/CHECK constraint failed/);
-      expect(() => insert({ status, ...at, text: null })).toThrow(/CHECK constraint failed/);
-      expect(() => insert({ status, ...at, html: null })).toThrow(/CHECK constraint failed/);
-      expect(() => insert({ status, ...at, subject: null })).toThrow(/CHECK constraint failed/);
-    }
+  test("a failed row holds no address and its failure time, and keeps its subject, text and HTML for email:resend", () => {
+    const failed = { status: "failed", next_attempt_at: null, to_address: null, failed_at: T0 };
+    insert({ ...failed, email_id: "em_ok", idempotency_key: "k-ok" });
+    expect(() => insert({ ...failed, to_address: ADDRESS })).toThrow(/CHECK constraint failed/);
+    expect(() => insert({ ...failed, failed_at: null })).toThrow(/CHECK constraint failed/);
+    expect(() => insert({ ...failed, text: null })).toThrow(/CHECK constraint failed/);
+    expect(() => insert({ ...failed, html: null })).toThrow(/CHECK constraint failed/);
+    expect(() => insert({ ...failed, subject: null })).toThrow(/CHECK constraint failed/);
+  });
+
+  test("a pending row holds its address and, but for a contact write, its subject, text and HTML", () => {
+    expect(() => insert({ to_address: null })).toThrow(/CHECK constraint failed/);
+    expect(() => insert({ text: null })).toThrow(/CHECK constraint failed/);
+    expect(() => insert({ html: null })).toThrow(/CHECK constraint failed/);
+    expect(() => insert({ subject: null })).toThrow(/CHECK constraint failed/);
     // A contact write has an address and nothing else to send.
     expect(() => insert({ kind: "contact_upsert" })).toThrow(/CHECK constraint failed/);
     insert({ kind: "contact_upsert", subject: null, text: null, html: null });

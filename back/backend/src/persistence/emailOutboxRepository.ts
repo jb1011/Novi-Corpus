@@ -284,7 +284,6 @@ export class SqliteEmailOutboxRepository {
     return this.stmts.markRetry.run({ emailId, attempts, nextAttemptAt, lastError }).changes === 1;
   }
 
-  /** Failed: the address and the content kept, for `email:resend`. */
   /** Failed for good at `at`: the address goes (nothing reads it again), the content stays. */
   markFailed(emailId: string, attempts: number, lastError: string, at: number): boolean {
     return this.stmts.markFailed.run({ emailId, attempts, lastError, at }).changes === 1;

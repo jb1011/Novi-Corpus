@@ -1363,7 +1363,8 @@ const SCHEDULED_JOB_RUNS_DDL = `
  * THE EMAIL OUTBOX (see `src/email/outbox.ts` and `emailOutboxRepository.ts`): one row for every
  * email the product sends, and for every write of a consenting address to the provider's
  * marketing list (`contact_upsert`). A caller enqueues a row, once per idempotency key (a second
- * enqueue with the same key writes nothing); the scheduler's `email_deliver` job sends it and
+ * enqueue with the same key writes nothing while the row exists; a failed row is deleted 30 days
+ * after it failed, and its key is then free again); the scheduler's `email_deliver` job sends it and
  * hands the provider that key, so a retry after a lost answer is never sent twice. The provider's
  * delivery events (its webhook) land on the sent row.
  *

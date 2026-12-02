@@ -41,7 +41,7 @@ no webhook route, and the `email:*` commands refuse (`email is not configured on
 
 | Setting                       | Where                    | What it is                                                                                     |
 | ----------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------- |
-| `PUBLIC_APP_URL`              | staging, mainnet         | The app's public origin; every link in an email is built on it. https with `resend`.          |
+| `PUBLIC_APP_URL`              | staging, mainnet         | The app's public origin: the links an email gives to the website are built on it. https with `resend`. |
 | `EMAIL_FROM`                  | staging, mainnet         | `Name <address>` on a sending domain (section 2), or an address.                               |
 | `EMAIL_POSTAL_ADDRESS`        | staging, mainnet         | The company's postal address, one line, at the foot of every email.                            |
 | `EMAIL_REPLY_TO`              | optional                 | A plain address for replies, when not `EMAIL_FROM`. The identity-link email asks for a reply (section 6). |
@@ -122,7 +122,7 @@ Any other event (sent, opened, clicked and the rest) is answered 200 and written
 track opens or clicks, so do not subscribe to them.
 
 Copy the endpoint's signing secret (`whsec_` then base64) into `RESEND_WEBHOOK_SECRET` in the
-mainnet environment only, then restart the API. Its key must decode to at least 16 bytes: the box
+environment of the box that sends only (section 1), then restart the API. Its key must decode to at least 16 bytes: the box
 refuses to boot on a shorter one. The route exists only with `EMAIL_PROVIDER=resend`; elsewhere
 the path answers 404.
 
@@ -259,7 +259,9 @@ npm run cli -- email:send-link <tenantId> --url '<the full link>' --to-prompt \
 ```
 
 Queues the operator's identity-check email to a guardian, the path for when the automatic check is
-not there (docs/runbooks/guardian-identity.md, section 1, step 2):
+not there (docs/runbooks/guardian-identity.md, section 1, step 2). **Until the Guardian's privacy
+notice on the docs site has its text, send no link to a real guardian:** the email links to it,
+and today it says only that it is being written.
 subject "Confirm who you are", what is checked, what we keep and what we never keep, the link and
 how to copy it, the request for the guardian's legal name exactly as printed on the document they
 will use, the request not to attach the document or a photo of it, a link to the Guardian's
@@ -334,7 +336,9 @@ mainnet box, through the provider. It proves the domain, the key, the sender and
 `EMAIL_PROVIDER=resend`, `RESEND_API_KEY`, `RESEND_WEBHOOK_SECRET`, and `EMAIL_REPLY_TO` if used.
 No `EMAIL_CONSOLE_SHOW_BODY`. The box's clock within five minutes of real time, or every event is
 refused (`bad_timestamp`). Start the API once with this build: it creates the tables and logs
-`Email ENABLED (sender resend, ...)`.
+`Email ENABLED (sender resend, ...)`. Use a database this build created, or drop the two email
+tables first: a database from an earlier build of this branch holds an older `email_outbox`, and
+the boot then refuses with "no such column: failed_at".
 
 **The send:**
 
@@ -353,6 +357,7 @@ Its output names `sender: resend`. The delivery job sends it within a minute
 - `email:list --kind identity_link` shows it `sent`, then `delivered` once the webhook is reached;
 - no ops line holds the address;
 - a reply lands in the reply mailbox;
+- the email's privacy link opens the Guardian's notice on the docs site;
 - the same `--yes` line again writes nothing and names the first email.
 
 **After it:** delete the test key at the provider and the endpoint of that box (the provider

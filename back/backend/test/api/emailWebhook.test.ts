@@ -1,14 +1,3 @@
-import { createHmac } from "node:crypto";
-import type Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { buildApiApp } from "../../src/api/app";
-import {
-  EMAIL_WEBHOOK_MAX_BODY_BYTES,
-  RESEND_WEBHOOK_PATH,
-} from "../../src/api/routes/emailWebhook";
-import { loadConfig } from "../../src/config/env";
-import { type EmailDeps, SqliteEmailOutbox, buildEmailDeps } from "../../src/email/outbox";
-import { ConsoleEmailSender, type EmailSender } from "../../src/email/sender";
 /**
  * The provider's delivery webhook (`POST /webhooks/resend`, src/api/routes/emailWebhook.ts):
  * a Svix-signed event recorded on the outbox row of the email it names. A refused signature is a
@@ -21,6 +10,17 @@ import { ConsoleEmailSender, type EmailSender } from "../../src/email/sender";
  *
  * Every address here is on example.com, and no fixture holds a readable name.
  */
+import { createHmac } from "node:crypto";
+import type Database from "better-sqlite3";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { buildApiApp } from "../../src/api/app";
+import {
+  EMAIL_WEBHOOK_MAX_BODY_BYTES,
+  RESEND_WEBHOOK_PATH,
+} from "../../src/api/routes/emailWebhook";
+import { loadConfig } from "../../src/config/env";
+import { type EmailDeps, SqliteEmailOutbox, buildEmailDeps } from "../../src/email/outbox";
+import { ConsoleEmailSender, type EmailSender } from "../../src/email/sender";
 import { toSecret } from "../../src/formation/pii";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";

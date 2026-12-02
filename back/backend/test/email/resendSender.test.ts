@@ -1,11 +1,3 @@
-import { afterEach, expect, test, vi } from "vitest";
-import { type EmailFetch, RequestLimiter, ResendEmailSender } from "../../src/email/resend";
-import {
-  CONTACT_UPSERT_SKIPPED,
-  ConsoleEmailSender,
-  EmailSendError,
-  type OutboundEmail,
-} from "../../src/email/sender";
 /**
  * The email sender interface (`src/email/sender.ts`) and its two senders: the provider adapter
  * (`src/email/resend.ts`), driven here against a `fetch` stub so the exact request it makes and
@@ -14,6 +6,14 @@ import {
  *
  * Every address here is a placeholder on example.com, every key a placeholder.
  */
+import { afterEach, expect, test, vi } from "vitest";
+import { type EmailFetch, RequestLimiter, ResendEmailSender } from "../../src/email/resend";
+import {
+  CONTACT_UPSERT_SKIPPED,
+  ConsoleEmailSender,
+  EmailSendError,
+  type OutboundEmail,
+} from "../../src/email/sender";
 import { toSecret } from "../../src/formation/pii";
 
 const KEY = "re_test_placeholder";

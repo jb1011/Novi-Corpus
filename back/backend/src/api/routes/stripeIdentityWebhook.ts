@@ -1,4 +1,4 @@
-import type { Context, Hono } from "hono";
+import type { Hono } from "hono";
 import { verifyStripeSignature } from "../../adapters/stripe/identityClient";
 import type { AuthVars } from "../../auth/middleware";
 import { ApiError } from "../../errors";
