@@ -1227,15 +1227,48 @@ describe("syncSession", () => {
   test("a key refused on the read without the birth date too raises the CRITICAL key line and answers 503; nothing written", async () => {
     const s = await started();
     provider.verify(s.ref);
-    provider.failNext.retrieve.push(
+    // The status read goes through; both reads of the outputs are refused.
+    provider.failNext.retrieveFull.push(
       new StripeKeyRejected(403, "Stripe Identity retrieve: HTTP 403"),
       new StripeKeyRejected(401, "Stripe Identity retrieve: HTTP 401"),
     );
 
     const failed = await refusal(syncSession(deps(), s.sessionId));
     expect([failed.code, failed.status]).toEqual(["identity_provider_unavailable", 503]);
+    expect(provider.reads).toEqual([
+      { ref: s.ref, withDob: true },
+      { ref: s.ref, withDob: false },
+    ]);
     expect(opsLines("identity_provider_key_rejected")).toMatchObject([{ severity: "CRITICAL" }]);
     expect(repo.list(GUARDIAN)).toHaveLength(1);
+  });
+
+  test("a key refused on the status read is the key's at once: the CRITICAL key line, 503, no read of the outputs, nothing written", async () => {
+    const s = await started();
+    provider.verify(s.ref);
+    provider.failNext.retrieve.push(
+      new StripeKeyRejected(403, "Stripe Identity retrieve: HTTP 403"),
+    );
+
+    const failed = await refusal(syncSession(deps(), s.sessionId));
+    expect([failed.code, failed.status]).toEqual(["identity_provider_unavailable", 503]);
+    expect(provider.reads).toEqual([]);
+    expect(opsLines("identity_provider_key_rejected")).toMatchObject([{ severity: "CRITICAL" }]);
+    expect(repo.list(GUARDIAN)).toHaveLength(1);
+  });
+
+  test("a verified status is not recorded before its outputs are read: a read of the outputs that fails leaves the session to be read again from its status", async () => {
+    const s = await started();
+    provider.verify(s.ref);
+    provider.failNext.retrieveFull.push(
+      new StripeUnavailable(503, "Stripe Identity retrieve: HTTP 503"),
+    );
+    await refusal(syncSession(deps(), s.sessionId));
+    // Not parked as a verified result waiting for an operator: nothing of it was recorded.
+    expect(s.session()).toMatchObject({ lastStatus: null, lastReadAt: null, closedAt: null });
+
+    expect(await syncSession(deps(), s.sessionId)).toBe("completed");
+    expect(provider.statusReads).toEqual([s.ref, s.ref]);
   });
 
   test("the third failed attempt writes the failed row, selfie_mismatch, and closes the session; a failure read twice counts once", async () => {
@@ -1349,6 +1382,8 @@ describe("syncSession", () => {
 
     expect(repo.list(GUARDIAN)).toHaveLength(1);
     expect(s.session()).toMatchObject({ lastReadAt: null, closedAt: null });
+    // Dropped at the status read: the outputs are never read.
+    expect(provider.reads).toEqual([]);
     expect(opsLines("identity_session_dropped")).toMatchObject([
       { sessionId: s.sessionId, reason: "mode" },
       { sessionId: s.sessionId, reason: "reference" },
@@ -1525,6 +1560,7 @@ describe("syncSession", () => {
     now = T0 + MINUTE;
     expect(await syncSession(d, s.sessionId)).toBe("unchanged");
     const reads = provider.reads.length;
+    const statusReads = provider.statusReads.length;
 
     for (const at of [10, 20, 30]) {
       now = T0 + at * MINUTE;
@@ -1532,6 +1568,7 @@ describe("syncSession", () => {
     }
     expect(screener.queries).toHaveLength(1);
     expect(provider.reads).toHaveLength(reads);
+    expect(provider.statusReads).toHaveLength(statusReads);
     expect(opsLines("identity_session_refused")).toHaveLength(1);
     // Looked at, so the sweep's queue moves past it.
     expect(s.session()).toMatchObject({ lastReadAt: T0 + 30 * MINUTE, closedAt: null });
@@ -1817,9 +1854,11 @@ describe("syncSession", () => {
     provider.verify(s.ref);
     await syncSession(deps(), s.sessionId);
     const reads = provider.reads.length;
+    const statusReads = provider.statusReads.length;
 
     expect(await syncSession(deps(), s.sessionId)).toBe("unchanged");
     expect(provider.reads).toHaveLength(reads);
+    expect(provider.statusReads).toHaveLength(statusReads);
   });
 
   test("two syncs at once complete the session once: one row, the other answers unchanged", async () => {

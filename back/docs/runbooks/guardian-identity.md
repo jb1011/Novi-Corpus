@@ -224,11 +224,13 @@ every `IDENTITY_SYNC_EVERY_MS` (ten minutes). Each pass reads the open sessions 
 minutes (50 at a time); closes those past `IDENTITY_SESSION_DAYS` as abandoned, after redacting or
 canceling them at Stripe; gives a review's session its redaction date once the review is decided or
 written over; and asks Stripe to redact the sessions due (again a week later, if a request did not
-complete). A session an operator's row replaced is due at its close, so it is asked at once: in
-the same pass when the pass closed it, else at the next. `identity:session` then shows a
-`redactDueAt` equal to `closedAt`, and after one pass a `redactionRequestedAt`. Each pass writes `job_ran { name: "identity_sessions_sync", synced, abandoned,
-redactRequested, redacted, errors, ms }`, or `job_failed` (CRITICAL from the third failure in a
-row). It needs the API's
+complete). A session an operator's row replaced is due at its close, so it is asked at once (in the
+same pass when the pass closed it, else at the next), unless the row standing over it is a review,
+which keeps `IDENTITY_REDACT_AFTER_DAYS` for the operator. `identity:session` then shows a
+`redactDueAt` equal to `closedAt`, after one pass a `redactionRequestedAt`, and a `redactedAt` once
+the job reads the session again a week after the request, as for any closed session. Each pass
+writes `job_ran { name: "identity_sessions_sync", synced, abandoned, redactRequested, redacted,
+errors, ms }`, or `job_failed` (CRITICAL from the third failure in a row). It needs the API's
 Stripe client and screener, so `scheduler:run identity_sessions_sync` is refused from the shell:
 no command reads a session on demand. A session is read again by the next webhook, the guardian's
 next return, or the job's next pass.
@@ -398,8 +400,10 @@ A live company is its own decision (`company:revoke`, section 3).
 - **What a read asks for**: until a session is verified, every read (the card's check, a webhook,
   the job's pass, a start over an open session, a redaction due) asks Stripe for the status alone,
   with no expand: the status, the last error's code, the redaction, the URL and the last report's
-  id. No name, no address, no birth date. Once a session is verified, one read expands the
-  verified outputs and the last report (and the birth date, for the screen), nothing else.
+  id. No name, no address, no birth date. Once a session is verified, a read expands the verified
+  outputs and the last report (and the birth date, for the screen), nothing else: one read as a
+  rule, and one at each pass of the job while the person search has given no verdict (two once
+  Stripe refuses the birth date, 48 hours after processing).
 - **The document and selfie images, the document number**: never fetched.
 - **The address**: Stripe returns the document's address with the read that expands the verified
   outputs, once a session is verified, and its API cannot leave it out. It is never read out of
@@ -746,8 +750,8 @@ is redacted once our record is written, and we hold no document, no photo, no da
 document number. The operator redacts within the week; the automatic check asks Stripe
 `IDENTITY_REDACT_AFTER_DAYS` (seven) days after its row, or after the decision of its review, and
 until then the session is at Stripe. A session an operator's row replaced is asked at once, at the
-job's next pass. What we hold is the record itself: the result, the dates, the
-document's country and type, and the names of record, encrypted.
+job's next pass, unless that row is a review. What we hold is the record itself: the result, the
+dates, the document's country and type, and the names of record, encrypted.
 
 ## 8. First run against Stripe's test mode
 
@@ -879,8 +883,10 @@ moves by one at each failure, never more and never less (each failure its own `v
 `stripe get /v1/identity/verification_sessions/<vs_…>` shows as `last_verification_report`). Fact
 9 holds when that same `stripe get`, with no expand, shows `last_verification_report` as a string
 `vr_…`, a `url` while the session waits, and no `verified_outputs` object; run it again on the
-verified session of step 7. Copy the key names only, never a value but the status. The
-third failure closes the session: `identity_session_closed` with `reasonCode`
+verified session of step 7. Copy the key names only, never a value but the status. If it does
+not hold, no `identity_session_unreadable` line says so: `failedAttempts` stays at 0 after a
+failure, or the sync answers `identity_provider_unavailable` with an HTTP 200 behind it. The third
+failure closes the session: `identity_session_closed` with `reasonCode`
 `document_unverified`. `identity:session` then shows `newest_closed`, `failedAttempts` 3, a
 `completedCheckId` and a `redactDueAt`, and `/world-id/me` reads `"state": "failed"` in its
 `identity` block:

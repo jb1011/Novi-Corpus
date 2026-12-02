@@ -444,6 +444,17 @@ describe("parseProviderStatus: a read with no expand", () => {
     });
   });
 
+  test("a refusal names the field and never quotes its value", () => {
+    let message = "";
+    try {
+      parseProviderStatus({ ...STARTED, last_verification_report: "vr_bad/../Jenny-Rosen" });
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toMatch(/last_verification_report/);
+    expect(message).not.toContain("Jenny");
+  });
+
   test("refuses what the full read refuses: the id, the mode, the status", () => {
     for (const bad of [
       { ...STARTED, id: "vs_bad/../x" },
