@@ -13,6 +13,10 @@ export default defineWorkspace([
       include: ["test/**/*.test.ts", "src/**/*.test.ts"],
       exclude: chain,
       fileParallelism: true,
+      // On a two core runner Vitest would keep a single worker, which is the serial
+      // suite again. Four forks overlaps the files and stays inside the memory limit.
+      minWorkers: 4,
+      maxWorkers: 4,
     },
   },
   {

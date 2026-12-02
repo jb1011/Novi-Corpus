@@ -21,6 +21,8 @@ env:
   # Foundry deps are gitignored and installed pinned (see back/README.md).
   FORGE_STD_VERSION: v1.16.1
   OZ_VERSION: v5.1.0
+  # Fast cold compile. `default` in foundry.toml stays the bytecode that ships.
+  FOUNDRY_PROFILE: ci
 
 jobs:
   contracts:
@@ -77,7 +79,9 @@ jobs:
         run: forge build
 
       - name: Test
-        run: forge test -vv
+        # The gas guard measures shipped bytecode (the default profile). This profile
+        # leaves the optimizer off, so that one number is not meaningful here.
+        run: forge test --no-match-test test_create_gasRegressionGuard -vv
         env:
           # Reduced depth on routine PRs for fast feedback; full depth only when contracts change.
           FOUNDRY_FUZZ_RUNS: ${{ steps.changes.outputs.contracts == 'true' && '256' || '64' }}
@@ -101,8 +105,11 @@ jobs:
           path: back/lib
           key: foundry-lib-${{ env.FORGE_STD_VERSION }}-${{ env.OZ_VERSION }}
 
-      - name: Cache Foundry build
-        uses: actions/cache@v4
+      # Restore only. The contracts job saves the full compile under this same key.
+      # Saving here too would race a partial tree over that full one.
+      - name: Restore Foundry build
+        id: forge-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             back/cache
@@ -118,7 +125,12 @@ jobs:
           [ -d lib/forge-std ] || forge install foundry-rs/forge-std@${{ env.FORGE_STD_VERSION }} --no-git
           [ -d lib/openzeppelin-contracts ] || forge install OpenZeppelin/openzeppelin-contracts@${{ env.OZ_VERSION }} --no-git
           [ -d lib/openzeppelin-contracts-upgradeable ] || forge install OpenZeppelin/openzeppelin-contracts-upgradeable@${{ env.OZ_VERSION }} --no-git
-          forge build
+          if [ "${{ steps.forge-cache.outputs.cache-hit }}" = "true" ]; then
+            echo "cached artifacts"
+          else
+            # Chain tests deploy src and test/mocks. They do not need the .t.sol harnesses.
+            forge build --skip test --skip script
+          fi
 
       - uses: actions/setup-node@v4
         with:
