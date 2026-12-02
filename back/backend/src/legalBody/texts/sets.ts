@@ -4,14 +4,14 @@ import {
   CHARTER_ADOPTION_STATEMENT_2026_11_DRAFT_1,
 } from "./adoptionStatement";
 import type { LegalText } from "./index";
-import { type CharterFields, LEGAL_BODY_CHARTER_2026_11_DRAFT_5 } from "./legalBodyCharter";
+import { type CharterFields, LEGAL_BODY_CHARTER_2026_11_DRAFT_6 } from "./legalBodyCharter";
 import {
   type AgreementFields,
   LEGAL_BODY_OPERATING_AGREEMENT,
   LEGAL_BODY_OPERATING_AGREEMENT_VERSIONS,
 } from "./operatingAgreement";
 import {
-  DECLARATION_OF_AUTHORITY_2026_11_DRAFT_2,
+  DECLARATION_OF_AUTHORITY_2026_11_DRAFT_3,
   STATEMENT_OF_AUTHORITY,
   type StatementFields,
 } from "./statementOfAuthority";
@@ -61,6 +61,14 @@ const TAG_OF_VERSION: ReadonlyMap<string, Tag> = new Map<string, Tag>([
   ["2026-11-draft-4", { kind: "charter", scheduleAWording: null, adoptionStatement: null }],
   [
     "2026-11-draft-5",
+    {
+      kind: "charter",
+      scheduleAWording: SCHEDULE_A_WORDING,
+      adoptionStatement: CHARTER_ADOPTION_STATEMENT_2026_11_DRAFT_1,
+    },
+  ],
+  [
+    "2026-11-draft-6",
     {
       kind: "charter",
       scheduleAWording: SCHEDULE_A_WORDING,
@@ -126,8 +134,21 @@ export function adoptionRuleOfVersion(version: string): string | null {
     : null;
 }
 
-/** What a pair's agreement says of the legal body's contract, by name. Proved on chain at start. */
-export type LegalBodyContractFacts = "fixed_copy_cancellable_dissolution";
+/**
+ * What an agreement says of the legal body's contract, by name. Proved on chain at start.
+ *
+ * - `fixed_copy_cancellable_dissolution`: each legal body is a fixed copy of one code, which
+ *   nothing can replace. Charter draft 5 says so, and no pair a deployment can name holds it.
+ * - `guardian_signed_upgrades_cancellable_dissolution`: each legal body keeps one address and
+ *   runs one version from a list its factory keeps. It is created on the first, and moves to a
+ *   later one only with its Guardian Wallet's signature. Charter draft 6 says so.
+ *
+ * Both say the amendment delay's bounds, and that the wallet that started a dissolution can
+ * cancel it. An agreement states one or the other: a factory satisfies at most one.
+ */
+export type LegalBodyContractFacts =
+  | "fixed_copy_cancellable_dissolution"
+  | "guardian_signed_upgrades_cancellable_dissolution";
 
 /** What a production deployment must have built before it serves a pair. */
 export const PRODUCTION_NEEDS = [
@@ -178,11 +199,18 @@ export function octoberLegalTexts(): LegalTextSet {
   });
 }
 
-/** Charter draft 5 with declaration draft 2. Selected only by its agreement's version, at start. */
+/**
+ * Charter draft 6 with declaration draft 3: the Charter of a legal body whose code its Guardian
+ * Wallet can move to a later version, and the declaration that authorises that wallet to do so.
+ * Selected only by its agreement's version, at start.
+ *
+ * It is the only Charter a deployment can name. Draft 5, written for legal bodies that are fixed
+ * copies, stays in the list of versions and is paired with nothing.
+ */
 export const CHARTER_LEGAL_TEXTS: LegalTextSet = Object.freeze({
-  agreement: tagged(LEGAL_BODY_CHARTER_2026_11_DRAFT_5),
-  declaration: DECLARATION_OF_AUTHORITY_2026_11_DRAFT_2,
-  contractFacts: "fixed_copy_cancellable_dissolution",
+  agreement: tagged(LEGAL_BODY_CHARTER_2026_11_DRAFT_6),
+  declaration: DECLARATION_OF_AUTHORITY_2026_11_DRAFT_3,
+  contractFacts: "guardian_signed_upgrades_cancellable_dissolution",
   productionNeeds: Object.freeze([...PRODUCTION_NEEDS]),
 });
 
@@ -195,7 +223,7 @@ const PAIR_OF_VERSION: ReadonlyMap<string, () => LegalTextSet> = new Map<
   () => LegalTextSet
 >([
   ["2026-10-draft-1", octoberLegalTexts],
-  ["2026-11-draft-5", () => CHARTER_LEGAL_TEXTS],
+  ["2026-11-draft-6", () => CHARTER_LEGAL_TEXTS],
 ]);
 
 /** The agreement versions a deployment can name, in the list's order. */

@@ -19,7 +19,8 @@ import {
   type Hex,
 } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import type { Address, LegalBodyStatementJson } from "@/lib/api/types";
+import type { PublicRead } from "@/lib/api/legalBodyClient";
+import type { Address, LegalBodyByAgent, LegalBodyStatementJson } from "@/lib/api/types";
 import {
   WALLET_SET_SEND_MARGIN_SECONDS,
   walletSetDeadline,
@@ -47,6 +48,9 @@ import {
   doneWalletCard,
   erc1271Accepts,
   linkedWalletState,
+  readRecordUntilWallet,
+  RECORD_AFTER_WALLET_WAITS_MS,
+  recordNamesWallet,
   walletAddressSentence,
   walletCallRefusalSentence,
   walletNoReceiptLine,
@@ -998,6 +1002,117 @@ describe("doneWalletCard: the done page's card for a legal body made before the 
     expect(AW.doneLineNone).toBe(
       "The registry names no wallet for this agent. It cannot act under its Charter until it has one.",
     );
+  });
+});
+
+describe("the done page's record after the wallet step: recordNamesWallet and readRecordUntilWallet", () => {
+  // Found live on Arc testnet, 1 Dec 2026: after the in-place wallet step wrote the agent's wallet,
+  // the done page kept the record read before it (the allowance offer hidden, or the exit card).
+  const ZERO = "0x0000000000000000000000000000000000000000" as Address;
+  type Read = PublicRead<LegalBodyByAgent>;
+  const stated = (agentWallet: string): Read =>
+    ({
+      kind: "answer",
+      body: { agentId: AGENT_ID, legalBody: true, statement: { message: { agentWallet } } },
+    }) as unknown as Read;
+  const unsigned = {
+    kind: "answer",
+    body: { agentId: AGENT_ID, legalBody: true, standing: "unknown", statement: null },
+  } as unknown as Read;
+  const noBody: Read = {
+    kind: "answer",
+    body: { agentId: AGENT_ID, legalBody: false, standing: null, checkedAt: "2026-12-01T09:00:00.000Z" },
+  };
+  const couldNot = (reason: Extract<Read, { kind: "could_not_check" }>["reason"]): Read => ({
+    kind: "could_not_check",
+    reason,
+  });
+
+  it("recordNamesWallet: the record names the wallet, in any letter case; anything else is no", () => {
+    expect(recordNamesWallet(stated(AGENT), AGENT)).toBe(true);
+    expect(recordNamesWallet(stated(lower(AGENT)), AGENT)).toBe(true);
+    expect(recordNamesWallet(stated(upper(AGENT)), lower(AGENT))).toBe(true);
+    for (const read of [
+      stated(GUARDIAN),
+      stated(OTHER),
+      stated(ZERO),
+      undefined,
+      null,
+      couldNot("network"),
+      couldNot("rate_limited"),
+      unsigned,
+      noBody,
+    ])
+      expect(recordNamesWallet(read, AGENT)).toBe(false);
+  });
+
+  /** The loop over answers given in order (the last one repeated), counting the asks and waits. */
+  async function run(answers: (Read | Error)[], alive: () => boolean = () => true) {
+    let asks = 0;
+    const waits: number[] = [];
+    const result = await readRecordUntilWallet(
+      {
+        wallet: AGENT,
+        read: async () => {
+          const answer = answers[Math.min(asks, answers.length - 1)];
+          asks += 1;
+          if (answer instanceof Error) throw answer;
+          return answer;
+        },
+      },
+      {
+        alive,
+        wait: async (ms) => {
+          waits.push(ms);
+        },
+      },
+    );
+    return { result, asks, waits };
+  }
+
+  it("named at the first ask: one ask, no wait", async () => {
+    expect(await run([stated(AGENT)])).toEqual({ result: true, asks: 1, waits: [] });
+  });
+
+  it("named at the third ask: three asks, the first two waits", async () => {
+    expect(await run([stated(GUARDIAN), stated(ZERO), stated(lower(AGENT))])).toEqual({
+      result: true,
+      asks: 3,
+      waits: [1_000, 2_000],
+    });
+  });
+
+  it("never named: five asks, every wait, then no", async () => {
+    expect(await run([stated(GUARDIAN)])).toEqual({
+      result: false,
+      asks: 5,
+      waits: [1_000, 2_000, 4_000, 9_000],
+    });
+  });
+
+  it("a read that could not be made, an unsigned answer or a throw is asked again; the limiter's refusal stops at once, never asked again", async () => {
+    expect(await run([couldNot("network"), new Error("the node did not answer"), unsigned, stated(AGENT)])).toEqual({
+      result: true,
+      asks: 4,
+      waits: [1_000, 2_000, 4_000],
+    });
+    expect(await run([couldNot("rate_limited"), stated(AGENT)])).toEqual({ result: false, asks: 1, waits: [] });
+  });
+
+  it("the page gone stops the asks: before the first, and after a wait", async () => {
+    expect(await run([stated(AGENT)], () => false)).toEqual({ result: false, asks: 0, waits: [] });
+    let checks = 0;
+    // Alive for the first ask and its wait, gone once the wait is over.
+    expect(await run([stated(GUARDIAN)], () => (checks += 1) <= 2)).toEqual({
+      result: false,
+      asks: 1,
+      waits: [1_000],
+    });
+  });
+
+  it("the waits outlast the server's 15 s memo of the record", () => {
+    expect([...RECORD_AFTER_WALLET_WAITS_MS]).toEqual([1_000, 2_000, 4_000, 9_000]);
+    expect(RECORD_AFTER_WALLET_WAITS_MS.reduce((a, b) => a + b, 0)).toBeGreaterThan(15_000);
   });
 });
 

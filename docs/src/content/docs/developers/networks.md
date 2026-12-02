@@ -3,7 +3,7 @@ title: "Networks and addresses"
 description: "Chains, contracts and addresses."
 section: "developers"
 register: "technical"
-reviewed: 2026-11-06
+reviewed: 2026-12-01
 ---
 
 <!-- Sources: the HonKit page reference/networks.md, with the fact fixes of audit note E (networks rows 1 to 20 and its contract table, checked on chain on 6 November): native gas has 18 decimals, the current contracts replace the June generation, legacy hosts removed. Rewritten at step 2 with Arc mainnet first (design 3.3). -->
@@ -22,7 +22,7 @@ reviewed: 2026-11-06
 
 ### Our contracts
 
-`NoviController` owns the factories and the beacon. Each Minimal Novi legal body is an immutable clone of the `LegalManager` implementation, created by `LegalBodyFactory`; Novi Corpus cannot upgrade it. Novi Managed creates a `LegalManager` proxy and an `AgentTreasury` per agent through `LegalManagerFactory`. Neither kind of per agent contract is listed here.
+`NoviController` owns the factories and the beacon. Each Minimal Novi legal body created by the `LegalBodyFactory` listed here is an immutable clone of the `LegalManager` implementation: its code is fixed, and Novi Corpus cannot upgrade it. A `LegalBodyFactory` deployed from the current source creates each legal body as a proxy that keeps its address: Novi Corpus publishes versions of the code and cannot move a legal body to one; only the guardian's signature does, after the legal body's delay (see [Change, revoke or dissolve](/live/lifecycle/)). Novi Managed creates a `LegalManager` proxy and an `AgentTreasury` per agent through `LegalManagerFactory`. Neither kind of per agent contract is listed here.
 
 | Contract | Address |
 | --- | --- |

@@ -262,21 +262,21 @@ describe("estimateCreate", () => {
     ]);
   });
 
-  test("the ceiling bounds the LIMIT: an estimate of 480,000 passes at 600,000; 480,001 throws", async () => {
-    expect(CREATE_GAS_CEILING).toBe(600_000n);
+  test("the ceiling bounds the LIMIT: an estimate of 544,000 passes at 680,000; 544,001 throws", async () => {
+    expect(CREATE_GAS_CEILING).toBe(680_000n);
     await expect(
-      world({ estimate: async () => 480_000n }).chain.estimateCreate(LINK, SIGNATURE),
-    ).resolves.toBe(600_000n);
+      world({ estimate: async () => 544_000n }).chain.estimateCreate(LINK, SIGNATURE),
+    ).resolves.toBe(680_000n);
 
     const err = await failureOf(
-      world({ estimate: async () => 480_001n }).chain.estimateCreate(LINK, SIGNATURE),
+      world({ estimate: async () => 544_001n }).chain.estimateCreate(LINK, SIGNATURE),
     );
     expect(err).toBeInstanceOf(LegalBodyGasTooHighError);
-    expect((err as LegalBodyGasTooHighError).estimate).toBe(480_001n);
-    // The estimate is below the ceiling; it is the limit, 600,001, that is above it.
-    expect((err as Error).message).toContain("480001");
-    expect((err as Error).message).toContain("600001");
-    expect((err as Error).message).toContain("600000");
+    expect((err as LegalBodyGasTooHighError).estimate).toBe(544_001n);
+    // The estimate is below the ceiling; it is the limit, 680,001, that is above it.
+    expect((err as Error).message).toContain("544001");
+    expect((err as Error).message).toContain("680001");
+    expect((err as Error).message).toContain("680000");
   });
 
   test("NotAuthorized and OwnableUnauthorizedAccount are platform faults; BadSignature and NotLegalBody stay contract reverts", async () => {

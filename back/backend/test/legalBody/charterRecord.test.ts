@@ -1,0 +1,815 @@
+/**
+ * The Charter block of the public record: where the Legal Body Charter of a stated legal body
+ * stands, beside the signed statement; the grant it sets out, with each limit labelled declared;
+ * the agent's key; and the text the record shows when the block reads `published`.
+ *
+ * Each case makes a statement with the statement service over a fake chain, a real in-memory
+ * database and a fixed clock, then reads the block for it. Every key is one of anvil's published
+ * test accounts, every other address a placeholder, and every name, company, filing number and
+ * amount an invention. No version of a text is named here: the Charter is the pair's.
+ */
+import { type Address, keccak256, stringToBytes, zeroAddress } from "viem";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { agreementDocNames, agreementNotice } from "../../src/legalBody/agreement";
+import {
+  CHARTER_RECORD_NOTES,
+  type CharterBlock,
+  type CharterRecordDeps,
+  GRANT_LINES,
+  type PublishedCharterText,
+  charterOfStatement,
+} from "../../src/legalBody/charterRecord";
+import {
+  GRANT_ACT_KINDS,
+  GRANT_HEAVY_ACTS,
+  SCHEDULE_A_DECLARED_SENTENCE,
+  buildGrant,
+} from "../../src/legalBody/grant";
+import { STANDINGS } from "../../src/legalBody/standing";
+import {
+  type LegalBodyStatementDeps,
+  type StatementOutcome,
+  statementForAgent,
+} from "../../src/legalBody/statements";
+import { defineLegalText } from "../../src/legalBody/texts/index";
+import type { CharterFields } from "../../src/legalBody/texts/legalBodyCharter";
+import { AGREEMENT_TEXTS } from "../../src/legalBody/texts/sets";
+import {
+  charterBody,
+  charterPair,
+  octoberBody,
+  recordDeps,
+} from "../helpers/charterRecordFixtures";
+import { A, B } from "../helpers/grantFixtures";
+import { H } from "../helpers/legalBodyFixtures";
+import {
+  CLOCK_MS,
+  CLOCK_S,
+  FakeStatementChain,
+  OWNER,
+  type StatementStores,
+  TENANT,
+  openStatementStores,
+  passedCheck,
+  readyCompany,
+  statementDeps,
+} from "../helpers/legalBodyStatementFixtures";
+
+let s: StatementStores;
+let chain: FakeStatementChain;
+let printed: string[];
+
+beforeEach(() => {
+  s = openStatementStores();
+  chain = new FakeStatementChain();
+  printed = [];
+  vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+    printed.push(args.map(String).join(" "));
+  });
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  s.db.close();
+});
+
+type OpsLine = Record<string, unknown>;
+
+/** The ops lines of `lines`, each without its `at` field. */
+function parsed(lines: string[]): OpsLine[] {
+  return lines.flatMap((line) => {
+    try {
+      const { at: _at, ...fields } = JSON.parse(line) as OpsLine;
+      return typeof fields.opslog === "string" ? [fields] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** The ops lines printed for `event`, each without its `opslog` and `at` fields. */
+function opsLines(event: string): OpsLine[] {
+  return parsed(printed)
+    .filter((line) => line.opslog === event)
+    .map(({ opslog: _opslog, ...fields }) => fields);
+}
+
+/** The link the block names for the text. */
+const TEXT_URL = "https://api.example.test/legal-bodies/by-agent/42/charter";
+/** One hour, in milliseconds. */
+const HOUR_MS = 3_600_000;
+
+const publications = () =>
+  s.db.prepare("SELECT legal_body_id, manifest_hash, published_at FROM charter_publications").all();
+
+type Signed = Extract<StatementOutcome, { kind: "statement" }>;
+
+/** The statement of the agent (42 unless told otherwise), over the fake chain, on the fixed clock
+ *  unless `over` gives another. */
+async function stated(over: Partial<LegalBodyStatementDeps> = {}, agentId = "42"): Promise<Signed> {
+  const out = await statementForAgent(statementDeps(s, chain, over), agentId);
+  if (out.kind !== "statement") throw new Error(`expected a statement, got ${JSON.stringify(out)}`);
+  return out;
+}
+
+/** The statement service's clock at `ms`. */
+const at = (ms: number): Partial<LegalBodyStatementDeps> => ({ now: () => ms });
+
+/** The long dash, U+2014, written as its code so this file holds none. */
+const EM_DASH = String.fromCharCode(0x2014);
+
+/** The words no block holds, and no long dash. */
+function expectPlainWords(block: CharterBlock): void {
+  const json = JSON.stringify(block);
+  expect(json).not.toMatch(/enforced/i);
+  expect(json).not.toMatch(/manager/i);
+  expect(json).not.toMatch(/non-custodial/i);
+  expect(json).not.toContain(EM_DASH);
+}
+
+/** The block beside `out`, read over the stores unless `deps` are given, held to the words rule. */
+function charterOf(
+  out: Signed,
+  deps: CharterRecordDeps = recordDeps(s),
+): { block: CharterBlock; text: PublishedCharterText | null } {
+  const read = charterOfStatement(deps, out, { textUrl: TEXT_URL });
+  expectPlainWords(read.block);
+  return read;
+}
+
+/** The block, narrowed to `published`. */
+function published(block: CharterBlock): Extract<CharterBlock, { status: "published" }> {
+  if (block.status !== "published") throw new Error(`expected published, got ${block.status}`);
+  return block;
+}
+
+/** A ready customer company of the tenant, with a verified human and a check that passed: the
+ *  statement shows its name. */
+function checkedCompany(): string {
+  const companyId = readyCompany(s);
+  s.checks.append(passedCheck(companyId));
+  return companyId;
+}
+
+/** A Charter body of a checked company, under the grant of `choices` (A unless told otherwise),
+ *  linked on chain too. */
+function linkedCharterBody(choices = A) {
+  const made = charterBody(s, checkedCompany(), { choices });
+  chain.link(made.row);
+  return made;
+}
+
+/** The thirteen lines of a grant, in their order. */
+const LINES = [
+  "acts.provideServices",
+  "acts.acceptEngagement",
+  "acts.issueInvoice",
+  "acts.receivePayment",
+  "acts.buy",
+  "acts.pay",
+  "acts.engageContractor",
+  "heavyActs.employ",
+  "heavyActs.borrow",
+  "heavyActs.guarantee",
+  "heavyActs.transferProperty",
+  "counterparties",
+  "endsOn",
+];
+
+describe("where the Charter stands", () => {
+  test("1. a body under the October agreement: no_charter, and nothing is shown or written", async () => {
+    const { row } = octoberBody(s, checkedCompany());
+    chain.link(row);
+    const out = await stated();
+    expect(out.statement.message.legalName).not.toBe("");
+
+    const { block, text } = charterOf(out);
+    expect(block).toEqual({
+      status: "no_charter",
+      asOf: CLOCK_S,
+      note: CHARTER_RECORD_NOTES.noCharter,
+    });
+    expect(Object.keys(block)).toEqual(["status", "asOf", "note"]);
+    expect(text).toBeNull();
+    expect(publications()).toEqual([]);
+    expect(opsLines("legal_body_charter_published")).toEqual([]);
+    expect(opsLines("legal_body_charter_unavailable")).toEqual([]);
+  });
+
+  test("2. a Charter whose company is not checked: the statement shows no name, and the text is not published", async () => {
+    const { row } = charterBody(s, readyCompany(s));
+    chain.link(row);
+    const out = await stated();
+    expect(out.statement.message.legalName).toBe("");
+
+    const { block, text } = charterOf(out);
+    expect(block).toEqual({
+      status: "not_published",
+      asOf: CLOCK_S,
+      firstPublishedAt: null,
+      note: CHARTER_RECORD_NOTES.neverPublished,
+    });
+    expect(Object.keys(block)).toEqual(["status", "asOf", "firstPublishedAt", "note"]);
+    expect(text).toBeNull();
+    expect(publications()).toEqual([]);
+    expect(opsLines("legal_body_charter_published")).toEqual([]);
+  });
+
+  test("3. a Charter of a checked, linked, active body: published, with its grant, each limit declared, and the agent's key", async () => {
+    const { row, grant, built } = linkedCharterBody();
+    const out = await stated();
+    const m = out.statement.message;
+    expect(m.standing).toBe("active");
+
+    const read = charterOf(out);
+    const block = published(read.block);
+    expect(Object.keys(block)).toEqual([
+      "status",
+      "asOf",
+      "publishedAt",
+      "legalBodyCreatedAt",
+      "text",
+      "grants",
+      "agentKey",
+      "actForm",
+    ]);
+    expect(block.asOf).toBe(CLOCK_S);
+    expect(block.publishedAt).toBe(CLOCK_S);
+    expect(block.legalBodyCreatedAt).toBe(row.deployedAt);
+
+    const { charter } = charterPair();
+    expect(block.text).toEqual({
+      id: charter.id,
+      version: charter.version,
+      status: charter.status,
+      manifestHash: row.oaManifestHash,
+      url: TEXT_URL,
+    });
+    expect(Object.keys(block.text)).toEqual(["id", "version", "status", "manifestHash", "url"]);
+    expect(block.text.manifestHash).toBe(m.oaManifestHash);
+
+    const [stored] = s.grants.list(row.legalBodyId);
+    expect(block.grants).toHaveLength(1);
+    const [g] = block.grants;
+    expect(g).toEqual({
+      number: 1,
+      version: 1,
+      digest: grant.digest,
+      wording: stored?.wording,
+      state: "in_force",
+      stateNote: null,
+      publishedAt: CLOCK_S,
+      choices: A,
+      limits: Object.fromEntries(LINES.map((line) => [line, "declared"])),
+      limitsNote: SCHEDULE_A_DECLARED_SENTENCE,
+      canonical: grant.canonical,
+      scheduleA: grant.scheduleA,
+    });
+    if (g === undefined) throw new Error("no grant");
+    expect(Object.keys(g)).toEqual([
+      "number",
+      "version",
+      "digest",
+      "wording",
+      "state",
+      "stateNote",
+      "publishedAt",
+      "choices",
+      "limits",
+      "limitsNote",
+      "canonical",
+      "scheduleA",
+    ]);
+    expect(Object.keys(g.limits)).toEqual(LINES);
+    expect(keccak256(stringToBytes(g.canonical))).toBe(g.digest);
+    expect(g.scheduleA).toContain(`Digest ${g.digest}`);
+    expect(g.scheduleA.endsWith(g.limitsNote)).toBe(true);
+
+    expect(block.agentKey).toEqual({
+      state: "separate",
+      address: m.agentWallet,
+      readAtBlock: m.observedAtBlock,
+      note: null,
+    });
+    expect(Object.keys(block.agentKey)).toEqual(["state", "address", "readAtBlock", "note"]);
+    expect(m.agentWallet).toBe(OWNER);
+    expect(block.actForm).toEqual({
+      status: "not_published",
+      url: null,
+      note: CHARTER_RECORD_NOTES.actFormNotPublished,
+    });
+    expect(Object.keys(block.actForm)).toEqual(["status", "url", "note"]);
+
+    expect(publications()).toEqual([
+      { legal_body_id: row.legalBodyId, manifest_hash: row.oaManifestHash, published_at: CLOCK_S },
+    ]);
+    expect(opsLines("legal_body_charter_published")).toEqual([{ legalBodyId: row.legalBodyId }]);
+
+    // The text: the two stored files, each hashing to what commits to it.
+    const text = read.text;
+    if (text === null) throw new Error("no text beside a published block");
+    expect(Object.keys(text)).toEqual([
+      "publishedAt",
+      "manifestHash",
+      "manifest",
+      "termsDoc",
+      "textId",
+      "textVersion",
+      "textStatus",
+      "notice",
+    ]);
+    expect(text).toEqual({
+      publishedAt: CLOCK_S,
+      manifestHash: row.oaManifestHash,
+      manifest: built.manifest,
+      termsDoc: built.termsDoc,
+      textId: charter.id,
+      textVersion: charter.version,
+      textStatus: charter.status,
+      notice: agreementNotice(built.termsDoc),
+    });
+    expect(text.notice).toMatch(/^Notice: /);
+    expect(keccak256(stringToBytes(text.manifest))).toBe(text.manifestHash);
+    expect(JSON.parse(text.manifest).terms.hash).toBe(keccak256(stringToBytes(text.termsDoc)));
+  });
+
+  test("4. a later read: asOf moves, the publication time does not, and nothing more is written", async () => {
+    const { row } = linkedCharterBody();
+    charterOf(await stated());
+
+    const { block, text } = charterOf(await stated(at(CLOCK_MS + HOUR_MS)));
+    const later = published(block);
+    expect(later.asOf).toBe(CLOCK_S + 3_600);
+    expect(later.publishedAt).toBe(CLOCK_S);
+    expect(later.grants.map((g) => g.publishedAt)).toEqual([CLOCK_S]);
+    expect(text?.publishedAt).toBe(CLOCK_S);
+    expect(publications()).toEqual([
+      { legal_body_id: row.legalBodyId, manifest_hash: row.oaManifestHash, published_at: CLOCK_S },
+    ]);
+    expect(opsLines("legal_body_charter_published")).toEqual([{ legalBodyId: row.legalBodyId }]);
+  });
+
+  test("5. the link breaks after publication: not shown at this time, with the first time; linked again, published with the first time", async () => {
+    const { row } = linkedCharterBody();
+    charterOf(await stated());
+
+    chain.linked.delete("42");
+    const broken = await stated(at(CLOCK_MS + HOUR_MS));
+    expect(broken.statement.message.legalName).toBe("");
+    const off = charterOf(broken);
+    expect(off.block).toEqual({
+      status: "not_published",
+      asOf: CLOCK_S + 3_600,
+      firstPublishedAt: CLOCK_S,
+      note: CHARTER_RECORD_NOTES.notShownNow,
+    });
+    expect(Object.keys(off.block)).toEqual(["status", "asOf", "firstPublishedAt", "note"]);
+    expect(off.text).toBeNull();
+
+    chain.link(row);
+    const again = charterOf(await stated(at(CLOCK_MS + 2 * HOUR_MS)));
+    const block = published(again.block);
+    expect(block.asOf).toBe(CLOCK_S + 7_200);
+    expect(block.publishedAt).toBe(CLOCK_S);
+    expect(again.text?.publishedAt).toBe(CLOCK_S);
+    expect(publications()).toHaveLength(1);
+    expect(opsLines("legal_body_charter_published")).toEqual([{ legalBodyId: row.legalBodyId }]);
+  });
+
+  test("6. a standing that is not active beside a name still shown: the grant reads standing_not_active, and the text stays published", async () => {
+    const { row } = linkedCharterBody();
+
+    // The body winding down while the fake chain still links it.
+    chain.link(row, { status: "winding_down" });
+    const winding = await stated();
+    expect(winding.statement.message).toMatchObject({ standing: "inactive" });
+    expect(winding.statement.message.legalName).not.toBe("");
+    // Another agreement hash on chain than the frozen one.
+    chain.link(row, { oaHash: H("c") });
+    const changed = await stated(at(CLOCK_MS + HOUR_MS));
+    expect(changed.statement.message).toMatchObject({ standing: "unknown" });
+    expect(changed.statement.message.legalName).not.toBe("");
+
+    for (const out of [winding, changed]) {
+      const { block, text } = charterOf(out);
+      const [g] = published(block).grants;
+      expect(g?.state).toBe("standing_not_active");
+      expect(g?.stateNote).toBe(CHARTER_RECORD_NOTES.standingNotActive);
+      expect(text).not.toBeNull();
+    }
+  });
+
+  test("6b. only an active standing reads in_force: pending, unknown and inactive each read standing_not_active", async () => {
+    linkedCharterBody();
+    const active = await stated();
+    expect(active.statement.message.standing).toBe("active");
+
+    for (const standing of STANDINGS) {
+      const respelled: Signed = {
+        ...active,
+        standing,
+        statement: {
+          ...active.statement,
+          message: { ...active.statement.message, standing },
+        },
+      };
+      const [g] = published(charterOf(respelled).block).grants;
+      expect([standing, g?.state, g?.stateNote]).toEqual(
+        standing === "active"
+          ? ["active", "in_force", null]
+          : [standing, "standing_not_active", CHARTER_RECORD_NOTES.standingNotActive],
+      );
+    }
+  });
+
+  test("7. the end day: in force through its last second (UTC), ended from the next, ended beside any standing", async () => {
+    const endsOn = "2026-10-08";
+    const { row } = linkedCharterBody({ ...A, endsOn });
+    const lastSecond = Date.parse(`${endsOn}T23:59:59.000Z`);
+
+    const through = published(charterOf(await stated(at(lastSecond))).block);
+    expect(through.grants.map((g) => [g.state, g.stateNote])).toEqual([["in_force", null]]);
+
+    const after = await stated(at(lastSecond + 1_000));
+    expect(after.statement.message.standing).toBe("active");
+    const ended = published(charterOf(after).block);
+    expect(ended.grants.map((g) => [g.state, g.stateNote])).toEqual([
+      ["ended", CHARTER_RECORD_NOTES.ended],
+    ]);
+
+    chain.link(row, { status: "winding_down" });
+    const windingThrough = published(charterOf(await stated(at(lastSecond))).block);
+    expect(windingThrough.grants.map((g) => g.state)).toEqual(["standing_not_active"]);
+    const windingAfter = await stated(at(lastSecond + 1_000));
+    expect(windingAfter.statement.message.standing).toBe("inactive");
+    const endedAnyway = published(charterOf(windingAfter).block);
+    expect(endedAnyway.grants.map((g) => [g.state, g.stateNote])).toEqual([
+      ["ended", CHARTER_RECORD_NOTES.ended],
+    ]);
+  });
+
+  test("8. the Agent Key: none for the zero wallet, same_as_guardian in any letter case, separate for another wallet; an address only for separate", async () => {
+    const { row } = linkedCharterBody();
+
+    chain.link(row, { wallet: zeroAddress });
+    const none = await stated();
+    expect(published(charterOf(none).block).agentKey).toEqual({
+      state: "none",
+      address: null,
+      readAtBlock: none.statement.message.observedAtBlock,
+      note: CHARTER_RECORD_NOTES.noAgentKey,
+    });
+
+    chain.link(row, { wallet: TENANT.toLowerCase() as Address });
+    const guardian = await stated();
+    const sameAsGuardian = {
+      state: "same_as_guardian",
+      address: null,
+      readAtBlock: guardian.statement.message.observedAtBlock,
+      note: CHARTER_RECORD_NOTES.agentKeyIsGuardian,
+    };
+    expect(published(charterOf(guardian).block).agentKey).toEqual(sameAsGuardian);
+    // The comparison ignores letter case, whatever case the statement writes the wallet in.
+    for (const spelling of [TENANT.toLowerCase(), `0x${TENANT.slice(2).toUpperCase()}`]) {
+      const respelled: Signed = {
+        ...guardian,
+        statement: {
+          ...guardian.statement,
+          message: { ...guardian.statement.message, agentWallet: spelling as Address },
+        },
+      };
+      expect(published(charterOf(respelled).block).agentKey).toEqual(sameAsGuardian);
+    }
+
+    chain.link(row);
+    const own = await stated();
+    expect(own.statement.message.agentWallet).toBe(OWNER);
+    expect(published(charterOf(own).block).agentKey).toEqual({
+      state: "separate",
+      address: OWNER,
+      readAtBlock: own.statement.message.observedAtBlock,
+      note: null,
+    });
+  });
+});
+
+describe("9. unavailable: the record cannot show the Charter", () => {
+  /** A made-up version name this build does not know. */
+  const UNKNOWN_VERSION = "made-up-draft-unknown";
+
+  const cases: {
+    name: string;
+    /** Makes the body and moves what the case needs; answers the block's deps when not the
+     *  stores'. */
+    setUp: () => { legalBodyId: string; deps?: CharterRecordDeps };
+    line: { opslog: string; reason: string };
+  }[] = [
+    {
+      name: "the terms file changed by one character",
+      setUp: () => {
+        const { row, built } = linkedCharterBody();
+        const terms = built.termsDoc;
+        const i = terms.indexOf("Charter");
+        s.docStore.put(
+          agreementDocNames(row.legalBodyId).terms,
+          `${terms.slice(0, i)}charter${terms.slice(i + "charter".length)}`,
+        );
+        return { legalBodyId: row.legalBodyId };
+      },
+      line: { opslog: "legal_body_agreement_unverifiable", reason: "terms_rehash" },
+    },
+    {
+      name: "the manifest file missing",
+      setUp: () => {
+        const { row } = linkedCharterBody();
+        s.docStore.files.delete(agreementDocNames(row.legalBodyId).manifest);
+        return { legalBodyId: row.legalBodyId };
+      },
+      line: { opslog: "legal_body_agreement_unverifiable", reason: "unreadable" },
+    },
+    {
+      name: "a grant row whose grant the frozen text does not hold",
+      setUp: () => {
+        const storedGrant = buildGrant(B, { number: 1, version: 1 });
+        const { row } = charterBody(s, checkedCompany(), { storedGrant });
+        chain.link(row);
+        return { legalBodyId: row.legalBodyId };
+      },
+      line: { opslog: "legal_body_grant_unverifiable", reason: "not_in_terms" },
+    },
+    {
+      name: "no grant row",
+      setUp: () => {
+        const { row } = charterBody(s, checkedCompany(), { storedGrant: null });
+        chain.link(row);
+        return { legalBodyId: row.legalBodyId };
+      },
+      line: { opslog: "legal_body_grant_unverifiable", reason: "no_row" },
+    },
+    {
+      name: "two grant rows",
+      setUp: () => {
+        const { row } = linkedCharterBody();
+        s.grants.insert(row.legalBodyId, buildGrant(A, { number: 1, version: 2 }));
+        return { legalBodyId: row.legalBodyId };
+      },
+      line: { opslog: "legal_body_charter_unavailable", reason: "rows_unknown" },
+    },
+    {
+      name: "a manifest whose text version this build does not know",
+      setUp: () => {
+        const { charter } = charterPair();
+        const text = defineLegalText<CharterFields>({
+          id: charter.id,
+          version: UNKNOWN_VERSION,
+          status: charter.status,
+          template: charter.template,
+        });
+        const { row } = charterBody(s, checkedCompany(), { text });
+        chain.link(row);
+        return { legalBodyId: row.legalBodyId };
+      },
+      line: { opslog: "legal_body_charter_unavailable", reason: "version_unknown" },
+    },
+    {
+      name: "the row gone from the repository given",
+      setUp: () => {
+        const { row } = linkedCharterBody();
+        return {
+          legalBodyId: row.legalBodyId,
+          deps: { ...recordDeps(s), bodies: { findById: () => undefined } },
+        };
+      },
+      line: { opslog: "legal_body_charter_unavailable", reason: "row_incomplete" },
+    },
+    {
+      name: "the row without its manifest hash",
+      setUp: () => {
+        const { row } = linkedCharterBody();
+        return {
+          legalBodyId: row.legalBodyId,
+          deps: {
+            ...recordDeps(s),
+            bodies: { findById: () => ({ ...row, oaManifestHash: null }) },
+          },
+        };
+      },
+      line: { opslog: "legal_body_charter_unavailable", reason: "row_incomplete" },
+    },
+    {
+      name: "the row without its creation time",
+      setUp: () => {
+        const { row } = linkedCharterBody();
+        return {
+          legalBodyId: row.legalBodyId,
+          deps: {
+            ...recordDeps(s),
+            bodies: { findById: () => ({ ...row, deployedAt: null }) },
+          },
+        };
+      },
+      line: { opslog: "legal_body_charter_unavailable", reason: "row_incomplete" },
+    },
+  ];
+
+  for (const c of cases)
+    test(`${c.name}: unavailable, one error line, the statement untouched`, async () => {
+      const { legalBodyId, deps } = c.setUp();
+      const out = await stated();
+      expect(out.legalBodyId).toBe(legalBodyId);
+      // Without the fault the text would be shown: the statement shows the company's name.
+      expect(out.statement.message.legalName).not.toBe("");
+      const before = structuredClone(out);
+
+      const mark = printed.length;
+      const read = charterOf(out, deps);
+      const lines = parsed(printed.slice(mark));
+
+      expect(read).toEqual({
+        block: { status: "unavailable", asOf: CLOCK_S, note: CHARTER_RECORD_NOTES.unavailable },
+        text: null,
+      });
+      expect(Object.keys(read.block)).toEqual(["status", "asOf", "note"]);
+      expect(lines).toEqual([{ ...c.line, level: "error", legalBodyId }]);
+      expect(publications()).toEqual([]);
+      expect(out).toEqual(before);
+    });
+
+  test("the grant's rows are read once: the count and the grant come from the same read", async () => {
+    const { row } = linkedCharterBody();
+    const out = await stated();
+    // A second row lands after the first read: a reader that read again would see it.
+    let reads = 0;
+    const list = (legalBodyId: string) => {
+      reads += 1;
+      if (reads === 2) s.grants.insert(legalBodyId, buildGrant(A, { number: 1, version: 2 }));
+      return s.grants.list(legalBodyId);
+    };
+    const { block } = charterOf(out, { ...recordDeps(s), grants: { list } });
+    expect(reads).toBe(1);
+    expect(published(block).grants.map((g) => [g.number, g.version])).toEqual([[1, 1]]);
+    expect(s.grants.list(row.legalBodyId)).toHaveLength(1);
+  });
+});
+
+describe("10. a write that fails", () => {
+  test("a publication that cannot be written throws, and nothing is served as published", async () => {
+    linkedCharterBody();
+    const out = await stated();
+    const failing: CharterRecordDeps = {
+      ...recordDeps(s),
+      publications: {
+        find: () => undefined,
+        publishOnce: () => {
+          throw new Error("database is locked");
+        },
+      },
+    };
+    expect(() => charterOfStatement(failing, out, { textUrl: TEXT_URL })).toThrow(
+      "database is locked",
+    );
+    expect(publications()).toEqual([]);
+    expect(opsLines("legal_body_charter_published")).toEqual([]);
+  });
+
+  test("a first publication that cannot be read throws too", async () => {
+    const { row } = charterBody(s, readyCompany(s));
+    chain.link(row);
+    const out = await stated();
+    const failing: CharterRecordDeps = {
+      ...recordDeps(s),
+      publications: {
+        find: () => {
+          throw new Error("database is locked");
+        },
+        publishOnce: () => {
+          throw new Error("publishOnce is not read for a text not shown");
+        },
+      },
+    };
+    expect(() => charterOfStatement(failing, out, { textUrl: TEXT_URL })).toThrow(
+      "database is locked",
+    );
+  });
+});
+
+test("11. the words no block holds: every status and every sentence served, each block held to the words rule", async () => {
+  const blocks: CharterBlock[] = [];
+  const read = async (over: Partial<LegalBodyStatementDeps> = {}, agentId = "42") => {
+    const { block } = charterOfStatement(recordDeps(s), await stated(over, agentId), {
+      textUrl: TEXT_URL,
+    });
+    blocks.push(block);
+    return block;
+  };
+
+  const october = octoberBody(s, checkedCompany(), { agentId: "43" });
+  chain.link(october.row);
+  expect((await read({}, "43")).status).toBe("no_charter");
+
+  const endsOn = "2026-10-08";
+  const companyId = readyCompany(s);
+  const { row } = charterBody(s, companyId, { choices: { ...A, endsOn } });
+  chain.link(row);
+  expect(await read()).toMatchObject({ status: "not_published", firstPublishedAt: null });
+
+  s.checks.append(passedCheck(companyId));
+  chain.link(row, { wallet: zeroAddress, status: "winding_down" });
+  expect(await read()).toMatchObject({
+    status: "published",
+    grants: [{ state: "standing_not_active" }],
+    agentKey: { state: "none" },
+  });
+
+  chain.link(row, { wallet: TENANT });
+  expect(await read(at(Date.parse(`${endsOn}T23:59:59.000Z`) + 1_000))).toMatchObject({
+    status: "published",
+    grants: [{ state: "ended" }],
+    agentKey: { state: "same_as_guardian" },
+  });
+
+  chain.linked.delete("42");
+  expect(await read()).toMatchObject({ status: "not_published", firstPublishedAt: CLOCK_S });
+
+  chain.link(row);
+  s.docStore.files.delete(agreementDocNames(row.legalBodyId).manifest);
+  expect((await read()).status).toBe("unavailable");
+
+  // Every sentence the record serves was served here.
+  const served = JSON.stringify(blocks);
+  for (const note of Object.values(CHARTER_RECORD_NOTES)) expect(served).toContain(note);
+  for (const block of blocks) expectPlainWords(block);
+});
+
+test("12. the words the sentences cite are in every Charter version an order can be placed on", () => {
+  const orderable = AGREEMENT_TEXTS.filter(
+    (entry) => entry.kind === "charter" && entry.scheduleAWording !== null,
+  );
+  expect(orderable.length).toBeGreaterThan(0);
+  expect(orderable.map((entry) => entry.text)).toContain(charterPair().charter);
+
+  for (const { text } of orderable) {
+    const lines = text.template.split("\n");
+    /** The one paragraph that starts with `start`. */
+    const paragraph = (start: string): string => {
+      const found = lines.filter((line) => line.startsWith(start));
+      expect(found, `${text.version}: the paragraph ${start}`).toHaveLength(1);
+      return found[0] ?? "";
+    };
+
+    expect(paragraph("5.3 ")).toContain("Until a grant is in force, Novi Corpus's record says so.");
+    const p54 = paragraph("5.4 ");
+    for (const words of [
+      "Before it gives value, a counterparty is expected to check that",
+      "the grant is published in the record",
+      "in the form published in the record",
+    ])
+      expect(p54, `${text.version}: 5.4`).toContain(words);
+    expect(paragraph("5.8 ")).toContain(
+      "a counterparty must not rely on any grant while the standing is not active",
+    );
+
+    const heading = lines.findIndex((line) => line.startsWith("## 4. "));
+    expect(heading, `${text.version}: the heading of section 4`).toBeGreaterThanOrEqual(0);
+    const next = lines.findIndex((line, i) => i > heading && line.startsWith("#"));
+    const section4 = lines.slice(heading + 1, next === -1 ? undefined : next).join("\n");
+    expect(section4, `${text.version}: section 4`).toContain(
+      "While no Agent Key distinct from the Guardian Wallet is recorded, the agent can make no act under this Charter, whatever Schedule A says.",
+    );
+  }
+});
+
+describe("13. the values", () => {
+  test("the served sentences, character for character, in plain ASCII", () => {
+    expect(CHARTER_RECORD_NOTES).toEqual({
+      noCharter:
+        "This legal body was not created under a Legal Body Charter. Its agreement sets out no grant, and this record shows none.",
+      unavailable:
+        "This record cannot show the Charter of this legal body right now. It shows no grant as in force.",
+      neverPublished:
+        "The Charter of this legal body has not been published in this record. No grant set out in it is in force (section 5.3 of the Charter).",
+      notShownNow:
+        "This record does not show the Charter of this legal body at this time. Before it gives value, a counterparty is expected to check that the grant is published in the record (section 5.4 of the Charter).",
+      standingNotActive:
+        "The standing of this legal body does not read active. A counterparty must not rely on any grant while the standing is not active (section 5.8 of the Charter).",
+      ended: "The last day of this grant has passed.",
+      noAgentKey:
+        "The identity registry names no wallet for this agent. Section 4 of the Charter: while no Agent Key distinct from the Guardian Wallet is recorded, the agent can make no act under this Charter, whatever Schedule A says.",
+      agentKeyIsGuardian:
+        "The wallet the identity registry names for this agent is the Guardian Wallet. Section 4 of the Charter: while no Agent Key distinct from the Guardian Wallet is recorded, the agent can make no act under this Charter, whatever Schedule A says.",
+      actFormNotPublished:
+        "The form of an agent's signed act (section 5.4 of the Charter) is not published in this record yet. Until it is, no act can be made in that form.",
+    });
+    expect(Object.isFrozen(CHARTER_RECORD_NOTES)).toBe(true);
+    for (const note of Object.values(CHARTER_RECORD_NOTES)) expect(note).toMatch(/^[ -~]+$/);
+  });
+
+  test("the lines of a grant: the seven kinds of act, the four acts of section 5.6, the counterparties and the end", () => {
+    expect(GRANT_LINES).toEqual(LINES);
+    expect(GRANT_LINES).toEqual([
+      ...GRANT_ACT_KINDS.map((kind) => `acts.${kind}`),
+      ...GRANT_HEAVY_ACTS.map((act) => `heavyActs.${act}`),
+      "counterparties",
+      "endsOn",
+    ]);
+  });
+});

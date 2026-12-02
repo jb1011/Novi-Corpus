@@ -1,4 +1,4 @@
-import type { Address, Hex } from "viem";
+import { type Address, type Hex, getAddress } from "viem";
 import { agentTreasuryAbi, legalBodyFactoryAbi } from "../abis/generated";
 import { opsLog } from "../observability/opsLog";
 import type { AlertSink } from "./alerts";
@@ -10,7 +10,7 @@ import type {
   WatchedLegalBody,
 } from "./entityLookup";
 import { indexEntities, indexLegalBodies } from "./entityLookup";
-import { standingRoles } from "./events";
+import { TOPIC, standingRoles } from "./events";
 import type { MonitorRpc, RawLog } from "./rpc";
 import {
   type GrantOp,
@@ -118,6 +118,9 @@ export class Monitor {
   /** Bodies seen created on chain: the store's table, plus any sighting the store failed to
    *  write, so a full disk cannot drop a body from the watch for the life of the process. */
   private sightedBodies = new Map<string, SeenLegalBody>();
+  /** Version 1 of each factory's code, by lowercased factory. It is fixed when the factory is
+   *  deployed, so an answer is kept for the life of the process; a failed read is not kept. */
+  private firstVersions = new Map<string, Address>();
   private stopped = false;
   private timer?: NodeJS.Timeout;
 
@@ -235,8 +238,23 @@ export class Monitor {
   /**
    * Run each log through the rules and apply what they return. Returns the legal bodies whose
    * creation the logs recorded, already added to the monitor's own set.
+   *
+   * A rule may ask what else its log's transaction emitted. The answer is drawn from `logs` and
+   * from `alreadyRead`: logs of the same window that were evaluated before, and are not evaluated
+   * again here. A transaction sits in one block, so one window holds all of its logs.
    */
-  private async evaluateLogs(logs: readonly RawLog[], ctx: RuleContext): Promise<SeenLegalBody[]> {
+  private async evaluateLogs(
+    logs: readonly RawLog[],
+    ctx: RuleContext,
+    alreadyRead: readonly RawLog[] = [],
+  ): Promise<SeenLegalBody[]> {
+    const byTransaction = new Map<string, RawLog[]>();
+    for (const l of [...alreadyRead, ...logs]) {
+      const key = l.transactionHash.toLowerCase();
+      const group = byTransaction.get(key);
+      if (group) group.push(l);
+      else byTransaction.set(key, [l]);
+    }
     const created: SeenLegalBody[] = [];
     for (const log of logs) {
       try {
@@ -244,6 +262,8 @@ export class Monitor {
           now: this.now,
           currentPayout: (t) => this.readPayoutAddress(t),
           pendingAmendment: (factory, body) => this.readPendingAmendment(factory, body),
+          sameTransaction: (l) => byTransaction.get(l.transactionHash.toLowerCase()) ?? [l],
+          firstVersion: (factory) => this.readFirstVersion(factory),
         });
         for (const body of outcome.legalBodies ?? []) {
           this.recordLegalBody(body);
@@ -365,6 +385,10 @@ export class Monitor {
         return;
       }
 
+      // A body's construction is told from an upgrade nobody recorded by comparing its first code
+      // with version 1 of its factory. Read that before the rules run: unreadable, it would page
+      // the body as compromised. Keep the cursor instead, and the next tick reads the window again.
+      if (!(await this.firstVersionsRead(logs, ctx))) return;
       const created = await this.evaluateLogs(logs, ctx);
 
       // A body created inside this window was not in `own` when the window was read, so anything
@@ -404,12 +428,13 @@ export class Monitor {
           return;
         }
         // Only the new bodies' own logs: the registry query fetchWindow always adds was already
-        // read with the window.
+        // read with the window. The window's first read goes along as context, not to be evaluated
+        // again: it holds the factory's log of each creation, which is what tells the `Upgraded` a
+        // body emits as it is built from one nobody recorded.
         const lowered = new Set(unwatched.map((a) => a.toLowerCase()));
-        await this.evaluateLogs(
-          late.filter((l) => lowered.has(l.address.toLowerCase())),
-          ctx,
-        );
+        const ownLate = late.filter((l) => lowered.has(l.address.toLowerCase()));
+        if (!(await this.firstVersionsRead(ownLate, ctx, logs))) return;
+        await this.evaluateLogs(ownLate, ctx, logs);
         // Later windows of this tick read them with everything else.
         own = uniqueAddresses([...own, ...unwatched]);
       }
@@ -497,6 +522,52 @@ export class Monitor {
         body,
         message: (err as Error).message,
       });
+      return undefined;
+    }
+  }
+
+  /**
+   * Whether version 1 is known for each watched legal-body factory that creates a body in `logs`
+   * or `alreadyRead`, read now if not, when `logs` hold an `Upgraded`: the rule that tells a body's
+   * construction from an upgrade nobody recorded compares the body's first code with it. False
+   * when a read failed (`readFirstVersion` logs it): the caller keeps the cursor, and the next tick
+   * reads the window again, as it does when the late read of a new body fails. A window with no
+   * `Upgraded` needs no read.
+   */
+  private async firstVersionsRead(
+    logs: readonly RawLog[],
+    ctx: RuleContext,
+    alreadyRead: readonly RawLog[] = [],
+  ): Promise<boolean> {
+    const upgraded = TOPIC.upgraded.toLowerCase();
+    if (!logs.some((l) => l.topics[0]?.toLowerCase() === upgraded)) return true;
+    const createdTopic = TOPIC.legalBodyCreated.toLowerCase();
+    const factories = new Set<string>();
+    for (const l of [...alreadyRead, ...logs]) {
+      const address = l.address.toLowerCase();
+      if (l.topics[0]?.toLowerCase() === createdTopic && ctx.legalBodyFactories.has(address))
+        factories.add(address);
+    }
+    for (const factory of factories)
+      if ((await this.readFirstVersion(getAddress(factory))) === undefined) return false;
+    return true;
+  }
+
+  private async readFirstVersion(factory: Address): Promise<Address | undefined> {
+    const key = factory.toLowerCase();
+    const known = this.firstVersions.get(key);
+    if (known) return known;
+    try {
+      const first = (await this.deps.rpc.readContract({
+        address: factory,
+        abi: legalBodyFactoryAbi,
+        functionName: "implementation",
+      })) as Address;
+      this.firstVersions.set(key, first);
+      return first;
+    } catch (err) {
+      // Unreadable, not matching: the upgrade rule escalates rather than trusting a guess.
+      this.log("monitor_first_version_read_failed", { factory, message: (err as Error).message });
       return undefined;
     }
   }

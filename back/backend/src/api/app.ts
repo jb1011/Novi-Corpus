@@ -9,12 +9,14 @@ import { formedCapReached, formedDoorEnvironment } from "../formation/formedDoor
 import type { FoundingDeps } from "../founding/config";
 import type { IdentitySessionDeps } from "../identity/sessions";
 import type { IdentityDeps } from "../identity/state";
+import type { CharterRecordDeps } from "../legalBody/charterRecord";
 import type { CustomerCompanyDeps } from "../legalBody/customerCompany";
 import type { EvidenceDeps } from "../legalBody/evidence";
 import type { GasSeedDeps } from "../legalBody/gasSeed";
 import { DEFAULT_LINK_TTL_SECONDS, MAX_SERVED_LINK_TTL_SECONDS } from "../legalBody/link";
 import { MIN_SERVED_LINK_TTL_SECONDS } from "../legalBody/linkDoor";
 import type { LegalBodyOrderDeps } from "../legalBody/orders";
+import type { LegalBodyPotDeps } from "../legalBody/pot";
 import type { LegalBodyStatementDeps } from "../legalBody/statements";
 import type { LegalTextSet } from "../legalBody/texts/sets";
 import type { LegalBodyTreasuryDeps } from "../legalBody/treasury";
@@ -37,6 +39,7 @@ import { mountFoundingRoutes } from "./routes/founding";
 import { mountIdentityCheckRoutes } from "./routes/identityCheck";
 import { mountJobRoutes } from "./routes/jobs";
 import { mountLegalBodyRoutes } from "./routes/legalBodies";
+import { mountLegalBodyCharterRoutes } from "./routes/legalBodyCharter";
 import { mountLegalBodyOrderRoutes } from "./routes/legalBodyOrders";
 import { mountLegalBodyStatementRoutes } from "./routes/legalBodyStatements";
 import { mountMetadataRoutes } from "./routes/metadata";
@@ -128,6 +131,16 @@ export interface ApiDeps extends EntityViewDeps {
    * and every such block is null.
    */
   legalBodyTreasury?: LegalBodyTreasuryDeps;
+  /**
+   * The company's pot: the guardian's notes of a linked body's pot, the registry and the chain a
+   * note is checked against, and whether this process offers the pot now (its seven contracts'
+   * code verified, `potOffer.ts`). Its doors (the note, its read, and taking it off the record) are
+   * mounted beside the order doors, and only with them; they answer `pot_not_offered` while it is
+   * not offered. Absent (a chain with no pot table), the doors are a 404.
+   * `/config.legalBodies.pot` is whether they answer. The agent's two MCP tools (`get_pot`,
+   * `prepare_pot_take`) run over the same object, under the same flag.
+   */
+  legalBodyPot?: LegalBodyPotDeps;
   webOrigin: string;
   nonceStore: import("../auth/nonceStore").NonceStore;
   /**
@@ -387,6 +400,12 @@ export interface ApiDeps extends EntityViewDeps {
    */
   legalBodyStatements?: LegalBodyStatementDeps;
   /**
+   * The Charter in the public record: the record the two public lookups read for the `charter`
+   * block they serve beside a signed statement, and the Charter's text door reads. Built wherever
+   * `legalBodyStatements` is. Absent, no answer carries the key and the door is not mounted.
+   */
+  legalBodyCharter?: CharterRecordDeps;
+  /**
    * The dispute pilot's cases, public and read only: `GET /pilot/cases` and
    * `GET /pilot/cases/:caseId`. Present only on a box with the pilot block or the Kleros block;
    * absent, neither route is mounted (404).
@@ -457,6 +476,11 @@ export type LegalBodyConfig =
        */
       identityCheckAutomatic: boolean;
       /**
+       * The company's pot is offered: its doors are mounted and this process has verified the code
+       * of its seven contracts. The web app offers nothing of the pot unless this is true.
+       */
+      pot: boolean;
+      /**
        * Whether the web app shows the door that forms a company through doola: `offered`;
        * `cap_reached`, when the deployment has taken all the formed companies it takes and every
        * other gate holds; `hidden` otherwise. See `formedDoorOf`.
@@ -521,6 +545,7 @@ export function legalBodyConfigOf(
     | "legalBodyStatements"
     | "legalBodyGasSeed"
     | "identityCheck"
+    | "legalBodyPot"
   > &
     FormedDoorDeps,
 ): LegalBodyConfig {
@@ -538,6 +563,8 @@ export function legalBodyConfigOf(
     paymentRequired: deps.customerCompanies?.paymentRequired ?? false,
     identityRequired: orders.environment === "production",
     identityCheckAutomatic: deps.identityCheck !== undefined,
+    // Read on every answer: the flag turns on once the check resolves, and never before.
+    pot: deps.legalBodyPot?.offered() === true,
     formedDoor: formedDoorOf(deps, orders.environment, orders.texts),
     filingWorkingDays: deps.formation?.filingWorkingDays ?? DEFAULT_FORMATION_FILING_WORKING_DAYS,
     linkTtl: {
@@ -680,6 +707,9 @@ export function buildApiApp(deps: ApiDeps) {
   // The signed statement by agent, beside the lookup by address and public for the same reason.
   // Mounted only where the statement is wired.
   mountLegalBodyStatementRoutes(app, deps);
+  // The adopted Charter's text by agent, beside the statement it is checked against and public for
+  // the same reason. Mounted only where the statement and the Charter record are both wired.
+  mountLegalBodyCharterRoutes(app, deps);
   // The PAID standing check, settled on Hedera (task 6). Public and unauthenticated for the same
   // reason the free lookup above is, and mounted beside it so both sit outside `protect()`.
   mountVerifyRoutes(app, deps);
@@ -751,6 +781,7 @@ export function buildApiApp(deps: ApiDeps) {
       deps.legalBodyOrders,
       deps.legalBodyGasSeed,
       deps.legalBodyTreasury,
+      deps.legalBodyPot,
     );
   }
   // After the `/companies/*` requireAuth line above, so both document routes inherit auth.

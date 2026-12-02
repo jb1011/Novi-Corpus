@@ -6,6 +6,7 @@ import { ArcAdapter } from "../adapters/arc/arcAdapter";
 import {
   CONTROLLER_GRANTED_SELECTORS,
   CONTROLLER_PINNED_SELECTORS,
+  LEGAL_BODY_CONTRACT_FACTS_PROVED,
   LEGAL_BODY_GRANTED_SELECTORS,
   assertControllerWiring,
   assertLegacyFactoryOwner,
@@ -22,6 +23,7 @@ import {
   walletClientForKey,
 } from "../adapters/arc/clients";
 import { LegalBodyChain } from "../adapters/arc/legalBodyChain";
+import { SafePotChain, assertPotContracts } from "../adapters/arc/safePotChain";
 import { readUsdcDomain } from "../adapters/arc/usdcToken";
 import { assertNoWildcardHolder, wildcardLedgerLogLine } from "../adapters/arc/wildcardLedger";
 import { withCircleRateLimit } from "../adapters/circle/circleRateLimit";
@@ -61,9 +63,13 @@ import { foundingFromEnv, foundingLimiter } from "../founding/config";
 import { HederaMirror } from "../hedera/mirror";
 import { identityCheckBootLine, identityWiringOf } from "../identity/wiring";
 import { buildJobDeps } from "../jobs/composition";
+import type { CharterRecordDeps } from "../legalBody/charterRecord";
 import { expireStaleCustomerCompanies } from "../legalBody/customerCompany";
 import { expireEvidenceBytes } from "../legalBody/evidence";
 import type { GasSeedDeps } from "../legalBody/gasSeed";
+import type { LegalBodyPotDeps } from "../legalBody/pot";
+import { startPotContractsGate } from "../legalBody/potOffer";
+import { potAddresses } from "../legalBody/safePot";
 import type { LegalBodyStatementDeps } from "../legalBody/statements";
 import {
   HOUSEKEEPING_BATCH,
@@ -96,6 +102,7 @@ import { SqliteApiKeyStore } from "../persistence/apiKeyStore";
 import { SqliteBridgeLegRepository } from "../persistence/bridgeLegRepository";
 import { SqliteChallengeStore } from "../persistence/challengeStore";
 import { SqliteCharterGrantRepository } from "../persistence/charterGrantRepository";
+import { SqliteCharterPublicationRepository } from "../persistence/charterPublicationRepository";
 import { SqliteCompanyCheckRepository } from "../persistence/companyCheckRepository";
 import { SqliteCompanyDeclarationRepository } from "../persistence/companyDeclarationRepository";
 import { SqliteCompanyRepository } from "../persistence/companyRepository";
@@ -108,6 +115,7 @@ import { SqliteFormationPartyRepository } from "../persistence/formationPartyRep
 import { SqliteFormationPaymentRepository } from "../persistence/formationPaymentRepository";
 import { SqliteFormationRepository } from "../persistence/formationRepository";
 import { SqliteLegalBodyAdoptionRepository } from "../persistence/legalBodyAdoptionRepository";
+import { SqliteLegalBodyPotRepository } from "../persistence/legalBodyPotRepository";
 import { SqliteLegalBodyRepository } from "../persistence/legalBodyRepository";
 import { SqliteLegalBodyStatementRepository } from "../persistence/legalBodyStatementRepository";
 import { SqliteLegalBodyTreasuryRepository } from "../persistence/legalBodyTreasuryRepository";
@@ -272,8 +280,12 @@ async function main() {
       signer: executor.address,
     });
   }
+  // The legal-body factory's kind as the start check proved it: a number of versions, `null` for a
+  // factory of fixed copies, or unset when no legal-body factory is wired. The public statement
+  // states each body's code from it for as long as this process runs.
+  let legalBodyFactoryVersionCount: bigint | null | undefined;
   if (cfg.legalBodyFactory && cfg.controllerAddress) {
-    await assertLegalBodyFactoryWiring(publicClient, {
+    const { versionCount } = await assertLegalBodyFactoryWiring(publicClient, {
       factory: cfg.legalBodyFactory,
       controller: cfg.controllerAddress,
       identityRegistry: cfg.identityRegistry,
@@ -281,8 +293,13 @@ async function main() {
       chainId: cfg.chainId,
     });
     console.log(
-      `[boot] legal-body factory wiring verified on-chain: owner, registry, typed-data domain on chain ${cfg.chainId}, ${LEGAL_BODY_GRANTED_SELECTORS.length} pinned executor grants`,
+      `[boot] legal-body factory wiring verified on-chain: owner, registry, typed-data domain on chain ${cfg.chainId}, ${LEGAL_BODY_GRANTED_SELECTORS.length} pinned executor grants${
+        versionCount === null
+          ? ", a factory with no list of versions: its legal bodies are fixed copies"
+          : `, ${versionCount} version(s) of the legal body's code listed, the 2 release selectors pinned and not granted to the executor`
+      }`,
     );
+    legalBodyFactoryVersionCount = versionCount;
     if (legalTexts.contractFacts !== null) {
       await assertLegalBodyContractFacts(publicClient, {
         factory: cfg.legalBodyFactory,
@@ -290,8 +307,15 @@ async function main() {
         agreementVersion: legalTexts.agreement.text.version,
       });
       console.log(
-        `[boot] legal-body contract facts verified on-chain for agreement ${legalTexts.agreement.text.version}: fixed copies of one code, amendment delay bounds, a dissolution its starter can cancel`,
+        `[boot] legal-body contract facts verified on-chain for agreement ${legalTexts.agreement.text.version}: ${LEGAL_BODY_CONTRACT_FACTS_PROVED[legalTexts.contractFacts]}`,
       );
+      // The agreement describes the version a legal body is created on, and a legal body is still
+      // created on the first whatever has been published since. So a longer list does not stop
+      // the start: it is said, because the text served was read against the first version only.
+      if (versionCount !== null && versionCount > 1n)
+        console.warn(
+          `[boot] WARNING: the legal-body factory lists ${versionCount} versions of the legal body's code, and agreement ${legalTexts.agreement.text.version} describes the first. A legal body is still created on the first version. Read the agreement against each later version before a guardian is offered an upgrade to it.`,
+        );
     }
   }
 
@@ -702,6 +726,10 @@ async function main() {
           identityRegistry: cfg.identityRegistry,
           maxHeadAgeSeconds: 120,
           multicall3: MULTICALL3_BY_CHAIN[cfg.chainId],
+          factoryListsVersions:
+            legalBodyFactoryVersionCount === undefined
+              ? undefined
+              : legalBodyFactoryVersionCount !== null,
         })
       : undefined;
   const legalBodyOrders =
@@ -780,6 +808,44 @@ async function main() {
   const legalBodyTreasury: LegalBodyTreasuryDeps | undefined = legalBodyOrders
     ? { repo: new SqliteLegalBodyTreasuryRepository(db), registry: arc }
     : undefined;
+
+  /**
+   * THE COMPANY'S POT, wherever the order doors are and this chain has the pot's table (Arc
+   * mainnet and testnet). Its doors are mounted at boot, and answer only once this process has
+   * verified the code of the seven contracts the pot is built from: the start-up check is STARTED
+   * here and never awaited (Rulings R1 and R11), so the server boots and runs in every outcome of
+   * it. Its flag (`potGate.offered`) decides both `/config.legalBodies.pot` and whether the doors
+   * answer. A check that could not read the node is tried again once a minute; a mismatch leaves
+   * the pot off until a restart; the reason is in the boot log only.
+   *
+   * The notes are written over the db handle the legal-body store writes through (a note and its
+   * event are one transaction of that store); the agent's key is read from the registry through
+   * this process's `ArcAdapter` (`getAgentWallet` on `cfg.identityRegistry`, as the treasury of
+   * record reads it); the code of a noted address through the public client; the grant that caps
+   * the ceiling from the orders' grants and the agreements' store.
+   */
+  const potTable = potAddresses(cfg.chainId);
+  const potGate =
+    legalBodyOrders && potTable
+      ? startPotContractsGate({
+          check: () => assertPotContracts(publicClient, potTable),
+          chainId: cfg.chainId,
+        })
+      : undefined;
+  const legalBodyPot: LegalBodyPotDeps | undefined =
+    legalBodyOrders && potTable && potGate
+      ? {
+          repo: new SqliteLegalBodyPotRepository(db),
+          registry: arc,
+          bodies: legalBodyOrders.repo,
+          chain: new SafePotChain({ publicClient, addresses: potTable }),
+          chainId: cfg.chainId,
+          now: Date.now,
+          grants: legalBodyOrders.grants,
+          docStore,
+          offered: potGate.offered,
+        }
+      : undefined;
 
   // Whether a company stands behind an open legal body created on this chain by `factory`, and by
   // no other: read for a sandbox company's abandon only. A missing store keeps every company, as
@@ -1238,6 +1304,22 @@ async function main() {
       : undefined;
 
   /**
+   * THE CHARTER IN THE PUBLIC RECORD's dependencies, wherever the statement's are: the statement's
+   * own legal-body store, the grants of orders on the Charter and the first publications of a
+   * Charter, both over the db handle that store writes through, and the file store every agreement
+   * is in. The two public lookups read it for the `charter` block they serve beside a statement,
+   * and the Charter's text route reads it for the text.
+   */
+  const legalBodyCharter: CharterRecordDeps | undefined = legalBodyStatements
+    ? {
+        bodies: legalBodyStatements.repo,
+        grants: new SqliteCharterGrantRepository(db),
+        publications: new SqliteCharterPublicationRepository(db),
+        docStore,
+      }
+    : undefined;
+
+  /**
    * The dispute pilot's cases, public and read only (`GET /pilot/cases`), only on a box with the
    * pilot block or the Kleros block: elsewhere there is no pilot and both routes are a 404. The
    * table is read through the pilot's own repository (the API never writes it), and the stored
@@ -1344,6 +1426,12 @@ async function main() {
     legalBodyStatements,
     // The treasury of record: its door beside the order doors, its record read by the lookups.
     legalBodyTreasury,
+    // The company's pot: its two doors beside the order doors, answering once its contracts are
+    // verified.
+    legalBodyPot,
+    // The Charter in the public record, where the statement is: read by the two lookups and the
+    // Charter's text route.
+    legalBodyCharter,
     // The inbound receiver (design §6). Present only with credentials: a box that cannot verify a
     // signature has no business owning the URL.
     doola:
@@ -1525,6 +1613,8 @@ async function main() {
       sweepers: [
         ...(legalBodySweeper ? [legalBodySweeper] : []),
         ...(scheduler ? [scheduler] : []),
+        // The pot check's retry, which never holds the process open, stops with them.
+        ...(potGate ? [potGate] : []),
       ],
       // Both receivers' acked work: doola's and the identity check's, under one bound.
       tasks: settledAll([doolaTasks, identityTasks]),

@@ -18,6 +18,7 @@ import {
 import {
   CONTROLLER_GRANTED_SELECTORS,
   LEGAL_BODY_GRANTED_SELECTORS,
+  LEGAL_BODY_RELEASE_SELECTORS,
   selectorRole,
 } from "../adapters/arc/bootVerify";
 import type { Alert, Severity } from "./alerts";
@@ -71,6 +72,11 @@ export interface RuleDeps {
   currentPayout(treasury: Address): Promise<Address | undefined>;
   /** `factory.pendingAmendment(body)` on chain; undefined when the read failed. */
   pendingAmendment(factory: Address, body: Address): Promise<Hex | undefined>;
+  /** Every log the monitor read from the transaction of `log`, `log` included. */
+  sameTransaction(log: RawLog): readonly RawLog[];
+  /** `factory.implementation()` on chain: version 1 of the body's code, the one every body is
+   *  created on. undefined when the read failed. */
+  firstVersion(factory: Address): Promise<Address | undefined>;
 }
 
 /** A grant to start tracking for TTL, or one to close. */
@@ -97,24 +103,33 @@ function isoFromSeconds(seconds: bigint): string {
   return new Date(Number(seconds) * 1000).toISOString();
 }
 
-/** "AgentTreasury.schedulePolicyUpdate" for a standing selector role (the controller's seven or
- *  the two legal-body grants); a label for the specials. */
+/**
+ * Every selector this build can name: the executor's standing grants (the controller's seven and
+ * the two legal-body grants) and the two release selectors, which are pinned and granted to no
+ * one. Naming a release selector does not make it standing: a grant of one still pages as a role
+ * outside the standing set, and the page then says which function it opens.
+ */
+const NAMED_SELECTORS = [
+  ...CONTROLLER_GRANTED_SELECTORS,
+  ...LEGAL_BODY_GRANTED_SELECTORS,
+  ...LEGAL_BODY_RELEASE_SELECTORS,
+];
+
+/** "AgentTreasury.schedulePolicyUpdate" for a selector role this build can name
+ *  ({NAMED_SELECTORS}); a label for the specials. */
 export function roleLabel(role: Hex): string {
   const lower = role.toLowerCase();
   if (lower === DEFAULT_ADMIN_ROLE) return "DEFAULT_ADMIN_ROLE";
   if (lower === WILDCARD_ROLE) return "WILDCARD_ROLE";
-  const known = [...CONTROLLER_GRANTED_SELECTORS, ...LEGAL_BODY_GRANTED_SELECTORS].find(
-    (g) => selectorRole(g.selector).toLowerCase() === lower,
-  );
+  const known = NAMED_SELECTORS.find((g) => selectorRole(g.selector).toLowerCase() === lower);
   return known ? known.name : "UNKNOWN_SELECTOR_ROLE";
 }
 
-/** "LegalBodyFactory.createLegalBody" for a selector the executor holds; the bare hex otherwise. */
+/** "LegalBodyFactory.createLegalBody" for a selector this build can name ({NAMED_SELECTORS}); the
+ *  bare hex otherwise. */
 export function selectorName(selector: Hex): string {
   const lower = selector.toLowerCase();
-  const known = [...CONTROLLER_GRANTED_SELECTORS, ...LEGAL_BODY_GRANTED_SELECTORS].find(
-    (g) => g.selector.toLowerCase() === lower,
-  );
+  const known = NAMED_SELECTORS.find((g) => g.selector.toLowerCase() === lower);
   return known ? known.name : selector;
 }
 
@@ -159,7 +174,7 @@ export async function evaluateLog(
   const proxyOwner = ctx.entities.byProxy.get(address);
   if (proxyOwner) return legalManagerRule(log, topic0, proxyOwner, deps);
   const body = ctx.legalBodies.get(address);
-  if (body) return legalBodyRule(log, topic0, body, deps);
+  if (body) return legalBodyRule(log, topic0, body, ctx, deps);
   return EMPTY;
 }
 
@@ -457,9 +472,13 @@ function factoryRule(log: RawLog, topic0: string, deps: RuleDeps): RuleOutcome {
  * Ownable2Step events, same CRITICAL: the owner schedules every amendment and creates every body).
  * A `LegalBodyCreated` is recorded at INFO and hands the new body to the monitor's own watch set,
  * so the body is watched even if the API never records it.
+ *
+ * A factory that lists versions of the body's code also reports the list and each body's move
+ * through it (`legalBodyVersionRule`).
  */
 function legalBodyFactoryRule(log: RawLog, topic0: string, deps: RuleDeps): RuleOutcome {
-  if (topic0 !== TOPIC.legalBodyCreated.toLowerCase()) return factoryRule(log, topic0, deps);
+  if (topic0 !== TOPIC.legalBodyCreated.toLowerCase())
+    return legalBodyVersionRule(log, topic0, deps) ?? factoryRule(log, topic0, deps);
   const { agentId, legalBody, identityOwner, guardian } = decode(log, legalBodyFactoryAbi) as {
     agentId: bigint;
     legalBody: Address;
@@ -499,6 +518,208 @@ function legalBodyFactoryRule(log: RawLog, topic0: string, deps: RuleDeps): Rule
   };
 }
 
+/**
+ * The versions of the body's code a LegalBodyFactory lists, and each body's move between them.
+ * `undefined` for any other event.
+ *
+ * Listing a version and withdrawing one are owner-only, pinned to the factory on the controller
+ * and granted to no key: each happens only in a release ceremony, so each is CRITICAL. The one
+ * exception is version 1, which the factory's constructor lists and nothing can list again: INFO.
+ * A listed version moves no body. Only a guardian's signature schedules an upgrade, so a scheduled
+ * upgrade is the guardian acting or the guardian's key in the wrong hands: WARN, during the delay
+ * in which the guardian can still cancel. A cancel and a completed upgrade are INFO: the trail.
+ */
+function legalBodyVersionRule(
+  log: RawLog,
+  topic0: string,
+  deps: RuleDeps,
+): RuleOutcome | undefined {
+  const ts = deps.now();
+  const base = { tx: log.transactionHash, block: s(log.blockNumber), factory: log.address };
+
+  if (topic0 === TOPIC.versionPublished.toLowerCase()) {
+    const { version, implementation, codehash } = decode(log, legalBodyFactoryAbi) as {
+      version: bigint;
+      implementation: Address;
+      codehash: Hex;
+    };
+    const first = version === 1n;
+    return single(
+      alert(
+        first ? "INFO" : "CRITICAL",
+        "legal_body_version_published",
+        log.address,
+        {
+          ...base,
+          version: s(version),
+          implementation,
+          codehash,
+          meaning: first
+            ? "the factory listed version 1 of the legal body's code when it was deployed; every legal body is created on it"
+            : "a new version of the legal body's code was listed; expected only during a release ceremony. No legal body moves to it without its guardian's signature",
+        },
+        ts,
+        logKey("legal_body_version_published", log),
+      ),
+    );
+  }
+
+  if (topic0 === TOPIC.versionWithdrawn.toLowerCase()) {
+    const { version, implementation } = decode(log, legalBodyFactoryAbi) as {
+      version: bigint;
+      implementation: Address;
+    };
+    return single(
+      alert(
+        "CRITICAL",
+        "legal_body_version_withdrawn",
+        log.address,
+        {
+          ...base,
+          version: s(version),
+          implementation,
+          meaning:
+            "a version of the legal body's code was withdrawn for good; expected only during a release ceremony. No legal body can move to it any more, and a body already on it stays on it",
+        },
+        ts,
+        logKey("legal_body_version_withdrawn", log),
+      ),
+    );
+  }
+
+  if (topic0 === TOPIC.legalBodyUpgradeScheduled.toLowerCase()) {
+    const { legalBody, version, implementation, executableAt } = decode(
+      log,
+      legalBodyFactoryAbi,
+    ) as { legalBody: Address; version: bigint; implementation: Address; executableAt: bigint };
+    return single(
+      alert(
+        "WARN",
+        "legal_body_upgrade_scheduled",
+        legalBody,
+        {
+          ...base,
+          body: legalBody,
+          version: s(version),
+          implementation,
+          executableAt: isoFromSeconds(executableAt),
+          meaning:
+            "the guardian of this legal body signed an upgrade of its code to a listed version, or someone holds the guardian's key; the guardian can cancel it until it is carried out",
+        },
+        ts,
+        logKey("legal_body_upgrade_scheduled", log),
+      ),
+    );
+  }
+
+  if (topic0 === TOPIC.legalBodyUpgradeCancelled.toLowerCase()) {
+    const { legalBody, version } = decode(log, legalBodyFactoryAbi) as {
+      legalBody: Address;
+      version: bigint;
+    };
+    return single(
+      alert(
+        "INFO",
+        "legal_body_upgrade_cancelled",
+        legalBody,
+        {
+          ...base,
+          body: legalBody,
+          version: s(version),
+          meaning: "the guardian cancelled the upgrade that was waiting for this legal body",
+        },
+        ts,
+        logKey("legal_body_upgrade_cancelled", log),
+      ),
+    );
+  }
+
+  if (topic0 === TOPIC.legalBodyUpgraded.toLowerCase()) {
+    const { legalBody, version, implementation } = decode(log, legalBodyFactoryAbi) as {
+      legalBody: Address;
+      version: bigint;
+      implementation: Address;
+    };
+    return single(
+      alert(
+        "INFO",
+        "legal_body_upgraded",
+        legalBody,
+        {
+          ...base,
+          body: legalBody,
+          version: s(version),
+          implementation,
+          meaning:
+            "the upgrade its guardian signed was carried out: this legal body now runs this version",
+        },
+        ts,
+        logKey("legal_body_upgraded", log),
+      ),
+    );
+  }
+
+  return undefined;
+}
+
+/**
+ * Whether `log`, a body's own `Upgraded(implementation)`, is one its factory accounts for, read
+ * from the factory's logs of the same transaction. `matched` when the factory accounts for it; a
+ * sentence saying why not otherwise.
+ *
+ * A body's code is set in two places only, both inside its factory. An executed upgrade: the
+ * factory emits `LegalBodyUpgraded` for this body and this code in the same transaction. The
+ * creation: the proxy emits `Upgraded` once as it is built, in the transaction of the factory's
+ * `LegalBodyCreated` for this body, and always to version 1. The second case matters because the
+ * monitor reads a new body's own logs over the window it was created in: without it, every
+ * creation would look like an upgrade nobody recorded.
+ *
+ * The comparison only ever escalates: a factory that is unknown or not watched, a log that does
+ * not decode, a first version that could not be read, each leaves the upgrade unmatched.
+ */
+async function bodyUpgradeMatch(
+  log: RawLog,
+  implementation: Address,
+  body: WatchedLegalBody,
+  ctx: RuleContext,
+  deps: RuleDeps,
+): Promise<"matched" | string> {
+  const factory = body.factory;
+  if (factory === null)
+    return "the factory of this legal body is unknown, so its record of the upgrade could not be read";
+  if (!ctx.legalBodyFactories.has(factory))
+    return "the factory of this legal body is not on the watch list, so its record of the upgrade was not read";
+
+  const fromFactory = deps.sameTransaction(log).filter((l) => l.address.toLowerCase() === factory);
+  const names = (l: RawLog, topic: Hex, sameCode: boolean): boolean => {
+    if (l.topics[0]?.toLowerCase() !== topic.toLowerCase()) return false;
+    try {
+      const args = decode(l, legalBodyFactoryAbi) as {
+        legalBody?: Address;
+        implementation?: Address;
+      };
+      if (!args.legalBody || !isAddressEqual(args.legalBody, log.address)) return false;
+      return (
+        !sameCode ||
+        (args.implementation !== undefined && isAddressEqual(args.implementation, implementation))
+      );
+    } catch {
+      return false;
+    }
+  };
+
+  if (fromFactory.some((l) => names(l, TOPIC.legalBodyUpgraded, true))) return "matched";
+  if (fromFactory.some((l) => names(l, TOPIC.legalBodyCreated, false))) {
+    const first = await deps.firstVersion(getAddress(factory));
+    if (first === undefined)
+      return "this legal body was created in this transaction, but version 1 of its factory's code could not be read to compare";
+    return isAddressEqual(first, implementation)
+      ? "matched"
+      : "this legal body was created in this transaction on code that is not version 1 of its factory";
+  }
+  return "its factory recorded no upgrade of this legal body to this code in the same transaction: the code was replaced outside the factory";
+}
+
 // --- Legal bodies ------------------------------------------------------------------------------
 
 /**
@@ -512,11 +733,17 @@ function legalBodyFactoryRule(log: RawLog, topic0: string, deps: RuleDeps): Rule
  * the second opinion: a scheduled hash it does not hold means a path outside the factory, which is
  * CRITICAL. As with the full product's amendment rule, the comparison only ever escalates: an
  * unreadable pending slot, or a body whose factory is unknown, is CRITICAL too.
+ *
+ * A body that is a proxy emits `Upgraded` when its code is set. Its factory is the only caller the
+ * body's code accepts, so an `Upgraded` the factory does not account for in the same transaction
+ * means the lock on the body's code failed: CRITICAL. One the factory accounts for raises nothing
+ * here: the factory's own event is the record (`legalBodyVersionRule`, `bodyUpgradeMatch`).
  */
 async function legalBodyRule(
   log: RawLog,
   topic0: string,
   body: WatchedLegalBody,
+  ctx: RuleContext,
   deps: RuleDeps,
 ): Promise<RuleOutcome> {
   const ts = deps.now();
@@ -616,6 +843,28 @@ async function legalBodyRule(
         },
         ts,
         logKey("legal_body_amendment_scheduled", log),
+      ),
+    );
+  }
+
+  if (topic0 === TOPIC.upgraded.toLowerCase()) {
+    const { implementation } = decode(log, [beaconUpgradedEvent]) as { implementation: Address };
+    const match = await bodyUpgradeMatch(log, implementation, body, ctx, deps);
+    if (match === "matched") return EMPTY;
+    return single(
+      alert(
+        "CRITICAL",
+        "legal_body_upgraded_outside_factory",
+        bodyAddress,
+        {
+          ...base,
+          implementation,
+          note: match,
+          meaning:
+            "the code this legal body runs was set with no matching record from its factory; treat the body as compromised until its code is checked against the factory's list",
+        },
+        ts,
+        logKey("legal_body_upgraded_outside_factory", log),
       ),
     );
   }

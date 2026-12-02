@@ -34,7 +34,7 @@ test("unset or blank, no version is named, the feature on or off", () => {
 });
 
 test("a version is trimmed", () => {
-  expect(versionNamed(FEATURE_ON, " 2026-11-draft-5 ")).toBe("2026-11-draft-5");
+  expect(versionNamed(FEATURE_ON, " 2026-11-draft-6 ")).toBe("2026-11-draft-6");
   expect(versionNamed(FEATURE_ON, "2026-10-draft-1")).toBe("2026-10-draft-1");
 });
 
