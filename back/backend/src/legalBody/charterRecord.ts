@@ -12,7 +12,7 @@ import {
   type GrantChoices,
   type GrantLine,
   SCHEDULE_A_DECLARED_SENTENCE,
-  grantLastDayStartsAt,
+  grantEndedAt,
 } from "./grant";
 import { storedOrderGrant } from "./orderGrant";
 import type { SignedStatementJson } from "./publicStatement";
@@ -160,8 +160,6 @@ export const CHARTER_RECORD_NOTES = Object.freeze({
  *  line holds. */
 type CharterUnavailable = "row_incomplete" | "version_unknown" | "rows_unknown";
 
-const DAY_SECONDS = 86_400;
-
 /** The sentence of each state of a grant. */
 const STATE_NOTES: Readonly<Record<PublishedGrantState, string | null>> = Object.freeze({
   in_force: null,
@@ -175,8 +173,7 @@ const STATE_NOTES: Readonly<Record<PublishedGrantState, string | null>> = Object
  * `active`; else `standing_not_active`.
  */
 function grantState(choices: GrantChoices, standing: Standing, asOf: number): PublishedGrantState {
-  const lastDayStartsAt = grantLastDayStartsAt(choices);
-  if (lastDayStartsAt !== null && asOf >= lastDayStartsAt + DAY_SECONDS) return "ended";
+  if (grantEndedAt(choices, asOf)) return "ended";
   return standing === "active" ? "in_force" : "standing_not_active";
 }
 

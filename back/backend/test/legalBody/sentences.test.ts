@@ -31,6 +31,7 @@ const ANSWERING_MODULES = [
   "legalBody/grantDoors.ts",
   "legalBody/adoption.ts",
   "legalBody/grantChange.ts",
+  "legalBody/grantChangeDoors.ts",
   "legalBody/linkDoor.ts",
   "legalBody/create.ts",
   "legalBody/resolver.ts",
@@ -105,6 +106,13 @@ const NAMED_CODES = [
   "link_outlasts_grant",
   "grant_unreadable",
   "grant_revoked",
+  "grant_none",
+  "legal_body_not_created",
+  "grant_ended",
+  "grant_change_allows_nothing",
+  "grant_change_same",
+  "grant_change_not_narrower",
+  "grant_changed_meanwhile",
   "declaration_outdated",
   "pot_not_offered",
   "pot_invalid",
@@ -280,9 +288,10 @@ describe("what the sentences say", () => {
     expect(LEGAL_BODY_SENTENCES.pot_take_bad_payee).toBe(
       "A take cannot pay the pot itself, the token's own contract or the allowance feature's contract. Nothing was prepared.",
     );
-    // Said of a NEW pot only: a pot the body declared before is answered as before.
+    // Answered by the pot's note door for a NEW pot only (a pot the body declared before is
+    // answered as before), and by the four doors that narrow or revoke a grant: true at each.
     expect(LEGAL_BODY_SENTENCES.grant_revoked).toBe(
-      "The Guardian revoked this legal body's grant, so it takes no new pot. Nothing was noted.",
+      "The Guardian revoked this legal body's grant: a revoked grant takes no further change, and no new pot is noted under it. Nothing was written.",
     );
     const pot = [
       "pot_not_offered",
@@ -317,6 +326,48 @@ describe("what the sentences say", () => {
     for (const code of ["ceiling_above_grant", "grant_allows_no_spending"])
       expect(LEGAL_BODY_SENTENCES[code], code).toContain("in each thirty-day period");
     expect(LEGAL_BODY_SENTENCES.pot_take_over_ceiling).toContain("the current thirty-day period");
+  });
+
+  test("the sentences of the doors that narrow or revoke a grant: each answered before anything is written, none wider than what the door does", () => {
+    expect(LEGAL_BODY_SENTENCES.grant_none).toBe(
+      "This order's agreement sets out no grant, so there is none to narrow or revoke.",
+    );
+    expect(LEGAL_BODY_SENTENCES.legal_body_not_created).toBe(
+      "This order's legal body has not been created yet, so there is no grant in force to narrow or revoke. A draft's grant is changed by abandoning it and placing a new order.",
+    );
+    expect(LEGAL_BODY_SENTENCES.grant_ended).toBe(
+      "The last day of this grant has passed, so it can no longer be narrowed. It can still be revoked.",
+    );
+    expect(LEGAL_BODY_SENTENCES.grant_change_allows_nothing).toBe(
+      "A narrowed grant must still allow at least one act. To allow nothing, revoke the grant.",
+    );
+    expect(LEGAL_BODY_SENTENCES.grant_change_same).toBe(
+      "These choices are the grant as it stands: a narrowing changes at least one line of it.",
+    );
+    expect(LEGAL_BODY_SENTENCES.grant_change_not_narrower).toBe(
+      "This change is not a narrowing: each line named in the details would allow more than the grant as it stands, and a change that widens any line is not taken.",
+    );
+    expect(LEGAL_BODY_SENTENCES.grant_changed_meanwhile).toBe(
+      "The grant changed after this message was served: ask for a new message and sign that.",
+    );
+    // The order door, the preview and the two narrowing doors: no word of an order.
+    expect(LEGAL_BODY_SENTENCES.grant_not_valid).toBe(
+      "The grant is not valid: each field named in the details breaks the rule given beside it. Nothing was written.",
+    );
+    for (const code of [
+      "grant_none",
+      "legal_body_not_created",
+      "grant_ended",
+      "grant_change_allows_nothing",
+      "grant_change_same",
+      "grant_change_not_narrower",
+      "grant_changed_meanwhile",
+      "grant_revoked",
+      "grant_not_valid",
+    ])
+      expect(LEGAL_BODY_SENTENCES[code], code).not.toMatch(
+        /manager|enforced|guarantee|our agents|\bLLC\b|\u2014/i,
+      );
   });
 
   test("a sentence that can be followed by order_lapsed sends nobody back to the order it ends", () => {

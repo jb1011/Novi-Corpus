@@ -9,8 +9,8 @@
  * `checkGrantChoices` turns the guardian's choices into one canonical value, or refuses them field
  * by field, the first twenty broken rules it finds, in one pass, with no clock: every rule but the
  * end rule. `grantEndProblem` is the end rule, an end day after today. `parseGrantChoices` reads
- * both in one pass. A value is refused, never cleaned or converted, so one set of choices has one
- * spelling.
+ * both in one pass. A narrowing's end rule is its own (`narrowedEndProblem`): today or a later day.
+ * A value is refused, never cleaned or converted, so one set of choices has one spelling.
  *
  * A `Grant` is made only here: by `buildGrant`, the one checked constructor, which numbers those
  * choices, or by `grantFromCanonical`, which reads one back from its canonical form. A grant holds
@@ -124,6 +124,7 @@ const ABSENT_UNLESS_ALONE = "must be absent unless the mode is alone";
 const COUNTERPARTIES_PROBLEM = "must be anyone or active_legal_body";
 const DATE_PROBLEM = "must be null or a calendar date written YYYY-MM-DD";
 const AFTER_TODAY = "must be after today (UTC)";
+const TODAY_OR_LATER = "must be today (UTC) or a later day";
 const MORE_PROBLEMS = `has more problems than the ${GRANT_PROBLEMS_MAX} listed`;
 
 type Fields = Record<string, unknown>;
@@ -441,10 +442,31 @@ export function parseGrantChoices(
   return readChoices(raw, todayUtc);
 }
 
+/** The end rule of a narrowing at `todayUtc` (`YYYY-MM-DD`): the problem, or null when the choices
+ *  have no end or end today or on a later day. A narrowed grant may end today, at midnight UTC; the
+ *  order's own rule, an end after today, is not a narrowing's. Throws when `todayUtc` is not a
+ *  calendar date. */
+export function narrowedEndProblem(choices: GrantChoices, todayUtc: string): FieldProblem | null {
+  checkToday(todayUtc);
+  return choices.endsOn === null || choices.endsOn >= todayUtc
+    ? null
+    : { field: "endsOn", problem: TODAY_OR_LATER };
+}
+
 /** The first unix second of the grant's last day (00:00:00 UTC of `endsOn`), or null when it has
  *  no end. */
 export function grantLastDayStartsAt(choices: GrantChoices): number | null {
   return choices.endsOn === null ? null : Date.parse(`${choices.endsOn}T00:00:00Z`) / 1000;
+}
+
+const DAY_SECONDS = 86_400;
+
+/** Whether the grant's last day (UTC) is over at `atSec` (unix seconds): from the first second of
+ *  the next day on. Never for a grant with no end. The one spelling of "ended", for the record and
+ *  for the doors that change a grant. */
+export function grantEndedAt(choices: GrantChoices, atSec: number): boolean {
+  const lastDayStartsAt = grantLastDayStartsAt(choices);
+  return lastDayStartsAt !== null && atSec >= lastDayStartsAt + DAY_SECONDS;
 }
 
 /** The UTC calendar day of a time in milliseconds, `YYYY-MM-DD`. */

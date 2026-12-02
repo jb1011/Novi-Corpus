@@ -148,10 +148,11 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   legal_body_revoked:
     "This legal body was revoked by the operator: nothing more can be declared on it.",
   // `POST /legal-body-orders` and its grant preview, on a deployment whose agreement takes a grant,
-  // for a grant the form's rules or the product's offer refuse: its details list each field and
-  // the rule it breaks.
+  // and the two narrowing doors, for a grant the form's rules or the product's offer refuse (and,
+  // at the narrowing doors, a changed end before today): its details list each field and the rule
+  // it breaks. Answered before anything is written.
   grant_not_valid:
-    "The grant is not valid: each field named in the details breaks the rule given beside it, and no order was placed.",
+    "The grant is not valid: each field named in the details breaks the rule given beside it. Nothing was written.",
   // `POST /legal-body-orders` with a `grant` key, whatever its value, and the grant preview,
   // whatever grant its body holds, on a deployment whose agreement takes none.
   grant_not_taken: "This deployment's agreement takes no grant: an order is placed without one.",
@@ -167,10 +168,35 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // frozen agreement states.
   grant_unreadable:
     "This order's stored grant no longer reads back as the grant its agreement was frozen with, so it is neither served nor acted on.",
-  // The pot's note door, for a NEW pot of a legal body whose grant the Guardian revoked (section
-  // 5.8 of the Charter). A pot the body declared before is answered as before.
+  // A legal body whose grant the Guardian revoked (section 5.8 of the Charter): the pot's note door,
+  // for a NEW pot (a pot the body declared before is answered as before), and the four doors that
+  // narrow or revoke a grant. Answered before anything is written.
   grant_revoked:
-    "The Guardian revoked this legal body's grant, so it takes no new pot. Nothing was noted.",
+    "The Guardian revoked this legal body's grant: a revoked grant takes no further change, and no new pot is noted under it. Nothing was written.",
+  // The four doors that narrow or revoke a grant (section 5.8 of the Charter), in the order they
+  // are checked, each answered before anything is written: an order whose agreement sets out no
+  // grant;
+  grant_none: "This order's agreement sets out no grant, so there is none to narrow or revoke.",
+  // …an order whose legal body was not created, a draft or an order reserved for its link: a
+  // draft's grant is changed by placing another order;
+  legal_body_not_created:
+    "This order's legal body has not been created yet, so there is no grant in force to narrow or revoke. A draft's grant is changed by abandoning it and placing a new order.",
+  // …the two narrowing doors, for a grant whose last day is over;
+  grant_ended:
+    "The last day of this grant has passed, so it can no longer be narrowed. It can still be revoked.",
+  // …new choices that allow nothing;
+  grant_change_allows_nothing:
+    "A narrowed grant must still allow at least one act. To allow nothing, revoke the grant.",
+  // …new choices that are the grant as it stands;
+  grant_change_same:
+    "These choices are the grant as it stands: a narrowing changes at least one line of it.",
+  // …new choices that widen any line, named in the details, whatever else they narrow;
+  grant_change_not_narrower:
+    "This change is not a narrowing: each line named in the details would allow more than the grant as it stands, and a change that widens any line is not taken.",
+  // …the two acting doors, for a message signed for a version of the grant that another change
+  // replaced, before the door read the grant or between that read and its write.
+  grant_changed_meanwhile:
+    "The grant changed after this message was served: ask for a new message and sign that.",
   // `POST /legal-body-orders`, for a company the guardian declared under another version of the
   // wording than the declaration of the pair this deployment serves.
   declaration_outdated:
@@ -255,7 +281,7 @@ export function sentenceFor(code: string): string {
 export function refusal(
   code: string,
   status: ContentfulStatusCode,
-  details?: Record<string, string> | readonly FieldProblem[],
+  details?: Record<string, string | readonly string[]> | readonly FieldProblem[],
 ): ApiError {
   return new ApiError(code, status, sentenceFor(code), details);
 }
