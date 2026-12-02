@@ -67,6 +67,8 @@ export interface OutboxRow {
   lastError: string | null;
   createdAt: number;
   sentAt: number | null;
+  /** When it failed for good; the delivery job deletes it 30 days later. Null unless failed. */
+  failedAt: number | null;
 }
 
 /** A due row as the delivery job sends it: the address and, but for a contact write, the content. */
@@ -99,7 +101,8 @@ export interface OutboxFilter {
 
 /** Every column but the address and the content, which no reader but the job receives. */
 const PUBLIC_COLUMNS = `email_id, kind, subject_ref, idempotency_key, subject, status, attempts,
-  next_attempt_at, provider_message_id, delivery_state, delivery_at, last_error, created_at, sent_at`;
+  next_attempt_at, provider_message_id, delivery_state, delivery_at, last_error, created_at, sent_at,
+  failed_at`;
 
 interface PublicRow {
   email_id: string;
@@ -116,6 +119,7 @@ interface PublicRow {
   last_error: string | null;
   created_at: number;
   sent_at: number | null;
+  failed_at: number | null;
 }
 
 interface DueRow extends PublicRow {
@@ -139,6 +143,7 @@ const toOutboxRow = (r: PublicRow): OutboxRow => ({
   lastError: r.last_error,
   createdAt: r.created_at,
   sentAt: r.sent_at,
+  failedAt: r.failed_at,
 });
 
 const toDueEmail = (r: DueRow): DueEmail => ({
@@ -184,7 +189,7 @@ export class SqliteEmailOutboxRepository {
       ),
       markFailed: db.prepare(
         `UPDATE email_outbox SET status = 'failed', attempts = @attempts, next_attempt_at = NULL,
-           last_error = @lastError
+           last_error = @lastError, to_address = NULL, failed_at = @at
          WHERE email_id = @emailId AND status = 'pending'`,
       ),
       // A contact write's id names a contact, not an email: no delivery event is about it. `@at`
@@ -209,7 +214,7 @@ export class SqliteEmailOutboxRepository {
       ),
       requeue: db.prepare(
         `UPDATE email_outbox SET status = 'pending', to_address = @to, attempts = 0,
-           next_attempt_at = @at
+           next_attempt_at = @at, failed_at = NULL
          WHERE email_id = @emailId AND status = 'failed'`,
       ),
       // One per id and state: a redelivered event keeps the later event time, and the first
@@ -227,6 +232,9 @@ export class SqliteEmailOutboxRepository {
       ),
       deleteOrphans: db.prepare("DELETE FROM email_delivery_orphans WHERE provider_message_id = ?"),
       deleteOldOrphans: db.prepare("DELETE FROM email_delivery_orphans WHERE received_at < ?"),
+      deleteOldFailed: db.prepare(
+        "DELETE FROM email_outbox WHERE status = 'failed' AND failed_at <= ?",
+      ),
       // The newest first, so a limit keeps the newest rows (a negative LIMIT is none); `list`
       // turns them back into the oldest first.
       list: db.prepare(
@@ -277,8 +285,9 @@ export class SqliteEmailOutboxRepository {
   }
 
   /** Failed: the address and the content kept, for `email:resend`. */
-  markFailed(emailId: string, attempts: number, lastError: string): boolean {
-    return this.stmts.markFailed.run({ emailId, attempts, lastError }).changes === 1;
+  /** Failed for good at `at`: the address goes (nothing reads it again), the content stays. */
+  markFailed(emailId: string, attempts: number, lastError: string, at: number): boolean {
+    return this.stmts.markFailed.run({ emailId, attempts, lastError, at }).changes === 1;
   }
 
   /** False when nothing was written: no sent email has the id, a newer or same-time event is
@@ -316,6 +325,11 @@ export class SqliteEmailOutboxRepository {
   /** Deletes the kept events that arrived before `receivedBefore` (ms); how many. */
   deleteOrphansReceivedBefore(receivedBefore: number): number {
     return this.stmts.deleteOldOrphans.run(receivedBefore).changes;
+  }
+
+  /** Deletes the failed rows that failed at or before `failedBy`; answers how many. */
+  deleteFailedBy(failedBy: number): number {
+    return this.stmts.deleteOldFailed.run(failedBy).changes;
   }
 
   /** A failed row back to pending, due at `at`, its attempts counted from zero again. */

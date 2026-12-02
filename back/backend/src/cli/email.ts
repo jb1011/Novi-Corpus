@@ -46,7 +46,7 @@ import { readAnswers } from "./prompt";
  *    operator re-reads from the row the email is about (the waitlist entry, the company's party).
  *    It goes under the row's own idempotency key, so the provider never sends it twice; a contact
  *    write goes only to the address it was written for, whose consent it records;
- *  - `email:send-link <tenantId>` queues the beta's identity-link email to a guardian
+ *  - `email:send-link <tenantId>` queues the operator's identity-link email to a guardian
  *    (src/email/templates/identityLink.ts): the link the operator built, which must be https and
  *    carry neither an address (`prefilled_email` is refused: an address would sit in the body and
  *    in the provider's URL logs) nor the account id, nor any other wallet-shaped value (the link
@@ -96,6 +96,20 @@ const WHOLE_NUMBER = /^[1-9][0-9]{0,3}$/;
 /** The one prompt `--to-prompt` shows at a terminal. */
 const ADDRESS_QUESTION = "Email address: ";
 const QUEUED_NEXT = "the delivery job sends it within a minute";
+
+/**
+ * What a queueing command says after it queued: the sender of this deployment, and when it is the
+ * console sender, that nothing leaves the box. A forgotten provider setting then shows in the
+ * operator's own output, not only in the boot line. `after` says where to follow the email.
+ */
+export function queuedNext(email: EmailDeps, after: string): { sender: string; next: string } {
+  return email.sender.kind === "console"
+    ? {
+        sender: "console",
+        next: `the console sender writes one ops line and sends nothing: no email leaves this box. ${after}`,
+      }
+    : { sender: email.sender.kind, next: `${QUEUED_NEXT}: ${after}` };
+}
 const TO_HELP = "never printed back, and in no line";
 const TO_PROMPT_HELP =
   "type the address at a prompt (or pipe it in, on one line) instead of --to: never on the command line, so never in the shell history";
@@ -397,7 +411,7 @@ export function resendEmail(
     ...about,
     status: "pending",
     ...note,
-    next: `${QUEUED_NEXT}: email:list --status failed shows it again if it fails`,
+    ...queuedNext(email, "email:list --status failed shows it again if it fails"),
   };
 }
 
@@ -466,7 +480,6 @@ export function sendIdentityLink(
   const nowMs = Date.now();
   const content = identityLinkEmail({
     link,
-    publicAppUrl: email.publicAppUrl,
     postalAddress: email.postalAddress,
   });
 
@@ -563,7 +576,7 @@ export function sendIdentityLink(
     kind: "identity_link",
     subject: IDENTITY_LINK_SUBJECT,
     ...(replaces === undefined ? {} : { replaces: replaces.emailId }),
-    next: `${QUEUED_NEXT}: email:list --kind identity_link shows its state`,
+    ...queuedNext(email, "email:list --kind identity_link shows its state"),
   };
 }
 

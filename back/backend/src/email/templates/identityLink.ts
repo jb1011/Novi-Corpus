@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 
 /**
- * THE IDENTITY-LINK EMAIL of the beta (slice I-0): an operator sends each guardian the link to the
- * identity check with `email:send-link` (src/cli/email.ts), and asks in the same email for the
- * guardian's legal name, which the record holds once the operator has confirmed it against the
- * document (docs/runbooks/guardian-identity.md).
+ * THE IDENTITY-LINK EMAIL, the operator's path when the automatic check is not there (a box
+ * without the Stripe Identity block, an outage, a check the automatic path could not finish): an
+ * operator sends a guardian the link to the identity check with `email:send-link`
+ * (src/cli/email.ts), and asks in the same email for the guardian's legal name, which the record
+ * holds once the operator has confirmed it against the document (docs/runbooks/guardian-identity.md,
+ * section 1).
  *
  * What it says, and what it never says:
  *  - the subject names no one and no address: "Confirm who you are";
@@ -12,8 +14,8 @@ import { createHash } from "node:crypto";
  *    checked, what we keep, what we never keep: we never keep the document, the photo, the date of
  *    birth or the document number, though the provider reads them); the link, shown in full, and
  *    how to copy it; the request for the legal name, and not to attach the document (the reply is
- *    read by a person and deleted once the record is written); a link to the privacy page; the
- *    postal address;
+ *    read by a person and deleted once the record is written); a link to the Guardian's privacy
+ *    notice on the docs site (`GUARDIAN_NOTICE_URL`); the postal address;
  *  - no provider's name, and no expiry: the link is the provider's flow link, made to be shared,
  *    and it promises nothing about how long it lasts.
  *
@@ -43,7 +45,11 @@ const NAME_REQUEST =
  *  document. */
 const NO_ATTACHMENT =
   "Please do not attach your document or a photo of it: we only need your name as it is printed.";
-const PRIVACY = "How we handle your data";
+const PRIVACY = "Privacy notice for the Guardian";
+/** The Guardian's privacy notice, on the docs site: the one page that says what the identity
+ *  check keeps. Not a website page: none of them describes the check, and some still say no name
+ *  is kept. */
+export const GUARDIAN_NOTICE_URL = "https://docs.novicorpus.com/policies/guardian-notice/";
 
 /** `&`, `<`, `>`, `"` and `'` as entities: safe in an element and in a quoted attribute. */
 export function escapeHtml(value: string): string {
@@ -74,12 +80,10 @@ export function identityLinkIdempotencyKey(tenantId: string, nowMs: number, n = 
 export function identityLinkEmail(input: {
   /** The full link to the identity check, as the operator built it. */
   link: string;
-  /** The app's public origin, no trailing slash. */
-  publicAppUrl: string;
   /** One line. */
   postalAddress: string;
 }): { subject: string; text: string; html: string } {
-  const privacyUrl = `${input.publicAppUrl}/privacy`;
+  const privacyUrl = GUARDIAN_NOTICE_URL;
   const text = [
     OPENING,
     "",

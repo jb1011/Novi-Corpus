@@ -1,3 +1,4 @@
+import type { Secret } from "../formation/pii";
 import { opsLog } from "../observability/opsLog";
 import { readCappedText } from "../util/readStreamCapped";
 import {
@@ -98,7 +99,8 @@ export class RequestLimiter {
 const PROCESS_LIMITER = new RequestLimiter(RESEND_MAX_REQUESTS_PER_SECOND, 1000);
 
 export interface ResendSenderOptions {
-  apiKey: string;
+  /** A bearer credential, wrapped: revealed only for the Authorization header. */
+  apiKey: Secret;
   /** `Name <address>` or an address. */
   from: string;
   replyTo?: string;
@@ -181,7 +183,7 @@ export class ResendEmailSender implements EmailSender {
       res = await this.fetch(url, {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${this.opts.apiKey}`,
+          Authorization: `Bearer ${this.opts.apiKey.reveal()}`,
           "Content-Type": "application/json",
           ...extraHeaders,
         },

@@ -159,6 +159,7 @@ describe("deliverDue", () => {
       last_error: null,
       created_at: T0,
       sent_at: T0 + 5 * SECOND,
+      failed_at: null,
     });
     // Nothing is due any more.
     await expect(outbox.deliverDue(sender, T0 + MINUTE)).resolves.toEqual({
@@ -261,10 +262,12 @@ describe("deliverDue", () => {
       attempts: 9,
       next_attempt_at: null,
       last_error: "429 daily_quota_exceeded",
-      // A failed row keeps what `email:resend` needs to send it again.
-      to_address: ADDRESS,
+      // A failed row keeps the content `email:resend` sends again, and not the address: the
+      // operator gives it again, re-read from the row the email is about.
+      to_address: null,
       text: BODY.text,
       html: BODY.html,
+      failed_at: clock,
     });
     expect(lines("email_failed")).toEqual([
       {
@@ -308,7 +311,7 @@ describe("deliverDue", () => {
       status: "failed",
       attempts: 1,
       last_error: "422 validation_error",
-      to_address: ADDRESS,
+      to_address: null,
     });
     expect(lines("email_failed")).toEqual([
       expect.objectContaining({
@@ -765,5 +768,55 @@ describe("the email_deliver job", () => {
     expect(main).not.toContain("new ConsoleEmailSender(");
     expect(main).not.toContain("new ResendEmailSender(");
     expect(src("api", "app.ts")).toContain('import type { EmailDeps } from "../email/outbox";');
+  });
+});
+
+describe("a failed row is kept 30 days after it failed, then deleted by a delivery run", () => {
+  const DAY = 86_400_000;
+  const failNow = async () => {
+    const sender = new StubSender();
+    sender.answer = async () => {
+      throw new EmailSendError(422, "validation_error", false);
+    };
+    const { emailId } = enqueue(clock);
+    await outbox.deliverDue(sender, clock);
+    expect(raw(emailId)).toMatchObject({ status: "failed", failed_at: clock });
+    return emailId;
+  };
+  const exists = (emailId: string) =>
+    db.prepare("SELECT 1 FROM email_outbox WHERE email_id = ?").get(emailId) !== undefined;
+
+  test("at 30 days the failed row goes; a younger failed row, a pending row and a sent row stay", async () => {
+    clock = T0;
+    const old = await failNow();
+    clock = T0 + 10 * DAY;
+    const young = await failNow();
+    const sent = enqueue(9001).emailId;
+    await outbox.deliverDue(new StubSender(), clock);
+    expect(raw(sent).status).toBe("sent");
+
+    clock = T0 + 30 * DAY - 1;
+    const pending = enqueue(9002).emailId;
+    db.prepare("UPDATE email_outbox SET next_attempt_at = ? WHERE email_id = ?").run(
+      clock + DAY,
+      pending,
+    );
+    await outbox.deliverDue(new StubSender(), clock);
+    expect(exists(old)).toBe(true);
+
+    clock = T0 + 30 * DAY;
+    await outbox.deliverDue(new StubSender(), clock);
+    expect(exists(old)).toBe(false);
+    expect([exists(young), exists(pending), exists(sent)]).toEqual([true, true, true]);
+  });
+
+  test("a stopped run deletes nothing", async () => {
+    clock = T0;
+    const old = await failNow();
+    clock = T0 + 31 * DAY;
+    const stop = new AbortController();
+    stop.abort();
+    await outbox.deliverDue(new StubSender(), clock, undefined, { signal: stop.signal });
+    expect(exists(old)).toBe(true);
   });
 });

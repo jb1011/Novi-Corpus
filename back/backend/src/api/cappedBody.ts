@@ -2,9 +2,10 @@ import type { Context } from "hono";
 import { readCappedText } from "../util/readStreamCapped";
 
 /**
- * The inbound webhooks' body reader: the doola webhook (`routes/doolaWebhook.ts`) and the email
- * provider's delivery webhook (`routes/emailWebhook.ts`) read their raw body through it, each with
- * its own cap, on the shared capped reader (`util/readStreamCapped`).
+ * The inbound webhooks' body reader: the doola webhook (`routes/doolaWebhook.ts`), the Stripe
+ * Identity webhook (`routes/stripeIdentityWebhook.ts`) and the email provider's delivery webhook
+ * (`routes/emailWebhook.ts`) read their raw body through it, each with its own cap, on the shared
+ * capped reader (`util/readStreamCapped`).
  */
 
 /** The receiver's own overflow signal. Never leaves this module: the route turns it into a 413. */

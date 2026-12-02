@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { Config } from "../config/env";
+import type { Secret } from "../formation/pii";
 import { opsLog } from "../observability/opsLog";
 import {
   type DeliveryState,
@@ -75,6 +76,9 @@ export const EMAIL_DELIVER_BUDGET_MS = 45_000;
 /** How long a delivery event no sent row claims is kept (ms): 7 days, past any retry of a row
  *  whose answer was lost and any `email:resend` of it within the week. */
 export const EMAIL_ORPHAN_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+/** How long a failed row is kept after it failed, for `email:resend`: then it is deleted, its
+ *  content with it. The ops log keeps its `email_failed` line. */
+export const EMAIL_FAILED_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 /** Retryable failures that are retried; the next one fails the row. */
 export const EMAIL_MAX_RETRIES = 8;
 /** The longest wait between two attempts, in minutes. */
@@ -96,7 +100,7 @@ export interface EmailDeps {
   marketingSegmentId?: string;
   /** The provider's delivery-webhook signing secret (`whsec_` and base64), present only with the
    *  provider's sender; absent, the webhook route is not mounted. A secret: never logged. */
-  webhookSecret?: string;
+  webhookSecret?: Secret;
 }
 
 /** What one run did: the job's counts on its `job_ran` line. */
@@ -269,6 +273,7 @@ export class SqliteEmailOutbox implements EmailOutbox {
     const counts: DeliverCounts = { sent: 0, retried: 0, failed: 0 };
     if (opts.signal?.aborted) return counts;
     this.repo.deleteOrphansReceivedBefore(this.now() - EMAIL_ORPHAN_KEEP_MS);
+    this.repo.deleteFailedBy(this.now() - EMAIL_FAILED_KEEP_MS);
     const startedAt = this.now();
     for (const row of this.repo.listDue(nowMs, limit)) {
       if (opts.signal?.aborted || this.now() - startedAt >= EMAIL_DELIVER_BUDGET_MS) break;
@@ -403,7 +408,7 @@ export class SqliteEmailOutbox implements EmailOutbox {
       });
       return "retried";
     }
-    if (!this.repo.markFailed(row.emailId, attempts, lastError)) return null;
+    if (!this.repo.markFailed(row.emailId, attempts, lastError, this.now())) return null;
     opsLog("email_failed", {
       level: "error",
       severity: "CRITICAL",

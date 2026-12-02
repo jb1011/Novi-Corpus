@@ -1,11 +1,3 @@
-/**
- * The email sender interface (`src/email/sender.ts`) and its two senders: the provider adapter
- * (`src/email/resend.ts`), driven here against a `fetch` stub so the exact request it makes and
- * the way it reads each answer are pinned without a network, and the console sender, which
- * stands in for it on a deployment that sends nothing and never prints an address or a body.
- *
- * Every address here is a placeholder on example.com, every key a placeholder.
- */
 import { afterEach, expect, test, vi } from "vitest";
 import { type EmailFetch, RequestLimiter, ResendEmailSender } from "../../src/email/resend";
 import {
@@ -14,6 +6,15 @@ import {
   EmailSendError,
   type OutboundEmail,
 } from "../../src/email/sender";
+/**
+ * The email sender interface (`src/email/sender.ts`) and its two senders: the provider adapter
+ * (`src/email/resend.ts`), driven here against a `fetch` stub so the exact request it makes and
+ * the way it reads each answer are pinned without a network, and the console sender, which
+ * stands in for it on a deployment that sends nothing and never prints an address or a body.
+ *
+ * Every address here is a placeholder on example.com, every key a placeholder.
+ */
+import { toSecret } from "../../src/formation/pii";
 
 const KEY = "re_test_placeholder";
 const FROM = "Novi Corpus <filings@example.com>";
@@ -68,7 +69,13 @@ function sender(
   fetch: EmailFetch,
   extra: Partial<ConstructorParameters<typeof ResendEmailSender>[0]> = {},
 ) {
-  return new ResendEmailSender({ apiKey: KEY, from: FROM, fetch, limiter: noWait(), ...extra });
+  return new ResendEmailSender({
+    apiKey: toSecret(KEY),
+    from: FROM,
+    fetch,
+    limiter: noWait(),
+    ...extra,
+  });
 }
 
 /** The EmailSendError `fn` rejects with. */
@@ -418,7 +425,7 @@ test("at most 8 requests a second, shared by send and upsertContact", async () =
       { status: 200 },
     );
   };
-  const s = new ResendEmailSender({ apiKey: KEY, from: FROM, fetch, limiter });
+  const s = new ResendEmailSender({ apiKey: toSecret(KEY), from: FROM, fetch, limiter });
   await Promise.all([
     ...Array.from({ length: 8 }, (_, i) => s.send({ ...EMAIL, idempotencyKey: `k${i}` })),
     s.upsertContact({ email: TO, segmentId: "seg_1" }),
@@ -450,14 +457,14 @@ test("the limiter's window slides: a slot frees one second after the request tha
 
 test("every sender in one process shares one limiter unless a test hands it its own", () => {
   const { fetch } = stubFetch({ status: 200, body: { id: "msg_1" } });
-  const a = new ResendEmailSender({ apiKey: KEY, from: FROM, fetch });
-  const b = new ResendEmailSender({ apiKey: KEY, from: FROM, fetch });
+  const a = new ResendEmailSender({ apiKey: toSecret(KEY), from: FROM, fetch });
+  const b = new ResendEmailSender({ apiKey: toSecret(KEY), from: FROM, fetch });
   expect(a.limiter).toBe(b.limiter);
 });
 
 test("the production limiter allows 8 requests a second", () => {
   const { fetch } = stubFetch({ status: 200, body: { id: "msg_1" } });
-  const { limiter } = new ResendEmailSender({ apiKey: KEY, from: FROM, fetch });
+  const { limiter } = new ResendEmailSender({ apiKey: toSecret(KEY), from: FROM, fetch });
   expect({ max: limiter.max, windowMs: limiter.windowMs }).toEqual({ max: 8, windowMs: 1000 });
 });
 

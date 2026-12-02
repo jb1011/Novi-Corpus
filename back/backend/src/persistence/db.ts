@@ -1368,8 +1368,11 @@ const SCHEDULED_JOB_RUNS_DDL = `
  * delivery events (its webhook) land on the sent row.
  *
  * What a row keeps, and for how long, is the point of the CHECKs:
- *  - while a row waits (`pending`) or has failed (`failed`, which `email:resend` can put back to
- *    pending), it holds its address and, but for a contact write, its subject, text and HTML;
+ *  - while a row waits (`pending`) it holds its address and, but for a contact write, its subject,
+ *    text and HTML;
+ *  - once `failed` (which `email:resend` can put back to pending, with the address the operator
+ *    gives again), it holds no address: nothing reads it again. It keeps its content for the
+ *    resend, and its failure time, `failed_at`; the delivery job deletes it 30 days after it;
  *  - once `sent`, it holds no address, no text and no HTML: an email carries invite codes, tokens
  *    and links meant for one person, and those must not outlive the send in this database (the
  *    invite table itself keeps only a hash). The subject, the kind, the ids and the states stay,
@@ -1401,18 +1404,22 @@ const EMAIL_OUTBOX_DDL = `
     last_error          TEXT,
     created_at          INTEGER NOT NULL,
     sent_at             INTEGER,
+    failed_at           INTEGER,
     CHECK (kind = 'contact_upsert' OR subject IS NOT NULL),
     CHECK (kind != 'contact_upsert' OR (subject IS NULL AND text IS NULL AND html IS NULL)),
-    CHECK (status = 'sent' OR to_address IS NOT NULL),
+    CHECK ((status = 'pending') = (to_address IS NOT NULL)),
     CHECK (status = 'sent' OR kind = 'contact_upsert' OR (text IS NOT NULL AND html IS NOT NULL)),
     CHECK (status != 'sent' OR (to_address IS NULL AND text IS NULL AND html IS NULL)),
     CHECK ((status = 'pending') = (next_attempt_at IS NOT NULL)),
     CHECK ((status = 'sent') = (provider_message_id IS NOT NULL)),
     CHECK ((status = 'sent') = (sent_at IS NOT NULL)),
+    CHECK ((status = 'failed') = (failed_at IS NOT NULL)),
     CHECK (delivery_state IS NULL OR status = 'sent'),
     CHECK ((delivery_state IS NULL) = (delivery_at IS NULL))
   );
   CREATE INDEX IF NOT EXISTS idx_email_outbox_due ON email_outbox(status, next_attempt_at);
+  CREATE INDEX IF NOT EXISTS idx_email_outbox_failed ON email_outbox(failed_at)
+    WHERE failed_at IS NOT NULL;
   CREATE INDEX IF NOT EXISTS idx_email_outbox_provider_message
     ON email_outbox(provider_message_id) WHERE provider_message_id IS NOT NULL;
 `;

@@ -1415,7 +1415,12 @@ export type EmailConfig = {
   /** EMAIL_CONSOLE_SHOW_BODY: the console sender prints each text body. Refused with the provider
    *  sender; read by the console sender only. */
   consoleShowBody: boolean;
-} & ({ provider: "console" } | { provider: "resend"; apiKey: string; webhookSecret: string });
+} & (
+  | { provider: "console" }
+  /** The provider's key and webhook secret are bearer credentials, wrapped: a print shows
+   *  "[redacted]", and `reveal()` is read at the header and the signature check only. */
+  | { provider: "resend"; apiKey: Secret; webhookSecret: Secret }
+);
 
 /** Hedera rail (design 2026-09-10), narrowed to present-and-whole. */
 export type HederaConfig = NonNullable<Config["hedera"]>;
@@ -1679,6 +1684,14 @@ function buildEmail(e: Env, env: Record<string, string | undefined>): Config["em
     return undefined;
   }
 
+  // On mainnet the sender is written out. The console sender there is the staging proof, a
+  // deliberate act; left to the default, a forgotten EMAIL_PROVIDER would mark every email sent,
+  // clear its address and body, and send nothing. Read off the raw environment, as above.
+  if (e.ARC_NETWORK === "mainnet" && blankAsUnset(env.EMAIL_PROVIDER) === undefined)
+    throw new Error(
+      "Invalid config: on a production deployment (ARC_NETWORK=mainnet) the email system needs EMAIL_PROVIDER written out: resend to send, or console for a staging proof that sends nothing",
+    );
+
   const needed = (
     [
       ["EMAIL_FROM", e.EMAIL_FROM],
@@ -1724,8 +1737,8 @@ function buildEmail(e: Env, env: Record<string, string | undefined>): Config["em
     ? {
         ...common,
         provider: "resend",
-        apiKey: e.RESEND_API_KEY as string,
-        webhookSecret: e.RESEND_WEBHOOK_SECRET as string,
+        apiKey: toSecret(e.RESEND_API_KEY as string),
+        webhookSecret: toSecret(e.RESEND_WEBHOOK_SECRET as string),
       }
     : { ...common, provider: "console" };
 }

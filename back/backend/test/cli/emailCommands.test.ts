@@ -508,6 +508,8 @@ describe("email:resend", () => {
       emailId,
       kind: "invite_code",
       status: "pending",
+      sender: "console",
+      next: "the console sender writes one ops line and sends nothing: no email leaves this box. email:list --status failed shows it again if it fails",
     });
     const row = raw(emailId);
     expect(row).toMatchObject({
@@ -572,7 +574,7 @@ describe("email:resend", () => {
       `${"a".repeat(250)}@example.com`,
     ])
       expect(await refusal(resend(emailId, { to: bad })), JSON.stringify(bad)).toBe(toRule);
-    expect(raw(emailId)).toMatchObject({ status: "failed", to_address: ADDRESS });
+    expect(raw(emailId)).toMatchObject({ status: "failed", to_address: null });
   });
 
   test("--operator follows the operator rule, and system is reserved", async () => {
@@ -597,7 +599,7 @@ describe("email:resend", () => {
     expect(await refusal(resend(contact, { to: NEW_ADDRESS }))).toBe(
       "refusing: a contact write is re-queued only under the address it was written for: the consent is that address's",
     );
-    expect(raw(contact)).toMatchObject({ status: "failed", to_address: ADDRESS });
+    expect(raw(contact)).toMatchObject({ status: "failed", to_address: null });
     // The same address in another case is the same address.
     const { output } = await run(resend(contact, { to: "Guardian.One@Example.COM" }));
     expect(output).toMatchObject({ requeued: true, kind: "contact_upsert" });
@@ -636,7 +638,8 @@ describe("email:send-link", () => {
       tenantId: guardian,
       kind: "identity_link",
       subject: "Confirm who you are",
-      next: "the delivery job sends it within a minute: email:list --kind identity_link shows its state",
+      sender: "console",
+      next: "the console sender writes one ops line and sends nothing: no email leaves this box. email:list --kind identity_link shows its state",
     });
     const row = raw(emailId);
     expect(row).toMatchObject({
@@ -649,7 +652,7 @@ describe("email:send-link", () => {
     });
     // Never the full tenant id in the key.
     expect(row.idempotency_key).not.toContain(guardian.slice(2, 12));
-    const email = identityLinkEmail({ link: LINK, publicAppUrl: APP_URL, postalAddress: POSTAL });
+    const email = identityLinkEmail({ link: LINK, postalAddress: POSTAL });
     expect(row.text).toBe(email.text);
     expect(row.html).toBe(email.html);
 
@@ -729,7 +732,8 @@ describe("email:send-link", () => {
       kind: "identity_link",
       subject: "Confirm who you are",
       replaces: first,
-      next: "the delivery job sends it within a minute: email:list --kind identity_link shows its state",
+      sender: "console",
+      next: "the console sender writes one ops line and sends nothing: no email leaves this box. email:list --kind identity_link shows its state",
     });
     expect(raw(secondId)).toMatchObject({
       idempotency_key: `${base}:2`,
@@ -945,7 +949,7 @@ describe("--to-prompt", () => {
         "refusing: --to-prompt must be given one email address",
       );
     }
-    expect(raw(emailId)).toMatchObject({ status: "failed", to_address: ADDRESS });
+    expect(raw(emailId)).toMatchObject({ status: "failed", to_address: null });
   });
 
   test("it cannot be combined with --to, and one of the two is required; standard input is not read", async () => {
@@ -1026,7 +1030,7 @@ test("no line any email command writes, nor the console sender's delivery of it,
 // ── the identity-link email ──────────────────────────────────────────────────────────────────
 
 describe("the identity-link email", () => {
-  const email = identityLinkEmail({ link: LINK, publicAppUrl: APP_URL, postalAddress: POSTAL });
+  const email = identityLinkEmail({ link: LINK, postalAddress: POSTAL });
 
   test("its subject names no one: Confirm who you are", () => {
     expect(IDENTITY_LINK_SUBJECT).toBe("Confirm who you are");
@@ -1049,7 +1053,9 @@ describe("the identity-link email", () => {
         "Please also reply with your legal name exactly as printed on the document you will use.",
         "Please do not attach your document or a photo of it: we only need your name as it is printed.",
         "",
-        `How we handle your data: ${APP_URL}/privacy`,
+        // The Guardian's privacy notice, on the docs site: the website's pages say nothing of the
+        // identity check's name, and some still say no name is kept.
+        "Privacy notice for the Guardian: https://docs.novicorpus.com/policies/guardian-notice/",
         "",
         POSTAL,
         "",
@@ -1069,7 +1075,10 @@ describe("the identity-link email", () => {
     ])
       expect(email.html).toContain(phrase);
     expect(email.html).toContain(`<a href="${escapeHtml(LINK)}">${escapeHtml(LINK)}</a>`);
-    expect(email.html).toContain(`<a href="${APP_URL}/privacy">`);
+    expect(email.html).toContain(
+      '<a href="https://docs.novicorpus.com/policies/guardian-notice/">Privacy notice for the Guardian</a>',
+    );
+    expect(email.html).not.toContain(`${APP_URL}/privacy`);
     expect(email.html).toContain(POSTAL);
     expect(email.html.startsWith("<!DOCTYPE html>")).toBe(true);
   });
@@ -1082,7 +1091,6 @@ describe("the identity-link email", () => {
   test("the HTML escapes everything it interpolates", () => {
     const hostile = identityLinkEmail({
       link: 'https://verify.example.com/x?a=1&b="><script>alert(1)</script>',
-      publicAppUrl: "https://www.example.com",
       postalAddress: "1 <b>Example</b> Street & Sons, 'Dover'",
     });
     expect(hostile.html).not.toContain("<script>");
@@ -1104,5 +1112,21 @@ describe("the identity-link email", () => {
     expect(identityLinkIdempotencyKey(tenant, Date.UTC(2026, 10, 10) + DAY)).toBe(
       `identity_link:${sha16(tenant)}:2026-11-11`,
     );
+  });
+});
+
+describe("the sender each queueing command names", () => {
+  test("with the provider's sender, send-link says the delivery job sends it, and names the sender", async () => {
+    process.env.PUBLIC_APP_URL = "https://www.example.com";
+    process.env.EMAIL_PROVIDER = "resend";
+    process.env.RESEND_API_KEY = "re_placeholder_key_000";
+    process.env.RESEND_WEBHOOK_SECRET = "whsec_cGxhY2Vob2xkZXJzZWNyZXQ=";
+    at("2026-11-10T08:00:00Z");
+    const { output } = await run(sendLink(guardian));
+    expect(output).toMatchObject({
+      queued: true,
+      sender: "resend",
+      next: "the delivery job sends it within a minute: email:list --kind identity_link shows its state",
+    });
   });
 });

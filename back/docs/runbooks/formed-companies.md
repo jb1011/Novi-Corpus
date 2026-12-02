@@ -120,7 +120,7 @@ state a name its frozen agreement does not print. A draft's guardian can abandon
 nothing. A change of legal name after linking is a matter for counsel, not for this command.
 
 **The filing email.** On a company pinned to production, the first name set completes the State's
-facts, and the command queues the guardian's filing email (email.md, section 9). Its output's
+facts, and the command queues the guardian's filing email (email.md, section 10). Its output's
 `filingEmail` says what the queue answered: `queued`, or why none was (`already_queued` after a
 `--replace`: one email per company, ever). The dry run queues nothing.
 
@@ -242,7 +242,7 @@ Organization. Copy every value from the State's record, not from an email.
   `--document`. A refusal never names the path.
 
 **The filing email.** After the write, on a company pinned to production, the command queues the
-guardian's filing email (email.md, section 9); its output's `filingEmail` says what the queue
+guardian's filing email (email.md, section 10); its output's `filingEmail` says what the queue
 answered. The dry run queues nothing.
 
 **What it writes**, in one transaction, the file last:
