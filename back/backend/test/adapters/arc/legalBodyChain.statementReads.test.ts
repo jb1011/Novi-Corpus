@@ -278,6 +278,8 @@ function chainOver(
     identityRegistry: REGISTRY,
     maxHeadAgeSeconds: MAX_HEAD_AGE_SECONDS,
     now: () => Number(HEAD.timestamp + 5n) * 1000,
+    // A factory that lists versions, as the start checks prove it; a test of a fixed one says so.
+    factoryListsVersions: true,
     ...deps,
   });
 }
@@ -864,22 +866,6 @@ describe("bodyCode", () => {
   }
 
   describe.each(MODES)("$mode", ({ deps }) => {
-    test("a factory with no list of versions, and no answer from the start checks: fixed, and asked again at the next call, since a refusal alone is never kept", async () => {
-      const chain = emptyChain();
-      const node = nodeOver(chain);
-      const reader = chainOver(node, deps);
-
-      await expect(reader.bodyCode(bodyAt(1), HEAD.number)).resolves.toStrictEqual({
-        kind: "fixed",
-      });
-      await expect(reader.bodyCode(bodyAt(2), HEAD.number)).resolves.toStrictEqual({
-        kind: "fixed",
-      });
-
-      expect(node.calls).toEqual(["eth_call", "eth_call"]);
-      expect(viewsRead(chain, node)).toEqual(["factory.versionCount()", "factory.versionCount()"]);
-    });
-
     test("a factory the start checks proved to create fixed copies: fixed, with no read at all", async () => {
       const chain = emptyChain();
       const node = nodeOver(chain);
@@ -915,17 +901,15 @@ describe("bodyCode", () => {
         implementation: V2,
         pendingUpgrade: null,
       });
-      // The kind probe, then the two rounds; nothing about a pending version is asked.
+      // The two rounds, the kind being the start checks'; nothing about a pending version is asked.
       expect(viewsRead(chain, node)).toEqual([
-        "factory.versionCount()",
         `factory.versionOf(${bodyAt(1)})`,
         `factory.pendingUpgrade(${bodyAt(1)})`,
         "factory.UPGRADE_EXECUTION_WINDOW()",
         "factory.versionInfo(2)",
       ]);
-      // Every read but the kind probe is at the given block.
-      const calls = ethCalls(node);
-      for (const call of calls.slice(1)) expect(call.params[1]).toBe(HEAD_ON_WIRE);
+      // Every read is at the given block.
+      for (const call of ethCalls(node)) expect(call.params[1]).toBe(HEAD_ON_WIRE);
     });
 
     test("a versioned body with an upgrade recorded: the pending version, its code, its window and whether it is withdrawn", async () => {
@@ -949,7 +933,7 @@ describe("bodyCode", () => {
         "factory.versionInfo(2)",
         "factory.versionInfo(3)",
       ]);
-      for (const call of ethCalls(node).slice(1)) expect(call.params[1]).toBe(HEAD_ON_WIRE);
+      for (const call of ethCalls(node)) expect(call.params[1]).toBe(HEAD_ON_WIRE);
     });
 
     test("the body's own code and implementation slot are read at the block, and a standard proxy on its recorded version passes", async () => {
@@ -1037,56 +1021,5 @@ describe("bodyCode", () => {
         ).rejects.toThrow();
       }
     });
-  });
-
-  test("a transport failure on the kind probe throws, and the next call asks again", async () => {
-    const chain = versionedChain();
-    let refuse = true;
-    const node = nodeOver(chain, (method) => {
-      if (method !== "eth_call" || !refuse) return undefined;
-      refuse = false;
-      return { httpStatus: 429, body: "Too Many Requests" };
-    });
-    const reader = chainOver(node);
-
-    const err = await failureOf(reader.bodyCode(bodyAt(1), HEAD.number));
-    expect(causeChain(err)).toContain("HttpRequestError");
-
-    await expect(reader.bodyCode(bodyAt(1), HEAD.number)).resolves.toMatchObject({
-      kind: "versioned",
-      version: 2n,
-    });
-    expect(viewsRead(chain, node).filter((v) => v === "factory.versionCount()")).toHaveLength(2);
-  });
-
-  test("with no answer from the start checks, a refused kind probe is not kept: once the factory shows its list, its bodies are versioned, and the list is kept", async () => {
-    const chain = versionedChain();
-    chain.failing.add("versionCount");
-    const node = nodeOver(chain);
-    const reader = chainOver(node);
-
-    // The one call a refusal can mislead: production gives the start checks' answer instead.
-    await expect(reader.bodyCode(bodyAt(1), HEAD.number)).resolves.toStrictEqual({
-      kind: "fixed",
-    });
-    chain.failing.delete("versionCount");
-    await expect(reader.bodyCode(bodyAt(1), HEAD.number)).resolves.toMatchObject({
-      kind: "versioned",
-      version: 2n,
-    });
-    await reader.bodyCode(bodyAt(1), HEAD.number);
-
-    expect(viewsRead(chain, node).filter((v) => v === "factory.versionCount()")).toHaveLength(2);
-  });
-
-  test("a versioned factory is asked its kind once, over two calls", async () => {
-    const chain = versionedChain();
-    const node = nodeOver(chain);
-    const reader = chainOver(node);
-
-    await reader.bodyCode(bodyAt(1), HEAD.number);
-    await reader.bodyCode(bodyAt(1), HEAD.number);
-
-    expect(viewsRead(chain, node).filter((v) => v === "factory.versionCount()")).toHaveLength(1);
   });
 });
