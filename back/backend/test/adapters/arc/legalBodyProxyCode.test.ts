@@ -1,0 +1,93 @@
+import { type Hex, getAddress } from "viem";
+import { describe, expect, test } from "vitest";
+import {
+  ERC1967_IMPLEMENTATION_SLOT,
+  STANDARD_PROXY_RUNTIMES,
+  implementationInSlot,
+  isStandardProxyRuntime,
+  withoutMetadataTrailer,
+} from "../../../src/adapters/arc/legalBodyProxyCode";
+
+/** The pinned 80 bytes, without `0x`. */
+const PIN = STANDARD_PROXY_RUNTIMES[0]!.slice(2);
+/**
+ * The full runtime of OpenZeppelin's ERC1967Proxy v5.1.0 from a clean build of the repo (solc
+ * 0.8.24, paris, optimizer 200, via IR): the pinned 80 bytes and a 53-byte metadata trailer.
+ */
+const REAL_RUNTIME: Hex = `0x${PIN}a2646970667358221220298b2f014fa60a20c28887c2d118d7e0514fa1ff4b6c9304e072e013a54cc73764736f6c63430008180033`;
+/** The same code with the trailer of another build: another hash of the settings. */
+const OTHER_BUILD: Hex = `0x${PIN}a2646970667358221220${"ab".repeat(32)}64736f6c63430008180033`;
+/** An EIP-1167 minimal proxy to 0x…c2e8, the code of a body of a factory of fixed copies. */
+const MINIMAL_PROXY: Hex =
+  "0x363d3d373d3d3d363d73c2e89abf562f2eb366e4dde42325af16eef542a65af43d82803e903d91602b57fd5bf3";
+
+describe("the pinned proxy code", () => {
+  test("is 80 bytes and reads the implementation slot", () => {
+    expect(PIN.length).toBe(160);
+    expect(PIN).toContain(ERC1967_IMPLEMENTATION_SLOT.slice(2));
+  });
+
+  test("the real runtime, its 53-byte trailer cut, is the pin", () => {
+    expect((REAL_RUNTIME.length - 2) / 2).toBe(133);
+    expect(withoutMetadataTrailer(REAL_RUNTIME)).toBe(`0x${PIN}`);
+    expect(isStandardProxyRuntime(REAL_RUNTIME)).toBe(true);
+  });
+
+  test("another build's trailer passes: only the hash of the settings differs", () => {
+    expect(isStandardProxyRuntime(OTHER_BUILD)).toBe(true);
+  });
+
+  test("the comparison ignores the case of the hex", () => {
+    expect(isStandardProxyRuntime(REAL_RUNTIME.toUpperCase().replace("0X", "0x") as Hex)).toBe(
+      true,
+    );
+  });
+
+  test("one changed byte of code fails", () => {
+    // The final INVALID (fe) of the proxy becomes STOP (00).
+    const changed = REAL_RUNTIME.replace("fdfea264", "fd00a264") as Hex;
+    expect(changed).not.toBe(REAL_RUNTIME);
+    expect(isStandardProxyRuntime(changed)).toBe(false);
+  });
+
+  test("an EIP-1167 copy, the code of a fixed-copy body, fails", () => {
+    expect(isStandardProxyRuntime(MINIMAL_PROXY)).toBe(false);
+  });
+
+  test("no code, too little code, and a trailer longer than the code all fail", () => {
+    expect(isStandardProxyRuntime(undefined)).toBe(false);
+    expect(isStandardProxyRuntime("0x")).toBe(false);
+    expect(isStandardProxyRuntime("0x00")).toBe(false);
+    expect(withoutMetadataTrailer("0x0033")).toBeUndefined();
+    // The length field announces a trailer longer than everything before it.
+    expect(withoutMetadataTrailer(`0x${PIN}ffff`)).toBeUndefined();
+    expect(isStandardProxyRuntime(`0x${PIN}ffff`)).toBe(false);
+  });
+
+  test("the pin with no trailer at all fails: its last two bytes are code, not a length", () => {
+    expect(isStandardProxyRuntime(`0x${PIN}`)).toBe(false);
+  });
+});
+
+describe("implementationInSlot", () => {
+  const IMPL = getAddress("0xc2e89abf562f2eb366e4dde42325af16eef542a6");
+
+  test("an address in the low 20 bytes", () => {
+    expect(implementationInSlot(`0x${"0".repeat(24)}${IMPL.slice(2)}`)).toBe(IMPL);
+  });
+
+  test("an empty slot is the zero address", () => {
+    expect(implementationInSlot(`0x${"0".repeat(64)}`)).toBe(
+      "0x0000000000000000000000000000000000000000",
+    );
+  });
+
+  test("a word with any of its upper 12 bytes set is not an address", () => {
+    expect(implementationInSlot(`0x${"0".repeat(23)}1${IMPL.slice(2)}`)).toBeUndefined();
+    expect(implementationInSlot(`0x${"ff".repeat(32)}`)).toBeUndefined();
+  });
+
+  test("a word longer than 32 bytes is not an address", () => {
+    expect(implementationInSlot(`0x00${"0".repeat(64)}`)).toBeUndefined();
+  });
+});

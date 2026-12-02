@@ -1,0 +1,63 @@
+import { type Address, type Hex, getAddress } from "viem";
+
+/**
+ * The code a legal body of a factory that lists versions runs at its own address: the standard
+ * ERC-1967 proxy, which keeps the address of the version it runs in one storage slot and forwards
+ * every call to it.
+ *
+ * The factory's start check proves only that the factory is consistent with itself (one creation
+ * code, a stable address). These two checks are made on the body: its code is the standard proxy,
+ * and the slot names the code the factory records for it. The public statement reads both before
+ * it says which code a body runs (`LegalBodyChain.bodyCode`).
+ */
+
+/** The ERC-1967 implementation slot: `bytes32(uint256(keccak256("eip1967.proxy.implementation")) - 1)`. */
+export const ERC1967_IMPLEMENTATION_SLOT: Hex =
+  "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc";
+
+/**
+ * The runtime code of OpenZeppelin's `ERC1967Proxy` (v5.1.0), as the factory deploys it, with its
+ * metadata trailer cut: solc 0.8.24, evm paris, optimizer 200 runs, via IR. The full runtime is
+ * 133 bytes: these 80 and a 53-byte trailer, the hash of the build's settings, which two builds of
+ * the same source can differ in. The 80 bytes jump only inside themselves, so the trailer cannot
+ * change what the code does. It holds no immutables, so every body has the same code.
+ *
+ * A list, so a later build of the factory adds its entry and the bodies created before still pass.
+ * An entry is never removed while a body created on it exists.
+ */
+export const STANDARD_PROXY_RUNTIMES: readonly Hex[] = Object.freeze([
+  "0x60806040527f360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc54600090819081906001600160a01b0316368280378136915af43d82803e15604b573d90f35b3d90fdfe",
+]);
+
+/**
+ * `code` without its metadata trailer: the last two bytes give the trailer's length, and that many
+ * bytes before them, with the two, are cut. `undefined` when the code is too short to hold the
+ * trailer it announces, or holds nothing before it.
+ */
+export function withoutMetadataTrailer(code: Hex): Hex | undefined {
+  const bytes = (code.length - 2) / 2;
+  if (!Number.isInteger(bytes) || bytes < 2) return undefined;
+  const trailer = Number.parseInt(code.slice(-4), 16);
+  const kept = bytes - trailer - 2;
+  if (kept < 1) return undefined;
+  return `0x${code.slice(2, 2 + kept * 2)}`.toLowerCase() as Hex;
+}
+
+/** Whether `code`, its trailer cut, is one of {STANDARD_PROXY_RUNTIMES}. */
+export function isStandardProxyRuntime(code: Hex | undefined): boolean {
+  if (code === undefined) return false;
+  const cut = withoutMetadataTrailer(code);
+  return cut !== undefined && STANDARD_PROXY_RUNTIMES.some((r) => r.toLowerCase() === cut);
+}
+
+/**
+ * The address an ERC-1967 implementation slot holds, or `undefined` when the word is not an
+ * address (its upper 12 bytes are not zero). The proxy reads the slot as an address and so ignores
+ * those bytes, but nothing this code base writes would set them: a word that has them is not one
+ * the factory left.
+ */
+export function implementationInSlot(word: Hex): Address | undefined {
+  const hex = word.slice(2).padStart(64, "0");
+  if (hex.length !== 64 || !/^0{24}/.test(hex)) return undefined;
+  return getAddress(`0x${hex.slice(24)}`);
+}
