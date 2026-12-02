@@ -227,7 +227,11 @@ Then check on the explorer:
 4. Verify the three contracts' source on the explorer.
 5. After the first legal body is created, open it on the explorer: it is an ERC-1967 proxy whose
    implementation is the `LegalBody` of this deploy. Verify the proxy's source once; every later
-   body has the same code.
+   body has the same code. Then ask the service for that body's statement: a `bodyCode` in the
+   answer means the backend read the body's own code and implementation slot and found the
+   standard proxy on version 1. An unknown answer at the `code` stage, with an error line
+   `legal_body_code_mismatch` in the API's log, means it did not: stop, and compare the body's
+   code with the factory's before anything else.
 
 ## Record the deployment
 
@@ -293,7 +297,9 @@ Then check on the explorer:
    upgrade can be carried out for thirty days, what the guardian signs for an upgrade and for its
    cancel, and the bounds of the amendment delay. It does not compare that creation code with the
    ERC-1967 proxy's: the deploy script makes that comparison, in the build that deployed the
-   factory.
+   factory. What the factory created is checked on each body instead, every time the service
+   states one: its runtime code is the standard proxy and its implementation slot names the
+   version the factory records (`legal_body_code_mismatch` in the API's log when not).
 
    If the factory lists more than one version, the start goes on and logs a warning: the
    agreement describes the first version. Read the agreement against each later version before a
