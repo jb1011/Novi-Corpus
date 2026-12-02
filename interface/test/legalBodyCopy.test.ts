@@ -100,6 +100,12 @@ describe("the claims ceiling", () => {
     "autonomous legal person",
     "winds down",
     "wound down",
+    // The identity check names neither its provider nor its screener, and never says what the
+    // screen looks for: the guardian's privacy notice names them, and the card links to it.
+    "stripe",
+    "opensanctions",
+    "sanction",
+    "watchlist",
     // The pot: no read proves more than that the agent's key cannot take (Ruling R5), and the
     // ceiling is read from the chain, never claimed as held by anyone.
     "no key may take",
@@ -111,6 +117,10 @@ describe("the claims ceiling", () => {
 
   test("no sentence says free: the money sentence says there is no payment step", () => {
     for (const s of ALL) expect(s).not.toMatch(/\bfree\b/i);
+  });
+
+  test("no sentence says PEP, as a word: the screen's subject is the privacy notice's to name", () => {
+    for (const s of ALL) expect(s).not.toMatch(/\bpep\b/i);
   });
 
   test("no sentence carries an em dash", () => {
@@ -182,6 +192,18 @@ describe("the sentences carried verbatim", () => {
 
   test("every reason a check can fail has its sentence", () => {
     expect(Object.keys(CHECK_REASON_SENTENCES).sort()).toEqual([...CHECK_REASON_CODES].sort());
+  });
+
+  test("the identity check's form says only what is true wherever it runs", () => {
+    const A = LEGAL_BODY_COPY.human.guardianIdentity.automatic;
+    // A testnet box may run the name search: the test check compares the name with no document,
+    // which is not the same as comparing it with nothing.
+    expect(A.testNote).toBe(
+      "Test check. You leave this site for our identity check provider's test page, pick an outcome there, and come back here. No document is read, and the name is not compared with one, so a made-up name is fine.",
+    );
+    // The browser may fill the two inputs in by itself: what the site can say is that it keeps no
+    // name.
+    expect(A.form.nameAgain).toBe("Type your name again: this site does not keep it.");
   });
 });
 
@@ -802,4 +824,13 @@ describe("fillCopy", () => {
   test("no template is left half-filled in a notice", () => {
     for (const s of noticeStrings) expect(s).not.toMatch(/\{[a-zA-Z]+\}/);
   });
+});
+
+test("the operator card's three lines are the identity email's, and say what is true: the server reads the birth date for the screen, so the line is 'never keep', not 'never see'", () => {
+  const G = LEGAL_BODY_COPY.human.guardianIdentity;
+  expect([G.checked, G.kept, G.never]).toEqual([
+    "What is checked: a government document and a live photo, matched.",
+    "What we keep: the result, the date, the country and type of the document, and your name, encrypted.",
+    "What we never keep: the document itself, the photo, your date of birth or document number.",
+  ]);
 });
