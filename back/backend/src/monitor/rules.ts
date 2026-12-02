@@ -64,6 +64,13 @@ export interface RuleContext {
   /** lowercased role ids of the standing executor selectors. */
   standingRoles: ReadonlySet<string>;
   entities: EntityIndex;
+  /**
+   * The transaction that created `controller` (hash lowercased) and its block, set only once the
+   * monitor proved at its start that this transaction created it (`verifyDeployByBlock`). The
+   * grants and pins its constructor emitted are the deployment, recorded at INFO
+   * ({atControllerDeploy}). Unset, nothing is recognised and they page as any other.
+   */
+  controllerDeploy?: { tx: string; block: bigint };
 }
 
 export interface RuleDeps {
@@ -166,8 +173,8 @@ export async function evaluateLog(
   if (address === ctx.controller.toLowerCase()) return controllerRule(log, topic0, ctx, deps);
   if (ctx.beacons.has(address)) return beaconRule(log, topic0, deps);
   // Before the full-product factories: an address on both lists must not lose its creation log.
-  if (ctx.legalBodyFactories.has(address)) return legalBodyFactoryRule(log, topic0, deps);
-  if (ctx.factories.has(address)) return factoryRule(log, topic0, deps);
+  if (ctx.legalBodyFactories.has(address)) return legalBodyFactoryRule(log, topic0, ctx, deps);
+  if (ctx.factories.has(address)) return factoryRule(log, topic0, ctx, deps);
   if (address === ctx.registry.toLowerCase()) return registryRule(log, topic0, ctx, deps);
   const treasuryOwner = ctx.entities.byTreasury.get(address);
   if (treasuryOwner) return treasuryRule(log, topic0, treasuryOwner, deps);
@@ -179,6 +186,20 @@ export async function evaluateLog(
 }
 
 // --- Rules 1, 3, 4, 5, 11: the controller itself -----------------------------------------------
+
+/**
+ * Whether the controller's constructor emitted `log`: its transaction is the proved creation
+ * transaction, in the proved block. A creation transaction runs the constructor and nothing else,
+ * and no later transaction can carry its hash, so nothing an attacker sends can pass for it.
+ */
+function atControllerDeploy(log: RawLog, ctx: RuleContext): boolean {
+  const deploy = ctx.controllerDeploy;
+  return (
+    deploy !== undefined &&
+    log.transactionHash.toLowerCase() === deploy.tx &&
+    log.blockNumber === deploy.block
+  );
+}
 
 function controllerRule(
   log: RawLog,
@@ -199,10 +220,17 @@ function controllerRule(
     const isWildcard = roleHex === WILDCARD_ROLE;
     const isAdmin = roleHex === DEFAULT_ADMIN_ROLE;
     const isStanding = ctx.standingRoles.has(roleHex);
+    // The deployment's own grants: the first admin, and a standing role to the executor, set by
+    // the constructor in the proved creation transaction. Recorded, not paged. WILDCARD and any
+    // other role stay CRITICAL even there: no deployment of ours grants them.
+    const atDeploy =
+      atControllerDeploy(log, ctx) &&
+      !isWildcard &&
+      (isAdmin || (isStanding && isAddressEqual(account, ctx.executor)));
     // Rule 1. WARN is the floor — even a legitimate break-glass grant is worth seeing. CRITICAL the
     // moment the grant is WILDCARD (relay anything at anything) or a role outside the standing set,
     // because those two shapes have no routine cause.
-    const severity: Severity = isWildcard || !isStanding ? "CRITICAL" : "WARN";
+    const severity: Severity = atDeploy ? "INFO" : isWildcard || !isStanding ? "CRITICAL" : "WARN";
     const alerts: Alert[] = [
       alert(
         severity,
@@ -216,6 +244,7 @@ function controllerRule(
           grantedBy: sender,
           wildcard: isWildcard,
           standingExecutorRole: isStanding,
+          ...(atDeploy ? { atDeploy: true } : {}),
         },
         ts,
         logKey("controller_role_granted", log),
@@ -229,15 +258,23 @@ function controllerRule(
     if (isAdmin)
       alerts.push(
         alert(
-          "CRITICAL",
+          atDeploy ? "INFO" : "CRITICAL",
           "controller_default_admin_granted",
           ctx.controller,
-          {
-            ...base,
-            newAdmin: account,
-            grantedBy: sender,
-            meaning: "admin transfer COMPLETED — the controller has a new DEFAULT_ADMIN",
-          },
+          atDeploy
+            ? {
+                ...base,
+                newAdmin: account,
+                grantedBy: sender,
+                atDeploy: true,
+                meaning: "the controller's first DEFAULT_ADMIN, set when it was created",
+              }
+            : {
+                ...base,
+                newAdmin: account,
+                grantedBy: sender,
+                meaning: "admin transfer COMPLETED — the controller has a new DEFAULT_ADMIN",
+              },
           ts,
           logKey("controller_default_admin_granted", log),
         ),
@@ -359,9 +396,13 @@ function controllerRule(
       selector: Hex;
       target: Address;
     };
+    const unpinned = isAddressEqual(target, zeroAddress);
+    // A pin the constructor set in the proved creation transaction is the deployment: recorded.
+    // An unpin is never one, wherever it happens.
+    const atDeploy = !unpinned && atControllerDeploy(log, ctx);
     return single(
       alert(
-        "CRITICAL",
+        atDeploy ? "INFO" : "CRITICAL",
         "controller_bound_target_set",
         ctx.controller,
         {
@@ -369,7 +410,8 @@ function controllerRule(
           selector,
           selectorName: selectorName(selector),
           target,
-          unpinned: isAddressEqual(target, zeroAddress),
+          unpinned,
+          ...(atDeploy ? { atDeploy: true } : {}),
         },
         ts,
         logKey("controller_bound_target_set", log),
@@ -425,7 +467,7 @@ function beaconRule(log: RawLog, topic0: string, deps: RuleDeps): RuleOutcome {
 
 // --- Rule 7: factories -------------------------------------------------------------------------
 
-function factoryRule(log: RawLog, topic0: string, deps: RuleDeps): RuleOutcome {
+function factoryRule(log: RawLog, topic0: string, ctx: RuleContext, deps: RuleDeps): RuleOutcome {
   const ts = deps.now();
   const base = { tx: log.transactionHash, block: s(log.blockNumber) };
   if (topic0 === TOPIC.ownershipTransferStarted.toLowerCase()) {
@@ -451,12 +493,18 @@ function factoryRule(log: RawLog, topic0: string, deps: RuleDeps): RuleOutcome {
       previousOwner: Address;
       newOwner: Address;
     };
+    // The factory's creation: its constructor names the controller as its first owner. Neither
+    // factory can renounce its ownership, so the zero address is the previous owner in the
+    // constructor only. Recorded, not paged. Any other first owner, and every later transfer,
+    // stays CRITICAL.
+    const atCreation =
+      isAddressEqual(previousOwner, zeroAddress) && isAddressEqual(newOwner, ctx.controller);
     return single(
       alert(
-        "CRITICAL",
+        atCreation ? "INFO" : "CRITICAL",
         "factory_ownership_transferred",
         log.address,
-        { ...base, previousOwner, newOwner },
+        { ...base, previousOwner, newOwner, ...(atCreation ? { atCreation: true } : {}) },
         ts,
         logKey("factory_ownership_transferred", log),
       ),
@@ -476,9 +524,14 @@ function factoryRule(log: RawLog, topic0: string, deps: RuleDeps): RuleOutcome {
  * A factory that lists versions of the body's code also reports the list and each body's move
  * through it (`legalBodyVersionRule`).
  */
-function legalBodyFactoryRule(log: RawLog, topic0: string, deps: RuleDeps): RuleOutcome {
+function legalBodyFactoryRule(
+  log: RawLog,
+  topic0: string,
+  ctx: RuleContext,
+  deps: RuleDeps,
+): RuleOutcome {
   if (topic0 !== TOPIC.legalBodyCreated.toLowerCase())
-    return legalBodyVersionRule(log, topic0, deps) ?? factoryRule(log, topic0, deps);
+    return legalBodyVersionRule(log, topic0, deps) ?? factoryRule(log, topic0, ctx, deps);
   const { agentId, legalBody, identityOwner, guardian } = decode(log, legalBodyFactoryAbi) as {
     agentId: bigint;
     legalBody: Address;

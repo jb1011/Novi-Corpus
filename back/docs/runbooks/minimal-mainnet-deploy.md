@@ -311,6 +311,17 @@ Then check on the explorer:
    it. Any later `legal_body_version_published` or
    `legal_body_version_withdrawn` pages (`docs/runbooks/controller-monitoring.md`).
 
+   A monitor whose scan reaches the deploy block records ten INFO lines for the deploy itself,
+   and pages nothing for it: the controller's first admin (`controller_role_granted` and
+   `controller_default_admin_granted`), its four selector pins (`controller_bound_target_set`),
+   the executor's two standing grants (`controller_role_granted`), the factory's first owner
+   (`factory_ownership_transferred`) and version 1 (`legal_body_version_published`). The
+   controller's eight are recognised only once the monitor proved `CONTROLLER_DEPLOY_TX` at its
+   start: check `monitor_start` says `controllerDeploy: "proved"`. If it says `"not proved"`,
+   with a `monitor_deploy_tx_unproved` line before it, the six of the admin and the pins page as
+   CRITICAL and the two grants as WARN. Fix `CONTROLLER_DEPLOY_TX` and `CONTROLLER_DEPLOY_BLOCK`,
+   and compare each paged event with the deploy transaction by hand.
+
 ## Rollback
 
 - **Replace the factory.** The replacement is a fresh run of `DeployMinimal.s.sol`, following this

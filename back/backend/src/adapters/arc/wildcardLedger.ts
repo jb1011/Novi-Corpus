@@ -327,9 +327,10 @@ export async function assertNoWildcardHolder(
 /**
  * Prove CONTROLLER_DEPLOY_TX created CONTROLLER_ADDRESS, reading only the block and its receipts.
  * Any read that fails or comes back empty is "could not verify", never a pass; a transaction that
- * is readable and wrong refuses with what it actually is.
+ * is readable and wrong refuses with what it actually is. `deployTx` is lower case, as the config
+ * gives it. The monitor uses it too, to recognise the controller's own constructor events.
  */
-async function verifyDeployByBlock(
+export async function verifyDeployByBlock(
   publicClient: PublicClient,
   controller: Address,
   deployTx: Hex,

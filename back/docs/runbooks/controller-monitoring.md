@@ -112,19 +112,19 @@ Severity: **INFO** = recorded, never paged · **WARN** = look today · **CRITICA
 
 | Rule | Severity | Fires on |
 |---|---|---|
-| `controller_role_granted` | WARN, **CRITICAL** if WILDCARD or a role outside the 7 standing selectors | controller `RoleGranted` |
+| `controller_role_granted` | WARN, **CRITICAL** if WILDCARD or a role outside the 7 standing selectors; INFO for the first admin and the executor's standing grants in the controller's creation transaction (below) | controller `RoleGranted` |
 | `controller_grant_ttl_exceeded` | CRITICAL, re-pages every TTL | a grant still open after `MONITOR_GRANT_TTL_MIN` |
 | `controller_role_revoked` | INFO | controller `RoleRevoked` (closes the TTL row) |
 | `controller_admin_transfer_scheduled` | CRITICAL | `DefaultAdminTransferScheduled` |
 | `controller_admin_transfer_canceled` | CRITICAL | `DefaultAdminTransferCanceled` |
 | `controller_admin_delay_change_scheduled` | CRITICAL | `DefaultAdminDelayChangeScheduled` |
 | `controller_admin_delay_change_canceled` | CRITICAL | `DefaultAdminDelayChangeCanceled` |
-| `controller_default_admin_granted` | CRITICAL | `DEFAULT_ADMIN_ROLE` granted = handover COMPLETED |
-| `controller_bound_target_set` | CRITICAL | `BoundTargetSet` (a selector pin changed or unpinned; the detail names the selector when the executor holds it) |
+| `controller_default_admin_granted` | CRITICAL; INFO for the first admin in the controller's creation transaction (below) | `DEFAULT_ADMIN_ROLE` granted = handover COMPLETED |
+| `controller_bound_target_set` | CRITICAL; INFO for a pin, never an unpin, in the controller's creation transaction (below) | `BoundTargetSet` (a selector pin changed or unpinned; the detail names the selector when the executor holds it) |
 | `controller_relayed` | INFO | `Relayed` — audit trail only, never paged |
 | `beacon_upgraded` | CRITICAL | `Upgraded` on any watched beacon |
 | `factory_ownership_transfer_started` | CRITICAL | `OwnershipTransferStarted` on any watched factory, legal-body factories included |
-| `factory_ownership_transferred` | CRITICAL | `OwnershipTransferred` on any watched factory, legal-body factories included |
+| `factory_ownership_transferred` | CRITICAL; INFO when the zero address hands the factory to `CONTROLLER_ADDRESS`, which only its constructor does (neither factory can renounce) | `OwnershipTransferred` on any watched factory, legal-body factories included |
 | `registry_agent_wallet_set` | INFO on match, **CRITICAL** on rebind or clear | registry wallet bind for one of our agents |
 | `registry_identity_transfer` | INFO if it lands on the recorded manager, else **CRITICAL** | identity NFT moved (mints ignored) |
 | `treasury_policy_update_scheduled` | WARN, **CRITICAL** if the payout address changes | `PolicyUpdateScheduled` on any of our treasuries |
@@ -146,6 +146,8 @@ Severity: **INFO** = recorded, never paged · **WARN** = look today · **CRITICA
 | `legal_body_upgrade_cancelled` | INFO | `LegalBodyUpgradeCancelled`: the guardian cancelled the waiting upgrade |
 | `legal_body_upgraded` | INFO | `LegalBodyUpgraded`: the factory moved the body to the version its guardian signed for |
 | `legal_body_upgraded_outside_factory` | CRITICAL | `Upgraded` on a legal body with no matching record from its factory in the same transaction; also when the body's factory is unknown or not watched, or when a body is created on code that is not its factory's version 1 |
+
+**The deployment's own events.** At its start the monitor proves, as the API does, that `CONTROLLER_DEPLOY_TX` in `CONTROLLER_DEPLOY_BLOCK` created `CONTROLLER_ADDRESS`. The controller's constructor emits its first admin's grant, the executor's standing grants and its selector pins in that transaction, and no later transaction can carry its hash, so those are recorded at INFO with `atDeploy: true` in the detail. WILDCARD, any other role, a standing role to another account and an unpin stay at their usual severity even there. If the proof fails or cannot be read, the monitor logs `monitor_deploy_tx_unproved` (error) and starts anyway: it then recognises nothing, and those events page as any other.
 
 ---
 
