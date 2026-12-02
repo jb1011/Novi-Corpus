@@ -243,6 +243,9 @@ journalctl -u legalbody-api --since today | grep -E '"opslog":"(identity_|person
 journalctl -u legalbody-api --since '7 days ago' | grep <sessionId>
 ```
 
+The lines marked CRITICAL are also posted to the alert channel (controller-monitoring.md, "The
+API's CRITICAL lines"), with the session id and codes only: read the line here for the rest.
+
 | Line | What it means, and what to do |
 | ---- | ----------------------------- |
 | `identity_session_started { tenant, sessionId }` | A guardian started a check: a `started` row, a session at Stripe. |
