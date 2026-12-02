@@ -285,3 +285,38 @@ describe("email:queue-filing, the operator's way to queue a filing email the wri
     ).rejects.toThrow("email is not configured on this deployment (PUBLIC_APP_URL)");
   });
 });
+
+describe("email:queue-filing's operator and output", () => {
+  test("the reserved name is refused, and a queued email names the sender", async () => {
+    const companyId = paidCompany();
+    companies.recordFilingFacts(companyId, {
+      legalNameFiled: "Lantern Works LLC",
+      filingNumber: "2026-000451207",
+    });
+    await expect(
+      buildCli(() => {
+        throw new Error("no chain");
+      }).parseAsync([
+        "node",
+        "cli",
+        "email:queue-filing",
+        companyId,
+        "--operator",
+        "system",
+        "--yes",
+      ]),
+    ).rejects.toThrow(/system/);
+    const { output } = await run([
+      "email:queue-filing",
+      companyId,
+      "--operator",
+      OPERATOR,
+      "--yes",
+    ]);
+    expect(output).toMatchObject({
+      queued: true,
+      sender: "console",
+      next: "the console sender writes one ops line and sends nothing: no email leaves this box. email:list --kind filing_landed shows its state",
+    });
+  });
+});

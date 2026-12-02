@@ -53,14 +53,17 @@ import { readAnswers } from "./prompt";
  *    carries an opaque reference), and the request for the guardian's legal name. One per
  *    guardian per UTC day: a second the same day writes nothing and names the first. With
  *    `--again`, a new one the same day under the key's next number, only when the day's latest
- *    failed or was sent and not delivered (bounced, complained, failed, suppressed).
+ *    failed or was sent and not delivered (bounced, complained, failed, suppressed);
+ *  - `email:queue-filing <companyId>` queues a company's filing email that no writer queued
+ *    (src/email/filingEmail.ts), under the company's own key, so never a second one; it takes no
+ *    address (the queue reads the company's party).
  *
  * Every command refuses where the email system is not configured (`cfg.email`, which
- * PUBLIC_APP_URL turns on), and on a database the API of this build has not migrated yet. The two
+ * PUBLIC_APP_URL turns on), and on a database the API of this build has not migrated yet. The three
  * writing commands take `--operator` (the operator rule of `cli/operator.ts`; `system` reserved),
  * print what they would do and write nothing without `--yes`, read and write in one immediate
- * transaction, print ONE JSON object, and throw a refusal as `refusing: ...`. They are the only
- * commands that take an address, and never print it back: not in their output, not in a
+ * transaction, print ONE JSON object, and throw a refusal as `refusing: ...`. The first two are
+ * the only commands that take an address, and never print it back: not in their output, not in a
  * refusal, not in their ops line (`email_requeued`, `identity_link_queued`), which carries ids,
  * the tenant's first ten characters, the operator and the OS user running the command
  * (`operatorOsUser`: the outbox row has no column for them). The address is read at a prompt with
@@ -598,7 +601,7 @@ export function queueFilingEmailByOperator(
   companyId: string,
   opts: { operator: string; yes?: boolean },
 ): Record<string, unknown> {
-  const operator = parseOperator(opts.operator);
+  const operator = parseOperator(opts.operator, RESERVED_OPERATOR);
   const email = requireEmail(db, cfg);
   const deps = filingEmailDepsOf(
     email,
@@ -625,7 +628,13 @@ export function queueFilingEmailByOperator(
     companyId,
     queued: result.queued,
     filingEmail: result.reason,
-    ...(result.queued ? { next: QUEUED_NEXT } : {}),
+    ...(result.queued
+      ? queuedNext(email, "email:list --kind filing_landed shows its state")
+      : result.reason === "failed"
+        ? {
+            next: "the queue failed and wrote nothing: its filing_email_enqueue_failed line is in the ops log; find the cause and run this again",
+          }
+        : {}),
     operator,
   };
 }

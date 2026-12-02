@@ -124,14 +124,29 @@ describe("queueFilingEmail", () => {
   test.each([
     ["no filed name (doola's matched none of ours)", { legalNameFiled: null }],
     ["no filing number", { filingNumber: null }],
-    ["no filing day", { filedAt: null }],
-  ])("%s: not yet, and the email goes once the fact lands", (_what, missing) => {
-    company = { ...FILED, ...missing };
-    expect(queueFilingEmail(deps(), "co_1")).toEqual({ queued: false, reason: "not_filed_yet" });
-    expect(rows()).toHaveLength(0);
-    company = { ...FILED };
+  ])(
+    "%s: not yet (the order door needs both), and the email goes once the fact lands",
+    (_what, missing) => {
+      company = { ...FILED, ...missing };
+      expect(queueFilingEmail(deps(), "co_1")).toEqual({ queued: false, reason: "not_filed_yet" });
+      expect(rows()).toHaveLength(0);
+      company = { ...FILED };
+      expect(queueFilingEmail(deps(), "co_1")).toEqual({ queued: true, reason: "queued" });
+      expect(rows()).toHaveLength(1);
+    },
+  );
+
+  test("no filing day yet: the company can be ordered on its name and number, so the email goes, naming no day", () => {
+    company = { ...FILED, filedAt: null };
     expect(queueFilingEmail(deps(), "co_1")).toEqual({ queued: true, reason: "queued" });
-    expect(rows()).toHaveLength(1);
+    const [row] = rows();
+    expect(row?.text).toContain("filed your company, Example Holdings LLC. Its filing number is");
+  });
+
+  test("the row takes the address as the check read it: trimmed", () => {
+    party = { ...PARTY, email: `  ${ADDRESS}  ` };
+    queueFilingEmail(deps(), "co_1");
+    expect(rows()[0]?.to_address).toBe(ADDRESS);
   });
 
   test.each([

@@ -3,7 +3,13 @@
  * State filed their company, under which name and number, on which day, and where to finish the
  * agent's legal body. Every name and number here is an invention.
  */
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
+
+// West of UTC, before the template builds its formatter: a day read in the machine's own zone
+// would print the day before, so the test holds the UTC day (a UTC or European machine would not).
+vi.hoisted(() => {
+  process.env.TZ = "America/Denver";
+});
 import {
   FILING_LANDED_SUBJECT,
   filingLandedEmail,
@@ -40,9 +46,25 @@ describe("the filing email's words", () => {
       expect(body).toContain("https://www.example.com/legal-body");
       expect(body).toContain("1 Example Street, Suite 100, Dover, DE 19901, USA");
       expect(body).toContain("State of Wyoming");
-      expect(body).toContain("EIN");
+      expect(body).toContain(
+        part === "text"
+          ? "Your company's EIN comes from the IRS later. You do not need it to finish your agent's legal body."
+          : "You do not need it to finish your agent&#39;s legal body.",
+      );
     },
   );
+
+  test("without a filing day the email names none, and says the rest", () => {
+    const noDay = filingLandedEmail({ ...INPUT, filedAt: null });
+    expect(noDay.text).toContain(
+      "The State of Wyoming filed your company, Example Holdings LLC. Its filing number is 2027-000123456.",
+    );
+    expect(noDay.text).not.toMatch(/Example Holdings LLC, on /);
+  });
+
+  test("a blank first name greets without one", () => {
+    expect(filingLandedEmail({ ...INPUT, firstName: "  " }).text.startsWith("Hello,\n")).toBe(true);
+  });
 
   test("the day is the filing's own UTC day, never shifted by the reader's clock", () => {
     // A filing on the last day of a month, stored at 00:00 UTC.

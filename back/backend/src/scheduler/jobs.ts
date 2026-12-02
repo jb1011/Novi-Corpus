@@ -1,6 +1,11 @@
 import type Database from "better-sqlite3";
 import type { Config } from "../config/env";
 import {
+  FILING_EMAIL_RECONCILE_EVERY_MS,
+  filingEmailDepsOf,
+  reconcileFilingEmails,
+} from "../email/filingEmail";
+import {
   EMAIL_DELIVER_EVERY_MS,
   EMAIL_DELIVER_LIMIT,
   type EmailDeps,
@@ -8,6 +13,8 @@ import {
 } from "../email/outbox";
 import { type IdentitySessionDeps, sweepSessions } from "../identity/sessions";
 import { sweepIdentityNames } from "../identity/sweep";
+import { SqliteCompanyRepository } from "../persistence/companyRepository";
+import { SqliteFormationPartyRepository } from "../persistence/formationPartyRepository";
 import type { Job } from "./scheduler";
 
 /**
@@ -30,6 +37,9 @@ import type { Job } from "./scheduler";
  * sets none of it), every 30 seconds, `quiet`: a run with nothing to send writes no `job_ran` line.
  * The API process hands in the email system it built, so its routes and the job share one; an
  * operator's command builds its own from the same configuration.
+ *
+ * The filing email's reconcile, `filing_email_reconcile`, exists with the email system too: every
+ * hour it queues the filing emails a writer missed (src/email/filingEmail.ts), `quiet`.
  *
  * Later jobs join here: `waitlist_sweep`, `screening_recheck`.
  *
@@ -84,6 +94,19 @@ export function buildScheduledJobs(
       // At most 20 rows, one at a time, none taken after 45 seconds or once the scheduler stops.
       run: (nowMs, signal) =>
         email.outbox.deliverDue(email.sender, nowMs, EMAIL_DELIVER_LIMIT, { signal }),
+    });
+  const filing = filingEmailDepsOf(
+    email,
+    new SqliteCompanyRepository(db),
+    new SqliteFormationPartyRepository(db),
+  );
+  if (filing)
+    jobs.push({
+      name: "filing_email_reconcile",
+      everyMs: FILING_EMAIL_RECONCILE_EVERY_MS,
+      quiet: true,
+      // Every hour, the filing emails a writer missed are queued (src/email/filingEmail.ts).
+      run: async (nowMs) => ({ ...reconcileFilingEmails(db, filing, nowMs) }),
     });
   const sessions = deps.identitySessions;
   if (sessions !== undefined && cfg.stripeIdentity)

@@ -314,7 +314,8 @@ then carries the text body, the recipient's address printed as `<recipient>`. It
 the provider sender: a box with `EMAIL_PROVIDER=resend` refuses to boot with it, on any
 deployment, and so does an http `PUBLIC_APP_URL` there. The staging proof, the console sender in
 production mode (`ARC_NETWORK=mainnet`), may set it and may build its links on
-`http://localhost`.
+`http://localhost`. The filing email's body names a person (the Guardian's first name) and a
+company: never run the staging proof with the body shown on a real person's company.
 
 ## 8. The marketing segment, and contacts from before it
 
@@ -384,17 +385,18 @@ build: its live check moves to the pull request that adds the first one (the wai
 
 One email per company Novi formed through the formed door for a legal body, when the State has
 filed it: the guardian's first name, the company's name as the State filed it, its filing number,
-its filing day, the link back to `<PUBLIC_APP_URL>/legal-body` to finish the agent's legal body,
-and that the EIN comes later. Its subject, `Your company is filed`, names no company: a sent row
+its filing day when known, the link back to `<PUBLIC_APP_URL>/legal-body` to finish the agent's
+legal body, and that the EIN comes later and is not needed to finish it. Its subject, `Your company is filed`, names no company: a sent row
 keeps its subject. Transactional: no consent condition and no unsubscribe line.
 
-**When it is queued.** Once the company holds all three of the State's facts (the filed name, the
-number, the day), by whichever writer completes them:
+**When it is queued.** Once the company holds the two facts the order door needs (the name the
+State filed it under, and its filing number), by whichever writer completes them:
 
 - the processor, when doola's filing is confirmed, or when a later read fills a fact in (a name
   doola lists after the confirmation);
 - `company:filed-name`, when doola's name matched none of ours (formed-companies.md, section 2);
-- `formation:record-filed`, for a filing doola did by hand (formed-companies.md, section 5).
+- `formation:record-filed`, for a filing doola did by hand (formed-companies.md, section 5);
+- the hourly job `filing_email_reconcile`, for any a writer missed (below).
 
 Only for a company pinned to production, for a legal body, whose party still holds an address.
 The key is `filing_landed:<companyId>`: one email per company, ever. A corrected name
@@ -404,8 +406,17 @@ The key is `filing_landed:<companyId>`: one email per company, ever. A corrected
 `filingEmail` field: `queued`, `already_queued`, or why none was queued (`sandbox`,
 `not_a_legal_body`, `not_filed_yet`, `no_party_address`, `no_email_system`, `failed`).
 
+**The reconcile.** Every hour, `filing_email_reconcile` looks for production companies for a
+legal body, created in the last 60 days, holding their filed name and number, with no filing
+email queued, and asks the queue again. It catches a process stopped between a filing's write
+and its email, and a queue that failed. A company with no address to write to (its party erased,
+or none) is one warning per pass, `filing_email_not_queued { companyId, reason }`, until someone
+looks: reach the Guardian another way. `scheduler:run filing_email_reconcile --yes` runs it at
+once.
+
 **If queuing failed.** It never holds the filing up: the filing is recorded, and one error line,
-`filing_email_enqueue_failed { companyId }`, says no row was written. Find the cause, then queue
-it with `email:queue-filing` (section 6). Once a row exists, an undelivered email is section 5's
-`filing_landed` row: reach the customer another way the same day.
+`filing_email_enqueue_failed { companyId }`, says no row was written. The reconcile asks again
+within the hour; `email:queue-filing` (section 6) asks at once. Once a row exists, an
+undelivered email is section 5's `filing_landed` row: reach the customer another way the same
+day.
 

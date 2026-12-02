@@ -307,6 +307,7 @@ describe("scheduler:list", () => {
     expect(output.jobs.map((j) => [j.name, j.lastRunAt])).toEqual([
       ["identity_sweep", null],
       ["email_deliver", null],
+      ["filing_email_reconcile", null],
     ]);
   });
 

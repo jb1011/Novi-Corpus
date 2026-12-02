@@ -209,7 +209,7 @@ describe("buildScheduledJobs and identity_sessions_sync", () => {
     ]).toEqual(inApi.map((j) => [j.name, j.everyMs]));
   });
 
-  test("with the email system too (the mainnet box's shape): the three jobs, the sweep, the delivery, the sync, and the API list still another process's plus the API-only one", () => {
+  test("with the email system too (the mainnet box's shape): the sweep, the delivery, the filing email's reconcile, the sync, and the API list still another process's plus the API-only one", () => {
     const cfg = loadConfig({
       ...SANDBOX_CHECK,
       PUBLIC_APP_URL: "https://testnet.example.com",
@@ -220,6 +220,7 @@ describe("buildScheduledJobs and identity_sessions_sync", () => {
     expect(inApi.map((j) => [j.name, j.everyMs])).toEqual([
       ["identity_sweep", DAY],
       ["email_deliver", 30_000],
+      ["filing_email_reconcile", 60 * MINUTE],
       ["identity_sessions_sync", 10 * MINUTE],
     ]);
     expect([

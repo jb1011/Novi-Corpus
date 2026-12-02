@@ -9,9 +9,10 @@ import { escapeHtml } from "./identityLink";
  * What it says, and what it never says:
  *  - the subject names no company: the outbox keeps a sent row's subject, and a company's name
  *    can carry its founder's name. The name is in the body, which the outbox clears on send;
- *  - the guardian's first name; the company's name as the State filed it, its filing number and
- *    its filing day (the filing's own UTC day, as `filingDateToUnix` stored it); the link back;
- *    that the EIN comes later from the IRS and holds nothing up; the postal address;
+ *  - the guardian's first name; the company's name as the State filed it, its filing number and,
+ *    when known, its filing day (the filing's own UTC day, as `filingDateToUnix` stored it); the
+ *    link back; that the EIN comes later from the IRS and is not needed to finish the legal body;
+ *    the postal address;
  *  - no price, and no "DAO": at this step the company is filed, and what it becomes for the legal
  *    body is said on the site.
  *
@@ -21,7 +22,8 @@ import { escapeHtml } from "./identityLink";
 export const FILING_LANDED_SUBJECT = "Your company is filed";
 
 const COPY_LINK = "If the link does not open, copy this link into your browser.";
-const EIN = "Your company's EIN comes from the IRS later. Nothing waits for it.";
+const EIN =
+  "Your company's EIN comes from the IRS later. You do not need it to finish your agent's legal body.";
 
 /** The filing's day in words, read in UTC: the State's date, whatever the reader's clock. */
 const FILING_DAY = new Intl.DateTimeFormat("en-US", {
@@ -42,17 +44,19 @@ export function filingLandedEmail(input: {
   /** The company's name as the State filed it (`legal_name_filed`). */
   legalName: string;
   filingNumber: string;
-  /** The filing day, unix seconds at 00:00 UTC. */
-  filedAt: number;
+  /** The filing day, unix seconds at 00:00 UTC; null when the State's day is not known yet. */
+  filedAt: number | null;
   /** Where the guardian finishes the legal body. */
   link: string;
   /** One line. */
   postalAddress: string;
 }): { subject: string; text: string; html: string } {
-  const day = FILING_DAY.format(new Date(input.filedAt * 1000));
-  const greeting = `Hello ${input.firstName},`;
+  const on =
+    input.filedAt === null ? "" : `, on ${FILING_DAY.format(new Date(input.filedAt * 1000))}`;
+  const first = input.firstName.trim();
+  const greeting = first === "" ? "Hello," : `Hello ${first},`;
   const filed = (name: string, number: string) =>
-    `The State of Wyoming filed your company, ${name}, on ${day}. Its filing number is ${number}.`;
+    `The State of Wyoming filed your company, ${name}${on}. Its filing number is ${number}.`;
   const finish = "Come back to finish your agent's legal body";
 
   const text = [

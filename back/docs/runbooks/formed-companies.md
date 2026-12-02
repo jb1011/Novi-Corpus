@@ -119,8 +119,9 @@ state a name its frozen agreement does not print. A draft's guardian can abandon
 24 hours after it was ordered; then `--replace` goes through. An abandoned or lapsed order holds
 nothing. A change of legal name after linking is a matter for counsel, not for this command.
 
-**The filing email.** On a company pinned to production, the first name set completes the State's
-facts, and the command queues the guardian's filing email (email.md, section 10). Its output's
+**The filing email.** On a company pinned to production that already holds its filing number,
+the first name set makes it orderable, and the command queues the guardian's filing email
+(email.md, section 10). Without the number the answer is `not_filed_yet`. Its output's
 `filingEmail` says what the queue answered: `queued`, or why none was (`already_queued` after a
 `--replace`: one email per company, ever). The dry run queues nothing.
 

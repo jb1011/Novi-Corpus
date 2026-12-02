@@ -121,6 +121,8 @@ test("the filing confirmed: asked once, after the facts are written", async () =
     deps({
       onFilingFacts: (companyId) => {
         asked.push(companyId);
+        // Outside the step's transaction: the queue's write is its own.
+        expect(db.inTransaction).toBe(false);
         factsWhenAsked = companies.find(companyId)?.legalNameFiled;
       },
     }),
