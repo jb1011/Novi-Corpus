@@ -54,6 +54,19 @@ jobs:
           path: back/lib
           key: foundry-lib-${{ env.FORGE_STD_VERSION }}-${{ env.OZ_VERSION }}
 
+      # A cold via_ir build is most of this job. The compiler cache turns a repeat
+      # of an unchanged tree into a no op, and a one file change into an incremental compile.
+      - name: Cache Foundry build
+        uses: actions/cache@v4
+        with:
+          path: |
+            back/cache
+            back/out
+            ~/.svm
+          key: foundry-build-${{ runner.os }}-v1.5.1-${{ env.FORGE_STD_VERSION }}-${{ env.OZ_VERSION }}-${{ hashFiles('back/foundry.toml', 'back/src/**/*.sol', 'back/test/**/*.sol', 'back/script/**/*.sol') }}
+          restore-keys: |
+            foundry-build-${{ runner.os }}-v1.5.1-${{ env.FORGE_STD_VERSION }}-${{ env.OZ_VERSION }}-
+
       - name: Install pinned deps (mirrors back/README.md; lib/ is gitignored)
         run: |
           [ -d lib/forge-std ] || forge install foundry-rs/forge-std@${{ env.FORGE_STD_VERSION }} --no-git
@@ -87,6 +100,17 @@ jobs:
         with:
           path: back/lib
           key: foundry-lib-${{ env.FORGE_STD_VERSION }}-${{ env.OZ_VERSION }}
+
+      - name: Cache Foundry build
+        uses: actions/cache@v4
+        with:
+          path: |
+            back/cache
+            back/out
+            ~/.svm
+          key: foundry-build-${{ runner.os }}-v1.5.1-${{ env.FORGE_STD_VERSION }}-${{ env.OZ_VERSION }}-${{ hashFiles('back/foundry.toml', 'back/src/**/*.sol', 'back/test/**/*.sol', 'back/script/**/*.sol') }}
+          restore-keys: |
+            foundry-build-${{ runner.os }}-v1.5.1-${{ env.FORGE_STD_VERSION }}-${{ env.OZ_VERSION }}-
 
       - name: Install pinned deps + build artifacts
         working-directory: back
