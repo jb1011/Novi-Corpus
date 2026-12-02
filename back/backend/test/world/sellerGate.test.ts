@@ -1,8 +1,9 @@
+import { type Server, createServer } from "node:http";
 import Database from "better-sqlite3";
 import { Hono } from "hono";
 import type { Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { beforeEach, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import {
   agentkitSignerFromKey,
   wrapFetchWithAgentkit,
@@ -32,11 +33,51 @@ beforeEach(() => {
   store = new SqliteWorldStore(db);
 });
 
+/**
+ * Signature checks try a chain call first and only then recover the key locally.
+ * With no url that call goes to the public endpoint for this chain, and every
+ * proof waits on it. A local node that answers at once keeps the same fallback.
+ */
+const CHAIN = "eip155:5042002";
+let signatureRpc = "http://127.0.0.1:9";
+let rpcServer: Server;
+
+beforeAll(async () => {
+  rpcServer = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => {
+      let payload: unknown = { id: 1 };
+      try {
+        payload = JSON.parse(Buffer.concat(chunks).toString() || "{}");
+      } catch {
+        payload = { id: 1 };
+      }
+      const reply = (id: unknown) => ({ jsonrpc: "2.0", id, result: "0x" });
+      const body = Array.isArray(payload)
+        ? payload.map((item) => reply((item as { id?: unknown }).id ?? 1))
+        : reply((payload as { id?: unknown }).id ?? 1);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(body));
+    });
+  });
+  await new Promise<void>((resolve) => rpcServer.listen(0, "127.0.0.1", resolve));
+  const addr = rpcServer.address();
+  if (!addr || typeof addr === "string") throw new Error("signature rpc failed to bind");
+  signatureRpc = `http://127.0.0.1:${addr.port}`;
+});
+
+afterAll(async () => {
+  if (!rpcServer) return;
+  await new Promise<void>((resolve) => rpcServer.close(() => resolve()));
+});
+
 function cfg(over: Partial<AgentkitSellerConfig> = {}): AgentkitSellerConfig {
   return {
     domain: "example.com",
     resourceUrl: RESOURCE_URL,
-    network: "eip155:5042002",
+    network: CHAIN,
+    rpcUrls: { [CHAIN]: signatureRpc },
     store,
     allowancePerHuman: 2,
     agentBook: { lookupHuman: async () => HUMAN },
@@ -124,7 +165,8 @@ async function realAgentkitHeader(): Promise<string> {
       agentkit: {
         domain: new URL(RESOURCE_URL).hostname,
         resourceUrl: RESOURCE_URL,
-        network: "eip155:5042002",
+        network: CHAIN,
+        rpcUrls: { [CHAIN]: signatureRpc },
         store: new SqliteWorldStore(throwawayDb),
         allowancePerHuman: 99,
         agentBook: { lookupHuman: async () => HUMAN },
