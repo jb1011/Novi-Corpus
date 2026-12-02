@@ -412,8 +412,9 @@ The key is `filing_landed:<companyId>`: one email per company, ever. A corrected
 `not_a_legal_body`, `not_filed_yet`, `no_party_address`, `no_email_system`, `failed`).
 
 **The reconcile.** Every hour, `filing_email_reconcile` looks for production companies for a
-legal body, created in the last 60 days, holding their filed name and number, with no filing
-email queued, and asks the queue again. It catches a process stopped between a filing's write
+legal body, created in the last 30 days, holding their filed name and number, with no filing
+email queued, and asks the queue again. 30 days is how long a failed email is kept: a failed
+filing email, deleted then, is never queued again. It catches a process stopped between a filing's write
 and its email, and a queue that failed. A company with no address to write to (its party erased,
 or none) is one warning per pass, `filing_email_not_queued { companyId, reason }`, until someone
 looks: reach the Guardian another way. `scheduler:run filing_email_reconcile --yes` runs it at

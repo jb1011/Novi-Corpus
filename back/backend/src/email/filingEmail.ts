@@ -3,7 +3,7 @@ import { opsLog } from "../observability/opsLog";
 import type { CompanyRepository } from "../persistence/companyRepository";
 import type { FormationPartyRepository } from "../persistence/formationPartyRepository";
 import { sqliteUtcTimestamp } from "../util/sqliteTime";
-import type { EmailDeps, EmailOutbox } from "./outbox";
+import { EMAIL_FAILED_KEEP_MS, type EmailDeps, type EmailOutbox } from "./outbox";
 import { filingLandedEmail, filingLandedIdempotencyKey } from "./templates/filingLanded";
 
 /**
@@ -143,9 +143,13 @@ export function queueFilingEmail(
 
 /** How often the reconcile runs, on the in-process scheduler (`filing_email_reconcile`). */
 export const FILING_EMAIL_RECONCILE_EVERY_MS = 60 * 60 * 1000;
-/** How far back it looks: companies created within these 60 days. A filing lands within weeks of
- *  its company; an older company is never written to by surprise. */
-export const FILING_EMAIL_RECONCILE_WINDOW_MS = 60 * 24 * 60 * 60 * 1000;
+/**
+ * How far back it looks: companies created within the outbox's keep of a failed row (30 days). A
+ * failed email is deleted 30 days after it failed, and it failed after its company was created,
+ * so a deleted one always belongs to a company older than the window: its key, free again, is
+ * never asked about, and a failed filing email is never sent a second time by the reconcile.
+ */
+export const FILING_EMAIL_RECONCILE_WINDOW_MS = EMAIL_FAILED_KEEP_MS;
 /** The most companies one pass asks about. */
 const RECONCILE_LIMIT = 100;
 
@@ -159,7 +163,7 @@ export interface FilingEmailReconcileCounts {
 /**
  * THE RECONCILE: asks the queue again about every company whose filing email should exist and
  * does not. A production company for a legal body, holding its filed name and number, created
- * within the window, with no row under its key. It catches a process killed between a filing's
+ * within the window (30 days), with no row under its key. It catches a process killed between a filing's
  * write and its email, and a queue that failed. A company with no address to write to is one
  * warning per pass, naming the company only, until someone looks. Never throws on one company:
  * the queue never does.
@@ -174,7 +178,7 @@ export function reconcileFilingEmails(
       `SELECT c.company_id AS id FROM companies c
         WHERE c.purpose_kind = 'legal_body' AND c.environment = 'production'
           AND c.legal_name_filed IS NOT NULL AND c.filing_number IS NOT NULL
-          AND c.created_at >= ?
+          AND c.created_at > ?
           AND NOT EXISTS (SELECT 1 FROM email_outbox o
                            WHERE o.idempotency_key = 'filing_landed:' || c.company_id)
         ORDER BY c.created_at, c.company_id LIMIT ?`,
