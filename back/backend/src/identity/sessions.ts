@@ -77,7 +77,8 @@ import type { FailureReasonCode, IdentityState, Watchlist } from "./types";
  *   `unchanged`.
  * - An operator's row written while a session is open stands: the session's next completion,
  *   failure, abandon or reuse closes it without a row of its own (`writtenOver`), its redaction due
- *   as usual. The adapter never writes over an operator's row.
+ *   at once (unless the operator's row is a review, which keeps the usual delay for the operator).
+ *   The adapter never writes over an operator's row.
  * - A revocation is never undone without an operator: a result for a tenant whose latest pass has
  *   a revocation after it lands in review (`provider_flag`), never `passed`; the start stays open.
  * - The provider is asked to delete a session `redactAfterDays` after its row, or after the
@@ -704,7 +705,8 @@ export function sessionView(deps: IdentitySessionDeps, tenantId: string): Sessio
  *   open for an operator, with one ops line (CRITICAL on production): `unchanged`;
  * - an operator's row written since the session's `started` row, met where the session would
  *   write its own (a completion, the failure that closes, a cancellation): the session closes
- *   without a row, its redaction due, one ops line (`identity_session_superseded`): `closed`.
+ *   without a row, its redaction due at once, one ops line (`identity_session_superseded`):
+ *   `closed`.
  *
  * The provider's errors answer 503 `identity_provider_unavailable` after their ops line.
  */
@@ -872,8 +874,8 @@ function writtenOver(deps: IdentitySessionDeps, session: IdentitySession): boole
 
 /**
  * Inside the caller's transaction, on a session `writtenOver`: closed without a row (its typed
- * names erased with the close), its redaction due as after a row of its own. The caller writes
- * the ops line (`logSuperseded`) once the transaction is done.
+ * names erased with the close), its redaction due at once (`supersededRedactDue`). The caller
+ * writes the ops line (`logSuperseded`) once the transaction is done.
  */
 function closeSuperseded(
   deps: IdentitySessionDeps,
@@ -885,13 +887,32 @@ function closeSuperseded(
     at: now,
     completedCheckId: null,
     reportId,
-    redactDueAt: now + days(deps.limits.redactAfterDays),
+    redactDueAt: supersededRedactDue(deps, fresh.tenantId, now),
   });
   return "superseded";
 }
 
-function logSuperseded(sessionId: string): void {
-  opsLog("identity_session_superseded", { sessionId });
+/**
+ * When a superseded session's redaction falls due: at its close, so the job's next pass (or the
+ * pass that closed it) asks the provider to delete it. Nothing of ours needs the session at the
+ * provider any more: the operator's row stands. Except when that row is a review: the operator
+ * may still read the session at the provider to decide it, so it keeps `redactAfterDays`.
+ */
+function supersededRedactDue(deps: IdentitySessionDeps, tenantId: string, now: number): number {
+  return deps.identity.repo.latest(tenantId)?.status === "needs_review"
+    ? now + days(deps.limits.redactAfterDays)
+    : now;
+}
+
+/** `identity_session_superseded { sessionId, redaction }`: `now` when the redaction fell due at
+ *  the close, `later` when it waits for the operator's review. Read from the closed row. */
+function logSuperseded(deps: IdentitySessionDeps, sessionId: string): void {
+  const closed = deps.sessions.byId(sessionId);
+  const redaction =
+    closed !== undefined && closed.redactDueAt !== null && closed.redactDueAt === closed.closedAt
+      ? "now"
+      : "later";
+  opsLog("identity_session_superseded", { sessionId, redaction });
 }
 
 /**
@@ -910,7 +931,7 @@ function closedIfWrittenOver(
       : ("open" as const),
   );
   if (result !== "superseded") return false;
-  logSuperseded(sessionId);
+  logSuperseded(deps, sessionId);
   return true;
 }
 
@@ -1055,7 +1076,7 @@ function attemptFailed(
     return "closed" as const;
   });
   if (result === "superseded") {
-    logSuperseded(session.sessionId);
+    logSuperseded(deps, session.sessionId);
     return "closed";
   }
   if (result === "closed") logClosed(session, reasonCode);
@@ -1156,7 +1177,7 @@ async function completeVerified(
   });
   if (result === "unchanged") return "unchanged";
   if (result === "superseded") {
-    logSuperseded(sessionId);
+    logSuperseded(deps, sessionId);
     return "closed";
   }
   if (result === "refused") {
@@ -1363,7 +1384,7 @@ function closeAbandoned(
   });
   if (result === "unchanged") return "unchanged";
   if (result === "superseded") {
-    logSuperseded(session.sessionId);
+    logSuperseded(deps, session.sessionId);
     return "superseded";
   }
   logClosed(session, result.reasonCode);

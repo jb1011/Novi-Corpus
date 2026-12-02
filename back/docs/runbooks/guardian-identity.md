@@ -224,7 +224,9 @@ every `IDENTITY_SYNC_EVERY_MS` (ten minutes). Each pass reads the open sessions 
 minutes (50 at a time); closes those past `IDENTITY_SESSION_DAYS` as abandoned, after redacting or
 canceling them at Stripe; gives a review's session its redaction date once the review is decided or
 written over; and asks Stripe to redact the sessions due (again a week later, if a request did not
-complete). Each pass writes `job_ran { name: "identity_sessions_sync", synced, abandoned,
+complete). A session an operator's row replaced is due at its close, so it is asked at once: in
+the same pass when the pass closed it, else at the next. `identity:session` then shows a
+`redactDueAt` equal to `closedAt`, and after one pass a `redactionRequestedAt`. Each pass writes `job_ran { name: "identity_sessions_sync", synced, abandoned,
 redactRequested, redacted, errors, ms }`, or `job_failed` (CRITICAL from the third failure in a
 row). It needs the API's
 Stripe client and screener, so `scheduler:run identity_sessions_sync` is refused from the shell:
@@ -246,7 +248,7 @@ journalctl -u legalbody-api --since '7 days ago' | grep <sessionId>
 | `identity_webhook_received { environment, eventId, type, sessionId }` | Stripe woke us about one of our sessions; the read follows. |
 | `identity_session_completed { tenant, sessionId, status, reviewReasons }` | A verified session became a row: `passed`, or `needs_review` with its reasons (0.5). The session is closed. |
 | `identity_session_closed { tenant, sessionId, reasonCode }` | The session closed with a `failed` row: the last attempt failed, a code no retry changes, a cancellation or redaction at Stripe, or its days ran out (`abandoned`). `reasonCode` is the row's (section 1, step 5). A session Stripe had verified whose days ran out while it waited for its search or for you closes with `other`, never `abandoned`: the row's reason reads `verified at the provider; not completed within 14 days (screen_pending)`, or `(plan_refused)`, or `(no_typed_names)` (the days are `IDENTITY_SESSION_DAYS`). |
-| `identity_session_superseded { sessionId }` | An operator's row was written for the guardian while the session was open: the session closed without a row of its own, its redaction due as after a row. Your row stands. |
+| `identity_session_superseded { sessionId, redaction }` | An operator's row was written for the guardian while the session was open: the session closed without a row of its own. `redaction: now`: Stripe is asked to redact it at the job's next pass (ten minutes at most). `redaction: later`: your row is a review, so the session stays at Stripe `IDENTITY_REDACT_AFTER_DAYS` more, for you to decide it. Your row stands. |
 | `identity_screen_pending { sessionId }` | The search gave no verdict: no row yet, the job tries again each pass. See below. |
 | `identity_screen_pending_stale { sessionId, hours }` (CRITICAL) | The session has waited for its search more than 24 hours; written at each pass of the job that meets the session until the search answers, even a pass whose read of the session failed. A read in the two minutes before a pass (the guardian's return to the site, or the card's check) makes that pass skip the session, and its line. Read `person_screen_error`, then see below. |
 | `person_screen_error { status }` (CRITICAL on 401, 402, 403; warn otherwise) | Why the search gave none: OpenSanctions' HTTP status, or `timeout`, `unreachable`, `unreadable`, `invalid_query`, `query_<status>`. A 401 or 403 is the OpenSanctions key, a 402 its credits spent: no check completes on production until it is fixed. |
@@ -289,10 +291,11 @@ the check was abandoned.
 
 To finish by hand: search the name on OpenSanctions (section 1, step 4) with the birth date the
 session shows in the dashboard, then record the check with `identity:record` (section 1, step 5),
-`--expect-latest` the session's `started` row. Your row closes the session: at its next read by the
-job, at its abandon, or at the guardian's next start, it closes without a row of its own
-(`identity_session_superseded`), its redaction due as after a row. The job never writes over your
-row, even should the search answer later. Check with `identity:session` and `identity:show`.
+`--expect-latest` the session's `started` row. Take what you need from the dashboard before you
+record: your row closes the session (at its next read by the job, at its abandon, or at the
+guardian's next start) without a row of its own (`identity_session_superseded`), and Stripe is
+asked to redact it at the job's next pass, unless your row is a review. The job never writes over
+your row, even should the search answer later. Check with `identity:session` and `identity:show`.
 
 **A result the rules refuse** (`identity_session_refused`, CRITICAL on production, warn on a
 sandbox). With `plan_refused`, the record's rules refused a verified result. On production that is
@@ -308,7 +311,8 @@ the guardian's start answers 409 `identity_under_review`. An operator's row clos
 you read (`identity:record`), or refuse the attempt (`identity:refuse`, `--expect-latest` the
 session's `started` row; during a renewal a refusal ends the earlier pass, "A renewal" below), and
 the job's next pass closes the session without a row of its own (`identity_session_superseded`),
-and the waiting line stops. Left alone, the job closes it after `IDENTITY_SESSION_DAYS` with a
+and the waiting line stops. Take what you need from the dashboard before you record: unless your
+row is a review, the same pass asks Stripe to redact the session. Left alone, the job closes it after `IDENTITY_SESSION_DAYS` with a
 `failed` row whose reason code is `other`, never `abandoned`, and whose reason reads `verified at
 the provider; not completed within 14 days (plan_refused)`: Stripe verified the person, and the
 row, kept for ever, must not say the check was left unfinished. With `no_typed_names`, the session
@@ -741,7 +745,8 @@ A lawful request for the evidence file of a check is answered that none exists: 
 is redacted once our record is written, and we hold no document, no photo, no date of birth and no
 document number. The operator redacts within the week; the automatic check asks Stripe
 `IDENTITY_REDACT_AFTER_DAYS` (seven) days after its row, or after the decision of its review, and
-until then the session is at Stripe. What we hold is the record itself: the result, the dates, the
+until then the session is at Stripe. A session an operator's row replaced is asked at once, at the
+job's next pass. What we hold is the record itself: the result, the dates, the
 document's country and type, and the names of record, encrypted.
 
 ## 8. First run against Stripe's test mode

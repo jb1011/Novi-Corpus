@@ -1561,7 +1561,7 @@ describe("syncSession", () => {
     expect(s.session()).toMatchObject({
       closedAt: now,
       completedCheckId: null,
-      redactDueAt: now + 7 * DAY,
+      redactDueAt: now,
     });
     expect(repo.list(GUARDIAN).map((r) => r.status)).toEqual(["started", "failed"]);
     expect(screener.queries).toHaveLength(1);
@@ -1590,7 +1590,7 @@ describe("syncSession", () => {
     expect(s.session()).toMatchObject({
       closedAt: now,
       completedCheckId: null,
-      redactDueAt: now + 7 * DAY,
+      redactDueAt: now,
       typedNames: null,
     });
     expect(identityState(repo, GUARDIAN, now, "sandbox")).toBe("verified");
@@ -1624,7 +1624,7 @@ describe("syncSession", () => {
     expect(s.session()).toMatchObject({
       closedAt: now,
       completedCheckId: null,
-      redactDueAt: now + 7 * DAY,
+      redactDueAt: now,
       typedNames: null,
     });
     expect(identityState(repo, GUARDIAN, now, "sandbox")).toBe("failed");
@@ -1656,7 +1656,7 @@ describe("syncSession", () => {
 
     expect(await syncSession(deps(), s.sessionId)).toBe("closed");
     expect(repo.list(GUARDIAN).map((r) => r.status)).toEqual(["started", "failed"]);
-    expect(s.session()).toMatchObject({ completedCheckId: null, redactDueAt: now + 7 * DAY });
+    expect(s.session()).toMatchObject({ completedCheckId: null, redactDueAt: now });
   });
 
   test("an operator's row written while the session waits for the person: the failed attempt that reaches the limit writes no failed row of its own", async () => {
@@ -1678,7 +1678,7 @@ describe("syncSession", () => {
 
     expect(await syncSession(d, s.sessionId)).toBe("closed");
     expect(repo.list(GUARDIAN).map((r) => r.status)).toEqual(["started", "failed"]);
-    expect(s.session()).toMatchObject({ completedCheckId: null, redactDueAt: now + 7 * DAY });
+    expect(s.session()).toMatchObject({ completedCheckId: null, redactDueAt: now });
   });
 
   test("an operator's row written while the session waits for the person: the next start closes it without a row and opens a new session", async () => {
@@ -2425,5 +2425,112 @@ describe("a session is read for its status alone until the provider has verified
     expect(provider.reads).toHaveLength(reads);
     expect(provider.statusReads).toHaveLength(statusReads + 1);
     expect(provider.redacted).toContain(s.ref);
+  });
+});
+
+// ── a superseded session is redacted at once (before mainnet, item 3) ──────────────────────
+
+describe("a session an operator's row replaced is redacted at Stripe at once", () => {
+  /** The operator's refusal of the open attempt, then the person's result: the next read closes
+   *  the session without a row of its own. */
+  async function supersededByRefusal(d: IdentitySessionDeps = deps()) {
+    const s = await started(d);
+    now = T0 + MINUTE;
+    operatorRefuses();
+    provider.verify(s.ref);
+    now = T0 + 2 * MINUTE;
+    expect(await syncSession(d, s.sessionId)).toBe("closed");
+    return s;
+  }
+
+  test("due for redaction at its close, and its line says so; the request itself asks Stripe nothing", async () => {
+    const s = await supersededByRefusal();
+    expect(s.session()).toMatchObject({ closedAt: now, completedCheckId: null, redactDueAt: now });
+    expect(opsLines("identity_session_superseded")).toEqual([
+      expect.objectContaining({ sessionId: s.sessionId, redaction: "now" }),
+    ]);
+    expect(provider.redacted).toEqual([]);
+  });
+
+  test("the job's next pass asks Stripe", async () => {
+    const s = await supersededByRefusal();
+    const counts = await sweepSessions(deps(), now);
+    expect(provider.redacted).toEqual([s.ref]);
+    expect(counts.redactRequested).toBe(1);
+    expect(s.session().redactionRequestedAt).toBe(now);
+  });
+
+  test("a session the pass itself closes as superseded is asked in the same pass", async () => {
+    const d = production();
+    const s = await parkedSession(d);
+    now += MINUTE;
+    operatorRefuses();
+    now += 3 * MINUTE;
+    await sweepSessions(d, now);
+    expect(s.session()).toMatchObject({
+      closedAt: now,
+      redactDueAt: now,
+      redactionRequestedAt: now,
+    });
+    expect(provider.redacted).toEqual([s.ref]);
+  });
+
+  test("Stripe down at the pass: the session stays due, and the next pass asks again", async () => {
+    const s = await supersededByRefusal();
+    provider.failNext.redact.push(new StripeUnavailable(503, "Stripe Identity redact: HTTP 503"));
+    const first = await sweepSessions(deps(), now);
+    expect(first.errors).toBe(1);
+    expect(s.session().redactionRequestedAt).toBeNull();
+    now += 10 * MINUTE;
+    await sweepSessions(deps(), now);
+    expect(s.session().redactionRequestedAt).toBe(now);
+  });
+
+  test("Stripe still processing the attempt refuses the redaction: one warning, asked again a week later", async () => {
+    const s = await started();
+    provider.update(s.ref, { status: "processing" });
+    now = T0 + MINUTE;
+    operatorRefuses();
+    // The start closes the session over the operator's row, before any read.
+    now = T0 + 2 * MINUTE;
+    const again = await startSession(deps(), GUARDIAN, TYPED);
+    expect(again.sessionId).not.toBe(s.sessionId);
+    expect(s.session()).toMatchObject({ closedAt: now, redactDueAt: now });
+
+    await sweepSessions(deps(), now);
+    expect(opsLines("identity_redaction_refused")).toEqual([
+      expect.objectContaining({ sessionId: s.sessionId, op: "redact", status: 400 }),
+    ]);
+    const askedAt = s.session().redactionRequestedAt;
+    expect(askedAt).toBe(now);
+
+    const before = provider.redacted.filter((r) => r === s.ref).length;
+    now += 6 * DAY;
+    await sweepSessions(deps(), now);
+    expect(provider.redacted.filter((r) => r === s.ref)).toHaveLength(before);
+
+    provider.verify(s.ref);
+    now = (askedAt as number) + 7 * DAY + MINUTE;
+    await sweepSessions(deps(), now);
+    expect(provider.redacted.filter((r) => r === s.ref)).toHaveLength(before + 1);
+  });
+
+  test("the row that stands over it is a review: the session keeps its seven days, for the operator to decide", async () => {
+    const s = await started();
+    provider.verify(s.ref);
+    now = T0 + MINUTE;
+    appended({
+      ...passedIdentityRow(GUARDIAN, { at: now, expiresAt: now + 1000 * DAY }),
+      environment: "sandbox",
+      synthetic: true,
+      status: "needs_review",
+      reviewReasons: ["watchlist_hit"],
+    });
+    now = T0 + 2 * MINUTE;
+    expect(await syncSession(deps(), s.sessionId)).toBe("closed");
+    expect(s.session()).toMatchObject({ closedAt: now, redactDueAt: now + 7 * DAY });
+    expect(opsLines("identity_session_superseded")).toEqual([
+      expect.objectContaining({ sessionId: s.sessionId, redaction: "later" }),
+    ]);
   });
 });
