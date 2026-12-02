@@ -6,6 +6,7 @@ import { companyFiled } from "../formation/status";
 import { type IdentityDeps, assertIdentityVerified } from "../identity/state";
 import { opsLog } from "../observability/opsLog";
 import { withKeyedLock } from "../payments/keyedMutex";
+import type { CharterGrantChangeRepository } from "../persistence/charterGrantChangeRepository";
 import type { CharterGrantRepository } from "../persistence/charterGrantRepository";
 import type { CompanyCheckRepository } from "../persistence/companyCheckRepository";
 import type { CompanyDeclarationRepository } from "../persistence/companyDeclarationRepository";
@@ -58,6 +59,9 @@ export interface LegalBodyOrderDeps {
   adoptions: LegalBodyAdoptionRepository;
   /** The grants of orders placed on the Charter, written in the same transaction as the order. */
   grants: CharterGrantRepository;
+  /** The changes of those grants, the Guardian's narrowings and revocations: every reader of a
+   *  created legal body's grant reads them with its versions. */
+  grantChanges: CharterGrantChangeRepository;
   companies: CompanyRepository;
   declarations: CompanyDeclarationRepository;
   checks: CompanyCheckRepository;

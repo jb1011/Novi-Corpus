@@ -23,6 +23,7 @@ import {
 import { CUSTOMER_PROVIDER } from "../../src/legalBody/provider";
 import type { LegalTextStatus } from "../../src/legalBody/texts/index";
 import { type LegalTextSet, octoberLegalTexts } from "../../src/legalBody/texts/sets";
+import { SqliteCharterGrantChangeRepository } from "../../src/persistence/charterGrantChangeRepository";
 import { SqliteCharterGrantRepository } from "../../src/persistence/charterGrantRepository";
 import {
   type CompanyCheckRepository,
@@ -81,6 +82,7 @@ export interface LegalBodyStores {
   repo: SqliteLegalBodyRepository;
   adoptions: SqliteLegalBodyAdoptionRepository;
   grants: SqliteCharterGrantRepository;
+  grantChanges: SqliteCharterGrantChangeRepository;
   docStore: MemoryDocumentStore;
 }
 
@@ -97,6 +99,7 @@ export function openLegalBodyStores(
     repo: new SqliteLegalBodyRepository(db),
     adoptions: new SqliteLegalBodyAdoptionRepository(db),
     grants: new SqliteCharterGrantRepository(db),
+    grantChanges: new SqliteCharterGrantChangeRepository(db),
     docStore,
   };
 }
@@ -122,6 +125,7 @@ export function legalBodyOrderDeps(
     repo: s.repo,
     adoptions: s.adoptions,
     grants: s.grants,
+    grantChanges: s.grantChanges,
     companies: s.companies,
     declarations: s.declarations,
     checks: s.checks,

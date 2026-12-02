@@ -167,6 +167,10 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // frozen agreement states.
   grant_unreadable:
     "This order's stored grant no longer reads back as the grant its agreement was frozen with, so it is neither served nor acted on.",
+  // The pot's note door, for a legal body whose grant the Guardian revoked (section 5.8 of the
+  // Charter): a revoked grant caps no ceiling, and takes no pot.
+  grant_revoked:
+    "The Guardian revoked this legal body's grant: it gives the agent no authority, and nothing more is done under it.",
   // `POST /legal-body-orders`, for a company the guardian declared under another version of the
   // wording than the declaration of the pair this deployment serves.
   declaration_outdated:

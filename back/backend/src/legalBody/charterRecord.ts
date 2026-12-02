@@ -1,5 +1,6 @@
 import { type Address, type Hex, isAddressEqual, zeroAddress } from "viem";
 import { opsLog } from "../observability/opsLog";
+import type { CharterGrantChangeRepository } from "../persistence/charterGrantChangeRepository";
 import type { CharterGrantRepository } from "../persistence/charterGrantRepository";
 import type { CharterPublicationRepository } from "../persistence/charterPublicationRepository";
 import type { DocumentStore } from "../persistence/documentStore";
@@ -119,6 +120,8 @@ export interface PublishedCharterText {
 export interface CharterRecordDeps {
   bodies: Pick<LegalBodyRepository, "findById">;
   grants: Pick<CharterGrantRepository, "list">;
+  /** The Guardian's narrowings and revocations of the grants. */
+  grantChanges: Pick<CharterGrantChangeRepository, "list">;
   publications: CharterPublicationRepository;
   docStore: DocumentStore;
 }
@@ -238,8 +241,9 @@ function agentKeyOf(wallet: Address, guardian: Address, readAtBlock: string): Ag
  *     (its reader wrote the line);
  *  3. the kind of text: a version this build does not know is `unavailable`; a plain text, which
  *     takes no grant, is `no_charter`, and nothing more is read;
- *  4. the grant: exactly one row, read once, checked against the text; a second row, or a grant
- *     that does not check, is `unavailable`;
+ *  4. the grant: exactly one row and no change, each store read once, checked against the text; a
+ *     second row, any change (a revocation writes no row), or a grant that does not check, is
+ *     `unavailable`;
  *  5. the text is shown exactly when the statement shows the company's name;
  *  6. not shown: `not_published`, with the first time the record showed it, or null. Nothing is
  *     written;
@@ -284,10 +288,17 @@ export function charterOfStatement(
       text: null,
     };
 
-  // 4. The rows are read once, so the count and the grant come from the same read.
+  // 4. The rows and the changes are read once, so the count and the grant come from the same
+  //    read. A revocation writes no grant row: without the second count, a revoked grant would read
+  //    in force.
   const rows = deps.grants.list(legalBodyId);
-  if (rows.length > 1) return unavailable("rows_unknown");
-  const stored = storedOrderGrant({ grants: { list: () => rows } }, legalBodyId, verified.termsDoc);
+  const changes = deps.grantChanges.list(legalBodyId);
+  if (rows.length > 1 || changes.length > 0) return unavailable("rows_unknown");
+  const stored = storedOrderGrant(
+    { grants: { list: () => rows }, grantChanges: { list: () => changes } },
+    row,
+    verified.termsDoc,
+  );
   if ("problem" in stored) {
     opsLog("legal_body_grant_unverifiable", {
       level: "error",
@@ -319,7 +330,8 @@ export function charterOfStatement(
   if (written) opsLog("legal_body_charter_published", { legalBodyId });
   const { publishedAt } = publication;
   const { terms } = verified;
-  const state = grantState(stored.grant.value.choices, m.standing, asOf);
+  const { grant, row: grantRow } = stored.current;
+  const state = grantState(grant.value.choices, m.standing, asOf);
   return {
     block: {
       status: "published",
@@ -333,7 +345,7 @@ export function charterOfStatement(
         manifestHash: hash,
         url: links.textUrl,
       },
-      grants: [publishedGrant(stored.grant, stored.row.wording, state, publishedAt)],
+      grants: [publishedGrant(grant, grantRow.wording, state, publishedAt)],
       agentKey: agentKeyOf(m.agentWallet, row.guardian, m.observedAtBlock),
       actForm: {
         status: "not_published",

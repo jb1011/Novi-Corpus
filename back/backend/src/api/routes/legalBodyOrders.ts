@@ -55,8 +55,10 @@ import { assertRealHuman } from "./worldId";
  *    writes nothing;
  *  - `GET /legal-body-orders` lists the tenant's orders, newest first;
  *  - `GET /legal-body-orders/:id` reads one, as stored (no chain read);
- *  - `GET /legal-body-orders/:id/grant` reads the order's grant, checked against its frozen
- *    agreement: `{ grant }`, null where that agreement takes none;
+ *  - `GET /legal-body-orders/:id/grant` reads the order's grant as it stands, checked against its
+ *    frozen agreement, every narrowing and revocation the Guardian signed included:
+ *    `{ grant, revokedAt }`, `grant` the current version and `revokedAt` the revocation's time or
+ *    null; both null where that agreement takes none;
  *  - `GET /legal-body-orders/:id/agreement` serves the agreement the link will anchor, from the
  *    stored bytes, re-verified: the caller can check keccak256 of `manifest` against the hash its
  *    link signs, and the manifest's `terms.hash` against keccak256 of `termsDoc`;
@@ -300,7 +302,9 @@ export function mountLegalBodyOrderRoutes(
   );
 
   app.get("/legal-body-orders/:id/grant", (c) =>
-    door("order_grant", () => c.json(orderGrant(deps, c.get("tenantId"), c.req.param("id")))),
+    door("order_grant", async () =>
+      c.json(await orderGrant(deps, c.get("tenantId"), c.req.param("id"))),
+    ),
   );
 
   app.post("/legal-body-orders/:id/abandon", limit, (c) =>

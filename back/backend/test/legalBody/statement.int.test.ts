@@ -71,6 +71,7 @@ import {
 } from "../../src/legalBody/sweeper";
 import { octoberLegalTexts } from "../../src/legalBody/texts/sets";
 import { createLegalBodyResolver } from "../../src/payments/legalBody";
+import { SqliteCharterGrantChangeRepository } from "../../src/persistence/charterGrantChangeRepository";
 import { SqliteCharterGrantRepository } from "../../src/persistence/charterGrantRepository";
 import { SqliteCompanyCheckRepository } from "../../src/persistence/companyCheckRepository";
 import { SqliteCompanyDeclarationRepository } from "../../src/persistence/companyDeclarationRepository";
@@ -298,6 +299,7 @@ function deploy(opts: DeployOptions = {}): Deployment {
     repo: legalBodies,
     adoptions: new SqliteLegalBodyAdoptionRepository(db),
     grants: new SqliteCharterGrantRepository(db),
+    grantChanges: new SqliteCharterGrantChangeRepository(db),
     companies,
     declarations,
     checks,

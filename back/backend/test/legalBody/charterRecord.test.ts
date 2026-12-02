@@ -40,6 +40,8 @@ import {
   octoberBody,
   recordDeps,
 } from "../helpers/charterRecordFixtures";
+import { ANVIL_ACCOUNT_2 } from "../helpers/customerCompanyFixtures";
+import { signedChange } from "../helpers/grantChangeFixtures";
 import { A, B } from "../helpers/grantFixtures";
 import { H } from "../helpers/legalBodyFixtures";
 import {
@@ -500,7 +502,9 @@ describe("9. unavailable: the record cannot show the Charter", () => {
     name: string;
     /** Makes the body and moves what the case needs; answers the block's deps when not the
      *  stores'. */
-    setUp: () => { legalBodyId: string; deps?: CharterRecordDeps };
+    setUp: () =>
+      | { legalBodyId: string; deps?: CharterRecordDeps }
+      | Promise<{ legalBodyId: string; deps?: CharterRecordDeps }>;
     line: { opslog: string; reason: string };
   }[] = [
     {
@@ -550,6 +554,22 @@ describe("9. unavailable: the record cannot show the Charter", () => {
       setUp: () => {
         const { row } = linkedCharterBody();
         s.grants.insert(row.legalBodyId, buildGrant(A, { number: 1, version: 2 }));
+        return { legalBodyId: row.legalBodyId };
+      },
+      line: { opslog: "legal_body_charter_unavailable", reason: "rows_unknown" },
+    },
+    {
+      // A revocation writes no grant row: one row and one change. Until the record reads a grant's
+      // changes, a body with any reads unavailable, never its grant in force. The revocation is
+      // the Guardian's own, signed with its key (anvil's account 2, the tenant here).
+      name: "one grant row and the Guardian's revocation of it",
+      setUp: async () => {
+        const { row, grant } = linkedCharterBody();
+        await signedChange(s.grantChanges, row, grant, null, {
+          signer: ANVIL_ACCOUNT_2,
+          issuedAt: CLOCK_S - 60,
+          changedAt: CLOCK_S - 30,
+        });
         return { legalBodyId: row.legalBodyId };
       },
       line: { opslog: "legal_body_charter_unavailable", reason: "rows_unknown" },
@@ -613,7 +633,7 @@ describe("9. unavailable: the record cannot show the Charter", () => {
 
   for (const c of cases)
     test(`${c.name}: unavailable, one error line, the statement untouched`, async () => {
-      const { legalBodyId, deps } = c.setUp();
+      const { legalBodyId, deps } = await c.setUp();
       const out = await stated();
       expect(out.legalBodyId).toBe(legalBodyId);
       // Without the fault the text would be shown: the statement shows the company's name.

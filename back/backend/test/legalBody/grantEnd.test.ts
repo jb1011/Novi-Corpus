@@ -366,15 +366,18 @@ describe("the stored grant", () => {
     },
   );
 
-  test("the grant read back is the grant ordered", () => {
+  test("the grant read back is the grant ordered", async () => {
     const row = order(null);
     const ordered = buildGrant(A, { number: 1, version: 1 });
     expect(assertOpenDraft(deps(), row, Date.now()).grant).toEqual(ordered);
-    expect(readOrderGrant(deps(), row.legalBodyId, verifiedOf(row))).toEqual(ordered);
+    expect(await readOrderGrant(deps(), row, verifiedOf(row))).toEqual({
+      grant: ordered,
+      revokedAt: null,
+    });
 
     const october = octoberOrder();
     expect(assertOpenDraft(legalBodyOrderDeps(s), october, Date.now()).grant).toBeNull();
-    expect(readOrderGrant(deps(), october.legalBodyId, verifiedOf(october))).toBeNull();
+    expect(await readOrderGrant(deps(), october, verifiedOf(october))).toBeNull();
   });
 
   test("the end is compared in whole seconds as a bigint, so a deadline of any size a link carries is compared", async () => {

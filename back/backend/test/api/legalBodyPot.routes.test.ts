@@ -14,9 +14,11 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Address } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
+import { type Grant, type GrantChoices, buildGrant } from "../../src/legalBody/grant";
 import type { LegalBodyOrderDeps } from "../../src/legalBody/orders";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
@@ -31,6 +33,8 @@ import {
   CHAIN_ID,
   recordHuman,
 } from "../helpers/customerCompanyFixtures";
+import { signedChange } from "../helpers/grantChangeFixtures";
+import { A as GRANT_A } from "../helpers/grantFixtures";
 import {
   JWT_SECRET,
   type LegalBodyStores,
@@ -48,6 +52,7 @@ import {
   V3_INPUT,
   fakePotChain,
   fakeRegistry,
+  potAddressOf,
   potBody,
   potDeps,
 } from "../helpers/potFixtures";
@@ -331,6 +336,80 @@ describe("POST and GET /legal-body-orders/:id/pot", () => {
   });
 });
 
+describe("the ceiling under the grant as it stands: the Guardian's narrowing or revocation", () => {
+  /** A Guardian whose key this run makes, so its changes are signed for real. */
+  const keyed = privateKeyToAccount(generatePrivateKey());
+  /** Grant A narrowed: buying capped at 400 in thirty days, so buying, paying and engaging
+   *  contractors total 2,400 where grant A's total 3,000. */
+  const NARROWED: GrantChoices = {
+    ...GRANT_A,
+    acts: {
+      ...GRANT_A.acts,
+      buy: { allowed: true, perAct: 200, per30Days: 400, above: "guardian_signature" },
+    },
+  };
+  const v1 = buildGrant(GRANT_A, { number: 1, version: 1 });
+  const v2 = buildGrant(NARROWED, { number: 1, version: 2 });
+
+  /** A linked body of `keyed` under grant A, whose agent's wallet the registry names as A, and
+   *  the Guardian's session. */
+  async function keyedBody() {
+    const row = potBody(s, {
+      tenant: keyed.address,
+      grant: structuredClone(GRANT_A),
+      nowMs: NOW_MS,
+    });
+    registry.wallets.set(row.agentId as string, A);
+    return { row, token: await sessionOf(keyed) };
+  }
+  /** The note door's body for a pot of `keyed` with a ceiling in whole USDC, its address
+   *  recomputed to match. */
+  const keyedInput = (usdc: bigint) => {
+    const ceilingUnits = usdc * 1_000_000n;
+    return {
+      address: potAddressOf({ guardian: keyed.address, ceilingUnits }),
+      saltNonce: "1",
+      ceilingUnits: ceilingUnits.toString(),
+      agentWallet: A,
+      declarationVersion: "pot-declaration-1",
+    };
+  };
+  /** The Guardian's signed change of `from` into `to` (null: a revocation), written a minute ago. */
+  const changed = (row: LegalBodyRecord, from: Grant, to: Grant | null) =>
+    signedChange(s.grantChanges, row, from, to, {
+      signer: keyed,
+      issuedAt: NOW_S - 90,
+      changedAt: NOW_S - 60,
+    });
+
+  test("a grant the Guardian revoked takes no pot: 409 grant_revoked, before the registry or the chain is read, and nothing is noted", async () => {
+    const { row, token } = await keyedBody();
+    await changed(row, v1, null);
+    const res = await post(makeApp(), row.legalBodyId, keyedInput(50n), token);
+    expect(res).toMatchObject(refused(409, "grant_revoked"));
+    expect(rows()).toEqual([]);
+    expect(registry.getAgentWallet).not.toHaveBeenCalled();
+    expect(chain.port.codeHash).not.toHaveBeenCalled();
+  });
+
+  test("a narrowed grant caps the ceiling by its current version: above the narrowed total is 409 ceiling_above_grant, at it the pot is noted", async () => {
+    const { row, token } = await keyedBody();
+    await changed(row, v1, v2);
+    const app = makeApp();
+    // 2,401 USDC is within the grant as adopted (3,000), and above the grant as narrowed (2,400).
+    expect(await post(app, row.legalBodyId, keyedInput(2_401n), token)).toMatchObject(
+      refused(409, "ceiling_above_grant"),
+    );
+    expect(rows()).toEqual([]);
+    const at = await post(app, row.legalBodyId, keyedInput(2_400n), token);
+    expect(at).toMatchObject({
+      status: 200,
+      body: { onRecord: true, birth: { agentWallet: A, ceilingUnits: "2400000000" } },
+    });
+    expect(rows()).toHaveLength(1);
+  });
+});
+
 describe("POST /legal-body-orders/:id/pot/off-record", () => {
   const offRecordPath = (id: string) => `${potPath(id)}/off-record`;
   const takeOff = async (app: App, id: string, token = guardianToken, body?: string | object) =>
@@ -510,6 +589,7 @@ test("the composition root starts the pot's check without waiting for it, and wi
   expect(built).toMatch(/chain: new SafePotChain\(\{ publicClient, addresses: potTable \}\)/);
   expect(built).toMatch(/chainId: cfg\.chainId,/);
   expect(built).toMatch(/grants: legalBodyOrders\.grants,/);
+  expect(built).toMatch(/grantChanges: legalBodyOrders\.grantChanges,/);
   expect(built).toMatch(/docStore,/);
   expect(built).toMatch(/offered: potGate\.offered,/);
   expect(main).toMatch(/^ {4}legalBodyTreasury,\n(?: {4}\/\/.*\n)* {4}legalBodyPot,$/m);

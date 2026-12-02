@@ -29,7 +29,7 @@ import {
   linkFromWire,
   linkTypedDataWire,
 } from "./link";
-import { assertLinkWithinGrant, readOrderGrant } from "./orderGrant";
+import { assertLinkWithinGrant, readDraftGrant } from "./orderGrant";
 import {
   type LegalBodyOrderDeps,
   type LegalBodyOrderView,
@@ -126,10 +126,11 @@ const FACTORY_ERROR_NAMES: ReadonlySet<string> = new Set(
  * draft of this deployment, created less than 24 hours ago, not revoked, for a company still
  * eligible, whose stored agreement re-verifies and was written on the current text, the agreement
  * of the pair this deployment serves (`deps.texts`), which it may serve, and whose stored grant,
- * when its agreement takes one, reads back as the one that agreement states (`readOrderGrant`). In
- * that order, each its own refusal. Answers the frozen hash, the text id and version the stored
- * manifest states, the ones the adoption signs (`adoption.ts`), so a draft the link would refuse
- * is never adopted, and the grant read back (null for an agreement that takes none).
+ * when its agreement takes one, reads back as the one that agreement states, with no change: a
+ * change needs a created legal body (`readDraftGrant`). In that order, each its own refusal.
+ * Answers the frozen hash, the text id and version the stored manifest states, the ones the
+ * adoption signs (`adoption.ts`), so a draft the link would refuse is never adopted, and the grant
+ * read back (null for an agreement that takes none).
  */
 export function assertOpenDraft(
   deps: LegalBodyOrderDeps,
@@ -153,7 +154,7 @@ export function assertOpenDraft(
   )
     throw refusal("agreement_outdated", 409);
   // A failure has already written its error line, naming the order and a fixed reason.
-  const grant = readOrderGrant(deps, row.legalBodyId, verified);
+  const grant = readDraftGrant(deps, row, verified);
   return {
     hash,
     frozen: { textId: verified.terms.textId, textVersion: verified.terms.textVersion },

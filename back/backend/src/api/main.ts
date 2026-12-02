@@ -101,6 +101,7 @@ import { SqliteAgentRunStore } from "../persistence/agentRunStore";
 import { SqliteApiKeyStore } from "../persistence/apiKeyStore";
 import { SqliteBridgeLegRepository } from "../persistence/bridgeLegRepository";
 import { SqliteChallengeStore } from "../persistence/challengeStore";
+import { SqliteCharterGrantChangeRepository } from "../persistence/charterGrantChangeRepository";
 import { SqliteCharterGrantRepository } from "../persistence/charterGrantRepository";
 import { SqliteCharterPublicationRepository } from "../persistence/charterPublicationRepository";
 import { SqliteCompanyCheckRepository } from "../persistence/companyCheckRepository";
@@ -741,6 +742,9 @@ async function main() {
           // The grants of orders on the Charter, over the same handle the order's transaction
           // writes through, so a grant is written in that transaction.
           grants: new SqliteCharterGrantRepository(db),
+          // The Guardian's narrowings and revocations of those grants, over the same handle: every
+          // reader of a created legal body's grant reads them with its versions.
+          grantChanges: new SqliteCharterGrantChangeRepository(db),
           companies,
           declarations: companyDeclarations,
           checks: companyChecks,
@@ -822,7 +826,7 @@ async function main() {
    * event are one transaction of that store); the agent's key is read from the registry through
    * this process's `ArcAdapter` (`getAgentWallet` on `cfg.identityRegistry`, as the treasury of
    * record reads it); the code of a noted address through the public client; the grant that caps
-   * the ceiling from the orders' grants and the agreements' store.
+   * the ceiling from the orders' grants, their changes and the agreements' store.
    */
   const potTable = potAddresses(cfg.chainId);
   const potGate =
@@ -842,6 +846,7 @@ async function main() {
           chainId: cfg.chainId,
           now: Date.now,
           grants: legalBodyOrders.grants,
+          grantChanges: legalBodyOrders.grantChanges,
           docStore,
           offered: potGate.offered,
         }
@@ -1305,15 +1310,16 @@ async function main() {
 
   /**
    * THE CHARTER IN THE PUBLIC RECORD's dependencies, wherever the statement's are: the statement's
-   * own legal-body store, the grants of orders on the Charter and the first publications of a
-   * Charter, both over the db handle that store writes through, and the file store every agreement
-   * is in. The two public lookups read it for the `charter` block they serve beside a statement,
-   * and the Charter's text route reads it for the text.
+   * own legal-body store, the grants of orders on the Charter, their changes and the first
+   * publications of a Charter, all over the db handle that store writes through, and the file store
+   * every agreement is in. The two public lookups read it for the `charter` block they serve beside
+   * a statement, and the Charter's text route reads it for the text.
    */
   const legalBodyCharter: CharterRecordDeps | undefined = legalBodyStatements
     ? {
         bodies: legalBodyStatements.repo,
         grants: new SqliteCharterGrantRepository(db),
+        grantChanges: new SqliteCharterGrantChangeRepository(db),
         publications: new SqliteCharterPublicationRepository(db),
         docStore,
       }
