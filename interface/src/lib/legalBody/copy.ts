@@ -164,7 +164,7 @@ export const LEGAL_BODY_COPY = {
       verifiedOn: "Verified on {date}",
       checked: "What is checked: a government document and a live photo, matched.",
       kept: "What we keep: the result, the date, the country and type of the document, and your name, encrypted.",
-      never: "What we never see: the document itself, the photo, your date of birth or document number.",
+      never: "What we never keep: the document itself, the photo, your date of birth or document number.",
       policy: "How a person is on record",
       /** The card where the check runs automatically: the guardian starts it here, leaves for the
        *  provider's page, and comes back to the result. The provider and the screener are never

@@ -825,3 +825,12 @@ describe("fillCopy", () => {
     for (const s of noticeStrings) expect(s).not.toMatch(/\{[a-zA-Z]+\}/);
   });
 });
+
+test("the operator card's three lines are the identity email's, and say what is true: the server reads the birth date for the screen, so the line is 'never keep', not 'never see'", () => {
+  const G = LEGAL_BODY_COPY.human.guardianIdentity;
+  expect([G.checked, G.kept, G.never]).toEqual([
+    "What is checked: a government document and a live photo, matched.",
+    "What we keep: the result, the date, the country and type of the document, and your name, encrypted.",
+    "What we never keep: the document itself, the photo, your date of birth or document number.",
+  ]);
+});
