@@ -370,8 +370,10 @@ curl -s $EXPLORER/api/v2/smart-contracts/<legal body> > /dev/null
    The monitor records the factory's version 1 as `legal_body_version_published` at INFO when a
    scan reaches the deploy block. Its first scan starts `MONITOR_LOOKBACK_BLOCKS` (5,000 by
    default) before the head, so a monitor started later than that after the deploy never sees
-   it. Any later `legal_body_version_published` or
-   `legal_body_version_withdrawn` pages (`docs/runbooks/controller-monitoring.md`).
+   it. Neither does a monitor that already runs, its cursor past the deploy block, when the
+   factory joins its watch list: it reads the factory from its cursor on. Any later
+   `legal_body_version_published` or `legal_body_version_withdrawn` pages
+   (`docs/runbooks/controller-monitoring.md`).
 
    A monitor whose scan reaches the deploy block records ten INFO lines for the deploy itself,
    and pages nothing for it: the controller's first admin (`controller_role_granted` and

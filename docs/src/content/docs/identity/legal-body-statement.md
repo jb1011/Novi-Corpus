@@ -3,7 +3,7 @@ title: "Legal-body statements"
 description: "The signed statement about an agent's legal body: how to ask for it and how to verify it."
 section: "minimal-novi"
 register: "technical"
-reviewed: 2026-12-01
+reviewed: 2026-12-02
 network: arc-testnet
 ---
 
@@ -121,7 +121,7 @@ Before it states a `versioned` body, the service reads the body itself at the sa
 | `state` | Meaning |
 |---|---|
 | `waiting` | The body's delay has not passed yet. The upgrade cannot be carried out. |
-| `executable` | The delay has passed, the window is open and the version is not withdrawn: anyone can send the upgrade. The factory still refuses it if the code at the version's address no longer has the hash recorded when the version was published (`VersionCodeChanged`), or if the version's migration does not leave the body on that version (`MigrationNumberMismatch`). |
+| `executable` | The delay has passed, the window is open and the version is not withdrawn: anyone can send the upgrade. The factory still refuses it if the code at the version's address no longer has the hash recorded when the version was published (`VersionCodeChanged`), or if the version's migration does not leave the body on that version (`MigrationNumberMismatch`), or if the migration itself reverts, with its own error. |
 | `lapsed` | The window passed without the upgrade being carried out. It can no longer be, and the guardian must sign again. |
 | `withdrawn` | The version was withdrawn after the upgrade was signed. It can no longer be carried out. |
 

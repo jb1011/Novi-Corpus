@@ -432,8 +432,10 @@ sqlite3 data/monitor.db "SELECT last_scanned_block FROM cursor;"
   `bootVerify` asserts at every API boot). Anything else is treated as a ceremony grant.
 - **Silence is not proof.** If `monitor_scanned` stops appearing, the watcher is not watching:
   `systemctl status legalbody-monitor`. Persistent `monitor_scan_failed` /
-  `monitor_head_read_failed` lines mean the RPC is the problem, not the chain. The heartbeat below
-  turns a frozen cursor into an alert.
+  `monitor_head_read_failed` / `monitor_first_version_read_failed` lines mean the RPC is the
+  problem, not the chain: the last one holds the cursor on a window that holds a legal body's
+  creation until version 1 of its factory can be read. The heartbeat below turns a frozen cursor
+  into an alert.
 
 ## Dead-man's switch
 
@@ -449,7 +451,7 @@ alerts.
 | Check | Fails when |
 |---|---|
 | `/transparency` over the public hostname | the API does not answer, DNS or TLS is broken, or it reports `"legalBodiesAvailable":false` (it cannot read the chain) |
-| Monitor progress | `last_scanned_block` in `monitor.db` has not moved since the previous run. It moves on every tick that reads a window, rate-limited catch-up included, and freezes when the chain head cannot be read. |
+| Monitor progress | `last_scanned_block` in `monitor.db` has not moved since the previous run. It moves on every tick that reads a window, rate-limited catch-up included, and freezes when the chain head cannot be read, or when version 1 of a legal-body factory cannot be read for a window that holds a creation (`monitor_first_version_read_failed`). |
 | Units | `legalbody-api`, `legalbody-monitor` or `litestream` is not active |
 | Disk | the filesystem holding `DATA_DIR` is 90% full or more |
 | Certificate | the public certificate expires within 7 days |
