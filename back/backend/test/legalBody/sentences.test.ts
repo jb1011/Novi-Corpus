@@ -280,6 +280,10 @@ describe("what the sentences say", () => {
     expect(LEGAL_BODY_SENTENCES.pot_take_bad_payee).toBe(
       "A take cannot pay the pot itself, the token's own contract or the allowance feature's contract. Nothing was prepared.",
     );
+    // Said of a NEW pot only: a pot the body declared before is answered as before.
+    expect(LEGAL_BODY_SENTENCES.grant_revoked).toBe(
+      "The Guardian revoked this legal body's grant, so it takes no new pot. Nothing was noted.",
+    );
     const pot = [
       "pot_not_offered",
       "pot_invalid",

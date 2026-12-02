@@ -323,8 +323,9 @@ export function assertPotOffered(deps: Pick<LegalBodyPotDeps, "offered">): void 
  * The grant the body's frozen agreement states as it stands, read back and checked as every door
  * that acts on a grant reads it, every change and its signature included (`readOrderGrant`): its
  * current version, the Guardian's last narrowing or the grant as adopted; null for an agreement
- * that takes none. A grant the Guardian revoked is the refusal `grant_revoked` (409). An agreement
- * or a grant that does not read back is refused (500 `agreement_unreadable`, or
+ * that takes none. A grant the Guardian revoked is the refusal `grant_revoked` (409). The note door
+ * reads it for a new pot only, so a pot the body declared before is answered as before. An
+ * agreement or a grant that does not read back is refused (500 `agreement_unreadable`, or
  * `grant_unreadable`), after one error line: never read as "no grant", which would lift the cap.
  */
 async function grantOfBody(
@@ -410,12 +411,18 @@ function linkedBodyOf(
  *     units: else 400 `pot_invalid`. A declaration of another version, or none: 400
  *     `pot_declaration_required`;
  *  3. the deployment's chain has a pot table: else 409 `pot_chain_unsupported`;
- *  4. Ruling R12: where the body's agreement states a grant, the grant as it stands is read (its
- *     current version, the Guardian's last narrowing or the grant as adopted): a grant the Guardian
- *     revoked takes no pot (409 `grant_revoked`); a grant that allows none of buying, paying and
- *     engaging contractors takes no pot (409 `grant_allows_no_spending`), and the ceiling is at
- *     most the sum of their thirty-day amounts (409 `ceiling_above_grant`). Nothing is done to a pot
- *     already noted: a narrowing or a revocation changes nothing on the chain;
+ *  4. Ruling R12, for a NEW POT only: an address the body has not declared before, in any letter
+ *     case, read from its notes (a database read). Where the body's agreement states a grant, the
+ *     grant as it stands is read (its current version, the Guardian's last narrowing or the grant as
+ *     adopted): a grant the Guardian revoked takes no new pot (409 `grant_revoked`); a grant that
+ *     allows none of buying, paying and engaging contractors takes no pot (409
+ *     `grant_allows_no_spending`), and the ceiling is at most the sum of their thirty-day amounts
+ *     (409 `ceiling_above_grant`). An address the body declared before (a re-post of the note on
+ *     the record, or a put-back) reads no grant and is answered as it was before any narrowing or
+ *     revocation: its ceiling is fixed in its address and was held to the grant when it was first
+ *     noted, and nothing is done to a pot that exists (a narrowing or a revocation changes nothing
+ *     on the chain). Step 5 still recomputes the address from the details sent, so no other
+ *     ceiling passes under an address declared before;
  *  5. the address is the one the server recomputes from the guardian (the body's), the first key,
  *     USDC, the ceiling, the thirty-day period and the salt number, in any letter case: else 409
  *     `pot_address_mismatch`. No chain read before this;
@@ -476,11 +483,17 @@ export async function declarePot(
   const table = potAddresses(deps.chainId);
   if (table === null) throw refusal("pot_chain_unsupported", 409);
 
-  // 4.
-  const cap = potCeilingCapFromGrant((await grantOfBody(deps, row))?.value ?? null);
-  if (cap.kind === "no_spending") throw refusal("grant_allows_no_spending", 409);
-  if (cap.kind === "capped" && taken.ceilingUnits > BigInt(cap.maxUsdc) * USDC_UNIT)
-    throw refusal("ceiling_above_grant", 409);
+  // 4. A NEW POT only. The notes are read from the database, so no chain read comes before step 5.
+  //    Notes are written once, so an address declared now stays declared at every later read.
+  const declaredEarlier = deps.repo
+    .list(id)
+    .some((n) => n.act === "declared" && sameAddress(n.address, taken.address));
+  if (!declaredEarlier) {
+    const cap = potCeilingCapFromGrant((await grantOfBody(deps, row))?.value ?? null);
+    if (cap.kind === "no_spending") throw refusal("grant_allows_no_spending", 409);
+    if (cap.kind === "capped" && taken.ceilingUnits > BigInt(cap.maxUsdc) * USDC_UNIT)
+      throw refusal("ceiling_above_grant", 409);
+  }
 
   // 5.
   const recomputed = predictPotAddress(

@@ -362,13 +362,13 @@ describe("the ceiling under the grant as it stands: the Guardian's narrowing or 
     registry.wallets.set(row.agentId as string, A);
     return { row, token: await sessionOf(keyed) };
   }
-  /** The note door's body for a pot of `keyed` with a ceiling in whole USDC, its address
-   *  recomputed to match. */
-  const keyedInput = (usdc: bigint) => {
+  /** The note door's body for a pot of `keyed` with a ceiling in whole USDC and a salt number (1
+   *  unless told otherwise), its address recomputed to match. */
+  const keyedInput = (usdc: bigint, saltNonce = 1n) => {
     const ceilingUnits = usdc * 1_000_000n;
     return {
-      address: potAddressOf({ guardian: keyed.address, ceilingUnits }),
-      saltNonce: "1",
+      address: potAddressOf({ guardian: keyed.address, ceilingUnits, saltNonce }),
+      saltNonce: saltNonce.toString(),
       ceilingUnits: ceilingUnits.toString(),
       agentWallet: A,
       declarationVersion: "pot-declaration-1",
@@ -407,6 +407,80 @@ describe("the ceiling under the grant as it stands: the Guardian's narrowing or 
       body: { onRecord: true, birth: { agentWallet: A, ceilingUnits: "2400000000" } },
     });
     expect(rows()).toHaveLength(1);
+  });
+
+  /** The off-record door, for the body's pot. */
+  const takeOff = async (app: App, id: string, token: string) =>
+    answerOf(await call(app, "POST", `${potPath(id)}/off-record`, token));
+
+  test("after a revocation, the pot already noted is answered as before: a re-post answers its note and writes nothing, a pot taken off the record is put back; a NEW pot is 409 grant_revoked", async () => {
+    const { row, token } = await keyedBody();
+    const app = makeApp();
+    const noted = await post(app, row.legalBodyId, keyedInput(50n), token);
+    expect(noted).toMatchObject({ status: 200, body: { onRecord: true } });
+    await changed(row, v1, null);
+    registry.getAgentWallet.mockClear();
+
+    // A retry of the note on the record: the note is answered, and nothing is written.
+    expect(await post(app, row.legalBodyId, keyedInput(50n), token)).toMatchObject({
+      status: 200,
+      body: noted.body,
+    });
+    expect(rows()).toHaveLength(1);
+    // Taken off the record, then put back: the address the body declared before.
+    expect(await takeOff(app, row.legalBodyId, token)).toMatchObject({
+      status: 200,
+      body: { address: noted.body.address, onRecord: false },
+    });
+    expect(await post(app, row.legalBodyId, keyedInput(50n), token)).toMatchObject({
+      status: 200,
+      body: { address: noted.body.address, onRecord: true },
+    });
+    expect(rows()).toHaveLength(3);
+    expect(registry.getAgentWallet).not.toHaveBeenCalled();
+    // Any other address is a new pot, and a revoked grant takes none.
+    expect(await post(app, row.legalBodyId, keyedInput(50n, 2n), token)).toMatchObject(
+      refused(409, "grant_revoked"),
+    );
+    expect(rows()).toHaveLength(3);
+    expect(chain.port.codeHash).not.toHaveBeenCalled();
+  });
+
+  test("after a narrowing below its ceiling, the pot already noted is answered as before: a re-post and a put-back; a NEW pot above the narrowed total is 409 ceiling_above_grant", async () => {
+    const { row, token } = await keyedBody();
+    const app = makeApp();
+    // 3,000 USDC: the whole of the grant as adopted, above the grant as narrowed (2,400).
+    const noted = await post(app, row.legalBodyId, keyedInput(3_000n), token);
+    expect(noted).toMatchObject({
+      status: 200,
+      body: { onRecord: true, birth: { ceilingUnits: "3000000000" } },
+    });
+    await changed(row, v1, v2);
+
+    expect(await post(app, row.legalBodyId, keyedInput(3_000n), token)).toMatchObject({
+      status: 200,
+      body: noted.body,
+    });
+    expect(rows()).toHaveLength(1);
+    expect(await takeOff(app, row.legalBodyId, token)).toMatchObject({
+      status: 200,
+      body: { onRecord: false },
+    });
+    expect(await post(app, row.legalBodyId, keyedInput(3_000n), token)).toMatchObject({
+      status: 200,
+      body: {
+        address: noted.body.address,
+        onRecord: true,
+        birth: { ceilingUnits: "3000000000" },
+      },
+    });
+    expect(rows()).toHaveLength(3);
+    // Any other address is a new pot, held to the grant as it stands.
+    expect(await post(app, row.legalBodyId, keyedInput(2_401n, 2n), token)).toMatchObject(
+      refused(409, "ceiling_above_grant"),
+    );
+    expect(rows()).toHaveLength(3);
+    expect(chain.port.codeHash).not.toHaveBeenCalled();
   });
 });
 
