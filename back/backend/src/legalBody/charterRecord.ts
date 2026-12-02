@@ -6,8 +6,10 @@ import type { DocumentStore } from "../persistence/documentStore";
 import type { LegalBodyRepository } from "../persistence/legalBodyRepository";
 import { agreementNotice, readVerifiedAgreement } from "./agreement";
 import {
+  GRANT_LINES,
   type Grant,
   type GrantChoices,
+  type GrantLine,
   SCHEDULE_A_DECLARED_SENTENCE,
   grantLastDayStartsAt,
 } from "./grant";
@@ -48,24 +50,9 @@ import { agreementTextOfVersion } from "./texts/sets";
  * text.
  */
 
-/** The lines of a grant, each a limit the record labels: the seven kinds of act, the four acts
- *  of the Charter's section 5.6, the counterparties and the end. In this order. */
-export const GRANT_LINES = [
-  "acts.provideServices",
-  "acts.acceptEngagement",
-  "acts.issueInvoice",
-  "acts.receivePayment",
-  "acts.buy",
-  "acts.pay",
-  "acts.engageContractor",
-  "heavyActs.employ",
-  "heavyActs.borrow",
-  "heavyActs.guarantee",
-  "heavyActs.transferProperty",
-  "counterparties",
-  "endsOn",
-] as const;
-export type GrantLine = (typeof GRANT_LINES)[number];
+/** The lines of a grant, each a limit the record labels. They live in `grant.ts`, and are
+ *  exported here as well, where the record first named them. */
+export { GRANT_LINES, type GrantLine } from "./grant";
 /** How a line is held. One value today: nothing of Novi Corpus's stops the agent. */
 export type GrantLimitLabel = "declared";
 

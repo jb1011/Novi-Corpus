@@ -79,6 +79,26 @@ export const GRANT_HEAVY_ACTS = ["employ", "borrow", "guarantee", "transferPrope
 export type GrantActKind = (typeof GRANT_ACT_KINDS)[number];
 export type GrantHeavyAct = (typeof GRANT_HEAVY_ACTS)[number];
 
+/** The thirteen lines of a grant: the seven kinds of act, the four acts of the Charter's section
+ *  5.6, the counterparties and the end. In this order. The record labels each one as a limit, and
+ *  two sets of choices are compared line by line (`grantNarrowing.ts`). */
+export const GRANT_LINES = [
+  "acts.provideServices",
+  "acts.acceptEngagement",
+  "acts.issueInvoice",
+  "acts.receivePayment",
+  "acts.buy",
+  "acts.pay",
+  "acts.engageContractor",
+  "heavyActs.employ",
+  "heavyActs.borrow",
+  "heavyActs.guarantee",
+  "heavyActs.transferProperty",
+  "counterparties",
+  "endsOn",
+] as const;
+export type GrantLine = (typeof GRANT_LINES)[number];
+
 const ROOT_KEYS = ["acts", "heavyActs", "counterparties", "endsOn"] as const;
 const ACT_SETTING_KEYS = ["allowed", "perAct", "above"] as const;
 const SPEND_SETTING_KEYS = ["allowed", "perAct", "per30Days", "above"] as const;
