@@ -72,12 +72,16 @@ export type PublishedGrantState = "in_force" | "standing_not_active" | "ended" |
 /**
  * A change of a grant the Guardian signed, as the block shows it: `signature` over `signedDigest`
  * recovers to `guardian`, the Guardian Wallet. `signedDigest` is the EIP-712 digest of the message
- * of its kind (`grantChange.ts`), which names the legal body, its order, the grant, the version
- * changed and its digest, the version a narrowing makes and its digest, the Guardian and
- * `issuedAt`.
+ * of its kind (`grantChange.ts`), and every value that message names is in the public answer: the
+ * words (`statement`), the legal body's contract, chain and factory (the signed statement), its
+ * public id (the lookup), the grant, the version changed and its digest and the version a
+ * narrowing makes and its digest (this block's versions), the Guardian and `issuedAt` (here). So
+ * anyone can rebuild the message, hash it to `signedDigest`, and recover the Guardian from it.
  */
 export interface PublishedGrantChange {
   kind: GrantChangeKind;
+  /** The words the Guardian signed, as stored with the change. */
+  statement: string;
   /** Unix seconds: when the change was written, and took effect. */
   at: number;
   /** Unix seconds: when the message the Guardian signed was issued. */
@@ -263,6 +267,7 @@ function declaredLimits(): Record<GrantLine, GrantLimitLabel> {
 function publishedChange(change: CharterGrantChangeRow): PublishedGrantChange {
   return {
     kind: change.kind,
+    statement: change.statement,
     at: change.changedAt,
     issuedAt: change.issuedAt,
     guardian: getAddress(change.guardian),

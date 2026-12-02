@@ -386,7 +386,8 @@ describe("a narrowing, end to end", () => {
     const v2 = at(Y, 2);
     const message = buildGrantNarrowingMessage({
       legalBody: row.bodyAddress as Address,
-      orderId: id,
+      // The legal body's public id, as both public lookups serve it: never its row's id.
+      publicId: row.publicId,
       grantNumber: 1,
       fromVersion: 1,
       fromDigest: v1.digest,
@@ -402,6 +403,9 @@ describe("a narrowing, end to end", () => {
       narrower: ["counterparties"],
     });
     expect(served.body.typedData.message.statement).toBe(GRANT_CHANGE_STATEMENTS.narrowed);
+    // The legal body is named by its public id; its row's id is in nothing the Guardian signs.
+    expect(served.body.typedData.message.publicId).toBe(row.publicId);
+    expect(JSON.stringify(served.body.typedData)).not.toContain(id);
     expect(snapshot()).toEqual(before);
 
     const signature = (await keyed.signTypedData(served.body.typedData)) as Hex;
@@ -503,7 +507,8 @@ describe("a revocation, end to end", () => {
     expect(Object.keys(served.body).sort()).toEqual(["from", "issuedAt", "typedData"]);
     const message = buildGrantRevocationMessage({
       legalBody: row.bodyAddress as Address,
-      orderId: id,
+      // The legal body's public id, as both public lookups serve it: never its row's id.
+      publicId: row.publicId,
       grantNumber: 1,
       fromVersion: 1,
       fromDigest: v1.digest,
@@ -516,6 +521,9 @@ describe("a revocation, end to end", () => {
       from: toGrantView(v1),
     });
     expect(served.body.typedData.message.statement).toBe(GRANT_CHANGE_STATEMENTS.revoked);
+    // The legal body is named by its public id; its row's id is in nothing the Guardian signs.
+    expect(served.body.typedData.message.publicId).toBe(row.publicId);
+    expect(JSON.stringify(served.body.typedData)).not.toContain(id);
     expect(snapshot()).toEqual(before);
 
     const signature = (await keyed.signTypedData(served.body.typedData)) as Hex;

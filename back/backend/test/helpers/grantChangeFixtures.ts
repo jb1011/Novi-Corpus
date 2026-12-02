@@ -43,7 +43,7 @@ export async function signedChange(
     throw new Error(`signedChange: no legal body was created for ${body.legalBodyId}`);
   const subject = {
     legalBody: body.bodyAddress,
-    orderId: body.legalBodyId,
+    publicId: body.publicId,
     grantNumber: from.value.number,
     fromVersion: from.value.version,
     fromDigest: from.digest,

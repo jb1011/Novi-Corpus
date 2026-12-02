@@ -14,11 +14,14 @@ import { GRANT_CHANGE_STATEMENTS } from "./texts/grantChangeStatement";
  * Two EIP-712 types under one domain of their own, modelled on the adoption's (`adoption.ts`): the
  * domain names the chain and the deployment's legal-body factory, so a change signed for one
  * deployment is worth nothing on another. No contract reads these signatures. `GrantNarrowing`
- * names the words of a narrowing, the legal body's contract, the order, the grant, the version it
- * narrows and that version's digest, the version it makes (always the next one) and its digest,
- * the Guardian and the time the message was issued. `GrantRevocation` names the same but the version
- * made. The words are fixed for each kind (`texts/grantChangeStatement.ts`), and the message is
- * built by the server from the legal body's row and its stored grant, never taken from the client.
+ * names the words of a narrowing, the legal body's contract and its public id, the grant, the
+ * version it narrows and that version's digest, the version it makes (always the next one) and its
+ * digest, the Guardian and the time the message was issued. `GrantRevocation` names the same but
+ * the version made. The words are fixed for each kind (`texts/grantChangeStatement.ts`), and the
+ * message is built by the server from the legal body's row and its stored grant, never taken from
+ * the client. Every value it names is in the public record (the lookups serve the public id, the
+ * statement the contract, the chain and the factory, the Charter block the rest), so anyone can
+ * rebuild it and check the signature; nothing internal to this server is signed.
  *
  * The wallet shows digests, not the grant's words: the message door serves the two Schedule A
  * texts beside it, and the record publishes the new canonical form, from which anyone recomputes
@@ -46,7 +49,7 @@ export const GRANT_CHANGE_MAX_AHEAD_SECONDS = 60;
 export const GRANT_NARROWING_FIELDS = [
   { name: "statement", type: "string" },
   { name: "legalBody", type: "address" },
-  { name: "orderId", type: "string" },
+  { name: "publicId", type: "string" },
   { name: "grantNumber", type: "uint256" },
   { name: "fromVersion", type: "uint256" },
   { name: "fromDigest", type: "bytes32" },
@@ -61,7 +64,7 @@ export const GRANT_NARROWING_FIELDS = [
 export const GRANT_REVOCATION_FIELDS = [
   { name: "statement", type: "string" },
   { name: "legalBody", type: "address" },
-  { name: "orderId", type: "string" },
+  { name: "publicId", type: "string" },
   { name: "grantNumber", type: "uint256" },
   { name: "fromVersion", type: "uint256" },
   { name: "fromDigest", type: "bytes32" },
@@ -73,7 +76,7 @@ export const GRANT_REVOCATION_FIELDS = [
  *  made under included. */
 export type GrantChangeBody = Pick<
   LegalBodyRecord,
-  "legalBodyId" | "guardian" | "chainId" | "factory" | "bodyAddress"
+  "legalBodyId" | "publicId" | "guardian" | "chainId" | "factory" | "bodyAddress"
 >;
 
 /** What a message of either kind names but its words, its time and the version a narrowing makes:
@@ -81,8 +84,8 @@ export type GrantChangeBody = Pick<
 export interface GrantChangeSubject {
   /** The legal body's contract: its row's `bodyAddress`. */
   legalBody: Address;
-  /** The order's id: the legal body's row's `legalBodyId`, as the adoption names it. */
-  orderId: string;
+  /** The legal body's public id: its row's `publicId`, as both public lookups serve it. */
+  publicId: string;
   grantNumber: number;
   /** The version changed: the grant's latest. */
   fromVersion: number;
@@ -98,7 +101,7 @@ export interface GrantNarrowingMessage {
   statement: string;
   /** Checksummed. */
   legalBody: Address;
-  orderId: string;
+  publicId: string;
   grantNumber: number;
   fromVersion: number;
   /** Lower-case. */
@@ -119,7 +122,7 @@ export interface GrantRevocationMessage {
   statement: string;
   /** Checksummed. */
   legalBody: Address;
-  orderId: string;
+  publicId: string;
   grantNumber: number;
   fromVersion: number;
   /** Lower-case. */
@@ -156,7 +159,7 @@ export type GrantChangeTypedDataWire =
       message: {
         statement: string;
         legalBody: Address;
-        orderId: string;
+        publicId: string;
         grantNumber: number;
         fromVersion: number;
         fromDigest: Hex;
@@ -176,7 +179,7 @@ export type GrantChangeTypedDataWire =
       message: {
         statement: string;
         legalBody: Address;
-        orderId: string;
+        publicId: string;
         grantNumber: number;
         fromVersion: number;
         fromDigest: Hex;
@@ -203,7 +206,7 @@ export function buildGrantNarrowingMessage(
     kind: "narrowed",
     statement: GRANT_CHANGE_STATEMENTS.narrowed,
     legalBody: getAddress(input.legalBody),
-    orderId: input.orderId,
+    publicId: input.publicId,
     grantNumber: input.grantNumber,
     fromVersion: input.fromVersion,
     fromDigest: input.fromDigest.toLowerCase() as Hex,
@@ -223,7 +226,7 @@ export function buildGrantRevocationMessage(
     kind: "revoked",
     statement: GRANT_CHANGE_STATEMENTS.revoked,
     legalBody: getAddress(input.legalBody),
-    orderId: input.orderId,
+    publicId: input.publicId,
     grantNumber: input.grantNumber,
     fromVersion: input.fromVersion,
     fromDigest: input.fromDigest.toLowerCase() as Hex,
@@ -242,7 +245,7 @@ export function grantChangeTypedDataWire(
   const head = {
     statement: m.statement,
     legalBody: m.legalBody,
-    orderId: m.orderId,
+    publicId: m.publicId,
     grantNumber: m.grantNumber,
     fromVersion: m.fromVersion,
     fromDigest: m.fromDigest,
@@ -277,7 +280,7 @@ export function grantChangeDigest(chainId: number, factory: Address, m: GrantCha
   const head = {
     statement: m.statement,
     legalBody: m.legalBody,
-    orderId: m.orderId,
+    publicId: m.publicId,
     grantNumber: BigInt(m.grantNumber),
     fromVersion: BigInt(m.fromVersion),
     fromDigest: m.fromDigest,
@@ -310,7 +313,8 @@ const CANONICAL_DECIMAL = /^(?:0|[1-9][0-9]{0,77})$/;
  * Checks a signed narrowing (a `toDigest`) or revocation (null) of `subject`'s grant, posted to a
  * door. It never takes a message from the client: it builds the message from the subject the server
  * read and the time posted, and checks the signature over THAT, so a signature over any other kind,
- * legal body, order, grant, version, digest, Guardian, time, chain or factory fails. In this order:
+ * legal body, public id, grant, version, digest, Guardian, time, chain or factory fails. In this
+ * order:
  *  - `grant_change_not_valid` (400): the subject's Guardian is not the tenant; or `issuedAt` is
  *    not a whole number of seconds in canonical decimal;
  *  - `grant_change_expired` (400): `issuedAt` is more than `maxAgeSec` seconds before `nowSec`, or
@@ -366,11 +370,11 @@ export async function verifyGrantChange(input: {
 
 /**
  * The message a stored change was signed as, rebuilt from its row and the body it belongs to: the
- * legal body's contract, the order and the Guardian from the body; the grant, the versions, the
- * digests and the time from the row; the words of the row's kind, never the row's own. Null when
- * the two make no message: a body not created, a row of another order or that names another
- * Guardian, a narrowing with no digest of a version made or a revocation with one, or a value that
- * is not of its type. Never throws.
+ * legal body's contract, its public id and the Guardian from the body; the grant, the versions,
+ * the digests and the time from the row; the words of the row's kind, never the row's own. Null
+ * when the two make no message: a body not created, a row of another legal body (by its row's id)
+ * or that names another Guardian, a narrowing with no digest of a version made or a revocation with
+ * one, or a value that is not of its type. Never throws.
  */
 export function storedGrantChangeMessage(
   row: CharterGrantChangeRow,
@@ -386,7 +390,7 @@ export function storedGrantChangeMessage(
       return null;
     const subject: GrantChangeSubject = {
       legalBody: body.bodyAddress,
-      orderId: body.legalBodyId,
+      publicId: body.publicId,
       grantNumber: row.grantNumber,
       fromVersion: row.fromVersion,
       fromDigest: row.fromDigest,

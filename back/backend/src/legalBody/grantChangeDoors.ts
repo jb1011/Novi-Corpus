@@ -219,12 +219,12 @@ function narrowedGrant(
 }
 
 /** What a change of `version` of the body's grant names but its time and the version it makes:
- *  the legal body's contract, the order and the Guardian from the row, the grant, the version and
- *  its digest from the stored version. */
+ *  the legal body's contract, its public id and the Guardian from the row, the grant, the version
+ *  and its digest from the stored version. */
 function subjectOf(body: CreatedBody, version: StoredGrantVersion): GrantChangeSubject {
   return {
     legalBody: body.bodyAddress,
-    orderId: body.legalBodyId,
+    publicId: body.publicId,
     grantNumber: version.row.number,
     fromVersion: version.row.version,
     fromDigest: version.row.digest,
@@ -455,7 +455,8 @@ async function verifiedChange(
  * (which the signature's window is checked at). A change takes effect the second it is written, and
  * the public lookups replay an answer only if it was made in a later second than the body's last
  * change: with a time read before the door's waits, an answer made in between would be replayed
- * without the change.
+ * without the change. That rule holds with one API process, as the box runs (`replayable`,
+ * routes/legalBodies.ts, says what a second process would need).
  */
 function writeTime(deps: LegalBodyOrderDeps): number {
   return Math.floor((deps.now ?? Date.now)() / 1000);

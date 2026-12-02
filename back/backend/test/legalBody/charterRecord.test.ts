@@ -11,6 +11,7 @@
 import {
   type Address,
   getAddress,
+  hashTypedData,
   keccak256,
   recoverAddress,
   stringToBytes,
@@ -24,6 +25,8 @@ import {
   type CharterRecordDeps,
   GRANT_LINES,
   type PublishedCharterText,
+  type PublishedGrant,
+  type PublishedGrantVersion,
   charterOfStatement,
 } from "../../src/legalBody/charterRecord";
 import {
@@ -35,9 +38,12 @@ import {
   buildGrant,
 } from "../../src/legalBody/grant";
 import {
-  buildGrantNarrowingMessage,
-  buildGrantRevocationMessage,
-  grantChangeDigest,
+  GRANT_CHANGE_DOMAIN_NAME,
+  GRANT_CHANGE_DOMAIN_VERSION,
+  GRANT_NARROWING_FIELDS,
+  GRANT_NARROWING_PRIMARY_TYPE,
+  GRANT_REVOCATION_FIELDS,
+  GRANT_REVOCATION_PRIMARY_TYPE,
 } from "../../src/legalBody/grantChange";
 import { STANDINGS } from "../../src/legalBody/standing";
 import {
@@ -56,12 +62,7 @@ import {
   octoberBody,
   recordDeps,
 } from "../helpers/charterRecordFixtures";
-import {
-  ANVIL_ACCOUNT_2,
-  ANVIL_ACCOUNT_3,
-  CHAIN_ID,
-  FACTORY,
-} from "../helpers/customerCompanyFixtures";
+import { ANVIL_ACCOUNT_2, ANVIL_ACCOUNT_3 } from "../helpers/customerCompanyFixtures";
 import { signedChange } from "../helpers/grantChangeFixtures";
 import { A, B } from "../helpers/grantFixtures";
 import { H } from "../helpers/legalBodyFixtures";
@@ -957,12 +958,85 @@ describe("14. the grant as it stands: the Guardian's narrowings and revocation",
   /** A stored change as the block shows it. */
   const shown = (c: CharterGrantChangeRow) => ({
     kind: c.kind,
+    statement: c.statement,
     at: c.changedAt,
     issuedAt: c.issuedAt,
     guardian: getAddress(c.guardian),
     signedDigest: c.signedDigest,
     signature: c.signature,
   });
+
+  /**
+   * A counterparty's check of every change of `g`, from the public answer ALONE: the block's
+   * versions, digests and changes (kind, words, time issued, Guardian, signed digest, signature),
+   * the lookup's public id, and the legal body, chain and factory the statement signs. No internal
+   * id, and none of this server's code but the published type definitions. Each change's message is
+   * rebuilt and hashed to its `signedDigest`, and its signature recovers to its `guardian`. Answers
+   * the Guardians recovered, the narrowings oldest first, then the revocation.
+   */
+  async function checkedFromThePublicAnswer(out: Signed, g: PublishedGrant): Promise<Address[]> {
+    const m = out.statement.message;
+    const domain = {
+      name: GRANT_CHANGE_DOMAIN_NAME,
+      version: GRANT_CHANGE_DOMAIN_VERSION,
+      chainId: Number(m.chainId),
+      verifyingContract: m.factory,
+    };
+    const named = { legalBody: m.legalBody, publicId: out.publicId, grantNumber: BigInt(g.number) };
+    const versions: Pick<PublishedGrantVersion, "version" | "digest" | "change">[] = [
+      ...g.history,
+      g,
+    ];
+    const signers: Address[] = [];
+    for (let i = 1; i < versions.length; i += 1) {
+      const from = versions[i - 1];
+      const to = versions[i];
+      const change = to?.change;
+      if (from === undefined || to === undefined || change == null) throw new Error("no change");
+      expect(change.kind).toBe("narrowed");
+      const digest = hashTypedData({
+        domain,
+        types: { GrantNarrowing: GRANT_NARROWING_FIELDS },
+        primaryType: GRANT_NARROWING_PRIMARY_TYPE,
+        message: {
+          statement: change.statement,
+          ...named,
+          fromVersion: BigInt(from.version),
+          fromDigest: from.digest,
+          toVersion: BigInt(to.version),
+          toDigest: to.digest,
+          guardian: change.guardian,
+          issuedAt: BigInt(change.issuedAt),
+        },
+      });
+      expect(digest).toBe(change.signedDigest);
+      const signer = await recoverAddress({ hash: digest, signature: change.signature });
+      expect(signer).toBe(change.guardian);
+      signers.push(signer);
+    }
+    const revocation = g.revocation;
+    if (revocation !== null) {
+      expect(revocation.kind).toBe("revoked");
+      const digest = hashTypedData({
+        domain,
+        types: { GrantRevocation: GRANT_REVOCATION_FIELDS },
+        primaryType: GRANT_REVOCATION_PRIMARY_TYPE,
+        message: {
+          statement: revocation.statement,
+          ...named,
+          fromVersion: BigInt(g.version),
+          fromDigest: g.digest,
+          guardian: revocation.guardian,
+          issuedAt: BigInt(revocation.issuedAt),
+        },
+      });
+      expect(digest).toBe(revocation.signedDigest);
+      const signer = await recoverAddress({ hash: digest, signature: revocation.signature });
+      expect(signer).toBe(revocation.guardian);
+      signers.push(signer);
+    }
+    return signers;
+  }
 
   /** The one grant of a published block. */
   async function grantOf(out: Signed) {
@@ -1027,6 +1101,7 @@ describe("14. the grant as it stands: the Guardian's narrowings and revocation",
     ]);
     expect(Object.keys(g.change ?? {})).toEqual([
       "kind",
+      "statement",
       "at",
       "issuedAt",
       "guardian",
@@ -1035,31 +1110,20 @@ describe("14. the grant as it stands: the Guardian's narrowings and revocation",
     ]);
     expect(g.scheduleA).toContain("Grant 1, version 2.");
 
-    // How a reader checks the change: each canonical hashes to its digest; the message rebuilt from
-    // the two versions, the change and the statement hashes to the signed digest; the signature
-    // over it recovers to the Guardian Wallet. (The order's id, which the message names, is the
-    // row's.)
+    // How a counterparty checks the change, from the public answer alone: each canonical hashes to
+    // its digest; the message rebuilt from the block, the lookup's public id and the statement's
+    // facts hashes to the signed digest; the signature over it recovers to the Guardian, the wallet
+    // the adopted text names (the text the statement signs through its manifest hash).
     for (const version of [g, ...g.history])
       expect(keccak256(stringToBytes(version.canonical))).toBe(version.digest);
-    if (g.change === null || earlier === undefined) throw new Error("no change");
-    const message = buildGrantNarrowingMessage({
-      legalBody: out.statement.message.legalBody,
-      orderId: row.legalBodyId,
-      grantNumber: g.number,
-      fromVersion: earlier.version,
-      fromDigest: earlier.digest,
-      toDigest: g.digest,
-      guardian: g.change.guardian,
-      issuedAt: BigInt(g.change.issuedAt),
-    });
-    expect(grantChangeDigest(CHAIN_ID, FACTORY, message)).toBe(g.change.signedDigest);
-    expect(
-      await recoverAddress({ hash: g.change.signedDigest, signature: g.change.signature }),
-    ).toBe(TENANT);
-    expect(g.change.guardian).toBe(TENANT);
+    expect(g.change?.statement).toBe(narrowing.statement);
+    expect(await checkedFromThePublicAnswer(out, g)).toEqual([TENANT]);
+    const { block, text } = await charterOf(out);
+    expect(text?.termsDoc.toLowerCase()).toContain(`the wallet ${TENANT.toLowerCase()}`);
+    // The row's id is in nothing the record serves.
+    expect(JSON.stringify([block, text])).not.toContain(row.legalBodyId);
 
     // The text door serves the adopted text, with the sentence that says so.
-    const { text } = await charterOf(out);
     expect(text?.grantNote).toBe(CHARTER_RECORD_NOTES.textAsAdopted);
     expect(text?.termsDoc).toContain(v1.scheduleA);
     expect(text?.termsDoc).not.toContain(v2.scheduleA);
@@ -1105,6 +1169,10 @@ describe("14. the grant as it stands: the Guardian's narrowings and revocation",
       },
     ]);
     expect([g.state, g.revokedAt, g.revocation]).toEqual(["in_force", null, null]);
+    expect(await checkedFromThePublicAnswer(await stated(at(CLOCK_MS + HOUR_MS)), g)).toEqual([
+      TENANT,
+      TENANT,
+    ]);
   });
 
   test("after a revocation: revoked, from the time it was written, with the Guardian's signature and the sentence", async () => {
@@ -1131,17 +1199,8 @@ describe("14. the grant as it stands: the Guardian's narrowings and revocation",
     expect(g.revocation?.kind).toBe("revoked");
     expect(g.history.map((h) => [h.version, h.until])).toEqual([[1, CLOCK_S + 600]]);
 
-    // The revocation checks as a narrowing does, over its own message.
-    const message = buildGrantRevocationMessage({
-      legalBody: out.statement.message.legalBody,
-      orderId: row.legalBodyId,
-      grantNumber: 1,
-      fromVersion: g.version,
-      fromDigest: g.digest,
-      guardian: TENANT,
-      issuedAt: BigInt(revocation.issuedAt),
-    });
-    expect(grantChangeDigest(CHAIN_ID, FACTORY, message)).toBe(g.revocation?.signedDigest);
+    // The revocation checks as a narrowing does, over its own message, from the public answer.
+    expect(await checkedFromThePublicAnswer(out, g)).toEqual([TENANT, TENANT]);
 
     const { text } = await charterOf(out);
     expect(text?.grantNote).toBe(CHARTER_RECORD_NOTES.textAsAdopted);

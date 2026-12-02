@@ -118,9 +118,10 @@ import {
  * A change of a grant shows at once, as on the lookup by address and by the same two rules: the
  * memo replays an answer about a legal body only when the body has no change of its grant, or the
  * answer was made in a later second than its last change (`replayable`, one database read on each
- * hit, whose failure is the same 503); and an answer whose `charter` block reads `published`,
- * `not_published` or `unavailable` is sent `no-store`, replayed or not (`lookupCacheControl`).
- * Every other definitive answer keeps `public, max-age=15`.
+ * hit, whose failure is the same 503; the rule holds with one API process, as the box runs, and
+ * its comment says what a second would need); and an answer whose `charter` block reads
+ * `published`, `not_published` or `unavailable` is sent `no-store`, replayed or not
+ * (`lookupCacheControl`). Every other definitive answer keeps `public, max-age=15`.
  */
 
 /** The read rows the route may write, for all callers together: 600 at once, then 1 a second. */

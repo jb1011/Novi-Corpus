@@ -79,8 +79,10 @@ type Signer = typeof guardian;
 /** The server's clock in these tests, in unix seconds, and the deployment's greatest age. */
 const NOW = 1_800_000_000;
 const MAX_AGE = 600;
-/** An order id of the right shape, another one, and another legal body's contract. */
-const ORDER = "lb_00000000-0000-4000-8000-000000000001";
+/** A legal body's public id of the right shape, another one, another legal body's row id, and
+ *  another legal body's contract. */
+const PUBLIC_ID = "00000000-0000-4000-8000-0000000000a1";
+const OTHER_PUBLIC_ID = "00000000-0000-4000-8000-0000000000a2";
 const OTHER_ORDER = "lb_00000000-0000-4000-8000-000000000002";
 const OTHER_BODY = getAddress("0x00000000000000000000000000000000000b0d1f");
 
@@ -97,7 +99,7 @@ const asReceived = (wire: object) => JSON.parse(JSON.stringify(wire));
 /** Version 1 of grant 1 of the test's legal body, changed by the Guardian. */
 const subjectOf = (over: Partial<GrantChangeSubject> = {}): GrantChangeSubject => ({
   legalBody: BODY,
-  orderId: ORDER,
+  publicId: PUBLIC_ID,
   grantNumber: 1,
   fromVersion: 1,
   fromDigest: v1.digest,
@@ -199,9 +201,9 @@ describe("the words", () => {
 describe("the typed data", () => {
   /** The type strings, as design 3.3 states the two messages field by field. */
   const NARROWING_TYPE =
-    "GrantNarrowing(string statement,address legalBody,string orderId,uint256 grantNumber,uint256 fromVersion,bytes32 fromDigest,uint256 toVersion,bytes32 toDigest,address guardian,uint256 issuedAt)";
+    "GrantNarrowing(string statement,address legalBody,string publicId,uint256 grantNumber,uint256 fromVersion,bytes32 fromDigest,uint256 toVersion,bytes32 toDigest,address guardian,uint256 issuedAt)";
   const REVOCATION_TYPE =
-    "GrantRevocation(string statement,address legalBody,string orderId,uint256 grantNumber,uint256 fromVersion,bytes32 fromDigest,address guardian,uint256 issuedAt)";
+    "GrantRevocation(string statement,address legalBody,string publicId,uint256 grantNumber,uint256 fromVersion,bytes32 fromDigest,address guardian,uint256 issuedAt)";
   const DOMAIN_TYPE =
     "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)";
   const word = (s: string) => keccak256(toHex(s));
@@ -245,7 +247,7 @@ describe("the typed data", () => {
                 word(NARROWING_TYPE),
                 word(m.statement),
                 m.legalBody,
-                word(m.orderId),
+                word(m.publicId),
                 BigInt(m.grantNumber),
                 BigInt(m.fromVersion),
                 m.fromDigest,
@@ -263,7 +265,7 @@ describe("the typed data", () => {
                 word(REVOCATION_TYPE),
                 word(m.statement),
                 m.legalBody,
-                word(m.orderId),
+                word(m.publicId),
                 BigInt(m.grantNumber),
                 BigInt(m.fromVersion),
                 m.fromDigest,
@@ -295,7 +297,7 @@ describe("the typed data", () => {
     expect(GRANT_NARROWING_FIELDS).toEqual([
       { name: "statement", type: "string" },
       { name: "legalBody", type: "address" },
-      { name: "orderId", type: "string" },
+      { name: "publicId", type: "string" },
       { name: "grantNumber", type: "uint256" },
       { name: "fromVersion", type: "uint256" },
       { name: "fromDigest", type: "bytes32" },
@@ -307,7 +309,7 @@ describe("the typed data", () => {
     expect(GRANT_REVOCATION_FIELDS).toEqual([
       { name: "statement", type: "string" },
       { name: "legalBody", type: "address" },
-      { name: "orderId", type: "string" },
+      { name: "publicId", type: "string" },
       { name: "grantNumber", type: "uint256" },
       { name: "fromVersion", type: "uint256" },
       { name: "fromDigest", type: "bytes32" },
@@ -316,7 +318,7 @@ describe("the typed data", () => {
     ]);
   });
 
-  test("a narrowing message: its words, the body, the order, the grant, the version it changes and the next, the Guardian, the time", () => {
+  test("a narrowing message: its words, the body, its public id, the grant, the version it changes and the next, the Guardian, the time", () => {
     const lower = {
       legalBody: BODY.toLowerCase() as Address,
       guardian: guardian.address.toLowerCase() as Address,
@@ -331,7 +333,7 @@ describe("the typed data", () => {
       kind: "narrowed",
       statement: GRANT_NARROWING_STATEMENT_2026_12_DRAFT_1,
       legalBody: BODY,
-      orderId: ORDER,
+      publicId: PUBLIC_ID,
       grantNumber: 1,
       fromVersion: 1,
       fromDigest: v1.digest,
@@ -349,13 +351,13 @@ describe("the typed data", () => {
     expect([later.fromVersion, later.toVersion]).toEqual([2, 3]);
   });
 
-  test("a revocation message: its words, the body, the order, the grant, the version it changes, the Guardian, the time", () => {
+  test("a revocation message: its words, the body, its public id, the grant, the version it changes, the Guardian, the time", () => {
     const m = buildGrantRevocationMessage({ ...subjectOf(), issuedAt: BigInt(NOW) });
     expect(m).toStrictEqual({
       kind: "revoked",
       statement: GRANT_REVOCATION_STATEMENT_2026_12_DRAFT_1,
       legalBody: BODY,
-      orderId: ORDER,
+      publicId: PUBLIC_ID,
       grantNumber: 1,
       fromVersion: 1,
       fromDigest: v1.digest,
@@ -405,11 +407,11 @@ describe("the typed data", () => {
   });
 
   test("the golden: the digests of a narrowing and a revocation of made-up values", () => {
-    // A made-up order, body and time; the Guardian is anvil's published account 2; the digests of
+    // A made-up public id, body and time; the Guardian is anvil's published account 2; the digests of
     // the two versions are made of one repeated digit.
     const subject: GrantChangeSubject = {
       legalBody: BODY,
-      orderId: ORDER,
+      publicId: PUBLIC_ID,
       grantNumber: 1,
       fromVersion: 1,
       fromDigest: H("1"),
@@ -422,10 +424,10 @@ describe("the typed data", () => {
     });
     const revocation = buildGrantRevocationMessage({ ...subject, issuedAt: 1_800_000_000n });
     expect(grantChangeDigest(CHAIN_ID, FACTORY, narrowing)).toBe(
-      "0x68fd1958bee928e668a3da22e25fd06c509be0d05b21ba84ea30d8a31c35ef4c",
+      "0xcf83668e82a93af688633764b47e6d40092c3049cc6fedff18b3f53ac2c478e1",
     );
     expect(grantChangeDigest(CHAIN_ID, FACTORY, revocation)).toBe(
-      "0x664820faa152042c286df5dc2dc94823d20d3bbe00ceea7b434885149116b540",
+      "0x74f1a8cff7e739df8d5d21f4dd02856ca09507227afc2b3db4aacb6a57073280",
     );
   });
 
@@ -485,7 +487,7 @@ describe("verifyGrantChange", () => {
     );
   });
 
-  test("a signature over another message is not valid: the other kind, another body, order, grant, version, digest, chain or factory", async () => {
+  test("a signature over another message is not valid: the other kind, another body, public id, grant, version, digest, chain or factory", async () => {
     const at = BigInt(NOW);
     const others: [string, Hex | null, Hex][] = [
       [
@@ -504,9 +506,9 @@ describe("verifyGrantChange", () => {
         await signedBy(guardian, messageOf(v2.digest, at, { legalBody: OTHER_BODY })),
       ],
       [
-        "another order",
+        "another public id",
         v2.digest,
-        await signedBy(guardian, messageOf(v2.digest, at, { orderId: OTHER_ORDER })),
+        await signedBy(guardian, messageOf(v2.digest, at, { publicId: OTHER_PUBLIC_ID })),
       ],
       [
         "another grant",
@@ -615,6 +617,7 @@ describe("a stored change", () => {
     // The order's own facts, and a legal body created for it.
     body = {
       legalBodyId: order.legalBodyId,
+      publicId: order.publicId,
       guardian: order.guardian,
       chainId: order.chainId,
       factory: order.factory,
@@ -626,7 +629,7 @@ describe("a stored change", () => {
   /** The subject of a change of version `fromVersion` of grant 1 of the test's body. */
   const storedSubject = (fromVersion: number, fromDigest: Hex): GrantChangeSubject => ({
     legalBody: BODY,
-    orderId: body.legalBodyId,
+    publicId: body.publicId,
     grantNumber: 1,
     fromVersion,
     fromDigest,
@@ -722,7 +725,7 @@ describe("a stored change", () => {
       ],
       ["another Guardian", { ...row, guardian: stranger.address.toLowerCase() as Address }],
       ["another time", { ...row, issuedAt: NOW + 1 }],
-      ["another order", { ...row, legalBodyId: OTHER_ORDER }],
+      ["a row of another legal body", { ...row, legalBodyId: OTHER_ORDER }],
       ["a time that is no number of seconds", { ...row, issuedAt: 1.5 }],
       ["a digest that is no hash", { ...row, fromDigest: "0x01" as Hex }],
     ];
@@ -764,12 +767,13 @@ describe("a stored change", () => {
       ["another chain", { ...body, chainId: CHAIN_ID + 1 }],
       ["another factory", { ...body, factory: OTHER_FACTORY }],
       ["another Guardian", { ...body, guardian: stranger.address }],
-      ["another order", { ...body, legalBodyId: OTHER_ORDER }],
+      ["another legal body's row", { ...body, legalBodyId: OTHER_ORDER }],
+      ["another public id", { ...body, publicId: OTHER_PUBLIC_ID }],
     ];
     for (const stored of [row, revoked])
       for (const [name, other] of others)
         expect(await storedGrantChangeChecks(stored, other), `${stored.kind}: ${name}`).toBe(false);
-    // The rebuild names no message for a body not created, or a row that names another order.
+    // The rebuild names no message for a body not created, or a row of another legal body.
     expect(storedGrantChangeMessage(row, { ...body, bodyAddress: null })).toBeNull();
     expect(storedGrantChangeMessage({ ...row, legalBodyId: OTHER_ORDER }, body)).toBeNull();
   });

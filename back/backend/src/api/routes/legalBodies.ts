@@ -342,12 +342,16 @@ export interface MemoEntry<T> {
  * the deployment wires no Charter record (no answer then shows a grant); else only when the legal
  * body has no change of its grant, or the entry was made in a LATER second than its last change.
  * An entry made in the same second as the change may have been made before it, so it is not
- * replayed. One read of the database, so this holds whichever process wrote the change; a failed
- * read throws, and the lookups answer it with their 503.
+ * replayed. One read of the database; a failed read throws, and the lookups answer it with their
+ * 503.
  *
- * The rule rests on one clock: the second an entry was made and the second a change was written
- * are read from the same clock, the system clock of the one box every process of this API runs on.
- * Processes on machines whose clocks differ would need another rule.
+ * The rule holds with ONE API process, which is how the box runs: the door reads a change's time
+ * and writes the change with nothing waiting in between (`writeTime`, grantChangeDoors.ts), and the
+ * entry's second and the change's second are read from the same clock, so an entry stamped in a
+ * later second was made after the change was written. With a second API process it would not: a
+ * change's write can wait on the database's lock into a later second, after another process has
+ * read its clock and the old lineage. A second process would need the change's time read inside
+ * the repository's transaction.
  */
 export function replayable(
   changes: Pick<CharterGrantChangeRepository, "latestChangedAt"> | undefined,
