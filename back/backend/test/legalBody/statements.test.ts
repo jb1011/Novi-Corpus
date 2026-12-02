@@ -9,7 +9,10 @@
  */
 import { type Address, type LocalAccount, getAddress, zeroAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { StatementChainPort } from "../../src/adapters/arc/legalBodyChain";
+import {
+  LegalBodyCodeMismatchError,
+  type StatementChainPort,
+} from "../../src/adapters/arc/legalBodyChain";
 import { verifyPublicStatement } from "../../src/legalBody/publicStatement";
 import {
   type StatementOutcome,
@@ -841,6 +844,32 @@ describe("when the chain or the signer fails", () => {
     expect(opsLines("legal_body_statement_unavailable")).toEqual([
       { stage: "code", errorName: "HttpRequestError" },
     ]);
+    // A failed read says nothing about the body: no line of a mismatch.
+    expect(opsLines("legal_body_code_mismatch")).toEqual([]);
+  });
+
+  test("a body whose own code is not what its factory records: unknown at the code stage; nothing signed, nothing logged; one error line naming the body and the check", async () => {
+    for (const check of ["runtime", "implementation"] as const) {
+      printed = [];
+      const row = linkedBody();
+      const body = row.bodyAddress as Address;
+      const { signer, signed } = countingSigner();
+      chain.beforeBodyCodeRead = (read) => {
+        throw new LegalBodyCodeMismatchError(read, check);
+      };
+      await expect(agent42(statementDeps(s, chain, { signer }))).resolves.toEqual({
+        kind: "unknown",
+        agentId: "42",
+        stage: "code",
+        errorName: "LegalBodyCodeMismatchError",
+      });
+      expect(signed()).toBe(0);
+      expect(logRows()).toEqual([]);
+      expect(opsLines("legal_body_statement_unavailable")).toEqual([
+        { stage: "code", errorName: "LegalBodyCodeMismatchError" },
+      ]);
+      expect(opsLines("legal_body_code_mismatch")).toEqual([{ level: "error", body, check }]);
+    }
   });
 
   test("a signer that fails: unknown at the sign stage, nothing logged", async () => {

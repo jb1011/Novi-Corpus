@@ -26,6 +26,11 @@ import type { LinkChainPort } from "../../legalBody/checkLink";
 import type { LegalBodyLink } from "../../legalBody/link";
 import { isRangeTooLargeError } from "../../monitor/scan";
 import type { ArcAdapter, PreparedRelayedCall, RelayedCall } from "./arcAdapter";
+import {
+  ERC1967_IMPLEMENTATION_SLOT,
+  implementationInSlot,
+  isStandardProxyRuntime,
+} from "./legalBodyProxyCode";
 import { versionCountOf } from "./legalBodyVersions";
 import { RECEIPT_TIMEOUT_MS } from "./receipts";
 import { ContractRevertError } from "./relay";
@@ -142,6 +147,26 @@ export class LegalBodyFeeTooHighError extends Error {
       `createLegalBody: the fee could reach ${fee} wei (${priced.gas} gas at ${priced.feePerGas} wei), above the ${CREATE_MAX_FEE_WEI} wei cap: refusing to sign it`,
     );
     this.name = "LegalBodyFeeTooHighError";
+  }
+}
+
+/**
+ * A body of a factory that lists versions whose own code is not what the factory records for it:
+ * its code is not the standard ERC-1967 proxy (`runtime`), or its implementation slot names other
+ * code than the version the factory records (`implementation`). No code is stated for such a body,
+ * and so no statement is made about it.
+ */
+export class LegalBodyCodeMismatchError extends Error {
+  constructor(
+    readonly body: Address,
+    readonly check: "runtime" | "implementation",
+  ) {
+    super(
+      check === "runtime"
+        ? `LegalBodyChain: the code at ${body} is not the standard ERC-1967 proxy the factory creates`
+        : `LegalBodyChain: the implementation slot of ${body} does not name the code of the version the factory records for it`,
+    );
+    this.name = "LegalBodyCodeMismatchError";
   }
 }
 
@@ -760,6 +785,11 @@ export class LegalBodyChain {
    * `versionOf(body)`, `pendingUpgrade(body)` and `UPGRADE_EXECUTION_WINDOW()`, then `versionInfo`
    * of the version the body runs and, when an upgrade is pending, of that version.
    *
+   * With the second round, two reads of the body itself at the same block: its code and its
+   * ERC-1967 implementation slot. The factory's record says which version a body runs; these say
+   * the body really is the standard proxy and really runs that version's code. Either one off
+   * throws {LegalBodyCodeMismatchError}, and nothing is stated.
+   *
    * A read that fails throws. So does a body the factory records no version for: the factory did
    * not create it, and no code can be stated for it.
    */
@@ -794,10 +824,20 @@ export class LegalBodyChain {
     ];
     if (pendingVersion !== 0n)
       infoCalls.push({ ...factory, functionName: "versionInfo", args: [pendingVersion] });
-    const [running, waiting] = (await this.readAtBlock(infoCalls, blockNumber)) as readonly (
-      | VersionInfo
-      | undefined
-    )[];
+    const [infos, runtime, slot] = await Promise.all([
+      this.readAtBlock(infoCalls, blockNumber),
+      this.d.publicClient.getCode({ address: body, blockNumber }),
+      this.d.publicClient.getStorageAt({
+        address: body,
+        slot: ERC1967_IMPLEMENTATION_SLOT,
+        blockNumber,
+      }),
+    ]);
+    const [running, waiting] = infos as readonly (VersionInfo | undefined)[];
+    if (!isStandardProxyRuntime(runtime)) throw new LegalBodyCodeMismatchError(body, "runtime");
+    const inSlot = slot === undefined ? undefined : implementationInSlot(slot);
+    if (inSlot === undefined || !isAddressEqual(inSlot, (running as VersionInfo).implementation))
+      throw new LegalBodyCodeMismatchError(body, "implementation");
     return {
       kind: "versioned",
       version,
