@@ -77,7 +77,7 @@ address's own 15-second memo of `legalBody: false` has passed.
 ```bash
 curl -s https://api.novicorpus.com/legal-bodies/by-agent/<agentId> | jq '.legalBody, .standing, .statement.message.bindingState'
 curl -s https://api.novicorpus.com/legal-bodies/by-agent/<agentId> | jq '.charter.status, .charter.grants[0].state'
-curl -s https://api.novicorpus.com/legal-bodies/by-agent/<agentId> | jq '.charter.grants[0] | {version, state, revokedAt, history: [.history[] | {version, until}]}'
+curl -s https://api.novicorpus.com/legal-bodies/by-agent/<agentId> | jq '{status: .charter.status} + ((.charter.grants[0] // {}) | {version, state, revokedAt, history: [(.history // [])[] | {version, until}]})'
 ```
 
 ## The agent's own wallet at the link
@@ -246,11 +246,11 @@ off it; and the record still names a pot that holds a pot's code, with "Its limi
   doors' throttle): 409 `pot_not_offered`; 404 `not_found`; 409 `order_closed`, `legal_body_revoked`,
   `other_deployment`; 400 `pot_invalid`, `pot_declaration_required`; 409 `pot_chain_unsupported`,
   `grant_revoked` (the Guardian revoked the grant: no new pot; an address the body declared before is answered as
-  before), `grant_allows_no_spending`, `ceiling_above_grant` (both against the grant as it stands, its last
-  narrowing), `pot_address_mismatch` (also a first key that is not the registry's), `pot_taken` (another legal body
-  noted this address), `pot_exists` (one pot for life: another noted pot of this body holds code), `pot_pending` (a
-  pot noted earlier is still being set up: it is finished at its own address), `agent_wallet_required`; 503
-  `chain_unavailable`; 429 `rate_limited`.
+  before), `grant_allows_no_spending`, `ceiling_above_grant` (both against the grant as it stands: version 1, or
+  its last narrowing), `pot_address_mismatch` (also a first key that is not the registry's), `pot_taken` (another
+  legal body noted this address), `pot_exists` (one pot for life: another noted pot of this body holds code),
+  `pot_pending` (a pot noted earlier is still being set up: it is finished at its own address),
+  `agent_wallet_required`; 503 `chain_unavailable`; 429 `rate_limited`.
 - `GET /legal-body-orders/:id/pot`: 404 `not_found`; otherwise `{ "pot": null }` or the latest note.
 - `POST /legal-body-orders/:id/pot/off-record`: 404 `not_found`; 409 `pot_not_on_record`. Any state, any deployment,
   whatever the switch: a guardian may always take a claim back. The pot itself, its money and its allowance are
