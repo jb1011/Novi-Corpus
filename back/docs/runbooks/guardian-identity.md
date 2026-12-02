@@ -86,8 +86,9 @@ In the Stripe dashboard, in the mode of the box (the founder who holds the accou
 1. **A restricted key**, named `novi-identity-<box>`, with two permissions and nothing else:
    "Identity verification sessions and reports: Write" and "Recent detailed verification results:
    Read". If the dashboard words them otherwise, the key must be able to create a session, read it
-   with the birth date expanded, cancel it and redact it, and nothing more. A restricted key, not
-   the account's secret key: the box holds only what the check needs.
+   with the birth date expanded, cancel it and redact it, and nothing more. (The reads for the
+   status alone need no other permission.) A restricted key, not the account's secret key: the box
+   holds only what the check needs.
 2. **A webhook endpoint** at the API's own host (the box's `PUBLIC_API_URL`), never at the website's
    `/backend` proxy: the proxy drops the `Stripe-Signature` header, and every delivery would fail.
    One path per environment, as in the table. Subscribe the six session events, and tick
@@ -390,11 +391,15 @@ A live company is its own decision (`company:revoke`, section 3).
 
 ### 0.6 What is never there
 
-- **The document and selfie images, the document number**: never fetched. A read expands the
-  verified outputs and the last report, nothing else.
-- **The address**: Stripe returns the document's address with any read that expands the verified
-  outputs, and its API cannot leave it out. It is never read out of the answer, never stored, never
-  logged.
+- **What a read asks for**: until a session is verified, every read (the card's check, a webhook,
+  the job's pass, a start over an open session, a redaction due) asks Stripe for the status alone,
+  with no expand: the status, the last error's code, the redaction, the URL and the last report's
+  id. No name, no address, no birth date. Once a session is verified, one read expands the
+  verified outputs and the last report (and the birth date, for the screen), nothing else.
+- **The document and selfie images, the document number**: never fetched.
+- **The address**: Stripe returns the document's address with the read that expands the verified
+  outputs, once a session is verified, and its API cannot leave it out. It is never read out of
+  the answer, never stored, never logged.
 - **The birth date**: its one use is the sanctions query, and it is never stored or logged. That
   query, to OpenSanctions' match API, is the one place it passes; a sandbox without the key sends it
   nowhere.
@@ -749,7 +754,7 @@ API already uses port 8789, set `PORT` in the run's env file and use that port i
 A one-off run on a builder's machine, before the testnet box gets the block. It needs the
 test-mode restricted key (0.1, 0.2), the Stripe CLI signed in to the account
 (`stripe login`; `stripe listen` stays in test mode unless told otherwise), and a test wallet. It
-confirms eight facts the tests cannot:
+confirms nine facts the tests cannot:
 
 1. Stripe accepts both `verified_outputs` and `verified_outputs.dob` as expands in one read.
 2. A redaction cancels a session still waiting for the person.
@@ -769,6 +774,9 @@ confirms eight facts the tests cannot:
    also passes without the face match, which mainnet would refuse and park for an operator
    (`plan_refused`). (A row without a document country passes nowhere: it lands in review,
    `country_outside_iso`.)
+9. A read without expands carries the status, the last error's code, the redaction state, the URL
+   and the report's id as a string (`vr_…`), and no `verified_outputs` object. The count of
+   attempts reads the report's id from it.
 
 **1. Forward Stripe's events to the local API** (port 8789, the `PORT` default), in a terminal of
 its own, for the whole run:
@@ -863,7 +871,10 @@ curl -s -X POST "$API/identity-check/sync" -H "Authorization: Bearer $TOKEN"
 Start again (the same `sessionId` with a fresh `url`, `identity_session_reused`) and fail twice
 more. Fact 5 holds when each fresh `url` opens Stripe's page again; fact 4 when `failedAttempts`
 moves by one at each failure, never more and never less (each failure its own `vr_` report, which
-`stripe get /v1/identity/verification_sessions/<vs_…>` shows as `last_verification_report`). The
+`stripe get /v1/identity/verification_sessions/<vs_…>` shows as `last_verification_report`). Fact
+9 holds when that same `stripe get`, with no expand, shows `last_verification_report` as a string
+`vr_…`, a `url` while the session waits, and no `verified_outputs` object; run it again on the
+verified session of step 7. Copy the key names only, never a value but the status. The
 third failure closes the session: `identity_session_closed` with `reasonCode`
 `document_unverified`. `identity:session` then shows `newest_closed`, `failedAttempts` 3, a
 `completedCheckId` and a `redactDueAt`, and `/world-id/me` reads `"state": "failed"` in its
@@ -914,7 +925,7 @@ the least). The job's tests cover it; waiting for it is optional.
 grep -E '"opslog":"(identity_|person_screen_error|job_ran|job_failed)' ~/identity-first-run.log
 ```
 
-the eight facts (each holds, or the line that says it does not), and the `identity:session` outputs
+the nine facts (each holds, or the line that says it does not), and the `identity:session` outputs
 with `providerRef` and `reportId` cut to their prefix. Never the output of `identity:show` or
 `/world-id/me` (they print the names), a key, the `whsec_` secret or a session `url`.
 

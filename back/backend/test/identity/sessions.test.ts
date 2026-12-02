@@ -20,7 +20,11 @@ import {
   StripeNotFound,
   StripeUnavailable,
 } from "../../src/adapters/stripe/identityClient";
-import type { ProviderSession } from "../../src/adapters/stripe/mapSession";
+import {
+  type ProviderSession,
+  type ProviderStatusRead,
+  statusOf,
+} from "../../src/adapters/stripe/mapSession";
 import type { WorldIdDeps } from "../../src/api/routes/worldId";
 import { ApiError } from "../../src/errors";
 import { decryptText, encryptText, nameHmac, toSecret } from "../../src/formation/pii";
@@ -89,7 +93,10 @@ const nullifierOf = (t: string) => `0xnullifier-${t.slice(2, 12)}`;
 class FakeProvider implements IdentityProviderClient {
   readonly sessions = new Map<string, ProviderSession>();
   readonly created: Parameters<IdentityProviderClient["createSession"]>[0][] = [];
+  /** The full reads, with the verified outputs (and the birth date when asked). */
   readonly reads: { ref: string; withDob: boolean }[] = [];
+  /** The reads with no expand: the status alone. */
+  readonly statusReads: string[] = [];
   readonly canceled: string[] = [];
   readonly redacted: string[] = [];
   /** The mode the provider's sessions report: a sandbox deployment's by default. */
@@ -99,7 +106,10 @@ class FakeProvider implements IdentityProviderClient {
   /** Errors the next calls throw, in order; then the calls answer. */
   readonly failNext = {
     create: [] as Error[],
+    /** Any read's, the status read's or the full read's, whichever comes next. */
     retrieve: [] as Error[],
+    /** The full read's alone (the one made once a session is verified), before `retrieve`. */
+    retrieveFull: [] as Error[],
     cancel: [] as Error[],
     redact: [] as Error[],
   };
@@ -133,7 +143,7 @@ class FakeProvider implements IdentityProviderClient {
 
   async retrieveSession(ref: string, opts: { withDob: boolean }): Promise<ProviderSession> {
     this.reads.push({ ref, withDob: opts.withDob });
-    const err = this.failNext.retrieve.shift();
+    const err = this.failNext.retrieveFull.shift() ?? this.failNext.retrieve.shift();
     if (err) throw err;
     const s = this.sessions.get(ref);
     if (s === undefined) throw new StripeNotFound(404, "Stripe Identity retrieve: HTTP 404");
@@ -145,6 +155,19 @@ class FakeProvider implements IdentityProviderClient {
         s.outputs === null ? null : { ...s.outputs, dob: opts.withDob ? s.outputs.dob : null },
       report: s.report === null ? null : { ...s.report },
     };
+  }
+
+  /** A read with no expand. Its errors come from the same queue as the full read's. */
+  async retrieveStatus(ref: string): Promise<ProviderStatusRead> {
+    this.statusReads.push(ref);
+    const err = this.failNext.retrieve.shift();
+    if (err) throw err;
+    const s = this.sessions.get(ref);
+    if (s === undefined) throw new StripeNotFound(404, "Stripe Identity retrieve: HTTP 404");
+    if (s.redaction !== null)
+      return { ...statusOf(s), url: null, lastErrorCode: null, reportId: null };
+    const waiting = s.status === "requires_input";
+    return statusOf({ ...s, url: waiting ? this.#freshUrl() : null });
   }
 
   async cancelSession(ref: string): Promise<void> {
@@ -524,8 +547,9 @@ describe("startSession", () => {
     expect(provider.created).toHaveLength(1);
     expect(repo.list(GUARDIAN)).toHaveLength(1);
     expect(typedOf(first.session())).toEqual({ first: "Ottilie", last: "Brandwick" });
-    // The read that found it waiting never asked for the birth date.
-    expect(provider.reads).toEqual([{ ref: first.ref, withDob: false }]);
+    // The read that found it waiting asked for its status alone: nothing of the person's.
+    expect(provider.reads).toEqual([]);
+    expect(provider.statusReads).toEqual([first.ref]);
   });
 
   test("rule 3: an open session whose result has come is completed first: a pass answers 409 identity_already_verified, a result still being read 409 identity_under_review", async () => {
@@ -825,7 +849,10 @@ describe("startSession", () => {
   );
 
   /** `write` run once, during the provider's next call of `op`: an operator's row landing then. */
-  function writeDuring(op: "retrieveSession" | "redactSession", write: () => void): void {
+  function writeDuring(
+    op: "retrieveSession" | "retrieveStatus" | "redactSession",
+    write: () => void,
+  ): void {
     const call = provider[op].bind(provider) as (...args: unknown[]) => Promise<unknown>;
     let written = false;
     (provider as unknown as Record<string, unknown>)[op] = async (...args: unknown[]) => {
@@ -857,7 +884,8 @@ describe("startSession", () => {
       const s = await started();
       provider.fail(s.ref, "consent_declined", "vr_attempt1");
       now = T0 + MINUTE;
-      writeDuring("retrieveSession", operatorRow(status));
+      // The reuse reads the session's status: the operator writes while it does.
+      writeDuring("retrieveStatus", operatorRow(status));
 
       const refused = await refusal(startSession(deps(), GUARDIAN, TYPED));
 
@@ -1112,7 +1140,8 @@ describe("syncSession", () => {
     async (_what, refused) => {
       const s = await started();
       provider.verify(s.ref);
-      provider.failNext.retrieve.push(refused);
+      // The read of the outputs, with the birth date, is refused; the status read is not.
+      provider.failNext.retrieveFull.push(refused);
 
       expect(await syncSession(deps(), s.sessionId)).toBe("completed");
       expect(provider.reads.slice(-2)).toEqual([
@@ -2302,5 +2331,99 @@ describe("sweepSessions", () => {
     expect(opsLines("identity_sessions_sweep_error")).toMatchObject([
       { sessionId: broken.sessionId, step: "sync" },
     ]);
+  });
+});
+
+// ── status-only reads (before mainnet, item 2) ─────────────────────────────────────────────
+
+describe("a session is read for its status alone until the provider has verified it", () => {
+  test("a session that waits: one status read, no read of its outputs, no birth date asked", async () => {
+    const s = await started();
+    expect(await syncSession(deps(), s.sessionId)).toBe("processing");
+    expect(provider.statusReads).toEqual([s.ref]);
+    expect(provider.reads).toEqual([]);
+  });
+
+  test("a failed attempt is counted once from the status read's report id", async () => {
+    const s = await started();
+    provider.fail(s.ref, "document_unverified_other", "vr_a1");
+    expect(await syncSession(deps(), s.sessionId)).toBe("attempt_failed");
+    await syncSession(deps(), s.sessionId);
+    expect(s.session()).toMatchObject({ failedAttempts: 1, reportId: "vr_a1" });
+    expect(provider.reads).toEqual([]);
+  });
+
+  test("a verified session is read twice: its status, then its outputs with the birth date", async () => {
+    const s = await started();
+    provider.verify(s.ref);
+    expect(await syncSession(deps(), s.sessionId)).toBe("completed");
+    expect(provider.statusReads).toEqual([s.ref]);
+    expect(provider.reads).toEqual([{ ref: s.ref, withDob: true }]);
+    expect(screener.queries).toEqual([{ name: "Ottilie Brandwick", birthDate: DOB_TEXT }]);
+  });
+
+  test("redacted between the two reads: recorded, no row, no search", async () => {
+    const s = await started();
+    provider.verify(s.ref);
+    const status = provider.retrieveStatus.bind(provider);
+    provider.retrieveStatus = async (ref) => {
+      const answer = await status(ref);
+      provider.update(ref, { redaction: "redacted" });
+      return answer;
+    };
+    expect(await syncSession(deps(), s.sessionId)).toBe("redacted");
+    expect(s.session().redactedAt).toBe(now);
+    expect(screener.queries).toEqual([]);
+    expect(latestRow().status).toBe("started");
+  });
+
+  test("a search still pending goes straight to the outputs at the next pass", async () => {
+    const s = await started();
+    provider.verify(s.ref);
+    screener.answer = "error";
+    expect(await syncSession(deps(), s.sessionId)).toBe("screen_pending");
+    expect(provider.statusReads).toHaveLength(1);
+    await syncSession(deps(), s.sessionId);
+    expect(provider.statusReads).toHaveLength(1);
+    expect(provider.reads).toHaveLength(2);
+  });
+
+  test("a start over a waiting session reads its status alone, and answers its fresh URL", async () => {
+    const s = await started();
+    const again = await startSession(deps(), GUARDIAN, TYPED);
+    expect(again.sessionId).toBe(s.sessionId);
+    expect(again.url).toMatch(/^https:\/\/verify\.stripe\.com\//);
+    expect(provider.reads).toEqual([]);
+    expect(provider.statusReads).toEqual([s.ref]);
+  });
+
+  test("a start that finds a result being processed reads its status once, and hands it on", async () => {
+    const s = await started();
+    provider.update(s.ref, { status: "processing" });
+    await refusal(startSession(deps(), GUARDIAN, TYPED));
+    expect(provider.statusReads).toEqual([s.ref]);
+    expect(provider.reads).toEqual([]);
+  });
+
+  test("a start that finds a verified result reads its status once and its outputs once", async () => {
+    const s = await started();
+    provider.verify(s.ref);
+    const refused = await refusal(startSession(deps(), GUARDIAN, TYPED));
+    expect(refused.code).toBe("identity_already_verified");
+    expect(provider.statusReads).toEqual([s.ref]);
+    expect(provider.reads).toEqual([{ ref: s.ref, withDob: true }]);
+  });
+
+  test("a redaction due reads the status alone", async () => {
+    const s = await started();
+    provider.verify(s.ref);
+    expect(await syncSession(deps(), s.sessionId)).toBe("completed");
+    const reads = provider.reads.length;
+    const statusReads = provider.statusReads.length;
+    now = s.session().redactDueAt as number;
+    await sweepSessions(deps(), now);
+    expect(provider.reads).toHaveLength(reads);
+    expect(provider.statusReads).toHaveLength(statusReads + 1);
+    expect(provider.redacted).toContain(s.ref);
   });
 });

@@ -10,8 +10,12 @@ import {
 import {
   type ProviderOutcome,
   type ProviderSession,
+  type ProviderStatusRead,
+  type StatusOutcome,
   UnreadableSession,
   outcomeOf,
+  statusOf,
+  statusOutcomeOf,
 } from "../adapters/stripe/mapSession";
 import { type WorldIdDeps, realHumanState } from "../api/routes/worldId";
 import { ApiError } from "../errors";
@@ -62,6 +66,9 @@ import type { FailureReasonCode, IdentityState, Watchlist } from "./types";
  * - The sanctions screen runs on the typed name and the birth date, which is read once, handed to
  *   the screen, and never stored or logged. A screen that errors is not a result: the session
  *   waits and the sweep reads it again.
+ * - A session is read for its status alone (no expand, nothing of the person's) until the
+ *   provider has verified it; only then is it read again for its outputs, its report and the birth
+ *   date (`syncAt`). A redaction due is asked after a status read too.
  * - A session is read as the deployment's mode, under our reference: a read in the other mode, or
  *   naming another session, is dropped. A session under redaction has no outcome.
  * - Three failed attempts, a final code, a cancellation or the session's days running out write a
@@ -628,11 +635,11 @@ async function reuseOpen(
   }
   // An operator's row written over the session closes it: a new session opens.
   if (closedIfWrittenOver(deps, sessionId, now)) return undefined;
-  // The read that finds the session waiting needs no birth date.
-  const read = await retrieved(deps, open, { withDob: false });
+  // The status alone: nothing of the person's is asked of a session that may only be waiting.
+  const read = await retrievedStatus(deps, open);
   if (read.redaction === null && (read.status === "verified" || read.status === "processing")) {
-    // A result has come: it is read as a sync reads it, with the birth date for the screen.
-    if ((await syncAt(deps, sessionId, now)) === "dropped") providerUnavailable();
+    // A result has come, or is being processed: read on as a sync reads it, from this status.
+    if ((await syncAt(deps, sessionId, now, read)) === "dropped") providerUnavailable();
     const fresh = deps.sessions.byId(sessionId);
     if (fresh !== undefined && fresh.closedAt === null) underReview();
     assertNoReviewStanding(deps, open.tenantId);
@@ -642,9 +649,10 @@ async function reuseOpen(
     return undefined;
   }
   // Waiting for the person, canceled, or redacted: the read counts an attempt not yet counted and
-  // may close the session (the limit reached, a final code, a cancellation).
-  const outcome = await applyRead(deps, open, read, false, now);
-  if (outcome === "dropped") providerUnavailable();
+  // may close the session (the limit reached, a final code, a cancellation). A verified status was
+  // taken above.
+  const outcome = applyStatus(deps, open, read, now);
+  if (outcome === "dropped" || outcome === "verified") providerUnavailable();
   if (outcome === "redacted") {
     closeAbandoned(deps, open, now, "redacted");
     return undefined;
@@ -708,11 +716,24 @@ async function syncAt(
   deps: IdentitySessionDeps,
   sessionId: string,
   now: number,
+  known?: ProviderStatusRead,
 ): Promise<SyncOutcome> {
   const session = deps.sessions.byId(sessionId);
   if (session === undefined || session.closedAt !== null) return "unchanged";
   if (waitsForOperator(session) && !rowWrittenSince(deps, session, session.lastReadAt as number))
     return lookedAt(deps, session, now);
+  // The status first, with nothing of the person's in it; the outputs only once the provider has
+  // verified the session. A session read verified before (its screen pending, or an operator's
+  // row since) goes straight to its outputs: a verified session is final at the provider.
+  if (session.lastStatus !== "verified") {
+    const settled = applyStatus(
+      deps,
+      session,
+      known ?? (await retrievedStatus(deps, session)),
+      now,
+    );
+    if (settled !== "verified") return settled;
+  }
   const { read, dobRefused } = await readWithDob(deps, session);
   return applyRead(deps, session, read, dobRefused, now);
 }
@@ -777,6 +798,18 @@ async function retrieved(
 ): Promise<ProviderSession> {
   try {
     return await deps.provider.retrieveSession(session.providerRef, opts);
+  } catch (e) {
+    providerFailed("retrieve", e, { sessionId: session.sessionId });
+  }
+}
+
+/** One read of the status alone; its failure is the provider's (`providerFailed`). */
+async function retrievedStatus(
+  deps: IdentitySessionDeps,
+  session: IdentitySession,
+): Promise<ProviderStatusRead> {
+  try {
+    return await deps.provider.retrieveStatus(session.providerRef);
   } catch (e) {
     providerFailed("retrieve", e, { sessionId: session.sessionId });
   }
@@ -889,7 +922,7 @@ function closedIfWrittenOver(
  */
 function readOf(
   fresh: IdentitySession,
-  read: ProviderSession,
+  read: Pick<ProviderStatusRead, "status" | "lastErrorCode">,
   now: number,
   dobNotRead: boolean,
 ): SessionRead {
@@ -903,9 +936,10 @@ function readOf(
   };
 }
 
-function outcomeFor(read: ProviderSession, sessionId: string): ProviderOutcome {
+/** The outcome of a read; one the session cannot have is the provider's failure, said once. */
+function outcomeFor<T>(read: () => T, sessionId: string): T {
   try {
-    return outcomeOf(read);
+    return read();
   } catch (e) {
     if (!(e instanceof UnreadableSession)) throw e;
     opsLog("identity_session_unreadable", { level: "error", sessionId, field: e.field });
@@ -913,6 +947,58 @@ function outcomeFor(read: ProviderSession, sessionId: string): ProviderOutcome {
   }
 }
 
+/**
+ * What a status read decides, with nothing of the person's: a redaction (recorded once the
+ * provider says it is done), a read dropped (the other mode, another session), a session waiting,
+ * a failed attempt (counted by its report's id), a cancellation. `verified` when only the read of
+ * the outputs can decide.
+ */
+function applyStatus(
+  deps: IdentitySessionDeps,
+  session: IdentitySession,
+  status: ProviderStatusRead,
+  now: number,
+): SyncOutcome | "verified" {
+  const { sessionId } = session;
+  if (status.redaction !== null) {
+    if (status.redaction === "redacted") deps.sessions.markRedacted(sessionId, now);
+    return "redacted";
+  }
+  const dropped =
+    status.livemode !== livemodeOf(deps)
+      ? "mode"
+      : status.clientReferenceId !== sessionId || status.id !== session.providerRef
+        ? "reference"
+        : null;
+  if (dropped !== null) {
+    opsLog("identity_session_dropped", { sessionId, reason: dropped });
+    return "dropped";
+  }
+  const outcome: StatusOutcome = outcomeFor(() => statusOutcomeOf(status), sessionId);
+  switch (outcome.kind) {
+    case "pending":
+      return onOpenSession(deps, sessionId, (fresh) => {
+        deps.sessions.recordRead(sessionId, readOf(fresh, status, now, false));
+        return "processing" as const;
+      });
+    case "canceled": {
+      const closed = closeAbandoned(deps, session, now, "canceled", (fresh) =>
+        readOf(fresh, status, now, false),
+      );
+      return closed === "superseded" ? "closed" : closed;
+    }
+    case "attempt_failed":
+      return attemptFailed(deps, session, status, outcome, now);
+    case "verified":
+      return "verified";
+  }
+}
+
+/**
+ * A full read, made once the session is verified: its status decides first (`applyStatus`: a
+ * redaction or a dropped read found by this read), then the completion. The birth date not read
+ * is said once per session, on a verified read only.
+ */
 async function applyRead(
   deps: IdentitySessionDeps,
   session: IdentitySession,
@@ -920,43 +1006,14 @@ async function applyRead(
   dobRefused: boolean,
   now: number,
 ): Promise<SyncOutcome> {
-  const { sessionId } = session;
-  if (read.redaction !== null) {
-    if (read.redaction === "redacted") deps.sessions.markRedacted(sessionId, now);
-    return "redacted";
-  }
-  const dropped =
-    read.livemode !== livemodeOf(deps)
-      ? "mode"
-      : read.clientReferenceId !== sessionId || read.id !== session.providerRef
-        ? "reference"
-        : null;
-  if (dropped !== null) {
-    opsLog("identity_session_dropped", { sessionId, reason: dropped });
-    return "dropped";
-  }
-  const outcome = outcomeFor(read, sessionId);
-  // The screen then runs on the name alone; said once per session.
-  const dobNotRead = dobRefused || (outcome.kind === "verified" && outcome.dob === null);
-  if (dobNotRead && !session.dobUnavailable) opsLog("identity_dob_not_read", { sessionId });
-
-  switch (outcome.kind) {
-    case "pending":
-      return onOpenSession(deps, sessionId, (fresh) => {
-        deps.sessions.recordRead(sessionId, readOf(fresh, read, now, dobNotRead));
-        return "processing" as const;
-      });
-    case "canceled": {
-      const closed = closeAbandoned(deps, session, now, "canceled", (fresh) =>
-        readOf(fresh, read, now, dobNotRead),
-      );
-      return closed === "superseded" ? "closed" : closed;
-    }
-    case "attempt_failed":
-      return attemptFailed(deps, session, read, outcome, dobNotRead, now);
-    case "verified":
-      return completeVerified(deps, session, read, outcome, dobNotRead, now);
-  }
+  const first = applyStatus(deps, session, statusOf(read), now);
+  if (first !== "verified") return first;
+  const outcome = outcomeFor(() => outcomeOf(read), session.sessionId);
+  if (outcome.kind !== "verified") return providerUnavailable();
+  const dobNotRead = dobRefused || outcome.dob === null;
+  if (dobNotRead && !session.dobUnavailable)
+    opsLog("identity_dob_not_read", { sessionId: session.sessionId });
+  return completeVerified(deps, session, read, outcome, dobNotRead, now);
 }
 
 /** The failed row's reason code, by the operator's table (I-0) for the provider's codes. */
@@ -971,19 +1028,18 @@ function failureReasonOf(code: string): FailureReasonCode {
 function attemptFailed(
   deps: IdentitySessionDeps,
   session: IdentitySession,
-  read: ProviderSession,
-  outcome: Extract<ProviderOutcome, { kind: "attempt_failed" }>,
-  dobNotRead: boolean,
+  read: ProviderStatusRead,
+  outcome: Extract<StatusOutcome, { kind: "attempt_failed" }>,
   now: number,
 ): SyncOutcome {
   const reasonCode = failureReasonOf(outcome.code);
   const result = onOpenSession(deps, session.sessionId, (fresh) => {
     // Each attempt makes a new report: a report already counted is the same failure read again.
-    const reportId = read.report?.id ?? null;
+    const reportId = read.reportId;
     const counted = reportId !== null && reportId !== fresh.reportId;
     const attempts = fresh.failedAttempts + (counted ? 1 : 0);
     deps.sessions.recordRead(session.sessionId, {
-      ...readOf(fresh, read, now, dobNotRead),
+      ...readOf(fresh, read, now, false),
       failedAttempts: attempts,
       reportId: reportId ?? fresh.reportId,
     });
@@ -1386,9 +1442,9 @@ async function requestRedaction(
   session: IdentitySession,
 ): Promise<"redacted" | "requested" | "refused"> {
   const ids = { sessionId: session.sessionId };
-  let read: ProviderSession;
+  let read: ProviderStatusRead;
   try {
-    read = await deps.provider.retrieveSession(session.providerRef, { withDob: false });
+    read = await deps.provider.retrieveStatus(session.providerRef);
   } catch (e) {
     if (!refusedForGood(e)) providerFailed("retrieve", e, ids);
     redactionRefused("retrieve", e, session.sessionId);
