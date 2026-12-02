@@ -40,6 +40,8 @@ const RESEND = {
  *  anvil's published test accounts. */
 const MAINNET_CONSOLE = {
   ...CONSOLE,
+  // On mainnet the sender is written out (the console one here: the staging proof).
+  EMAIL_PROVIDER: "console",
   CONTROLLER_ADDRESS: "0x1111111111111111111111111111111111111111",
   CONTROLLER_DEPLOY_TX: `0x${"ab".repeat(32)}`,
   CONTROLLER_DEPLOY_BLOCK: "10",
@@ -99,15 +101,17 @@ test("console is the default provider, and a blank one reads as unset", () => {
 });
 
 test("the provider sender boots with its key and its secret", () => {
-  expect(loadConfig(RESEND).email).toEqual({
+  const email = loadConfig(RESEND).email;
+  expect(email).toMatchObject({
     provider: "resend",
     publicAppUrl: "https://www.example.com",
     from: "Novi Corpus <filings@example.com>",
     postalAddress: "1 Example Street, Suite 100, Dover, DE 19901, USA",
     consoleShowBody: false,
-    apiKey: API_KEY,
-    webhookSecret: WEBHOOK_SECRET,
   });
+  if (email?.provider !== "resend") throw new Error("expected the provider sender");
+  expect(email.apiKey.reveal()).toBe(API_KEY);
+  expect(email.webhookSecret.reveal()).toBe(WEBHOOK_SECRET);
 });
 
 test("the reply-to address and the marketing segment are carried when set", () => {
@@ -202,8 +206,11 @@ test("a webhook secret whose key decodes to under 16 bytes refuses to boot, nami
   }
   const sixteen = `whsec_${Buffer.alloc(16, 7).toString("base64")}`;
   expect(
-    (loadConfig({ ...RESEND, RESEND_WEBHOOK_SECRET: sixteen }).email as { webhookSecret: string })
-      .webhookSecret,
+    (
+      loadConfig({ ...RESEND, RESEND_WEBHOOK_SECRET: sixteen }).email as {
+        webhookSecret: { reveal(): string };
+      }
+    ).webhookSecret.reveal(),
   ).toBe(sixteen);
 });
 
@@ -259,8 +266,11 @@ test("the API key must be one token: whitespace or a control character inside it
   }
   // Surrounding whitespace is trimmed, as for every sibling.
   expect(
-    (loadConfig({ ...RESEND, RESEND_API_KEY: `  ${API_KEY}\n` }).email as { apiKey: string })
-      .apiKey,
+    (
+      loadConfig({ ...RESEND, RESEND_API_KEY: `  ${API_KEY}\n` }).email as {
+        apiKey: { reveal(): string };
+      }
+    ).apiKey.reveal(),
   ).toBe(API_KEY);
 });
 
@@ -339,4 +349,35 @@ test("redact hides the key and the secret and keeps what an operator checks", ()
   expect(line).not.toContain(WEBHOOK_SECRET);
   expect(redact(loadConfig(CONSOLE)).email).toEqual(loadConfig(CONSOLE).email);
   expect(redact(loadConfig(BASE)).email).toBeUndefined();
+});
+
+test("on mainnet the sender is written out: the email system with no EMAIL_PROVIDER is refused, so the console sender there is never an accident", () => {
+  const { EMAIL_PROVIDER: _written, ...unwritten } = MAINNET_CONSOLE;
+  expect(thrownBy(() => loadConfig(unwritten))).toBe(
+    "Invalid config: on a production deployment (ARC_NETWORK=mainnet) the email system needs EMAIL_PROVIDER written out: resend to send, or console for a staging proof that sends nothing",
+  );
+  // A blank value is unset, and refused the same.
+  expect(thrownBy(() => loadConfig({ ...unwritten, EMAIL_PROVIDER: " " }))).toMatch(
+    /needs EMAIL_PROVIDER written out/,
+  );
+  expect(loadConfig(MAINNET_CONSOLE).email?.provider).toBe("console");
+  // Off the mainnet network the default stays the console sender.
+  expect(loadConfig(CONSOLE).email?.provider).toBe("console");
+  // And a mainnet box without the email system needs no sender at all.
+  expect(
+    loadConfig(without(unwritten, "PUBLIC_APP_URL", "EMAIL_FROM", "EMAIL_POSTAL_ADDRESS")).email,
+  ).toBeUndefined();
+});
+
+test("the provider's key and webhook secret are wrapped: any print of the configuration shows neither", () => {
+  const email = loadConfig(RESEND).email;
+  expect(email?.provider).toBe("resend");
+  const printed = [JSON.stringify(email), String(email && "apiKey" in email ? email.apiKey : "")];
+  for (const p of printed) {
+    expect(p).not.toContain(API_KEY);
+    expect(p).not.toContain(WEBHOOK_SECRET);
+  }
+  if (email?.provider !== "resend") throw new Error("expected the provider sender");
+  expect(email.apiKey.reveal()).toBe(API_KEY);
+  expect(email.webhookSecret.reveal()).toBe(WEBHOOK_SECRET);
 });

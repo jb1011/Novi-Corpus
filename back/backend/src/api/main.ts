@@ -557,7 +557,8 @@ async function main() {
   // delivery job, and sends nothing. Every email is enqueued to the outbox and sent by the
   // scheduler's `email_deliver` job, handed this same one below. The console sender writes one ops
   // line per email (never the address; the text body only with EMAIL_CONSOLE_SHOW_BODY, which
-  // production refuses) and sends nothing; the provider sender sends.
+  // the provider sender refuses) and sends nothing; the provider sender sends. On mainnet the
+  // sender is written out, so the console one there is never an accident.
   const email = buildEmailDeps(db, cfg);
   if (email)
     console.warn(
