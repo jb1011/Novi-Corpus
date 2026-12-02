@@ -70,8 +70,8 @@ const invite = (key = "invite:hash-0001", to = ADDRESS) =>
 function failRow(emailId: string): void {
   db.prepare(
     `UPDATE email_outbox SET status = 'failed', attempts = 1, next_attempt_at = NULL,
-       last_error = '422 validation_error' WHERE email_id = ?`,
-  ).run(emailId);
+       last_error = '422 validation_error', to_address = NULL, failed_at = ? WHERE email_id = ?`,
+  ).run(T0 + MINUTE, emailId);
 }
 function sendRow(emailId: string, providerMessageId: string): void {
   db.prepare(
@@ -105,6 +105,7 @@ describe("enqueue", () => {
       last_error: null,
       created_at: T0,
       sent_at: null,
+      failed_at: null,
     });
   });
 
@@ -281,6 +282,8 @@ describe("list", () => {
       lastError: "422 validation_error",
       createdAt: T0 + 10 * MINUTE,
       sentAt: null,
+      // `failRow`'s failure time.
+      failedAt: T0 + MINUTE,
     });
 
     expect(outbox.list({ status: "failed" }).map((r) => r.emailId)).toEqual([b.emailId]);
@@ -322,9 +325,10 @@ describe("requeue", () => {
       to_address: OTHER,
       attempts: 0,
       next_attempt_at: T0 + 3 * MINUTE,
-      // The content stayed with the failed row (only a sent row loses it).
+      // The content stayed with the failed row (only a sent row loses it); its failure time goes.
       text: BODY.text,
       html: BODY.html,
+      failed_at: null,
     });
     // Pending now: a second requeue has nothing to do.
     expect(outbox.requeue(failed.emailId, OTHER)).toBe(false);
@@ -338,7 +342,30 @@ describe("requeue", () => {
     const again = invite("invite:hash-0003");
     failRow(again.emailId);
     expect(() => outbox.requeue(again.emailId, "")).toThrow(/CHECK constraint failed/);
-    expect(raw(again.emailId)).toMatchObject({ status: "failed", to_address: ADDRESS });
+    expect(raw(again.emailId)).toMatchObject({ status: "failed", to_address: null });
+  });
+
+  test("the table holds a failed row to no address and a failure time, and a pending row to an address", () => {
+    const { emailId } = invite("invite:hash-0004");
+    // A failed row that kept its address.
+    expect(() =>
+      db
+        .prepare(
+          `UPDATE email_outbox SET status = 'failed', next_attempt_at = NULL, failed_at = ?
+            WHERE email_id = ?`,
+        )
+        .run(T0, emailId),
+    ).toThrow(/CHECK constraint failed/);
+    // A failed row with no failure time.
+    expect(() =>
+      db
+        .prepare(
+          `UPDATE email_outbox SET status = 'failed', next_attempt_at = NULL, to_address = NULL
+            WHERE email_id = ?`,
+        )
+        .run(emailId),
+    ).toThrow(/CHECK constraint failed/);
+    expect(raw(emailId)).toMatchObject({ status: "pending", to_address: ADDRESS, failed_at: null });
   });
 });
 
