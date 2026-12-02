@@ -240,10 +240,11 @@ Then check on the explorer:
    below).
 5. After the first legal body is created, open it on the explorer: it is an ERC-1967 proxy whose
    implementation is the `LegalBody` of this deploy. Verify the proxy's source once, and have the
-   explorer match every later body (same section); every body has the same code. Then ask the service for that body's statement: a `bodyCode` in the
-   answer means the backend read the body's own code and implementation slot and found the
-   standard proxy on version 1. An unknown answer at the `code` stage, with an error line
-   `legal_body_code_mismatch` in the API's log, means it did not: stop, and compare the body's
+   explorer match every later body (same section); every body has the same code. Then ask the
+   service for that body's statement: a `bodyCode` of kind `versioned` on version 1 means the
+   backend read the body's own code and implementation slot and found the standard proxy on
+   version 1. An unknown answer (`standing: "unknown"`) with an error line
+   `legal_body_code_mismatch` in the API's log means it did not: stop, and compare the body's
    code with the factory's before anything else.
 
 ## Verify the source on the explorer
@@ -257,11 +258,12 @@ EXPLORER=https://explorer.testnet.arc.io    # Arc testnet; on mainnet, <arc main
 IMPL=<legalBodyImpl>; FACTORY=<legalBodyFactory>; CONTROLLER=<noviController>
 REGISTRY=<identity registry>; ADMIN=<admin address>; EXECUTOR=<executor address>
 DELAY=<CONTROLLER_ADMIN_DELAY of the deploy, in seconds; 86400 when unset>
-VERIFY="--verifier blockscout --verifier-url $EXPLORER/api/ --skip-is-verified-check"
+# An array, so bash and zsh both pass the flags as separate words.
+VERIFY=(--verifier blockscout --verifier-url "$EXPLORER/api/" --skip-is-verified-check)
 
-forge verify-contract $IMPL src/LegalBody.sol:LegalBody $VERIFY
+forge verify-contract $IMPL src/LegalBody.sol:LegalBody "${VERIFY[@]}"
 sleep 2
-forge verify-contract $FACTORY src/LegalBodyFactory.sol:LegalBodyFactory $VERIFY \
+forge verify-contract $FACTORY src/LegalBodyFactory.sol:LegalBodyFactory "${VERIFY[@]}" \
   --constructor-args $(cast abi-encode "constructor(address,address,address)" \
     $IMPL $REGISTRY $CONTROLLER)
 sleep 2
@@ -269,7 +271,7 @@ CREATE=$(cast sig "createLegalBody(uint256,address,uint256,bytes32,uint256,bytes
 SCHEDULE=$(cast sig "scheduleOperatingAgreementUpdate(address,bytes32,uint256,bytes)")
 PUBLISH=$(cast sig "publishVersion(address)")
 WITHDRAW=$(cast sig "withdrawVersion(uint256)")
-forge verify-contract $CONTROLLER src/NoviController.sol:NoviController $VERIFY \
+forge verify-contract $CONTROLLER src/NoviController.sol:NoviController "${VERIFY[@]}" \
   --constructor-args $(cast abi-encode \
     "constructor(uint48,address,address,bytes4[],bytes4[],address[])" \
     $DELAY $ADMIN $EXECUTOR "[$CREATE,$SCHEDULE]" "[$CREATE,$SCHEDULE,$PUBLISH,$WITHDRAW]" \
@@ -284,15 +286,16 @@ The legal bodies are copies of one proxy. Verify the first one created as the st
 `ERC1967Proxy`, built with the implementation and no setup data:
 
 ```bash
-forge verify-contract <first legal body> ERC1967Proxy $VERIFY \
+forge verify-contract <first legal body> ERC1967Proxy "${VERIFY[@]}" \
   --constructor-args $(cast abi-encode "constructor(address,bytes)" $IMPL 0x)
 ```
 
 Every later body has the same code, and the explorer matches it from its own records once asked.
-Ask for each one, two seconds apart:
+Ask for each one, two seconds apart; the command prints the explorer's status, and a `429` means
+ask for that body again a minute later:
 
 ```bash
-curl -s $EXPLORER/api/v2/smart-contracts/<legal body> > /dev/null
+curl -s -o /dev/null -w "%{http_code}\n" "$EXPLORER/api/v2/smart-contracts/<legal body>"
 ```
 
 ## Record the deployment

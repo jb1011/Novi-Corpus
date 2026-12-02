@@ -64,6 +64,12 @@ describe("the pinned proxy code", () => {
     expect(isStandardProxyRuntime(`0x${PIN}ffff`)).toBe(false);
   });
 
+  test("code that is not hex, wholly or in part, or of an odd length, is refused", () => {
+    expect(withoutMetadataTrailer(`0x${PIN}zzzz` as Hex)).toBeUndefined();
+    expect(withoutMetadataTrailer(`0x${PIN}00zz` as Hex)).toBeUndefined();
+    expect(withoutMetadataTrailer(`${REAL_RUNTIME}0` as Hex)).toBeUndefined();
+  });
+
   test("the pin with no trailer at all fails: its last two bytes are code, not a length", () => {
     expect(isStandardProxyRuntime(`0x${PIN}`)).toBe(false);
   });

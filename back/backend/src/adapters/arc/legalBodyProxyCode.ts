@@ -31,12 +31,13 @@ export const STANDARD_PROXY_RUNTIMES: readonly Hex[] = Object.freeze([
 
 /**
  * `code` without its metadata trailer: the last two bytes give the trailer's length, and that many
- * bytes before them, with the two, are cut. `undefined` when the code is too short to hold the
- * trailer it announces, or holds nothing before it.
+ * bytes before them, with the two, are cut. `undefined` when the code is not hex, is too short to
+ * hold the trailer it announces, or holds nothing before it.
  */
 export function withoutMetadataTrailer(code: Hex): Hex | undefined {
+  if (!/^0x(?:[0-9a-fA-F]{2})*$/.test(code)) return undefined;
   const bytes = (code.length - 2) / 2;
-  if (!Number.isInteger(bytes) || bytes < 2) return undefined;
+  if (bytes < 2) return undefined;
   const trailer = Number.parseInt(code.slice(-4), 16);
   const kept = bytes - trailer - 2;
   if (kept < 1) return undefined;

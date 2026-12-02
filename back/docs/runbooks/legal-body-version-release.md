@@ -52,7 +52,7 @@ Check every row before any transaction. Nothing on chain can prove the first two
    ```
 
 2. Verify its source on the explorer, as `minimal-mainnet-deploy.md` shows ("Verify the source on
-   the explorer"): `forge verify-contract <address> <path>:<contract name> $VERIFY`, with
+   the explorer"): `forge verify-contract <address> <path>:<contract name> "${VERIFY[@]}"`, with
    `--constructor-args` if the version takes any.
 3. Read the number it will get, and confirm the code says the same number in `reinitializer(N)`.
 
