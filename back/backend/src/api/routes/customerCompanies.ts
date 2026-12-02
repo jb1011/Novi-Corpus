@@ -12,6 +12,7 @@ import {
   createCustomerCompany,
   prepareCustomerStatement,
 } from "../../legalBody/customerCompany";
+import { draftTextRefusal } from "../../legalBody/draftTextRefusal";
 import {
   type AcceptEvidenceResult,
   EVIDENCE_MAX_BYTES,
@@ -63,6 +64,8 @@ export interface StatementMessageAnswer {
   typedData: StatementTypedDataWire;
   wordingVersion: string;
   textStatus: LegalTextStatus;
+  /** What the adoption of the agreement this deployment serves asks of the company, or null. */
+  adoptionRule: string | null;
 }
 
 const EVIDENCE_KINDS: readonly EvidenceKind[] = ["existence", "control"];
@@ -160,8 +163,7 @@ async function servingApprovedWording<T>(run: () => T | Promise<T>): Promise<T> 
   try {
     return await run();
   } catch (err) {
-    if (err instanceof LegalTextNotApprovedError)
-      throw new ApiError("legal_text_not_approved", 503, err.message);
+    if (err instanceof LegalTextNotApprovedError) throw draftTextRefusal();
     throw err;
   }
 }
@@ -214,6 +216,8 @@ export function mountCustomerCompanyRoutes(
       typedData: statementTypedDataWire(cc.chainId, cc.factory, message),
       wordingVersion: message.wordingVersion,
       textStatus: cc.text.status,
+      // Said beside the statement, never part of it: what is signed is the typed data above.
+      adoptionRule: cc.adoptionRule ?? null,
     };
     return c.json(answer);
   });

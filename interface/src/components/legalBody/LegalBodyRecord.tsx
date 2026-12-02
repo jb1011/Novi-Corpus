@@ -4,9 +4,24 @@ import { AmberPill, Button, Card, SectionTitle, cx } from "@/components/onboardi
 import type { PublicRead } from "@/lib/api/legalBodyClient";
 import type { BindingState, LegalBodyByAgent } from "@/lib/api/types";
 import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
+import { potRecordSentence } from "@/lib/legalBody/safePotStep";
 import { legalBodyRecordView, type StandingPresentation } from "@/lib/legalBody/standing";
 
 const D = LEGAL_BODY_COPY.done;
+
+function guardianIdentitySentence(read: PublicRead<LegalBodyByAgent> | null): string | null {
+  if (read?.kind !== "answer" || read.body.legalBody !== true) return null;
+  if (read.body.guardianIdentityVerified === true) return D.identityVerified;
+  if (read.body.guardianIdentityVerified === false) return D.identityDue;
+  return null;
+}
+
+/** The company's pot as the record serves it beside the statement (`potRecordSentence`), or null:
+ *  no block, or one with no sentence. */
+function potSentence(read: PublicRead<LegalBodyByAgent> | null): string | null {
+  if (read?.kind !== "answer" || read.body.legalBody !== true) return null;
+  return potRecordSentence(read.body.pot);
+}
 
 /** The standing's tones. There is no green: `active` takes the accent. */
 const TONE_CLASS: Record<StandingPresentation["tone"], string> = {
@@ -14,6 +29,34 @@ const TONE_CLASS: Record<StandingPresentation["tone"], string> = {
   amber: "border-[#febc2e]/40 bg-[#febc2e]/10 text-[#f3cd72]",
   neutral: "border-line-strong bg-paper-2/70 text-muted",
 };
+
+/** The standing in a few words, in its tone: on the done page beside its sentences, and on a row
+ *  of "My agents" (`sm`) on its own. */
+export function StandingPill({
+  standing,
+  size = "md",
+}: {
+  standing: Pick<StandingPresentation, "label" | "tone">;
+  size?: "sm" | "md";
+}) {
+  return (
+    <span
+      className={cx(
+        "inline-flex items-center rounded-full border",
+        size === "sm" ? "px-2 py-0.5 text-[11px]" : "px-3 py-1 text-[13px]",
+        "font-medium",
+        TONE_CLASS[standing.tone],
+      )}
+    >
+      {standing.label}
+    </span>
+  );
+}
+
+/** The record's sandbox marker, beside the standing wherever the record says sandbox. */
+export function SandboxPill() {
+  return <AmberPill size="sm">{D.sandboxPill}</AmberPill>;
+}
 
 /** Amber words: the sandbox said out loud. */
 const AMBER_TEXT = "text-[#f3cd72]";
@@ -45,22 +88,20 @@ export function LegalBodyRecord({
 }) {
   const view = legalBodyRecordView({ read, orderState, environment, paymentRequired });
   const { standing, facts, links, check } = view;
+  const identityLine = guardianIdentitySentence(read);
+  const potLine = potSentence(read);
 
   return (
     <div className="flex flex-col gap-6">
       <Card className="p-6">
         <SectionTitle>{D.standingHeading}</SectionTitle>
         <div className="mt-3 flex flex-wrap items-center gap-3">
-          <span
-            className={cx(
-              "inline-flex items-center rounded-full border px-3 py-1 text-[13px] font-medium",
-              TONE_CLASS[standing.tone],
-            )}
-          >
-            {standing.label}
-          </span>
-          {view.sandbox && <AmberPill size="sm">{D.sandboxPill}</AmberPill>}
+          <StandingPill standing={standing} />
+          {view.sandbox && <SandboxPill />}
         </div>
+        {identityLine && (
+          <p className="mt-3 text-[13px] leading-[1.6] text-muted">{identityLine}</p>
+        )}
         {view.standingLines.length > 0 && (
           <div className="mt-3 flex flex-col gap-1">
             {view.standingLines.map((line) => (
@@ -93,6 +134,9 @@ export function LegalBodyRecord({
               </div>
             ))}
           </dl>
+          {potLine && (
+            <p className="mt-4 break-words text-[13px] leading-[1.6] text-muted">{potLine}</p>
+          )}
         </Card>
       )}
 

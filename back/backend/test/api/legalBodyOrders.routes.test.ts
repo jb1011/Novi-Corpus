@@ -22,6 +22,7 @@ import type { LegalBodyOrderDeps, LegalBodyOrderView } from "../../src/legalBody
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { LEGAL_BODY_OPERATING_AGREEMENT } from "../../src/legalBody/texts/operatingAgreement";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
+import { SqliteCharterGrantRepository } from "../../src/persistence/charterGrantRepository";
 import { SqliteCompanyCheckRepository } from "../../src/persistence/companyCheckRepository";
 import { SqliteCompanyDeclarationRepository } from "../../src/persistence/companyDeclarationRepository";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
@@ -30,6 +31,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationPartyRepository } from "../../src/persistence/formationPartyRepository";
 import { SqliteFormationPaymentRepository } from "../../src/persistence/formationPaymentRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
+import { SqliteLegalBodyAdoptionRepository } from "../../src/persistence/legalBodyAdoptionRepository";
 import { SqliteLegalBodyRepository } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
@@ -120,7 +122,17 @@ afterEach(() => {
  *  read the chain. */
 function orderDeps(over: Partial<LegalBodyOrderDeps> = {}): LegalBodyOrderDeps {
   return legalBodyOrderDeps(
-    { db, companies, declarations, checks, store, repo: legalBodies, docStore },
+    {
+      db,
+      companies,
+      declarations,
+      checks,
+      store,
+      repo: legalBodies,
+      adoptions: new SqliteLegalBodyAdoptionRepository(db),
+      grants: new SqliteCharterGrantRepository(db),
+      docStore,
+    },
     over,
   );
 }
@@ -183,6 +195,7 @@ function makeApp(opts: { legalBodyOrders?: LegalBodyOrderDeps; charging?: boolea
     platformManagerAddress: "0x000000000000000000000000000000000000000A",
     walletProviderDefault: "turnkey",
     circleCustodyAvailable: false,
+    fullProductAvailable: true,
     turnkeyCustodyAvailable: true,
   };
   return buildApiApp(deps as ApiDeps);
@@ -321,8 +334,20 @@ describe("the doors", () => {
     const res = await answerOf(await call(app, "GET", agreementPath(view.id), token));
     expect(res.status).toBe(200);
     expect(Object.keys(res.body).sort()).toEqual(
-      ["termsDoc", "manifest", "manifestHash", "textId", "textVersion", "textStatus"].sort(),
+      [
+        "termsDoc",
+        "manifest",
+        "manifestHash",
+        "textId",
+        "textVersion",
+        "textStatus",
+        "notice",
+        "adoptionStatement",
+      ].sort(),
     );
+    // The October text states no notice and is adopted by the adoption's fields alone.
+    expect(res.body.notice).toBeNull();
+    expect(res.body.adoptionStatement).toBeNull();
     // What the caller checks: the manifest against the hash its link signs, the text against
     // the hash the manifest commits to.
     expect(res.body.manifestHash).toBe(view.agreement?.hash);

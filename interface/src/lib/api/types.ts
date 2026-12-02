@@ -1,3 +1,6 @@
+// A type only: the pot's reading rules keep the one definition of a grant's spending kind.
+import type { GrantSpend } from "@/lib/legalBody/safePotRules";
+
 /**
  * The formation lifecycle, as the backend derives it — ONE definition for this package.
  *
@@ -156,8 +159,13 @@ export type FormationDocument = {
  * no phone, so a party without one is an identity that can never be filed.
  */
 export type FormationPartyInput = {
-  legalFirstName: string;
-  legalLastName: string;
+  /** Omitted on a production door: the server writes both from the identity record, and a body
+   *  that carries either name is refused. */
+  legalFirstName?: string;
+  legalLastName?: string;
+  /** The person's own consent to be emailed about Novi Corpus. Sent only when they tick the box.
+   *  Absent stores no consent. */
+  marketingConsent?: boolean;
   email: string;
   phone: string;
   address: {
@@ -181,6 +189,11 @@ export type PublicConfig = {
   /** Optional for deploy-order safety: a backend that predates this field means "available"
    *  (every legacy deployment served turnkey). Mainnet ships false — circle-only. */
   turnkeyCustodyAvailable?: boolean;
+  /** Whether this deployment has the full-product factory: false on a box that serves only legal
+   *  bodies, which refuses full-product onboarding at the door. Optional for deploy-order safety:
+   *  a backend that predates it says nothing, and the wizard then runs as it did before. Only an
+   *  explicit `false` closes the wizard (`fullProductGate`). */
+  fullProductAvailable?: boolean;
   /** doola formation. Both are optional for deploy-order safety: a backend that predates them
    *  forms nothing, which is exactly what absent should mean. `formationEnvironment` is non-null
    *  whenever formation is available — the honesty invariant, and the reason the two are served
@@ -644,7 +657,32 @@ export type WorldIdMe = {
   /** Whether the legal-body doors' real-human check accepts this guardian, by that check's own
    *  rule. Absent where this deployment mounts no legal-body door. */
   realHuman?: boolean;
+  /** The guardian identity record. Absent on a backend from before that record. Required on
+   *  production; the names and times are present only when `state` is `verified`. */
+  identity?: GuardianIdentityView;
 };
+
+/** The guardian identity record's state, as `GET /world-id/me` serves it. */
+export type GuardianIdentityState =
+  | "none"
+  | "pending"
+  | "needs_review"
+  | "failed"
+  | "verified"
+  | "expired"
+  | "revoked";
+
+/** `GET /world-id/me`'s `identity` block. No provider, document, or country. */
+export interface GuardianIdentityView {
+  required: boolean;
+  state: GuardianIdentityState;
+  firstName?: string;
+  lastName?: string;
+  /** Unix milliseconds. Present only when `verified`. */
+  verifiedAt?: number;
+  /** Unix milliseconds. Present only when `verified`. */
+  expiresAt?: number;
+}
 
 /** Params for the identity-attestation widget (the step-up uses its own World action). */
 export type WorldIdAttestContext = {
@@ -909,13 +947,15 @@ export type CompanyView = {
   agents: number;
   /** EPOCH MILLISECONDS — what `formatDate` takes, with no reconstruction at the edge. */
   createdAt: number;
-  /**
-   * A customer's OWN company (declared, not filed through formation) carries three keys more;
-   * a formation company has none of them, so its key set is unchanged.
-   */
-  provider?: "customer";
+  /** What the company is for. `agent` companies are the ones an agent attaches to. */
+  purpose?: "agent" | "legal_body";
+  /** Where the company came from. Absent on a backend from before formed companies. */
+  provider?: "customer" | "doola";
+  /** The DAO supplement, once an operator records it. `recordedAt` is unix seconds. */
+  daoSupplement?: { recordedAt: number; sha256: string } | null;
   /** What the guardian declared, as typed, and the version of the wording signed. Never the
-   *  declarant's name or title. Null when the declaration could not be read. */
+   *  declarant's name or title. Null when the declaration could not be read. A customer's own
+   *  company carries this and `verification`. A company filed through formation has neither. */
   declared?: { companyName: string; filingNumber: string; wordingVersion: string } | null;
   /** The operator's latest check: `checkedAt` is unix SECONDS (like `filedAt`), not ms. Null
    *  when this surface could not read the checks, never "not checked yet": that is
@@ -1082,6 +1122,8 @@ export type ComplianceView = {
   events: ComplianceEventView[];
   /** The Wyoming annual report — a PLACEHOLDER and an admission, not provider data. */
   annualReport: { label: string; due: string; handledBy: string; note: string };
+  /** The filing was recorded by hand, so an empty calendar is not "nothing is due". */
+  recordedByHand?: boolean;
 };
 
 /** The production create-company intake (§5). Three ranked candidates, the company's own purpose,
@@ -1097,6 +1139,8 @@ export type CompanyIntakeInput = {
   /** The sandbox deployment's marker, checked against the box's own setting — never a claim the
    *  caller gets to make about a production filing. */
   synthetic?: true;
+  /** A company formed for a legal body. Absent, the company is for an agent. */
+  for?: "legal_body";
 };
 
 /** `PATCH /companies/:companyId` — the §4.7 edit-and-retry, with a fresh SSN capture. */
@@ -1213,6 +1257,14 @@ export type LegalBodyConfig =
       /** The guardian must pass the identity check first (production). Absent from a backend
        *  before PR 1, read as false. */
       identityRequired?: boolean;
+      /** The identity check runs automatically on this deployment: the card offers it rather than
+       *  leaving the record to an operator. Absent from a backend before the automatic identity
+       *  check, read as false. */
+      identityCheckAutomatic?: boolean;
+      /** The company's pot is offered: its doors are mounted and the server has verified the code
+       *  of its seven contracts. The web app offers nothing of the pot unless this is true. Absent
+       *  from a backend before the pot, read as false. */
+      pot?: boolean;
       /** Whether to show the door that forms a company through doola: `cap_reached` when every
        *  gate holds but the deployment has taken all the formed companies it takes. Absent from a
        *  backend before F-A-1, read as "hidden". */
@@ -1235,6 +1287,8 @@ export const LEGAL_BODY_CONFIG_KEYS = [
   "gasSeedOffered",
   "paymentRequired",
   "identityRequired",
+  "identityCheckAutomatic",
+  "pot",
   "formedDoor",
   "filingWorkingDays",
   "linkTtl",
@@ -1284,11 +1338,13 @@ export type StatementMessageAnswer = {
   typedData: StatementTypedDataWire;
   wordingVersion: string;
   textStatus: "draft" | "approved";
+  adoptionRule?: string | null;
 };
 export const STATEMENT_MESSAGE_ANSWER_KEYS = [
   "typedData",
   "wordingVersion",
   "textStatus",
+  "adoptionRule",
 ] as const satisfies readonly (keyof StatementMessageAnswer)[];
 
 /** An order as the API shows it. Times: `linkDeadline`, `deployedAt` and `pointerSeenAt` are unix
@@ -1327,6 +1383,9 @@ export type LegalBodyOrderView = {
   replacedBy: string | null;
   /** The company name its declaration states; null when the declaration is missing. */
   companyName: string | null;
+  /** When the guardian adopted the order's agreement, in unix seconds; null until then. The link
+   *  doors refuse `agreement_not_adopted` until it is set. Absent from a backend before F-A-3. */
+  adoptedAt?: number | null;
 };
 export const LEGAL_BODY_ORDER_VIEW_KEYS = [
   "id",
@@ -1352,6 +1411,7 @@ export const LEGAL_BODY_ORDER_VIEW_KEYS = [
   "supersededBy",
   "replacedBy",
   "companyName",
+  "adoptedAt",
 ] as const satisfies readonly (keyof LegalBodyOrderView)[];
 
 /** What the identity's owner should do: point the identity at its body. It holds no calldata: the
@@ -1404,6 +1464,8 @@ export type LegalBodyAgreement = {
   textId: string;
   textVersion: string;
   textStatus: "draft" | "approved";
+  notice?: string | null;
+  adoptionStatement?: string | null;
 };
 export const LEGAL_BODY_AGREEMENT_KEYS = [
   "termsDoc",
@@ -1412,6 +1474,8 @@ export const LEGAL_BODY_AGREEMENT_KEYS = [
   "textId",
   "textVersion",
   "textStatus",
+  "notice",
+  "adoptionStatement",
 ] as const satisfies readonly (keyof LegalBodyAgreement)[];
 
 /** The five link fields, in the order of the contract's type string. */
@@ -1455,6 +1519,43 @@ export const LINK_MESSAGE_RESULT_KEYS = [
   "identityOwner",
   "deadline",
 ] as const satisfies readonly (keyof LinkMessageResult)[];
+
+/** The adoption's fields, in the order of its type string. `issuedAt` is a uint256. */
+export const ADOPTION_FIELDS = [
+  { name: "orderId", type: "string" },
+  { name: "manifestHash", type: "bytes32" },
+  { name: "textId", type: "string" },
+  { name: "textVersion", type: "string" },
+  { name: "guardian", type: "address" },
+  { name: "issuedAt", type: "uint256" },
+] as const;
+
+/** The adoption typed data as served. `issuedAt` is a decimal string. */
+export type AdoptionTypedDataWire = {
+  domain: { name: string; version: string; chainId: number; verifyingContract: Address };
+  types: {
+    EIP712Domain: typeof EIP712_DOMAIN_FIELDS;
+    OperatingAgreementAdoption: typeof ADOPTION_FIELDS;
+  };
+  primaryType: "OperatingAgreementAdoption";
+  message: {
+    orderId: string;
+    manifestHash: Hex;
+    textId: string;
+    textVersion: string;
+    guardian: Address;
+    issuedAt: string;
+  };
+};
+
+/** `POST /legal-body-orders/:id/adoption-message`. */
+export type AdoptionMessageResult = {
+  typedData: AdoptionTypedDataWire;
+  issuedAt: string;
+};
+
+/** `POST /legal-body-orders/:id/adoption`. `adoptedAt` is unix seconds. */
+export type AdoptionResult = { adoptedAt: number };
 
 /** The link door's flat 422, not the house error envelope: before the reservation the order is
  *  still `draft`, after it `lapsed`. `detail` holds hex values and the factory's error names. */
@@ -1537,6 +1638,11 @@ export type LegalBodyByAgent =
       links: { transparency: string };
       checkedAt: string;
       statement: null;
+      /** Production only, beside the statement, unsigned. Absent on sandbox. */
+      guardianIdentityVerified?: boolean;
+      /** The company's pot on the record, beside the statement, unsigned. Absent from a backend
+       *  before the pot; null for no pot on the record. */
+      pot?: PotBlock | null;
     }
   | {
       agentId: string;
@@ -1547,7 +1653,149 @@ export type LegalBodyByAgent =
       links: { transparency: string; statement: string };
       checkedAt: string;
       statement: SignedStatementJson;
+      /** Production only, beside the statement, unsigned. Absent on sandbox. */
+      guardianIdentityVerified?: boolean;
+      /** The company's pot on the record, beside the statement, unsigned. Absent from a backend
+       *  before the pot; null for no pot on the record. */
+      pot?: PotBlock | null;
     };
+
+// ---------------------------------------------------------------------------------------------
+// The company's pot: a Safe the guardian owns alone, from which the agent's own key takes USDC up
+// to a ceiling in each fixed thirty-day period. Units are USDC's 6 decimals as decimal strings;
+// times are unix seconds.
+// ---------------------------------------------------------------------------------------------
+
+/** What the guardian's note keeps of the pot's birth: the salt number, the agent's key it was set
+ *  up for (its first delegate, checksummed) and the first ceiling in units, both in canonical
+ *  decimal. */
+export type PotBirthNote = { saltNonce: string; agentWallet: Address; ceilingUnits: string };
+export const POT_BIRTH_NOTE_KEYS = [
+  "saltNonce",
+  "agentWallet",
+  "ceilingUnits",
+] as const satisfies readonly (keyof PotBirthNote)[];
+
+/** `GET /legal-body-orders/:id/pot` and the two pot writes: the address of the body's latest note,
+ *  whether that note puts it on the public record, and the time and birth details of its latest
+ *  declaration. */
+export type OrderPotView = {
+  address: Address;
+  onRecord: boolean;
+  /** Unix seconds: the latest declaration of this address. */
+  declaredAt: number;
+  birth: PotBirthNote;
+};
+export const ORDER_POT_VIEW_KEYS = [
+  "address",
+  "onRecord",
+  "declaredAt",
+  "birth",
+] as const satisfies readonly (keyof OrderPotView)[];
+
+/** What anyone needs to recompute the pot's address and see how it was born: the guardian (the
+ *  Safe's only owner), the agent's key it was set up for, the token, the first ceiling, the period
+ *  in minutes, the salt number, and the five contracts the setup names. */
+export type PotBirth = {
+  guardian: Address;
+  agentWallet: Address;
+  token: Address;
+  ceilingUnits: string;
+  periodMinutes: 43200;
+  saltNonce: string;
+  proxyFactory: Address;
+  singleton: Address;
+  fallbackHandler: Address;
+  multiSendCallOnly: Address;
+  allowanceModule: Address;
+};
+export const POT_BIRTH_KEYS = [
+  "guardian",
+  "agentWallet",
+  "token",
+  "ceilingUnits",
+  "periodMinutes",
+  "saltNonce",
+  "proxyFactory",
+  "singleton",
+  "fallbackHandler",
+  "multiSendCallOnly",
+  "allowanceModule",
+] as const satisfies readonly (keyof PotBirth)[];
+
+/**
+ * The pot on the record, served beside a signed statement, outside it and unsigned. What was read
+ * from the chain was read at the statement's own block (`readAtBlock`, issued at `readAt`).
+ *  - `ceiling_read`: the agent's key may take up to `ceilingUnits` in each thirty-day period;
+ *    `spentUnits` were taken in the current one, which ends at `periodEndsAt`;
+ *  - `stopped`: the agent's key cannot take from it, its allowance is switched off;
+ *  - `limits_not_read`: named, with no limits: something the reading rules do not read past, or
+ *    a deployment that has not verified the pot's contracts just now;
+ *  - `former`: a pot the body declared before, served only by a lookup by its own address;
+ *  - `unavailable`: the chain could not be read just now. No claim at all.
+ */
+export type PotBlock =
+  | {
+      state: "ceiling_read";
+      address: Address;
+      token: Address;
+      ceilingUnits: string;
+      periodMinutes: 43200;
+      spentUnits: string;
+      periodEndsAt: number;
+      balanceUnits: string;
+      readAtBlock: string;
+      readAt: number;
+      declaredBy: "guardian";
+      declaredAt: number;
+      birth: PotBirth;
+    }
+  | {
+      state: "stopped";
+      address: Address;
+      balanceUnits: string;
+      readAtBlock: string;
+      readAt: number;
+      declaredBy: "guardian";
+      declaredAt: number;
+      birth: PotBirth;
+    }
+  | {
+      state: "limits_not_read";
+      address: Address;
+      readAtBlock: string;
+      readAt: number;
+      declaredBy: "guardian";
+      declaredAt: number;
+      birth: PotBirth;
+    }
+  | {
+      state: "former";
+      address: Address;
+      declaredBy: "guardian";
+      declaredAt: number;
+      endedAt: number;
+      birth: PotBirth;
+    }
+  | { state: "unavailable" };
+export const POT_BLOCK_STATES = [
+  "ceiling_read",
+  "stopped",
+  "limits_not_read",
+  "former",
+  "unavailable",
+] as const satisfies readonly PotBlock["state"][];
+
+/** `GET /legal-body-orders/:id/grant`, as far as the pot reads it: the three spending kinds and
+ *  the grant's last day. Null for an order whose agreement takes no grant. */
+export type OrderGrantView = {
+  grant: {
+    choices: {
+      acts: { buy: GrantSpend; pay: GrantSpend; engageContractor: GrantSpend };
+      endsOn: string | null;
+    };
+  } | null;
+};
 
 /** The public routes' flat refusal: `error` is a STRING here, not the house error envelope. */
 export type PublicRefusal = {
@@ -1565,7 +1813,7 @@ export type TransparencyLegalBody = {
   filingNumber: string;
   jurisdiction: "WY";
   entityType: "LLC";
-  source: "customer";
+  source: "customer" | "novi";
   environment: "sandbox" | "production";
   standing: "active";
   /** ISO 8601: when the binding check first saw the current link. */
@@ -1598,4 +1846,8 @@ export type LegalBodyKeyListsAreExhaustive = [
   Exhaustive<Exclude<keyof LegalBodyAgreement, (typeof LEGAL_BODY_AGREEMENT_KEYS)[number]>>,
   Exhaustive<Exclude<keyof LinkMessageResult, (typeof LINK_MESSAGE_RESULT_KEYS)[number]>>,
   Exhaustive<Exclude<keyof TransparencyLegalBody, (typeof TRANSPARENCY_LEGAL_BODY_KEYS)[number]>>,
+  Exhaustive<Exclude<keyof PotBirthNote, (typeof POT_BIRTH_NOTE_KEYS)[number]>>,
+  Exhaustive<Exclude<keyof OrderPotView, (typeof ORDER_POT_VIEW_KEYS)[number]>>,
+  Exhaustive<Exclude<keyof PotBirth, (typeof POT_BIRTH_KEYS)[number]>>,
+  Exhaustive<Exclude<PotBlock["state"], (typeof POT_BLOCK_STATES)[number]>>,
 ];

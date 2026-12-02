@@ -97,8 +97,10 @@ import {
   LEGAL_BODY_SWEEP_MAX_PER_TICK,
   LegalBodySweeper,
 } from "../../src/legalBody/sweeper";
+import { octoberLegalTexts } from "../../src/legalBody/texts/sets";
 import { buildOutflowMeter } from "../../src/payments/outflowMeter";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
+import { SqliteCharterGrantRepository } from "../../src/persistence/charterGrantRepository";
 import { SqliteCompanyCheckRepository } from "../../src/persistence/companyCheckRepository";
 import { SqliteCompanyDeclarationRepository } from "../../src/persistence/companyDeclarationRepository";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
@@ -109,6 +111,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationPartyRepository } from "../../src/persistence/formationPartyRepository";
 import { SqliteFormationPaymentRepository } from "../../src/persistence/formationPaymentRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
+import { SqliteLegalBodyAdoptionRepository } from "../../src/persistence/legalBodyAdoptionRepository";
 import { SqliteLegalBodyRepository } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
@@ -322,6 +325,8 @@ function deploy(opts: { charging?: boolean; gasSeedUsdc?: string } = {}): Deploy
 
   const orderDeps: LegalBodyOrderDeps = {
     repo: legalBodies,
+    adoptions: new SqliteLegalBodyAdoptionRepository(db),
+    grants: new SqliteCharterGrantRepository(db),
     companies,
     declarations,
     checks,
@@ -333,6 +338,7 @@ function deploy(opts: { charging?: boolean; gasSeedUsdc?: string } = {}): Deploy
     docStore,
     deployment,
     identityRegistry: stack.registry,
+    texts: octoberLegalTexts(),
     // The agreement's wording is a draft, which only a sandbox serves.
     environment: "sandbox",
     ...LEGAL_BODY_FLOW_DEFAULTS,
@@ -414,6 +420,7 @@ function deploy(opts: { charging?: boolean; gasSeedUsdc?: string } = {}): Deploy
     platformManagerAddress: "0x000000000000000000000000000000000000000A",
     walletProviderDefault: "turnkey",
     circleCustodyAvailable: false,
+    fullProductAvailable: true,
     turnkeyCustodyAvailable: true,
   };
   const sweeper = new LegalBodySweeper({
@@ -767,12 +774,24 @@ async function api(method: "GET" | "POST", path: string, g: Guardian, body?: obj
   return answer;
 }
 
-/** The guardian orders a body for its company: a draft, its agreement frozen. */
+/**
+ * A new draft of `g`, whose agreement `g` then adopts with its own wallet, as the web app has it
+ * do before any link: the served adoption message, signed as it arrives. Answers the order's view
+ * once adopted.
+ */
 async function order(g: Guardian): Promise<Json> {
   const res = await api("POST", ORDERS, g, { companyId: g.companyId });
   expect(res.status).toBe(201);
   expect(res.body).toMatchObject({ state: "draft", guardian: g.address, companyId: g.companyId });
-  return res.body;
+  const id: string = res.body.id;
+  const served = await api("POST", `${orderPath(id)}/adoption-message`, g, {});
+  expect(served.status).toBe(200);
+  const adopted = await api("POST", `${orderPath(id)}/adoption`, g, {
+    issuedAt: served.body.issuedAt,
+    signature: await g.account.signTypedData(served.body.typedData),
+  });
+  expect(adopted.status).toBe(200);
+  return readOrder(g, id);
 }
 
 async function readOrder(g: Guardian, id: string): Promise<Json> {

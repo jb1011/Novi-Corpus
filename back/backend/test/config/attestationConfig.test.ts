@@ -32,6 +32,8 @@ const ADDRESS = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266" as const;
 /** Controller mode with the full-product factory named: what the legal-body factory requires. */
 const CONTROLLER_MODE = {
   CONTROLLER_ADDRESS: "0x1111111111111111111111111111111111111111",
+  CONTROLLER_DEPLOY_TX: `0x${"ab".repeat(32)}`,
+  CONTROLLER_DEPLOY_BLOCK: "10",
   FACTORY_ADDRESS: "0x2222222222222222222222222222222222222222",
 };
 const LB_FACTORY = "0x3333333333333333333333333333333333333333" as const;
@@ -45,6 +47,8 @@ const MAINNET = {
   ...BASE,
   ...CONTROLLER_MODE,
   ARC_NETWORK: "mainnet",
+  // The funnel's salt: a production deployment refuses to boot without one.
+  FUNNEL_SALT: "0f".repeat(32),
   ARC_CHAIN_ID: MAINNET_CHAIN_ID,
   WORLD_APP_ID: "app_1",
   WORLD_RP_ID: "app.example",

@@ -9,7 +9,7 @@ import {
   toEventSelector,
   toHex,
 } from "viem";
-import { legalManagerAbi } from "../abis/generated";
+import { legalBodyFactoryAbi, legalManagerAbi } from "../abis/generated";
 import {
   CONTROLLER_GRANTED_SELECTORS,
   LEGAL_BODY_GRANTED_SELECTORS,
@@ -38,7 +38,11 @@ import {
  * blind spot on the one granted operation with no timelock and no guardian veto (design §8).
  */
 
-/** `event Upgraded(address indexed implementation)` — OZ UpgradeableBeacon (and every UUPS proxy). */
+/**
+ * `event Upgraded(address indexed implementation)`: OZ UpgradeableBeacon, and every ERC-1967 proxy.
+ * A legal body of a factory that lists versions is such a proxy, so the same fragment decodes the
+ * log a body emits when its code is set: once when it is created, then at each upgrade.
+ */
 export const beaconUpgradedEvent = parseAbiItem(
   "event Upgraded(address indexed implementation)",
 ) as AbiEvent;
@@ -70,14 +74,26 @@ export const registryTransferEvent = parseAbiItem(
  * that is renamed or removed fails HERE, at import time, instead of at 3am.
  */
 export function legalManagerEvent(name: string): AbiEvent {
+  return generatedEvent(legalManagerAbi, "LegalManager", name);
+}
+
+/**
+ * One event fragment out of the GENERATED LegalBodyFactory ABI, by name. Same reasoning as
+ * `legalManagerEvent`: the topic moves with the contract, and a removed event fails at import.
+ */
+export function legalBodyFactoryEvent(name: string): AbiEvent {
+  return generatedEvent(legalBodyFactoryAbi, "LegalBodyFactory", name);
+}
+
+function generatedEvent(abi: readonly unknown[], contract: string, name: string): AbiEvent {
   // viem's own ABI accessor rather than a hand-rolled `.find`: it already knows that a name can be
   // overloaded and that `type` has to be matched too, and it is the thing that stays right when
   // the ABI shape changes under us. Widened to `Abi` on purpose — against the generated const-ABI
   // viem narrows `name` to the union of every member, and taking a name it cannot know at compile
   // time is this helper's entire job.
-  const found = getAbiItem({ abi: legalManagerAbi as Abi, name });
+  const found = getAbiItem({ abi: abi as Abi, name });
   if (!found || found.type !== "event")
-    throw new Error(`monitor: LegalManager ABI has no event ${name}`);
+    throw new Error(`monitor: ${contract} ABI has no event ${name}`);
   return found as AbiEvent;
 }
 
@@ -114,6 +130,19 @@ export const TOPIC = {
   amendmentVetoed: toEventSelector(legalManagerEvent("AmendmentVetoed")),
   vetoLifted: toEventSelector(legalManagerEvent("VetoLifted")),
   operatingAgreementUpdated: toEventSelector(legalManagerEvent("OperatingAgreementUpdated")),
+  // A legal body (a LegalManager clone made by the LegalBodyFactory): the guardian's dissolution
+  // path. Same generated ABI as the full product's LegalManager.
+  dissolutionInitiated: toEventSelector(legalManagerEvent("DissolutionInitiated")),
+  dissolutionVetoed: toEventSelector(legalManagerEvent("DissolutionVetoed")),
+  dissolved: toEventSelector(legalManagerEvent("Dissolved")),
+  // LegalBodyFactory: a new body to add to the watch set.
+  legalBodyCreated: toEventSelector(legalBodyFactoryEvent("LegalBodyCreated")),
+  // LegalBodyFactory: the versions of the body's code it lists, and each body's move between them.
+  versionPublished: toEventSelector(legalBodyFactoryEvent("VersionPublished")),
+  versionWithdrawn: toEventSelector(legalBodyFactoryEvent("VersionWithdrawn")),
+  legalBodyUpgradeScheduled: toEventSelector(legalBodyFactoryEvent("LegalBodyUpgradeScheduled")),
+  legalBodyUpgradeCancelled: toEventSelector(legalBodyFactoryEvent("LegalBodyUpgradeCancelled")),
+  legalBodyUpgraded: toEventSelector(legalBodyFactoryEvent("LegalBodyUpgraded")),
 } as const;
 
 function sel(signature: string): Hex {

@@ -11,7 +11,7 @@
  * and filing number is an invention, and every key is one of anvil's published test accounts.
  */
 import type Database from "better-sqlite3";
-import { type Hex, getAddress, keccak256, toHex } from "viem";
+import { type Hex, getAddress, keccak256, toHex, zeroAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   type LegalBodyChainPort,
@@ -43,6 +43,7 @@ import {
   LINK_HEAD,
   type LegalBodyStores,
   TransportFailure,
+  adoptFor,
   appendCheck,
   asChainPort,
   customerCompany,
@@ -140,7 +141,8 @@ function rowOf(id: string): LegalBodyRecord {
   return row;
 }
 
-/** A draft of the tenant, placed through the order door for a company of its own. */
+/** A draft of the tenant, placed through the order door for a company of its own, its agreement
+ *  adopted by its guardian, as every link requires. */
 function draft(): LegalBodyRecord {
   const companyId = customerCompany(s, tenant, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
@@ -148,6 +150,7 @@ function draft(): LegalBodyRecord {
   const view = createOrder(deps({ maxOpenPerTenant: 50, maxOrdersPerTenantPerDay: 50 }), tenant, {
     companyId,
   });
+  adoptFor(s, rowOf(view.id));
   return rowOf(view.id);
 }
 
@@ -413,6 +416,7 @@ describe("rule 1: the body exists, created by the row's owner", () => {
       "created",
       "agreement_frozen",
       "note",
+      "agreement_adopted",
       "link_accepted",
       "note",
     ]);
@@ -833,6 +837,28 @@ describe("the re-submit step", () => {
       expect(rowOf(row.legalBodyId).bindingState, name).toBe("reserved");
       expect(rowOf(row.legalBodyId).nextBindingCheckAt, name).toBe(clock + 30_000);
     }
+  });
+
+  test("a reserved order whose agent wallet was removed waits with link_refused and the code agent_wallet_required, and no create is sent", async () => {
+    const row = await reservedOrder();
+    chain.agentWallet.mockResolvedValue(zeroAddress);
+
+    expect(await resolveOrder(deps(), row.legalBodyId)).toBe("waiting");
+
+    expect(chain.agentWallet).toHaveBeenCalledWith(linkOfRow(row).agentId, LINK_HEAD.number);
+    expect(chain.estimateCreate).not.toHaveBeenCalled();
+    expect(chain.submitCreate).not.toHaveBeenCalled();
+    expect(s.repo.listDeploySubmissions(row.legalBodyId)).toEqual([]);
+    expect(rowOf(row.legalBodyId).bindingState).toBe("reserved");
+    expect(opsLines()).toEqual([
+      expect.objectContaining({
+        opslog: "legal_body_resolve",
+        orderId: row.legalBodyId,
+        outcome: "waiting",
+        why: "link_refused",
+        code: "agent_wallet_required",
+      }),
+    ]);
   });
 
   test("a create the record refuses, a create cap and a refusal thrown by the create each answer waiting, with nothing recorded", async () => {

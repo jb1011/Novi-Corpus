@@ -8,6 +8,11 @@
  * `formation:record-ein`, the saga never touches it afterwards, and its legal body is stated the
  * same way. No ops line of the case names a company, a person or an EIN.
  *
+ * The fake doola answers as doola's spec does: its full company answer carries no name, so the
+ * filed name is read from its list, and its sandbox files with no filing number, so the saga's
+ * company holds the sandbox stand-in (`TEST-STANDIN-`), which its agreement prints and its
+ * statement carries beside `environment: "sandbox"`.
+ *
  * The real API app with its auth, company, party, order, link, binding and statement doors; the
  * real repositories over a database file and a file document store; the real formation sweeper
  * over `fakeSandboxDoola` (the in-code doola of Task 13: no key, no network, no doola); the real
@@ -23,8 +28,8 @@
  *
  * WHAT IT DOES NOT PROVE: doola's real sandbox (the request bodies it accepts, its playground, its
  * webhooks, the second-option name it reports); the payment path (a sandbox never charges); the
- * production gates (the formed door's unit tests under production deps); the adoption of the
- * agreement (PR #206 adds it to `order` below); the browser; the filing email.
+ * production gates (the formed door's unit tests under production deps); the browser; the filing
+ * email.
  *
  * Every key is derived from anvil's published test mnemonic, never a real wallet, and every name,
  * company, filing number and EIN is an invention.
@@ -63,6 +68,7 @@ import {
 import { DEFAULT_INDUSTRY } from "../../src/formation/intake";
 import { redactPii } from "../../src/formation/pii";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
+import { sandboxStandInFilingNumber } from "../../src/legalBody/companyFields";
 import { expireStaleCustomerCompanies } from "../../src/legalBody/customerCompany";
 import { expireEvidenceBytes } from "../../src/legalBody/evidence";
 import type { LegalBodyOrderDeps } from "../../src/legalBody/orders";
@@ -73,7 +79,9 @@ import {
   LEGAL_BODY_SWEEP_MAX_PER_TICK,
   LegalBodySweeper,
 } from "../../src/legalBody/sweeper";
+import { octoberLegalTexts } from "../../src/legalBody/texts/sets";
 import { createLegalBodyResolver } from "../../src/payments/legalBody";
+import { SqliteCharterGrantRepository } from "../../src/persistence/charterGrantRepository";
 import { SqliteCompanyCheckRepository } from "../../src/persistence/companyCheckRepository";
 import { SqliteCompanyDeclarationRepository } from "../../src/persistence/companyDeclarationRepository";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
@@ -85,6 +93,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationPartyRepository } from "../../src/persistence/formationPartyRepository";
 import { SqliteFormationPaymentRepository } from "../../src/persistence/formationPaymentRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
+import { SqliteLegalBodyAdoptionRepository } from "../../src/persistence/legalBodyAdoptionRepository";
 import { SqliteLegalBodyRepository } from "../../src/persistence/legalBodyRepository";
 import { SqliteLegalBodyStatementRepository } from "../../src/persistence/legalBodyStatementRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
@@ -138,7 +147,9 @@ const PURPOSE = "Software services for the company's own customers.";
 /** The company the saga files, and what the fake doola's playground reports for it. */
 const LANTERN = ["Lantern Works", "Lantern Labs", "Lantern Foundry"] as const;
 const LANTERN_FILED = "Lantern Works LLC";
-const PLAYGROUND_FILING = "PLAYGROUND-FILING";
+/** The stand-in filing number of doola's company `cmp-1`, the fake's first: doola's sandbox files
+ *  with none. */
+const LANTERN_STAND_IN = "TEST-STANDIN-D36A9A6177333DB7";
 /** The EIN the fake doola's playground issues. */
 const PLAYGROUND_EIN = "12-3456789";
 /** The company the operator records by hand, and what the State's record says of it. */
@@ -255,6 +266,8 @@ function deploy(): Deployment {
 
   const orderDeps: LegalBodyOrderDeps = {
     repo: legalBodies,
+    adoptions: new SqliteLegalBodyAdoptionRepository(db),
+    grants: new SqliteCharterGrantRepository(db),
     companies,
     declarations,
     checks,
@@ -266,6 +279,7 @@ function deploy(): Deployment {
     docStore,
     deployment,
     identityRegistry: stack.registry,
+    texts: octoberLegalTexts(),
     // The agreement's wording is a draft, which only a sandbox serves.
     environment: "sandbox",
     ...LEGAL_BODY_FLOW_DEFAULTS,
@@ -388,6 +402,8 @@ function deploy(): Deployment {
         world,
         identity: undefined,
         legalBodyEnvironment: "sandbox",
+        // The pair the order doors serve, as the composition root wires it.
+        legalTexts: orderDeps.texts,
         payment,
         now,
       },
@@ -601,8 +617,9 @@ async function companyView(g: Guardian, companyId: string): Promise<Json> {
 
 /**
  * Step 9: the guardian orders a legal body for its company, a draft, and reads the agreement the
- * link will anchor: it prints the filed name and the filing number. The adoption of the agreement
- * (PR #206) goes here, after the read, so both doors of a company use it.
+ * link will anchor: it prints the filed name and the filing number. The guardian then adopts that
+ * agreement with its own wallet, as the web app has it do before any link: the served adoption
+ * message, signed as it arrives.
  */
 async function order(
   g: Guardian,
@@ -622,7 +639,15 @@ async function order(
   expect(agreement.status).toBe(200);
   expect(agreement.body.manifestHash).toBe(ordered.body.agreement.hash);
   expect(agreement.body.termsDoc).toContain(filed.legalName);
-  expect(agreement.body.termsDoc).toContain(filed.filingNumber);
+  expect(agreement.body.termsDoc).toContain(`with filing number "${filed.filingNumber}"`);
+  const served = await api("POST", `${orderPath(id)}/adoption-message`, g.token, {});
+  expect(served.status).toBe(200);
+  expect(served.body.typedData.message.manifestHash).toBe(ordered.body.agreement.hash);
+  const adopted = await api("POST", `${orderPath(id)}/adoption`, g.token, {
+    issuedAt: served.body.issuedAt,
+    signature: await g.account.signTypedData(served.body.typedData),
+  });
+  expect(adopted.status).toBe(200);
   return { id, agreement: agreement.body };
 }
 
@@ -766,6 +791,8 @@ test("the formed door end to end: a company filed by the saga on the fake doola 
   expect(callsOf("createCustomer")).toHaveLength(1);
   expect(callsOf("createCompany")).toHaveLength(1);
   const [lanternRef] = callsOf("createCompany").map((c) => c.split(":")[1]);
+  // The stand-in the saga's company will hold is the one for this doola id.
+  expect(sandboxStandInFilingNumber(lanternRef!)).toBe(LANTERN_STAND_IN);
   expect(await companyView(g, lantern)).toMatchObject({
     state: "in_progress",
     providerRef: lanternRef,
@@ -786,8 +813,13 @@ test("the formed door end to end: a company filed by the saga on the fake doola 
   expect(await companyView(g, lantern)).toMatchObject({
     state: "filed",
     legalNameFiled: LANTERN_FILED,
-    filingNumber: PLAYGROUND_FILING,
+    filingNumber: LANTERN_STAND_IN,
     filedAt: filingDateToUnix(lanternFiledOn),
+  });
+  // The row itself: the name doola lists, as our first option with its ending, and the stand-in.
+  expect(d.companies.find(lantern)).toMatchObject({
+    legalNameFiled: LANTERN_FILED,
+    filingNumber: LANTERN_STAND_IN,
   });
   const indexed = d.documents.listByCompany(lantern);
   expect(indexed.map((doc) => [doc.docType, doc.source]).sort()).toEqual([
@@ -805,7 +837,7 @@ test("the formed door end to end: a company filed by the saga on the fake doola 
   // 9 to 12. The order, the link, the binding and the statement.
   await standBehindLegalBody(g, lantern, {
     legalName: LANTERN_FILED,
-    filingNumber: PLAYGROUND_FILING,
+    filingNumber: LANTERN_STAND_IN,
     filedOn: lanternFiledOn,
   });
 
@@ -900,6 +932,7 @@ test("the formed door end to end: a company filed by the saga on the fake doola 
     "company_created",
     "formation_stranded_opened",
     "sandbox_filing_autocompleted",
+    "sandbox_filing_number_stand_in",
     "sandbox_ein_autocompleted",
     "formation_recorded_filed",
     "formation_recorded_ein",

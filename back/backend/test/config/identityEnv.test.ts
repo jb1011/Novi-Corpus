@@ -20,6 +20,8 @@ const BASE = {
 /** Controller mode with the full-product factory named: what the legal-body factory requires. */
 const CONTROLLER_MODE = {
   CONTROLLER_ADDRESS: "0x1111111111111111111111111111111111111111",
+  CONTROLLER_DEPLOY_TX: `0x${"ab".repeat(32)}`,
+  CONTROLLER_DEPLOY_BLOCK: "10",
   FACTORY_ADDRESS: "0x2222222222222222222222222222222222222222",
 };
 const LB_FACTORY = "0x3333333333333333333333333333333333333333";
@@ -35,6 +37,8 @@ const MAINNET_LEGAL_BODY = {
   ...BASE,
   ...CONTROLLER_MODE,
   ARC_NETWORK: "mainnet",
+  // The funnel's salt: a production deployment refuses to boot without one.
+  FUNNEL_SALT: "0f".repeat(32),
   ARC_CHAIN_ID: "8004",
   WORLD_APP_ID: "app_1",
   WORLD_RP_ID: "app.example",
@@ -84,6 +88,12 @@ test("the identity settings are overridable", () => {
     unusedRetentionDays: 30,
     failedRetentionDays: 1,
     blockedCountries: new Set(["SYR", "CUB"]),
+    // The automatic check's session limits, at their defaults (stripeIdentityEnv.test.ts).
+    sessionDays: 14,
+    sessionMaxPerDay: 3,
+    attemptsPerSession: 3,
+    redactAfterDays: 7,
+    syncEveryMs: 600_000,
   });
 });
 
@@ -179,5 +189,10 @@ test("redact() hides the top-level keyring and the fingerprint key, keeps the ke
     failedRetentionDays: 30,
     blockedCountries: ["CUB", "IRN", "PRK"],
     nameHmacKey: "REDACTED",
+    sessionDays: 14,
+    sessionMaxPerDay: 3,
+    attemptsPerSession: 3,
+    redactAfterDays: 7,
+    syncEveryMs: 600_000,
   });
 });

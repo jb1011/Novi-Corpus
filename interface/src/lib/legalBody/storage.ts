@@ -1,12 +1,13 @@
 import type { Address } from "@/lib/api/types";
 
 /**
- * The legal-body flow's local memory: five opaque values per wallet, and nothing a person typed.
+ * The legal-body flow's local memory: opaque values per wallet, and nothing a person typed.
  *
  * The flow handles a company name, a filing number, a declarant's name and title, a statement,
  * the typed data behind it and a signature. None of that is written to a browser store. What
  * survives a reload is which wallet the memory belongs to, the backend's handles for the company
- * and the order, and the two draft-only choices; everything else is read back from the server.
+ * and the order, the two draft-only choices, the company door, and a "start another" click with the
+ * handles there were when it was made; everything else is read back from the server.
  *
  * Persistence is an ALLOWLIST, and each value is checked against its shape on the way in and on
  * the way out: a field nobody thought about is not persisted, and a typed value put under an
@@ -24,9 +25,25 @@ export const PERSISTED_LEGAL_BODY_KEYS = [
   "orderId",
   "ownerChoice",
   "agentId",
+  "door",
+  "startAnother",
 ] as const satisfies readonly (keyof LegalBodyMemory)[];
 
 export type OwnerChoice = "this-wallet" | "elsewhere";
+export type DoorChoice = "declare" | "form";
+
+/**
+ * A "start another" click, kept until what it starts exists: handles only.
+ *  - `another-agent`: a new order on this company; `known` is the orders there were at the click;
+ *  - `another-company`: a new company; `known` is the companies there were at the click.
+ */
+export type StoredIntent =
+  | { kind: "another-agent"; companyId: string; known: readonly string[] }
+  | { kind: "another-company"; known: readonly string[] };
+
+/** The most handles an intent's `known` may carry into the store. A longer one is not stored; this
+ *  visit's snapshot still holds it. */
+export const MAX_STORED_INTENT_KNOWN = 500;
 
 export type LegalBodyMemory = {
   /** The signed-in wallet the memory belongs to. */
@@ -37,6 +54,10 @@ export type LegalBodyMemory = {
   ownerChoice: OwnerChoice | null;
   /** The identity picked or registered, draft only. */
   agentId: string | null;
+  /** The company door, picked on the choice of paths. Null until the person picks one. */
+  door: DoorChoice | null;
+  /** A "start another" click, until what it starts exists. */
+  startAnother: StoredIntent | null;
 };
 
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
@@ -45,6 +66,12 @@ const HANDLE = /^[A-Za-z0-9_-]{1,80}$/;
 /** A uint256 in decimal: no sign, no leading zero, at most 78 digits. */
 const AGENT_ID = /^(?:0|[1-9][0-9]{0,77})$/;
 const OWNER_CHOICES: readonly OwnerChoice[] = ["this-wallet", "elsewhere"];
+const DOORS: readonly DoorChoice[] = ["declare", "form"];
+
+/** Whether a value has the shape of the backend's handles, the one the store keeps them in. */
+export function isHandle(value: string): boolean {
+  return HANDLE.test(value);
+}
 
 function isAddress(value: unknown): value is Address {
   return typeof value === "string" && ADDRESS.test(value);
@@ -58,9 +85,38 @@ function ownerChoiceOf(value: unknown): OwnerChoice | null {
   return OWNER_CHOICES.find((choice) => choice === value) ?? null;
 }
 
+function doorOf(value: unknown): DoorChoice | null {
+  return DOORS.find((door) => door === value) ?? null;
+}
+
 /** An own property only: nothing inherited is picked. */
 function own(state: Record<string, unknown>, key: string): unknown {
   return Object.prototype.hasOwnProperty.call(state, key) ? state[key] : undefined;
+}
+
+/** A list of at most `MAX_STORED_INTENT_KNOWN` handles, copied; null for anything else. */
+function knownOf(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length > MAX_STORED_INTENT_KNOWN) return null;
+  const known: string[] = [];
+  for (const id of value) {
+    const handle = matching(id, HANDLE);
+    if (handle === null) return null;
+    known.push(handle);
+  }
+  return known;
+}
+
+/** The intent rebuilt from its allowed names only, or null when any of them fails its shape. */
+function intentOf(value: unknown): StoredIntent | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const intent = value as Record<string, unknown>;
+  const known = knownOf(own(intent, "known"));
+  if (known === null) return null;
+  const kind = own(intent, "kind");
+  if (kind === "another-company") return { kind, known };
+  if (kind !== "another-agent") return null;
+  const companyId = matching(own(intent, "companyId"), HANDLE);
+  return companyId === null ? null : { kind, companyId, known };
 }
 
 /**
@@ -80,6 +136,8 @@ export function buildLegalBodyMemory(
     orderId: matching(own(state, "orderId"), HANDLE),
     ownerChoice: ownerChoiceOf(own(state, "ownerChoice")),
     agentId: matching(own(state, "agentId"), AGENT_ID),
+    door: doorOf(own(state, "door")),
+    startAnother: intentOf(own(state, "startAnother")),
   };
 }
 

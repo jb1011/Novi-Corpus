@@ -24,7 +24,15 @@ import { toCompanyView } from "../../src/api/views";
 import { signSession } from "../../src/auth/session";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import type { CustomerCompanyDeps } from "../../src/legalBody/customerCompany";
+import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
+import { CHARTER_ADOPTION_RULE_2026_11_DRAFT_1 } from "../../src/legalBody/texts/adoptionStatement";
 import type { LegalText } from "../../src/legalBody/texts/index";
+import {
+  CHARTER_LEGAL_TEXTS,
+  type LegalTextSet,
+  declarationAccepted,
+  octoberLegalTexts,
+} from "../../src/legalBody/texts/sets";
 import {
   STATEMENT_OF_AUTHORITY,
   type StatementFields,
@@ -185,7 +193,10 @@ function counting(base: LegalText<StatementFields>): {
  * composition root wires them; the doors only when `customerCompanies` is given, with the document
  * index and store the document routes read. The MCP surface reads the same object.
  */
-function makeApp(customerCompanies?: CustomerCompanyDeps) {
+function makeApp(
+  customerCompanies?: CustomerCompanyDeps,
+  texts: LegalTextSet = octoberLegalTexts(),
+) {
   const documents = new SqliteDocumentIndexRepository(db);
   const docStore = new DeletableMemoryDocumentStore();
   const deps: Partial<ApiDeps> = {
@@ -196,7 +207,11 @@ function makeApp(customerCompanies?: CustomerCompanyDeps) {
     companies,
     documents,
     docStore,
-    customerFacts: { declarations, checks },
+    customerFacts: {
+      declarations,
+      checks,
+      declarationAccepted: (wordingVersion: string) => declarationAccepted(texts, wordingVersion),
+    },
     customerCompanies: customerCompanies && { ...customerCompanies, documents, docStore },
     apiKeys,
     passkeys: new SqlitePasskeyStore(db),
@@ -205,6 +220,7 @@ function makeApp(customerCompanies?: CustomerCompanyDeps) {
     platformManagerAddress: "0x000000000000000000000000000000000000000A",
     walletProviderDefault: "turnkey",
     circleCustodyAvailable: false,
+    fullProductAvailable: true,
     turnkeyCustodyAvailable: true,
   };
   return buildApiApp(deps as ApiDeps);
@@ -357,9 +373,16 @@ describe("asking for the statement, signing it and creating the company", () => 
     const asked = await post(app, STATEMENT_MESSAGE, token, TYPED);
     expect(asked.status).toBe(200);
     const served = await asked.json();
-    expect(Object.keys(served).sort()).toEqual(["textStatus", "typedData", "wordingVersion"]);
+    expect(Object.keys(served).sort()).toEqual([
+      "adoptionRule",
+      "textStatus",
+      "typedData",
+      "wordingVersion",
+    ]);
     expect(served.wordingVersion).toBe(APPROVED.version);
     expect(served.textStatus).toBe("approved");
+    // The dependencies hold no rule of adoption.
+    expect(served.adoptionRule).toBeNull();
     // Exactly what the wallet is asked to sign, written out here on its own.
     const fields: StatementFields = {
       ...TYPED,
@@ -431,6 +454,29 @@ describe("asking for the statement, signing it and creating the company", () => 
     });
   });
 
+  test("the statement to sign comes with the rule of the adoption", async () => {
+    const token = await sessionOf(owner);
+    const servedBy = async (customerCompanies: CustomerCompanyDeps) => {
+      const asked = await post(makeApp(customerCompanies), STATEMENT_MESSAGE, token, TYPED);
+      expect(asked.status).toBe(200);
+      return asked.json();
+    };
+
+    const withRule = await servedBy(doors({ adoptionRule: CHARTER_ADOPTION_RULE_2026_11_DRAFT_1 }));
+    expect(withRule.adoptionRule).toBe(CHARTER_ADOPTION_RULE_2026_11_DRAFT_1);
+    const withNull = await servedBy(doors({ adoptionRule: null }));
+    expect(withNull.adoptionRule).toBeNull();
+    const without = await servedBy(doors());
+    expect(without.adoptionRule).toBeNull();
+
+    // The rule is not part of what is signed: the typed data is the same in the three cases.
+    expect(withRule.typedData).toEqual(without.typedData);
+    expect(withNull.typedData).toEqual(without.typedData);
+    expect(JSON.stringify(withRule.typedData)).not.toContain(CHARTER_ADOPTION_RULE_2026_11_DRAFT_1);
+    // Asking writes nothing.
+    expect(countRows("companies")).toBe(0);
+  });
+
   test("on a sandbox: the draft wording is served, the declarant is the sandbox fixture, and the company is created", async () => {
     const app = makeApp(sandboxDoors({ paymentRequired: false }));
     const token = await sessionOf(owner);
@@ -464,6 +510,12 @@ describe("asking for the statement, signing it and creating the company", () => 
       }),
     );
     expect(refused).toMatchObject({ status: 503, code: "legal_text_not_approved" });
+    expect((refused.body as { error: { message: string } }).error.message).toBe(
+      LEGAL_BODY_SENTENCES.legal_text_not_approved,
+    );
+    expect(LEGAL_BODY_SENTENCES.legal_text_not_approved).toBe(
+      "This deployment does not take this request yet: the legal text it relies on is still a draft, not approved for use with a real company.",
+    );
     expect(countRows("companies")).toBe(0);
   });
 
@@ -499,6 +551,9 @@ describe("asking for the statement refuses before anything is rendered", () => {
       await post(app, STATEMENT_MESSAGE, await sessionOf(owner), TYPED),
     );
     expect(refused).toMatchObject({ status: 503, code: "legal_text_not_approved" });
+    expect((refused.body as { error: { message: string } }).error.message).toBe(
+      LEGAL_BODY_SENTENCES.legal_text_not_approved,
+    );
     expect(refused.body).not.toHaveProperty("typedData");
     expect(wording.renders()).toBe(0);
   });
@@ -593,6 +648,7 @@ describe("the company view", () => {
       companyName: "Example Holdings LLC",
       filingNumber: "TEST-0001",
       wordingVersion: APPROVED.version,
+      wordingAccepted: true,
     });
     expect(view.verification).toEqual({
       state: "awaiting_check",
@@ -621,6 +677,41 @@ describe("the company view", () => {
       expect(JSON.parse(textOf(overMcp))).toEqual(view);
       const listed = await client.callTool({ name: "list_companies", arguments: {} });
       expect(JSON.parse(textOf(listed))).toEqual(list);
+    } finally {
+      await close();
+    }
+  });
+
+  test("a declaration made under another wording than the one served reads wordingAccepted: false, on the detail, the list and the agent surface", async () => {
+    const token = await sessionOf(owner);
+    const companyId = await declared(makeApp(doors()), token);
+    // The same database, read by a deployment that serves the Charter pair.
+    const app = makeApp(undefined, CHARTER_LEGAL_TEXTS);
+
+    const view = await (await get(app, `/companies/${companyId}`, token)).json();
+    expect(view.declared).toEqual({
+      companyName: "Example Holdings LLC",
+      filingNumber: "TEST-0001",
+      wordingVersion: APPROVED.version,
+      wordingAccepted: false,
+    });
+    // Nothing else of the company reads differently.
+    expect(view.state).toBe("draft");
+    expect(view.verification).toEqual({
+      state: "awaiting_check",
+      checkedAt: null,
+      reasonCode: null,
+    });
+    const list = await (await get(app, "/companies", token)).json();
+    expect(list.companies[0].declared).toEqual(view.declared);
+
+    const { key } = apiKeys.mint(owner.address, { capability: "read" });
+    const { client, close } = await startMcpTestClient(app, key);
+    try {
+      const overMcp = await client.callTool({ name: "get_company", arguments: { companyId } });
+      expect(JSON.parse(textOf(overMcp)).declared).toEqual(view.declared);
+      const listed = await client.callTool({ name: "list_companies", arguments: {} });
+      expect(JSON.parse(textOf(listed)).companies[0].declared).toEqual(view.declared);
     } finally {
       await close();
     }
@@ -747,9 +838,15 @@ describe("the company view", () => {
     // With them, the declaration and a check not made yet.
     expect(toCompanyView(customer, [], false, 0, facts)).toMatchObject({
       provider: "customer",
-      declared: { companyName: "Example Holdings LLC" },
+      declared: { companyName: "Example Holdings LLC", wordingAccepted: null },
       verification: { state: "awaiting_check" },
     });
+    // Given the rule, the declaration's wording version is held to it.
+    for (const accepted of [true, false])
+      expect(
+        toCompanyView(customer, [], false, 0, { ...facts, declarationAccepted: () => accepted })
+          .declared?.wordingAccepted,
+      ).toBe(accepted);
   });
 });
 
@@ -783,6 +880,7 @@ describe("abandoning through the door", () => {
       companyName: "Example Holdings LLC",
       filingNumber: "TEST-0001",
       wordingVersion: APPROVED.version,
+      wordingAccepted: true,
     });
   });
 });

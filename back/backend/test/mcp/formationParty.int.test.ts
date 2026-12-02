@@ -130,6 +130,7 @@ function buildTestApp(
     platformManagerAddress: PLATFORM_MANAGER,
     walletProviderDefault: "turnkey",
     circleCustodyAvailable: custody.circle ?? true,
+    fullProductAvailable: true,
     turnkeyCustodyAvailable: custody.turnkey ?? true,
     formation: formation
       ? {
@@ -689,6 +690,7 @@ test("PARITY: get_company and GET /companies/:companyId answer with the SAME bod
       awaitingIntakeEdit: false,
       awaitingPartyEdit: false,
       awaitingSsnDecision: false,
+      refusedFields: [],
     });
   });
 });

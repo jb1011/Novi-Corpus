@@ -26,6 +26,7 @@ import type { LinkChainPort } from "../../legalBody/checkLink";
 import type { LegalBodyLink } from "../../legalBody/link";
 import { isRangeTooLargeError } from "../../monitor/scan";
 import type { ArcAdapter, PreparedRelayedCall, RelayedCall } from "./arcAdapter";
+import { versionCountOf } from "./legalBodyVersions";
 import { RECEIPT_TIMEOUT_MS } from "./receipts";
 import { ContractRevertError } from "./relay";
 import { withSenderLock } from "./senderLock";
@@ -62,6 +63,11 @@ export interface LegalBodyChainDeps {
    *  snapshot reads each fact with a call of its own, every one at the same block. The other reads
    *  ignore it. */
   multicall3?: Address;
+  /** Whether the factory lists versions of the legal body's code, as the start checks proved it
+   *  ({assertLegalBodyFactoryWiring}: a count, or a factory shown to create fixed copies). Set, it
+   *  is the only answer {LegalBodyChain.bodyCode} uses. Unset, the factory is asked when a body's
+   *  code is first read (see {LegalBodyChain.bodyCode}). */
+  factoryListsVersions?: boolean;
 }
 
 /** Headroom added to the node's estimate to get the gas limit a create is sent with. */
@@ -71,8 +77,20 @@ export const CREATE_GAS_HEADROOM_PERCENT = 25n;
  * by calling the owner, so part of a create's gas is spent in code the platform does not control;
  * this ceiling and {CREATE_MAX_FEE_WEI} bound what one create can cost. It bounds the limit, not
  * the estimate: the limit is what the transaction may spend.
+ *
+ * What it leaves an owner that is a contract: with each legal body created as a proxy, a create
+ * for an owner that signs with a key is estimated near 355,000 gas on a local chain, a limit near
+ * 445,000 (measured 2026-11-22), and somewhat more through a live controller. The highest estimate
+ * the ceiling admits is 544,000, so a contract owner's own signature check (ERC-1271) has roughly
+ * 170,000 to 190,000 gas: what it had when each legal body was a fixed copy, which cost less to
+ * create. A check that needs more is refused before anything is signed
+ * ({LegalBodyGasTooHighError}); raising the ceiling is the way to admit it.
+ *
+ * The ceiling is not what bounds the money. At Arc's usual 20 gwei base fee a create at the full
+ * ceiling costs under 0.02 USDC, and {CREATE_MAX_FEE_WEI} refuses any create above 0.25 USDC
+ * whatever the gas.
  */
-export const CREATE_GAS_CEILING = 600_000n;
+export const CREATE_GAS_CEILING = 680_000n;
 /** The most a create's fee may reach, `gas × fee per gas`, in wei of the gas token: 0.25 USDC. */
 export const CREATE_MAX_FEE_WEI = 250_000_000_000_000_000n;
 /** How many blocks one search for a creation's log asks the node about. */
@@ -149,8 +167,13 @@ export class LegalBodyChainFaultError extends Error {
 /**
  * The revert names that make a create's simulation a platform FAULT: every error the controller
  * declares (its grants, its target bindings, its checks of the relay bytes), the factory's
- * ownership errors (the controller must own it), and the errors of the factory's deployment of a
+ * ownership errors (the controller must own it), and the factory's errors about the code behind a
  * body.
+ *
+ * The factory creates each body as a proxy of its own, with no deployment library in between: a
+ * creation that fails at the CREATE2 itself reverts with no data and so no name, and cannot be
+ * listed here. A revert inside the proxy's constructor would carry its own error, which the
+ * factory's ABI does not declare; the factory's checks before the creation make neither reachable.
  *
  * Any other revert stays the ContractRevertError the relay seam built: the factory's refusals of
  * the link (`BadSignature`, `BadDeadline`, `LegalBodyExists`, `BadGuardian`, `BadDelay`), and a
@@ -163,8 +186,6 @@ const CREATE_FAULT_NAMES: ReadonlySet<string> = new Set([
   ...noviControllerAbi.flatMap((item) => (item.type === "error" ? [item.name] : [])),
   "OwnableUnauthorizedAccount",
   "OwnableInvalidOwner",
-  "FailedDeployment",
-  "InsufficientBalance",
   "NotContract",
   "NotImplementation",
 ]);
@@ -323,6 +344,48 @@ export interface StatementSnapshot {
   agents: AgentSnapshot[];
 }
 
+/** The code a legal body runs, as its factory records it. */
+export type BodyCode =
+  /** A body of a factory that keeps no list of versions: a fixed copy, whose code nothing can
+   *  replace. */
+  | { kind: "fixed" }
+  | {
+      kind: "versioned";
+      /** `factory.versionOf(body)`. */
+      version: bigint;
+      /** `factory.versionInfo(version).implementation`. */
+      implementation: Address;
+      /** The upgrade waiting for the body, or null when `factory.pendingUpgrade(body)` holds
+       *  version 0. */
+      pendingUpgrade: PendingBodyUpgrade | null;
+    };
+
+/**
+ * The upgrade waiting for a body, as its factory records it. Recorded is not executable: the
+ * factory keeps an upgrade whose window has passed, or whose version was withdrawn, until a new
+ * schedule or a cancel replaces it, so a reader compares `executableAt`, `lapsesAt` and `withdrawn`
+ * with the time itself.
+ */
+export interface PendingBodyUpgrade {
+  version: bigint;
+  /** `versionInfo(version).implementation`. */
+  implementation: Address;
+  /** Unix seconds, from `pendingUpgrade(body)`: the first second it may execute. */
+  executableAt: bigint;
+  /** Unix seconds: `executableAt + UPGRADE_EXECUTION_WINDOW`, the last second it may execute. */
+  lapsesAt: bigint;
+  /** `versionInfo(version).withdrawn`: a withdrawn version can no longer be executed. */
+  withdrawn: boolean;
+}
+
+/** One published version, as `versionInfo` returns it. */
+type VersionInfo = {
+  implementation: Address;
+  publishedAt: bigint;
+  withdrawn: boolean;
+  codehash: Hex;
+};
+
 /** A body's `meta()`, as viem decodes its four values, in the contract's order. */
 type BodyMeta = readonly [
   ein: string,
@@ -412,7 +475,15 @@ async function mapInFlight<T, R>(
  * logs ({findCreation}).
  */
 export class LegalBodyChain {
+  /** Whether the factory lists versions of the body's code: the start checks' answer when given,
+   *  else a list once the factory has shown one. A factory's kind never changes, so a list, once
+   *  seen, is kept. A refused `versionCount()` is never kept: alone it does not prove a factory of
+   *  fixed copies (a node can report a failure as a revert), and keeping it would state every body
+   *  of an upgradeable factory as fixed code until a restart. */
+  private factoryListsVersions: boolean | undefined;
+
   constructor(private readonly d: LegalBodyChainDeps) {
+    this.factoryListsVersions = d.factoryListsVersions;
     if (d.chainId !== d.arc.chainId)
       throw new Error(
         `LegalBodyChain: chain id ${d.chainId} differs from the relay seam's ${d.arc.chainId}: refusing to read one chain and sign for another`,
@@ -472,6 +543,18 @@ export class LegalBodyChain {
       if (isNonexistentToken(e)) return undefined;
       throw e;
     }
+  }
+
+  /** The wallet the registry names as the agent's (`getAgentWallet`): the zero address when the
+   *  agent has none. Every failure throws. */
+  agentWallet(agentId: bigint, blockNumber?: bigint): Promise<Address> {
+    return this.d.publicClient.readContract({
+      address: this.d.identityRegistry,
+      abi: iIdentityRegistryAbi,
+      functionName: "getAgentWallet",
+      args: [agentId],
+      blockNumber,
+    });
   }
 
   /** The digest the identity owner signs for `link`, as the factory computes it. */
@@ -665,6 +748,71 @@ export class LegalBodyChain {
    *  {codeKindOf}). A failed read throws. */
   async codeKind(address: Address, blockNumber: bigint): Promise<CodeKind> {
     return codeKindOf(await this.d.publicClient.getCode({ address, blockNumber }));
+  }
+
+  /**
+   * The code `body` runs at `blockNumber`, as the factory records it.
+   *
+   * The factory's kind comes first: the start checks' answer when the deps carry it (production
+   * always does), else the factory is asked (see {versionCountOf}) until it shows a list. A factory
+   * with no list of versions answers `fixed` with no further read. A factory that lists versions is
+   * read in two rounds, both at `blockNumber` and through the same path as the snapshot: first
+   * `versionOf(body)`, `pendingUpgrade(body)` and `UPGRADE_EXECUTION_WINDOW()`, then `versionInfo`
+   * of the version the body runs and, when an upgrade is pending, of that version.
+   *
+   * A read that fails throws. So does a body the factory records no version for: the factory did
+   * not create it, and no code can be stated for it.
+   */
+  async bodyCode(body: Address, blockNumber: bigint): Promise<BodyCode> {
+    if (this.factoryListsVersions === undefined) {
+      // At the latest block, where the factory stands: the start checks read it there. An address
+      // with no code answers as a factory without versions would, so an old block could not be
+      // trusted with the one answer that is kept.
+      const count = await versionCountOf(this.d.publicClient, this.d.factory);
+      if (count === null) return { kind: "fixed" };
+      this.factoryListsVersions = true;
+    }
+    if (!this.factoryListsVersions) return { kind: "fixed" };
+
+    const factory = { address: this.d.factory, abi: legalBodyFactoryAbi } as const;
+    const [versionOf, pending, window] = await this.readAtBlock(
+      [
+        { ...factory, functionName: "versionOf", args: [body] },
+        { ...factory, functionName: "pendingUpgrade", args: [body] },
+        { ...factory, functionName: "UPGRADE_EXECUTION_WINDOW" },
+      ],
+      blockNumber,
+    );
+    const version = versionOf as bigint;
+    if (version === 0n)
+      throw new Error(
+        `LegalBodyChain: the factory records no version for the body at ${body}, so it did not create it`,
+      );
+    const [pendingVersion, executableAt] = pending as readonly [bigint, bigint];
+    const infoCalls: ContractFunctionParameters[] = [
+      { ...factory, functionName: "versionInfo", args: [version] },
+    ];
+    if (pendingVersion !== 0n)
+      infoCalls.push({ ...factory, functionName: "versionInfo", args: [pendingVersion] });
+    const [running, waiting] = (await this.readAtBlock(infoCalls, blockNumber)) as readonly (
+      | VersionInfo
+      | undefined
+    )[];
+    return {
+      kind: "versioned",
+      version,
+      implementation: (running as VersionInfo).implementation,
+      pendingUpgrade:
+        pendingVersion === 0n
+          ? null
+          : {
+              version: pendingVersion,
+              implementation: (waiting as VersionInfo).implementation,
+              executableAt,
+              lapsesAt: executableAt + (window as bigint),
+              withdrawn: (waiting as VersionInfo).withdrawn,
+            },
+    };
   }
 
   /** The exact pointer bytes the identity owner writes to link the agent to `legalBody`. */
@@ -1000,10 +1148,10 @@ export type LegalBodyChainPort = LinkChainPort &
 
 /**
  * What a public statement about a legal body needs of a LegalBodyChain: the chain and factory it
- * reads, one block's facts, and the kind of code an address holds. Built from public members only,
- * so a plain object satisfies it.
+ * reads, one block's facts, the kind of code an address holds, and the code a body runs. Built from
+ * public members only, so a plain object satisfies it.
  */
 export type StatementChainPort = Pick<
   LegalBodyChain,
-  "chainId" | "factory" | "readStatementSnapshot" | "codeKind"
+  "chainId" | "factory" | "readStatementSnapshot" | "codeKind" | "bodyCode"
 >;
