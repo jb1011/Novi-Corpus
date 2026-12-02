@@ -102,6 +102,7 @@ Two rules once the webhook is on:
 | `MONITOR_LOOKBACK_BLOCKS` | 5000 | Cold-start window only (never genesis). |
 | `MONITOR_WATCH_FACTORIES` | none | Extra factories. Configured `FACTORY_ADDRESS` is watched anyway. |
 | `MONITOR_WATCH_BEACONS` | none | Extra beacons. The configured factory's `beacon()` is read at startup. |
+| `MONITOR_WATCH_LEGAL_BODY_FACTORIES` | none | Extra legal-body factories. Configured `LEGAL_BODY_FACTORY_ADDRESS` is watched anyway. After a factory redeploy, the old factory goes here so the bodies it created stay watched. |
 
 ---
 
@@ -119,11 +120,11 @@ Severity: **INFO** = recorded, never paged · **WARN** = look today · **CRITICA
 | `controller_admin_delay_change_scheduled` | CRITICAL | `DefaultAdminDelayChangeScheduled` |
 | `controller_admin_delay_change_canceled` | CRITICAL | `DefaultAdminDelayChangeCanceled` |
 | `controller_default_admin_granted` | CRITICAL | `DEFAULT_ADMIN_ROLE` granted = handover COMPLETED |
-| `controller_bound_target_set` | CRITICAL | `BoundTargetSet` (an M5 registry pin changed/unpinned) |
+| `controller_bound_target_set` | CRITICAL | `BoundTargetSet` (a selector pin changed or unpinned; the detail names the selector when the executor holds it) |
 | `controller_relayed` | INFO | `Relayed` — audit trail only, never paged |
 | `beacon_upgraded` | CRITICAL | `Upgraded` on any watched beacon |
-| `factory_ownership_transfer_started` | CRITICAL | `OwnershipTransferStarted` on any watched factory |
-| `factory_ownership_transferred` | CRITICAL | `OwnershipTransferred` on any watched factory |
+| `factory_ownership_transfer_started` | CRITICAL | `OwnershipTransferStarted` on any watched factory, legal-body factories included |
+| `factory_ownership_transferred` | CRITICAL | `OwnershipTransferred` on any watched factory, legal-body factories included |
 | `registry_agent_wallet_set` | INFO on match, **CRITICAL** on rebind or clear | registry wallet bind for one of our agents |
 | `registry_identity_transfer` | INFO if it lands on the recorded manager, else **CRITICAL** | identity NFT moved (mints ignored) |
 | `treasury_policy_update_scheduled` | WARN, **CRITICAL** if the payout address changes | `PolicyUpdateScheduled` on any of our treasuries |
@@ -134,6 +135,17 @@ Severity: **INFO** = recorded, never paged · **WARN** = look today · **CRITICA
 | `legal_amendment_vetoed` | WARN | `AmendmentVetoed` — the guardian stopped an amendment |
 | `legal_veto_lifted` | INFO | `VetoLifted` — the guardian re-allowed a hash they had blocked |
 | `legal_amendment_executed` | INFO on match, **CRITICAL** if the executed hash is not the pending one | `OperatingAgreementUpdated` |
+| `legal_body_created` | INFO | `LegalBodyCreated` on a watched legal-body factory; the body joins the watch set (`legal_bodies_seen` in `monitor.db`) |
+| `legal_body_dissolution_initiated` | CRITICAL | `DissolutionInitiated` on a legal body: the guardian acted, or someone holds the guardian's key |
+| `legal_body_dissolution_cancelled` | WARN | `DissolutionVetoed` on a legal body: the body is Active again |
+| `legal_body_dissolved` | WARN | `Dissolved` on a legal body: final |
+| `legal_body_amendment_scheduled` | WARN if the hash is the factory's `pendingAmendment(body)`, else **CRITICAL** | `AmendmentScheduled` on a legal body; CRITICAL also when the pending slot cannot be read or the body's factory is unknown |
+| `legal_body_version_published` | **CRITICAL**; INFO for version 1 | `VersionPublished` on a watched legal-body factory. Version 1 is listed by the factory's constructor and by nothing else |
+| `legal_body_version_withdrawn` | CRITICAL | `VersionWithdrawn` on a watched legal-body factory |
+| `legal_body_upgrade_scheduled` | WARN | `LegalBodyUpgradeScheduled`: the guardian signed an upgrade of the body's code, or someone holds the guardian's key |
+| `legal_body_upgrade_cancelled` | INFO | `LegalBodyUpgradeCancelled`: the guardian cancelled the waiting upgrade |
+| `legal_body_upgraded` | INFO | `LegalBodyUpgraded`: the factory moved the body to the version its guardian signed for |
+| `legal_body_upgraded_outside_factory` | CRITICAL | `Upgraded` on a legal body with no matching record from its factory in the same transaction; also when the body's factory is unknown or not watched, or when a body is created on code that is not its factory's version 1 |
 
 ---
 
@@ -322,6 +334,44 @@ already had while a NEWER one was pending, i.e. the anchor went BACKWARDS.
 and the `oa_anchors` rows for that entity. If the landed hash matches a `superseded` cycle, the
 manifest for it is still on disk and the change is knowable; if it matches nothing, treat the
 platform key as suspect.
+
+### `legal_body_version_published` / `legal_body_version_withdrawn` (CRITICAL)
+
+Listing a version of the legal body's code, and withdrawing one, happen only in a release ceremony:
+both functions are pinned to the factory on the controller and granted to no key. A listed version
+moves no legal body. Each guardian still has to sign, and then wait out the body's delay.
+
+1. **Is a release ceremony running?** If yes, check the alert's `implementation` and `codehash`
+   against the release's record (`docs/runbooks/legal-body-version-release.md`) and stop here.
+2. **If not, the controller's admin authority was used outside a ceremony.** Treat it as a
+   compromise of that key. To stop a version nobody meant to list, run the withdraw ceremony of
+   the same runbook: a withdrawn version can no longer be scheduled or carried out, even for an
+   upgrade already waiting.
+3. Look for `legal_body_upgrade_scheduled` on the same version, and tell each of those guardians.
+
+### `legal_body_upgrade_scheduled` (WARN)
+
+Only a guardian's signature schedules an upgrade, and anyone may send it. Confirm with the guardian
+that they signed. If they did not, the guardian's key is in someone else's hands: the guardian
+cancels the upgrade (`cancelLegalBodyUpgrade`, or a signed cancel anyone can send) before
+`executableAt`, and the version can be withdrawn as a second stop.
+
+### `legal_body_upgraded_outside_factory` (CRITICAL)
+
+A legal body's code was set and its factory holds no record of it in the same transaction. The
+body accepts a new code only from its factory, so this should not be possible: read the alert's
+`note` first, which says which check failed.
+
+1. If the note says the factory is unknown or not on the watch list, add the factory to
+   `MONITOR_WATCH_LEGAL_BODY_FACTORIES` and compare by hand: the factory's `versionOf(body)` and
+   `versionInfo(version).implementation` against the alert's `implementation`.
+2. If the note says version 1 could not be read: the monitor reads version 1 before it judges a
+   window that holds a creation, and when that read fails it logs
+   `monitor_first_version_read_failed`, pages nothing and reads the same window again at the next
+   tick. So this note should not appear. If it does, compare the alert's `implementation` with the
+   factory's `implementation()` by hand.
+3. Otherwise treat the body as compromised: stop serving it, and check its code against the
+   factory's list before anything else.
 
 ### `controller_relayed`, `treasury_policy_updated`, `treasury_policy_update_vetoed`, `legal_veto_lifted` (INFO)
 

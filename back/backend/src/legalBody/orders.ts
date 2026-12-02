@@ -2,13 +2,17 @@ import type { Address, Hex } from "viem";
 import type { LegalBodyChainPort } from "../adapters/arc/legalBodyChain";
 import { type WorldIdDeps, assertRealHuman } from "../api/routes/worldId";
 import { ApiError } from "../errors";
+import { companyFiled } from "../formation/status";
 import { type IdentityDeps, assertIdentityVerified } from "../identity/state";
 import { opsLog } from "../observability/opsLog";
 import { withKeyedLock } from "../payments/keyedMutex";
+import type { CharterGrantRepository } from "../persistence/charterGrantRepository";
 import type { CompanyCheckRepository } from "../persistence/companyCheckRepository";
 import type { CompanyDeclarationRepository } from "../persistence/companyDeclarationRepository";
 import type { CompanyRepository } from "../persistence/companyRepository";
 import type { DocumentStore } from "../persistence/documentStore";
+import type { FormationRequestRecord } from "../persistence/formationRepository";
+import type { LegalBodyAdoptionRepository } from "../persistence/legalBodyAdoptionRepository";
 import type {
   BindingState,
   BrokenReason,
@@ -18,12 +22,16 @@ import type {
   LegalBodyRecord,
   LegalBodyRepository,
 } from "../persistence/legalBodyRepository";
-import { buildAgreement, storeAgreement } from "./agreement";
-import { publicCompanyNames } from "./attestation";
-import { CUSTOMER_PROVIDER } from "./provider";
+import { type BuiltAgreement, buildAgreement, storeAgreement } from "./agreement";
+import { filedCompanyNames, publicCompanyNames } from "./attestation";
+import { filedNamesPrintable, isStandInFilingNumber } from "./companyFields";
+import { assertDraftsServable } from "./draftTextRefusal";
+import type { Grant } from "./grant";
+import { grantOfNewOrder } from "./orderGrant";
+import { CUSTOMER_PROVIDER, companySourceOf } from "./provider";
 import { refusal } from "./sentences";
-import { LegalTextNotApprovedError, assertTextsServable } from "./texts/index";
-import { LEGAL_BODY_OPERATING_AGREEMENT } from "./texts/operatingAgreement";
+import type { AgreementFields } from "./texts/operatingAgreement";
+import { type LegalTextSet, declarationAccepted } from "./texts/sets";
 
 /**
  * LEGAL-BODY ORDERS: what a guardian orders, and the rules every door of the flow shares.
@@ -35,7 +43,8 @@ import { LEGAL_BODY_OPERATING_AGREEMENT } from "./texts/operatingAgreement";
  *  - the deps of every door (`LegalBodyOrderDeps`);
  *  - the one boundary between a door and the chain (`chainCall`);
  *  - the doors' throttles (`takeDoorTokens`);
- *  - the one rule of which company may stand behind a body (`companyEligible`);
+ *  - the one rule of which company may stand behind a body (`companyEligible`), and of the names
+ *    its agreement prints (`companyNamesForOrder`);
  *  - the order's view, which serialises as it is (no bigint), and the facts it carries beside the
  *    row (`orderViewFacts`).
  *
@@ -45,9 +54,17 @@ import { LEGAL_BODY_OPERATING_AGREEMENT } from "./texts/operatingAgreement";
 
 export interface LegalBodyOrderDeps {
   repo: LegalBodyRepository & LegalBodyReasonReads;
+  /** The guardians' adoptions of their orders' agreements: the link doors require one. */
+  adoptions: LegalBodyAdoptionRepository;
+  /** The grants of orders placed on the Charter, written in the same transaction as the order. */
+  grants: CharterGrantRepository;
   companies: CompanyRepository;
   declarations: CompanyDeclarationRepository;
   checks: CompanyCheckRepository;
+  /** A company's formation steps, as the attestation reads them: whether the state has filed a
+   *  formed company is `companyFiled` of these. A customer's company has none, and they are never
+   *  read for one. */
+  formationSteps: (companyId: string) => FormationRequestRecord[];
   world: WorldIdDeps | undefined;
   /** The guardian identity record. Production requires a verified one before an order is written
    *  (absent there, the order door answers 503 `identity_unavailable`); a sandbox never reads it. */
@@ -58,6 +75,8 @@ export interface LegalBodyOrderDeps {
   deployment: Deployment;
   /** The ERC-8004 identity registry the agreement names. */
   identityRegistry: Address;
+  /** The pair of texts this deployment serves: every door reads this one, never a constant. */
+  texts: LegalTextSet;
   environment: "sandbox" | "production";
   /** Seconds: the amendment delay of every new order. */
   amendmentDelaySeconds: number;
@@ -65,6 +84,8 @@ export interface LegalBodyOrderDeps {
   maxOrdersPerTenantPerDay: number;
   maxCreatesPerTenantPerDay: number;
   maxCreatesPerDay: number;
+  /** Seconds: how long after it was issued a signed adoption is still accepted. */
+  adoptionMaxAgeSeconds: number;
   /** The legal-body doors' own budget, shared with nothing else. */
   doorBudget: { take(): boolean };
   tenantBucket: (tenantId: string) => { take(): boolean };
@@ -117,9 +138,9 @@ export function takeDoorTokens(deps: LegalBodyOrderDeps, tenantId: string): void
 }
 
 /**
- * What the event log and the company's declaration say about an order, beside its row: why it is
- * in its state, and which company it is for. Each fact is read only for the states it can
- * describe (`orderViewFacts`).
+ * What the event log and the company say about an order, beside its row: why it is in its state,
+ * and which company it is for. Each fact is read only for the states it can describe
+ * (`orderViewFacts`).
  */
 export interface OrderViewFacts {
   /** Why the reservation was closed without a body, for a `lapsed` order; null otherwise. */
@@ -136,20 +157,30 @@ export interface OrderViewFacts {
   /** The id of the order whose body was linked in this one's place, when the latest break is
    *  `replaced`; null otherwise. */
   replacedBy: string | null;
-  /** The company name its declaration states; null when the declaration is missing. */
+  /** The company's name: for a customer's own company, the one its declaration states; for a
+   *  company Novi formed, the filed name its row holds. Null when there is none (no declaration, or
+   *  no filed name written yet). */
   companyName: string | null;
+  /** When the guardian adopted the order's agreement, in unix seconds; null until then. The link
+   *  doors require it. */
+  adoptedAt: number | null;
 }
 
 /**
  * The facts of `row`, read by state: the lapse only for `lapsed`, the latest break for `broken`
  * and `superseded` (a superseded body that never broke has no break to read), the superseding
- * order only for `superseded`; the revocation and the declaration always. So at most three reads
- * of the event log and one of the declarations per row, which keeps a tenant's list cheap.
+ * order only for `superseded`; the revocation, the declaration and the adoption always, and the
+ * company only when there is no declaration (only a customer's own company has one). So at most
+ * three reads of the event log, one of the declarations, one of the adoptions and one of the
+ * companies per row, and a declared company's row reads no company at all, which keeps a tenant's
+ * list cheap.
  */
 export function orderViewFacts(
   deps: {
     repo: LegalBodyRepository & LegalBodyReasonReads;
+    adoptions: LegalBodyAdoptionRepository;
     declarations: CompanyDeclarationRepository;
+    companies: CompanyRepository;
   },
   row: LegalBodyRecord,
 ): OrderViewFacts {
@@ -165,8 +196,22 @@ export function orderViewFacts(
     revoked: deps.repo.isRevoked(id),
     supersededBy: state === "superseded" ? deps.repo.supersededBy(id) : null,
     replacedBy: lastBreak?.reason === "replaced" ? lastBreak.by : null,
-    companyName: deps.declarations.find(row.companyId)?.companyName ?? null,
+    companyName: companyNameOf(deps, row.companyId),
+    adoptedAt: deps.adoptions.find(id)?.adoptedAt ?? null,
   };
+}
+
+/** The declaration's company name; failing a declaration, a formed company's filed name. */
+function companyNameOf(
+  deps: { declarations: CompanyDeclarationRepository; companies: CompanyRepository },
+  companyId: string,
+): string | null {
+  const declared = deps.declarations.find(companyId);
+  if (declared !== undefined) return declared.companyName;
+  const company = deps.companies.find(companyId);
+  return company !== undefined && company.provider !== CUSTOMER_PROVIDER
+    ? company.legalNameFiled
+    : null;
 }
 
 /**
@@ -229,19 +274,55 @@ export function toOrderView(row: LegalBodyRecord, facts: OrderViewFacts): LegalB
     supersededBy: facts.supersededBy,
     replacedBy: facts.replacedBy,
     companyName: facts.companyName,
+    adoptedAt: facts.adoptedAt,
   };
 }
 
 /**
- * The one rule of which company may stand behind a legal body: a customer's own company, not
- * abandoned, whose latest check passed. A failed, revoked or reinstated company waits for a new
- * passed check; a company filed through formation is never eligible here.
+ * The one rule of which company may stand behind a legal body: a company for a legal body (never
+ * one for agents), not abandoned, and established:
+ *  - a customer's own company, by its latest check, which passed. A failed, revoked or reinstated
+ *    company waits for a new passed check;
+ *  - a company filed through formation, by the state's confirmed filing, and only once its row
+ *    carries the filed name and the filing number its agreement prints. A filed name that matched
+ *    none of the company's options was never written, and an operator writes it. Never while its
+ *    latest check is a revocation (`company:revoke` takes a company of any provider): it needs no
+ *    check to stand, and a reinstatement falls back to its filing, as the attestation reads it.
+ * Whose company it is, each door asks before.
  */
-export function companyEligible(deps: LegalBodyOrderDeps, companyId: string): boolean {
+export function companyEligible(
+  deps: Pick<LegalBodyOrderDeps, "companies" | "checks" | "formationSteps">,
+  companyId: string,
+): boolean {
   const company = deps.companies.find(companyId);
   if (company === undefined) return false;
-  if (company.provider !== CUSTOMER_PROVIDER || company.status === "abandoned") return false;
-  return deps.checks.latest(companyId)?.result === "passed";
+  if (company.status === "abandoned" || company.purposeKind !== "legal_body") return false;
+  if (company.provider === CUSTOMER_PROVIDER)
+    return deps.checks.latest(companyId)?.result === "passed";
+  return (
+    deps.checks.latest(companyId)?.result !== "revoked" &&
+    companyFiled(deps.formationSteps(companyId)) &&
+    filedCompanyNames(company) !== null
+  );
+}
+
+/**
+ * The name and the filing number an order's agreement prints for a company, or null when there is
+ * none to print:
+ *  - a customer's company: the declared ones, once its latest check passed and only while its
+ *    declaration stands (`publicCompanyNames`);
+ *  - a company filed through formation: the filed ones, as its row holds them, once it holds both
+ *    (`filedCompanyNames`).
+ */
+export function companyNamesForOrder(
+  deps: Pick<LegalBodyOrderDeps, "companies" | "declarations" | "checks">,
+  companyId: string,
+): { legalName: string; filingNumber: string } | null {
+  const company = deps.companies.find(companyId);
+  if (company === undefined) return null;
+  if (company.provider === CUSTOMER_PROVIDER)
+    return publicCompanyNames(deps.declarations.find(companyId), deps.checks.latest(companyId));
+  return filedCompanyNames(company);
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -252,19 +333,37 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  *  1b. on production, a verified guardian identity record (`assertIdentityVerified`), the record
  *     the declared door holds the guardian to: World ID proves one real person; the identity
  *     check says who. A sandbox reads nothing here;
- *  2. the agreement's wording can be served (a production deployment refuses a draft);
+ *  2. the agreement's wording, the one of the pair this deployment serves (`deps.texts`), can be
+ *     served (a production deployment refuses a draft);
  *  3. the company is the tenant's (one 404 for unknown and not-yours) and eligible;
- *  4. the agreement is built, before anything is written. It names the company by the declared
- *     name and filing number its passed check stands behind, and nothing else;
- *  5. one transaction: the two caps are counted, the draft is created, the agreement is stored
- *     and frozen, and the tenant's `ordered` note is written.
- * A throw anywhere in step 5 rolls the row back. The files are written inside it, so a failure
- * after they were written leaves at most two orphan files, named by an id no row holds.
+ *  3a. a customer's own company was declared under the declaration of the pair this deployment
+ *     serves: its declaration's wording version is the version of `deps.texts.declaration`, else
+ *     `declaration_outdated`. A company filed through formation has no declaration, and none is
+ *     read for it;
+ *  3b. the grant, read only now, so only for a caller who could order: an agreement that takes no
+ *     grant refuses a `grant` key whatever its value (`grant_not_taken`); the Charter requires one
+ *     the form's rules and the product's offer take (`grantOfNewOrder`), number 1, version 1;
+ *  4. the agreement is built, before anything is written. It names the company by the names
+ *     `companyNamesForOrder` reads, and nothing else: a customer's company by the declared name
+ *     and filing number its passed check stands behind; a formed company by the filed name and
+ *     filing number its row holds, printed as they stand, so a filed fact the agreement cannot
+ *     print (`filedNamesPrintable`) is refused, never cleaned. A production company whose filing
+ *     number is in the sandbox stand-in space (`isStandInFilingNumber`) is refused, whatever its
+ *     provider and whoever wrote the number. Its manifest states the company's source: `customer`
+ *     or `novi` (`companySourceOf`). A Charter is built with the grant as its Schedule A;
+ *  5. one transaction: the names are read again and must be the ones the agreement prints (an
+ *     operator's `company:filed-name --replace` committed after step 4 is answered
+ *     `company_not_eligible`, never a draft printing the superseded name), the two caps are
+ *     counted, the draft is created, the agreement is stored and frozen, the grant of a Charter is
+ *     written (`deps.grants`), and the tenant's `ordered` note is written.
+ * A throw anywhere in step 5 rolls the row, its frozen agreement and its grant back together. The
+ * files are written inside it, so a failure after they were written leaves at most two orphan
+ * files, named by an id no row holds.
  */
 export function createOrder(
   deps: LegalBodyOrderDeps,
   tenantId: Address,
-  input: { companyId: string },
+  input: { companyId: string; grant?: unknown },
 ): LegalBodyOrderView {
   const nowMs = (deps.now ?? Date.now)();
 
@@ -275,42 +374,75 @@ export function createOrder(
   assertIdentityVerified(deps.identity, deps.world, tenantId, deps.environment);
 
   // 2.
-  try {
-    assertTextsServable(deps.environment, [LEGAL_BODY_OPERATING_AGREEMENT]);
-  } catch (err) {
-    if (err instanceof LegalTextNotApprovedError) throw refusal("legal_text_not_approved", 503);
-    throw err;
-  }
+  assertDraftsServable(deps.environment, [deps.texts.agreement.text]);
 
   // 3.
   const companyId = typeof input?.companyId === "string" ? input.companyId : undefined;
-  if (companyId === undefined || deps.companies.findOwned(tenantId, companyId) === undefined)
-    throw refusal("not_found", 404);
+  const owned = companyId === undefined ? undefined : deps.companies.findOwned(tenantId, companyId);
+  if (companyId === undefined || owned === undefined) throw refusal("not_found", 404);
   if (!companyEligible(deps, companyId)) throw refusal("company_not_eligible", 409);
 
-  // 4. A declaration erased, or paired with another company's check, names nothing.
-  const names = publicCompanyNames(
-    deps.declarations.find(companyId),
-    deps.checks.latest(companyId),
-  );
-  if (names === null) throw refusal("company_not_eligible", 409);
-  const built = buildAgreement(
-    {
-      companyName: names.legalName,
-      filingNumber: names.filingNumber,
-      jurisdiction: "WY",
-      guardian: tenantId,
-      amendmentDelaySeconds: deps.amendmentDelaySeconds,
-      chainId: deps.deployment.chainId,
-      factory: deps.deployment.factory,
-      identityRegistry: deps.identityRegistry,
-    },
-    LEGAL_BODY_OPERATING_AGREEMENT,
-  );
+  // 3a. Read on the company's own provider, as step 4 reads it: only a customer's own company has
+  //     a declaration. One made under another wording version than the pair's declaration is
+  //     refused here. A customer's company with no declaration names nothing: step 4 refuses it.
+  const declared =
+    owned.provider === CUSTOMER_PROVIDER ? deps.declarations.find(companyId) : undefined;
+  if (declared !== undefined && !declarationAccepted(deps.texts, declared.wordingVersion))
+    throw refusal("declaration_outdated", 409);
 
-  // 5. The caps are counted inside the transaction that writes, which holds the write lock from
-  //    its first statement: another writer cannot add an order between the count and the insert.
+  // 3b. Any value under the key counts as given, `null` included: an agreement that takes no grant
+  //     says so rather than ignore it. On the Charter an absent grant is a problem of its own.
+  const agreement = deps.texts.agreement;
+  const given = input?.grant !== undefined;
+  if (agreement.kind === "plain" && given) throw refusal("grant_not_taken", 400);
+  const grant: Grant | null =
+    agreement.kind === "charter" ? grantOfNewOrder(input?.grant, nowMs) : null;
+
+  // 4. A declaration erased, or paired with another company's check, names nothing. A filed
+  //    name or number the agreement cannot print is for an operator to set; a declared company's
+  //    names were held to the same field rules when they were declared.
+  const names = companyNamesForOrder(deps, companyId);
+  if (names === null) throw refusal("company_not_eligible", 409);
+  if (owned.provider !== CUSTOMER_PROVIDER && !filedNamesPrintable(names))
+    throw refusal("company_name_unusable", 409);
+  //    A stand-in is a sandbox's test value, never a State filing number, and no agreement of a
+  //    production company prints one, whoever wrote it: the processor never does there, but an
+  //    operator's record or a declaration could. Every provider, since a declared company's
+  //    agreement prints its declared number too. Read on the company's own pin, as every pin rule.
+  if (owned.environment === "production" && isStandInFilingNumber(names.filingNumber))
+    throw refusal("filing_number_reserved", 409);
+  //    The agreement is the one of the pair this deployment serves. A Charter is rendered with
+  //    its Schedule A, the order's grant.
+  const fields: AgreementFields = {
+    companyName: names.legalName,
+    filingNumber: names.filingNumber,
+    jurisdiction: "WY",
+    guardian: tenantId,
+    amendmentDelaySeconds: deps.amendmentDelaySeconds,
+    chainId: deps.deployment.chainId,
+    factory: deps.deployment.factory,
+    identityRegistry: deps.identityRegistry,
+  };
+  const source = { source: companySourceOf(owned.provider) };
+  let built: BuiltAgreement;
+  if (agreement.kind === "plain") built = buildAgreement(fields, agreement.text, source);
+  else {
+    if (grant === null) throw new Error("legal body orders: an order on the Charter has no grant");
+    built = buildAgreement({ ...fields, scheduleA: grant.scheduleA }, agreement.text, source);
+  }
+
+  // 5. The names and the caps are read inside the transaction that writes, which holds the write
+  //    lock from its first statement: another writer cannot change the names, or add an order,
+  //    between these reads and the insert. A writer that committed before it (the operator's
+  //    command, on its own connection) is seen here, and its names are not the agreement's.
   const row = deps.transaction((): LegalBodyRecord => {
+    const current = companyNamesForOrder(deps, companyId);
+    if (
+      current === null ||
+      current.legalName !== names.legalName ||
+      current.filingNumber !== names.filingNumber
+    )
+      throw refusal("company_not_eligible", 409);
     if (deps.repo.countOpenByTenant(tenantId, nowMs) >= deps.maxOpenPerTenant)
       throw refusal("legal_body_cap", 409);
     if (
@@ -329,6 +461,7 @@ export function createOrder(
     storeAgreement(deps.docStore, id, built);
     if (!deps.repo.freezeAgreement(id, { hash: built.manifestHash, version: built.version }))
       throw new Error(`legal body ${id}: the new draft did not take its agreement`);
+    if (grant !== null) deps.grants.insert(id, grant);
     deps.repo.recordEvent(id, "note", "tenant", null, { act: "ordered" });
     const frozen = deps.repo.findById(id);
     if (frozen === undefined) throw new Error(`legal body ${id} vanished inside its own order`);

@@ -1,4 +1,9 @@
-import { awaitsSsnDecision, parkedForIntakeEdit, parkedForPartyEdit } from "../formation/freeze";
+import {
+  awaitsSsnDecision,
+  parkedForIntakeEdit,
+  parkedForPartyEdit,
+  refusedFieldsOf,
+} from "../formation/freeze";
 import {
   type CompanyState,
   type FormationStatus,
@@ -8,8 +13,8 @@ import {
   formationSummary,
   hasLivePayment,
   livePaymentLookup,
-  providerRefOf,
   requiredActionCodesOf,
+  servedProviderRefOf,
 } from "../formation/status";
 import { type VerificationState, verificationStateOf } from "../legalBody/attestation";
 import { CUSTOMER_PROVIDER } from "../legalBody/provider";
@@ -22,15 +27,16 @@ import type {
   CompanyDeclaration,
   CompanyDeclarationRepository,
 } from "../persistence/companyDeclarationRepository";
-import type { CompanyRecord } from "../persistence/companyRepository";
+import type { CompanyPurposeKind, CompanyRecord } from "../persistence/companyRepository";
 import {
+  DAO_SUPPLEMENT_DOC_TYPE,
   type DocumentIndexRecord,
   type DocumentIndexRepository,
   documentFileName,
 } from "../persistence/documentIndexRepository";
 import { parseDetail } from "../persistence/formationRepository";
 import type { FormationRequestRecord } from "../persistence/formationRepository";
-import type { EntityRecord, ScheduledPolicyRecord } from "../types";
+import type { EntityRecord, FormationPin, ScheduledPolicyRecord } from "../types";
 import { parseSqliteUtc } from "../util/sqliteTime";
 import { usesManifestScheme } from "../workflow/onboarding";
 
@@ -175,19 +181,40 @@ export interface CompanyView {
    * Converted here, once, by the same parser the sweeper reads these columns with.
    */
   createdAt: number;
+  /** What the company is for: `agent`, a company agents attach to, or `legal_body`, a company
+   *  that stands behind one legal body and takes no agents. Every company has one. */
+  purpose: CompanyPurposeKind;
+  /** Where the company came from: `customer` for a customer's own company, which its guardian
+   *  declared, else the formation provider that filed it (`doola`). Every company has one. */
+  provider: CompanyProvider;
   /**
-   * A CUSTOMER'S OWN COMPANY carries three keys more: this one, `declared` and `verification`. A
-   * company filed through formation has none of the three, so its key set is exactly what it
-   * always was.
+   * The DAO supplement to the company's articles, once an operator has recorded doola's amended
+   * articles: when the latest was recorded (unix SECONDS, like `filedAt`) and the hash of its
+   * bytes, in the spelling the index stores. Null until one is recorded, and on a surface given no
+   * document index. Recorded, never claimed: no sentence may call the company a DAO from this
+   * field alone.
    */
-  provider?: typeof CUSTOMER_PROVIDER;
+  daoSupplement: { recordedAt: number; sha256: string } | null;
   /**
+   * A CUSTOMER'S OWN COMPANY carries two keys more: this one and `verification`. A company filed
+   * through formation has neither, so its key set ends at `daoSupplement`.
+   *
    * What the guardian declared: the company and its filing, as typed, and the version of the
    * wording they signed. Never the declarant's name or title. Still the declarant's word until the
    * operator's check passes, which is why it is served on the tenant's own authenticated view and
    * nowhere else. Null when the declaration could not be read.
    */
-  declared?: { companyName: string; filingNumber: string; wordingVersion: string } | null;
+  declared?: {
+    companyName: string;
+    filingNumber: string;
+    wordingVersion: string;
+    /** Whether this deployment places an order on a declaration of that wording version: today,
+     *  whether it is the version of the declaration served. False, no order is placed on the
+     *  company: once the company is otherwise eligible, the order answers `declaration_outdated`.
+     *  It says nothing of the company's check or status: an abandoned company carries it too.
+     *  Null when this surface was not given the rule. */
+    wordingAccepted: boolean | null;
+  } | null;
   /**
    * The operator's latest check of the declaration: its derived state, when it was made (unix
    * SECONDS, like `filedAt`) and its reason code. The free-text reason stays with the operator.
@@ -201,11 +228,24 @@ export interface CompanyView {
   } | null;
 }
 
+/** A company's provider as the view serves it: `customer`, or the formation provider every pin
+ *  names. */
+export type CompanyProvider = typeof CUSTOMER_PROVIDER | FormationPin["provider"];
+
+/** The view of a dao_supplement row of the index, or null without one. */
+function daoSupplementOf(row: DocumentIndexRecord | undefined): CompanyView["daoSupplement"] {
+  if (row === undefined) return null;
+  return { recordedAt: Math.floor(parseSqliteUtc(row.createdAt) / 1000), sha256: row.sha256 };
+}
+
 /** The facts a customer's company is described by: its declaration and the operator's latest
  *  check. Either may be missing. */
 export interface CustomerCompanyFacts {
   declaration: CompanyDeclaration | undefined;
   latestCheck: CompanyCheck | undefined;
+  /** Whether a declaration made under this wording version takes an order on this deployment
+   *  (`declarationAccepted` of the pair served). Absent, the view answers null. */
+  declarationAccepted?: (wordingVersion: string) => boolean;
 }
 
 /** Where a view reads those facts, narrowed to the two reads it makes. Wired on every deployment
@@ -213,6 +253,8 @@ export interface CustomerCompanyFacts {
 export interface CustomerFactsLookup {
   declarations: Pick<CompanyDeclarationRepository, "find">;
   checks: Pick<CompanyCheckRepository, "latest">;
+  /** The rule of the pair this deployment serves, where the surface was given it. */
+  declarationAccepted?: (wordingVersion: string) => boolean;
 }
 
 /** One company's customer facts, read for a customer's company only: a formation company costs no
@@ -225,6 +267,7 @@ function customerFactsOf(
   return {
     declaration: lookup.declarations.find(company.companyId),
     latestCheck: lookup.checks.latest(company.companyId),
+    declarationAccepted: lookup.declarationAccepted,
   };
 }
 
@@ -236,12 +279,15 @@ export interface CompanyListDeps {
   formationSteps?: FormationStepsLookup;
   /** Read for the customer rows of the page only. */
   customerFacts?: CustomerFactsLookup;
+  /** The document index, for the page's DAO supplements, read in one statement. Absent, every
+   *  row's `daoSupplement` is null. */
+  documents?: Pick<DocumentIndexRepository, "latestOfType">;
 }
 
 /**
- * A tenant's companies, NEWEST FIRST, in FOUR queries however long the page is while every row is
- * a formation company (M5). Each customer row adds two of its own: a declaration read and a
- * latest-check read.
+ * A tenant's companies, NEWEST FIRST, in FIVE queries however long the page is while every row is
+ * a formation company (M5), the fifth the page's DAO supplements. Each customer row adds two of
+ * its own: a declaration read and a latest-check read.
  *
  * Every row used to ask for its own steps, its own live-payment count and its own agent count:
  * 3N+1 queries per page view, on two authenticated surfaces. The ordering is the repository's,
@@ -254,6 +300,7 @@ export function listCompanyViews(deps: CompanyListDeps, tenantId: string): Compa
   const steps = deps.formationStepsMany?.(ids);
   const agents = deps.companies.countAgentsMany(ids);
   const paying = livePaymentLookup(deps.companies, ids);
+  const supplements = deps.documents?.latestOfType(DAO_SUPPLEMENT_DOC_TYPE, ids);
   return rows.map((company) => {
     // ONE steps read and ONE payment read per row, named once each: `state` is a projection of
     // those rows, and asking twice is two queries AND two possibly-different answers.
@@ -266,6 +313,7 @@ export function listCompanyViews(deps: CompanyListDeps, tenantId: string): Compa
       agents.get(company.companyId) ?? 0,
       // Two reads per customer row, and none for a formation row.
       customerFactsOf(deps.customerFacts, company),
+      supplements?.get(company.companyId),
     );
   });
 }
@@ -283,10 +331,10 @@ export function listCompanyViews(deps: CompanyListDeps, tenantId: string): Compa
  * differently and both are right: the list batches one query for the whole page, and the detail
  * counts the agent rows it is already about to render.
  *
- * `customer` is a customer company's declaration and latest check. The three customer keys are
+ * `customer` is a customer company's declaration and latest check. The two customer keys are
  * decided by the company's PROVIDER, never by whether facts were passed: a formation company never
- * grows them, and a customer company always says what it is, with nulls where its facts could not
- * be read.
+ * grows them, and a customer company always has them, with nulls where its facts could not be
+ * read. `daoSupplement` is the company's latest dao_supplement row of the index, if any.
  */
 export function toCompanyView(
   company: CompanyRecord,
@@ -294,6 +342,7 @@ export function toCompanyView(
   paying: boolean,
   agents: number,
   customer?: CustomerCompanyFacts,
+  daoSupplement?: DocumentIndexRecord,
 ): CompanyView {
   const view: CompanyView = {
     companyId: company.companyId,
@@ -307,13 +356,16 @@ export function toCompanyView(
     filingNumber: company.filingNumber,
     agents,
     createdAt: parseSqliteUtc(company.createdAt),
+    purpose: company.purposeKind,
+    // As stored: the customer door writes `customer`, the formation door the pin's provider.
+    provider: company.provider as CompanyProvider,
+    daoSupplement: daoSupplementOf(daoSupplement),
   };
   if (company.provider !== CUSTOMER_PROVIDER) return view;
   const declaration = customer?.declaration;
   const latest = customer?.latestCheck;
   return {
     ...view,
-    provider: CUSTOMER_PROVIDER,
     // The public half of the declaration: these three survive the erasure of an abandoned
     // company's personal fields, and the declarant's name and title are never read here.
     declared: declaration
@@ -321,6 +373,7 @@ export function toCompanyView(
           companyName: declaration.companyName,
           filingNumber: declaration.filingNumber,
           wordingVersion: declaration.wordingVersion,
+          wordingAccepted: customer?.declarationAccepted?.(declaration.wordingVersion) ?? null,
         }
       : null,
     verification: customer
@@ -627,10 +680,15 @@ export function toEntityViews(rows: EntityRecord[], deps: EntityViewDeps = {}): 
  * a company that had simply stopped — and two of the three have an exit they alone can take. So
  * the view says which one it is, and the section renders the sentence and the form that clears it.
  *
- * NO PII, exactly as everywhere else. `awaitingPartyEdit` says a party field was refused; it does
- * not say WHICH, because doola's rejection prose is free text their operators write and can name
- * the responsible party. The SSN park is read through `parties.ssnState`, which selects an enum
- * and a NULL-check and no personal column at all.
+ * NO PII, exactly as everywhere else. A park names WHICH fields doola refused by their PATHS
+ * alone (`refusedFields: ["description"]`), never by doola's sentences about them: that prose is
+ * free text their operators write and can name the responsible party. A path is different in
+ * kind: it is the name of a field in OUR request body, it is written only from the keys doola
+ * gave its refusal, and it is served only after it passes the path rule (`isDoolaFieldPath`): its
+ * first segment must be one of the refused request's own top-level fields, so a value used as a
+ * key (a phone number, `john.smith`) is never served. So the rule "the view carries codes only"
+ * still holds, with field names beside the codes. The SSN park is read through `parties.ssnState`, which selects an
+ * enum and a NULL-check and no personal column at all.
  */
 export interface CompanyDetailView extends CompanyView {
   /** The row's own column. On the DETAIL only: a page about one company can honestly show the
@@ -656,7 +714,8 @@ export interface CompanyDetailView extends CompanyView {
   documents: DocumentView[];
   /** The agents attached to this filing. `agents` (inherited) is this array's length. */
   attachedAgents: { id: string; name: string; status: EntityRecord["status"] }[];
-  /** What stopped this filing and who can restart it. All three are false on a healthy company. */
+  /** What stopped this filing and who can restart it. All three flags are false, and
+   *  `refusedFields` empty, on a healthy company. */
   park: {
     /** A doola-rejected INTAKE. Exit: `PATCH /companies/:companyId` with new names/purpose/
      *  industry — one edit buys one retry. */
@@ -666,6 +725,10 @@ export interface CompanyDetailView extends CompanyView {
     /** The §4.6a clock erased an SSN before the filing was ever sent. Exit:
      *  `PATCH /companies/:companyId` with a fresh `ssn`, or `proceedWithoutSsn: true`. */
     awaitingSsnDecision: boolean;
+    /** The fields doola named when it refused the body the flag above waits on, by PATH only
+     *  (`["description"]`, `["members[0].address.phone"]`), each through the path rule.
+     *  Never doola's text and never a value. Empty when no flag is set or doola named none. */
+    refusedFields: string[];
   };
 }
 
@@ -683,7 +746,8 @@ export interface CompanyDetailView extends CompanyView {
 export interface CompanyDetailDeps {
   companies: import("../persistence/companyRepository").CompanyRepository;
   formationSteps?: FormationStepsLookup;
-  documents?: Pick<DocumentIndexRepository, "listByCompany">;
+  /** The documents the page lists, and the latest DAO supplement among them. */
+  documents?: Pick<DocumentIndexRepository, "listByCompany" | "latestOfType">;
   repo: Pick<import("../persistence/entityRepository").EntityRepository, "listByCompany">;
   formation?: {
     parties: Pick<
@@ -718,13 +782,17 @@ export function toCompanyDetailView(
       paying,
       attachedAgents.length,
       customerFactsOf(deps.customerFacts, company),
+      deps.documents
+        ?.latestOfType(DAO_SUPPLEMENT_DOC_TYPE, [company.companyId])
+        .get(company.companyId),
     ),
     status: company.status,
     synthetic: company.synthetic,
     formationStatus: deriveFormationStatus(steps),
     paying,
     intakeSynthesized: company.intakeSynthesized,
-    providerRef: providerRefOf(steps),
+    // Never a `manual:` ref: the operator's handle is internal (`servedProviderRefOf`).
+    providerRef: servedProviderRefOf(steps),
     ein: company.ein,
     requiredActions: requiredActionCodesOf(steps),
     documents: (deps.documents?.listByCompany(company.companyId) ?? []).map(toDocumentView),
@@ -741,6 +809,9 @@ export function toCompanyDetailView(
         create,
         deps.formation?.parties.ssnState(company.companyId),
       ),
+      // PATHS only, re-checked against the allowlist on the way out (see the interface comment):
+      // which field, so the owner's form can point at it, and nothing doola wrote about it.
+      refusedFields: refusedFieldsOf(create),
     },
   };
 }

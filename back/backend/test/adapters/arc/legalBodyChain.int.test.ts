@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 /**
  * THE LEGAL-BODY CREATE AGAINST REAL CONTRACTS, on a local anvil.
  *
@@ -29,6 +31,7 @@ import {
   createWalletClient,
   encodeAbiParameters,
   encodeFunctionData,
+  getAddress,
   hashTypedData,
   hexToBigInt,
   isAddressEqual,
@@ -46,11 +49,15 @@ import { privateKeyToAccount } from "viem/accounts";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import {
   iIdentityRegistryAbi,
+  legalBodyFactoryAbi,
   legalManagerAbi,
   mockIdentityRegistryAbi,
 } from "../../../src/abis/generated";
 import { ArcAdapter } from "../../../src/adapters/arc/arcAdapter";
-import { assertLegalBodyFactoryWiring } from "../../../src/adapters/arc/bootVerify";
+import {
+  assertLegalBodyContractFacts,
+  assertLegalBodyFactoryWiring,
+} from "../../../src/adapters/arc/bootVerify";
 import {
   CREATE_GAS_CEILING,
   CREATE_GAS_HEADROOM_PERCENT,
@@ -62,6 +69,7 @@ import {
   type SubmitCreateResult,
 } from "../../../src/adapters/arc/legalBodyChain";
 import { ContractRevertError } from "../../../src/adapters/arc/relay";
+import { withSenderLock } from "../../../src/adapters/arc/senderLock";
 import { anvilChain } from "../../../src/chains";
 import { type LinkCheck, checkLink } from "../../../src/legalBody/checkLink";
 import {
@@ -101,7 +109,8 @@ const admin = privateKeyToAccount(KEYS[1]);
 /** The identity owner's key, and the signer of both contract wallets. */
 const owner = privateKeyToAccount(KEYS[2]);
 /** The tenant: every link names it as the body's guardian. */
-const guardian = privateKeyToAccount(KEYS[3]).address;
+const guardianAccount = privateKeyToAccount(KEYS[3]);
+const guardian = guardianAccount.address;
 /** A key that owns nothing here. */
 const stranger = privateKeyToAccount(KEYS[4]);
 /** Deploys the contracts, so the executor's nonce moves only for creates. */
@@ -352,7 +361,7 @@ function highS(signature: Hex): Hex {
 }
 
 describe("the create, relayed through the real controller to the real factory", () => {
-  test("the boot-time wiring check passes: the controller owns the factory, which reads this registry and signs for this chain, and both factory selectors are pinned to it and granted to the executor", async () => {
+  test("the boot-time wiring check passes: the controller owns the factory, which reads this registry and signs for this chain, both factory selectors are pinned to it and granted to the executor, and it lists one version with both release selectors pinned and granted to no one", async () => {
     await expect(
       assertLegalBodyFactoryWiring(pub, {
         factory: stack.factory,
@@ -360,6 +369,26 @@ describe("the create, relayed through the real controller to the real factory", 
         identityRegistry: stack.registry,
         executor: executor.address,
         chainId: anvilChain.id,
+      }),
+    ).resolves.toEqual({ versionCount: 1n });
+  });
+
+  test("an agreement that says each legal body is a fixed copy of its code is refused at start: this factory's legal bodies are proxies", async () => {
+    await expect(
+      assertLegalBodyContractFacts(pub, {
+        factory: stack.factory,
+        facts: "fixed_copy_cancellable_dissolution",
+        agreementVersion: "an-agreement-for-fixed-copies",
+      }),
+    ).rejects.toThrow(/does not create each legal body as a fixed copy/);
+  });
+
+  test("an agreement written for legal bodies their guardian can upgrade is proved at start: the factory lists its first version as the code a body is created on, that code is the logic of a proxy, and an upgrade can be carried out for thirty days", async () => {
+    await expect(
+      assertLegalBodyContractFacts(pub, {
+        factory: stack.factory,
+        facts: "guardian_signed_upgrades_cancellable_dissolution",
+        agreementVersion: "an-agreement-for-upgradeable-bodies",
       }),
     ).resolves.toBeUndefined();
   });
@@ -1007,5 +1036,110 @@ describe("faults, races and recovery of the create, on the same chain", () => {
         toBlock: BigInt(created.blockNumber - 1),
       }),
     ).resolves.toBeUndefined();
+  });
+});
+
+describe("the code a body runs, read from the real factory", () => {
+  test("a fresh body runs version 1, the factory's own implementation, with no upgrade waiting; once its guardian schedules version 2 the upgrade is waiting for its delay", async () => {
+    const link = await newLink(await registerByKey(owner));
+    const check = accepted(
+      await checkLink(lb, { link, signature: await signLink(owner, link), expected }),
+    );
+    const { created } = await createAccepted(link, check);
+    const body = created.legalBody;
+
+    // The head from `getBlock`, never `getBlockNumber`: viem keeps that number for a few seconds,
+    // and a number from before the create names a block where the body does not exist yet.
+    const fresh = await lb.bodyCode(body, (await pub.getBlock()).number);
+    expect(fresh).toStrictEqual({
+      kind: "versioned",
+      version: 1n,
+      implementation: stack.implementation,
+      pendingUpgrade: null,
+    });
+
+    // The owner publishes version 2 through the controller, with a grant held only for the call.
+    // The mock versions share one source file, so their artifacts sit under its name.
+    const artifact = JSON.parse(
+      readFileSync(
+        resolve(process.cwd(), "..", "out", "LegalBodyVersions.sol", "LegalBodyV2Mock.json"),
+        "utf8",
+      ),
+    ) as { abi: Abi; bytecode: { object: Hex } };
+    const deployed = await mined(
+      await walletOf(deployer).deployContract({
+        abi: artifact.abi,
+        bytecode: artifact.bytecode.object,
+        account: deployer,
+        chain: anvilChain,
+      }),
+    );
+    if (!deployed.contractAddress) throw new Error("LegalBodyV2Mock deploy produced no address");
+    const v2 = getAddress(deployed.contractAddress);
+    const publish = {
+      target: stack.factory,
+      abi: legalBodyFactoryAbi as Abi,
+      functionName: "publishVersion",
+      args: [v2],
+    };
+    const grant = {
+      admin: walletOf(admin),
+      pub,
+      controller: stack.controller,
+      selector: toFunctionSelector("publishVersion(address)"),
+      account: executor.address,
+    };
+    await grantSelector(grant);
+    try {
+      const gas = await arc.estimateRelayedCall(publish);
+      const prepared = await arc.prepareRelayedCall(publish, gas + gas / 4n);
+      const txHash = await withSenderLock(executor.address, async () => {
+        const signed = await arc.signRelayedCall(prepared);
+        await arc.sendRawRelayedCall(signed.rawTx);
+        return signed.txHash;
+      });
+      await mined(txHash);
+    } finally {
+      await revokeSelector(grant);
+    }
+
+    // The guardian signs the upgrade; anyone may send it.
+    const latest = await pub.getBlock();
+    const deadline = latest.timestamp + 600n;
+    const digest = await pub.readContract({
+      address: stack.factory,
+      abi: legalBodyFactoryAbi,
+      functionName: "upgradeDigest",
+      args: [body, 2n, v2, 0n, deadline],
+    });
+    const scheduled = await mined(
+      await walletOf(stranger).writeContract({
+        address: stack.factory,
+        abi: legalBodyFactoryAbi,
+        functionName: "scheduleLegalBodyUpgrade",
+        args: [body, 2n, deadline, await guardianAccount.sign({ hash: digest })],
+        account: stranger,
+        chain: anvilChain,
+      }),
+    );
+    const at = await pub.getBlock({ blockNumber: scheduled.blockNumber });
+
+    const code = await lb.bodyCode(body, scheduled.blockNumber);
+    expect(code).toStrictEqual({
+      kind: "versioned",
+      version: 1n,
+      implementation: stack.implementation,
+      pendingUpgrade: {
+        version: 2n,
+        implementation: v2,
+        executableAt: at.timestamp + DELAY,
+        lapsesAt: at.timestamp + DELAY + 30n * 86_400n,
+        withdrawn: false,
+      },
+    });
+    // At the block before, nothing was waiting: every read is at the block it is given.
+    await expect(lb.bodyCode(body, scheduled.blockNumber - 1n)).resolves.toMatchObject({
+      pendingUpgrade: null,
+    });
   });
 });

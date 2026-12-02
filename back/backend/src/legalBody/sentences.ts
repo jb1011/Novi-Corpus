@@ -1,6 +1,7 @@
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { ApiError } from "../errors";
 import type { BindingState } from "../persistence/legalBodyRepository";
+import type { FieldProblem } from "./textRules";
 
 /**
  * One fixed sentence for every code the legal-body flow answers.
@@ -18,9 +19,16 @@ import type { BindingState } from "../persistence/legalBodyRepository";
 export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.freeze({
   not_found: "Nothing with this id belongs to you.",
   legal_text_not_approved:
-    "This deployment does not take legal-body orders yet: the wording of the operating agreement is not approved for use with a real company.",
+    "This deployment does not take this request yet: the legal text it relies on is still a draft, not approved for use with a real company.",
   company_not_eligible:
     "This company cannot stand behind a legal body: it must be a company you declared, not abandoned, whose latest check by the operator passed.",
+  // A formed company whose filed name or filing number the agreement cannot print as the row holds
+  // it: refused, never cleaned.
+  company_name_unusable:
+    "The filed company name or filing number cannot be printed in the agreement as it stands: an operator must set it.",
+  // A production company whose filing number is in the sandbox stand-in space (TEST-STANDIN-).
+  filing_number_reserved:
+    "This company's filing number is in the range kept for sandbox test numbers, and no agreement of a production company prints one: the State's number must be recorded first.",
   legal_body_cap:
     "You already hold as many open legal-body orders as you may at once: finish or abandon one before you order another.",
   legal_body_orders:
@@ -33,18 +41,30 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   rate_limited: "Too many requests: wait a few seconds and try again.",
   payload_too_large: "The request body is too large: a legal-body door reads at most 8 KiB.",
   agreement_unreadable:
-    "This order's stored agreement no longer reads back as the agreement it was frozen with, so it is not served.",
+    "This order's stored agreement no longer reads back as the agreement it was frozen with, so it is neither served nor acted on.",
   internal_error: "Something went wrong on our side: try again in a moment.",
   order_expired:
     "This order can no longer be linked: a draft can be linked for 24 hours after it was placed. Place a new order.",
   order_revoked: "This order was revoked by the operator, and can no longer be linked.",
   agreement_outdated:
-    "This order's agreement was written on a version of the operating agreement this deployment no longer serves: place a new order.",
+    "This order's agreement was written on a version of the agreement text this deployment no longer serves: place a new order.",
+  // Both link doors and both link tools, until the guardian has signed the adoption: the guardian
+  // signs it in the web app, never through a tool.
+  agreement_not_adopted:
+    "This order's agreement has not been adopted yet: the guardian reads it and signs the adoption in the web app first.",
+  adoption_stale:
+    "This adoption message was issued too long ago, or ahead of the server's clock: ask for a new adoption message and sign that.",
+  adoption_not_valid:
+    "The adoption is not valid: the signature must be your own wallet's signature of the adoption message served for this order, as it was served.",
   invalid_agent_id:
     "The agentId must be the identity's ERC-8004 id as a decimal string: digits only, no leading zero, below 2^256.",
   invalid_link_ttl:
     "The ttlSeconds, when given, must be a whole number of seconds from 600 to 85800.",
   identity_not_found: "No ERC-8004 identity with this agentId exists on this chain.",
+  // Both link doors, both link tools, and the link check: the wallet the identity names in the
+  // registry is none, or the guardian's own.
+  agent_wallet_required:
+    "This agent has no wallet of its own yet: its identity must name a wallet that is not the guardian's wallet before a legal body is created.",
   malformed_link:
     "The link message is not the one served: it must have exactly its five fields, each in the form it was served in.",
   malformed_signature:
@@ -87,6 +107,123 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
     "The identity's owner already holds at least the amount of a gas seed, so none is sent: it can pay for its own pointer transaction.",
   gas_seed_unconfirmed:
     "Your gas seed request was recorded, but its transfer could not be confirmed, and it counts as your one seed: check the owner's balance before you write the pointer.",
+  // `POST /companies` with `for: "legal_body"` on a production deployment, until the gates of the
+  // formed door are wired (F-A-2).
+  formed_door_not_offered: "This deployment does not create a company for a legal body yet.",
+  // `POST /companies` with `for: "legal_body"` on production once the formed door has taken every
+  // company it takes (FORMATION_MAX_TOTAL): answered before anything is written, or by the re-check
+  // inside the mint, which rolls back. A re-quote of a formed draft answers it too, before its
+  // quote is written.
+  formation_cap_reached:
+    "The early-access formations are all taken: join the waitlist and we will write to you when a place opens.",
+  // The two party doors on production (`POST /formation-party`, `PATCH /companies/:id/party` and
+  // their MCP tools), for a body that carries `legalFirstName` or `legalLastName`, whatever its
+  // value: the names of the responsible person are written from the guardian's identity record.
+  party_name_is_written_by_novi:
+    "The responsible party's names are written from the verified identity record: leave out legalFirstName and legalLastName.",
+  // MCP `create_formation_party` or `update_company_party` with a `marketingConsent` argument,
+  // whatever its value: the consent is the person's own act, given in the web app, never an agent's.
+  marketing_consent_is_given_in_the_web_app:
+    "The marketing consent is given by the person in the web app: leave out marketingConsent.",
+  // MCP `create_company` with a `for` argument: the tool creates companies for agents only.
+  create_company_agents_only:
+    "This tool creates companies for agents only: a company to stand behind a legal body is created from the legal-body page of the web app.",
+  // `POST /legal-body-orders/:id/treasury`: a declaration of the treasury of record the door
+  // cannot take as it was sent.
+  treasury_invalid:
+    "A treasury declaration takes a wallet address and a provider, a name only for another provider, and optionally an https link of at most 300 characters and a 32-byte transaction hash.",
+  // …and an address the registry does not show as the agent's wallet when the door reads it.
+  treasury_wallet_mismatch:
+    "The registry does not show this address as the agent's wallet: finish the attach first.",
+  // …and a linked body the operator revoked: its own sentence, which speaks of the body, where
+  // `order_revoked` speaks of linking an order.
+  legal_body_revoked:
+    "This legal body was revoked by the operator: nothing more can be declared on it.",
+  // `POST /legal-body-orders` and its grant preview, on a deployment whose agreement takes a grant,
+  // for a grant the form's rules or the product's offer refuse: its details list each field and
+  // the rule it breaks.
+  grant_not_valid:
+    "The grant is not valid: each field named in the details breaks the rule given beside it, and no order was placed.",
+  // `POST /legal-body-orders` with a `grant` key, whatever its value, and the grant preview,
+  // whatever grant its body holds, on a deployment whose agreement takes none.
+  grant_not_taken: "This deployment's agreement takes no grant: an order is placed without one.",
+  // The two adoption doors, for an order whose grant's last day has begun by now, the moment of the
+  // adoption.
+  grant_ends_too_soon:
+    "The grant in this order's agreement ends too soon for a legal body to be created under it: place a new order with a later end, or with none.",
+  // Both link doors and both link tools, for a link whose deadline is from the first second of the
+  // grant's last day on.
+  link_outlasts_grant:
+    "This link's deadline falls on or after the first second of the grant's last day: ask for a link with an earlier deadline, or place a new order with a later end, or with none.",
+  // The doors that read an order's stored grant, when it no longer reads back as the grant its
+  // frozen agreement states.
+  grant_unreadable:
+    "This order's stored grant no longer reads back as the grant its agreement was frozen with, so it is neither served nor acted on.",
+  // `POST /legal-body-orders`, for a company the guardian declared under another version of the
+  // wording than the declaration of the pair this deployment serves.
+  declaration_outdated:
+    "This company was declared under another wording than the one this deployment serves, and a declaration is never rewritten: declare the company as a new one, then place the order on it.",
+  // The pot's note door and the agent's two pot tools, while this process has not verified the
+  // code of the pot's seven contracts (at start-up, or since a node could not be read): the reason
+  // stays in the boot log. The read of the body's notes and the off-record door take no flag.
+  pot_not_offered: "The pot is not offered on this deployment just now.",
+  // `POST /legal-body-orders/:id/pot`: details the door cannot take as they were sent.
+  pot_invalid:
+    "The pot's details are not ones the record takes: its address, its salt number, its first ceiling, its first key and the declaration's version, as the page sends them.",
+  // …a declaration of another version than the one the server stores, or none.
+  pot_declaration_required:
+    "A pot is noted only with the guardian's declaration, in the version the page shows. Nothing was noted.",
+  // …a deployment on a chain with no pot table.
+  pot_chain_unsupported: "The pot is not offered on this deployment's chain.",
+  // …a ceiling above the sum of the grant's thirty-day amounts for buying, paying and engaging
+  // contractors, where the order has a grant (Ruling R12).
+  ceiling_above_grant:
+    "The pot's ceiling in each thirty-day period cannot be above the total your agent's grant allows for buying, paying and engaging contractors. Nothing was noted.",
+  // …a grant that allows none of the three.
+  grant_allows_no_spending:
+    "Your agent's grant allows no buying, no paying and no engaging of contractors, so a pot would have nothing to release in each thirty-day period. Nothing was noted.",
+  // …an address that is not the one the server recomputes from the birth details, or a first key
+  // that is not the wallet the registry names as the agent's.
+  pot_address_mismatch:
+    "This address is not the one a pot with your wallet as only owner, this agent's wallet as only key and this ceiling would have. Nothing was noted.",
+  // …a body one of whose noted pots holds code, for any other address (one pot for life).
+  pot_exists:
+    "This legal body already has its pot, and a legal body keeps one pot for its whole life. Nothing was noted.",
+  // …an address another legal body has noted, of any guardian (Ruling R13).
+  pot_taken:
+    "This pot is already noted for another legal body, and a pot belongs to one legal body only. Nothing was noted.",
+  // …a new address while the body's latest declared note is of another address that holds no
+  // code yet (Ruling R22).
+  pot_pending:
+    "This legal body already has a pot being set up. Finish that one: it is created at the address already noted.",
+  // `POST /legal-body-orders/:id/pot/off-record`, for a body with no note, or whose latest note
+  // already took the pot off the record.
+  pot_not_on_record: "This legal body's pot is not on the public record, so nothing was taken off.",
+  // The agent's two pot tools (`get_pot`, `prepare_pot_take`), for a body with no note.
+  pot_not_declared: "No pot is noted for this legal body: its guardian creates one in the web app.",
+  // `prepare_pot_take`, for a pot whose reading is not `ceiling_read`.
+  pot_not_readable:
+    "The pot's ceiling cannot be read from the chain as it stands, so no take was prepared: the guardian checks the pot in the web app.",
+  // …a payee or an amount the tool cannot take as they were sent.
+  pot_take_invalid:
+    "A take names who is paid, as an address that is not zero, and an amount above zero in millionths of a USDC, as a decimal string.",
+  // …an amount above the ceiling less what was taken in the current period.
+  pot_take_over_ceiling:
+    "This take is above what is left of the ceiling in the current thirty-day period. Nothing was prepared.",
+  // …an amount above what the pot holds.
+  pot_take_over_balance: "This take is above what the pot holds. Nothing was prepared.",
+  // …a body that is not linked, or that the operator revoked (Ruling R17).
+  pot_take_body_not_in_force:
+    "This legal body is not in force, so no take is prepared for its agent.",
+  // …a payee that is the pot itself, the token's contract or the AllowanceModule.
+  pot_take_bad_payee:
+    "A take cannot pay the pot itself, the token's own contract or the allowance feature's contract. Nothing was prepared.",
+  // Not refusals: the two sentences a prepared take carries, how to send it and, when the agent's
+  // key holds under the low fee-money mark, the warning.
+  pot_take_how:
+    "Send this transaction from the agent's own key, exactly as given, with no signature added. The key pays the network fee in USDC.",
+  pot_take_low_fee_money:
+    "The agent's key holds very little USDC for fees, so the network may refuse this transaction: send the key a little USDC first.",
 });
 
 /** The fixed sentence of `code`. A code with no sentence is a bug in the caller, and throws. */
@@ -106,7 +243,7 @@ export function sentenceFor(code: string): string {
 export function refusal(
   code: string,
   status: ContentfulStatusCode,
-  details?: Record<string, string>,
+  details?: Record<string, string> | readonly FieldProblem[],
 ): ApiError {
   return new ApiError(code, status, sentenceFor(code), details);
 }

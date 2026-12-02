@@ -3,9 +3,11 @@ import { bodyLimit } from "hono/body-limit";
 import type { Hex } from "viem";
 import { ZodError } from "zod";
 import type { AuthVars } from "../../auth/middleware";
-import { readVerifiedAgreement } from "../../legalBody/agreement";
+import { adoptAgreement, adoptionMessage } from "../../legalBody/adoption";
+import { agreementNotice, readVerifiedAgreement } from "../../legalBody/agreement";
 import { type BindingView, checkBinding, readBinding } from "../../legalBody/binding";
 import { type GasSeedDeps, requestGasSeed } from "../../legalBody/gasSeed";
+import { grantForm, orderGrant, previewGrant } from "../../legalBody/grantDoors";
 import { linkMessage, submitLinkAndCreate } from "../../legalBody/linkDoor";
 import {
   type LegalBodyOrderDeps,
@@ -18,9 +20,23 @@ import {
   takeDoorTokens,
   toOrderView,
 } from "../../legalBody/orders";
+import {
+  type LegalBodyPotDeps,
+  assertPotOffered,
+  declarePot,
+  orderPot,
+  removePot,
+} from "../../legalBody/pot";
 import { resolveOrder } from "../../legalBody/resolver";
 import { refusal, refusedLinkSentence } from "../../legalBody/sentences";
 import type { LegalTextStatus } from "../../legalBody/texts/index";
+import { adoptionStatementOfVersion } from "../../legalBody/texts/sets";
+import {
+  type LegalBodyTreasuryDeps,
+  type TreasuryInput,
+  declareTreasury,
+  treasuryView,
+} from "../../legalBody/treasury";
 import { opsLog } from "../../observability/opsLog";
 import { withKeyedLock } from "../../payments/keyedMutex";
 import { ApiError, readJson } from "../errors";
@@ -31,13 +47,27 @@ import { assertRealHuman } from "./worldId";
  * THE LEGAL-BODY ORDER DOORS: a guardian orders a legal body for a company it declared and the
  * operator checked, and follows the order.
  *
- *  - `POST /legal-body-orders` with `{ companyId }` orders one: 201 with the order's view;
+ *  - `POST /legal-body-orders` with `{ companyId, grant? }` orders one: 201 with the order's view;
+ *  - `GET /legal-body-orders/grant-form` serves what the form of a grant must hold on this
+ *    deployment, or `{ takesGrant: false }` where its agreement takes none. It proposes no value;
+ *  - `POST /legal-body-orders/grant-preview` with `{ grant }` serves the grant as the Charter would
+ *    state it, numbered as an order placed now would number it, or the order's own refusal. It
+ *    writes nothing;
  *  - `GET /legal-body-orders` lists the tenant's orders, newest first;
  *  - `GET /legal-body-orders/:id` reads one, as stored (no chain read);
+ *  - `GET /legal-body-orders/:id/grant` reads the order's grant, checked against its frozen
+ *    agreement: `{ grant }`, null where that agreement takes none;
  *  - `GET /legal-body-orders/:id/agreement` serves the agreement the link will anchor, from the
  *    stored bytes, re-verified: the caller can check keccak256 of `manifest` against the hash its
  *    link signs, and the manifest's `terms.hash` against keccak256 of `termsDoc`;
  *  - `POST /legal-body-orders/:id/abandon` closes a draft;
+ *  - `POST /legal-body-orders/:id/adoption-message` serves `{ typedData, issuedAt }`: the EIP-712
+ *    message by which the guardian adopts the draft's frozen agreement, issued on the server's
+ *    clock. It writes nothing;
+ *  - `POST /legal-body-orders/:id/adoption` with `{ issuedAt, signature }` stores the guardian's
+ *    signed adoption, once: 200 with `{ adoptedAt }`. An order already adopted answers the stored
+ *    time before any signature is checked, whatever is posted, as does one since reserved,
+ *    deployed or linked. Both link doors refuse 409 `agreement_not_adopted` until it is stored;
  *  - `POST /legal-body-orders/:id/link-message` with `{ agentId, ttlSeconds? }` serves the EIP-712
  *    message the identity's owner signs, and writes nothing;
  *  - `POST /legal-body-orders/:id/link` with `{ message, signature }` accepts the signed link and
@@ -57,16 +87,35 @@ import { assertRealHuman } from "./worldId";
  *  - `POST /legal-body-orders/:id/gas-seed` sends the identity's owner of a `deployed` order a
  *    small native amount to pay for its pointer transaction with, once per tenant, ever: 200 with
  *    `{ status: "sent", txHash }`. Mounted where the deployment wires it; while its amount is 0 it
- *    answers 409 `gas_seed_disabled`.
+ *    answers 409 `gas_seed_disabled`;
+ *  - `POST /legal-body-orders/:id/treasury` with `{ address, provider, providerName?,
+ *    limitsReadableAt?, registryTxHash? }` records the treasury of record of a `linked` body: the
+ *    wallet its agent pays from, once the registry shows it as the agent's wallet. 200 with the
+ *    block the lookups serve (`TreasuryBlock`). Mounted where the deployment wires the record;
+ *  - `POST /legal-body-orders/:id/pot` with `{ address, saltNonce, ceilingUnits, agentWallet,
+ *    declarationVersion }` notes the company's pot of a `linked` body before its setup transaction,
+ *    once the server has recomputed its address from those birth details: 200 with its view
+ *    (`OrderPotView`). `GET /legal-body-orders/:id/pot` reads it: `{ pot }`, null before any note.
+ *    `POST /legal-body-orders/:id/pot/off-record` takes it off the public record, the pot itself
+ *    untouched: 200 with its view, `onRecord` false. All three mounted where the deployment wires
+ *    the pot; while its contracts are not verified, the note answers 409 `pot_not_offered` before
+ *    anything is read and without spending a token, while the read answers the notes as before
+ *    (Ruling R27: it reads no chain) and the pot is taken off the record all the same (Ruling R15
+ *    a: a guardian may always withdraw a claim).
  *
- * Every rule lives in the domain (`legalBody/orders.ts`, `legalBody/linkDoor.ts`,
- * `legalBody/resolver.ts`, `legalBody/binding.ts`, `legalBody/gasSeed.ts`); these handlers decide
+ * Every rule lives in the domain (`legalBody/orders.ts`, `legalBody/grantDoors.ts`,
+ * `legalBody/adoption.ts`, `legalBody/linkDoor.ts`, `legalBody/resolver.ts`,
+ * `legalBody/binding.ts`, `legalBody/gasSeed.ts`, `legalBody/treasury.ts`, `legalBody/pot.ts`);
+ * these handlers decide
  * only what is a well-formed request, and the refresh which of the domain's two passes to run.
  * Every door starts with the real-human check (a verified credential, never a waiver), the reads
- * included; the domain functions of the order door, the two link doors and the binding door
- * (`readBinding`, which the `get_binding` tool calls too) make that check first themselves. The
- * one exception is the gas seed: while it is off, it answers before that check, reading nothing
- * and spending no token; on, `requestGasSeed` makes the check first.
+ * included; the domain functions of the order door, the three grant doors, the two adoption doors,
+ * the two link doors and the binding door (`readBinding`, which the `get_binding` tool calls too)
+ * make that check first themselves.
+ * The exceptions are the gas seed and the pot's note door: while either is off, it answers before
+ * that check, reading nothing and spending no token; on, `requestGasSeed` makes the check first,
+ * and the note door makes it right after the off check. The pot's read and its off-record door
+ * take no flag (Rulings R27 and R15 a) and make the check first.
  * Mounted under their own session protection, and only where the deployment wires the feature.
  *
  * An error a door did not choose never reaches the caller as it was thrown: anything but an
@@ -78,8 +127,9 @@ import { assertRealHuman } from "./worldId";
 /** The largest body a JSON door reads, in bytes. An order is a few dozen. */
 export const LEGAL_BODY_DOOR_MAX_BODY_BYTES = 8 * 1024;
 
-/** The agreement door's answer: the stored terms and manifest, the hash the link signs, and the
- *  id, version and status of the terms' wording. */
+/** The agreement door's answer: the stored terms and manifest, the hash the link signs, the id,
+ *  version and status of the terms' wording, and the notice they state and the words of their
+ *  adoption. */
 export interface LegalBodyAgreementAnswer {
   termsDoc: string;
   manifest: string;
@@ -87,6 +137,10 @@ export interface LegalBodyAgreementAnswer {
   textId: string;
   textVersion: string;
   textStatus: LegalTextStatus;
+  /** The notice the stored terms state before their first section, word for word, or null. */
+  notice: string | null;
+  /** The words the adoption of this agreement is signed with, or null: adopted by its fields alone. */
+  adoptionStatement: string | null;
 }
 
 /** The most keys one of the doors' bucket maps holds before it forgets the least recently used. */
@@ -142,6 +196,8 @@ export function mountLegalBodyOrderRoutes(
   app: Hono<{ Variables: AuthVars }>,
   deps: LegalBodyOrderDeps,
   gasSeed?: GasSeedDeps,
+  treasury?: LegalBodyTreasuryDeps,
+  pot?: LegalBodyPotDeps,
 ): void {
   // On every POST door, the abandon and refresh doors included: they read no body, and still
   // bound what a caller may send them. A declared length over the limit is refused before a byte
@@ -163,9 +219,29 @@ export function mountLegalBodyOrderRoutes(
     door("order", async () => {
       const body = await readJson(c);
       // `createOrder` checks the real human first, and reads anything but a string `companyId`
-      // as an id no company holds: the same 404 as an id that is not the tenant's.
-      const view = createOrder(deps, c.get("tenantId"), body as { companyId: string });
+      // as an id no company holds: the same 404 as an id that is not the tenant's. Any value under
+      // `grant` is held to the agreement this deployment serves: refused where it takes none.
+      const view = createOrder(
+        deps,
+        c.get("tenantId"),
+        body as { companyId: string; grant?: unknown },
+      );
       return c.json(view, 201);
+    }),
+  );
+
+  // The two static paths of the grant doors are registered before `GET /legal-body-orders/:id`:
+  // the router tries routes in the order they were added, so registered after it, `grant-form`
+  // would be read as an order's id and answered the read door's 404. Each grant door checks the
+  // real human first itself, writes nothing, and takes no token.
+  app.get("/legal-body-orders/grant-form", (c) =>
+    door("grant_form", () => c.json(grantForm(deps, c.get("tenantId")))),
+  );
+
+  app.post("/legal-body-orders/grant-preview", limit, (c) =>
+    door("grant_preview", async () => {
+      const body = (await readJson(c)) as { grant?: unknown } | null;
+      return c.json(previewGrant(deps, c.get("tenantId"), { grant: body?.grant }));
     }),
   );
 
@@ -214,15 +290,43 @@ export function mountLegalBodyOrderRoutes(
         textId: verified.terms.textId,
         textVersion: verified.terms.textVersion,
         textStatus: verified.terms.textStatus,
+        // Read from the stored terms and their version, so both belong to the text the order was
+        // frozen with, whatever this deployment serves now.
+        notice: agreementNotice(verified.termsDoc),
+        adoptionStatement: adoptionStatementOfVersion(verified.terms.textVersion),
       };
       return c.json(answer);
     }),
+  );
+
+  app.get("/legal-body-orders/:id/grant", (c) =>
+    door("order_grant", () => c.json(orderGrant(deps, c.get("tenantId"), c.req.param("id")))),
   );
 
   app.post("/legal-body-orders/:id/abandon", limit, (c) =>
     door("abandon", async () => {
       const tenantId = realHuman(c.get("tenantId"));
       return c.json(await abandonOrder(deps, tenantId, c.req.param("id")));
+    }),
+  );
+
+  // Both adoption doors check the real human first themselves. The adoption reads anything but
+  // the fields it defines as missing, and `verifyAdoption` refuses a missing field as not valid.
+  app.post("/legal-body-orders/:id/adoption-message", limit, (c) =>
+    door("adoption_message", () =>
+      c.json(adoptionMessage(deps, c.get("tenantId"), c.req.param("id"))),
+    ),
+  );
+
+  app.post("/legal-body-orders/:id/adoption", limit, (c) =>
+    door("adoption", async () => {
+      const body = (await readJson(c)) as { issuedAt?: unknown; signature?: unknown } | null;
+      return c.json(
+        await adoptAgreement(deps, c.get("tenantId"), c.req.param("id"), {
+          issuedAt: body?.issuedAt,
+          signature: body?.signature,
+        }),
+      );
     }),
   );
 
@@ -281,6 +385,75 @@ export function mountLegalBodyOrderRoutes(
         c.json(await requestGasSeed(gasSeed, c.get("tenantId"), c.req.param("id"))),
       ),
     );
+
+  // The treasury of record reads the registry, so it takes a token as the link doors do: after
+  // the real-human check and before the order is read, so a probe of order ids spends tokens too.
+  // A row of another factory or chain is read-only here. `declareTreasury` reads the order again
+  // and makes every other check itself, the body's fields included: any field it does not define
+  // is refused.
+  if (treasury)
+    app.post("/legal-body-orders/:id/treasury", limit, (c) =>
+      door("treasury", async () => {
+        const body = await readJson(c);
+        const tenantId = realHuman(c.get("tenantId"));
+        takeDoorTokens(deps, tenantId);
+        const row = requireOwnedOrder(deps, tenantId, c.req.param("id"));
+        assertThisDeployment(deps, row);
+        const declared = await declareTreasury(
+          {
+            repo: treasury.repo,
+            registry: treasury.registry,
+            bodies: deps.repo,
+            now: deps.now ?? Date.now,
+          },
+          tenantId,
+          row.legalBodyId,
+          body as TreasuryInput,
+        );
+        return c.json(treasuryView(declared));
+      }),
+    );
+
+  // The company's pot. While its contracts are not verified, the note answers `pot_not_offered`
+  // first, reading nothing and spending no token; the read answers the body's notes all the same
+  // (Ruling R27: no chain is read, and the guardian's page needs it to take a pot on the record off
+  // it), as the off-record door below takes no flag (Ruling R15 a). The note reads the registry
+  // and the chain, so it takes a token as the treasury door does: after the real-human check and
+  // before the order is read. A row of another factory or chain is read-only here, but for taking
+  // its pot off the record. `declarePot` reads the order again and makes every other check
+  // itself, the body's fields included. The read takes no token, as the order's own read takes
+  // none.
+  if (pot) {
+    app.post("/legal-body-orders/:id/pot", limit, (c) =>
+      door("pot", async () => {
+        assertPotOffered(pot);
+        const body = await readJson(c);
+        const tenantId = realHuman(c.get("tenantId"));
+        takeDoorTokens(deps, tenantId);
+        const row = requireOwnedOrder(deps, tenantId, c.req.param("id"));
+        assertThisDeployment(deps, row);
+        return c.json(await declarePot(pot, tenantId, row.legalBodyId, body));
+      }),
+    );
+    app.get("/legal-body-orders/:id/pot", (c) =>
+      door("pot_read", () => {
+        const tenantId = realHuman(c.get("tenantId"));
+        return c.json(orderPot(pot, tenantId, c.req.param("id")));
+      }),
+    );
+    // Taking the pot off the record reads no body and no chain, so it takes no token, as the
+    // abandon door takes none; each note it writes follows a note the note door wrote. Any row of
+    // the tenant's, of any state or deployment, whether the pot is offered or not (Ruling R15 a).
+    // Unlike the abandon door, no deployment check and no flag: a guardian may always withdraw a
+    // claim.
+    app.post("/legal-body-orders/:id/pot/off-record", limit, (c) =>
+      door("pot_off_record", () => {
+        const tenantId = realHuman(c.get("tenantId"));
+        const row = requireOwnedOrder(deps, tenantId, c.req.param("id"));
+        return c.json(removePot(pot, tenantId, row.legalBodyId));
+      }),
+    );
+  }
 }
 
 /**

@@ -32,6 +32,15 @@ export const LEGAL_BODY_FACTORY_SELECTORS = {
   ),
 } as const;
 
+/**
+ * The factory's two release functions, spelled from the Solidity signatures for the same reason.
+ * The ceremony pins them to the factory and grants them to no one, as a real deploy does.
+ */
+export const LEGAL_BODY_RELEASE_SELECTORS = {
+  publishVersion: toFunctionSelector("publishVersion(address)"),
+  withdrawVersion: toFunctionSelector("withdrawVersion(uint256)"),
+} as const;
+
 /** The controller's role for a selector: the four bytes LEFT-aligned in a bytes32. */
 export function controllerRole(selector: Hex): Hex {
   return padHex(selector, { dir: "right", size: 32 });
@@ -107,11 +116,11 @@ export function revokeSelector(p: {
 }
 
 /**
- * The legal-body stack on a local anvil: the mock identity registry, the LegalManager
+ * The legal-body stack on a local anvil: the mock identity registry, the LegalBody
  * implementation, the REAL NoviController with no standing grant, and the REAL LegalBodyFactory
  * owned by that controller. Then the admin's ceremony: each factory selector is pinned to the
  * factory first, and only then granted to the executor, so no selector is ever relayable to
- * another target.
+ * another target. The two release selectors are pinned to the factory and granted to no one.
  */
 export async function deployLegalBodyStack(p: {
   deployer: WalletClient;
@@ -120,7 +129,7 @@ export async function deployLegalBodyStack(p: {
   executor: Address;
 }): Promise<LegalBodyStack> {
   const registry = await deployContract(p.deployer, p.pub, "MockIdentityRegistry");
-  const implementation = await deployContract(p.deployer, p.pub, "LegalManager");
+  const implementation = await deployContract(p.deployer, p.pub, "LegalBody");
   const controller = await deployContract(p.deployer, p.pub, "NoviController", [
     86_400, // the admin handover delay
     p.admin.account!.address,
@@ -137,7 +146,7 @@ export async function deployLegalBodyStack(p: {
 
   const selectors = Object.values(LEGAL_BODY_FACTORY_SELECTORS);
   const ctl = { admin: p.admin, pub: p.pub, controller };
-  for (const selector of selectors)
+  for (const selector of [...selectors, ...Object.values(LEGAL_BODY_RELEASE_SELECTORS)])
     await asControllerAdmin(ctl, { functionName: "setBoundTarget", args: [selector, factory] });
   for (const selector of selectors) await grantSelector({ ...ctl, selector, account: p.executor });
   return { registry, implementation, controller, factory };

@@ -422,8 +422,9 @@ export function mountWorldIdRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
     // own predicate on those doors' environment, so a browser can tell before it spends a door.
     // Absent where neither of those doors is mounted: the predicate then guards nothing.
     // `identity`: where the guardian's identity check stands, under the same condition. Only the
-    // state, whether it is required and, once verified, the first and last names and the dates:
-    // never the full name, the provider or the country (`identityView`).
+    // state, whether it is required, whether it runs automatically here and, once verified, the
+    // first and last names and the dates: never the full name, the provider or the country
+    // (`identityView`).
     const environment = deps.legalBodyOrders?.environment ?? deps.customerCompanies?.environment;
     const gate =
       environment === undefined
@@ -491,14 +492,7 @@ export function assertGuardianAllowed(
   // Both ceilings are optional: unset means a verified human may form as many legal bodies as
   // they like, which is what the law actually allows.
   if (opts.scope === "company") {
-    if (world.maxCompaniesPerHuman == null) return;
-    const used = world.store.countCompaniesForNullifier(v.nullifier, world.cfg.action);
-    if (used >= world.maxCompaniesPerHuman)
-      throw new ApiError(
-        "guardian_company_cap",
-        403,
-        `this human already controls ${used} companies (max ${world.maxCompaniesPerHuman})`,
-      );
+    assertHumanCompanyCap(world, v);
     return;
   }
   if (world.maxEntitiesPerHuman == null) return;
@@ -508,6 +502,28 @@ export function assertGuardianAllowed(
       "guardian_entity_cap",
       403,
       `this human already controls ${used} legal entities (max ${world.maxEntitiesPerHuman})`,
+    );
+}
+
+/**
+ * The per-human company cap of `assertGuardianAllowed`'s company scope, on a verification row
+ * already read. No-op when `world` is undefined or the cap (`maxCompaniesPerHuman`) is unset.
+ *
+ * Its own function because the formed door applies it after `assertRealHuman`, whatever
+ * `requireGuardian` says, while the agent door keeps `assertGuardianAllowed`'s rule: both doors
+ * count the same companies of the same human, in one place.
+ */
+export function assertHumanCompanyCap(
+  world: WorldIdDeps | undefined,
+  v: GuardianVerification,
+): void {
+  if (!world || world.maxCompaniesPerHuman == null) return;
+  const used = world.store.countCompaniesForNullifier(v.nullifier, world.cfg.action);
+  if (used >= world.maxCompaniesPerHuman)
+    throw new ApiError(
+      "guardian_company_cap",
+      403,
+      `this human already controls ${used} companies (max ${world.maxCompaniesPerHuman})`,
     );
 }
 

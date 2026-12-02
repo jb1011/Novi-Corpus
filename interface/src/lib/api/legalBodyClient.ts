@@ -8,17 +8,20 @@
  *
  *  - the link door's flat 422, a refusal that carries the order as it now stands (still `draft`
  *    before the reservation, `lapsed` after it), which the screen needs in order to continue;
- *  - the public by-agent read, which goes to the API's own origin (`PUBLIC_API_ORIGIN`) with no
- *    header at all, so the browser is its own caller to the public limiter and the read stays a
- *    simple cross-origin GET. It never throws and never turns a failure into a negative: a 429 is
- *    "could not check", not "no legal body".
+ *  - the public by-agent read, which goes to the API's own origin (`PUBLIC_API_ORIGIN`). A session
+ *    bearer is sent when the caller has one, so an owner's read of their own page counts as
+ *    owner. A missing token sends no header. It never throws and never turns a failure into a
+ *    negative: a 429 is "could not check", not "no legal body".
  */
 import { clientBudgetMs } from "./budgets";
 import { request, throwIfNotOk } from "./client";
 import { API_URL, PUBLIC_API_ORIGIN } from "./config";
 import { fetchWithTimeout, readJsonBounded, TIMEOUT_CODE } from "./timeout";
 import type {
+  Address,
   BindingView,
+  AdoptionMessageResult,
+  AdoptionResult,
   CustomerCompanyInput,
   CustomerStatementInput,
   Hex,
@@ -29,6 +32,8 @@ import type {
   LinkRefusal,
   LinkSubmitAnswer,
   LinkTypedDataWire,
+  OrderGrantView,
+  OrderPotView,
   PublicRefusal,
   StatementMessageAnswer,
 } from "./types";
@@ -72,6 +77,20 @@ export function getLegalBodyOrder(token: string, id: string): Promise<LegalBodyO
 
 export function getLegalBodyAgreement(token: string, id: string): Promise<LegalBodyAgreement> {
   return request(`${orderPath(id)}/agreement`, { token });
+}
+
+/** `POST /legal-body-orders/:id/adoption-message`: the adoption to sign. Writes nothing. */
+export function adoptionMessage(token: string, id: string): Promise<AdoptionMessageResult> {
+  return request(`${orderPath(id)}/adoption-message`, { method: "POST", token });
+}
+
+/** `POST /legal-body-orders/:id/adoption`: the guardian's signature. A repeat answers the stored time. */
+export function adoptOrder(
+  token: string,
+  id: string,
+  body: { issuedAt: string; signature: Hex },
+): Promise<AdoptionResult> {
+  return request(`${orderPath(id)}/adoption`, { method: "POST", token, body });
 }
 
 /** `POST /legal-body-orders/:id/abandon`: the order as abandoned. Reads no body. */
@@ -155,6 +174,49 @@ export function requestGasSeed(token: string, id: string): Promise<{ status: "se
   return request(`${orderPath(id)}/gas-seed`, { method: "POST", token });
 }
 
+/* ── The company's pot ───────────────────────────────────────────────────────────────────── */
+
+/** `GET /legal-body-orders/:id/pot`: the body's noted pot, or none. The server reads no chain. */
+export function getOrderPot(token: string, id: string): Promise<{ pot: OrderPotView | null }> {
+  return request(`${orderPath(id)}/pot`, { token });
+}
+
+/** `POST /legal-body-orders/:id/pot`: the guardian notes the pot before its setup transaction.
+ *  The door takes these five fields and no other, so exactly these five leave. A repeat of the
+ *  same note answers the same view. */
+export function declareOrderPot(
+  token: string,
+  id: string,
+  body: {
+    address: Address;
+    saltNonce: string;
+    ceilingUnits: string;
+    agentWallet: Address;
+    declarationVersion: string;
+  },
+): Promise<OrderPotView> {
+  const sent = {
+    address: body.address,
+    saltNonce: body.saltNonce,
+    ceilingUnits: body.ceilingUnits,
+    agentWallet: body.agentWallet,
+    declarationVersion: body.declarationVersion,
+  };
+  return request(`${orderPath(id)}/pot`, { method: "POST", token, body: sent });
+}
+
+/** `POST /legal-body-orders/:id/pot/off-record`: the pot off the public record; the pot itself,
+ *  its money and its allowance are untouched. Reads no body. */
+export function takePotOffRecord(token: string, id: string): Promise<OrderPotView> {
+  return request(`${orderPath(id)}/pot/off-record`, { method: "POST", token });
+}
+
+/** `GET /legal-body-orders/:id/grant`: the order's grant as its frozen agreement states it, or
+ *  none. */
+export function getOrderGrant(token: string, id: string): Promise<OrderGrantView> {
+  return request(`${orderPath(id)}/grant`, { token });
+}
+
 /** A public read: the answer as served, or why it could not be made. There is no third case, and
  *  no failure is ever reported as an answer. */
 export type PublicRead<T> =
@@ -197,14 +259,23 @@ function isByAgentRecord(value: unknown): value is LegalBodyByAgent {
   );
 }
 
-/** `GET <PUBLIC_API_ORIGIN>/legal-bodies/by-agent/:agentId`, with no authorization header. */
-export async function getLegalBodyByAgent(agentId: string): Promise<PublicRead<LegalBodyByAgent>> {
+/** `GET <PUBLIC_API_ORIGIN>/legal-bodies/by-agent/:agentId`. A session bearer, when the caller
+ *  has one, lets an owner's read of their own page count as `owner`. A missing token sends no
+ *  header, as a stranger's read. */
+export async function getLegalBodyByAgent(
+  agentId: string,
+  token?: string | null,
+): Promise<PublicRead<LegalBodyByAgent>> {
   const path = `/legal-bodies/by-agent/${encodeURIComponent(agentId)}`;
+  const headers: Record<string, string> = {};
+  if (token) headers.authorization = `Bearer ${token}`;
   let res: Response;
   try {
     res = await fetchWithTimeout(
       `${PUBLIC_API_ORIGIN}${path}`,
-      { method: "GET" },
+      // Never the browser's copy: the answer is public for 15 s, and a page that has just written
+      // the agent's wallet asks again for the record that names it (`useRecordAfterWallet`).
+      { method: "GET", headers, cache: "no-store" },
       clientBudgetMs("GET", path),
     );
   } catch (e) {

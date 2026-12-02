@@ -19,7 +19,6 @@ import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
 import {
   anySignInRequired,
   bannerLines,
-  declarationsClosed,
   humanErrorSentence,
   humanStepView,
   isSignInRequired,
@@ -178,6 +177,24 @@ describe("legalBodyGate", () => {
     expect(legalBodyGate({ signIn: "ready", human: accepted, view: "human" })).toBe("human");
   });
 
+  test("an identity record that is required and not verified holds the human step", () => {
+    expect(
+      legalBodyGate({
+        signIn: "ready",
+        human: accepted,
+        view: null,
+        identityBlocks: true,
+      }),
+    ).toBe("human");
+  });
+
+  test("a verified identity record, and a deployment that does not require one, go on", () => {
+    expect(legalBodyGate({ signIn: "ready", human: accepted, view: null, identityBlocks: false })).toBe(
+      "flow",
+    );
+    expect(legalBodyGate({ signIn: "ready", human: accepted, view: null })).toBe("flow");
+  });
+
   test("going back to the human gate never skips sign-in", () => {
     expect(legalBodyGate({ signIn: "expired", human: accepted, view: "human" })).toBe("signin");
   });
@@ -192,6 +209,7 @@ describe("humanStepView", () => {
       verify: false,
       continue: false,
       retry: false,
+      guardianIdentity: null,
     });
   });
 
@@ -204,6 +222,7 @@ describe("humanStepView", () => {
         verify: false,
         continue: false,
         retry: false,
+        guardianIdentity: null,
       });
     }
   });
@@ -220,6 +239,7 @@ describe("humanStepView", () => {
       verify: true,
       continue: false,
       retry: false,
+      guardianIdentity: null,
     });
   });
 
@@ -231,6 +251,7 @@ describe("humanStepView", () => {
       verify: true,
       continue: false,
       retry: false,
+      guardianIdentity: null,
     });
   });
 
@@ -242,6 +263,7 @@ describe("humanStepView", () => {
       verify: false,
       continue: true,
       retry: false,
+      guardianIdentity: null,
     });
   });
 });
@@ -291,19 +313,3 @@ describe("bannerLines", () => {
   });
 });
 
-describe("declarationsClosed", () => {
-  test("a deployment that takes no declarations shows its sentence in place of the form", () => {
-    expect(declarationsClosed(available({ declarations: false }), { phase: "company", companyStep: "form" })).toBe(true);
-  });
-
-  test("existing threads still run there", () => {
-    const config = available({ declarations: false });
-    expect(declarationsClosed(config, { phase: "agreement" })).toBe(false);
-    expect(declarationsClosed(config, { phase: "company", companyStep: "waiting" })).toBe(false);
-    expect(declarationsClosed(config, { phase: "done" })).toBe(false);
-  });
-
-  test("a deployment that takes declarations shows the form", () => {
-    expect(declarationsClosed(available(), { phase: "company", companyStep: "form" })).toBe(false);
-  });
-});

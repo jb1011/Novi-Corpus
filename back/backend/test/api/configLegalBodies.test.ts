@@ -15,6 +15,7 @@
  */
 import type { Address } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { IdentityProviderClient } from "../../src/adapters/stripe/identityClient";
 import {
   type ApiDeps,
   type LegalBodyConfig,
@@ -24,19 +25,28 @@ import {
 import type { StatementMessageAnswer } from "../../src/api/routes/customerCompanies";
 import type { LegalBodyAgreementAnswer } from "../../src/api/routes/legalBodyOrders";
 import type { ByAgentAnswer } from "../../src/api/routes/legalBodyStatements";
+import type { StripeIdentityWebhookDeps } from "../../src/api/routes/stripeIdentityWebhook";
+import { loadConfig } from "../../src/config/env";
 import { COMPANY_REUSE_DISCLOSURE, PARK_COPY, SSN_COPY } from "../../src/formation";
+import type { IdentitySessionDeps } from "../../src/identity/sessions";
+import { identityWiringOf } from "../../src/identity/wiring";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import type { CustomerCompanyDeps } from "../../src/legalBody/customerCompany";
 import type { GasSeedDeps } from "../../src/legalBody/gasSeed";
 import type { LegalBodyOrderDeps } from "../../src/legalBody/orders";
+import type { LegalBodyPotDeps } from "../../src/legalBody/pot";
 import type { LegalBodyStatementDeps } from "../../src/legalBody/statements";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import { SqliteDocumentIndexRepository } from "../../src/persistence/documentIndexRepository";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
+import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
+import { SqliteIdentitySessionRepository } from "../../src/persistence/identitySessionRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
+import { TaskTracker } from "../../src/util/taskTracker";
 import {
   ANVIL_ACCOUNT_3,
   SANDBOX_TYPED,
+  TEST_PII_RING,
   customerCompanyDeps,
   recordHuman,
   sandboxCustomerCompanyDeps,
@@ -63,6 +73,7 @@ import {
   readyCompany,
   statementDeps,
 } from "../helpers/legalBodyStatementFixtures";
+import { potDeps } from "../helpers/potFixtures";
 
 /** anvil's published account #3: a test key, never a real wallet. */
 const owner = ANVIL_ACCOUNT_3;
@@ -81,6 +92,7 @@ const API_REGISTRY: Address = "0x00000000000000000000000000000000000A8004";
 const PREVIOUS_CONFIG = {
   walletProviderDefault: "turnkey",
   circleCustodyAvailable: false,
+  fullProductAvailable: true,
   turnkeyCustodyAvailable: true,
   formationAvailable: false,
   formationEnvironment: null,
@@ -140,11 +152,60 @@ function gasSeed(orders: LegalBodyOrderDeps, amountWei: bigint): GasSeedDeps {
   };
 }
 
+/** The identity check's deps on `environment`. `/config` reads only whether they are wired, so
+ *  every provider member throws. */
+function identityCheck(environment: "sandbox" | "production" = "sandbox"): IdentitySessionDeps {
+  const never = (member: string) => async () => {
+    throw new Error(`the provider was asked for ${member}`);
+  };
+  const provider: IdentityProviderClient = {
+    createSession: never("createSession"),
+    retrieveSession: never("retrieveSession"),
+    cancelSession: never("cancelSession"),
+    redactSession: never("redactSession"),
+  };
+  return {
+    identity: {
+      repo: new SqliteIdentityRepository(s.db),
+      pii: TEST_PII_RING,
+      reverifyYears: 3,
+      blockedCountries: new Set(),
+      nameHmacKey: Buffer.alloc(32, 5),
+      automatic: true,
+    },
+    world: undefined,
+    sessions: new SqliteIdentitySessionRepository(s.db),
+    provider,
+    screener: undefined,
+    environment,
+    webOrigin: "https://app.example.test",
+    limits: { sessionDays: 14, maxPerDay: 3, attemptsPerSession: 3, redactAfterDays: 7 },
+    tasks: new TaskTracker("identity_session"),
+  };
+}
+
+/** The pot's deps, offered while `offered` answers true. `/config` reads only whether they are
+ *  wired and offered, so the registry and the chain throw. */
+function pot(offered: () => boolean = () => true): LegalBodyPotDeps {
+  const never = (member: string) => async () => {
+    throw new Error(`the pot was asked for ${member}`);
+  };
+  return potDeps(s, {
+    registry: { getAgentWallet: never("getAgentWallet") },
+    chain: { readPot: never("readPot"), codeHash: never("codeHash") },
+    now: () => Date.now(),
+    offered,
+  });
+}
+
 interface AppOptions {
   legalBodyOrders?: LegalBodyOrderDeps;
   customerCompanies?: CustomerCompanyDeps;
   legalBodyStatements?: LegalBodyStatementDeps;
   legalBodyGasSeed?: GasSeedDeps;
+  legalBodyPot?: LegalBodyPotDeps;
+  identityCheck?: IdentitySessionDeps;
+  stripeIdentity?: StripeIdentityWebhookDeps;
   now?: () => number;
 }
 
@@ -166,7 +227,10 @@ function makeApp(o: AppOptions = {}) {
     customerCompanies: o.customerCompanies && { ...o.customerCompanies, documents, docStore },
     legalBodyOrders: o.legalBodyOrders,
     legalBodyGasSeed: o.legalBodyGasSeed,
+    legalBodyPot: o.legalBodyPot,
     legalBodyStatements: o.legalBodyStatements,
+    identityCheck: o.identityCheck,
+    stripeIdentity: o.stripeIdentity,
     apiKeys: new SqliteApiKeyStore(s.db),
     passkeys: new SqlitePasskeyStore(s.db),
     jobs: new SqliteJobRepository(s.db),
@@ -174,6 +238,7 @@ function makeApp(o: AppOptions = {}) {
     platformManagerAddress: "0x000000000000000000000000000000000000000A",
     walletProviderDefault: "turnkey",
     circleCustodyAvailable: false,
+    fullProductAvailable: true,
     turnkeyCustodyAvailable: true,
   };
   return buildApiApp(deps as ApiDeps);
@@ -208,6 +273,11 @@ describe("/config.legalBodies", () => {
       gasSeedOffered: false,
       paymentRequired: false,
       identityRequired: false,
+      identityCheckAutomatic: false,
+      pot: false,
+      // No doola on this deployment: no formed door, and the waiting screen's default.
+      formedDoor: "hidden",
+      filingWorkingDays: 5,
       linkTtl: { min: 600, max: 85_800, default: 3_600 },
     });
   });
@@ -218,6 +288,53 @@ describe("/config.legalBodies", () => {
     });
     expect(body.legalBodies.environment).toBe("production");
     expect(body.legalBodies.identityRequired).toBe(true);
+  });
+
+  test("identityCheckAutomatic is true where the identity check is wired and false without it, and changes nothing else", async () => {
+    for (const environment of ["sandbox", "production"] as const) {
+      const orders = orderDeps({ environment });
+      const without = (await configOf({ legalBodyOrders: orders })).body.legalBodies;
+      const wired = (
+        await configOf({ legalBodyOrders: orders, identityCheck: identityCheck(environment) })
+      ).body.legalBodies;
+      expect(without.identityCheckAutomatic, environment).toBe(false);
+      expect(wired.identityCheckAutomatic, environment).toBe(true);
+      // Required on production whether or not it runs automatically; never on a sandbox.
+      expect(wired.identityRequired, environment).toBe(environment === "production");
+      expect({ ...wired, identityCheckAutomatic: false }, environment).toEqual(without);
+    }
+    // Without the order doors there is no legal-body answer to carry it.
+    expect((await configOf({ identityCheck: identityCheck() })).body.legalBodies).toEqual({
+      available: false,
+    });
+  });
+
+  test("the identity check main.ts wires from a sandbox config with the Stripe block: automatic, and not required", async () => {
+    // A sandbox deployment (ARC_NETWORK unset) with the PII key and the Stripe block in test
+    // mode, that boots. Every key is an obvious placeholder.
+    const cfg = loadConfig({
+      PLATFORM_PRIVATE_KEY: `0x${"1".repeat(64)}`,
+      CUSTOMER_PRIVATE_KEY: `0x${"2".repeat(64)}`,
+      AUTH_JWT_SECRET: "s".repeat(16),
+      ARC_TESTNET_RPC_URL: "http://localhost:8545",
+      FORMATION_PII_KEY: Buffer.alloc(32, 7).toString("base64"),
+      IDENTITY_NAME_HMAC_KEY: Buffer.alloc(32, 5).toString("hex"),
+      STRIPE_IDENTITY_KEY: `rk_test_${"x".repeat(24)}`,
+      STRIPE_IDENTITY_WEBHOOK_SECRET: `whsec_${"x".repeat(32)}`,
+      WEB_ORIGIN: "https://testnet.example.com",
+    });
+    const wired = identityWiringOf(cfg, s.db, undefined, new TaskTracker("identity_webhook_task"));
+    // The webhook's block too, so the app's build checks the two name one environment.
+    const { body } = await configOf({
+      legalBodyOrders: orderDeps(),
+      identityCheck: wired.identityCheck,
+      stripeIdentity: wired.stripeIdentity,
+    });
+    expect(body.legalBodies).toMatchObject({
+      environment: "sandbox",
+      identityCheckAutomatic: true,
+      identityRequired: false,
+    });
   });
 
   test("with customer doors that charge: declarations and paymentRequired", async () => {
@@ -262,13 +379,46 @@ describe("/config.legalBodies", () => {
     );
   });
 
-  test("the offered answer has exactly the eleven keys of its type, and the link window exactly three", async () => {
+  test("pot is true where the pot's deps are wired and its contracts verified, false otherwise, and nothing else changes", async () => {
+    const orders = orderDeps();
+    let verified = false;
+    const wiredPot = pot(() => verified);
+    const without = (await configOf({ legalBodyOrders: orders })).body.legalBodies;
+    expect(without.pot).toBe(false);
+    // Wired, its contracts not verified (yet, or ever): not offered.
+    const off = (await configOf({ legalBodyOrders: orders, legalBodyPot: wiredPot })).body
+      .legalBodies;
+    expect(off.pot).toBe(false);
+    expect(off).toEqual(without);
+    // The flag turns on: the same deps, the next answer offers it.
+    verified = true;
+    const on = (await configOf({ legalBodyOrders: orders, legalBodyPot: wiredPot })).body
+      .legalBodies;
+    expect(on.pot).toBe(true);
+    expect({ ...on, pot: false }).toEqual(without);
+    // One app, read twice around the flag: /config follows it live.
+    const app = makeApp({ legalBodyOrders: orders, legalBodyPot: wiredPot });
+    const pot1 = (await answerOf(await app.request("/config", { method: "GET" }))).body.legalBodies
+      .pot;
+    verified = false;
+    const pot2 = (await answerOf(await app.request("/config", { method: "GET" }))).body.legalBodies
+      .pot;
+    expect([pot1, pot2]).toEqual([true, false]);
+    // Without the order doors there is no legal-body answer to carry it.
+    expect((await configOf({ legalBodyPot: pot() })).body.legalBodies).toEqual({
+      available: false,
+    });
+  });
+
+  test("the offered answer has exactly the fifteen keys of its type, and the link window exactly three", async () => {
     const orders = orderDeps();
     const { body } = await configOf({
       legalBodyOrders: orders,
       customerCompanies: customerCompanyDeps(s, () => Date.now()),
       legalBodyStatements: statementDeps(s, new FakeStatementChain()),
       legalBodyGasSeed: gasSeed(orders, 1n),
+      legalBodyPot: pot(),
+      identityCheck: identityCheck(),
     });
     const keys = Object.keys(body.legalBodies).sort();
     expect(keys).toEqual(
@@ -283,10 +433,14 @@ describe("/config.legalBodies", () => {
         gasSeedOffered: true,
         paymentRequired: true,
         identityRequired: true,
+        identityCheckAutomatic: true,
+        pot: true,
+        formedDoor: true,
+        filingWorkingDays: true,
         linkTtl: true,
       }),
     );
-    expect(keys).toHaveLength(11);
+    expect(keys).toHaveLength(15);
     expect(Object.keys(body.legalBodies.linkTtl).sort()).toEqual(
       keysOf<OfferedConfig["linkTtl"]>({ min: true, max: true, default: true }),
     );
@@ -319,6 +473,8 @@ describe("/config.legalBodies", () => {
       customerCompanies: customerCompanyDeps(s, () => Date.now()),
       legalBodyStatements: statementDeps(s, new FakeStatementChain()),
       legalBodyGasSeed: gasSeed(orders, 1n),
+      legalBodyPot: pot(),
+      identityCheck: identityCheck(),
     };
     const { body } = await configOf(wired);
     expect(body.legalBodies).toEqual(
@@ -350,7 +506,12 @@ describe("each named answer carries exactly the keys of its type", () => {
     );
     expect(res.status).toBe(200);
     expect(Object.keys(res.body).sort()).toEqual(
-      keysOf<StatementMessageAnswer>({ typedData: true, wordingVersion: true, textStatus: true }),
+      keysOf<StatementMessageAnswer>({
+        typedData: true,
+        wordingVersion: true,
+        textStatus: true,
+        adoptionRule: true,
+      }),
     );
   });
 
@@ -375,6 +536,8 @@ describe("each named answer carries exactly the keys of its type", () => {
         textId: true,
         textVersion: true,
         textStatus: true,
+        notice: true,
+        adoptionStatement: true,
       }),
     );
   });
@@ -423,6 +586,7 @@ describe("each named answer carries exactly the keys of its type", () => {
       const body = await byAgent("42");
       expect(body.standing).toBe("unknown");
       expect(Object.keys(body).sort()).toEqual(
+        // No Charter record wired: legalBodyCharterRecord.routes.test.ts pins the key where served.
         keysOf<Extract<ByAgentAnswer, { statement: null }>>({
           agentId: true,
           legalBody: true,
@@ -432,11 +596,14 @@ describe("each named answer carries exactly the keys of its type", () => {
           links: true,
           checkedAt: true,
           statement: true,
-        }),
+          treasury: true,
+          pot: true,
+          charter: true,
+        }).filter((key) => key !== "charter"),
       );
     });
 
-    test("a signed statement: every key on production; on a sandbox all but the unsigned guardianIdentityVerified", async () => {
+    test("a signed statement: every key on production but charter, which this app does not wire; on a sandbox all but the unsigned guardianIdentityVerified too", async () => {
       linkedBody();
       const every = keysOf<Extract<ByAgentAnswer, { publicId: string }>>({
         agentId: true,
@@ -447,16 +614,21 @@ describe("each named answer carries exactly the keys of its type", () => {
         links: true,
         checkedAt: true,
         guardianIdentityVerified: true,
+        bodyCode: true,
         statement: true,
+        treasury: true,
+        pot: true,
+        charter: true,
       });
+      // No Charter record wired: legalBodyCharterRecord.routes.test.ts pins the key where served.
       const sandbox = await byAgent("42");
       expect(sandbox.statement).not.toBeNull();
       expect(Object.keys(sandbox).sort()).toEqual(
-        every.filter((key) => key !== "guardianIdentityVerified"),
+        every.filter((key) => key !== "guardianIdentityVerified" && key !== "charter"),
       );
       const production = await byAgent("42", { environment: "production" });
       expect(production.statement).not.toBeNull();
-      expect(Object.keys(production).sort()).toEqual(every);
+      expect(Object.keys(production).sort()).toEqual(every.filter((key) => key !== "charter"));
     });
   });
 });

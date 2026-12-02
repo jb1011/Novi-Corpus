@@ -9,41 +9,64 @@
  * the browser: the flow renders the sign-in before any of its steps, and a hook here never opens a
  * sign-in prompt of its own.
  *
- * No hook here writes on mount. Every write is a mutation a click calls; the one decision a hook
- * makes about time, the poll interval, is `orderPollInterval`'s, a pure function with a test.
+ * No hook here writes on mount. Every write is a mutation a click calls; the two decisions a hook
+ * makes about time, the poll interval and whether the orders list is asked again after a failure,
+ * are `orderPollInterval`'s and `retryRead`'s, pure functions with tests.
  */
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback } from "react";
-import { useConnection, useWriteContract } from "wagmi";
+import {
+  keepPreviousData,
+  queryOptions,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useConfig, usePublicClient, useWriteContract } from "wagmi";
+import { getConnection } from "wagmi/actions";
 import { arcTestnet } from "@/lib/chain";
+import { readRecordUntilWallet, recordNamesWallet } from "@/lib/legalBody/agentWalletStep";
 import { sendAllowedCall, type CallContext, type WriteRequest } from "@/lib/legalBody/chain";
-import { orderPollInterval } from "@/lib/legalBody/polling";
+import { sameAddress } from "@/lib/legalBody/flow";
+import { stepLifetime } from "@/lib/legalBody/lifetime";
+import { orderPollInterval, retryRead } from "@/lib/legalBody/polling";
+import { type PotAddresses, potAddresses } from "@/lib/legalBody/safePot";
+import { type PotRaw, readPotRaw, readPotRawAfter } from "@/lib/legalBody/safePotRules";
 import { getTransparency } from "./client";
 import { useAuthToken, usePublicConfigQuery } from "./hooks";
 import { apiKeys } from "./keys";
 import {
   abandonCompany,
   abandonLegalBodyOrder,
+  adoptOrder,
+  adoptionMessage,
   createCustomerCompany,
   createLegalBodyOrder,
+  declareOrderPot,
   getBinding,
   getLegalBodyAgreement,
   getLegalBodyByAgent,
   getLegalBodyOrder,
+  getOrderGrant,
+  getOrderPot,
   listLegalBodyOrders,
   refreshBinding,
   requestGasSeed,
   requestLinkMessage,
   requestStatementMessage,
   submitLink,
+  takePotOffRecord,
+  type PublicRead,
 } from "./legalBodyClient";
 import { ApiError } from "./types";
 import type {
+  Address,
   CustomerCompanyInput,
   CustomerStatementInput,
   Hex,
+  LegalBodyByAgent,
   LegalBodyConfig,
   LinkTypedDataWire,
+  OrderPotView,
 } from "./types";
 
 /** The token a mutation sends, or a refusal before any request: the flow signs in first. */
@@ -70,12 +93,16 @@ export function useLegalBodyConfig(): {
 
 /* ── Orders: reads ───────────────────────────────────────────────────────────────────────── */
 
+/** The tenant's orders. A refusal (a 401, the 403 of an account the real-human check does not
+ *  accept) is said at once, never retried (`retryRead`): "My agents" would otherwise wait seconds
+ *  on a spinner for an answer it already has, and the flow on its way to the sign-in step. */
 export function useLegalBodyOrdersQuery() {
   const token = useAuthToken();
   return useQuery({
     queryKey: apiKeys.legalBodyOrders(token ?? ""),
     queryFn: () => listLegalBodyOrders(token!),
     enabled: !!token,
+    retry: retryRead,
   });
 }
 
@@ -138,6 +165,27 @@ export function useCreateCustomerCompanyMutation() {
     mutationFn: (input: CustomerCompanyInput) => createCustomerCompany(requireToken(token), input),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: apiKeys.companies(token ?? "") });
+    },
+  });
+}
+
+export function useAdoptionMessageMutation(orderId: string) {
+  const token = useAuthToken();
+  return useMutation({
+    mutationFn: () => adoptionMessage(requireToken(token), orderId),
+  });
+}
+
+export function useAdoptOrderMutation(orderId: string) {
+  const queryClient = useQueryClient();
+  const token = useAuthToken();
+  return useMutation({
+    mutationFn: (body: { issuedAt: string; signature: Hex }) =>
+      adoptOrder(requireToken(token), orderId, body),
+    onSuccess: async () => {
+      if (!token) return;
+      await queryClient.invalidateQueries({ queryKey: apiKeys.legalBodyOrder(token, orderId) });
+      await queryClient.invalidateQueries({ queryKey: apiKeys.legalBodyOrders(token) });
     },
   });
 }
@@ -240,22 +288,223 @@ export function useGasSeedMutation(id: string) {
   });
 }
 
+/* ── The company's pot ───────────────────────────────────────────────────────────────────── */
+
+/** The order's noted pot (`{ pot: null }` for none). Read once, and again only when a screen asks
+ *  after a transaction: never polled, never retried, never read again on focus, as the by-agent
+ *  record. */
+export function useOrderPotQuery(id: string | null | undefined, enabled: boolean) {
+  const token = useAuthToken();
+  return useQuery({
+    queryKey: apiKeys.legalBodyOrderPot(token ?? "", id ?? ""),
+    queryFn: () => getOrderPot(token!, id!),
+    enabled: enabled && !!token && !!id,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+}
+
+/** The order's grant, which caps the pot's ceiling. The same frozen agreement for the life of the
+ *  order; a failure is shown with its retry, never retried by itself. */
+export function useOrderGrantQuery(id: string | null | undefined, enabled: boolean) {
+  const token = useAuthToken();
+  return useQuery({
+    queryKey: apiKeys.legalBodyOrderGrant(token ?? "", id ?? ""),
+    queryFn: () => getOrderGrant(token!, id!),
+    enabled: enabled && !!token && !!id,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+}
+
+/** `GET /pot` read now, a click's own read: a request made in the click, never the cached answer
+ *  (a stale "no note" is the one way left to plan a pot at another address). Its answer becomes the
+ *  pot query's data, so the card reads what the click read. A failure throws, a missing session
+ *  as a 401 before any request. */
+export function useReadOrderPotNow(id: string) {
+  const queryClient = useQueryClient();
+  const token = useAuthToken();
+  return useCallback(async (): Promise<OrderPotView | null> => {
+    const t = requireToken(token);
+    const answer = await getOrderPot(t, id);
+    queryClient.setQueryData(apiKeys.legalBodyOrderPot(t, id), answer);
+    return answer.pot;
+  }, [queryClient, token, id]);
+}
+
+/** One read of a pot's raw facts, saying what it was read for and when: a card drawn from it judges
+ *  the facts against the key they were read for, never against a key named since. */
+export type PotRawRead = {
+  pot: Address;
+  agentWallet: Address;
+  raw: PotRaw;
+  /** When the read was answered, in milliseconds since the epoch. */
+  readAt: number;
+};
+
+/**
+ * The raw pot query's options, pure so they can be tested on their own: one query keyed by the
+ * chain and the two addresses; nothing is read until both are given and the chain has the pot's
+ * table. Never retried, never read again on focus or on reconnect. While the next read loads (a key
+ * named since, after a transaction), the last read stays as the query's data
+ * (`keepPreviousData`), so a card drawn from it stays where it is, with what it says, instead of
+ * leaving the page and coming back empty; its data says what it was read for.
+ *
+ * `notBefore`, the block of the last transaction a card saw go through (null for none), keys the
+ * query too: the read is then made at or after it, and asked again a few times while a node behind
+ * it finds no pot (`readPotRawAfter`), so the card never contradicts the Done it just said.
+ */
+export function potRawQueryOptions(p: {
+  chainId: number;
+  pot: Address | null;
+  agentWallet: Address | null;
+  client: Parameters<typeof readPotRaw>[0] | undefined;
+  addresses: PotAddresses | null;
+  notBefore?: bigint | null;
+}) {
+  const { chainId, pot, agentWallet, client, addresses } = p;
+  const notBefore = p.notBefore ?? null;
+  return queryOptions({
+    queryKey: apiKeys.potRaw(chainId, pot ?? "", agentWallet ?? "", notBefore),
+    queryFn: async ({ signal }): Promise<PotRawRead> => {
+      if (!client || addresses === null || pot === null || agentWallet === null)
+        throw new Error("no pot to read");
+      const raw =
+        notBefore === null
+          ? await readPotRaw(client, addresses, { pot, agentWallet })
+          : await readPotRawAfter(
+              client,
+              addresses,
+              { pot, agentWallet, notBefore },
+              { alive: () => !signal.aborted },
+            );
+      return { pot, agentWallet, raw, readAt: Date.now() };
+    },
+    enabled: !!client && addresses !== null && pot !== null && agentWallet !== null,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    placeholderData: keepPreviousData,
+  });
+}
+
+/**
+ * A pot's raw facts, as one block answered them (`readPotRaw`), through the public client of
+ * `chainId`: the noted pot read for the record's agent wallet (`potRawQueryOptions`). Read once as
+ * the done page shows it, and again only when a screen asks after a transaction: never retried,
+ * never polled, never read again on focus or on reconnect. A failed read is the query's error,
+ * never an answer.
+ */
+export function usePotRawQuery(
+  chainId: number,
+  pot: Address | null,
+  agentWallet: Address | null,
+  notBefore: bigint | null = null,
+) {
+  const client = usePublicClient({ chainId });
+  return useQuery(
+    potRawQueryOptions({
+      chainId,
+      pot,
+      agentWallet,
+      client,
+      addresses: potAddresses(chainId),
+      notBefore,
+    }),
+  );
+}
+
+/** The guardian's note of the pot, before its setup transaction. The answer is the noted pot as the
+ *  server now holds it, so it becomes the pot query's data. */
+export function useDeclarePotMutation(id: string) {
+  const queryClient = useQueryClient();
+  const token = useAuthToken();
+  return useMutation({
+    mutationFn: (body: Parameters<typeof declareOrderPot>[2]) =>
+      declareOrderPot(requireToken(token), id, body),
+    onSuccess: (pot) => {
+      queryClient.setQueryData(apiKeys.legalBodyOrderPot(token ?? "", id), { pot });
+    },
+  });
+}
+
+/** The pot off the public record. The answer is the noted pot with `onRecord` false, so it becomes
+ *  the pot query's data. */
+export function useTakePotOffRecordMutation(id: string) {
+  const queryClient = useQueryClient();
+  const token = useAuthToken();
+  return useMutation({
+    mutationFn: () => takePotOffRecord(requireToken(token), id),
+    onSuccess: (pot) => {
+      queryClient.setQueryData(apiKeys.legalBodyOrderPot(token ?? "", id), { pot });
+    },
+  });
+}
+
 /* ── Public reads ────────────────────────────────────────────────────────────────────────── */
 
 /**
  * The public statement by agent, from the API's own origin with no token. Never polled and never
  * retried: the read never throws, and a "could not check" answer is shown as such, not asked
- * again in a loop against a public limiter.
+ * again in a loop against a public limiter. One exception, bounded: after the agent's wallet step
+ * wrote the agent's wallet on the done page, it is asked again until it names that wallet
+ * (`useRecordAfterWallet`), and never again once the limiter refuses.
  */
 export function useLegalBodyByAgentQuery(agentId: string | null | undefined, enabled: boolean) {
+  const token = useAuthToken();
   return useQuery({
     queryKey: apiKeys.legalBodyByAgent(agentId ?? ""),
-    queryFn: () => getLegalBodyByAgent(agentId!),
+    queryFn: () => getLegalBodyByAgent(agentId!, token),
     enabled: enabled && !!agentId,
     retry: false,
     staleTime: 15_000,
     refetchOnWindowFocus: false,
   });
+}
+
+/**
+ * The done page's record after the agent's wallet step wrote the agent's wallet in place: the step
+ * reports the wallet it saw set (`onWalletSet`), and the record is asked again until it names it
+ * (`readRecordUntilWallet`, bounded). While the record is known to be behind that wallet
+ * (`behind`), the page draws the pot from no record, as before the record's first read, never from
+ * a record known stale; once it names the wallet, or the asks run out, from the record as read.
+ * Nothing is read on mount. React state only.
+ */
+export function useRecordAfterWallet(
+  read: PublicRead<LegalBodyByAgent> | undefined,
+  refetch: () => Promise<{ data?: PublicRead<LegalBodyByAgent> }>,
+): { behind: boolean; onWalletSet: (wallet: Address) => void } {
+  const [life] = useState(() => stepLifetime());
+  useEffect(() => {
+    life.begin();
+    return () => life.end();
+  }, [life]);
+  // The wallet whose record is being asked for, read only in the handler and the loop.
+  const asking = useRef<Address | null>(null);
+  const [awaited, setAwaited] = useState<Address | null>(null);
+  const onWalletSet = useCallback(
+    (wallet: Address) => {
+      if (asking.current !== null && sameAddress(asking.current, wallet)) return;
+      asking.current = wallet;
+      setAwaited(wallet);
+      void readRecordUntilWallet(
+        { wallet, read: async () => (await refetch()).data },
+        {
+          alive: () => life.alive() && asking.current === wallet,
+          wait: (ms) =>
+            new Promise<void>((done) => {
+              if (!life.later(done, ms)) done();
+            }),
+        },
+      ).then(() => {
+        if (asking.current !== wallet) return;
+        asking.current = null;
+        if (life.alive()) setAwaited(null);
+      });
+    },
+    [life, refetch],
+  );
+  return { behind: awaited !== null && !recordNamesWallet(read, awaited), onWalletSet };
 }
 
 /** The public transparency page's data, from the API's own origin with no token. A failure is
@@ -277,30 +526,49 @@ const CONFIGURED_CHAIN_IDS: readonly number[] = [arcTestnet.id];
  * The one way the flow asks a wallet to write: `sendAllowedCall`, so the allowlist and the chain
  * checks come first, then one `writeContract` of the request it checked.
  *
- * The wallet's chain is `useConnection().chainId`, never `useChainId()`. wagmi's store adopts a
- * connection's chain only when that chain is configured, so with `[arcTestnet]` alone
- * `useChainId()` reports Arc testnet whatever network the wallet sits on: the
- * `wallet_on_another_chain` sentence would never show, and wagmi would refuse the send itself with
- * its own error instead. The connection's chain tracks the wallet.
+ * The wallet's chain is the connection's (`getConnection(config).chainId`, the chain wagmi's
+ * `useConnection` reports), never `useChainId()`. wagmi's store adopts a connection's
+ * chain only when that chain is configured, so with `[arcTestnet]` alone `useChainId()` reports
+ * Arc testnet whatever network the wallet sits on: the `wallet_on_another_chain` sentence would
+ * never show, and wagmi would refuse the send itself with its own error instead. The connection's
+ * chain tracks the wallet. The connected account is read from the same connection: a pot call is
+ * sent only from the order's guardian's own account.
+ *
+ * Both are read AT THE SEND, from wagmi's store, never from the render that made this function: a
+ * click's continuation calls it after its own awaits, and an account switched meanwhile is the one
+ * the wallet would send from, so it is the one the allowlist checks.
  *
  * The cast is the only one of the flow: wagmi resolves the `register` overloads from literal
  * argument tuples, and the request here carries the arguments the allowlist checked as a wide
  * array.
  */
 export function useAllowedWrite() {
+  const config = useConfig();
   const { writeContractAsync } = useWriteContract();
-  const { chainId } = useConnection();
   const writeContract = useCallback(
     (req: WriteRequest) => writeContractAsync(req as Parameters<typeof writeContractAsync>[0]),
     [writeContractAsync],
   );
   return useCallback(
-    (req: WriteRequest, ctx: CallContext) =>
-      sendAllowedCall(req, ctx, {
+    (req: WriteRequest, ctx: CallContext) => {
+      const { address, chainId } = getConnection(config);
+      return sendAllowedCall(req, ctx, {
         walletChainId: chainId,
+        walletAddress: address,
         configuredChainIds: CONFIGURED_CHAIN_IDS,
         writeContract,
-      }),
-    [chainId, writeContract],
+      });
+    },
+    [config, writeContract],
   );
+}
+
+/** The wallet's account and chain at the moment of asking, from wagmi's store: never those of the
+ *  render that made the function. A click's continuation asks it after its own awaits. */
+export function useWalletNow() {
+  const config = useConfig();
+  return useCallback((): { address: Address | null; chainId: number | undefined } => {
+    const { address, chainId } = getConnection(config);
+    return { address: address ?? null, chainId };
+  }, [config]);
 }

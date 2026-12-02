@@ -130,7 +130,10 @@ describe("on production the body answer states guardianIdentityVerified, unsigne
       "links",
       "checkedAt",
       "guardianIdentityVerified",
+      "bodyCode",
       "statement",
+      "treasury",
+      "pot",
     ]);
 
     // The signed statement: its 33 fields, none of them the new fact, under domain version "2".
@@ -275,6 +278,7 @@ describe("on a sandbox the key is absent and the identity record is never read",
     const repo: IdentityRepository = {
       append: refuse,
       latest: refuse,
+      latestPassed: refuse,
       list: refuse,
       events: refuse,
       findById: refuse,
@@ -312,5 +316,9 @@ test("the composition root hands the statement the identity record", () => {
   expect(at, "the statement deps were not found").toBeGreaterThan(0);
   const statements = main.slice(at, main.indexOf(": undefined;", at));
   expect(statements).toMatch(/^ {10}identity,$/m);
-  expect(main.indexOf("const identity: IdentityDeps | undefined = cfg.pii")).toBeLessThan(at);
+  const builtAt = main.indexOf(
+    "const { identity, identityCheck, stripeIdentity } = identityWiringOf(",
+  );
+  expect(builtAt, "the identity record was not found").toBeGreaterThan(0);
+  expect(builtAt).toBeLessThan(at);
 });

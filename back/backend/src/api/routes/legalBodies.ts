@@ -2,9 +2,12 @@ import type { Context, Hono } from "hono";
 import { getAddress, isAddress } from "viem";
 import type { AuthVars } from "../../auth/middleware";
 import type { FormationSummary } from "../../formation/status";
+import { type CharterBlock, charterOfStatement } from "../../legalBody/charterRecord";
+import { type PotBlock, potOfStatement, statementForPotAddress } from "../../legalBody/pot";
 import type { SignedStatementJson } from "../../legalBody/publicStatement";
 import type { Standing } from "../../legalBody/standing";
 import { type StatementOutcome, statementForAddress } from "../../legalBody/statements";
+import { type TreasuryBlock, treasuryOfStatement } from "../../legalBody/treasury";
 import { opsLog } from "../../observability/opsLog";
 import type {
   LegalBodyChainReads,
@@ -37,10 +40,48 @@ import { TokenBucket } from "./agentBook";
  *
  * A Minimal legal body's answer carries the signed statement instead, under the statement's own
  * rules (`legalBody/publicStatement.ts`): its `filingNumber` and `legalName` only by the names rule
- * of `assembleStatement` (a passed check, a linked binding, nothing revoked), and
+ * of `assembleStatement` (a passed check, or for a company Novi formed its confirmed filing; a
+ * linked binding; nothing revoked), and
  * `guardianHumanVerified`, a flag. It does not name the guardian: `identityOwnerAtCreation` is the
  * identity's owner as the chain records it, which may be the guardian's own wallet. It never
  * carries the EIN.
+ *
+ * Beside that statement, outside it and unsigned, a Minimal answer carries `treasury`: the
+ * treasury of record its guardian declared (`legalBody/treasury.ts`), only while its address is the
+ * agent's wallet the statement signs, so always the address asked about, and only while that
+ * statement is in force (`active` or `pending`); null otherwise, null whenever there is no
+ * statement, and null on an answer found by a pot's address (Ruling R30).
+ *
+ * After `treasury`, a Minimal answer carries `pot`, outside the statement and NOT SIGNED: the
+ * company's pot its guardian declared (`legalBody/pot.ts`, `PotBlock`), as read from the chain at
+ * the statement's own block, with the birth details anyone recomputes its address from. The
+ * agent's key may take up to the ceiling in each thirty-day period; the periods are fixed, each
+ * starting where the last one ended. On an answer by the agent's
+ * wallet it is the pot on the record, or null (no pot's deps, a statement not in force, no pot on
+ * the record, no pot's code at its address, a Safe not the guardian's alone); null whenever there
+ * is no statement. While the pot is not offered it is still named, its limits not read.
+ *
+ * A POT'S ADDRESS LEADS TO THE COMPANY THAT DECLARED IT. When neither the full product nor an
+ * agent's wallet answers the address, and the pot is wired, the address is looked up among the
+ * pots the bodies declared (`statementForPotAddress`): the answer is the body's own signed
+ * statement, about its agent, with `address` the address asked and `pot` that same address's
+ * block: the pot on the record, `former` for a pot the body declared that is no longer the one on
+ * the record, or null beside a statement not in force. It leads there while the address holds a
+ * pot's code, unless the body's agent now states a newer legal body (a replaced body's pot leads
+ * nowhere by its address) or the pot, still on the record, no longer reads as the guardian's
+ * alone. The server reads only addresses it recomputed itself from its notes, never one a request
+ * named; an address nobody noted costs no chain read.
+ *
+ * An answer whose `pot` is `{ state: "unavailable" }` (the chain could not be read for it) is sent
+ * `no-store` and never memoised, like `unknown`.
+ *
+ * Where the deployment wires the Charter record (`deps.legalBodyCharter`), a Minimal answer also
+ * carries `charter` after `pot`, outside the statement and unsigned: where the Legal Body
+ * Charter of the stated legal body stands in this record (`legalBody/charterRecord.ts`), read for
+ * the agent the statement names. It reads the statement's own facts and makes no chain read of its
+ * own. The Charter's text is shown only where the statement shows the company's name. It is null
+ * whenever there is no statement. A database read or write of it that fails is this route's 503.
+ * A full-product answer carries no such key.
  */
 
 /** The lookup's own dependencies. Optional on `ApiDeps` as a whole, so a deployment that never
@@ -143,9 +184,12 @@ export const THROTTLE_LOG_WINDOW_MS = 60_000;
 export const MEMO_MAX_ENTRIES = 1000;
 /**
  * The two refusals of the public legal-body routes, in their flat shape. Public contract texts,
- * written once for this route and the statement route by agent beside it. The 429 is the same
- * whichever budget ran out. The 503 is a failed DATABASE read only: a chain that cannot be read is
- * `unknown`, never a 503.
+ * written once for this route, the statement route by agent beside it and the Charter's text
+ * route. The 429 is the same whichever budget ran out. In the two lookups the 503 is a failed
+ * DATABASE read or write only: a chain that cannot be read is `unknown` there, never a 503. The
+ * Charter's text route has no `unknown` answer, and answers a chain it cannot read with this 503.
+ * The pilot's cases routes (`pilotCases.ts`) reuse the 503, for a table they cannot read or a
+ * case they cannot show.
  */
 export const RATE_LIMITED_BODY = {
   error: "rate_limited",
@@ -201,6 +245,11 @@ type MinimalAnswer =
       formation: null;
       checkedAt: string;
       statement: null;
+      treasury: null;
+      pot: null;
+      /** NOT SIGNED, both environments: null, served wherever the deployment wires the Charter
+       *  record. Optional in the type for a deployment that wires none. */
+      charter?: null;
     }
   | {
       address: string;
@@ -214,6 +263,16 @@ type MinimalAnswer =
       formation: null;
       checkedAt: string;
       statement: SignedStatementJson;
+      /** Not signed: the treasury of record, while the registry shows its address (Ruling 3) and
+       *  the statement is in force. */
+      treasury: TreasuryBlock | null;
+      /** Not signed: the company's pot, read from the chain at the statement's block; on an answer
+       *  by a pot's own address, that pot's block, whose address is the address asked. */
+      pot: PotBlock | null;
+      /** NOT SIGNED, both environments: where the Legal Body Charter of the stated legal body
+       *  stands in this record, served wherever the deployment wires the Charter record. Optional
+       *  in the type for a deployment that wires none. */
+      charter?: CharterBlock;
     };
 
 /**
@@ -257,6 +316,29 @@ export class AnswerMemo<T> {
 type HeaderBearing = { req: { header(name: string): string | undefined } };
 
 /**
+ * The per-client limiter's key for a request (R2, see `createClientLimiter`): its LAST non-empty
+ * `X-Forwarded-For` entry, trimmed and in lower case, or `"direct"` for a request with none.
+ *
+ * The last NON-EMPTY entry. Trimmed and lowercased so one caller cannot hold two buckets by
+ * spelling itself two ways — and non-empty because a trailing comma is legal here and is what a
+ * proxy appending to an empty inbound value leaves behind. Read literally, that empty tail became
+ * the key, which is falsy, so those callers fell through to the shared `direct` bucket and pooled
+ * one allowance between them. Only a header with nothing in it at all is `direct`.
+ *
+ * Exported for the statement route's read record, which counts callers by this same key and keeps
+ * only a salted hash of it. The key is a client's network address: never a log line.
+ */
+export function clientKeyOf(c: HeaderBearing): string {
+  const appended = c.req
+    .header("x-forwarded-for")
+    ?.split(",")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => entry !== "")
+    .pop();
+  return appended ?? "direct";
+}
+
+/**
  * ONE per-client allowance per deployment, shared by every public read surface that asks for it
  * (audit C9). Keyed on the dependency object, which is the composition root's single instance, so
  * `/legal-bodies/:address` and the paid `/verify/:publicId` draw from the SAME bucket per caller:
@@ -285,18 +367,7 @@ export function createClientLimiter(deps: ApiDeps): (c: HeaderBearing) => TokenB
   /** One bucket per caller (R2), bounded and least-recently-used-first. */
   const clients = new Map<string, TokenBucket>();
   const limiter = (c: HeaderBearing): TokenBucket => {
-    // The last NON-EMPTY entry. Trimmed and lowercased so one caller cannot hold two buckets by
-    // spelling itself two ways — and non-empty because a trailing comma is legal here and is what
-    // a proxy appending to an empty inbound value leaves behind. Read literally, that empty tail
-    // became the key, which is falsy, so those callers fell through to the shared `direct` bucket
-    // and pooled one allowance between them. Only a header with nothing in it at all is `direct`.
-    const appended = c.req
-      .header("x-forwarded-for")
-      ?.split(",")
-      .map((entry) => entry.trim().toLowerCase())
-      .filter((entry) => entry !== "")
-      .pop();
-    const key = appended ?? "direct";
+    const key = clientKeyOf(c);
     const found = clients.get(key);
     // Re-inserted on every use, so insertion order IS least-recently-used order and the entry
     // evicted below is the coldest one — never the scanner's own exhausted bucket.
@@ -359,7 +430,10 @@ export function formationOf(lb: LegalBodyLookupDeps, e: EntityRecord): Formation
 /**
  * The lookup's answer for a Minimal legal body, from what the statement service made of the
  * address. `network` and the transparency link are the lookup's, as on every answer of this
- * route; the statement link is the statement route's, for the agent stated.
+ * route; the statement link is the statement route's, for the agent stated. `treasury` and `pot`
+ * are the blocks served beside a statement (null without one). `charter` is the Charter block
+ * beside a statement, where the record is wired (`charterWired`); without a statement a wired
+ * record's answer carries null, and an answer of a deployment that wires none carries no such key.
  */
 function minimalAnswer(
   lb: LegalBodyLookupDeps,
@@ -367,6 +441,10 @@ function minimalAnswer(
   address: string,
   outcome: Exclude<StatementOutcome, { kind: "none" }>,
   checkedAt: string,
+  treasury: TreasuryBlock | null,
+  pot: PotBlock | null,
+  charter: CharterBlock | undefined,
+  charterWired: boolean,
 ): MinimalAnswer {
   if (outcome.kind === "unknown")
     return {
@@ -381,6 +459,9 @@ function minimalAnswer(
       formation: null,
       checkedAt,
       statement: null,
+      treasury: null,
+      pot: null,
+      ...(charterWired ? { charter: null } : {}),
     };
   return {
     address,
@@ -399,6 +480,9 @@ function minimalAnswer(
     formation: null,
     checkedAt,
     statement: outcome.statement,
+    treasury,
+    pot,
+    ...(charter === undefined ? {} : { charter }),
   };
 }
 
@@ -429,8 +513,9 @@ export function mountLegalBodyRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     return c.json(RATE_LIMITED_BODY, 429);
   };
 
-  /** A DATABASE read failed, so we cannot tell whether the address is one of ours at all: the
-   *  route's flat 503, never memoised and never reused. */
+  /** A DATABASE read failed, so we cannot tell whether the address is one of ours at all, or the
+   *  write of a Charter's first publication did: the route's flat 503, never memoised and never
+   *  reused. */
   const unavailable = (c: Context) => {
     c.header("Cache-Control", NO_STORE);
     return c.json(UNAVAILABLE_BODY, 503);
@@ -486,9 +571,38 @@ export function mountLegalBodyRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     // read throw, which is this route's 503 like the resolver's.
     const statements = deps.legalBodyStatements;
     let minimal: StatementOutcome = { kind: "none" };
+    let treasury: TreasuryBlock | null = null;
+    let pot: PotBlock | null = null;
+    /** The address is a pot a body declared, not an agent's wallet. */
+    let byPot = false;
+    /** The Charter block: set beside a statement, where the record is wired. */
+    let charter: CharterBlock | undefined;
     if (resolved.kind === "none" && statements) {
       try {
         minimal = await statementForAddress(statements, address);
+        if (minimal.kind === "statement") {
+          // The pot on the record, read from the chain at the statement's block.
+          pot = await potOfStatement(deps.legalBodyPot, minimal);
+        } else if (minimal.kind === "none" && deps.legalBodyPot) {
+          // No agent's wallet: the pots the bodies declared. Its block is this address's.
+          const found = await statementForPotAddress(statements, deps.legalBodyPot, address);
+          minimal = found.outcome;
+          pot = found.pot;
+          byPot = minimal.kind !== "none";
+        }
+        // The record, read only beside a statement, against the wallet that statement signs: no
+        // chain read of its own. A failed read is the database's, so this route's 503. Never on
+        // an answer found by a pot's address (Ruling R30): the treasury block is always about the
+        // address asked, and a pot is not the agent's wallet.
+        if (minimal.kind === "statement" && !byPot)
+          treasury = treasuryOfStatement(deps.legalBodyTreasury?.repo, minimal);
+        // The Charter block, where the record is wired: read only beside a statement, for the
+        // agent it names, from that statement's own facts, with no chain read of its own. A failed
+        // database read or write throws, so this route's 503.
+        if (minimal.kind === "statement" && deps.legalBodyCharter)
+          charter = charterOfStatement(deps.legalBodyCharter, minimal, {
+            textUrl: `${statements.links.statementBase}${minimal.agentId}/charter`,
+          }).block;
       } catch (e) {
         opsLog("legal_body_statement_db_failed", { errorName: errorNameOf(e) });
         return unavailable(c);
@@ -497,7 +611,17 @@ export function mountLegalBodyRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     const checkedAt = new Date(now()).toISOString();
     const answer: LookupAnswer =
       statements && minimal.kind !== "none"
-        ? minimalAnswer(lb, statements.links.statementBase, address, minimal, checkedAt)
+        ? minimalAnswer(
+            lb,
+            statements.links.statementBase,
+            address,
+            minimal,
+            checkedAt,
+            treasury,
+            pot,
+            charter,
+            deps.legalBodyCharter !== undefined,
+          )
         : resolved.kind === "none"
           ? { address, legalBody: false, standing: null, checkedAt }
           : {
@@ -525,22 +649,26 @@ export function mountLegalBodyRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     // DEFINITIVE answers only (D8). "Not one of ours" is definitive too — it is a local read that
     // asked the chain nothing — so it is memoised like the rest; `unknown` never is. A Minimal
     // body's signed statement is definitive whatever standing it states: only the unsigned
-    // `unknown` of a failed chain read is not an answer.
+    // `unknown` of a failed chain read is not an answer, nor a pot the chain could not be read for.
     const definitive =
-      !(resolved.kind === "body" && resolved.standing === "unknown") && minimal.kind !== "unknown";
+      !(resolved.kind === "body" && resolved.standing === "unknown") &&
+      minimal.kind !== "unknown" &&
+      pot?.state !== "unavailable";
     if (definitive) memo.set(key, answer);
 
     // One line per MISS (a hit costs nothing and says nothing new). No address: this is a
     // high-volume public route and the two fields that matter for ops — which index matched and
     // what the chain said — keep the line short and greppable. A Minimal body is matched by its
-    // statement.
+    // statement, or by a pot it declared.
     opsLog("legal_body_lookup", {
       matchedBy:
         resolved.kind === "body"
           ? resolved.matchedBy
           : minimal.kind === "none"
             ? "none"
-            : "statement",
+            : byPot
+              ? "pot"
+              : "statement",
       standing: answer.standing,
     });
     // `unknown` is not an answer anything may reuse — it is the absence of one (D8).

@@ -164,6 +164,9 @@ describe("the agreement step after a refused draft", () => {
       remember: vi.fn(),
       startAnother: vi.fn(),
       routeSignIn: vi.fn(() => false),
+      door: "declare",
+      agentWallet: null,
+      refreshAgentWallet: vi.fn(async () => {}),
     };
   }
 

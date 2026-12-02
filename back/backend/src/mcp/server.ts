@@ -4,7 +4,7 @@ import { type Address, type Hex, hexToString } from "viem";
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import { toJobView } from "../api/jobViews";
-import { assertGuardianAllowed } from "../api/routes/worldId";
+import { assertGuardianAllowed, assertRealHuman } from "../api/routes/worldId";
 import {
   type EntityViewDeps,
   listCompanyViews,
@@ -15,14 +15,19 @@ import {
 import { custodyUnavailableMessage } from "../custody";
 import { ApiError } from "../errors";
 import {
-  createFormationParty,
   formationDoorRefusal,
   formationUnavailableMessage,
   ssnNotOnThisDoorMessage,
   truncateTenant,
 } from "../formation";
 import { partyFieldsOf } from "../formation";
-import { createCompany, updateCompanyParty } from "../formation/company";
+import {
+  createCompany,
+  createFormationParty,
+  typedPartyNamesRefused,
+  updateCompanyParty,
+} from "../formation/company";
+import { PURPOSE_MAX_LENGTH } from "../formation/intake";
 import { describeIndustryLabels } from "../formation/naicsLabels";
 import { FORMATION_PRODUCT, guardianOf, paymentView } from "../formation/payment";
 import { deriveFormationStatus, hasLivePayment } from "../formation/status";
@@ -39,6 +44,8 @@ import {
   linkMessage,
   submitLinkAndCreate,
 } from "../legalBody/linkDoor";
+import { takeDoorTokens } from "../legalBody/orders";
+import { assertPotOffered, potForAgent, prepareTake } from "../legalBody/pot";
 import { LEGAL_BODY_SENTENCES, refusedLinkSentence, sentenceFor } from "../legalBody/sentences";
 import { opsLog } from "../observability/opsLog";
 import type { EntityPaymentService } from "../payments/entityPayment";
@@ -48,7 +55,11 @@ import { evaluatePolicy } from "../payments/policyGate";
 import type { VerifiedKey } from "../persistence/apiKeyStore";
 import type { EntityRepository } from "../persistence/entityRepository";
 import type { PasskeyStore } from "../persistence/passkeyStore";
-import { AgentSpecSchema, FormationPartySchema } from "../policy/agentSpec";
+import {
+  AgentSpecSchema,
+  FormationPartyEditSchema,
+  FormationPartySchema,
+} from "../policy/agentSpec";
 import { usdToUnits } from "../policy/units";
 import {
   cancelFormationPayment,
@@ -77,6 +88,9 @@ export interface McpToolDeps extends EntityViewDeps {
   walletProviderDefault: "turnkey" | "circle";
   circleCustodyAvailable: boolean;
   turnkeyCustodyAvailable: boolean;
+  /** Mirrors ApiDeps: false on a Minimal-only deployment, where onboard_agent (and the spec schema
+   *  resource that only serves it) are not registered at all. */
+  fullProductAvailable: boolean;
   /** Audit fix C: the platform/manager account address, force-set into `roles.manager` on
    *  onboard_agent so an agent-first caller never needs to know or guess it. */
   platformManagerAddress: string;
@@ -119,6 +133,9 @@ export interface McpToolDeps extends EntityViewDeps {
    *  the SAME objects ApiDeps carries, so MCP and REST cannot describe a company differently. */
   companies?: import("../api/app").ApiDeps["companies"];
   formationSteps?: import("../api/app").ApiDeps["formationSteps"];
+  /** The FULL document index, as ApiDeps declares it and the SAME object: the company views read
+   *  the latest DAO supplement off it, beside the two reads the entity views make. */
+  documents?: import("../api/app").ApiDeps["documents"];
   /** A customer company's declaration and checks, for `list_companies` and `get_company`: the
    *  SAME object ApiDeps carries, so a customer's company reads the same on both surfaces. */
   customerFacts?: import("../api/app").ApiDeps["customerFacts"];
@@ -132,6 +149,10 @@ export interface McpToolDeps extends EntityViewDeps {
   /** The legal-body order flow: the SAME object the order doors are mounted with, present only
    *  where the feature is on. Absent, the flow's three tools are not registered at all. */
   legalBodyOrders?: import("../api/app").ApiDeps["legalBodyOrders"];
+  /** The company's pot: the SAME object the pot doors are mounted with, present only where the
+   *  deployment wires the pot. Absent, or without the order flow, the pot's two tools are not
+   *  registered at all; while the pot is not offered, they answer `pot_not_offered`. */
+  legalBodyPot?: import("../api/app").ApiDeps["legalBodyPot"];
   /** Injectable clock (ms) for tests; defaults to Date.now. */
   now?: () => number;
 }
@@ -159,6 +180,7 @@ export const MCP_TOOL_DEP_KEYS = [
   "walletProviderDefault",
   "circleCustodyAvailable",
   "turnkeyCustodyAvailable",
+  "fullProductAvailable",
   "platformManagerAddress",
   "jobs",
   "payments",
@@ -179,6 +201,7 @@ export const MCP_TOOL_DEP_KEYS = [
   "hedera",
   "legalBody",
   "legalBodyOrders",
+  "legalBodyPot",
   "now",
   // The `EntityViewDeps` half — inherited, and listed here too because this list is about what
   // the TRANSPORT copies, and a view dep that reached REST and not MCP is the bug that started
@@ -232,7 +255,7 @@ const CREATE_COMPANY_DESCRIPTION =
   " %CAPABILITY%" +
   " partyId is the handle from create_formation_party — the natural person legally answerable for the filing." +
   " names is THREE candidates in order of preference: Wyoming refuses a name that is already taken, and the alternates are what let the filing proceed without a second fee." +
-  " businessPurpose is a short description of what the COMPANY does, filed with it." +
+  " businessPurpose is a short description of what the COMPANY does, filed with it: at most %PURPOSE_MAX% characters, the filing agent's own limit." +
   " industryLabel must be one of the industries we can file under (%INDUSTRIES%)." +
   " This call SPENDS: it is subject to your tenant's formation quota and the platform's daily ceiling." +
   " %PAYMENT%" +
@@ -241,9 +264,12 @@ const CREATE_COMPANY_DESCRIPTION =
   " Agents attached to an existing company are free: pass its companyId to onboard_agent instead of creating a second one.";
 
 function createCompanyDescription(deps: Pick<McpToolDeps, "formation">): string {
+  // `%PURPOSE_MAX%` is the intake's own bound, never a second copy of the number: it is doola's
+  // `description` limit, and this sentence is an agent's only way to learn it before a refusal.
   return CREATE_COMPANY_DESCRIPTION.replace("%CAPABILITY%", formationCapabilityNote(deps))
     .replace("%PAYMENT%", formationPaymentNote(deps))
-    .replace("%INDUSTRIES%", describeIndustryLabels());
+    .replace("%INDUSTRIES%", describeIndustryLabels())
+    .replace("%PURPOSE_MAX%", String(PURPOSE_MAX_LENGTH));
 }
 
 /**
@@ -423,14 +449,33 @@ function legalBodyToolRefusal(tool: string, err: unknown): ToolRefusal {
 }
 
 /**
+ * What a party tool (`create_formation_party`, `update_company_party`) answers for anything
+ * thrown. The party doors' gates on production, the real-human and identity checks, and a code of
+ * the legal-body table answer their code and fixed sentence as one JSON object, as the legal-body
+ * tools do (`legalBodyToolRefusal`), so they read as REST's `error.code` and `error.message`.
+ * Anything else, a schema's refusal first, keeps the message these tools have always answered.
+ */
+function partyToolError(tool: string, err: unknown): ToolRefusal {
+  if (
+    err instanceof ApiError &&
+    (Object.hasOwn(LEGAL_BODY_SENTENCES, err.code) || REAL_HUMAN_CHECK_CODES.has(err.code))
+  )
+    return legalBodyToolRefusal(tool, err);
+  return refuse((err as Error).message);
+}
+
+/**
  * THE LEGAL-BODY TOOLS' DESCRIPTIONS, an agent's one discovery surface for them. The order each
  * one acts on was placed by its guardian in the browser: no tool places one.
  */
 const GET_LINK_MESSAGE_DESCRIPTION = [
   "Get the message the owner of an agent's ERC-8004 identity signs to have a legal body created for an order and linked to that identity.",
   "orderId is an order your tenant placed in the browser: no tool places an order.",
+  "Before the link, the order's guardian adopts its agreement in the web app: until then this answers agreement_not_adopted.",
   "agentId is the identity's id, as a decimal string.",
+  "The identity must name a wallet of the agent's own, not the guardian's wallet: the identity's owner sets it in the registry with setAgentWallet and the new wallet's signature, and until then this answers agent_wallet_required.",
   `ttlSeconds, if given, is how long the message stays signable: a whole number of seconds from ${MIN_SERVED_LINK_TTL_SECONDS} to ${MAX_SERVED_LINK_TTL_SECONDS} (${DEFAULT_LINK_TTL_SECONDS} if omitted).`,
+  "Where the order's agreement states a grant with an end, a deadline on or after the first second of the grant's last day answers link_outlasts_grant: ask again with a smaller ttlSeconds, or, when the shortest lifetime is still too long, have the guardian place a new order in the web app.",
   "The answer is typedData, the EIP-712 typed data to sign (the three uint256 fields of its message are decimal strings); identityOwner, the address that must sign it, which the identity registry names as the owner now; and deadline, in unix seconds of chain time.",
   "It writes nothing.",
   "Sign typedData with the identity owner's key, then pass typedData.message and the signature to submit_link.",
@@ -440,6 +485,8 @@ const GET_LINK_MESSAGE_DESCRIPTION = [
 const SUBMIT_LINK_DESCRIPTION = [
   "Submit the identity owner's signature of the message from get_link_message: the platform then creates the order's legal body, once, and the identity's owner points the identity at it (see get_binding).",
   "orderId is the order the message was served for; message is typedData.message exactly as served; signature is the owner's signature of typedData, as 0x-prefixed hex.",
+  "Before the link, the order's guardian adopts its agreement in the web app: until then this answers agreement_not_adopted.",
+  "The identity must name a wallet of the agent's own, not the guardian's wallet: the identity's owner sets it in the registry with setAgentWallet and the new wallet's signature, and until then this answers status refused with the code agent_wallet_required.",
   "Requires the provision capability.",
   "The answer's status is reserved (the identity is held for this order and its body's creation is on its way: poll get_binding), deployed (the body exists, and its pointer comes next) or linked, with the order. Calling again answers the order's state and changes nothing.",
   "A refused link answers status refused, with a code, a fixed message that says what to do next, a detail of hex and decimals, and the order.",
@@ -450,6 +497,39 @@ const GET_BINDING_DESCRIPTION = [
   `The intent holds no calldata: the identity's owner encodes the pointer itself, and writes it in the identity's metadata under the key "${LEGAL_BODY_POINTER_KEY}".`,
   "The intent is null when there is nothing to write: a draft, a body still being created, an order closed without a body, a linked body, or a body winding down or dissolved.",
   "pointerSeenAt is when the pointer was seen, in unix seconds; nextCheckAt is when the platform next reads the chain for this order, in unix milliseconds.",
+].join(" ");
+
+/**
+ * THE POT'S TWO TOOLS' DESCRIPTIONS. The guardian creates and runs the company's pot in the web
+ * app, and no tool creates one. The agent's own key sends a take itself, with no signature added:
+ * this server prepares the transaction, and holds no key, signs nothing and sends nothing.
+ */
+const GET_POT_DESCRIPTION = [
+  "Read the company's pot of an order's legal body: the Safe its guardian created in the web app, whether the guardian's note puts it on the public record (onRecord), the ceiling the agent's own key may take in each thirty-day period, what was taken in the current period, what is left, when the period ends, what the pot holds, and what the agent's key holds for fees.",
+  "orderId is the order of that legal body, placed by your tenant in the browser.",
+  "The periods are fixed, one after the other.",
+  "Amounts are in millionths of a USDC, as decimal strings: 1 USDC is 1000000.",
+  "periodEndsAt is in unix seconds, and agentKeyBalanceWei, the key's fee money, in wei of the chain's native balance: 1 USDC is 1000000000000000000 wei.",
+  "agentKeyBalanceWei is null when it was not read: when no pot's code is at the pot's address, nothing past the code is read.",
+  "state is ceiling_read when the ceiling was read from the chain: only then are the ceiling's amounts given, and only then does prepare_pot_take prepare a take.",
+  "When it is stopped, the agent's key cannot take from it: its allowance is switched off.",
+  "limits_not_read means the pot holds something the reading does not read past, or names another key than the agent's wallet; absent, that no pot is at its address yet; not_the_guardians, that what is there is not a pot of the guardian's alone.",
+  "It reads the chain and writes nothing.",
+  "No tool creates a pot.",
+].join(" ");
+
+const PREPARE_POT_TAKE_DESCRIPTION = [
+  "Prepare a take from the company's pot, for the agent's own key to send.",
+  "orderId is the order of the pot's legal body, as for get_pot.",
+  "to is who is paid: the agent's own address or a payee.",
+  "It is never the pot itself, the USDC token's contract or the allowance feature's contract.",
+  "amountUnits is the amount in millionths of a USDC, as a decimal string.",
+  "No take is prepared for a legal body that is not in force.",
+  "The answer is one transaction: send it from the agent's wallet exactly as given (from, to, value 0, data, gas), and add no signature: the feature takes the sender as the signer.",
+  "The agent's key pays a small fee in USDC.",
+  "So it needs a little USDC of its own: under 0.01 USDC, the answer carries a warning.",
+  "A take above what is left in the current period, or above what the pot holds, is refused here before anything is sent.",
+  "This server holds no key and no money, and sends nothing.",
 ].join(" ");
 
 /** Build a fresh, tenant-scoped MCP server. scope is closed over — never taken from a tool arg. */
@@ -500,24 +580,26 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
     },
   );
 
-  server.registerResource(
-    "agent-spec",
-    "schema://agent-spec",
-    {
-      title: "AgentSpec schema",
-      description: "JSON-schema for onboard_agent's spec argument",
-      mimeType: "application/json",
-    },
-    async (uri) => ({
-      contents: [
-        {
-          uri: uri.href,
-          mimeType: "application/json",
-          text: JSON.stringify(zodToJsonSchema(AgentSpecSchema)),
-        },
-      ],
-    }),
-  );
+  // The spec schema exists only for onboard_agent, so it is advertised only where that tool is.
+  if (deps.fullProductAvailable)
+    server.registerResource(
+      "agent-spec",
+      "schema://agent-spec",
+      {
+        title: "AgentSpec schema",
+        description: "JSON-schema for onboard_agent's spec argument",
+        mimeType: "application/json",
+      },
+      async (uri) => ({
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: "application/json",
+            text: JSON.stringify(zodToJsonSchema(AgentSpecSchema)),
+          },
+        ],
+      }),
+    );
 
   server.registerTool(
     "list_entities",
@@ -934,6 +1016,32 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
   );
 
   /**
+   * On a production door, a party tool's call that names the person (`legalFirstName` or
+   * `legalLastName`, whatever its value): the names are written from the guardian's identity
+   * record. Answered with the table's code and sentence, at the ssn refusal's place, before the
+   * gates and the schema, exactly where the REST doors refuse it.
+   */
+  const refuseTypedNames = (args: unknown): ToolRefusal | null =>
+    deps.formation && typedPartyNamesRefused(deps.formation.companyDeps, args)
+      ? codeRefusal("party_name_is_written_by_novi", sentenceFor("party_name_is_written_by_novi"))
+      : null;
+
+  /**
+   * A party tool's call that carries `marketingConsent`, whatever its value and on every
+   * deployment: the consent to marketing email is the person's own act, given in the web app (the
+   * REST door, behind the guardian's session), never by an agent through a tool. Declared on both
+   * tools only so that a sent value is seen and refused rather than stripped by the SDK; answered
+   * at the names refusal's place, before anything is written.
+   */
+  const refuseConsent = (args: unknown): ToolRefusal | null =>
+    (args as { marketingConsent?: unknown }).marketingConsent !== undefined
+      ? codeRefusal(
+          "marketing_consent_is_given_in_the_web_app",
+          sentenceFor("marketing_consent_is_given_in_the_web_app"),
+        )
+      : null;
+
+  /**
    * PII intake, the MCP twin of POST /formation-party (design §5).
    *
    * Registered ONLY when the deployment forms entities: a tool that exists but always refuses
@@ -961,18 +1069,28 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
       "create_formation_party",
       {
         title: "Create formation party",
-        description: `Register the legal identity of the natural person your agent's legal entity will be filed under, and get back an opaque partyId to pass to create_company. ${formationCapabilityNote(deps)} Personal data belongs ONLY in this call — never in create_company's arguments and never in onboard_agent's spec. A real party requires legalFirstName, legalLastName, email, PHONE and address (doola will not file a responsible party without a phone number). ⚠ It NEVER takes an SSN, and never will — an SSN in a tool argument would sit in this client's context window and its logs; the field is declared only so that passing one is REFUSED rather than silently dropped. An SSN is collected only by the web form (POST /companies), which mints the (party, company) pair it is sealed under. The response contains the handle and nothing else.`,
+        description: `Register the legal identity of the natural person your agent's legal entity will be filed under, and get back an opaque partyId to pass to create_company. ${formationCapabilityNote(deps)} Personal data belongs ONLY in this call — never in create_company's arguments and never in onboard_agent's spec. A real party requires email, PHONE and address (doola will not file a responsible party without a phone number). On production its names are written from the guardian's verified identity record, and a call carrying legalFirstName or legalLastName is refused; on a sandbox that takes test parties both names are required. It never takes a marketing consent: the person gives it in the web app, and a call carrying marketingConsent is refused. ⚠ It NEVER takes an SSN, and never will — an SSN in a tool argument would sit in this client's context window and its logs; the field is declared only so that passing one is REFUSED rather than silently dropped. An SSN is collected only by the web form (POST /companies), which mints the (party, company) pair it is sealed under. The response contains the handle and nothing else.`,
         inputSchema: {
           /** The sandbox shortcut: no personal data at all. */
           synthetic: z.boolean().optional(),
-          legalFirstName: z.string().optional(),
-          legalLastName: z.string().optional(),
+          /**
+           * Any value reaches the handler: on production a name of any value, null included, is
+           * refused by name (`refuseTypedNames`), as REST refuses it, rather than by the SDK's own
+           * validation; on a sandbox `FormationPartySchema` checks that it is a string.
+           */
+          legalFirstName: z.unknown().optional(),
+          legalLastName: z.unknown().optional(),
           email: z.string().optional(),
           /** Optional HERE only because the synthetic shortcut passes no fields at all; a real
            *  party without one is refused by `FormationPartySchema` (C6) — doola will not file
            *  a responsible party with no phone. */
           phone: z.string().optional(),
           address: z.record(z.unknown()).optional(),
+          /**
+           * ⚠ DECLARED IN ORDER TO BE REFUSED, whatever its value: the consent to marketing email
+           * is the person's own act, given in the web app, never an agent's (`refuseConsent`).
+           */
+          marketingConsent: z.unknown().optional(),
           /** ⚠ DECLARED IN ORDER TO BE REFUSED (§4.1) — see the block comment above. */
           ssn: z.string().optional(),
         },
@@ -982,8 +1100,13 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
         // is a step of provisioning a legal body, and it commits the tenant to a real filing. Then
         // the ssn, BEFORE anything is created, so the refusal is the whole answer and nothing
         // exists afterwards for the caller to clean up. Same order, same sentence, as the other
-        // two PII doors.
-        const denied = requireProvisionTenantWide(scope) ?? refuseSsn(args);
+        // two PII doors. Then, on a production door, a name: written from the identity record.
+        const companyDeps = deps.formation!.companyDeps;
+        const denied =
+          requireProvisionTenantWide(scope) ??
+          refuseSsn(args) ??
+          refuseTypedNames(args) ??
+          refuseConsent(args);
         if (denied) return denied;
         try {
           // `ssn` is destructured OUT as well as refused above: `FormationPartySchema` is
@@ -992,14 +1115,8 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
           const { synthetic, ssn: _ssn, ...body } = args as Record<string, unknown>;
           // The synthetic shortcut carries no PII, so it is never parsed as a party body.
           const parsed = synthetic === true ? undefined : FormationPartySchema.parse(body);
-          const result = createFormationParty(
-            {
-              parties: deps.formation!.parties,
-              sandboxSyntheticPii: deps.formation!.sandboxSyntheticPii,
-            },
-            tenantId,
-            { synthetic, parsed },
-          );
+          // The composition root's one dependency set, as REST passes it.
+          const result = createFormationParty(companyDeps, tenantId, { synthetic, parsed });
           if ("error" in result)
             return { content: [{ type: "text", text: result.error }], isError: true };
           opsLog("formation_party_created", {
@@ -1008,7 +1125,7 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
           });
           return { content: [{ type: "text", text: JSON.stringify({ partyId: result.partyId }) }] };
         } catch (e) {
-          return { content: [{ type: "text", text: (e as Error).message }], isError: true };
+          return partyToolError("create_formation_party", e);
         }
       },
     );
@@ -1042,15 +1159,23 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
       "update_company_party",
       {
         title: "Update the company's responsible party",
-        description: `Correct the legal identity of the responsible person on a filing the provider REFUSED — the one exit from a company parked on awaitingPartyEdit (see get_company). It is addressed by companyId: the party is the one this company was filed with, so no other company's person can be touched. Editable only until the filing has been sent: once the provider has the person, it is never asked for them again, and an edit here would change our copy and nothing else. Takes the same identity fields as create_formation_party and NEVER an ssn — an SSN is collected only by the web form, which is also the only place it can be re-captured. ${formationCapabilityNote(deps)} The response contains the handle and nothing else.`,
+        description: `Correct the contact and address of the responsible person on a filing the provider REFUSED — the one exit from a company parked on awaitingPartyEdit (see get_company). It is addressed by companyId: the party is the one this company was filed with, so no other company's person can be touched. Editable only until the filing has been sent: once the provider has the person, it is never asked for them again, and an edit here would change our copy and nothing else. Takes create_formation_party's email, phone and address; NEVER the names (on production they are written from the guardian's verified identity record, and a call carrying legalFirstName or legalLastName is refused), NEVER a marketing consent (the person gives it in the web app) and NEVER an ssn — an SSN is collected only by the web form, which is also the only place it can be re-captured. ${formationCapabilityNote(deps)} The response contains the handle and nothing else.`,
         inputSchema: {
           companyId: z.string(),
-          legalFirstName: z.string(),
-          legalLastName: z.string(),
+          /**
+           * ⚠ DECLARED IN ORDER TO BE REFUSED, as `ssn` is: the names are never edited here. On
+           * production they are written from the guardian's identity record, and a call carrying
+           * either one, whatever its value (null included), answers `party_name_is_written_by_novi`;
+           * elsewhere the edit schema refuses it by name.
+           */
+          legalFirstName: z.unknown().optional(),
+          legalLastName: z.unknown().optional(),
           email: z.string(),
           /** REQUIRED, exactly as at intake (C6): doola will not file a party with no phone. */
           phone: z.string(),
           address: z.record(z.unknown()),
+          /** ⚠ DECLARED IN ORDER TO BE REFUSED, whatever its value (`refuseConsent`). */
+          marketingConsent: z.unknown().optional(),
           /** ⚠ DECLARED IN ORDER TO BE REFUSED (§4.1) — see the block comment above. */
           ssn: z.string().optional(),
         },
@@ -1058,15 +1183,20 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
       async (args) => {
         // The same rung `create_formation_party` sits on: this call decides whose identity a real
         // Wyoming filing names. And the ssn refusal BEFORE anything else, so it is the whole
-        // answer — same order, same sentence, as `create_company`.
-        const denied = requireProvisionTenantWide(scope) ?? refuseSsn(args);
+        // answer — same order, same sentence, as `create_company`; then, on a production door, a
+        // name, at the same place as REST refuses it.
+        const denied =
+          requireProvisionTenantWide(scope) ??
+          refuseSsn(args) ??
+          refuseTypedNames(args) ??
+          refuseConsent(args);
         if (denied) return denied;
         try {
           const { companyId, ssn: _ssn, ...rest } = args as Record<string, unknown>;
-          // The SAME `.strict()` schema the create parses, so a field one door refuses cannot be
+          // The SAME `.strict()` edit schema REST parses, so a field one door refuses cannot be
           // quietly accepted by the other — and an `ssn` key is refused BY that strictness rather
-          // than by a check somebody has to remember to write.
-          const body = FormationPartySchema.parse(rest);
+          // than by a check somebody has to remember to write. A name is refused by it too.
+          const body = FormationPartyEditSchema.parse(rest);
           const result = updateCompanyParty(
             {
               ...deps.formation!.companyDeps,
@@ -1081,7 +1211,7 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
             return { content: [{ type: "text", text: result.error }], isError: true };
           return { content: [{ type: "text", text: JSON.stringify({ partyId: result.partyId }) }] };
         } catch (e) {
-          return { content: [{ type: "text", text: (e as Error).message }], isError: true };
+          return partyToolError("update_company_party", e);
         }
       },
     );
@@ -1096,6 +1226,14 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
    * ⚠ It takes NO `ssn`, deliberately and permanently (§4.1). An SSN in an MCP tool argument
    * would sit in an LLM client's context window and in its logs; the web form is the only place
    * one is ever collected.
+   *
+   * It always creates a company for agents (`purpose_kind = agent`). A company for a legal body is
+   * asked for on `POST /companies` alone (`for: "legal_body"`), where its gates run. So `for` is
+   * DECLARED IN ORDER TO BE REFUSED, exactly as `ssn` is: left undeclared it would be stripped
+   * like any argument the tool does not know, and a caller that passed it would get back a company
+   * for agents it did not ask for. Declared, it is refused by name, with the sentence that says
+   * what this tool makes. Every other undeclared argument is still stripped and the call goes on,
+   * as before, so an agent client that sends extra arguments keeps working.
    */
   if (deps.formation) {
     server.registerTool(
@@ -1107,7 +1245,10 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
           partyId: z.string(),
           /** THREE ranked candidates (§5). */
           names: z.array(z.string()).length(3),
-          /** The COMPANY's own purpose — the agent's description is no longer doola-visible. */
+          /** The COMPANY's own purpose — the agent's description is no longer doola-visible.
+           *  No `.max()` here: the length rule (`PURPOSE_MAX_LENGTH`, stated in the description
+           *  above) is `createCompany`'s, so this door refuses a long one in the REST door's
+           *  own sentence rather than in a schema's. */
           businessPurpose: z.string(),
           /** One of the shipped NAICS labels. */
           industryLabel: z.string(),
@@ -1128,20 +1269,30 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
            * field DOES belong.
            */
           ssn: z.string().optional(),
+          /**
+           * ⚠ DECLARED IN ORDER TO BE REFUSED, for the reason `ssn` is (see the block comment
+           * above): this tool creates companies for agents only. Any value is refused, so the
+           * refusal does not depend on the caller having spelled `legal_body` right.
+           */
+          for: z.unknown().optional(),
         },
       },
-      async ({ partyId, names, businessPurpose, industryLabel, synthetic, ssn }) => {
-        // The rung, then the ssn — the latter BEFORE anything is created and before any other
-        // validation, so the refusal is the whole answer and nothing exists afterwards for the
-        // caller to have to clean up.
-        const denied = requireProvisionTenantWide(scope) ?? refuseSsn({ ssn });
+      async ({ partyId, names, businessPurpose, industryLabel, synthetic, ssn, for: purpose }) => {
+        // The rung, then the ssn and the purpose — BEFORE anything is created and before any
+        // other validation, so the refusal is the whole answer and nothing exists afterwards for
+        // the caller to have to clean up.
+        const denied =
+          requireProvisionTenantWide(scope) ??
+          refuseSsn({ ssn }) ??
+          (purpose !== undefined ? refuse(sentenceFor("create_company_agents_only")) : null);
         if (denied) return denied;
         try {
           const result = createCompany(
-            // The composition root's ONE dependency set; this door supplies only its transaction.
+            // The composition root's ONE dependency set; this door supplies only its transaction,
+            // an IMMEDIATE one, as `POST /companies` does.
             {
               ...deps.formation!.companyDeps,
-              transaction: (fn) => deps.repo.transaction(fn),
+              transaction: (fn) => deps.repo.immediateTransaction(fn),
             },
             tenantId,
             {
@@ -1283,9 +1434,18 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
         if (!runner) return refuse("this deployment does not take formation payments");
         // The keyed lock, as on the other two: a re-quote races a settle for the same company,
         // and the live-rows index is the backstop rather than the first line.
-        const result = await withKeyedLock(`payment:${company.companyId}`, async () =>
-          requoteFormationPayment(runner, company),
-        );
+        let result: ReturnType<typeof requoteFormationPayment>;
+        try {
+          result = await withKeyedLock(`payment:${company.companyId}`, async () =>
+            requoteFormationPayment(runner, company),
+          );
+        } catch (err) {
+          // The total cap (`formation_cap_reached`): the code's fixed sentence, built from the
+          // code and never read off the error, as REST answers it. Anything else is rethrown.
+          if (err instanceof ApiError && Object.hasOwn(LEGAL_BODY_SENTENCES, err.code))
+            return refuse(sentenceFor(err.code));
+          throw err;
+        }
         if (!result.ok) return refuse(result.reason);
         return { content: [{ type: "text", text: JSON.stringify(result.quote) }] };
       },
@@ -1372,7 +1532,7 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
       {
         title: "Get company",
         description:
-          "Fetch one of your legal bodies in full: its filing state, the documents filed for it, the agents attached to it, and — if the filing has STOPPED — which of the three human decisions it is waiting on. A parked company does nothing until its owner acts: awaitingIntakeEdit is fixed by re-submitting names/purpose/industry, awaitingPartyEdit by correcting the responsible party, awaitingSsnDecision by re-supplying an SSN or confirming the slower EIN route. The last two go through the web form and update_company_party respectively; an SSN is never an argument here.",
+          "Fetch one of your legal bodies in full: its filing state, the documents filed for it, the agents attached to it, and — if the filing has STOPPED — which of the three human decisions it is waiting on. A parked company does nothing until its owner acts: awaitingIntakeEdit is fixed by re-submitting names/purpose/industry, awaitingPartyEdit by correcting the responsible party, awaitingSsnDecision by re-supplying an SSN or confirming the slower EIN route. The last two go through the web form and update_company_party respectively; an SSN is never an argument here. When the provider named the fields it refused, park.refusedFields lists their paths (for example description), so the correction can go to the right field.",
         inputSchema: { companyId: z.string() },
       },
       async ({ companyId }) => {
@@ -1410,87 +1570,93 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
     );
   }
 
-  server.registerTool(
-    "onboard_agent",
-    {
-      title: "Onboard agent",
-      description: `Create an agent legal body. spec must match schema://agent-spec; the guardian is set automatically to your tenant and the manager is set automatically to the platform manager account — you don't need to know or supply either. passkeyId references a previously stored guardian passkey (POST /passkey). custody optionally picks the operator key custody: 'circle' (Novi-managed smart account, gasless) or 'turnkey' (guardian-passkey-rooted key vault) — omitted uses the platform default ${custodyCapabilityNote(deps)} companyId attaches this agent to a company you already own and is REQUIRED wherever formation is: attaching is free, and a company is created at its own door (create_company, after create_formation_party) — see list_companies for the ones you have. partyId is NOT accepted here and never will be; passing one is refused, not ignored. Never put personal data in spec. ${formationCapabilityNote(deps)} Returns immediately with status 'pending' — poll get_entity until 'bound'. Requires the provision capability and a tenant-wide key.`,
-      inputSchema: {
-        spec: z.record(z.unknown()),
-        passkeyId: z.string(),
-        idempotencyKey: z.string().optional(),
-        custody: z.enum(["turnkey", "circle"]).optional(),
-        /**
-         * ⚠ DECLARED IN ORDER TO BE REFUSED (A3), exactly like `ssn` on `create_company`.
-         *
-         * A1's shim minted a 1:1 company for a party-only onboard; A3 removed it, so this door
-         * attaches and never creates. An UNDECLARED field is not rejected by the SDK — it is
-         * silently STRIPPED before the handler runs, because the tool's zod schema discards what
-         * it does not know. A model that had just called `create_formation_party` and passed the
-         * handle here would therefore have got back an entity id, with nothing filed and no
-         * indication that the identity it registered was going nowhere.
-         */
-        partyId: z.string().optional(),
-        companyId: z.string().optional(),
+  // Registered ONLY where the full product is on, like the Hedera tools below: a Minimal-only box
+  // can never create an entity, and a tool that exists and refuses still advertises a capability
+  // the deployment does not have. Tool discovery is the agent-first caller's only capability
+  // surface.
+  if (deps.fullProductAvailable)
+    server.registerTool(
+      "onboard_agent",
+      {
+        title: "Onboard agent",
+        description: `Create an agent legal body. spec must match schema://agent-spec; the guardian is set automatically to your tenant and the manager is set automatically to the platform manager account — you don't need to know or supply either. passkeyId references a previously stored guardian passkey (POST /passkey). custody optionally picks the operator key custody: 'circle' (Novi-managed smart account, gasless) or 'turnkey' (guardian-passkey-rooted key vault) — omitted uses the platform default ${custodyCapabilityNote(deps)} companyId attaches this agent to a company you already own and is REQUIRED wherever formation is: attaching is free, and a company is created at its own door (create_company, after create_formation_party) — see list_companies for the ones you have. partyId is NOT accepted here and never will be; passing one is refused, not ignored. Never put personal data in spec. ${formationCapabilityNote(deps)} Returns immediately with status 'pending' — poll get_entity until 'bound'. Requires the provision capability and a tenant-wide key.`,
+        inputSchema: {
+          spec: z.record(z.unknown()),
+          passkeyId: z.string(),
+          idempotencyKey: z.string().optional(),
+          custody: z.enum(["turnkey", "circle"]).optional(),
+          /**
+           * ⚠ DECLARED IN ORDER TO BE REFUSED (A3), exactly like `ssn` on `create_company`.
+           *
+           * A1's shim minted a 1:1 company for a party-only onboard; A3 removed it, so this door
+           * attaches and never creates. An UNDECLARED field is not rejected by the SDK — it is
+           * silently STRIPPED before the handler runs, because the tool's zod schema discards what
+           * it does not know. A model that had just called `create_formation_party` and passed the
+           * handle here would therefore have got back an entity id, with nothing filed and no
+           * indication that the identity it registered was going nowhere.
+           */
+          partyId: z.string().optional(),
+          companyId: z.string().optional(),
+        },
       },
-    },
-    async ({ spec, passkeyId, idempotencyKey, custody, partyId, companyId }) => {
-      const denied = requireProvisionTenantWide(scope);
-      if (denied) return denied;
-      const passkey = deps.passkeys.get(tenantId, passkeyId);
-      if (!passkey)
-        return { content: [{ type: "text", text: "passkey handle not found" }], isError: true };
-      try {
-        // Tier-0 custody: same resolution, availability gates, and ORDER as the REST /onboard
-        // route — gate before the World check and spec parse, circle first, so a request that is
-        // both invalid-spec and unavailable-custody gets the same primary error on both surfaces.
-        const resolvedCustody = custody ?? deps.walletProviderDefault;
-        if (resolvedCustody === "circle" && !deps.circleCustodyAvailable)
-          return {
-            content: [{ type: "text", text: custodyUnavailableMessage("circle") }],
-            isError: true,
+      async ({ spec, passkeyId, idempotencyKey, custody, partyId, companyId }) => {
+        const denied = requireProvisionTenantWide(scope);
+        if (denied) return denied;
+        const passkey = deps.passkeys.get(tenantId, passkeyId);
+        if (!passkey)
+          return { content: [{ type: "text", text: "passkey handle not found" }], isError: true };
+        try {
+          // Tier-0 custody: same resolution, availability gates, and ORDER as the REST /onboard
+          // route — gate before the World check and spec parse, circle first, so a request that is
+          // both invalid-spec and unavailable-custody gets the same primary error on both surfaces.
+          const resolvedCustody = custody ?? deps.walletProviderDefault;
+          if (resolvedCustody === "circle" && !deps.circleCustodyAvailable)
+            return {
+              content: [{ type: "text", text: custodyUnavailableMessage("circle") }],
+              isError: true,
+            };
+          if (resolvedCustody === "turnkey" && !deps.turnkeyCustodyAvailable)
+            return {
+              content: [{ type: "text", text: custodyUnavailableMessage("turnkey") }],
+              isError: true,
+            };
+          // Formation gate: AFTER custody, BEFORE the World check — the SAME order as the REST
+          // /onboard route, running the SAME function (src/formation.ts), so a request that is both
+          // company-less and unattachable gets the identical primary error on both surfaces.
+          //
+          // `partyId` stays DECLARED in the schema below in order to be REFUSED here (A3, and the
+          // same argument as `ssn` on create_company): an undeclared field is silently stripped by
+          // the SDK's zod parse, so a model passing one would have got back an entity id with no
+          // indication that the legal identity it had just registered was never going to be filed.
+          const formationRefusal = formationDoorRefusal(deps, { tenantId, partyId, companyId });
+          if (formationRefusal)
+            return { content: [{ type: "text", text: formationRefusal }], isError: true };
+          // Mirror of the REST gate: when World enforcement is on, the guardian must be a
+          // World-ID-verified unique human under the per-human entity cap.
+          assertGuardianAllowed(deps.worldId, tenantId);
+          const raw = spec as Record<string, unknown>;
+          const roles = {
+            ...((raw.roles as object) ?? {}),
+            guardian: tenantId,
+            manager: deps.platformManagerAddress,
           };
-        if (resolvedCustody === "turnkey" && !deps.turnkeyCustodyAvailable)
-          return {
-            content: [{ type: "text", text: custodyUnavailableMessage("turnkey") }],
-            isError: true,
-          };
-        // Formation gate: AFTER custody, BEFORE the World check — the SAME order as the REST
-        // /onboard route, running the SAME function (src/formation.ts), so a request that is both
-        // company-less and unattachable gets the identical primary error on both surfaces.
-        //
-        // `partyId` stays DECLARED in the schema below in order to be REFUSED here (A3, and the
-        // same argument as `ssn` on create_company): an undeclared field is silently stripped by
-        // the SDK's zod parse, so a model passing one would have got back an entity id with no
-        // indication that the legal identity it had just registered was never going to be filed.
-        const formationRefusal = formationDoorRefusal(deps, { tenantId, partyId, companyId });
-        if (formationRefusal)
-          return { content: [{ type: "text", text: formationRefusal }], isError: true };
-        // Mirror of the REST gate: when World enforcement is on, the guardian must be a
-        // World-ID-verified unique human under the per-human entity cap.
-        assertGuardianAllowed(deps.worldId, tenantId);
-        const raw = spec as Record<string, unknown>;
-        const roles = {
-          ...((raw.roles as object) ?? {}),
-          guardian: tenantId,
-          manager: deps.platformManagerAddress,
-        };
-        const parsed = AgentSpecSchema.parse({ ...raw, roles });
-        const userKey = idempotencyKey && idempotencyKey.length > 0 ? idempotencyKey : parsed.name;
-        const { id, status } = deps.runner.start({
-          spec: parsed,
-          userKey,
-          tenantId,
-          guardianPasskey: passkey,
-          custody: resolvedCustody,
-          companyId,
-        });
-        return { content: [{ type: "text", text: JSON.stringify({ id, status }) }] };
-      } catch (e) {
-        return { content: [{ type: "text", text: (e as Error).message }], isError: true };
-      }
-    },
-  );
+          const parsed = AgentSpecSchema.parse({ ...raw, roles });
+          const userKey =
+            idempotencyKey && idempotencyKey.length > 0 ? idempotencyKey : parsed.name;
+          const { id, status } = deps.runner.start({
+            spec: parsed,
+            userKey,
+            tenantId,
+            guardianPasskey: passkey,
+            custody: resolvedCustody,
+            companyId,
+          });
+          return { content: [{ type: "text", text: JSON.stringify({ id, status }) }] };
+        } catch (e) {
+          return { content: [{ type: "text", text: (e as Error).message }], isError: true };
+        }
+      },
+    );
 
   // ── The Hedera rail (design 2026-09-10) ──────────────────────────────────────────────────────
   //
@@ -1797,9 +1963,18 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
   // They act only on an order its guardian placed in the browser: none places an order, or
   // declares a company. An order is not an entity, so an entity-scoped key is refused by all three.
   //
-  // The arguments a domain rule judges are declared `unknown`, as the door reads its body: each
-  // is refused by its own rule, with its own code, rather than by the schema with the schema's
-  // text. Every throw is answered by `legalBodyToolRefusal`.
+  // A required argument that is a string is declared a string, so the published schema names its
+  // type and an agent sends it as one; a wrong type or a missing one is answered by the SDK as a
+  // tool error naming the field. Its value is still judged by the door's own rule, with its own
+  // code (an id that is not a decimal, an address that is zero, an amount that is not whole
+  // millionths). The arguments a door reads whole or as optional are declared `unknown`, as the
+  // door reads its body: each is refused by its own rule, rather than by the schema with the
+  // schema's text. Every throw is answered by `legalBodyToolRefusal`.
+  //
+  // Where the deployment wires the company's pot, two more, for the agent's own key: what is left
+  // of the pot's ceiling (`get_pot`), and a take for that key to send itself (`prepare_pot_take`),
+  // over the SAME deps the pot doors are mounted with. Both read the chain and write nothing; they
+  // never sign or send.
   if (deps.legalBodyOrders) {
     const orders = deps.legalBodyOrders;
     // A key's tenant is the session address the key was minted for.
@@ -1813,7 +1988,7 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
         inputSchema: {
           orderId: z.string(),
           agentId: z
-            .unknown()
+            .string()
             .describe("Required: the identity's ERC-8004 id, as a decimal string."),
           ttlSeconds: z
             .unknown()
@@ -1826,7 +2001,7 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
         try {
           return json(
             await linkMessage(orders, tenant, orderId, {
-              agentId: agentId as string,
+              agentId,
               ttlSeconds: ttlSeconds as number | undefined,
             }),
           );
@@ -1847,7 +2022,7 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
             .unknown()
             .describe("Required: typedData.message, exactly as get_link_message served it."),
           signature: z
-            .unknown()
+            .string()
             .describe("Required: the identity owner's signature of typedData, as 0x-prefixed hex."),
         },
       },
@@ -1897,6 +2072,68 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
         }
       },
     );
+
+    if (deps.legalBodyPot) {
+      const pot = deps.legalBodyPot;
+      /**
+       * What a pot door checks before its domain function, in the doors' order: while the pot is
+       * not offered, `pot_not_offered` before anything is read and without spending a token; then
+       * the real human (never a waiver); then the tenant's bucket and the doors' budget, as every
+       * tool that reads the chain takes them.
+       */
+      const potDoor = (): void => {
+        assertPotOffered(pot);
+        assertRealHuman(orders.world, tenant, orders.environment);
+        takeDoorTokens(orders, tenant);
+      };
+
+      server.registerTool(
+        "get_pot",
+        {
+          title: "Read the company's pot",
+          description: GET_POT_DESCRIPTION,
+          inputSchema: { orderId: z.string() },
+        },
+        async ({ orderId }) => {
+          const denied = requireReadTenantWide(scope);
+          if (denied) return denied;
+          try {
+            potDoor();
+            return json(await potForAgent(pot, tenant, orderId));
+          } catch (err) {
+            return legalBodyToolRefusal("get_pot", err);
+          }
+        },
+      );
+
+      server.registerTool(
+        "prepare_pot_take",
+        {
+          title: "Prepare a take from the company's pot",
+          description: PREPARE_POT_TAKE_DESCRIPTION,
+          inputSchema: {
+            orderId: z.string(),
+            to: z
+              .string()
+              .describe("Required: who is paid, as an address: the agent's own or a payee's."),
+            amountUnits: z
+              .string()
+              .describe("Required: the amount in millionths of a USDC, as a decimal string."),
+          },
+        },
+        async ({ orderId, to, amountUnits }) => {
+          const denied = requireReadTenantWide(scope);
+          if (denied) return denied;
+          try {
+            potDoor();
+            // Prepared only: the agent's own key sends it, and this server sends nothing.
+            return json(await prepareTake(pot, tenant, orderId, { to, amountUnits }));
+          } catch (err) {
+            return legalBodyToolRefusal("prepare_pot_take", err);
+          }
+        },
+      );
+    }
   }
 
   return server;

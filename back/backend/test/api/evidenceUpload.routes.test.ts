@@ -112,6 +112,7 @@ function makeApp(doorsOn = true) {
     platformManagerAddress: "0x000000000000000000000000000000000000000A",
     walletProviderDefault: "turnkey",
     circleCustodyAvailable: false,
+    fullProductAvailable: true,
     turnkeyCustodyAvailable: true,
   };
   return buildApiApp(deps as ApiDeps);
@@ -130,6 +131,7 @@ function customerCompany(companyId: string, tenantId: Address = owner): string {
     businessPurpose: "not applicable: an existing company",
     industryLabel: "not applicable: an existing company",
     intakeSynthesized: false,
+    purposeKind: "legal_body",
   });
 }
 
@@ -146,6 +148,7 @@ function formationCompany(companyId: string, tenantId: Address = owner): string 
     businessPurpose: "Operating autonomous software agents.",
     industryLabel: "Software development",
     intakeSynthesized: false,
+    purposeKind: "agent",
   });
 }
 

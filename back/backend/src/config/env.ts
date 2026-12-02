@@ -4,7 +4,13 @@ import { z } from "zod";
 import type { DoolaEnvironment } from "../adapters/doola/types";
 import { arcTestnet } from "../chains";
 import { SVIX_MIN_KEY_BYTES, decodeSvixSecret } from "../email/svix";
-import { type PiiKeyring, parseNameHmacKey, parsePiiKey } from "../formation/pii";
+import {
+  type PiiKeyring,
+  type Secret,
+  parseNameHmacKey,
+  parsePiiKey,
+  toSecret,
+} from "../formation/pii";
 import { usdToUnits } from "../policy/units";
 import type { Address, Hex } from "../types";
 
@@ -17,6 +23,12 @@ const privKeySchema = z
   .string()
   .regex(/^0x[0-9a-fA-F]{64}$/, { message: "must be 0x + 64 hex chars" })
   .transform((s) => s as Hex);
+
+/** A transaction hash: 0x and 32 bytes, accepted in any case and stored lowercase. */
+const txHashSchema = z
+  .string()
+  .regex(/^0x[0-9a-fA-F]{64}$/, { message: "must be a transaction hash (0x + 64 hex chars)" })
+  .transform((s) => s.toLowerCase() as Hex);
 
 const etherSchema = z.string().refine(
   (v) => {
@@ -41,17 +53,28 @@ export const ARC_TESTNET_CHAIN_ID = 5042002;
  *  unset. Also the fallback for a config with no formation block. */
 export const DEFAULT_BYO_MAX_OPEN_PER_TENANT = 3;
 
+/** How many working days the formed door's waiting screen says a filing usually takes, when
+ *  FORMATION_FILING_WORKING_DAYS is unset: five, until doola gives its own figure. Also the
+ *  fallback for a deployment with no formation block. */
+export const DEFAULT_FORMATION_FILING_WORKING_DAYS = 5;
+
 /** The legal-body flow's settings when unset: the amendment delay of every new legal body (48
  *  hours, in seconds), then the caps on a tenant's open orders, its orders and its creates per 24
- *  hours, and the deployment's creates per 24 hours. Also the fallback for a config with no
- *  `legalBodyFlow` block. */
+ *  hours, the deployment's creates per 24 hours, and the greatest age of a signed adoption of an
+ *  order's agreement (600 seconds, as the statement of authority's). Also the fallback for a
+ *  config with no `legalBodyFlow` block. */
 export const LEGAL_BODY_FLOW_DEFAULTS = Object.freeze({
   amendmentDelaySeconds: 172_800,
   maxOpenPerTenant: 3,
   maxOrdersPerTenantPerDay: 10,
   maxCreatesPerTenantPerDay: 5,
   maxCreatesPerDay: 100,
+  adoptionMaxAgeSeconds: 600,
 });
+
+/** The longest an adoption message may wait for its signature: a draft is linkable for 24 hours
+ *  after it was placed, so an older message could adopt nothing that is still linkable. */
+const LEGAL_BODY_ADOPTION_MAX_AGE_LIMIT_SECONDS = 86_400;
 
 /** Milliseconds between two ticks of the legal-body sweeper when LEGAL_BODY_SWEEP_INTERVAL_MS is
  *  unset. Also the fallback for a config with no `legalBodySweepIntervalMs`. */
@@ -205,6 +228,15 @@ const EnvSchema = z.object({
    *  becomes the EXECUTOR (tx sender) only. Every role-gated manager call is then relayed through it.
    *  Unset = legacy: the signing key IS the manager and calls targets directly. */
   CONTROLLER_ADDRESS: addressSchema.optional(),
+  /** The transaction that created CONTROLLER_ADDRESS. Required whenever CONTROLLER_ADDRESS is set:
+   *  boot checks that its receipt created exactly that contract, and replays the controller's
+   *  WILDCARD_ROLE grants and revokes from its block to prove nobody holds the role. */
+  CONTROLLER_DEPLOY_TX: txHashSchema.optional(),
+  /** The block that holds CONTROLLER_DEPLOY_TX. Required whenever CONTROLLER_ADDRESS is set: boot
+   *  verifies the deploy transaction through this block and its receipts rather than by the
+   *  transaction's hash, because public Arc nodes stop serving receipt-by-hash for old transactions
+   *  while still serving blocks. */
+  CONTROLLER_DEPLOY_BLOCK: z.coerce.number().int().positive().optional(),
   /** Address the ENS apex (`ENS_PARENT_NAME`) resolves to. Explicit BY DESIGN: in controller mode
    *  the platform manager address becomes a contract that can neither hold nor be paid, so the apex
    *  must never inherit it by accident. Unset = today's behavior (the platform signing key). */
@@ -389,6 +421,10 @@ const EnvSchema = z.object({
    *  logic of every pre-cutover agent and is therefore just as fleet-critical. */
   MONITOR_WATCH_BEACONS: z.string().optional(),
   MONITOR_WATCH_FACTORIES: z.string().optional(),
+  /** Extra LegalBodyFactory addresses to watch, comma-separated. LEGAL_BODY_FACTORY_ADDRESS is
+   *  watched anyway; after a factory redeploy the old one goes here, so the bodies it created
+   *  stay watched. */
+  MONITOR_WATCH_LEGAL_BODY_FACTORIES: z.string().optional(),
 
   // --- doola formation provider (docs/design/2026-08-19-doola-formation-provider-design.md §2).
   // The API key and the webhook secret are ALL-OR-NOTHING (`cfg.doola`, mirroring the Circle
@@ -422,6 +458,30 @@ const EnvSchema = z.object({
    * arriving is `agents × facts × 2` transactions. Ten is the stated bound behind that arithmetic.
    */
   FORMATION_MAX_AGENTS_PER_COMPANY: z.coerce.number().int().positive().default(10),
+  /**
+   * How many working days the formed door's waiting screen says a filing usually takes, served on
+   * `/config.legalBodies.filingWorkingDays`. A whole number from 1 to 30. The screen never promises
+   * a date: it says "usually", and this figure is replaced by doola's own once they give it.
+   */
+  FORMATION_FILING_WORKING_DAYS: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(30)
+    .default(DEFAULT_FORMATION_FILING_WORKING_DAYS),
+  /**
+   * How many formed legal-body companies the formed door takes in all: the early-access beta's
+   * lifetime cap, counted by `countChargeableFormedLegalBodies` (`ready`, or a draft with a live
+   * quote, over every tenant). A whole number from 1. Read on production only (`formedCapReached`):
+   * a sandbox forms demo companies without number. Companies for agents are never counted.
+   */
+  FORMATION_MAX_TOTAL: z.coerce.number().int().min(1).default(10),
+  /**
+   * How many days after a paid company is abandoned its refund may wait before the sweeper writes
+   * a CRITICAL `formation_refund_overdue` line, once a day until `formation:refund` records it:
+   * the delay the terms promise. A whole number of days from 1 to 60.
+   */
+  FORMATION_REFUND_DAYS: z.coerce.number().int().min(1).max(60).default(14),
   /** Tri-state, same shape as FORMATION_REQUIRED: unset = TRUE in sandbox. Real names/addresses
    *  are then neither collected nor sent to doola's development environment (§3 PII). */
   FORMATION_SANDBOX_SYNTHETIC_PII: z.string().optional(),
@@ -431,6 +491,10 @@ const EnvSchema = z.object({
    * REQUIRED when `DOOLA_ENVIRONMENT=production` — that is the only deployment that collects one.
    * Generate with `openssl rand -base64 32`. See `docs/runbooks/doola-deploy.md` for rotation and
    * for what is lost if the key is lost.
+   *
+   * On a sandbox doola box it is refused, unless the Stripe Identity block is set: the identity
+   * check then seals names under it, and formation is handed no keyring there (`cfg.formation.pii`
+   * stays absent), since a sandbox never collects an SSN.
    */
   FORMATION_PII_KEY: z.string().optional(),
   /** The PREVIOUS key, during a rotation window only. Rows name the key they were written with,
@@ -538,6 +602,95 @@ const EnvSchema = z.object({
    *  EMAIL_PROVIDER=resend. */
   EMAIL_CONSOLE_SHOW_BODY: z.preprocess(blankAsUnset, z.string().trim().optional()),
 
+  // --- THE AUTOMATIC IDENTITY CHECK (the Stripe Identity adapter). The key and the webhook secret
+  // are ALL-OR-NOTHING (`cfg.stripeIdentity`, the doola twin), and the block needs
+  // FORMATION_PII_KEY: the names of record are sealed under it. A blank value is unset. The
+  // sessions' document settings are in code (`DOCUMENT_CHECK`), not in a dashboard flow:
+  // STRIPE_IDENTITY_FLOW_ID is refused by name (`loadConfig`). ----------------------------------
+  /** A secret or restricted key: sk_test_ or rk_test_ (test mode, a sandbox deployment only),
+   *  sk_live_ or rk_live_ (live mode, a production deployment only). The prefix decides the mode.
+   *  A secret: masked by redact(). */
+  STRIPE_IDENTITY_KEY: z.preprocess(
+    blankAsUnset,
+    z
+      .string()
+      .regex(/^(?:sk|rk)_(?:test|live)_[A-Za-z0-9]+$/, {
+        message:
+          "must be a Stripe secret or restricted key (sk_test_, rk_test_, sk_live_ or rk_live_)",
+      })
+      .optional(),
+  ),
+  /** The webhook endpoint's signing secret. A secret: masked by redact(). */
+  STRIPE_IDENTITY_WEBHOOK_SECRET: z.preprocess(
+    blankAsUnset,
+    z
+      .string()
+      .regex(/^whsec_\S+$/, {
+        message: "must be a Stripe webhook signing secret (whsec_ and the secret)",
+      })
+      .optional(),
+  ),
+  /** The secret being retired, during a rotation window only; verified beside the current one. */
+  STRIPE_IDENTITY_WEBHOOK_SECRET_PREVIOUS: z.preprocess(
+    blankAsUnset,
+    z
+      .string()
+      .regex(/^whsec_\S+$/, {
+        message: "must be a Stripe webhook signing secret (whsec_ and the secret)",
+      })
+      .optional(),
+  ),
+  /** The sanctions and PEP search's key. Required on a production deployment with the Stripe
+   *  block; a sandbox without it screens nothing. A secret: masked by redact(). */
+  OPENSANCTIONS_API_KEY: z.preprocess(blankAsUnset, z.string().optional()),
+  /** The collection searched. It is a path segment of the request, so letters, digits, `_`, `-`. */
+  OPENSANCTIONS_DATASET: z.preprocess(
+    blankAsUnset,
+    z
+      .string()
+      .regex(/^[a-z0-9_-]+$/, {
+        message: "must be a dataset name (lower-case letters, digits, '_' or '-')",
+      })
+      .default("default"),
+  ),
+  /** The score from which a result is a match, from 0.5 to 1. */
+  OPENSANCTIONS_THRESHOLD: z.preprocess(
+    blankAsUnset,
+    z.coerce.number().min(0.5).max(1).default(0.8),
+  ),
+  /** Days a check session stays open without a result before it is closed as failed. */
+  IDENTITY_SESSION_DAYS: z.preprocess(
+    blankAsUnset,
+    z.coerce.number().int().min(1).max(60).default(14),
+  ),
+  /** Check sessions one tenant may start in 24 hours. */
+  IDENTITY_SESSION_MAX_PER_DAY: z.preprocess(
+    blankAsUnset,
+    z.coerce.number().int().min(1).max(10).default(3),
+  ),
+  /** Document or selfie attempts one session takes before it is closed as failed. */
+  IDENTITY_ATTEMPTS_PER_SESSION: z.preprocess(
+    blankAsUnset,
+    z.coerce.number().int().min(1).max(5).default(3),
+  ),
+  /** Days after a session's result (or the operator's decision on a review) it is redacted at
+   *  Stripe. */
+  IDENTITY_REDACT_AFTER_DAYS: z.preprocess(
+    blankAsUnset,
+    z.coerce.number().int().min(1).max(30).default(7),
+  ),
+  /** Milliseconds between two passes of the job that reads open sessions back from Stripe: at
+   *  least one minute, and no more than a timer can hold. */
+  IDENTITY_SYNC_EVERY_MS: z.preprocess(
+    blankAsUnset,
+    z.coerce
+      .number()
+      .int()
+      .min(60_000)
+      .max(MAX_TIMER_MS, { message: `must be at most ${MAX_TIMER_MS} milliseconds` })
+      .default(600_000),
+  ),
+
   // --- FORMATION PAYMENTS (2026-08-26 §6; B1). Built now, shipped OFF. -----------------------
   /**
    * Whether a company must be PAID FOR before it can be filed.
@@ -625,7 +778,8 @@ const EnvSchema = z.object({
     z.coerce.number().int().positive().optional(),
   ),
   /** How many customer companies one tenant may hold open (not abandoned) at once: a positive
-   *  whole number. Unset or blank, DEFAULT_BYO_MAX_OPEN_PER_TENANT (3). */
+   *  whole number. Unset or blank, DEFAULT_BYO_MAX_OPEN_PER_TENANT (3). A sandbox company declared
+   *  under another version of the declaration than the one served takes no place. */
   BYO_MAX_OPEN_PER_TENANT: z.preprocess(
     blankAsUnset,
     z.coerce.number().int().positive().default(DEFAULT_BYO_MAX_OPEN_PER_TENANT),
@@ -672,6 +826,23 @@ const EnvSchema = z.object({
     blankAsUnset,
     z.coerce.number().int().positive().default(LEGAL_BODY_FLOW_DEFAULTS.maxCreatesPerDay),
   ),
+  /** How long after it was issued, in seconds, a signed adoption of an order's agreement is still
+   *  accepted: a positive whole number, at most 86400 (24 hours). */
+  LEGAL_BODY_ADOPTION_MAX_AGE_SECONDS: z.preprocess(
+    blankAsUnset,
+    z.coerce
+      .number()
+      .int()
+      .positive()
+      .max(LEGAL_BODY_ADOPTION_MAX_AGE_LIMIT_SECONDS, {
+        message: `must be at most ${LEGAL_BODY_ADOPTION_MAX_AGE_LIMIT_SECONDS} seconds (24 hours)`,
+      })
+      .default(LEGAL_BODY_FLOW_DEFAULTS.adoptionMaxAgeSeconds),
+  ),
+  /** The pair of legal texts this deployment serves, named by its agreement's version. Unset or
+   *  blank, the October pair. Read here as given; resolved at start, where any other name refuses
+   *  boot. */
+  LEGAL_BODY_AGREEMENT_VERSION: z.preprocess(blankAsUnset, z.string().trim().optional()),
   /** Milliseconds between two ticks of the legal-body sweeper, which settles reserved orders and
    *  checks bindings: a positive whole number a timer can hold. */
   LEGAL_BODY_SWEEP_INTERVAL_MS: z.preprocess(
@@ -692,6 +863,15 @@ const EnvSchema = z.object({
       message: "must be a decimal from 0 to 0.05 (USDC) with at most 6 decimals",
     }),
   ),
+
+  // --- THE FUNNEL (funnel:export, design 6.14). Both optional; parsed in loadConfig, whose
+  // refusals never repeat a value. ---
+  /** The accounts the funnel never counts (the founders): wallet addresses, comma-separated. */
+  FUNNEL_EXCLUDE_TENANTS: z.string().optional(),
+  /** The salt of a statement read's caller hash: 32 bytes as 64 hex characters (`openssl rand
+   *  -hex 32`). Unset, no statement read is recorded. REQUIRED on a production deployment. A
+   *  secret: masked by redact(). */
+  FUNNEL_SALT: z.string().optional(),
 
   // --- THE KLEROS PILOT (design 2026-10-22, section 5.9). All optional. The three pilot keys are
   // all set or all unset; each Kleros key belongs to one deployment, and the mode picks the key and
@@ -895,10 +1075,19 @@ export interface Config {
   platformPrivateKey: Hex;
   identityRegistry: Address;
   usdc: Address;
+  /** The full-product LegalManagerFactory; undefined = the full product is off (a Minimal-only
+   *  deployment, which runs the legal-body factory alone and never creates an entity). */
   factoryAddress?: Address;
   /** NoviController address; present => controller mode (see CONTROLLER_ADDRESS). The platform
-   *  manager identity is this contract and every role-gated manager call is relayed through it. */
+   *  manager identity is this contract and every role-gated manager call is relayed through it.
+   *  Requires at least one of `factoryAddress` and `legalBodyFactory`. */
   controllerAddress?: Address;
+  /** The hash of the transaction that created the controller; set whenever `controllerAddress` is.
+   *  Boot verifies, through `controllerDeployBlock`, that it created exactly the controller. */
+  controllerDeployTx?: Hex;
+  /** The block that holds `controllerDeployTx`; set whenever `controllerAddress` is. Boot finds the
+   *  transaction in this block, checks its receipt there, and starts the WILDCARD_ROLE ledger at it. */
+  controllerDeployBlock?: number;
   /** LegalBodyFactory address; undefined = the legal-body feature is off. */
   legalBodyFactory?: Address;
   /** The legal-body flow's settings (see LEGAL_BODY_FLOW_DEFAULTS). Optional in the TYPE only, for
@@ -911,6 +1100,8 @@ export interface Config {
     maxOrdersPerTenantPerDay: number;
     maxCreatesPerTenantPerDay: number;
     maxCreatesPerDay: number;
+    /** Seconds: how long after it was issued a signed adoption is still accepted. */
+    adoptionMaxAgeSeconds: number;
   };
   /** Milliseconds between two ticks of the legal-body sweeper. Optional in the TYPE only, like
    *  `legalBodyFlow`: loadConfig always sets it, and a reader falls back to
@@ -921,6 +1112,17 @@ export interface Config {
    *  wei where it is used. Optional in the TYPE only, like `legalBodyFlow`: loadConfig always sets
    *  it, and a reader falls back to "0". */
   legalBodyGasSeedUsdc?: string;
+  /** LEGAL_BODY_AGREEMENT_VERSION, trimmed; absent when unset or blank. */
+  legalBodyAgreementVersion?: string;
+  /**
+   * The funnel (`funnel:export`, design 6.14). `excludeTenants`: the accounts it never counts,
+   * checksummed (FUNNEL_EXCLUDE_TENANTS). `salt`: the salt of a statement read's caller hash, 64
+   * lower-case hex characters (FUNNEL_SALT); absent, no statement read is recorded, and a
+   * production deployment refuses to boot (`assertFunnelConfig`). Optional in the TYPE only, like
+   * `legalBodyFlow`: loadConfig always sets it, and a reader falls back to no exclusion and no
+   * salt.
+   */
+  funnel?: { excludeTenants: Address[]; salt: string | undefined };
   /** Explicit ENS apex target; absent => the platform signing key (today's behavior). */
   ensApexResolvesTo?: Address;
   guardianAddress?: Address;
@@ -1067,6 +1269,7 @@ export interface Config {
     dbPath: string;
     watchBeacons: Address[];
     watchFactories: Address[];
+    watchLegalBodyFactories: Address[];
   };
   /** doola formation provider credentials; present only when the API key AND the webhook secret
    *  are both set (all-or-nothing). Absent = this deployment forms nothing and every entity keeps
@@ -1095,10 +1298,21 @@ export interface Config {
      *  the TYPE only (loadConfig always sets it); a reader falls back to
      *  DEFAULT_BYO_MAX_OPEN_PER_TENANT. */
     byoMaxOpenPerTenant?: number;
+    /** FORMATION_FILING_WORKING_DAYS: what the formed door's waiting screen says a filing usually
+     *  takes. Optional in the TYPE only (loadConfig always sets it); a reader falls back to
+     *  DEFAULT_FORMATION_FILING_WORKING_DAYS. */
+    filingWorkingDays?: number;
+    /** FORMATION_MAX_TOTAL: how many formed legal-body companies the formed door takes in all, on
+     *  production only (`formedCapReached`). */
+    maxTotal: number;
+    /** FORMATION_REFUND_DAYS: how many days a refund owed on an abandoned company may wait before
+     *  the sweeper's CRITICAL `formation_refund_overdue` line. */
+    refundDays: number;
     /** Sandbox files with a labeled synthetic identity instead of a real natural person. */
     sandboxSyntheticPii: boolean;
     /**
-     * The SSN encryption keyring (§4.2), absent when no key is configured.
+     * The SSN encryption keyring (§4.2), absent when no key is configured, and on a sandbox doola
+     * box, which holds the key for the identity check's names only and never collects an SSN.
      *
      * It lives here, beside the policy knobs, because the design says so in as many words: "keys
      * land in `config/env.ts` (so does `FORMATION_PII_KEY`)". It is the PARSED keyring rather
@@ -1136,8 +1350,9 @@ export interface Config {
   };
   /**
    * The PII keyring, parsed ONCE from FORMATION_PII_KEY and FORMATION_PII_KEY_PREVIOUS; absent
-   * when no key is configured. `formation.pii` is this same object. The guardian identity record
-   * encrypts names under it, so it is not formation's alone.
+   * when no key is configured. `formation.pii` is this same object, except on a sandbox doola box
+   * (allowed the key only with the Stripe Identity block), where formation holds none. The
+   * guardian identity record encrypts names under it, so it is not formation's alone.
    */
   pii?: PiiKeyring;
   /** The guardian identity record's settings. */
@@ -1150,6 +1365,16 @@ export interface Config {
     /** The name fingerprint's secret, parsed ONCE from IDENTITY_NAME_HMAC_KEY (32 bytes); absent
      *  when it is not set, which the boot refuses whenever the PII key is set. */
     nameHmacKey?: Buffer;
+    /** IDENTITY_SESSION_DAYS: days a check session stays open without a result. */
+    sessionDays: number;
+    /** IDENTITY_SESSION_MAX_PER_DAY: check sessions one tenant may start in 24 hours. */
+    sessionMaxPerDay: number;
+    /** IDENTITY_ATTEMPTS_PER_SESSION: document or selfie attempts one session takes. */
+    attemptsPerSession: number;
+    /** IDENTITY_REDACT_AFTER_DAYS: days after a session's result it is redacted at Stripe. */
+    redactAfterDays: number;
+    /** IDENTITY_SYNC_EVERY_MS: milliseconds between two read-backs of the open sessions. */
+    syncEveryMs: number;
   };
   /**
    * The email system (trust-and-access PR 2a). Present only where PUBLIC_APP_URL is set; absent,
@@ -1157,6 +1382,21 @@ export interface Config {
    * rules.
    */
   email?: EmailConfig;
+  /**
+   * The automatic identity check (the Stripe Identity adapter): all-or-nothing over the key and
+   * the webhook secret; absent when neither is set. `mode` is read from the key's prefix
+   * and agrees with the deployment (a boot rule): `test` on a sandbox, `live` on production.
+   */
+  stripeIdentity?: {
+    key: Secret;
+    mode: "test" | "live";
+    webhookSecret: Secret;
+    /** During a webhook secret rotation only. */
+    webhookSecretPrevious?: Secret;
+  };
+  /** The person screen's provider: the OpenSanctions match API. Absent, `openSanctions` and all,
+   *  without OPENSANCTIONS_API_KEY. */
+  screening?: { openSanctions?: { apiKey: Secret; dataset: string; threshold: number } };
 }
 
 /**
@@ -1208,6 +1448,49 @@ function parseAddressList(raw: string | undefined, varName: string): Address[] {
 }
 
 /**
+ * FUNNEL_EXCLUDE_TENANTS -> the accounts the funnel never counts. Blank is none. Every entry must be
+ * an address in its EIP-55 checksummed spelling (`getAddress(entry) === entry`), so a typo in a
+ * founder's address refuses boot rather than silently counting the founder. The refusal names the
+ * entry by its place, never its value: a near-miss of an address is still an address, and boot
+ * errors reach the journal.
+ */
+function parseFunnelTenants(raw: string | undefined): Address[] {
+  if (!raw?.trim()) return [];
+  return raw.split(",").map((entry, i) => {
+    const s = entry.trim();
+    if (!isAddress(s, { strict: false }) || getAddress(s) !== s)
+      throw new Error(
+        `Invalid config: FUNNEL_EXCLUDE_TENANTS must be EIP-55 checksummed wallet addresses, comma-separated (entry ${i + 1} is not one)`,
+      );
+    return s as Address;
+  });
+}
+
+/** FUNNEL_SALT -> 64 lower-case hex characters, or undefined when blank. Never repeated. */
+function parseFunnelSalt(raw: string | undefined): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  if (!/^[0-9a-fA-F]{64}$/.test(trimmed))
+    throw new Error(
+      "Invalid config: FUNNEL_SALT must be 32 bytes written as 64 hex characters (generate one with: openssl rand -hex 32)",
+    );
+  return trimmed.toLowerCase();
+}
+
+/**
+ * A production deployment must hold FUNNEL_SALT: without it no statement read is recorded (an
+ * unsalted hash of a client's address would be the address to anyone who can enumerate them), and
+ * the funnel's last stage would read `not_available` on the one deployment it is for. A sandbox
+ * deployment boots without it.
+ */
+export function assertFunnelConfig(cfg: Pick<Config, "arcNetwork" | "funnel">): void {
+  if (legalBodyEnvironment(cfg) === "production" && cfg.funnel?.salt === undefined)
+    throw new Error(
+      "Invalid config: FUNNEL_SALT is required on a production deployment (ARC_NETWORK=mainnet): without it no statement read is recorded",
+    );
+}
+
+/**
  * "CUB,IRN,PRK" -> a set of ISO 3166-1 alpha-3 codes. THROWS on an entry that is not three
  * upper-case letters rather than skipping it or upper-casing it: this is a screening list, and a
  * typo that silently drops a country would let a check through that should have gone to review.
@@ -1223,6 +1506,17 @@ function parseCountryList(raw: string, varName: string): Set<string> {
       return s;
     }),
   );
+}
+
+/** Whether `value` is exactly an http or https origin: a scheme and a host, a port when it has
+ *  one, and nothing after it (no path, no query, no trailing slash). */
+function isExplicitOrigin(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (url.protocol === "https:" || url.protocol === "http:") && url.origin === value;
+  } catch {
+    return false;
+  }
 }
 
 /** The one definition of "this deployment can provision Turnkey vaults": core turnkey config plus
@@ -1469,6 +1763,15 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
         `Invalid config: ${name} is no longer read. Remove it; it is replaced by ${replacement}`,
       );
   }
+  // The identity check's sessions once named a dashboard verification flow. A session made from
+  // one goes back to the flow's own Return URL, never to the page the person started from, so the
+  // settings are now sent with each session (`DOCUMENT_CHECK`). An env file still naming a flow
+  // would read as if one were used: refused by name (a blank line is unset, as the other Stripe
+  // settings). The value is never echoed.
+  if (blankAsUnset(env.STRIPE_IDENTITY_FLOW_ID) !== undefined)
+    throw new Error(
+      "Invalid config: STRIPE_IDENTITY_FLOW_ID is no longer read. Remove it; it is replaced by the document settings the backend sends with each session (a dashboard flow's own Return URL would replace the site's return address)",
+    );
 
   // The explorer default is chains.ts's, so the chain facts stay in one place. viem types the
   // explorer as optional; a chain definition without one is refused rather than guessed.
@@ -1509,7 +1812,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 
   // The PII keyring (§4.2), PARSED once here, so a malformed key names its variable at boot
   // rather than throwing at the first filing. `cfg.pii` and `cfg.formation.pii` are this one
-  // object. `_PREVIOUS` alone is refused below: it would be a rotation with nothing to rotate to.
+  // object, except on a sandbox doola box (`formationPii` below). `_PREVIOUS` alone is refused
+  // below: it would be a rotation with nothing to rotate to.
   const pii = e.FORMATION_PII_KEY
     ? {
         current: parsePiiKey(e.FORMATION_PII_KEY, "FORMATION_PII_KEY"),
@@ -1518,6 +1822,28 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
           : undefined,
       }
     : undefined;
+  // Formation's copy of it, which seals and opens the SSN. A sandbox doola box never collects an
+  // SSN, and it holds the key only for the identity check's names (allowed with the Stripe block,
+  // below), so formation is handed none there: every SSN path on that box then refuses at its
+  // last line exactly as it does on a box with no key, and never seals or sends one.
+  const formationPii = doola && doola.environment !== "production" ? undefined : pii;
+
+  // The automatic identity check (Stripe Identity). All-or-nothing over the key and the webhook
+  // secret, refused below when half set; the PREVIOUS secret only exists during a
+  // rotation. The schema has already refused a key of any other shape, so the prefix is a mode.
+  const stripeIdentity =
+    e.STRIPE_IDENTITY_KEY && e.STRIPE_IDENTITY_WEBHOOK_SECRET
+      ? {
+          key: toSecret(e.STRIPE_IDENTITY_KEY),
+          mode: /^(?:sk|rk)_live_/.test(e.STRIPE_IDENTITY_KEY)
+            ? ("live" as const)
+            : ("test" as const),
+          webhookSecret: toSecret(e.STRIPE_IDENTITY_WEBHOOK_SECRET),
+          webhookSecretPrevious: e.STRIPE_IDENTITY_WEBHOOK_SECRET_PREVIOUS
+            ? toSecret(e.STRIPE_IDENTITY_WEBHOOK_SECRET_PREVIOUS)
+            : undefined,
+        }
+      : undefined;
 
   // The email system (PR 2a): absent unless PUBLIC_APP_URL is set. Its own rules, in its builder.
   const email = buildEmail(e, env);
@@ -1530,6 +1856,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     usdc: e.USDC_ADDRESS,
     factoryAddress: e.FACTORY_ADDRESS,
     controllerAddress: e.CONTROLLER_ADDRESS,
+    controllerDeployTx: e.CONTROLLER_DEPLOY_TX,
+    controllerDeployBlock: e.CONTROLLER_DEPLOY_BLOCK,
     legalBodyFactory: e.LEGAL_BODY_FACTORY_ADDRESS,
     legalBodyFlow: {
       amendmentDelaySeconds: e.LEGAL_BODY_AMENDMENT_DELAY_SECONDS,
@@ -1537,9 +1865,15 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       maxOrdersPerTenantPerDay: e.LEGAL_BODY_MAX_ORDERS_PER_TENANT_PER_DAY,
       maxCreatesPerTenantPerDay: e.LEGAL_BODY_MAX_CREATES_PER_TENANT_PER_DAY,
       maxCreatesPerDay: e.LEGAL_BODY_MAX_CREATES_PER_DAY,
+      adoptionMaxAgeSeconds: e.LEGAL_BODY_ADOPTION_MAX_AGE_SECONDS,
     },
     legalBodySweepIntervalMs: e.LEGAL_BODY_SWEEP_INTERVAL_MS,
     legalBodyGasSeedUsdc: e.LEGAL_BODY_GAS_SEED_USDC,
+    legalBodyAgreementVersion: e.LEGAL_BODY_AGREEMENT_VERSION,
+    funnel: {
+      excludeTenants: parseFunnelTenants(e.FUNNEL_EXCLUDE_TENANTS),
+      salt: parseFunnelSalt(e.FUNNEL_SALT),
+    },
     ensApexResolvesTo: e.ENS_APEX_RESOLVES_TO,
     guardianAddress: e.GUARDIAN_ADDRESS,
     operatorPrivateKey: e.OPERATOR_PRIVATE_KEY,
@@ -1695,6 +2029,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       dbPath: `${e.DATA_DIR}/monitor.db`,
       watchBeacons: parseAddressList(e.MONITOR_WATCH_BEACONS, "MONITOR_WATCH_BEACONS"),
       watchFactories: parseAddressList(e.MONITOR_WATCH_FACTORIES, "MONITOR_WATCH_FACTORIES"),
+      watchLegalBodyFactories: parseAddressList(
+        e.MONITOR_WATCH_LEGAL_BODY_FACTORIES,
+        "MONITOR_WATCH_LEGAL_BODY_FACTORIES",
+      ),
     },
     doola,
     arcNetwork: e.ARC_NETWORK,
@@ -1706,13 +2044,16 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       dailyCeiling: e.FORMATION_DAILY_CEILING,
       maxAgentsPerCompany: e.FORMATION_MAX_AGENTS_PER_COMPANY,
       byoMaxOpenPerTenant: e.BYO_MAX_OPEN_PER_TENANT,
+      filingWorkingDays: e.FORMATION_FILING_WORKING_DAYS,
+      maxTotal: e.FORMATION_MAX_TOTAL,
+      refundDays: e.FORMATION_REFUND_DAYS,
       sandboxSyntheticPii: boolWithDerivedDefault(
         e.FORMATION_SANDBOX_SYNTHETIC_PII,
         e.DOOLA_ENVIRONMENT === "sandbox",
         "FORMATION_SANDBOX_SYNTHETIC_PII",
       ),
-      // The keyring parsed above: the same object as `cfg.pii`.
-      pii,
+      // The keyring parsed above: the same object as `cfg.pii`, or none on a sandbox doola box.
+      pii: formationPii,
       payment: {
         // FALSE unless explicitly set — unlike `required`/`sandboxSyntheticPii`, nothing derives
         // it. Charging for something is a decision an operator makes in as many words.
@@ -1749,8 +2090,23 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       nameHmacKey: e.IDENTITY_NAME_HMAC_KEY
         ? parseNameHmacKey(e.IDENTITY_NAME_HMAC_KEY, "IDENTITY_NAME_HMAC_KEY")
         : undefined,
+      sessionDays: e.IDENTITY_SESSION_DAYS,
+      sessionMaxPerDay: e.IDENTITY_SESSION_MAX_PER_DAY,
+      attemptsPerSession: e.IDENTITY_ATTEMPTS_PER_SESSION,
+      redactAfterDays: e.IDENTITY_REDACT_AFTER_DAYS,
+      syncEveryMs: e.IDENTITY_SYNC_EVERY_MS,
     },
     email,
+    stripeIdentity,
+    screening: e.OPENSANCTIONS_API_KEY
+      ? {
+          openSanctions: {
+            apiKey: toSecret(e.OPENSANCTIONS_API_KEY),
+            dataset: e.OPENSANCTIONS_DATASET,
+            threshold: e.OPENSANCTIONS_THRESHOLD,
+          },
+        }
+      : undefined,
   };
 
   // Formation (design §2), Circle twin: a half-configured doola block must fail at boot, not at
@@ -2096,8 +2452,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       "Invalid config: FORMATION_PII_KEY_PREVIOUS is set but FORMATION_PII_KEY is missing — the previous key exists only to READ rows written before a rotation, and there is nothing to rotate to",
     );
   // The same key in both slots is not a rotation; it is a rotation somebody believes they have
-  // done. Refused, because the belief is the dangerous part.
-  if (cfg.formation.pii?.previous && cfg.formation.pii.previous.id === cfg.formation.pii.current.id)
+  // done. Refused, because the belief is the dangerous part. Read on `cfg.pii`, the keyring every
+  // deployment with the key holds (formation's copy is withheld on a sandbox doola box).
+  if (cfg.pii?.previous && cfg.pii.previous.id === cfg.pii.current.id)
     throw new Error(
       "Invalid config: FORMATION_PII_KEY and FORMATION_PII_KEY_PREVIOUS are the SAME key — that is not a rotation. Set _PREVIOUS to the key being retired, or unset it",
     );
@@ -2131,16 +2488,48 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       );
   }
 
-  // A sandbox deployment never sees a real SSN (§4.1 — the door refuses the field outright), so a
-  // key here is at best dead weight and at worst a production key pasted into a sandbox box's
-  // `.env`. Refused with the reason, not warned about.
+  // ── THE AUTOMATIC IDENTITY CHECK (the Stripe Identity adapter) ──────────────────────────────
+  //
+  // Six rules, in this order, all AFTER the mainnet block so a mainnet box missing its provider
+  // hears about that first. 1: the two Stripe settings come as a set (the doola twin): a half
+  // block would fail at the first session instead of at boot.
+  const stripeVars: Array<[string, string | undefined]> = [
+    ["STRIPE_IDENTITY_KEY", e.STRIPE_IDENTITY_KEY],
+    ["STRIPE_IDENTITY_WEBHOOK_SECRET", e.STRIPE_IDENTITY_WEBHOOK_SECRET],
+  ];
+  const stripeSet = stripeVars.filter(([, value]) => value).map(([name]) => name);
+  const stripeMissing = stripeVars.filter(([, value]) => !value).map(([name]) => name);
+  if (stripeSet.length > 0 && stripeMissing.length > 0)
+    throw new Error(
+      `Invalid config: ${stripeSet.join(" and ")} ${stripeSet.length === 1 ? "is" : "are"} set but ${stripeMissing.join(" and ")} ${stripeMissing.length === 1 ? "is" : "are"} missing (all-or-nothing)`,
+    );
+  // 2: the key's mode agrees with the deployment. A live check on a sandbox would verify real
+  // people on a box held to nothing; a test check on production would pass anyone.
+  if (cfg.stripeIdentity?.mode === "live" && legalBodyEnvironment(cfg) === "sandbox")
+    throw new Error(
+      "Invalid config: STRIPE_IDENTITY_KEY is a live key on a sandbox deployment: a sandbox runs the identity check in Stripe's test mode only (use an sk_test_ or rk_test_ key)",
+    );
+  if (cfg.stripeIdentity?.mode === "test" && legalBodyEnvironment(cfg) === "production")
+    throw new Error(
+      "Invalid config: STRIPE_IDENTITY_KEY is a test key on a production deployment (ARC_NETWORK=mainnet): a test-mode check says nothing about a real person (use an sk_live_ or rk_live_ key)",
+    );
+  // 3: the names of record are sealed under the PII keyring, so the check needs one.
+  if (cfg.stripeIdentity && !cfg.pii)
+    throw new Error(
+      "Invalid config: the Stripe Identity block requires FORMATION_PII_KEY: the identity check seals the names of record under it",
+    );
+  // 4: a sandbox deployment never sees a real SSN (§4.1, the door refuses the field outright), so
+  // a key here is at best dead weight and at worst a production key pasted into a sandbox box's
+  // `.env`. Refused with the reason, not warned about, UNLESS the Stripe block is set: the
+  // identity check then has names to seal. Formation is handed no keyring on that box
+  // (`formationPii` above), so the SSN stays refused there either way.
   //
   // AFTER the mainnet block, deliberately: a mainnet box pointed at doola sandbox is a much more
-  // fundamental misconfiguration than a stray key, and an operator must hear about THAT first —
+  // fundamental misconfiguration than a stray key, and an operator must hear about THAT first:
   // the same ordering rule the chain-id checks below follow.
-  if (cfg.formation.pii && cfg.doola && cfg.doola.environment !== "production")
+  if (cfg.pii && cfg.doola && cfg.doola.environment !== "production" && !cfg.stripeIdentity)
     throw new Error(
-      "Invalid config: FORMATION_PII_KEY is set with DOOLA_ENVIRONMENT=sandbox — a sandbox deployment refuses the SSN field outright and has nothing to encrypt (unset it, or set DOOLA_ENVIRONMENT=production if this box really files for real people)",
+      "Invalid config: FORMATION_PII_KEY is set with DOOLA_ENVIRONMENT=sandbox: a sandbox deployment refuses the SSN field outright and has nothing to encrypt (unset it, or set DOOLA_ENVIRONMENT=production if this box really files for real people) (or configure the identity check, which seals names under it)",
     );
   // A box with the PII key can hold identity records, and their duplicate check compares the
   // name's fingerprint under its own secret. AFTER the sandbox check above, deliberately: a PII
@@ -2148,6 +2537,22 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   if (cfg.pii && cfg.identity.nameHmacKey === undefined)
     throw new Error(
       "Invalid config: IDENTITY_NAME_HMAC_KEY is required with FORMATION_PII_KEY: the identity record's duplicate check uses it",
+    );
+  // 5: a production pass needs the sanctions and PEP search; without it no check could complete.
+  if (
+    cfg.stripeIdentity &&
+    legalBodyEnvironment(cfg) === "production" &&
+    !cfg.screening?.openSanctions
+  )
+    throw new Error(
+      "Invalid config: the Stripe Identity block on a production deployment (ARC_NETWORK=mainnet) requires OPENSANCTIONS_API_KEY: a production pass needs the sanctions search",
+    );
+  // 6: the check's return URL is `${WEB_ORIGIN}${path}`, so WEB_ORIGIN must be exactly a scheme
+  // and a host (a port when it has one), on any environment: '*', a path or a trailing slash
+  // would build a URL that leads nowhere, at the first session instead of at boot.
+  if (cfg.stripeIdentity && !isExplicitOrigin(cfg.webOrigin))
+    throw new Error(
+      "Invalid config: WEB_ORIGIN must be an explicit origin (scheme and host, not '*') when the Stripe Identity block is set: the identity check's return URL is built on it",
     );
 
   // ARC_NETWORK vs ARC_CHAIN_ID (design §2). Two knobs describe ONE network, and nothing else
@@ -2196,17 +2601,32 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     );
   }
 
-  // NoviController (design §5). Controller mode only makes sense against the NEW factory whose
-  // OWNER is the controller: the old factory is owned by the platform EOA, so relayed createEntity
-  // calls would revert OwnableUnauthorizedAccount at the first onboarding. We cannot verify
-  // `factory.owner() == controller` at boot (no chain I/O in loadConfig), so the enforceable form
-  // is: naming a controller obliges you to name its factory EXPLICITLY. FACTORY_ADDRESS has no
-  // schema default, so "explicitly set" is simply "present" — there is no inherited value to
-  // mistake for a deliberate one.
-  if (cfg.controllerAddress && !cfg.factoryAddress) {
+  // NoviController. A controller is only useful through a factory it OWNS: the
+  // full-product factory (FACTORY_ADDRESS) or the legal-body factory (LEGAL_BODY_FACTORY_ADDRESS).
+  // The old full-product factory is owned by the platform EOA, so relayed createEntity calls would
+  // revert OwnableUnauthorizedAccount at the first onboarding. We cannot verify ownership here (no
+  // chain I/O in loadConfig; boot does it), so the enforceable form is: naming a controller obliges
+  // you to name at least one of its factories EXPLICITLY. Neither variable has a schema default, so
+  // "explicitly set" is simply "present". A controller with the legal-body factory and no
+  // FACTORY_ADDRESS is the Minimal-only deployment: the full product is off, and boot checks the
+  // controller carries none of its grants.
+  if (cfg.controllerAddress && !cfg.factoryAddress && !cfg.legalBodyFactory) {
     throw new Error(
-      "Invalid config: CONTROLLER_ADDRESS is set but FACTORY_ADDRESS is missing — controller mode requires the factory whose owner is the controller to be named explicitly",
+      "Invalid config: CONTROLLER_ADDRESS is set but neither FACTORY_ADDRESS nor LEGAL_BODY_FACTORY_ADDRESS is — controller mode requires a factory whose owner is the controller to be named explicitly",
     );
+  }
+  // The deploy transaction and its block anchor the boot's WILDCARD_ROLE check: together they prove
+  // which contract the controller is and where its role history starts. Without them there is no
+  // first block to replay from, and a holder granted before any block we picked would go unseen.
+  if (cfg.controllerAddress) {
+    const missing = [
+      cfg.controllerDeployTx ? undefined : "CONTROLLER_DEPLOY_TX",
+      cfg.controllerDeployBlock ? undefined : "CONTROLLER_DEPLOY_BLOCK",
+    ].filter((name) => name !== undefined);
+    if (missing.length > 0)
+      throw new Error(
+        `Invalid config: CONTROLLER_ADDRESS is set but ${missing.join(" and ")} ${missing.length > 1 ? "are" : "is"} missing — boot proves nobody holds the controller's WILDCARD_ROLE by replaying its role history from the transaction that created it, found in its block`,
+      );
   }
   if (cfg.legalBodyFactory && !cfg.controllerAddress) {
     throw new Error(
@@ -2343,6 +2763,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     );
   }
 
+  // LAST, deliberately: a production deployment missing something more fundamental hears about
+  // that first.
+  assertFunnelConfig(cfg);
+
   return cfg;
 }
 
@@ -2451,8 +2875,8 @@ export function redact(cfg: Config): Record<string, unknown> {
         : undefined,
       pii: redactKeyring(cfg.formation?.pii),
     },
-    // The same keyring at the top level (`cfg.pii` is the object `formation.pii` points at), so
-    // the same rule: the ids survive, the key material never does.
+    // The same keyring at the top level (`cfg.pii` is the object `formation.pii` points at, where
+    // formation holds one), so the same rule: the ids survive, the key material never does.
     pii: redactKeyring(cfg.pii),
     // A `Set` serializes to `{}`: printed as a sorted array, so the boot log shows the list.
     // Guarded because test fixtures cast partial Config literals.
@@ -2471,6 +2895,32 @@ export function redact(cfg: Config): Record<string, unknown> {
       cfg.email?.provider === "resend"
         ? { ...cfg.email, apiKey: "REDACTED", webhookSecret: "REDACTED" }
         : cfg.email,
+    // The Stripe key and the webhook secrets are bearer credentials (a `Secret` already prints as
+    // "[redacted]"; masked here by name all the same). The mode is what an operator checks, and
+    // stays.
+    stripeIdentity: cfg.stripeIdentity
+      ? {
+          ...cfg.stripeIdentity,
+          key: "REDACTED",
+          webhookSecret: "REDACTED",
+          webhookSecretPrevious: cfg.stripeIdentity.webhookSecretPrevious ? "REDACTED" : undefined,
+        }
+      : undefined,
+    screening: cfg.screening
+      ? {
+          openSanctions: cfg.screening.openSanctions
+            ? { ...cfg.screening.openSanctions, apiKey: "REDACTED" }
+            : undefined,
+        }
+      : undefined,
+    // The salt is key material; the excluded accounts are the founders' wallets, which no log line
+    // names: how many there are is what an operator checks.
+    funnel: cfg.funnel
+      ? {
+          excludeTenants: cfg.funnel.excludeTenants.length,
+          salt: cfg.funnel.salt ? "REDACTED" : undefined,
+        }
+      : undefined,
     ens: cfg.ens ? { ...cfg.ens, signerKey: "REDACTED" } : undefined,
     world: cfg.world ? { ...cfg.world, rpSigningKey: "REDACTED" } : undefined,
     // The attestation key is key material, never a log line. Its address is public and stays.

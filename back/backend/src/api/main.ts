@@ -6,10 +6,13 @@ import { ArcAdapter } from "../adapters/arc/arcAdapter";
 import {
   CONTROLLER_GRANTED_SELECTORS,
   CONTROLLER_PINNED_SELECTORS,
+  LEGAL_BODY_CONTRACT_FACTS_PROVED,
   LEGAL_BODY_GRANTED_SELECTORS,
   assertControllerWiring,
   assertLegacyFactoryOwner,
+  assertLegalBodyContractFacts,
   assertLegalBodyFactoryWiring,
+  assertNoFullProductGrants,
 } from "../adapters/arc/bootVerify";
 import {
   managerAccount,
@@ -20,7 +23,9 @@ import {
   walletClientForKey,
 } from "../adapters/arc/clients";
 import { LegalBodyChain } from "../adapters/arc/legalBodyChain";
+import { SafePotChain, assertPotContracts } from "../adapters/arc/safePotChain";
 import { readUsdcDomain } from "../adapters/arc/usdcToken";
+import { assertNoWildcardHolder, wildcardLedgerLogLine } from "../adapters/arc/wildcardLedger";
 import { withCircleRateLimit } from "../adapters/circle/circleRateLimit";
 import {
   activateCircleSca,
@@ -55,19 +60,33 @@ import { resolveFormationDeployment } from "../formation";
 import { createCompany } from "../formation/company";
 import { newChainHeadCache } from "../formation/payment";
 import { formationSummary } from "../formation/status";
+import { foundingFromEnv, foundingLimiter } from "../founding/config";
 import { HederaMirror } from "../hedera/mirror";
-import type { IdentityDeps } from "../identity/state";
+import { identityCheckBootLine, identityWiringOf } from "../identity/wiring";
 import { buildJobDeps } from "../jobs/composition";
+import type { CharterRecordDeps } from "../legalBody/charterRecord";
 import { expireStaleCustomerCompanies } from "../legalBody/customerCompany";
 import { expireEvidenceBytes } from "../legalBody/evidence";
 import type { GasSeedDeps } from "../legalBody/gasSeed";
+import type { LegalBodyPotDeps } from "../legalBody/pot";
+import { startPotContractsGate } from "../legalBody/potOffer";
+import { potAddresses } from "../legalBody/safePot";
 import type { LegalBodyStatementDeps } from "../legalBody/statements";
 import {
   HOUSEKEEPING_BATCH,
   LEGAL_BODY_SWEEP_MAX_PER_TICK,
   LegalBodySweeper,
 } from "../legalBody/sweeper";
-import { STATEMENT_OF_AUTHORITY } from "../legalBody/texts/statementOfAuthority";
+import {
+  PRODUCTION_NEEDS_BUILT,
+  adoptionRuleOfVersion,
+  assertContractFactsProvable,
+  assertProductionNeedsBuilt,
+  assertSetUsable,
+  declarationAccepted,
+  legalTextsOf,
+} from "../legalBody/texts/sets";
+import type { LegalBodyTreasuryDeps } from "../legalBody/treasury";
 import { opsLog } from "../observability/opsLog";
 import { AGENT_BOOK_CAIP2, createAgentBookReader } from "../payments/agentBookReader";
 import { buildEntityPaymentService } from "../payments/entityPayment";
@@ -83,6 +102,8 @@ import { SqliteAgentRunStore } from "../persistence/agentRunStore";
 import { SqliteApiKeyStore } from "../persistence/apiKeyStore";
 import { SqliteBridgeLegRepository } from "../persistence/bridgeLegRepository";
 import { SqliteChallengeStore } from "../persistence/challengeStore";
+import { SqliteCharterGrantRepository } from "../persistence/charterGrantRepository";
+import { SqliteCharterPublicationRepository } from "../persistence/charterPublicationRepository";
 import { SqliteCompanyCheckRepository } from "../persistence/companyCheckRepository";
 import { SqliteCompanyDeclarationRepository } from "../persistence/companyDeclarationRepository";
 import { SqliteCompanyRepository } from "../persistence/companyRepository";
@@ -94,16 +115,21 @@ import { SqliteEntityRepository } from "../persistence/entityRepository";
 import { SqliteFormationPartyRepository } from "../persistence/formationPartyRepository";
 import { SqliteFormationPaymentRepository } from "../persistence/formationPaymentRepository";
 import { SqliteFormationRepository } from "../persistence/formationRepository";
-import { SqliteIdentityRepository } from "../persistence/identityRepository";
+import { SqliteLegalBodyAdoptionRepository } from "../persistence/legalBodyAdoptionRepository";
+import { SqliteLegalBodyPotRepository } from "../persistence/legalBodyPotRepository";
 import { SqliteLegalBodyRepository } from "../persistence/legalBodyRepository";
 import { SqliteLegalBodyStatementRepository } from "../persistence/legalBodyStatementRepository";
+import { SqliteLegalBodyTreasuryRepository } from "../persistence/legalBodyTreasuryRepository";
 import { SqliteLinkCodeStore } from "../persistence/linkCodeStore";
 import { SqliteOaAnchorRepository } from "../persistence/oaAnchorRepository";
 import { SqlitePasskeyStore } from "../persistence/passkeyStore";
 import { SqlitePaymentIdempotencyStore } from "../persistence/paymentIdempotencyStore";
 import { SqliteScheduledJobRunRepository } from "../persistence/scheduledJobRunRepository";
+import { SqliteStatementReadRepository } from "../persistence/statementReadRepository";
+import { SqliteTenantFirstSeenRepository } from "../persistence/tenantFirstSeenRepository";
 import {
   assertCircleCoverage,
+  assertFullProductCoverage,
   assertPaymentAddressSeparation,
   assertTurnkeyCoverage,
   backfillPocketAddresses,
@@ -116,7 +142,7 @@ import { buildScheduledJobs } from "../scheduler/jobs";
 import { Scheduler } from "../scheduler/scheduler";
 import { externalRecordDeps } from "../trackRecord/sources";
 import type { Address } from "../types";
-import { TaskTracker } from "../util/taskTracker";
+import { TaskTracker, settledAll } from "../util/taskTracker";
 import { reconcileAgentBook } from "../workflow/agentBookReconcile";
 import { processDoolaEvent } from "../workflow/formationProcessor";
 import { FormationSweeper } from "../workflow/formationSweeper";
@@ -127,6 +153,7 @@ import { buildApiApp } from "./app";
 import { ApiError } from "./errors";
 import { TokenBucket } from "./routes/agentBook";
 import { bucketsByKey } from "./routes/legalBodyOrders";
+import { StatementReadLines } from "./routes/legalBodyStatements";
 import type { PilotCaseDeps } from "./routes/pilotCases";
 import { buildWorldIdDeps } from "./routes/worldId";
 import { buildX402DemoDeps } from "./routes/x402Demo";
@@ -134,7 +161,27 @@ import { installShutdownHandlers, shouldInstallSignalHandlers } from "./shutdown
 
 async function main() {
   const cfg = loadConfig();
-  if (!cfg.factoryAddress) throw new Error("FACTORY_ADDRESS is required to run the API server");
+  /**
+   * The pair of legal texts this deployment serves, chosen once here by the setting
+   * LEGAL_BODY_AGREEMENT_VERSION: the order doors and the formed door read its agreement, the
+   * customer company doors its declaration, and the config answer the status of both. A name that
+   * is not a selectable version, a pair no order can be placed on, a pair a production deployment
+   * cannot serve yet, or a pair whose contract facts have no legal-body factory to be proved
+   * against stops the boot before the database is opened.
+   */
+  const legalTexts = legalTextsOf(cfg.legalBodyAgreementVersion);
+  assertSetUsable(legalTexts);
+  assertProductionNeedsBuilt(legalTexts, legalBodyEnvironment(cfg), PRODUCTION_NEEDS_BUILT);
+  assertContractFactsProvable(legalTexts, cfg.legalBodyFactory);
+  console.log(
+    `[boot] legal texts: agreement ${legalTexts.agreement.text.version} (${legalTexts.agreement.text.status}), declaration ${legalTexts.declaration.version} (${legalTexts.declaration.status})`,
+  );
+  // A full-product factory, a legal-body factory, or both. With only the legal-body factory this is
+  // a Minimal-only deployment: the full product is off and the adapter refuses to create entities.
+  if (!cfg.factoryAddress && !cfg.legalBodyFactory)
+    throw new Error(
+      "at least one of FACTORY_ADDRESS or LEGAL_BODY_FACTORY_ADDRESS is required to run the API server",
+    );
   // Turnkey is now per-deployment (mirror of circle): a deployment shipping no TURNKEY_* is
   // turnkey-less by construction — the circle-only mainnet shape. The DB-coverage assert below
   // still refuses to boot if turnkey-custody agents exist that this deployment can't serve.
@@ -150,6 +197,7 @@ async function main() {
   // so read paths can stop deriving from the master seed (spec audit items 1 + 7).
   assertCircleCoverage(db, cfg.circle);
   assertTurnkeyCoverage(db, turnkeyServiceable);
+  assertFullProductCoverage(db, cfg.factoryAddress);
   if (cfg.pocketMasterSeed) backfillPocketAddresses(db, cfg.pocketMasterSeed);
   // ...and, AFTER the pocket backfill so every derived address is a row this can see: the DB half
   // of the payment-address separation invariants (2026-08-26 §6.6, B1 gate A2). env.ts checks the
@@ -195,29 +243,51 @@ async function main() {
   // verification below and by the ENS apex fallback further down.
   const executor = managerAccount(cfg);
   const publicClient = publicClientFor(cfg);
-  const factoryAddress = cfg.factoryAddress as Address;
+  const factoryAddress = cfg.factoryAddress;
 
   // Boot-time on-chain verification (design §5). loadConfig can only check the env against itself;
   // these are the relational facts that live on the chain, and every one of them otherwise fails at
   // the first onboarding instead of at boot. See adapters/arc/bootVerify.ts.
   if (cfg.controllerAddress) {
-    await assertControllerWiring(publicClient, {
+    if (factoryAddress) {
+      await assertControllerWiring(publicClient, {
+        controller: cfg.controllerAddress,
+        factory: factoryAddress,
+        identityRegistry: cfg.identityRegistry,
+        executor: executor.address,
+      });
+      console.log(
+        `[boot] controller wiring verified on-chain: factory owner, ${CONTROLLER_GRANTED_SELECTORS.length} executor grants, ${CONTROLLER_PINNED_SELECTORS.length} registry pins`,
+      );
+    } else {
+      await assertNoFullProductGrants(publicClient, {
+        controller: cfg.controllerAddress,
+        executor: executor.address,
+      });
+      console.log(
+        `[boot] Minimal-only controller verified on-chain: none of the ${CONTROLLER_GRANTED_SELECTORS.length} full-product executor grants, none of the ${CONTROLLER_PINNED_SELECTORS.length} registry pins`,
+      );
+    }
+    const ledger = await assertNoWildcardHolder(publicClient, db, {
       controller: cfg.controllerAddress,
-      factory: factoryAddress,
-      identityRegistry: cfg.identityRegistry,
+      chainId: cfg.chainId,
+      deployTx: cfg.controllerDeployTx,
+      deployBlock: cfg.controllerDeployBlock,
       executor: executor.address,
     });
-    console.log(
-      `[boot] controller wiring verified on-chain: factory owner, ${CONTROLLER_GRANTED_SELECTORS.length} executor grants, ${CONTROLLER_PINNED_SELECTORS.length} registry pins`,
-    );
-  } else {
+    console.log(wildcardLedgerLogLine(ledger));
+  } else if (factoryAddress) {
     await assertLegacyFactoryOwner(publicClient, {
       factory: factoryAddress,
       signer: executor.address,
     });
   }
+  // The legal-body factory's kind as the start check proved it: a number of versions, `null` for a
+  // factory of fixed copies, or unset when no legal-body factory is wired. The public statement
+  // states each body's code from it for as long as this process runs.
+  let legalBodyFactoryVersionCount: bigint | null | undefined;
   if (cfg.legalBodyFactory && cfg.controllerAddress) {
-    await assertLegalBodyFactoryWiring(publicClient, {
+    const { versionCount } = await assertLegalBodyFactoryWiring(publicClient, {
       factory: cfg.legalBodyFactory,
       controller: cfg.controllerAddress,
       identityRegistry: cfg.identityRegistry,
@@ -225,8 +295,30 @@ async function main() {
       chainId: cfg.chainId,
     });
     console.log(
-      `[boot] legal-body factory wiring verified on-chain: owner, registry, typed-data domain on chain ${cfg.chainId}, ${LEGAL_BODY_GRANTED_SELECTORS.length} pinned executor grants`,
+      `[boot] legal-body factory wiring verified on-chain: owner, registry, typed-data domain on chain ${cfg.chainId}, ${LEGAL_BODY_GRANTED_SELECTORS.length} pinned executor grants${
+        versionCount === null
+          ? ", a factory with no list of versions: its legal bodies are fixed copies"
+          : `, ${versionCount} version(s) of the legal body's code listed, the 2 release selectors pinned and not granted to the executor`
+      }`,
     );
+    legalBodyFactoryVersionCount = versionCount;
+    if (legalTexts.contractFacts !== null) {
+      await assertLegalBodyContractFacts(publicClient, {
+        factory: cfg.legalBodyFactory,
+        facts: legalTexts.contractFacts,
+        agreementVersion: legalTexts.agreement.text.version,
+      });
+      console.log(
+        `[boot] legal-body contract facts verified on-chain for agreement ${legalTexts.agreement.text.version}: ${LEGAL_BODY_CONTRACT_FACTS_PROVED[legalTexts.contractFacts]}`,
+      );
+      // The agreement describes the version a legal body is created on, and a legal body is still
+      // created on the first whatever has been published since. So a longer list does not stop
+      // the start: it is said, because the text served was read against the first version only.
+      if (versionCount !== null && versionCount > 1n)
+        console.warn(
+          `[boot] WARNING: the legal-body factory lists ${versionCount} versions of the legal body's code, and agreement ${legalTexts.agreement.text.version} describes the first. A legal body is still created on the first version. Read the agreement against each later version before a guardian is offered an upgrade to it.`,
+        );
+    }
   }
 
   const arc = new ArcAdapter({
@@ -258,7 +350,7 @@ async function main() {
   const platformManagerAddress = platformManagerAddressOf(cfg);
   if (cfg.controllerAddress)
     console.warn(
-      `⚠ NoviController mode: manager identity = ${platformManagerAddress}, executor (signing key) = ${executor.address}, factory = ${factoryAddress}`,
+      `⚠ NoviController mode: manager identity = ${platformManagerAddress}, executor (signing key) = ${executor.address}, factory = ${factoryAddress ?? "none (Minimal only)"}`,
     );
 
   // The ONE resolver for the question "is this address a Novi legal body whose standing is
@@ -443,18 +535,23 @@ async function main() {
       `⚠ Identity attestation step-up ENABLED (action ${worldId.cfg.attestAction}, min age ${worldId.attestMinAge})`,
     );
   // The guardian identity record: World ID proves one real person; the identity check says who.
-  // Built wherever the PII key is set, since the names of record are encrypted under it. The
-  // testnet box has no PII key, because its doola block is in sandbox and a sandbox block refuses
-  // one (`config/env.ts`): it has no identity record, its `/world-id/me` answers the block with
-  // state `none`, and its doors are sandbox, where the check is skipped.
-  const identity: IdentityDeps | undefined = cfg.pii
-    ? {
-        repo: new SqliteIdentityRepository(db),
-        pii: cfg.pii,
-        reverifyYears: cfg.identity.reverifyYears,
-        blockedCountries: cfg.identity.blockedCountries,
-      }
-    : undefined;
+  // Built wherever the PII key is set, since the names of record are encrypted under it. A box
+  // whose doola block is in sandbox may hold the key only with the Stripe Identity block
+  // (`config/env.ts`); the testnet box has neither today, so it has no record, its `/world-id/me`
+  // answers the block with state `none`, and its sandbox doors skip the check.
+  //
+  // With the Stripe block, the automatic identity check and its webhook are built with the record
+  // (`identity/wiring.ts`): offered on a sandbox, where the gate stays skipped; required on
+  // production. The webhook's reads run on their own tracker, drained on SIGTERM with doola's.
+  const identityTasks = new TaskTracker("identity_webhook_task");
+  const { identity, identityCheck, stripeIdentity } = identityWiringOf(
+    cfg,
+    db,
+    worldId,
+    identityTasks,
+  );
+  const identityLine = identityCheckBootLine(cfg);
+  if (identityLine) console.warn(identityLine);
   // The email system: built only where `cfg.email` is, which is only where PUBLIC_APP_URL is set.
   // The testnet box sets none of the email settings, so it builds no sender, no outbox and no
   // delivery job, and sends nothing. Every email is enqueued to the outbox and sent by the
@@ -585,10 +682,20 @@ async function main() {
         sandboxSyntheticPii: formationCfg.sandboxSyntheticPii,
         maxPerTenant: formationCfg.maxPerTenant,
         dailyCeiling: formationCfg.dailyCeiling,
+        // FORMATION_MAX_TOTAL, the formed door's total cap on production. The config's formed
+        // door reads it from here too (`formation.companyDeps`), so the two cannot differ.
+        maxTotal: formationCfg.maxTotal,
         // The SSN keyring (§4.2). Absent everywhere except production doola, where it is a boot
         // invariant — and its absence makes the door REFUSE the field, never store it in clear.
         pii: formationCfg.pii,
         world: worldId,
+        // The formed door's gates (`createCompany` step 0): the guardian identity record built
+        // above, and the network's environment, which with doola's pin decides the door's own
+        // (`formedDoorEnvironment`). No `invites` until PR 2b: a production formed door refuses.
+        identity,
+        legalBodyEnvironment: legalBodyEnvironment(cfg),
+        // The formed door's draft gate reads the agreement of the pair the order doors serve.
+        legalTexts,
         // With payment on, `createCompany` lands the company `draft` and writes its quote in the
         // same transaction. Absent = the beta shape, where every company lands `ready`.
         payment: formationPayment,
@@ -632,15 +739,27 @@ async function main() {
           identityRegistry: cfg.identityRegistry,
           maxHeadAgeSeconds: 120,
           multicall3: MULTICALL3_BY_CHAIN[cfg.chainId],
+          factoryListsVersions:
+            legalBodyFactoryVersionCount === undefined
+              ? undefined
+              : legalBodyFactoryVersionCount !== null,
         })
       : undefined;
   const legalBodyOrders =
     legalBodies && cfg.legalBodyFactory && legalBodyChain
       ? {
           repo: legalBodies,
+          // The guardians' adoptions of their orders' agreements: the link doors require one.
+          adoptions: new SqliteLegalBodyAdoptionRepository(db),
+          // The grants of orders on the Charter, over the same handle the order's transaction
+          // writes through, so a grant is written in that transaction.
+          grants: new SqliteCharterGrantRepository(db),
           companies,
           declarations: companyDeclarations,
           checks: companyChecks,
+          // The steps the attestation reads too: a formed company is eligible once its filing is
+          // confirmed.
+          formationSteps: (companyId: string) => formationRequests.stepsOf(companyId),
           world: worldId,
           // The guardian identity record built above: on production an order requires a verified
           // one, as the declared door does; a sandbox never reads it.
@@ -650,12 +769,14 @@ async function main() {
           docStore,
           deployment: { chainId: cfg.chainId, factory: cfg.legalBodyFactory },
           identityRegistry: cfg.identityRegistry,
+          texts: legalTexts,
           environment: legalBodyEnvironment(cfg),
           amendmentDelaySeconds: legalBodyFlow.amendmentDelaySeconds,
           maxOpenPerTenant: legalBodyFlow.maxOpenPerTenant,
           maxOrdersPerTenantPerDay: legalBodyFlow.maxOrdersPerTenantPerDay,
           maxCreatesPerTenantPerDay: legalBodyFlow.maxCreatesPerTenantPerDay,
           maxCreatesPerDay: legalBodyFlow.maxCreatesPerDay,
+          adoptionMaxAgeSeconds: legalBodyFlow.adoptionMaxAgeSeconds,
           doorBudget: new TokenBucket(20, 1),
           tenantBucket: bucketsByKey(5, 1 / 10),
           identityBucket: bucketsByKey(3, 1 / 20),
@@ -691,6 +812,62 @@ async function main() {
     : undefined;
 
   /**
+   * THE TREASURY OF RECORD's dependencies, wherever the order doors' are: the record, over the db
+   * handle the legal-body store writes through (a declaration and its event are one transaction of
+   * that store), and the registry a declaration is checked against, read through this process's
+   * `ArcAdapter`: `getAgentWallet` on `cfg.identityRegistry`, the registry the statements read. The
+   * public lookups read the same record for the block they serve beside a statement.
+   */
+  const legalBodyTreasury: LegalBodyTreasuryDeps | undefined = legalBodyOrders
+    ? { repo: new SqliteLegalBodyTreasuryRepository(db), registry: arc }
+    : undefined;
+
+  /**
+   * THE COMPANY'S POT, wherever the order doors are and this chain has the pot's table (Arc
+   * mainnet and testnet). Its doors are mounted at boot, and answer only once this process has
+   * verified the code of the seven contracts the pot is built from: the start-up check is STARTED
+   * here and never awaited (Rulings R1 and R11), so the server boots and runs in every outcome of
+   * it. Its flag (`potGate.offered`) decides both `/config.legalBodies.pot` and whether the doors
+   * answer. A check that could not read the node is tried again once a minute; a mismatch leaves
+   * the pot off until a restart; the reason is in the boot log only.
+   *
+   * The notes are written over the db handle the legal-body store writes through (a note and its
+   * event are one transaction of that store); the agent's key is read from the registry through
+   * this process's `ArcAdapter` (`getAgentWallet` on `cfg.identityRegistry`, as the treasury of
+   * record reads it); the code of a noted address through the public client; the grant that caps
+   * the ceiling from the orders' grants and the agreements' store.
+   */
+  const potTable = potAddresses(cfg.chainId);
+  const potGate =
+    legalBodyOrders && potTable
+      ? startPotContractsGate({
+          check: () => assertPotContracts(publicClient, potTable),
+          chainId: cfg.chainId,
+        })
+      : undefined;
+  const legalBodyPot: LegalBodyPotDeps | undefined =
+    legalBodyOrders && potTable && potGate
+      ? {
+          repo: new SqliteLegalBodyPotRepository(db),
+          registry: arc,
+          bodies: legalBodyOrders.repo,
+          chain: new SafePotChain({ publicClient, addresses: potTable }),
+          chainId: cfg.chainId,
+          now: Date.now,
+          grants: legalBodyOrders.grants,
+          docStore,
+          offered: potGate.offered,
+        }
+      : undefined;
+
+  // Whether a company stands behind an open legal body created on this chain by `factory`, and by
+  // no other: read for a sandbox company's abandon only. A missing store keeps every company, as
+  // `hasOpenLegalBody` below does.
+  const hasOpenLegalBodyOn = (factory: Address) => (companyId: string) =>
+    legalBodies === undefined ||
+    legalBodies.hasOpenForCompanyOn({ chainId: cfg.chainId, factory }, companyId, Date.now());
+
+  /**
    * The CUSTOMER COMPANY doors' dependencies (declare an existing Wyoming LLC, abandon it, upload
    * its evidence), built ONCE and only where `customerDoorsEnabled`: the legal-body factory is set
    * and, on a production deployment, the deployment charges, so a body could never read `active`
@@ -717,7 +894,10 @@ async function main() {
           // The guardian identity record built above: on production the doors require a verified
           // one and write the declarant's name from it; a sandbox never reads it.
           identity,
-          text: STATEMENT_OF_AUTHORITY,
+          text: legalTexts.declaration,
+          // What the adoption of the agreement served asks of the company, said with the statement
+          // to sign: null where its adoption asks nothing in words.
+          adoptionRule: adoptionRuleOfVersion(legalTexts.agreement.text.version),
           maxOpenPerTenant: cfg.formation?.byoMaxOpenPerTenant ?? DEFAULT_BYO_MAX_OPEN_PER_TENANT,
           // The switch of the payment config built above: charging, a new company lands `draft`.
           paymentRequired: formationPayment.required,
@@ -726,6 +906,8 @@ async function main() {
           // would read as standing behind one, which only keeps it from being abandoned.
           hasOpenLegalBody: (companyId: string) =>
             legalBodies === undefined || legalBodies.hasOpenForCompany(companyId, Date.now()),
+          // The same, counting only the open legal bodies the factory above created.
+          hasOpenLegalBodyHere: hasOpenLegalBodyOn(cfg.legalBodyFactory),
           transaction: <T>(fn: () => T) => repo.transaction(fn),
           // The evidence uploads, through the index and the file store the document routes read.
           documents: formationDocuments,
@@ -830,6 +1012,9 @@ async function main() {
     customerFacts: {
       declarations: companyDeclarations,
       checks: companyChecks,
+      // The rule of the pair served, so a view says whether a declaration takes an order here.
+      declarationAccepted: (wordingVersion: string) =>
+        declarationAccepted(legalTexts, wordingVersion),
       // The one fact that is NOT wired whatever the configuration: whether one of the company's
       // legal bodies is linked, which the payment doors require before they quote or settle a
       // customer company. Only where the legal-body feature is on; absent, they never do.
@@ -865,6 +1050,11 @@ async function main() {
             transaction: <T>(fn: () => T) => repo.transaction(fn),
           }
         : undefined,
+    // The refund-overdue leg (F-A-2a): FORMATION_REFUND_DAYS, and the payment repository wired
+    // whether or not this deployment charges now, since a refund is owed on a payment already
+    // taken.
+    refundDays: formationCfg.refundDays,
+    payments: formationPayments,
     intervalMs: cfg.formation?.sweepMs ?? 60_000,
     // The anchor sub-saga (design §7). The SAME `anchors` repo the saga writes the v1 row with
     // and the SAME `arc` adapter the saga mints through — a second adapter would be a second
@@ -913,13 +1103,14 @@ async function main() {
 
   /**
    * THE IN-PROCESS SCHEDULER (src/scheduler): named periodic jobs, run inside this process so the
-   * box needs no cron line. Built only when the deployment registers at least one job; the
-   * identity sweep is registered only where the PII key is set, and the email delivery only where
-   * the email system is (handed the one built above), so the testnet box, which has neither,
+   * box needs no cron line. Built only when the deployment registers at least one job: the
+   * identity sweep where the PII key is set, the identity check's session sync where the Stripe
+   * block is set (with the session service built above), and the email delivery where the email
+   * system is (handed the one built above). A box with none of them, as the testnet box today,
    * starts none. Each job's last run is kept in `scheduled_job_runs`, so the count of failures in
    * a row survives a restart.
    */
-  const scheduledJobs = buildScheduledJobs(db, cfg, email);
+  const scheduledJobs = buildScheduledJobs(db, cfg, { identitySessions: identityCheck, email });
   const scheduler =
     scheduledJobs.length > 0
       ? new Scheduler({ runs: new SqliteScheduledJobRunRepository(db) })
@@ -1108,6 +1299,8 @@ async function main() {
           companies,
           checks: companyChecks,
           declarations: companyDeclarations,
+          // The order doors' reader: whether the State filed a company Novi formed, and its EIN.
+          formationSteps: (companyId: string) => formationRequests.stepsOf(companyId),
           world: worldId,
           // The guardian identity record built above: on production the lookup by agent states,
           // unsigned, whether it is verified; a sandbox never reads it.
@@ -1128,6 +1321,22 @@ async function main() {
       : undefined;
 
   /**
+   * THE CHARTER IN THE PUBLIC RECORD's dependencies, wherever the statement's are: the statement's
+   * own legal-body store, the grants of orders on the Charter and the first publications of a
+   * Charter, both over the db handle that store writes through, and the file store every agreement
+   * is in. The two public lookups read it for the `charter` block they serve beside a statement,
+   * and the Charter's text route reads it for the text.
+   */
+  const legalBodyCharter: CharterRecordDeps | undefined = legalBodyStatements
+    ? {
+        bodies: legalBodyStatements.repo,
+        grants: new SqliteCharterGrantRepository(db),
+        publications: new SqliteCharterPublicationRepository(db),
+        docStore,
+      }
+    : undefined;
+
+  /**
    * The dispute pilot's cases, public and read only (`GET /pilot/cases`), only on a box with the
    * pilot block or the Kleros block: elsewhere there is no pilot and both routes are a 404. The
    * table is read through the pilot's own repository (the API never writes it), and the stored
@@ -1146,9 +1355,26 @@ async function main() {
         }
       : undefined;
 
+  // The statement reads' once-a-minute ops lines: built here so the shutdown below prints what
+  // they still hold.
+  const statementReadLines = cfg.funnel?.salt ? new StatementReadLines() : undefined;
+  const foundingEnv = foundingFromEnv(process.env);
+
   const app = buildApiApp({
     webOrigin: cfg.webOrigin,
     nonceStore,
+    // The funnel's first stage: every box records an account's first sign-in.
+    tenantFirstSeen: new SqliteTenantFirstSeenRepository(db),
+    // The funnel's last stage, only where FUNNEL_SALT is set: without the salt no statement read
+    // is recorded (a production box cannot boot without it, `assertFunnelConfig`). The boot time
+    // is kept as the day reads are recorded since, so the weeks before a first read print 0.
+    statementReads: cfg.funnel?.salt
+      ? {
+          repo: new SqliteStatementReadRepository(db, { bootedAt: Date.now() }),
+          salt: cfg.funnel.salt,
+          lines: statementReadLines,
+        }
+      : undefined,
     siweDomain: cfg.siweDomain,
     chainId: cfg.chainId,
     identityRegistry: cfg.identityRegistry,
@@ -1162,6 +1388,9 @@ async function main() {
     ensApexAddress: getAddress(cfg.ensApexResolvesTo ?? executor.address),
     walletProviderDefault: cfg.walletProviderDefault,
     circleCustodyAvailable: Boolean(provisionCircle),
+    // Minimal-only when FACTORY_ADDRESS is unset: the onboard doors refuse, and onboard_agent is
+    // not advertised over MCP.
+    fullProductAvailable: Boolean(cfg.factoryAddress),
     // One predicate shared with the env.ts boot invariant (canProvisionTurnkey) — the advertised
     // availability and what provisioning actually needs can never drift apart. A deployment that
     // ships no TURNKEY_* is turnkey-less by construction — the mainnet circle-only shape.
@@ -1198,6 +1427,8 @@ async function main() {
             // The submitter. Present only where the box CHARGES, so a deployment that has
             // stopped can still read its payments while having no settle path wired at all.
             paymentExecutor: formationPayment.required ? formationExecutor : undefined,
+            // What the formed door's waiting screen says a filing usually takes.
+            filingWorkingDays: formationCfg.filingWorkingDays,
           }
         : undefined,
     // The view dependencies, as ONE object shared with the MCP surface below (C8).
@@ -1210,6 +1441,14 @@ async function main() {
     legalBodyGasSeed,
     // The public statement, where the feature is on and the attestation key is set.
     legalBodyStatements,
+    // The treasury of record: its door beside the order doors, its record read by the lookups.
+    legalBodyTreasury,
+    // The company's pot: its two doors beside the order doors, answering once its contracts are
+    // verified.
+    legalBodyPot,
+    // The Charter in the public record, where the statement is: read by the two lookups and the
+    // Charter's text route.
+    legalBodyCharter,
     // The inbound receiver (design §6). Present only with credentials: a box that cannot verify a
     // signature has no business owning the URL.
     doola:
@@ -1263,6 +1502,10 @@ async function main() {
     worldId,
     identity,
     email,
+    // The automatic identity check and its webhook, where the Stripe block is set: the check's
+    // record is `identity` above, and the two name one environment (the app's build refuses two).
+    identityCheck,
+    stripeIdentity,
     agentBook,
     /**
      * The public legal-body lookup, `GET /legal-bodies/:address` (design 2026-09-10 D3).
@@ -1307,6 +1550,7 @@ async function main() {
     standingExposure,
     // The pilot's cases, where the pilot or the Kleros block is set.
     pilotCases,
+    founding: { ...foundingEnv, db, take: foundingLimiter() },
   });
 
   const port = Number(process.env.PORT ?? 8789);
@@ -1387,9 +1631,13 @@ async function main() {
       sweepers: [
         ...(legalBodySweeper ? [legalBodySweeper] : []),
         ...(scheduler ? [scheduler] : []),
+        // The pot check's retry, which never holds the process open, stops with them.
+        ...(potGate ? [potGate] : []),
       ],
-      tasks: doolaTasks,
+      // Both receivers' acked work: doola's and the identity check's, under one bound.
+      tasks: settledAll([doolaTasks, identityTasks]),
       server,
+      flush: statementReadLines ? [statementReadLines] : [],
     });
 }
 

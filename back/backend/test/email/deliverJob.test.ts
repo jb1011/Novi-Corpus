@@ -721,7 +721,7 @@ describe("the email_deliver job", () => {
     const cfg = loadConfig(CONSOLE);
     const email = buildEmailDeps(db, cfg);
     expect(email?.sender.kind).toBe("console");
-    const [job] = buildScheduledJobs(db, cfg, email);
+    const [job] = buildScheduledJobs(db, cfg, { email });
     const live = new SqliteEmailOutbox(db);
     live.enqueue({
       kind: "invite_code",
@@ -759,7 +759,9 @@ describe("the email_deliver job", () => {
       readFileSync(join(import.meta.dirname, "..", "..", "src", ...p), "utf8");
     const main = src("api", "main.ts");
     expect(main).toMatch(/const email = buildEmailDeps\(db, cfg\);/);
-    expect(main).toContain("buildScheduledJobs(db, cfg, email)");
+    expect(main).toContain(
+      "buildScheduledJobs(db, cfg, { identitySessions: identityCheck, email })",
+    );
     expect(main).not.toContain("new ConsoleEmailSender(");
     expect(main).not.toContain("new ResendEmailSender(");
     expect(src("api", "app.ts")).toContain('import type { EmailDeps } from "../email/outbox";');

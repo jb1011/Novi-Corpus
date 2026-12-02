@@ -254,6 +254,8 @@ function companyRow(over: { tenantId?: Address; provider?: string; status?: Comp
     businessPurpose: CUSTOMER_COMPANY_PLACEHOLDER,
     industryLabel: CUSTOMER_COMPANY_PLACEHOLDER,
     intakeSynthesized: false,
+    purposeKind:
+      (over.provider ?? CUSTOMER_PROVIDER) === CUSTOMER_PROVIDER ? "legal_body" : "agent",
   });
 }
 
@@ -335,6 +337,8 @@ describe("on a production deployment, with the wording approved", () => {
       businessPurpose: CUSTOMER_COMPANY_PLACEHOLDER,
       industryLabel: CUSTOMER_COMPANY_PLACEHOLDER,
       intakeSynthesized: false,
+      // It stands behind a legal body, never behind an agent.
+      purposeKind: "legal_body",
     });
 
     const fields = fieldsOf(TYPED, owner.address);
@@ -1031,7 +1035,7 @@ describe("two concurrent valid requests at maxOpenPerTenant - 1 create exactly o
       code: "customer_company_cap",
       status: 409,
     });
-    expect(companies.countCustomerOpenByTenant(owner.address)).toBe(3);
+    expect(companies.countCustomerOpenByTenant(owner.address, APPROVED.version)).toBe(3);
     expect(rows("companies")).toBe(3);
     expect(rows("company_declarations")).toBe(3);
   });
@@ -1060,7 +1064,7 @@ test("the sixth creation in 24 hours is refused, abandoned ones included; a day 
     ids.push((await createCustomerCompany(d, owner.address, body)).companyId);
   }
   for (const id of ids.slice(0, 3)) abandonCustomerCompany(d, owner.address, id);
-  expect(companies.countCustomerOpenByTenant(owner.address)).toBe(2);
+  expect(companies.countCustomerOpenByTenant(owner.address, APPROVED.version)).toBe(2);
 
   const sixth = await signed({ ...TYPED, filingNumber: "TEST-0006" });
   expect(await refusalOf(createCustomerCompany(d, owner.address, sixth))).toMatchObject({
@@ -1114,7 +1118,7 @@ describe("abandoning a customer company", () => {
       humanNullifier: OWNER_NULLIFIER,
     });
     expect(store.countCompaniesForNullifier(OWNER_NULLIFIER, ACTION)).toBe(0);
-    expect(companies.countCustomerOpenByTenant(owner.address)).toBe(0);
+    expect(companies.countCustomerOpenByTenant(owner.address, APPROVED.version)).toBe(0);
     expect((await createCustomerCompany(d, owner.address, next)).created).toBe(true);
   });
 
@@ -1148,6 +1152,53 @@ describe("abandoning a customer company", () => {
         piiErasedAt: null,
       });
     }
+  });
+
+  test("a company that is not a sandbox one is kept by any open legal body", async () => {
+    const { companyId } = await createCustomerCompany(deps(), owner.address, await signed(TYPED));
+    const declared = declarations.find(companyId);
+    const d = deps({ hasOpenLegalBody: () => true, hasOpenLegalBodyHere: () => false });
+
+    expect(refusalOfCall(() => abandonCustomerCompany(d, owner.address, companyId))).toMatchObject({
+      code: "conflict",
+      status: 409,
+    });
+    // Nothing moved, and nothing was erased.
+    expect(companies.find(companyId)?.status).toBe("draft");
+    expect(declarations.find(companyId)).toEqual(declared);
+    expect(declarations.find(companyId)).toMatchObject({
+      declarantName: DECLARANT_OF_RECORD,
+      piiErasedAt: null,
+    });
+  });
+
+  test("which legal bodies keep a company is read on the company's own environment, never the deployment's", async () => {
+    const production = (await createCustomerCompany(deps(), owner.address, await signed(TYPED)))
+      .companyId;
+    const onSandbox = sandboxDeps({
+      hasOpenLegalBody: () => true,
+      hasOpenLegalBodyHere: () => false,
+    });
+    expect(
+      refusalOfCall(() => abandonCustomerCompany(onSandbox, owner.address, production)),
+    ).toMatchObject({
+      code: "conflict",
+      status: 409,
+      message: "this company stands behind an open legal body",
+    });
+    expect(companies.find(production)?.status).toBe("draft");
+    expect(declarations.find(production)?.piiErasedAt).toBeNull();
+
+    const sandbox = (
+      await createCustomerCompany(
+        sandboxDeps(),
+        owner.address,
+        await signed({ ...SANDBOX_TYPED, filingNumber: "TEST-0002" }),
+      )
+    ).companyId;
+    const onProduction = deps({ hasOpenLegalBody: () => true, hasOpenLegalBodyHere: () => false });
+    expect(() => abandonCustomerCompany(onProduction, owner.address, sandbox)).not.toThrow();
+    expect(companies.find(sandbox)?.status).toBe("abandoned");
   });
 
   test("an unknown company and another tenant's get the same 404", async () => {
@@ -1192,8 +1243,8 @@ describe("the counts behind the caps", () => {
     companyRow({ status: "abandoned" });
     companyRow({ provider: FORMATION_PROVIDER, status: "ready" });
     companyRow({ tenantId: second.address, status: "ready" });
-    expect(companies.countCustomerOpenByTenant(owner.address)).toBe(2);
-    expect(companies.countCustomerOpenByTenant(second.address)).toBe(1);
+    expect(companies.countCustomerOpenByTenant(owner.address, APPROVED.version)).toBe(2);
+    expect(companies.countCustomerOpenByTenant(second.address, APPROVED.version)).toBe(1);
   });
 
   test("hasLiveOrSettledPayment: a quoted, settling, settled or refunded payment, never an expired or failed one", () => {

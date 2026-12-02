@@ -9,17 +9,21 @@ import {
 } from "viem";
 import type {
   AgentSnapshot,
+  BodyCode,
   BodySnapshot,
   CodeKind,
+  PendingBodyUpgrade,
   StatementChainPort,
   StatementSnapshot,
 } from "../adapters/arc/legalBodyChain";
 import { type WorldIdDeps, realHumanState } from "../api/routes/worldId";
+import { companyFiled, einIssued } from "../formation/status";
 import { type IdentityDeps, agreesWithWorld, currentRecord } from "../identity/state";
 import { opsLog } from "../observability/opsLog";
 import type { CompanyCheckRepository } from "../persistence/companyCheckRepository";
 import type { CompanyDeclarationRepository } from "../persistence/companyDeclarationRepository";
-import type { CompanyRepository } from "../persistence/companyRepository";
+import type { CompanyRecord, CompanyRepository } from "../persistence/companyRepository";
+import type { FormationRequestRecord } from "../persistence/formationRepository";
 import {
   type Deployment,
   type LegalBodyPublicFinders,
@@ -31,10 +35,15 @@ import type {
   LegalBodyStatementRepository,
   StatementEvidence,
 } from "../persistence/legalBodyStatementRepository";
-import { wyomingDate } from "../util/wyomingCalendar";
-import { type Attestation, deriveAttestationState, publicCompanyNames } from "./attestation";
+import { calendarDateOfUtcMidnight, wyomingDate } from "../util/wyomingCalendar";
+import {
+  type Attestation,
+  deriveAttestationState,
+  filedCompanyNames,
+  publicCompanyNames,
+} from "./attestation";
 import { type FilingFacts, filingFacts } from "./filings";
-import { CUSTOMER_PROVIDER } from "./provider";
+import { CUSTOMER_PROVIDER, type CompanySource } from "./provider";
 import {
   type LegalBodyStatement,
   type SignedStatementJson,
@@ -75,6 +84,10 @@ export interface LegalBodyStatementDeps {
   companies: CompanyRepository;
   checks: CompanyCheckRepository;
   declarations: CompanyDeclarationRepository;
+  /** A company's formation steps, as the order doors read them: whether the State has filed a
+   *  company Novi formed (`companyFiled`), and whether the IRS issued its EIN (`einIssued`). A
+   *  customer's company has none, and they are never read for one. */
+  formationSteps: (companyId: string) => FormationRequestRecord[];
   world: WorldIdDeps | undefined;
   /** The guardian identity record, read on production only, for the unsigned
    *  `guardianIdentityVerified` fact; a sandbox never reads it. */
@@ -114,7 +127,82 @@ export type StatementOutcome =
        *  on production; always false on a sandbox. The lookup by agent states it beside the
        *  statement until statement v3 signs it. */
       guardianIdentityVerified: boolean;
+      /** Not signed: the code the body runs and the upgrade waiting for it, read at the
+       *  statement's block. The lookup by agent states it beside the statement, on every
+       *  environment, until a later statement version signs it. */
+      bodyCode: BodyCodeView;
     };
+
+/**
+ * The code a legal body runs, as an answer states it: `fixed` for a body whose code nothing can
+ * replace, `versioned` for a body that runs a version its factory lists and can move to a later
+ * one only with its guardian's signature, after its delay. Numbers and addresses in their JSON
+ * form: the versions and the times are small enough for a JSON number, the addresses checksummed.
+ */
+export type BodyCodeView =
+  | { kind: "fixed" }
+  | {
+      kind: "versioned";
+      version: number;
+      /** EIP-55. */
+      implementation: Address;
+      pendingUpgrade: null | {
+        version: number;
+        /** EIP-55. */
+        implementation: Address;
+        /** Unix seconds: the first second the upgrade may execute. */
+        executableAt: number;
+        /** Unix seconds: the last second the upgrade may execute. */
+        lapsesAt: number;
+        state: PendingUpgradeState;
+      };
+    };
+
+/**
+ * Where a recorded upgrade stands at a block: `waiting` for its delay to pass, `executable` by
+ * anyone now, `lapsed` past its window, `withdrawn` because its version was withdrawn. Only an
+ * `executable` upgrade can move the body; the other three stay recorded until a new schedule or a
+ * cancel replaces them.
+ */
+export type PendingUpgradeState = "waiting" | "executable" | "lapsed" | "withdrawn";
+
+/**
+ * The state of `pending` at a block whose timestamp is `blockTimestamp`, by the factory's own
+ * checks in `executeLegalBodyUpgrade`, in this order: a withdrawn version first, then a window that
+ * has passed (`blockTimestamp > lapsesAt`), then a delay still running
+ * (`blockTimestamp < executableAt`). Both ends of the window are executable.
+ */
+export function pendingUpgradeState(
+  pending: Pick<PendingBodyUpgrade, "executableAt" | "lapsesAt" | "withdrawn">,
+  blockTimestamp: bigint,
+): PendingUpgradeState {
+  if (pending.withdrawn) return "withdrawn";
+  if (blockTimestamp > pending.lapsesAt) return "lapsed";
+  if (blockTimestamp < pending.executableAt) return "waiting";
+  return "executable";
+}
+
+/** `code` as an answer states it (see {BodyCodeView}), its pending upgrade's state at
+ *  `blockTimestamp`. */
+export function bodyCodeView(code: BodyCode, blockTimestamp: bigint): BodyCodeView {
+  if (code.kind === "fixed") return { kind: "fixed" };
+  const pending = code.pendingUpgrade;
+  return {
+    kind: "versioned",
+    version: Number(code.version),
+    implementation: getAddress(code.implementation),
+    pendingUpgrade:
+      pending === null
+        ? null
+        : {
+            version: Number(pending.version),
+            implementation: getAddress(pending.implementation),
+            executableAt: Number(pending.executableAt),
+            lapsesAt: Number(pending.lapsesAt),
+            state: pendingUpgradeState(pending, blockTimestamp),
+          },
+  };
+}
 
 /** The stage of a statement that reads the chain, or signs. */
 type Stage = "snapshot" | "code" | "sign";
@@ -260,10 +348,14 @@ async function snapshotOf(
   chain: StatementChainPort,
   agentId: string,
   bodies: readonly Address[],
-): Promise<{ blockNumber: bigint; agent: AgentSnapshot }> {
+): Promise<{ blockNumber: bigint; blockTimestamp: bigint; agent: AgentSnapshot }> {
   const snap = await snapshotAt(chain, [{ agentId, bodies }]);
   // `snapshotAt` answered: the snapshot holds exactly the one agent asked for.
-  return { blockNumber: snap.blockNumber, agent: snap.agents[0] as AgentSnapshot };
+  return {
+    blockNumber: snap.blockNumber,
+    blockTimestamp: snap.blockTimestamp,
+    agent: snap.agents[0] as AgentSnapshot,
+  };
 }
 
 /**
@@ -279,8 +371,9 @@ async function snapshotOf(
  *     When the chain links nothing, the most recent linked stretch: the first candidate ever
  *     linked, or `none`. A body never linked is stated only while the chain links it.
  *  5. The codes at the body's creator and at the agent's wallet, at the snapshot's block (no read
- *     for the zero wallet, one for a wallet that is the creator). A body the factory records no
- *     creator for is refused (`not_ours`) before anything more is read.
+ *     for the zero wallet, one for a wallet that is the creator), then the code the body runs and
+ *     the upgrade waiting for it, at the same block. A body the factory records no creator for is
+ *     refused (`not_ours`) before anything more is read.
  *  6. The recorded facts, each row read once (`recordedFacts`).
  *  7. The statement, assembled and signed. A row the chain disagrees with, or a company this
  *     deployment does not state, is refused, unsigned: `none` and an ops line.
@@ -316,7 +409,7 @@ async function stateAgent(
   if (listed.length === 0) return { kind: "none" };
   const candidates = listed.map(publicRow);
 
-  let { blockNumber, agent } = await snapshotOf(
+  let { blockNumber, blockTimestamp, agent } = await snapshotOf(
     deps.chain,
     agentId,
     candidates.map((r) => r.bodyAddress),
@@ -334,7 +427,7 @@ async function stateAgent(
         return { kind: "none" };
       }
       row = publicRow(recorded);
-      ({ blockNumber, agent } = await snapshotOf(deps.chain, agentId, [linked]));
+      ({ blockNumber, blockTimestamp, agent } = await snapshotOf(deps.chain, agentId, [linked]));
     }
   } else {
     row = candidates.find((r) => r.pointerSeenAt !== null);
@@ -344,7 +437,7 @@ async function stateAgent(
   const body = agent.bodies.find((b) => isAddressEqual(b.body, bodyAddress));
   // Unreachable: the snapshot that answered holds the row's body.
   if (body === undefined) throw new StageFailed("snapshot", new IncompleteSnapshotError());
-  return stateRow(deps, agentId, row, { blockNumber, agent, body });
+  return stateRow(deps, agentId, row, { blockNumber, blockTimestamp, agent, body });
 }
 
 /** Steps 5 to 8 of `statementForAgent`, for the chosen row. */
@@ -352,24 +445,36 @@ async function stateRow(
   deps: LegalBodyStatementDeps,
   agentId: string,
   row: PublicRow,
-  observed: { blockNumber: bigint; agent: AgentSnapshot; body: BodySnapshot },
+  observed: {
+    blockNumber: bigint;
+    blockTimestamp: bigint;
+    agent: AgentSnapshot;
+    body: BodySnapshot;
+  },
 ): Promise<StatementOutcome> {
-  const { blockNumber, agent, body } = observed;
+  const { blockNumber, blockTimestamp, agent, body } = observed;
   const creator = body.creator;
   if (creator === undefined) throw new RowRefused(row.legalBodyId, "not_ours");
   const wallet = agent.agentWallet;
-  const { ownerCode, walletCode } = await attempt("code", async () => {
+  const { ownerCode, walletCode, code } = await attempt("code", async () => {
     const ownerCode = await deps.chain.codeKind(creator, blockNumber);
     const walletCode: CodeKind = isAddressEqual(wallet, zeroAddress)
       ? "none"
       : isAddressEqual(wallet, creator)
         ? ownerCode
         : await deps.chain.codeKind(wallet, blockNumber);
-    return { ownerCode, walletCode };
+    // The body's own code, at the same block: stated beside the statement, never signed in it.
+    const code = await deps.chain.bodyCode(body.body, blockNumber);
+    return { ownerCode, walletCode, code };
   });
 
   const facts = recordedFacts(deps, row);
-  const statement = assembled(deps, row, { ...observed, ownerCode, walletCode }, facts);
+  const statement = assembled(
+    deps,
+    row,
+    { blockNumber, agent, body, ownerCode, walletCode },
+    facts,
+  );
   const signed = await attempt("sign", () => signStatement(statement, deps.signer));
 
   try {
@@ -405,6 +510,8 @@ async function stateRow(
     standing: statement.standing,
     statement: signed,
     guardianIdentityVerified: facts.guardianIdentityVerified,
+    // A scheduled upgrade moves nothing in the body until it executes, so the standing ignores it.
+    bodyCode: bodyCodeView(code, blockTimestamp),
   };
 }
 
@@ -414,6 +521,8 @@ interface RecordedFacts {
   attestation: Attestation;
   names: { legalName: string; filingNumber: string } | null;
   filing: FilingFacts;
+  /** For a company Novi formed, the IRS issued its EIN; false for a customer's own company. */
+  einIssued: boolean;
   guardianHumanVerified: boolean;
   /** Not signed (statement v3 will sign it): on production, whether the guardian's identity record
    *  is verified at the issue. */
@@ -427,15 +536,25 @@ interface RecordedFacts {
 /**
  * The recorded facts of a row, EACH ROW READ ONCE, in this order, so the attestation, the names
  * and the filing facts all rest on the same reads:
- *  - the company: refused when missing (`company_missing`), or when it is not a customer's own
- *    (`unsupported_provider`), before anything more is read;
- *  - its latest check;
+ *  - the company: refused when missing (`company_missing`), and, for a company Novi formed, when
+ *    it was formed for agents (`unsupported_purpose`): such a company never stands behind a legal
+ *    body. Both before anything more is read;
+ *  - its latest check: a revocation revokes any company; a pass establishes a customer's own;
+ *  - for a company Novi formed only, its formation steps: whether the State filed it, and whether
+ *    the IRS issued its EIN. A customer's company has none, and they are never read for one;
  *  - the body's first `revoked` event, if any: that one row, never the body's whole event log;
- *  - the attestation, from those reads, as the attestation's own rule derives it for a customer's
- *    company (never filed through formation; paid once the company is `ready`);
- *  - the names a public surface may show, from the declaration and that same check;
- *  - the filing facts on the Wyoming date of the issue, from the formation date and the last
- *    annual report of the latest check when it is a pass;
+ *  - the attestation, from those reads, as the attestation's own rule derives it: a customer's
+ *    company by its passed check, a formed one by its confirmed filing; paid once the company is
+ *    `ready`. No control check is ever made of a formed company;
+ *  - the names a public surface may show: a customer's from the declaration and that same check
+ *    (`publicCompanyNames`); a formed company's from its row (`filedCompanyNames`, the rule
+ *    `companyNamesForOrder` applies), and only once the State filed it and while it is not
+ *    abandoned. That rule reads the row alone, eligible or not, so these two gates are kept here;
+ *  - the filing facts on the Wyoming date of the issue: a customer's from the formation date and
+ *    the last annual report of the latest check when it is a pass; a formed company's from the
+ *    date the State filed it (`filed_at`, the day doola reported, stored at its UTC midnight) once
+ *    the filing is confirmed, with no report recorded (`formedOn`: a filed company whose `filed_at`
+ *    is missing or not such a date reads `unverified`, and writes an ops line);
  *  - whether the guardian is a verified human. A failed read of it throws: it says nothing about
  *    the guardian;
  *  - on production, whether the guardian's identity record is verified at the issue
@@ -448,19 +567,27 @@ interface RecordedFacts {
 function recordedFacts(deps: LegalBodyStatementDeps, row: PublicRow): RecordedFacts {
   const company = deps.companies.find(row.companyId);
   if (company === undefined) throw new RowRefused(row.legalBodyId, "company_missing");
-  if (company.provider !== CUSTOMER_PROVIDER)
-    throw new RowRefused(row.legalBodyId, "unsupported_provider");
+  const customer = company.provider === CUSTOMER_PROVIDER;
+  if (!customer && company.purposeKind !== "legal_body")
+    throw new RowRefused(row.legalBodyId, "unsupported_purpose");
   const latest = deps.checks.latest(row.companyId);
+  const steps = customer ? [] : deps.formationSteps(row.companyId);
+  const filed = !customer && companyFiled(steps);
   const revocationEventId = deps.repo.firstRevocationEventId(row.legalBodyId);
   const attestation = deriveAttestationState({
     provider: company.provider,
     latestCheck: latest,
-    formationFiled: false,
+    formationFiled: filed,
     paid: company.status === "ready",
     bodyRevoked: revocationEventId !== null,
   });
-  const names = publicCompanyNames(deps.declarations.find(row.companyId), latest);
-  const passed = latest?.result === "passed" ? latest : undefined;
+  const names = customer
+    ? publicCompanyNames(deps.declarations.find(row.companyId), latest)
+    : filed && company.status !== "abandoned"
+      ? filedCompanyNames(company)
+      : null;
+  // A pass is the evidence of a customer's company only: a formed company's facts are its own.
+  const passed = customer && latest?.result === "passed" ? latest : undefined;
   const lastReport =
     passed?.lastReportPeriod === undefined
       ? null
@@ -468,7 +595,11 @@ function recordedFacts(deps: LegalBodyStatementDeps, row: PublicRow): RecordedFa
   const nowMs = (deps.now ?? Date.now)();
   const issuedAt = Math.floor(nowMs / 1000);
   const filing = filingFacts({
-    formationDate: passed?.formationDate ?? null,
+    formationDate: customer
+      ? (passed?.formationDate ?? null)
+      : filed
+        ? formedOn(row, company)
+        : null,
     lastReport,
     today: wyomingDate(issuedAt),
   });
@@ -490,6 +621,7 @@ function recordedFacts(deps: LegalBodyStatementDeps, row: PublicRow): RecordedFa
     attestation,
     names,
     filing,
+    einIssued: !customer && einIssued(steps),
     guardianHumanVerified,
     guardianIdentityVerified,
     issuedAt,
@@ -501,6 +633,28 @@ function recordedFacts(deps: LegalBodyStatementDeps, row: PublicRow): RecordedFa
       identityVerified: guardianIdentityVerified,
     },
   };
+}
+
+/**
+ * The date the State filed a formed company whose filing is confirmed: the calendar date its
+ * `filed_at` stores (the day doola reported, kept at its UTC midnight), or null when `filed_at` is
+ * missing (doola reported no date with the filing) or is not such a date. A null makes the filing
+ * facts `unverified`, so the standing reads `unknown`, and writes one ops line naming the body, the
+ * company and the reason's code, never the stored value, so an operator knows why. Like this
+ * module's other lines it is written by every statement and listing that reads it: the module
+ * de-duplicates no line, the statement routes spend the shared read budget, and `/transparency`
+ * computes its listing at most once per its ten-second cache.
+ */
+function formedOn(row: PublicRow, company: CompanyRecord): string | null {
+  const date = company.filedAt === null ? null : calendarDateOfUtcMidnight(company.filedAt);
+  if (date === null)
+    opsLog("legal_body_statement_filing_date_unusable", {
+      level: "warn",
+      legalBodyId: row.legalBodyId,
+      companyId: row.companyId,
+      problem: company.filedAt === null ? "filed_at_missing" : "filed_at_not_a_stored_date",
+    });
+  return date;
 }
 
 /** The statement, unsigned, from one block's chain facts and the row's recorded facts. The chain
@@ -533,6 +687,7 @@ function assembled(
       attestation: facts.attestation,
       names: facts.names,
       filing: facts.filing,
+      einIssued: facts.einIssued,
       guardianHumanVerified: facts.guardianHumanVerified,
       environment: deps.environment,
       issuedAt: facts.issuedAt,
@@ -618,7 +773,8 @@ export interface TransparencyLegalBody {
   filingNumber: string;
   jurisdiction: "WY";
   entityType: "LLC";
-  source: "customer";
+  /** The statement's: `customer` for a customer's own company, `novi` for one Novi formed. */
+  source: CompanySource;
   environment: "sandbox" | "production";
   standing: "active";
   /** ISO 8601: when the binding check first saw the current link. */
@@ -715,7 +871,7 @@ export async function activeLegalBodies(
       filingNumber: statement.filingNumber,
       jurisdiction: statement.jurisdiction,
       entityType: statement.entityType,
-      source: "customer",
+      source: statement.source,
       environment: statement.environment,
       standing: "active",
       linkedSince: new Date(row.pointerSeenAt * 1000).toISOString(),

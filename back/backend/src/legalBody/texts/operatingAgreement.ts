@@ -1,15 +1,24 @@
 import type { Address } from "../../types";
 import { type LegalText, defineLegalText } from "./index";
+import {
+  type CharterFields,
+  LEGAL_BODY_CHARTER_2026_11_DRAFT_1,
+  LEGAL_BODY_CHARTER_2026_11_DRAFT_2,
+  LEGAL_BODY_CHARTER_2026_11_DRAFT_4,
+  LEGAL_BODY_CHARTER_2026_11_DRAFT_5,
+  LEGAL_BODY_CHARTER_2026_11_DRAFT_6,
+} from "./legalBodyCharter";
 
 /**
  * The operating agreement of a legal body that has no treasury: the text whose hash the legal
  * body's manifest commits to, and so the text the identity owner's link signature reaches.
  *
- * It names the company by its checked name and filing number, each between double quotes, which
- * the field rules forbid inside a field. Only string fields are placeholders: the amendment delay
- * and the chain id are carried by the manifest, beside this text's hash, and the legal body itself
- * records the delay. The final wording is counsel's: when it arrives, it is added as a new version
- * with the status `approved`.
+ * It names the company by its name and filing number, each between double quotes, which the field
+ * rules forbid inside a field: a declared company by its checked name and number, a formed company
+ * by its filed name and number (`companyFields.ts` holds both to one rule). Only string fields are
+ * placeholders: the amendment delay and the chain id are carried by the manifest, beside this
+ * text's hash, and the legal body itself records the delay. The final wording is counsel's: when
+ * it arrives, it is added as a new version with the status `approved`.
  */
 export interface AgreementFields {
   companyName: string;
@@ -66,9 +75,19 @@ const OPERATING_AGREEMENT_2026_10_DRAFT_1 = defineLegalText<AgreementFields>({
  * Every version of the agreement, oldest first. A changed text is a NEW entry at the end. An entry
  * is never edited or removed: a stored agreement names the version it was made under.
  */
-export const LEGAL_BODY_OPERATING_AGREEMENT_VERSIONS: readonly LegalText<AgreementFields>[] =
-  Object.freeze([OPERATING_AGREEMENT_2026_10_DRAFT_1]);
+export const LEGAL_BODY_OPERATING_AGREEMENT_VERSIONS: readonly LegalText<CharterFields>[] =
+  Object.freeze([
+    OPERATING_AGREEMENT_2026_10_DRAFT_1,
+    LEGAL_BODY_CHARTER_2026_11_DRAFT_1,
+    LEGAL_BODY_CHARTER_2026_11_DRAFT_2,
+    LEGAL_BODY_CHARTER_2026_11_DRAFT_4,
+    LEGAL_BODY_CHARTER_2026_11_DRAFT_5,
+    LEGAL_BODY_CHARTER_2026_11_DRAFT_6,
+  ]);
 
-/** The version new agreements are made under: the newest. */
+/**
+ * The October agreement: the agreement of the pair a deployment serves when its setting names no
+ * version (`sets.ts`). New agreements are made under the agreement of the pair served.
+ */
 export const LEGAL_BODY_OPERATING_AGREEMENT: LegalText<AgreementFields> =
   OPERATING_AGREEMENT_2026_10_DRAFT_1;

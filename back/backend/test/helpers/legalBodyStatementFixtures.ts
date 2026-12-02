@@ -1,6 +1,7 @@
 import { type Address, type Hex, getAddress, keccak256, toHex, zeroAddress } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import type {
+  BodyCode,
   BodySnapshot,
   CodeKind,
   SnapshotRequest,
@@ -10,6 +11,7 @@ import type {
 import type { LegalBodyStatementDeps } from "../../src/legalBody/statements";
 import type { NewCompanyCheck } from "../../src/persistence/companyCheckRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
+import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqliteLegalBodyStatementRepository } from "../../src/persistence/legalBodyStatementRepository";
 import {
@@ -241,6 +243,13 @@ export class FakeStatementChain implements StatementChainPort {
   beforeSnapshot: (n: number) => void = () => {};
   /** Runs before each code read: it may throw to fail the read. */
   beforeCodeRead: (address: Address) => void = () => {};
+  /** Lower-case body address → the code it runs; absent: `fixed`, a body of a factory that keeps
+   *  no list of versions. */
+  readonly bodyCodes = new Map<string, BodyCode>();
+  /** Every read of a body's code, in order. */
+  readonly bodyCodeReads: { body: Address; blockNumber: bigint }[] = [];
+  /** Runs before each read of a body's code: it may throw to fail the read. */
+  beforeBodyCodeRead: (body: Address) => void = () => {};
 
   async readStatementSnapshot(requests: readonly SnapshotRequest[]): Promise<StatementSnapshot> {
     this.snapshots.push(requests.map((r) => ({ agentId: r.agentId, bodies: [...r.bodies] })));
@@ -265,6 +274,12 @@ export class FakeStatementChain implements StatementChainPort {
     this.codeReads.push({ address, blockNumber });
     this.beforeCodeRead(address);
     return this.codes.get(address.toLowerCase()) ?? "none";
+  }
+
+  async bodyCode(body: Address, blockNumber: bigint): Promise<BodyCode> {
+    this.bodyCodeReads.push({ body, blockNumber });
+    this.beforeBodyCodeRead(body);
+    return this.bodyCodes.get(body.toLowerCase()) ?? { kind: "fixed" };
   }
 
   /** The row's body is on chain: created by the row's identity owner, for the row's agent, Active,
@@ -305,19 +320,22 @@ function bodyOf(row: LegalBodyRecord): {
 }
 
 /** The statement service over these stores and this chain: a sandbox deployment, World ID wired
- *  over the stores' World store, no identity record (as on the testnet box, which holds no PII
- *  key), the test attestor, and the fixed clock. */
+ *  over the stores' World store, a formed company's formation steps read from the same database,
+ *  no identity record (as on the testnet box, which holds no PII key), the test attestor, and the
+ *  fixed clock. */
 export function statementDeps(
   s: StatementStores,
   chain: StatementChainPort,
   over: Partial<LegalBodyStatementDeps> = {},
 ): LegalBodyStatementDeps {
+  const requests = new SqliteFormationRepository(s.db);
   return {
     repo: s.repo,
     statements: s.statements,
     companies: s.companies,
     checks: s.checks,
     declarations: s.declarations,
+    formationSteps: (companyId) => requests.stepsOf(companyId),
     world: worldFor(s.store),
     identity: undefined,
     chain,

@@ -2,6 +2,7 @@ import { pad, toFunctionSelector, zeroAddress } from "viem";
 import { describe, expect, test } from "vitest";
 import {
   agentTreasuryAbi,
+  legalBodyFactoryAbi,
   legalManagerAbi,
   legalManagerFactoryAbi,
   noviControllerAbi,
@@ -27,7 +28,7 @@ import {
   ttlEscalations,
 } from "../../src/monitor/rules";
 import type { OpenGrant } from "../../src/monitor/store";
-import { ADDR, entity, makeLog, ruleContext, ruleDeps } from "./helpers";
+import { ADDR, entity, legalBody, makeLog, ruleContext, ruleDeps } from "./helpers";
 
 const STANDING_ROLE = selectorRole(CONTROLLER_GRANTED_SELECTORS[0]!.selector);
 const UNKNOWN_ROLE = pad(toFunctionSelector("function upgradeTo(address)"), {
@@ -339,7 +340,8 @@ describe("rule 6 — beacon Upgraded", () => {
       abi: [beaconUpgradedEvent],
       eventName: "Upgraded",
       args: { implementation: ADDR.attacker },
-      address: "0x9999999999999999999999999999999999999999",
+      // Not `ADDR.body`: a watched legal body's own `Upgraded` has a rule.
+      address: "0x0909090909090909090909090909090909090909",
     });
     const out = await evaluateLog(log, ruleContext(), ruleDeps());
     expect(out.alerts).toHaveLength(0);
@@ -762,5 +764,564 @@ describe("legal manager — the OA amendment path", () => {
       ruleDeps(),
     );
     expect(out.alerts).toHaveLength(0);
+  });
+});
+
+describe("legal-body factories", () => {
+  const NEW_BODY = "0xbBbBBBBbbBBBbbbBbbBbbbbBBbBbbbbBbBbbBBbB";
+
+  function createdLog(address = ADDR.legalBodyFactory) {
+    return makeLog({
+      abi: legalBodyFactoryAbi,
+      eventName: "LegalBodyCreated",
+      args: {
+        agentId: 77n,
+        legalBody: NEW_BODY,
+        identityOwner: ADDR.operator,
+        guardian: ADDR.guardian,
+        linkDigest: `0x${"cd".repeat(32)}`,
+      },
+      address,
+      blockNumber: 321n,
+    });
+  }
+
+  test("LegalBodyCreated is INFO, names the body, agent id and guardian, and hands the body over", async () => {
+    const out = await evaluateLog(createdLog(), ruleContext(), ruleDeps());
+    expect(out.alerts).toHaveLength(1);
+    expect(out.alerts[0]).toMatchObject({
+      severity: "INFO",
+      rule: "legal_body_created",
+      subject: NEW_BODY,
+      detail: { body: NEW_BODY, agentId: "77", guardian: ADDR.guardian },
+    });
+    expect(out.legalBodies).toEqual([
+      {
+        address: NEW_BODY.toLowerCase(),
+        factory: ADDR.legalBodyFactory.toLowerCase(),
+        agentId: "77",
+        guardian: ADDR.guardian.toLowerCase(),
+        block: 321n,
+        tx: `0x${"ab".repeat(32)}`,
+      },
+    ]);
+  });
+
+  test("a creation on an address that is not a watched legal-body factory is ignored", async () => {
+    const out = await evaluateLog(createdLog(ADDR.helper), ruleContext(), ruleDeps());
+    expect(out.alerts).toHaveLength(0);
+    expect(out.legalBodies).toBeUndefined();
+  });
+
+  test("the factory ownership rules fire on a legal-body factory as on the full-product one", async () => {
+    for (const address of [ADDR.legalBodyFactory, ADDR.oldLegalBodyFactory]) {
+      for (const [eventName, rule] of [
+        ["OwnershipTransferStarted", "factory_ownership_transfer_started"],
+        ["OwnershipTransferred", "factory_ownership_transferred"],
+      ] as const) {
+        const out = await evaluateLog(
+          makeLog({
+            abi: legalBodyFactoryAbi,
+            eventName,
+            args: { previousOwner: ADDR.controller, newOwner: ADDR.attacker },
+            address,
+          }),
+          ruleContext(),
+          ruleDeps(),
+        );
+        expect(out.alerts).toHaveLength(1);
+        expect(out.alerts[0]).toMatchObject({
+          severity: "CRITICAL",
+          rule,
+          subject: address,
+          detail: { previousOwner: ADDR.controller, newOwner: ADDR.attacker },
+        });
+      }
+    }
+  });
+});
+
+describe("legal bodies", () => {
+  const HASH = `0x${"5a".repeat(32)}` as const;
+  const OTHER_HASH = `0x${"6b".repeat(32)}` as const;
+
+  function bodyLog(eventName: string, args: Record<string, unknown>) {
+    return makeLog({ abi: legalManagerAbi, eventName, args, address: ADDR.body });
+  }
+
+  test("DissolutionInitiated is CRITICAL and names the body and the initiator", async () => {
+    const out = await evaluateLog(
+      bodyLog("DissolutionInitiated", { initiator: ADDR.guardian, executableAt: 1_800_000_000n }),
+      ruleContext(),
+      ruleDeps(),
+    );
+    expect(out.alerts).toHaveLength(1);
+    expect(out.alerts[0]).toMatchObject({
+      severity: "CRITICAL",
+      rule: "legal_body_dissolution_initiated",
+      subject: ADDR.body,
+      detail: { body: ADDR.body, initiator: ADDR.guardian },
+    });
+  });
+
+  test("DissolutionVetoed is WARN and names the caller", async () => {
+    const out = await evaluateLog(
+      bodyLog("DissolutionVetoed", { vetoedBy: ADDR.controller }),
+      ruleContext(),
+      ruleDeps(),
+    );
+    expect(out.alerts[0]).toMatchObject({
+      severity: "WARN",
+      rule: "legal_body_dissolution_cancelled",
+      detail: { body: ADDR.body, caller: ADDR.controller },
+    });
+  });
+
+  test("Dissolved is WARN", async () => {
+    const out = await evaluateLog(bodyLog("Dissolved", {}), ruleContext(), ruleDeps());
+    expect(out.alerts[0]).toMatchObject({
+      severity: "WARN",
+      rule: "legal_body_dissolved",
+      detail: { body: ADDR.body },
+    });
+  });
+
+  test("an amendment whose hash is the factory's pending one is WARN, read from the body's own factory", async () => {
+    const reads: [string, string][] = [];
+    const out = await evaluateLog(
+      bodyLog("AmendmentScheduled", { newHash: HASH, executableAt: 1_800_000_000n }),
+      ruleContext(),
+      ruleDeps({
+        pending: HASH.toUpperCase().replace("0X", "0x") as `0x${string}`,
+        onPendingRead: (f, b) => void reads.push([f, b]),
+      }),
+    );
+    expect(reads).toEqual([[ADDR.legalBodyFactory, ADDR.body]]);
+    expect(out.alerts).toHaveLength(1);
+    expect(out.alerts[0]).toMatchObject({
+      severity: "WARN",
+      rule: "legal_body_amendment_scheduled",
+      detail: { body: ADDR.body, newHash: HASH, matchesPending: true },
+    });
+  });
+
+  test("an amendment the factory does not hold as pending is CRITICAL: it came from outside the factory", async () => {
+    const out = await evaluateLog(
+      bodyLog("AmendmentScheduled", { newHash: HASH, executableAt: 1_800_000_000n }),
+      ruleContext(),
+      ruleDeps({ pending: OTHER_HASH }),
+    );
+    expect(out.alerts[0]).toMatchObject({
+      severity: "CRITICAL",
+      rule: "legal_body_amendment_scheduled",
+      detail: { newHash: HASH, pendingHash: OTHER_HASH, matchesPending: false },
+    });
+  });
+
+  test("an unreadable pending slot is CRITICAL, not a match", async () => {
+    const out = await evaluateLog(
+      bodyLog("AmendmentScheduled", { newHash: HASH, executableAt: 1_800_000_000n }),
+      ruleContext(),
+      ruleDeps({ pending: undefined }),
+    );
+    expect(out.alerts[0]).toMatchObject({
+      severity: "CRITICAL",
+      detail: { pendingHash: "unreadable", matchesPending: false },
+    });
+  });
+
+  test("a body whose factory is unknown is CRITICAL, says so, and reads nothing", async () => {
+    let reads = 0;
+    const out = await evaluateLog(
+      bodyLog("AmendmentScheduled", { newHash: HASH, executableAt: 1_800_000_000n }),
+      ruleContext({
+        legalBodies: new Map([[ADDR.body.toLowerCase(), legalBody({ factory: null })]]),
+      }),
+      ruleDeps({ pending: HASH, onPendingRead: () => void reads++ }),
+    );
+    expect(reads).toBe(0);
+    expect(out.alerts[0]?.severity).toBe("CRITICAL");
+    expect(out.alerts[0]?.detail).toMatchObject({ factory: null, pendingHash: null });
+    expect(String(out.alerts[0]?.detail.note)).toMatch(/factory of this legal body is unknown/);
+  });
+
+  test("an address outside the body set is ignored", async () => {
+    const out = await evaluateLog(
+      makeLog({
+        abi: legalManagerAbi,
+        eventName: "DissolutionInitiated",
+        args: { initiator: ADDR.guardian, executableAt: 1n },
+        address: ADDR.helper,
+      }),
+      ruleContext(),
+      ruleDeps(),
+    );
+    expect(out.alerts).toHaveLength(0);
+  });
+});
+
+describe("controller BoundTargetSet", () => {
+  function boundTargetLog(selector: string, target: string) {
+    return makeLog({
+      abi: noviControllerAbi,
+      eventName: "BoundTargetSet",
+      args: { selector, target },
+      address: ADDR.controller,
+    });
+  }
+
+  test("an unpin is CRITICAL and names a legal-body selector by name", async () => {
+    const create = LEGAL_BODY_GRANTED_SELECTORS.find(
+      (g) => g.name === "LegalBodyFactory.createLegalBody",
+    )!;
+    const out = await evaluateLog(
+      boundTargetLog(create.selector, zeroAddress),
+      ruleContext(),
+      ruleDeps(),
+    );
+    expect(out.alerts[0]).toMatchObject({
+      severity: "CRITICAL",
+      rule: "controller_bound_target_set",
+      detail: {
+        selector: create.selector,
+        selectorName: "LegalBodyFactory.createLegalBody",
+        unpinned: true,
+      },
+    });
+  });
+
+  test("a controller selector is named too", async () => {
+    const pinned = CONTROLLER_GRANTED_SELECTORS.find(
+      (g) => g.name === "IdentityRegistry.setAgentWallet",
+    )!;
+    const out = await evaluateLog(
+      boundTargetLog(pinned.selector, ADDR.registry),
+      ruleContext(),
+      ruleDeps(),
+    );
+    expect(out.alerts[0]?.detail).toMatchObject({
+      selectorName: "IdentityRegistry.setAgentWallet",
+      unpinned: false,
+    });
+  });
+
+  test("an unknown selector keeps the bare hex", async () => {
+    const unknown = toFunctionSelector("function upgradeTo(address)");
+    const out = await evaluateLog(boundTargetLog(unknown, zeroAddress), ruleContext(), ruleDeps());
+    expect(out.alerts[0]?.detail).toMatchObject({ selectorName: unknown, unpinned: true });
+  });
+});
+
+describe("legal-body factories: the versions of the body's code", () => {
+  const V2 = "0x2020202020202020202020202020202020202020";
+  const CODEHASH = `0x${"7c".repeat(32)}` as const;
+
+  function factoryLog(eventName: string, args: Record<string, unknown>) {
+    return makeLog({
+      abi: legalBodyFactoryAbi,
+      eventName,
+      args,
+      address: ADDR.legalBodyFactory,
+      blockNumber: 500n,
+    });
+  }
+
+  test("a version listed after the first is CRITICAL and names the version and its code", async () => {
+    const out = await evaluateLog(
+      factoryLog("VersionPublished", { version: 2n, implementation: V2, codehash: CODEHASH }),
+      ruleContext(),
+      ruleDeps(),
+    );
+    expect(out.alerts).toHaveLength(1);
+    expect(out.alerts[0]).toMatchObject({
+      severity: "CRITICAL",
+      rule: "legal_body_version_published",
+      subject: ADDR.legalBodyFactory,
+      detail: { version: "2", implementation: V2, codehash: CODEHASH },
+    });
+  });
+
+  test("version 1, which only the factory's constructor lists, is INFO", async () => {
+    const out = await evaluateLog(
+      factoryLog("VersionPublished", { version: 1n, implementation: V2, codehash: CODEHASH }),
+      ruleContext(),
+      ruleDeps(),
+    );
+    expect(out.alerts[0]).toMatchObject({
+      severity: "INFO",
+      rule: "legal_body_version_published",
+      detail: { version: "1" },
+    });
+  });
+
+  test("a withdrawn version is CRITICAL", async () => {
+    const out = await evaluateLog(
+      factoryLog("VersionWithdrawn", { version: 2n, implementation: V2 }),
+      ruleContext(),
+      ruleDeps(),
+    );
+    expect(out.alerts[0]).toMatchObject({
+      severity: "CRITICAL",
+      rule: "legal_body_version_withdrawn",
+      subject: ADDR.legalBodyFactory,
+      detail: { version: "2", implementation: V2 },
+    });
+  });
+
+  test("a scheduled upgrade is WARN, on the body, with the time it can be carried out", async () => {
+    const out = await evaluateLog(
+      factoryLog("LegalBodyUpgradeScheduled", {
+        legalBody: ADDR.body,
+        version: 2n,
+        implementation: V2,
+        executableAt: 1_800_000_000n,
+      }),
+      ruleContext(),
+      ruleDeps(),
+    );
+    expect(out.alerts[0]).toMatchObject({
+      severity: "WARN",
+      rule: "legal_body_upgrade_scheduled",
+      subject: ADDR.body,
+      detail: {
+        body: ADDR.body,
+        factory: ADDR.legalBodyFactory,
+        version: "2",
+        implementation: V2,
+        executableAt: new Date(1_800_000_000_000).toISOString(),
+      },
+    });
+  });
+
+  test("a cancelled upgrade and a completed one are INFO, on the body", async () => {
+    const cancelled = await evaluateLog(
+      factoryLog("LegalBodyUpgradeCancelled", { legalBody: ADDR.body, version: 2n }),
+      ruleContext(),
+      ruleDeps(),
+    );
+    expect(cancelled.alerts[0]).toMatchObject({
+      severity: "INFO",
+      rule: "legal_body_upgrade_cancelled",
+      subject: ADDR.body,
+      detail: { version: "2" },
+    });
+    const upgraded = await evaluateLog(
+      factoryLog("LegalBodyUpgraded", { legalBody: ADDR.body, version: 2n, implementation: V2 }),
+      ruleContext(),
+      ruleDeps(),
+    );
+    expect(upgraded.alerts[0]).toMatchObject({
+      severity: "INFO",
+      rule: "legal_body_upgraded",
+      subject: ADDR.body,
+      detail: { version: "2", implementation: V2 },
+    });
+  });
+
+  test("the ownership events of a factory still page", async () => {
+    const out = await evaluateLog(
+      factoryLog("OwnershipTransferStarted", {
+        previousOwner: ADDR.controller,
+        newOwner: ADDR.attacker,
+      }),
+      ruleContext(),
+      ruleDeps(),
+    );
+    expect(out.alerts[0]).toMatchObject({
+      severity: "CRITICAL",
+      rule: "factory_ownership_transfer_started",
+    });
+  });
+
+  test("every detail survives JSON", async () => {
+    const out = await evaluateLog(
+      factoryLog("LegalBodyUpgradeScheduled", {
+        legalBody: ADDR.body,
+        version: 2n,
+        implementation: V2,
+        executableAt: 1_800_000_000n,
+      }),
+      ruleContext(),
+      ruleDeps(),
+    );
+    expect(() => JSON.stringify(out.alerts)).not.toThrow();
+  });
+});
+
+describe("legal bodies: the Upgraded a body emits when its code is set", () => {
+  const V1 = "0x1010101010101010101010101010101010101010";
+  const V2 = "0x2020202020202020202020202020202020202020";
+  const TX = `0x${"f1".repeat(32)}` as const;
+  const OTHER_TX = `0x${"f2".repeat(32)}` as const;
+  const OTHER_BODY = "0xbBbBBBBbbBBBbbbBbbBbbbbBBbBbbbbBbBbbBBbB";
+
+  function bodyUpgraded(implementation: string) {
+    return makeLog({
+      abi: [beaconUpgradedEvent],
+      eventName: "Upgraded",
+      args: { implementation },
+      address: ADDR.body,
+      transactionHash: TX,
+      logIndex: 1,
+    });
+  }
+
+  function factoryUpgraded(over: { body?: string; implementation?: string; tx?: `0x${string}` }) {
+    return makeLog({
+      abi: legalBodyFactoryAbi,
+      eventName: "LegalBodyUpgraded",
+      args: {
+        legalBody: over.body ?? ADDR.body,
+        version: 2n,
+        implementation: over.implementation ?? V2,
+      },
+      address: ADDR.legalBodyFactory,
+      transactionHash: over.tx ?? TX,
+      logIndex: 2,
+    });
+  }
+
+  function factoryCreated(over: { body?: string; tx?: `0x${string}` } = {}) {
+    return makeLog({
+      abi: legalBodyFactoryAbi,
+      eventName: "LegalBodyCreated",
+      args: {
+        agentId: 4242n,
+        legalBody: over.body ?? ADDR.body,
+        identityOwner: ADDR.operator,
+        guardian: ADDR.guardian,
+        linkDigest: `0x${"cd".repeat(32)}`,
+      },
+      address: ADDR.legalBodyFactory,
+      transactionHash: over.tx ?? TX,
+      logIndex: 2,
+    });
+  }
+
+  async function outsideNote(deps: ReturnType<typeof ruleDeps>, ctx = ruleContext()) {
+    const out = await evaluateLog(bodyUpgraded(V2), ctx, deps);
+    expect(out.alerts).toHaveLength(1);
+    expect(out.alerts[0]).toMatchObject({
+      severity: "CRITICAL",
+      rule: "legal_body_upgraded_outside_factory",
+      subject: ADDR.body,
+      detail: { body: ADDR.body, implementation: V2 },
+    });
+    return out.alerts[0]?.detail.note as string;
+  }
+
+  test("an upgrade its factory recorded in the same transaction raises nothing here", async () => {
+    const out = await evaluateLog(
+      bodyUpgraded(V2),
+      ruleContext(),
+      ruleDeps({ siblings: [factoryUpgraded({})] }),
+    );
+    expect(out.alerts).toEqual([]);
+  });
+
+  test("with no record from the factory it is CRITICAL", async () => {
+    expect(await outsideNote(ruleDeps())).toContain("outside the factory");
+  });
+
+  test("the factory's record of another body's upgrade does not match", async () => {
+    const note = await outsideNote(ruleDeps({ siblings: [factoryUpgraded({ body: OTHER_BODY })] }));
+    expect(note).toContain("outside the factory");
+  });
+
+  test("the factory's record of an upgrade to other code does not match", async () => {
+    const note = await outsideNote(
+      ruleDeps({ siblings: [factoryUpgraded({ implementation: V1 })] }),
+    );
+    expect(note).toContain("outside the factory");
+  });
+
+  test("the factory's record in another transaction does not match", async () => {
+    const note = await outsideNote(ruleDeps({ siblings: [factoryUpgraded({ tx: OTHER_TX })] }));
+    expect(note).toContain("outside the factory");
+  });
+
+  test("the same event from an address that is not the body's factory does not match", async () => {
+    const forged = { ...factoryUpgraded({}), address: ADDR.attacker };
+    expect(await outsideNote(ruleDeps({ siblings: [forged] }))).toContain("outside the factory");
+  });
+
+  test("the Upgraded of a body's creation, to version 1 of its factory, raises nothing", async () => {
+    const asked: string[] = [];
+    const out = await evaluateLog(
+      bodyUpgraded(V1),
+      ruleContext(),
+      ruleDeps({
+        siblings: [factoryCreated()],
+        firstVersion: V1,
+        onFirstVersionRead: (f) => asked.push(f),
+      }),
+    );
+    expect(out.alerts).toEqual([]);
+    expect(asked).toEqual([ADDR.legalBodyFactory]);
+  });
+
+  test("a creation on code that is not version 1 is CRITICAL", async () => {
+    const note = await outsideNote(ruleDeps({ siblings: [factoryCreated()], firstVersion: V1 }));
+    expect(note).toContain("not version 1");
+  });
+
+  test("a creation whose version 1 could not be read is CRITICAL, not assumed", async () => {
+    const note = await outsideNote(ruleDeps({ siblings: [factoryCreated()] }));
+    expect(note).toContain("could not be read");
+  });
+
+  test("the creation of another body in the same transaction does not match", async () => {
+    const note = await outsideNote(
+      ruleDeps({ siblings: [factoryCreated({ body: OTHER_BODY })], firstVersion: V2 }),
+    );
+    expect(note).toContain("outside the factory");
+  });
+
+  test("a body whose factory is unknown is CRITICAL", async () => {
+    const ctx = ruleContext({
+      legalBodies: new Map([[ADDR.body.toLowerCase(), legalBody({ factory: null })]]),
+    });
+    const note = await outsideNote(ruleDeps({ siblings: [factoryUpgraded({})] }), ctx);
+    expect(note).toContain("unknown");
+  });
+
+  test("a body whose factory is not on the watch list is CRITICAL", async () => {
+    const ctx = ruleContext({ legalBodyFactories: new Set() });
+    const note = await outsideNote(ruleDeps({ siblings: [factoryUpgraded({})] }), ctx);
+    expect(note).toContain("not on the watch list");
+  });
+
+  test("a log of the factory that does not decode leaves the upgrade unmatched", async () => {
+    const broken = { ...factoryUpgraded({}), topics: factoryUpgraded({}).topics.slice(0, 2) };
+    expect(await outsideNote(ruleDeps({ siblings: [broken] }))).toContain("outside the factory");
+  });
+});
+
+describe("the two release selectors: named, never standing", () => {
+  // Role ids built from the function signatures, independently of the list the rules read.
+  const role = (sig: string) => pad(toFunctionSelector(sig), { dir: "right", size: 32 });
+  const PUBLISH = role("publishVersion(address)");
+  const WITHDRAW = role("withdrawVersion(uint256)");
+
+  test("roleLabel names them", () => {
+    expect(roleLabel(PUBLISH)).toBe("LegalBodyFactory.publishVersion");
+    expect(roleLabel(WITHDRAW)).toBe("LegalBodyFactory.withdrawVersion");
+  });
+
+  test("a grant of one is CRITICAL at once, even to the executor, and is tracked for its TTL", async () => {
+    for (const r of [PUBLISH, WITHDRAW]) {
+      const out = await evaluateLog(
+        roleGrantedLog({ role: r, account: ADDR.executor }),
+        ruleContext(),
+        ruleDeps(),
+      );
+      expect(out.alerts[0]).toMatchObject({
+        severity: "CRITICAL",
+        rule: "controller_role_granted",
+        detail: { standingExecutorRole: false },
+      });
+      expect(out.grants).toHaveLength(1);
+      expect(isPermanentGrant(r, ADDR.executor, ruleContext())).toBe(false);
+    }
   });
 });

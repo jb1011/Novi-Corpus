@@ -3,7 +3,7 @@ title: "Legal-body statements"
 description: "The signed statement about an agent's legal body: how to ask for it and how to verify it."
 section: "minimal-novi"
 register: "technical"
-reviewed: 2026-11-06
+reviewed: 2026-12-01
 network: arc-testnet
 ---
 
@@ -49,6 +49,10 @@ When several apply, `inactive` comes before `pending`, and `pending` before `unk
 
 An answer whose chain read failed also says `unknown`, with no statement at all: see the answers below.
 
+## Funds
+
+A body can hold stray funds, because it accepts native value and any ERC-20 token. The guardian recovers them by initiating a dissolution, sweeping to an address of their choice once the window has passed, and then cancelling. The statement reads `inactive` during the window. A cancelled dissolution returns the body to Active and the statement to `active` on the next read.
+
 ## Asking
 
 Both routes are public: no account, no key, and any web page may call them (CORS `*`). They are served by the API of a Novi deployment.
@@ -81,6 +85,7 @@ A statement, whatever its standing:
     "statement": "https://…/legal-bodies/by-agent/42"
   },
   "checkedAt": "2026-10-08T15:00:00.000Z",
+  "bodyCode": { "kind": "versioned", "version": 1, "implementation": "0x…", "pendingUpgrade": null },
   "statement": { "domain": { … }, "primaryType": "LegalBodyStatement", "message": { … }, "attestor": "0x…", "signature": "0x…" }
 }
 ```
@@ -101,6 +106,24 @@ No statement could be made just now, because the chain could not be read:
 ```
 
 `standing` is the statement's own. `checkedAt` is when the answer was made. A body the agent's identity no longer points at is still answered, as `inactive`, from the last time it was linked.
+
+#### The body's code
+
+`bodyCode` says which code the legal body runs, read at the same block as the statement. It is served beside the statement, not inside it: it is not signed until a later statement version signs it. Check it against the factory directly, at the statement's `observedAtBlock`, with `versionOf(body)`, `versionInfo(version)` and `pendingUpgrade(body)`.
+
+* `{ "kind": "fixed" }`: a body of a factory that keeps no list of versions. Its code is fixed and nothing can replace it.
+* `{ "kind": "versioned", … }`: the body keeps its address and runs `version`, whose code is at `implementation`. Novi Corpus publishes versions of the code in the factory, and cannot move a legal body to one. Only the body's guardian can, by signing an upgrade to a later version, which can be carried out only once the body's delay has passed. Withdrawn versions cannot be scheduled or carried out.
+
+`pendingUpgrade` is `null` when no upgrade is recorded for the body. Otherwise it gives the `version` the guardian signed for, its `implementation`, `executableAt` and `lapsesAt` (Unix seconds, both included in the window), and its `state` at the statement's block:
+
+| `state` | Meaning |
+|---|---|
+| `waiting` | The body's delay has not passed yet. The upgrade cannot be carried out. |
+| `executable` | The delay has passed, the window is open and the version is not withdrawn: anyone can send the upgrade. The factory still refuses it if the code at the version's address no longer has the hash recorded when the version was published (`VersionCodeChanged`), or if the version's migration does not leave the body on that version (`MigrationNumberMismatch`). |
+| `lapsed` | The window passed without the upgrade being carried out. It can no longer be, and the guardian must sign again. |
+| `withdrawn` | The version was withdrawn after the upgrade was signed. It can no longer be carried out. |
+
+A recorded upgrade changes nothing in the body until it is carried out, so it does not move `standing`.
 
 ### By address
 
@@ -172,7 +195,7 @@ A wallet that is not the identity's owner is found by address only once a statem
 | --- | --- | --- |
 | 400 | `{ "error": "validation_error", "message": "…" }` | The agent id or the address is malformed. The message says what is expected. |
 | 429 | `{ "error": "rate_limited", "message": "try again in a few seconds" }` | Too many requests: slow down. |
-| 503 | `{ "error": "unavailable", "message": "could not check right now; try again shortly" }` | Novi's own database could not be read. A chain that cannot be read is never a 503: it is the `unknown` with `statement: null` above. |
+| 503 | `{ "error": "unavailable", "message": "could not check right now; try again shortly" }` | Novi's own database could not be read or written. A chain that cannot be read is never a 503: it is the `unknown` with `statement: null` above. |
 | 404 | any | This deployment does not serve the route: by agent, it signs no statements; by address, it runs no lookup. |
 
 Treat each of them as no answer: never as a no, and never as a yes.
@@ -189,6 +212,161 @@ Both routes share the same rate limits, one per client and one for all callers t
 ### The transparency list
 
 On a deployment that serves statements, the API's `GET /transparency` also lists, under `legalBodies`, each linked legal body whose statement would read `active`, with its name, its filing number and `links.statement`. `stats.legalBodies` counts them. When the chain could not be read, the list is empty and `legalBodiesAvailable` is `false`. The list is not signed and can be up to about half a minute old; a body linked moments ago is listed once the binding check has recorded the link. Follow `links.statement` for a signed, current answer.
+
+## The Charter and its grant
+
+Each answer with a statement, on either route, also carries `charter`, after the statement. It is **not signed**: it says where the Legal Body Charter of the stated legal body stands in this record. It is read from the statement's own facts, at the statement's moment, with no chain read of its own. Beside `statement: null`, `charter` is `null`. An answer that carries a `statement` key and no `charter` key comes from a deployment that serves no Charter record.
+
+### Where the Charter stands
+
+The legal body was not created under a Charter: its agreement sets out no grant.
+
+```json
+"charter": { "status": "no_charter", "asOf": …, "note": "…" }
+```
+
+The legal body has a Charter, and this record does not show it now:
+
+```json
+"charter": { "status": "not_published", "asOf": …, "firstPublishedAt": …, "note": "…" }
+```
+
+The Charter names the company, so its text is shown only while the statement beside it shows the company's `legalName`. `firstPublishedAt` is when this record first showed the text, or `null` if it never did; `note` says which. A statement that reads `inactive` shows no `legalName` (its binding is `broken`, or it is revoked), so beside it a Charter is not shown: for a legal body that has a Charter the block reads `not_published` (or `unavailable`), never a grant with a state.
+
+This record cannot show the Charter right now: something it holds for this legal body could not be read, or no longer checks. The statement beside it is served as before.
+
+```json
+"charter": { "status": "unavailable", "asOf": …, "note": "…" }
+```
+
+This record shows the Charter:
+
+```json
+"charter": {
+  "status": "published",
+  "asOf": …,
+  "publishedAt": …,
+  "legalBodyCreatedAt": …,
+  "text": { "id": "…", "version": "…", "status": "…", "manifestHash": "0x…", "url": "https://…/legal-bodies/by-agent/…/charter" },
+  "grants": [
+    {
+      "number": …,
+      "version": …,
+      "digest": "0x…",
+      "wording": "…",
+      "state": "in_force",
+      "stateNote": null,
+      "publishedAt": …,
+      "choices": { … },
+      "limits": { "acts.provideServices": "declared", …, "endsOn": "declared" },
+      "limitsNote": "…",
+      "canonical": "…",
+      "scheduleA": "…"
+    }
+  ],
+  "agentKey": { "state": "separate", "address": "0x…", "readAtBlock": "…", "note": null },
+  "actForm": { "status": "not_published", "url": null, "note": "…" }
+}
+```
+
+`legalBodyCreatedAt` is when the legal body was created, in unix seconds. `text.id`, `text.version` and `text.status` are the manifest's `terms.textId`, `terms.textVersion` and `terms.textStatus`. `text.manifestHash` is the hash frozen when the legal body was created, the statement's `oaManifestHash`, and `text.url` is where the text is served: see [How to check the text](#how-to-check-the-text).
+
+### What you may rely on
+
+* A grant reads `in_force` only while the statement beside it reads `active`, and only until its last day is over.
+* A grant's `state` does not look at `agentKey`: read both. While `agentKey.state` is not `separate`, the block gives no address to check an agent's signature against, and `agentKey.note` says what follows.
+* `asOf` is the statement's `issuedAt`, as a number of unix seconds.
+* `publishedAt` is when this record first showed this text, in unix seconds. It does not move: every later answer gives the same time, also after a while in which the text was not shown.
+* Read a `status` or a `state` you do not know as not in force.
+
+### The grant
+
+`grants` is a list, and this record serves one grant in it.
+
+| Key | What it holds |
+| --- | --- |
+| `number`, `version` | The grant's number and version. |
+| `digest` | keccak256 of `canonical`. |
+| `wording` | The id of the wording its Schedule A is written in. |
+| `state`, `stateNote` | `state` is one of the three below. `stateNote` is `null` for `in_force`, and a sentence otherwise. |
+| `publishedAt` | The block's `publishedAt`. |
+| `choices` | The grant's choices, as `canonical` holds them. `choices.endsOn` is the grant's last day (UTC, `YYYY-MM-DD`), or `null`. |
+| `limits`, `limitsNote` | See [Every limit is declared](#every-limit-is-declared). |
+| `canonical` | The grant in RFC 8785 JSON: the text `digest` is taken over. |
+| `scheduleA` | The grant's Schedule A, word for word as the text of the Charter holds it. |
+
+| `state` | When |
+| --- | --- |
+| `in_force` | The statement beside it reads `active`, and the grant's last day is not over. |
+| `standing_not_active` | The statement's `standing` is not `active`, and the grant's last day is not over. |
+| `ended` | The grant's last day (`choices.endsOn`, UTC) is over, whatever the standing. A grant whose `endsOn` is `null` never reads `ended`. |
+
+### Every limit is declared
+
+`limits` holds one key for each line of the grant, in this order: `acts.<name>` for each of the seven keys of `choices.acts`, `heavyActs.<name>` for each of the four keys of `choices.heavyActs`, then `counterparties` and `endsOn`. Every value is `"declared"`, the only value a limit takes. `limitsNote` is served as:
+
+> Every limit in this grant is declared (section 5.5): nothing of Novi Corpus's stops the agent from exceeding it.
+
+### The agent's key
+
+`agentKey` is read from the statement's `agentWallet`, and `readAtBlock` is the statement's `observedAtBlock`. `agentKey.address` is given only when the identity registry names a wallet for the agent that is not the Guardian's:
+
+| `state` | `address` | When |
+| --- | --- | --- |
+| `separate` | the wallet | The registry names a wallet that is neither the zero address nor the Guardian Wallet. |
+| `none` | `null` | The registry names no wallet for the agent. |
+| `same_as_guardian` | `null` | The wallet the registry names is the Guardian Wallet, in any letter case. |
+
+`note` is `null` for `separate`, and a sentence otherwise.
+
+### The form of an agent's act
+
+`actForm` reads `{ "status": "not_published", "url": null, "note": "…" }`: the form of an agent's signed act is not published yet, and the block says so in its `note`.
+
+### How to check the text
+
+While the block reads `published`, the text of the Charter is served at its `text.url`, as the two files this record stores for it:
+
+```text
+GET /legal-bodies/by-agent/<agentId>/charter
+```
+
+```json
+{
+  "agentId": "…",
+  "publicId": "…",
+  "asOf": …,
+  "publishedAt": …,
+  "manifestHash": "0x…",
+  "manifest": "…",
+  "termsDoc": "…",
+  "textId": "…",
+  "textVersion": "…",
+  "textStatus": "…",
+  "notice": "…"
+}
+```
+
+`asOf` and `publishedAt` are the block's. `textId`, `textVersion` and `textStatus` are its `text.id`, `text.version` and `text.status`. `notice` is the first line of `termsDoc` that starts with `Notice: ` before its first section, or `null`. Each request is answered from a statement made for it, so this route serves the text exactly when a fresh answer of the lookup by agent carries a `published` block.
+
+Hashes are keccak256 over the UTF-8 bytes of the served string, with nothing added or trimmed (`manifest` ends with a newline). With viem: `keccak256(stringToBytes(text))`.
+
+1. Verify the statement (see [How to verify](#how-to-verify)) and read its `message.oaManifestHash`.
+2. `GET /legal-bodies/by-agent/<agentId>/charter`.
+3. The hash of `manifest` must equal `oaManifestHash`. Hash it yourself: never take the answer's `manifestHash` on trust.
+4. `manifest` is JSON: its `terms.hash` must equal the hash of `termsDoc`. The Schedule A of `termsDoc` holds the `scheduleA` of the block's grant, word for word, and with it the grant's `digest`, which is the hash of the grant's `canonical`.
+
+Only a text that passes all four is the one the signed statement commits to, with the grant the block shows.
+
+| Status | Body | When |
+| --- | --- | --- |
+| 400 | `{ "error": "validation_error", "message": "…" }` | The agent id is malformed: the same answer as the lookup by agent. |
+| 404 | `{ "error": "not_published", "message": "This record publishes no Charter for this agent at this time." }` | No legal body Novi states for this agent, or its `charter` does not read `published`. One body for both. |
+| 404 | any | This deployment does not serve the route. |
+| 429 | `{ "error": "rate_limited", "message": "try again in a few seconds" }` | Too many requests: slow down. This route shares the lookups' rate limits and remembers no answer, so every request counts. |
+| 503 | `{ "error": "unavailable", "message": "could not check right now; try again shortly" }` | Novi's own database could not be read or written, or the chain could not be read (where the lookup by agent answers `unknown` with `statement: null`). |
+
+A 200 carries `Cache-Control: public, max-age=15`. The 400, the 404 with the body above, the 429 and the 503 carry `no-store`.
 
 ## The signed statement
 

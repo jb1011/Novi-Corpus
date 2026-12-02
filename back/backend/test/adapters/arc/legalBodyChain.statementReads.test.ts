@@ -1,6 +1,6 @@
 /**
  * LegalBodyChain's statement reads: the snapshot, which reads every chain fact a statement rests on
- * at ONE block, and the kind of code an address holds at a block.
+ * at ONE block, the kind of code an address holds at a block, and the code a body runs.
  *
  * Against a fake node behind viem's real `http` transport (`helpers/fakeRpcNode`), every answer
  * built with viem's own encoders. The node plays a small chain: the factory, the identity registry,
@@ -89,13 +89,23 @@ interface FakeBody {
   meta: readonly [string, bigint, Hex, bigint];
 }
 
-/** What the fake chain holds. A view named in `failing` reverts, wherever it is called. */
+/** A factory's list of versions: each published version, from version 1, and per body the version
+ *  it runs and the upgrade recorded for it. */
+interface FakeVersions {
+  versions: { implementation: Address; withdrawn: boolean }[];
+  versionOf: Map<Address, bigint>;
+  pending: Map<Address, { version: bigint; executableAt: bigint }>;
+}
+
+/** What the fake chain holds. A view named in `failing` reverts, wherever it is called. Without
+ *  `versions`, the factory is one with no list of versions: it reverts `versionCount()`. */
 interface FakeChain {
   linked: Map<bigint, Address>;
   wallets: Map<bigint, Address>;
   bodies: Map<Address, FakeBody>;
   code: Map<Address, Hex>;
   failing: Set<string>;
+  versions?: FakeVersions;
 }
 
 function emptyChain(): FakeChain {
@@ -107,6 +117,9 @@ function emptyChain(): FakeChain {
     failing: new Set(),
   };
 }
+
+/** The factory's window for executing an upgrade once its delay has passed: 30 days. */
+const UPGRADE_EXECUTION_WINDOW = 30n * 24n * 60n * 60n;
 
 type Contract = "factory" | "registry" | "body";
 const ABI: Record<Contract, Abi> = {
@@ -140,6 +153,32 @@ function viewValue(
       return chain.bodies.get(getAddress(to))?.status;
     case "body.meta":
       return chain.bodies.get(getAddress(to))?.meta;
+  }
+  const versions = chain.versions;
+  if (contract !== "factory" || versions === undefined) return undefined;
+  switch (functionName) {
+    case "versionCount":
+      return BigInt(versions.versions.length);
+    case "versionOf":
+      return versions.versionOf.get(getAddress(args[0] as Address)) ?? 0n;
+    case "pendingUpgrade": {
+      const pending = versions.pending.get(getAddress(args[0] as Address));
+      return pending === undefined ? [0n, 0n] : [pending.version, pending.executableAt];
+    }
+    case "UPGRADE_EXECUTION_WINDOW":
+      return UPGRADE_EXECUTION_WINDOW;
+    case "versionInfo": {
+      // An unlisted version reverts, as the factory's `UnknownVersion` does.
+      const listed = versions.versions[Number(args[0] as bigint) - 1];
+      return (
+        listed && {
+          implementation: listed.implementation,
+          publishedAt: 1_800_000_000n,
+          withdrawn: listed.withdrawn,
+          codehash: word("c0"),
+        }
+      );
+    }
     default:
       return undefined;
   }
@@ -757,6 +796,7 @@ describe("StatementChainPort", () => {
         agents: [],
       })),
       codeKind: vi.fn<StatementChainPort["codeKind"]>(async () => "none"),
+      bodyCode: vi.fn<StatementChainPort["bodyCode"]>(async () => ({ kind: "fixed" })),
     } satisfies StatementChainPort;
     const port: StatementChainPort = plain;
     await expect(port.codeKind(OWNER, HEAD.number)).resolves.toBe("none");
@@ -770,12 +810,193 @@ describe("StatementChainPort", () => {
   });
 
   test("the legal-body flow's port does not carry the statement reads", () => {
-    // Checked by the type checker: both names are in this port and not in LegalBodyChainPort, so
+    // Checked by the type checker: these names are in this port and not in LegalBodyChainPort, so
     // the flow's fakes need not implement them.
     const statementOnly: Exclude<keyof StatementChainPort, keyof LegalBodyChainPort>[] = [
       "readStatementSnapshot",
       "codeKind",
+      "bodyCode",
     ];
-    expect(statementOnly).toHaveLength(2);
+    expect(statementOnly).toHaveLength(3);
+  });
+});
+
+describe("bodyCode", () => {
+  const V1 = getAddress("0x0000000000000000000000000000000000000e01");
+  const V2 = getAddress("0x0000000000000000000000000000000000000e02");
+  const V3 = getAddress("0x0000000000000000000000000000000000000e03");
+
+  /** A factory that lists three versions, the third withdrawn, and body 1 on version 2. */
+  function versionedChain(): FakeChain {
+    const chain = emptyChain();
+    chain.versions = {
+      versions: [
+        { implementation: V1, withdrawn: false },
+        { implementation: V2, withdrawn: false },
+        { implementation: V3, withdrawn: true },
+      ],
+      versionOf: new Map([[bodyAt(1), 2n]]),
+      pending: new Map(),
+    };
+    return chain;
+  }
+
+  describe.each(MODES)("$mode", ({ deps }) => {
+    test("a factory with no list of versions, and no answer from the start checks: fixed, and asked again at the next call, since a refusal alone is never kept", async () => {
+      const chain = emptyChain();
+      const node = nodeOver(chain);
+      const reader = chainOver(node, deps);
+
+      await expect(reader.bodyCode(bodyAt(1), HEAD.number)).resolves.toStrictEqual({
+        kind: "fixed",
+      });
+      await expect(reader.bodyCode(bodyAt(2), HEAD.number)).resolves.toStrictEqual({
+        kind: "fixed",
+      });
+
+      expect(node.calls).toEqual(["eth_call", "eth_call"]);
+      expect(viewsRead(chain, node)).toEqual(["factory.versionCount()", "factory.versionCount()"]);
+    });
+
+    test("a factory the start checks proved to create fixed copies: fixed, with no read at all", async () => {
+      const chain = emptyChain();
+      const node = nodeOver(chain);
+      const reader = chainOver(node, { ...deps, factoryListsVersions: false });
+
+      await expect(reader.bodyCode(bodyAt(1), HEAD.number)).resolves.toStrictEqual({
+        kind: "fixed",
+      });
+      expect(node.calls).toEqual([]);
+    });
+
+    test("a factory the start checks proved to list versions is never asked its kind, so a refused versionCount() cannot make its bodies fixed", async () => {
+      const chain = versionedChain();
+      chain.failing.add("versionCount");
+      const node = nodeOver(chain);
+      const reader = chainOver(node, { ...deps, factoryListsVersions: true });
+
+      await expect(reader.bodyCode(bodyAt(1), HEAD.number)).resolves.toMatchObject({
+        kind: "versioned",
+        version: 2n,
+        implementation: V2,
+      });
+      expect(viewsRead(chain, node)).not.toContain("factory.versionCount()");
+    });
+
+    test("a versioned body with no upgrade recorded: its version and that version's code, at the block", async () => {
+      const chain = versionedChain();
+      const node = nodeOver(chain);
+
+      await expect(chainOver(node, deps).bodyCode(bodyAt(1), HEAD.number)).resolves.toStrictEqual({
+        kind: "versioned",
+        version: 2n,
+        implementation: V2,
+        pendingUpgrade: null,
+      });
+      // The kind probe, then the two rounds; nothing about a pending version is asked.
+      expect(viewsRead(chain, node)).toEqual([
+        "factory.versionCount()",
+        `factory.versionOf(${bodyAt(1)})`,
+        `factory.pendingUpgrade(${bodyAt(1)})`,
+        "factory.UPGRADE_EXECUTION_WINDOW()",
+        "factory.versionInfo(2)",
+      ]);
+      // Every read but the kind probe is at the given block.
+      const calls = ethCalls(node);
+      for (const call of calls.slice(1)) expect(call.params[1]).toBe(HEAD_ON_WIRE);
+    });
+
+    test("a versioned body with an upgrade recorded: the pending version, its code, its window and whether it is withdrawn", async () => {
+      const chain = versionedChain();
+      chain.versions?.pending.set(bodyAt(1), { version: 3n, executableAt: 1_900_100_000n });
+      const node = nodeOver(chain);
+
+      await expect(chainOver(node, deps).bodyCode(bodyAt(1), HEAD.number)).resolves.toStrictEqual({
+        kind: "versioned",
+        version: 2n,
+        implementation: V2,
+        pendingUpgrade: {
+          version: 3n,
+          implementation: V3,
+          executableAt: 1_900_100_000n,
+          lapsesAt: 1_900_100_000n + UPGRADE_EXECUTION_WINDOW,
+          withdrawn: true,
+        },
+      });
+      expect(viewsRead(chain, node).slice(-2)).toEqual([
+        "factory.versionInfo(2)",
+        "factory.versionInfo(3)",
+      ]);
+      for (const call of ethCalls(node).slice(1)) expect(call.params[1]).toBe(HEAD_ON_WIRE);
+    });
+
+    test("a body the factory records no version for throws: the factory did not create it", async () => {
+      const chain = versionedChain();
+      await expect(
+        chainOver(nodeOver(chain), deps).bodyCode(bodyAt(9), HEAD.number),
+      ).rejects.toThrow("the factory records no version for the body");
+    });
+
+    test("a failed read in either round throws", async () => {
+      for (const view of ["versionOf", "pendingUpgrade", "versionInfo"]) {
+        const chain = versionedChain();
+        chain.failing.add(view);
+        await expect(
+          chainOver(nodeOver(chain), deps).bodyCode(bodyAt(1), HEAD.number),
+          view,
+        ).rejects.toThrow();
+      }
+    });
+  });
+
+  test("a transport failure on the kind probe throws, and the next call asks again", async () => {
+    const chain = versionedChain();
+    let refuse = true;
+    const node = nodeOver(chain, (method) => {
+      if (method !== "eth_call" || !refuse) return undefined;
+      refuse = false;
+      return { httpStatus: 429, body: "Too Many Requests" };
+    });
+    const reader = chainOver(node);
+
+    const err = await failureOf(reader.bodyCode(bodyAt(1), HEAD.number));
+    expect(causeChain(err)).toContain("HttpRequestError");
+
+    await expect(reader.bodyCode(bodyAt(1), HEAD.number)).resolves.toMatchObject({
+      kind: "versioned",
+      version: 2n,
+    });
+    expect(viewsRead(chain, node).filter((v) => v === "factory.versionCount()")).toHaveLength(2);
+  });
+
+  test("with no answer from the start checks, a refused kind probe is not kept: once the factory shows its list, its bodies are versioned, and the list is kept", async () => {
+    const chain = versionedChain();
+    chain.failing.add("versionCount");
+    const node = nodeOver(chain);
+    const reader = chainOver(node);
+
+    // The one call a refusal can mislead: production gives the start checks' answer instead.
+    await expect(reader.bodyCode(bodyAt(1), HEAD.number)).resolves.toStrictEqual({
+      kind: "fixed",
+    });
+    chain.failing.delete("versionCount");
+    await expect(reader.bodyCode(bodyAt(1), HEAD.number)).resolves.toMatchObject({
+      kind: "versioned",
+      version: 2n,
+    });
+    await reader.bodyCode(bodyAt(1), HEAD.number);
+
+    expect(viewsRead(chain, node).filter((v) => v === "factory.versionCount()")).toHaveLength(2);
+  });
+
+  test("a versioned factory is asked its kind once, over two calls", async () => {
+    const chain = versionedChain();
+    const node = nodeOver(chain);
+    const reader = chainOver(node);
+
+    await reader.bodyCode(bodyAt(1), HEAD.number);
+    await reader.bodyCode(bodyAt(1), HEAD.number);
+
+    expect(viewsRead(chain, node).filter((v) => v === "factory.versionCount()")).toHaveLength(1);
   });
 });

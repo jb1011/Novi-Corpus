@@ -1,7 +1,6 @@
 import type { Address, Hex } from "viem";
 import { type WorldIdDeps, assertRealHuman } from "../api/routes/worldId";
 import { ApiError } from "../errors";
-import { NAME_CHARSET_SOURCE } from "../formation/intake";
 import { composeDeclarantName } from "../identity/names";
 import { type IdentityDeps, assertIdentityVerified, namesOfRecordAtDoor } from "../identity/state";
 import { opsLog } from "../observability/opsLog";
@@ -14,6 +13,7 @@ import type { CompanyRepository } from "../persistence/companyRepository";
 import type { GuardianIdentityCheck } from "../persistence/identityRepository";
 import type { GuardianVerification } from "../persistence/worldStore";
 import { sqliteUtcTimestamp } from "../util/sqliteTime";
+import { COMPANY_NAME, FILING_NUMBER, isStandInFilingNumber } from "./companyFields";
 import { CUSTOMER_PROVIDER } from "./provider";
 import { automaticSandboxCheck, isAutomaticSandboxCheck, processOsUser } from "./sandboxCheck";
 import {
@@ -51,7 +51,11 @@ import type { StatementFields } from "./texts/statementOfAuthority";
  *     instead of being refused by the check its first request wrote, and with this same
  *     statement's company left out, so a retry signed again goes on to the transaction's lookup;
  *  5. the human's company cap, when one is set;
- *  6. the tenant's caps: open customer companies, and declarations in the last 24 hours;
+ *  6. the tenant's caps: open customer companies, and declarations in the last 24 hours. A
+ *     sandbox company declared under another version of the wording than the one served
+ *     (`deps.text`) takes no place under the first: no order is placed on it (once it is
+ *     otherwise eligible, the order door answers `declaration_outdated`), so its tenant may
+ *     declare a new one;
  *  7. the signature, checked by local recovery over the sentence the server renders itself.
  * Then ONE transaction writes the company and its declaration, and on a sandbox deployment the
  * automatic check (`./sandboxCheck`): nobody is on duty there, so the declaration writes its own
@@ -91,15 +95,21 @@ export interface CustomerCompanyDeps {
    *  name from it (absent there, every door answers 503 `identity_unavailable`); a sandbox never
    *  reads it. */
   identity: IdentityDeps | undefined;
-  /** The wording new declarations are made under: the composition passes STATEMENT_OF_AUTHORITY.
-   *  Every step reads this one, never the constant. */
+  /** The wording new declarations are made under: the composition passes the declaration of the
+   *  pair it serves. Every step reads this one, never a constant. */
   text: LegalText<StatementFields>;
+  /** What the adoption of the agreement this deployment serves asks of the company, served with
+   *  the statement to sign. Absent or null: nothing. */
+  adoptionRule?: string | null;
   maxOpenPerTenant: number;
   /** True: a new company lands `draft`, owing its payment. False: it lands `ready`. */
   paymentRequired: boolean;
   /** Whether the company stands behind a legal body that is still open. Until that lookup is
    *  wired, the composition passes `() => false`. */
   hasOpenLegalBody: (companyId: string) => boolean;
+  /** Whether the company stands behind an open legal body that this deployment's factory created.
+   *  Read by the abandon door, for a sandbox company only. Absent, every open legal body counts. */
+  hasOpenLegalBodyHere?: (companyId: string) => boolean;
   transaction: <T>(fn: () => T) => T;
   now?: () => number;
 }
@@ -139,25 +149,12 @@ const DECLARANT_TITLE: TextRule = {
   charsProblem:
     "may hold only letters, digits, spaces, apostrophes, hyphens, full stops, &, / and commas",
 };
-/** The characters the formation intake accepts in a Wyoming entity name. */
-const COMPANY_NAME: TextRule = {
-  min: 2,
-  max: 200,
-  chars: new RegExp(`^[${NAME_CHARSET_SOURCE}]+$`),
-  charsProblem:
-    "may hold only the characters a Wyoming entity name takes: A-Z, a-z, 0-9, spaces and & ' - , . ( ) +",
-};
-/** On a sandbox, a name that says it is a test, so a sandbox record cannot pass for a real
- *  company's. */
+/** The company name and the filing number are held to the legal texts' own rules
+ *  (`companyFields.ts`), the ones a formed company's filed facts are held to too. On a sandbox, a
+ *  name that also says it is a test, so a sandbox record cannot pass for a real company's. */
 const SANDBOX_COMPANY_NAME: TextRule = {
   ...COMPANY_NAME,
   also: { pattern: /\btest\b/i, problem: "must say it is a test on this deployment" },
-};
-const FILING_NUMBER: TextRule = {
-  min: 4,
-  max: 32,
-  chars: /^[0-9A-Za-z-]+$/,
-  charsProblem: "may hold only A-Z, a-z, 0-9 and hyphens",
 };
 /** On a sandbox, a test number, so a sandbox declaration can never name a real Wyoming filing. */
 const SANDBOX_FILING_NUMBER: TextRule = {
@@ -284,6 +281,20 @@ function prepare<T>(
     sandbox ? SANDBOX_FILING_NUMBER : FILING_NUMBER,
     problems,
   );
+  // On a sandbox, the stand-in space belongs to the companies formed here, whose filing numbers
+  // doola's sandbox never sets (`companyFields.ts`): a declared test number in it could pass for
+  // one, or be one. Judged on the filing key, as this door compares numbers, so a hyphen moved or
+  // dropped does not dodge it. A check of its own, so the sandbox rule keeps its sentence.
+  //
+  // Production declares such a number as any other: a declared company is the tenant's own record,
+  // and its operator's check holds it to the State's. The order door is the wall there: it prints
+  // no agreement for a production company whose number is in the stand-in space, a declared one
+  // included, so such a declaration never reaches an agreement.
+  if (sandbox && filingNumber !== undefined && isStandInFilingNumber(filingNumber))
+    problems.push({
+      field: "filingNumber",
+      problem: "is reserved for companies formed on this deployment: choose another test number",
+    });
   const more = readMore(body, problems);
   if (
     problems.length > 0 ||
@@ -369,8 +380,10 @@ function assertCaps(
         `this human already controls ${used} companies (max ${humanCap})`,
       );
   }
-  // 6. The tenant's open customer companies, then its declarations in the last 24 hours.
-  const open = deps.companies.countCustomerOpenByTenant(tenantId);
+  // 6. The tenant's open customer companies, then its declarations in the last 24 hours. The
+  //    first count leaves out a sandbox company declared under another version of the wording
+  //    than the one served; the second counts every declaration.
+  const open = deps.companies.countCustomerOpenByTenant(tenantId, deps.text.version);
   if (open >= deps.maxOpenPerTenant)
     throw new ApiError(
       "customer_company_cap",
@@ -470,6 +483,8 @@ export async function createCustomerCompany(
       businessPurpose: CUSTOMER_COMPANY_PLACEHOLDER,
       industryLabel: CUSTOMER_COMPANY_PLACEHOLDER,
       intakeSynthesized: false,
+      // A customer's own company stands behind a legal body, never behind an agent.
+      purposeKind: "legal_body",
     });
     deps.declarations.insert({
       companyId,
@@ -525,10 +540,12 @@ function conflict(message: string): ApiError {
 /**
  * The tenant abandons its own customer company, while nobody has checked it, no payment is live or
  * settled and no legal body stands open on it. A sandbox's automatic check is evidence of nothing,
- * so it does not keep a company; any check after it does. Whether a check is the automatic one is
- * read on the company's own environment, never the deployment's. In one transaction, the status
- * moves to `abandoned` by compare-and-set from the one it has, and the declarant's personal data
- * is erased; if either fails, neither happens.
+ * so it does not keep a company; any check after it does. For a sandbox company, only the open
+ * legal bodies this deployment's chain and factory created keep it: one that another factory
+ * created is never checked again here. Both rules are read on the company's own environment,
+ * never the deployment's.
+ * In one transaction, the status moves to `abandoned` by compare-and-set from the one it has, and
+ * the declarant's personal data is erased; if either fails, neither happens.
  *
  * An unknown company and another tenant's get one answer, 404: telling them apart would make this
  * an existence oracle over company ids. Every other refusal is a 409 `conflict`.
@@ -551,8 +568,11 @@ export function abandonCustomerCompany(
       throw conflict("the operator has checked this company's declaration, so it is kept");
     if (deps.companies.hasLiveOrSettledPayment(companyId))
       throw conflict("this company has a payment, so it is kept");
-    if (deps.hasOpenLegalBody(companyId))
-      throw conflict("this company stands behind an open legal body");
+    const open =
+      company.environment === "sandbox" && deps.hasOpenLegalBodyHere !== undefined
+        ? deps.hasOpenLegalBodyHere(companyId)
+        : deps.hasOpenLegalBody(companyId);
+    if (open) throw conflict("this company stands behind an open legal body");
     if (!deps.companies.setStatus(companyId, company.status, "abandoned"))
       throw conflict("this company changed while it was being abandoned");
     // Thrown, so the status change rolls back with it: an abandoned company must not keep a

@@ -3,6 +3,8 @@ import { type Address, type Hex, getAddress, keccak256, toHex } from "viem";
 import { vi } from "vitest";
 import type { LegalBodyChainPort } from "../../src/adapters/arc/legalBodyChain";
 import { signSession } from "../../src/auth/session";
+import { adoptionDigest, buildAdoptionMessage, recordAdoption } from "../../src/legalBody/adoption";
+import { readVerifiedAgreement } from "../../src/legalBody/agreement";
 import { type BindingView, toBindingView } from "../../src/legalBody/binding";
 import type { LinkChainPort } from "../../src/legalBody/checkLink";
 import { CUSTOMER_COMPANY_PLACEHOLDER } from "../../src/legalBody/customerCompany";
@@ -19,6 +21,9 @@ import {
   toOrderView,
 } from "../../src/legalBody/orders";
 import { CUSTOMER_PROVIDER } from "../../src/legalBody/provider";
+import type { LegalTextStatus } from "../../src/legalBody/texts/index";
+import { type LegalTextSet, octoberLegalTexts } from "../../src/legalBody/texts/sets";
+import { SqliteCharterGrantRepository } from "../../src/persistence/charterGrantRepository";
 import {
   type CompanyCheckRepository,
   type CompanyCheckResult,
@@ -32,6 +37,8 @@ import {
   type CompanyRepository,
   SqliteCompanyRepository,
 } from "../../src/persistence/companyRepository";
+import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
+import { SqliteLegalBodyAdoptionRepository } from "../../src/persistence/legalBodyAdoptionRepository";
 import {
   type LegalBodyRecord,
   SqliteLegalBodyRepository,
@@ -72,6 +79,8 @@ export interface LegalBodyStores {
   checks: SqliteCompanyCheckRepository;
   store: SqliteWorldStore;
   repo: SqliteLegalBodyRepository;
+  adoptions: SqliteLegalBodyAdoptionRepository;
+  grants: SqliteCharterGrantRepository;
   docStore: MemoryDocumentStore;
 }
 
@@ -86,6 +95,8 @@ export function openLegalBodyStores(
     checks: new SqliteCompanyCheckRepository(db),
     store: new SqliteWorldStore(db),
     repo: new SqliteLegalBodyRepository(db),
+    adoptions: new SqliteLegalBodyAdoptionRepository(db),
+    grants: new SqliteCharterGrantRepository(db),
     docStore,
   };
 }
@@ -100,28 +111,36 @@ export const noChain = new Proxy({} as LegalBodyChainPort, {
 /** The order deps of a sandbox deployment (the agreement's wording is a draft, which only a
  *  sandbox serves), with no identity record, as on the testnet box, which holds no PII key; with
  *  room in every throttle and a sleep that returns at once, so a door's wait for a receipt takes
- *  no real time. The chain is whatever `over` gives. */
+ *  no real time. A formed company's formation steps are read from the same database. The chain is
+ *  whatever `over` gives. */
 export function legalBodyOrderDeps(
   s: LegalBodyStores,
   over: Partial<LegalBodyOrderDeps> = {},
 ): LegalBodyOrderDeps {
+  const requests = new SqliteFormationRepository(s.db);
   return {
     repo: s.repo,
+    adoptions: s.adoptions,
+    grants: s.grants,
     companies: s.companies,
     declarations: s.declarations,
     checks: s.checks,
+    formationSteps: (companyId) => requests.stepsOf(companyId),
     world: worldFor(s.store),
     identity: undefined,
     chain: noChain,
     docStore: s.docStore,
     deployment: { chainId: CHAIN_ID, factory: FACTORY },
     identityRegistry: REGISTRY,
+    // The October pair; a test that needs a status gives a copy (`legalTextsWithStatus`).
+    texts: octoberLegalTexts(),
     environment: "sandbox",
     amendmentDelaySeconds: 172_800,
     maxOpenPerTenant: 3,
     maxOrdersPerTenantPerDay: 10,
     maxCreatesPerTenantPerDay: 5,
     maxCreatesPerDay: 100,
+    adoptionMaxAgeSeconds: 600,
     doorBudget: { take: () => true },
     tenantBucket: () => ({ take: () => true }),
     identityBucket: () => ({ take: () => true }),
@@ -131,10 +150,28 @@ export function legalBodyOrderDeps(
   };
 }
 
+/** The October pair with the statuses given: a copy, so no module is replaced. */
+export function legalTextsWithStatus(over: {
+  agreement?: LegalTextStatus;
+  declaration?: LegalTextStatus;
+}): LegalTextSet {
+  const { agreement, declaration, contractFacts, productionNeeds } = octoberLegalTexts();
+  if (agreement.kind !== "plain") throw new Error("the October agreement is a plain text");
+  return Object.freeze({
+    agreement: Object.freeze({
+      kind: "plain",
+      text: Object.freeze({ ...agreement.text, status: over.agreement ?? agreement.text.status }),
+    }),
+    declaration: Object.freeze({ ...declaration, status: over.declaration ?? declaration.status }),
+    contractFacts,
+    productionNeeds,
+  });
+}
+
 /** The order's view as a door answers it for the row as stored now, its facts read from the
  *  stores. */
 export function orderViewOf(
-  deps: Pick<LegalBodyOrderDeps, "repo" | "declarations">,
+  deps: Pick<LegalBodyOrderDeps, "repo" | "adoptions" | "declarations" | "companies">,
   row: LegalBodyRecord,
 ): LegalBodyOrderView {
   return toOrderView(row, orderViewFacts(deps, row));
@@ -143,10 +180,49 @@ export function orderViewOf(
 /** The order's binding as a door answers it for the row as stored now, its facts read from the
  *  stores. */
 export function bindingViewOf(
-  deps: Pick<LegalBodyOrderDeps, "repo" | "declarations">,
+  deps: Pick<LegalBodyOrderDeps, "repo" | "adoptions" | "declarations" | "companies">,
   row: LegalBodyRecord,
 ): BindingView {
   return toBindingView(row, orderViewFacts(deps, row));
+}
+
+/** The signature `adoptFor` records: a placeholder of the one accepted shape, 65 bytes. */
+export const PLACEHOLDER_ADOPTION_SIGNATURE = `0x${"ad".repeat(65)}` as Hex;
+
+/**
+ * Records the guardian's adoption of the order's frozen agreement as the adoption door records
+ * one (`recordAdoption`): the row and its `agreement_adopted` event, in one transaction, and
+ * answers the adoption's time in unix seconds. The message is built from the stored agreement and
+ * its digest computed over it; the signature is a placeholder of the right shape, since the link
+ * doors read only that an adoption is recorded. The adoption door's own tests sign for real.
+ */
+export function adoptFor(
+  s: Pick<LegalBodyStores, "repo" | "adoptions" | "docStore">,
+  order: { legalBodyId: string },
+  nowMs: number = Date.now(),
+): number {
+  const row = s.repo.findById(order.legalBodyId);
+  if (row === undefined) throw new Error(`order ${order.legalBodyId} is not stored`);
+  if (row.oaManifestHash === null) throw new Error(`order ${row.legalBodyId} has no agreement`);
+  const verified = readVerifiedAgreement(s.docStore, row.legalBodyId, row.oaManifestHash);
+  if (verified === undefined) throw new Error(`order ${row.legalBodyId}: unreadable agreement`);
+  const nowSec = Math.floor(nowMs / 1000);
+  const message = buildAdoptionMessage(row, verified.terms, BigInt(nowSec));
+  return recordAdoption(
+    { repo: s.repo, adoptions: s.adoptions, transaction: (fn) => s.repo.transaction(fn) },
+    {
+      legalBodyId: row.legalBodyId,
+      manifestHash: message.manifestHash,
+      textId: message.textId,
+      textVersion: message.textVersion,
+      guardian: message.guardian,
+      issuedAt: nowSec,
+      signature: PLACEHOLDER_ADOPTION_SIGNATURE,
+      digest: adoptionDigest(row.chainId, row.factory, message),
+      adoptedAt: nowSec,
+      statement: message.statement,
+    },
+  );
 }
 
 /** Appends a check with this result, as the operator records one. */
@@ -196,7 +272,8 @@ export function appendCheck(
 /**
  * A company of `owner`, with the checks given (one pass unless told otherwise). A customer company
  * carries its declaration, written straight to its table: the statement and its signature are
- * placeholders, since only the company's name and filing number are read by the order doors.
+ * placeholders, since the order doors read only the company's name, its filing number and the
+ * version of the wording it was declared under (the October statement's unless told otherwise).
  */
 export function customerCompany(
   s: {
@@ -212,6 +289,7 @@ export function customerCompany(
     provider?: string;
     status?: "draft" | "ready";
     humanNullifier?: string;
+    wordingVersion?: string;
   } = {},
 ): string {
   const provider = opts.provider ?? CUSTOMER_PROVIDER;
@@ -227,6 +305,7 @@ export function customerCompany(
     businessPurpose: CUSTOMER_COMPANY_PLACEHOLDER,
     industryLabel: CUSTOMER_COMPANY_PLACEHOLDER,
     intakeSynthesized: false,
+    purposeKind: provider === CUSTOMER_PROVIDER ? "legal_body" : "agent",
   });
   if (provider === CUSTOMER_PROVIDER)
     s.declarations.insert({
@@ -242,7 +321,7 @@ export function customerCompany(
       companyName,
       jurisdiction: "WY",
       filingNumber,
-      wordingVersion: "2026-10-draft-1",
+      wordingVersion: opts.wordingVersion ?? "2026-10-draft-1",
       chainId: CHAIN_ID,
       factory: FACTORY,
       issuedAt: Math.floor(Date.now() / 1000),
@@ -265,6 +344,9 @@ export class TransportFailure extends Error {
 
 /** The identity owner of every fake chain unless told otherwise: anvil's published account #4. */
 export const IDENTITY_OWNER = ANVIL_ACCOUNT_4;
+/** The wallet every fake chain's identity names unless told otherwise: a placeholder of the
+ *  agent's own, neither the owner nor any guardian. */
+export const AGENT_WALLET = "0x00000000000000000000000000000000000000A1" as Address;
 /** The head a fake chain reads: its number pins the reads, its timestamp is chain time. */
 export const LINK_HEAD = { number: 7_777n, timestamp: 1_800_000_000n };
 /** The gas limit a fake chain's simulation answers. */
@@ -284,6 +366,7 @@ export function fakeLinkChainMembers() {
     factory: FACTORY,
     head: vi.fn<LinkChainPort["head"]>(async () => LINK_HEAD),
     identityOwner: vi.fn<LinkChainPort["identityOwner"]>(async () => IDENTITY_OWNER.address),
+    agentWallet: vi.fn<LinkChainPort["agentWallet"]>(async () => AGENT_WALLET),
     hasCode: vi.fn<LinkChainPort["hasCode"]>(async () => false),
     linkDigest: vi.fn<LinkChainPort["linkDigest"]>(async (l) =>
       offChainLinkDigest({ chainId: CHAIN_ID, factory: FACTORY, link: l }),
