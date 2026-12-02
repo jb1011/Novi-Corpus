@@ -33,7 +33,7 @@ export type {
  * sender (`EmailSender`, the provider or the console). A caller never sends: it enqueues, once per
  * idempotency key, and the job delivers. The provider's delivery webhook records what happened to
  * a sent email (`recordDeliveryEvent`: src/api/routes/emailWebhook.ts); the operator's
- * commands (src/cli/email.ts) list the rows, re-queue a failed one, and queue the beta's
+ * commands (src/cli/email.ts) list the rows, re-queue a failed one, and queue the operator's
  * identity link.
  *
  * The delivery rules, each held by test/email/deliverJob.test.ts:
@@ -57,7 +57,10 @@ export type {
  *  - a retryable error: one more attempt counted, the next one `min(2^attempts, 60)` minutes
  *    later (2, 4, 8, 16, 32, 60, 60, 60), and an `email_retry` warning; the ninth failure, or a
  *    refusal (not retryable) at once, fails the row with a CRITICAL `email_failed` line. A failed
- *    row keeps its address and content, so `email:resend` can put it back;
+ *    row keeps its content, so `email:resend` can put it back under the address the operator
+ *    gives again, and drops its address at once (nothing reads it again);
+ *  - every run deletes the failed rows 30 days after they failed (`failed_at`). Their key is then
+ *    free again: an enqueue under it writes a new row;
  *  - every line carries ids, the kind, counts, the HTTP status and the provider's code (a 429
  *    `daily_quota_exceeded` will not clear with backoff, so the operator must see it), never an
  *    address, a body or a provider's message.

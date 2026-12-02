@@ -298,6 +298,8 @@ function listed(row: OutboxRow): Record<string, unknown> {
     lastError: row.lastError,
     createdAt: iso(row.createdAt),
     sentAt: iso(row.sentAt),
+    // When it failed for good: the delivery job deletes it 30 days after.
+    failedAt: iso(row.failedAt),
   };
 }
 
@@ -406,6 +408,7 @@ export function resendEmail(
       attempts: row.attempts,
       lastError: row.lastError,
       ...note,
+      sender: email.sender.kind,
       next: "nothing was written: run the same command with --yes to re-queue it",
     };
   opsLog("email_requeued", { emailId, operator, operatorOsUser });
@@ -459,7 +462,7 @@ function latestLinkToday(
 }
 
 /**
- * The beta's identity-link email to a guardian, queued: kind `identity_link`, the tenant
+ * The operator's identity-link email to a guardian, queued: kind `identity_link`, the tenant
  * (checksummed) as its subject, the key `identityLinkIdempotencyKey` (one per guardian per UTC
  * day). A second link for the same guardian the same day writes nothing and names the first.
  *
@@ -549,6 +552,7 @@ export function sendIdentityLink(
               deliveryState: replaces.deliveryState,
             },
           }),
+      sender: email.sender.kind,
       ...(existing === undefined
         ? { next: "nothing was written: run the same command with --yes to queue it" }
         : {
