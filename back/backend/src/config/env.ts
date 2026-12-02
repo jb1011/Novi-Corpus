@@ -2656,6 +2656,15 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   }
   // And on mainnet, the feature needs the key that signs its statements.
   assertLegalBodyAttestationConfig(cfg);
+  // The formed door's filing email (PR N-A). A deployment that charges with the legal-body
+  // feature on may sell a formed company, and its guardian hears that the State filed it only by
+  // email: a box that would take the money must be able to send it, with the provider's sender.
+  // The console sender sends nothing, and no email system queues nothing.
+  if (cfg.legalBodyFactory && cfg.formation.payment.required && cfg.email?.provider !== "resend") {
+    throw new Error(
+      "Invalid config: FORMATION_PAYMENT_REQUIRED is on with LEGAL_BODY_FACTORY_ADDRESS, so the formed door may sell a company, and its guardian is sent the filing email when the State files it: set the email system with the provider's sender (PUBLIC_APP_URL, EMAIL_FROM, EMAIL_POSTAL_ADDRESS, EMAIL_PROVIDER=resend, RESEND_API_KEY, RESEND_WEBHOOK_SECRET)",
+    );
+  }
 
   // NoviController (design §5), the ENS half. With no explicit apex the gateway resolves the apex
   // to the platform SIGNING KEY — which, in controller mode, is exactly the address the design

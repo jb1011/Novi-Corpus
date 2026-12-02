@@ -119,6 +119,11 @@ state a name its frozen agreement does not print. A draft's guardian can abandon
 24 hours after it was ordered; then `--replace` goes through. An abandoned or lapsed order holds
 nothing. A change of legal name after linking is a matter for counsel, not for this command.
 
+**The filing email.** On a company pinned to production, the first name set completes the State's
+facts, and the command queues the guardian's filing email (email.md, section 9). Its output's
+`filingEmail` says what the queue answered: `queued`, or why none was (`already_queued` after a
+`--replace`: one email per company, ever). The dry run queues nothing.
+
 **Warnings.** None of them refuses: the State's record is the truth. They appear under `warnings`
 in the dry run and the real run alike.
 
@@ -235,6 +240,10 @@ Organization. Copy every value from the State's record, not from an email.
   `no entity ending`). Neither refuses: the State's record is the truth.
 - `--articles`: a PDF of at most 10 MiB, held to the rules of `company:dao-supplement`'s
   `--document`. A refusal never names the path.
+
+**The filing email.** After the write, on a company pinned to production, the command queues the
+guardian's filing email (email.md, section 9); its output's `filingEmail` says what the queue
+answered. The dry run queues nothing.
 
 **What it writes**, in one transaction, the file last:
 

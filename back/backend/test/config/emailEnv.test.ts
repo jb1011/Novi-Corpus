@@ -340,3 +340,39 @@ test("redact hides the key and the secret and keeps what an operator checks", ()
   expect(redact(loadConfig(CONSOLE)).email).toEqual(loadConfig(CONSOLE).email);
   expect(redact(loadConfig(BASE)).email).toBeUndefined();
 });
+
+/** A deployment that charges for formation, with the legal-body feature on: the formed door's. */
+const CHARGING_LEGAL_BODIES = {
+  ...without(MAINNET_CONSOLE, "PUBLIC_APP_URL", "EMAIL_FROM", "EMAIL_POSTAL_ADDRESS"),
+  FORMATION_PAYMENT_REQUIRED: "true",
+  FORMATION_REVENUE_ADDRESS: "0x000000000000000000000000000000000000BEeF",
+  FORMATION_SETTLE_SUBMITTER_KEY: `0x${"c".repeat(64)}`,
+  BYO_ATTESTATION_FEE_USDC: "99",
+};
+const FILING_EMAIL_NEEDED =
+  "Invalid config: FORMATION_PAYMENT_REQUIRED is on with LEGAL_BODY_FACTORY_ADDRESS, so the formed door may sell a company, and its guardian is sent the filing email when the State files it: set the email system with the provider's sender (PUBLIC_APP_URL, EMAIL_FROM, EMAIL_POSTAL_ADDRESS, EMAIL_PROVIDER=resend, RESEND_API_KEY, RESEND_WEBHOOK_SECRET)";
+
+test("a deployment that charges with legal bodies on needs the provider's sender: no email system, or the console sender, is refused", () => {
+  expect(thrownBy(() => loadConfig(CHARGING_LEGAL_BODIES))).toBe(FILING_EMAIL_NEEDED);
+  expect(
+    thrownBy(() =>
+      loadConfig({
+        ...CHARGING_LEGAL_BODIES,
+        PUBLIC_APP_URL: CONSOLE.PUBLIC_APP_URL,
+        EMAIL_FROM: CONSOLE.EMAIL_FROM,
+        EMAIL_POSTAL_ADDRESS: CONSOLE.EMAIL_POSTAL_ADDRESS,
+      }),
+    ),
+  ).toBe(FILING_EMAIL_NEEDED);
+  const sending = loadConfig({
+    ...CHARGING_LEGAL_BODIES,
+    ...without(RESEND, ...Object.keys(BASE)),
+  });
+  expect(sending.email?.provider).toBe("resend");
+});
+
+test("a deployment with legal bodies that does not charge needs no email system", () => {
+  expect(
+    loadConfig(without(CHARGING_LEGAL_BODIES, "FORMATION_PAYMENT_REQUIRED")).email,
+  ).toBeUndefined();
+});

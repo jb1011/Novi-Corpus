@@ -46,6 +46,17 @@ const PAYING = {
 
 // ── The environment ──
 
+/** The email system with the provider's sender: what a deployment that charges with legal
+ *  bodies on needs for the filing email. Placeholders only. */
+const PROVIDER_EMAIL = {
+  PUBLIC_APP_URL: "https://www.example.com",
+  EMAIL_FROM: "Novi Corpus <filings@example.com>",
+  EMAIL_POSTAL_ADDRESS: "1 Example Street, Suite 100, Dover, DE 19901, USA",
+  EMAIL_PROVIDER: "resend",
+  RESEND_API_KEY: "re_placeholder_key_000",
+  RESEND_WEBHOOK_SECRET: "whsec_cGxhY2Vob2xkZXJzZWNyZXQ=",
+};
+
 test("legalBodyEnvironment: mainnet is production; testnet, and a network left unset, are sandbox", () => {
   expect(legalBodyEnvironment({ arcNetwork: "mainnet" })).toBe("production");
   expect(legalBodyEnvironment({ arcNetwork: "testnet" })).toBe("sandbox");
@@ -125,7 +136,7 @@ test("redact() prints the fee as a string beside feeAtomic, and nothing for it w
 test("a deployment that charges, with the legal-body feature on, refuses to boot without the fee", () => {
   const charging = { ...PAYING, ...CONTROLLER_MODE, LEGAL_BODY_FACTORY_ADDRESS: LB_FACTORY };
   expect(() => loadConfig(charging)).toThrow(/BYO_ATTESTATION_FEE_USDC is missing/);
-  const priced = loadConfig({ ...charging, BYO_ATTESTATION_FEE_USDC: "7" });
+  const priced = loadConfig({ ...charging, ...PROVIDER_EMAIL, BYO_ATTESTATION_FEE_USDC: "7" });
   expect(priced.formation?.payment.byoFeeAtomic).toBe(7_000_000n);
   // Either half alone needs no fee: charging without the feature, or the feature on a box that
   // does not charge.

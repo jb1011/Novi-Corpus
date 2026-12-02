@@ -515,6 +515,8 @@ describe("formation:record-filed, against the saga's own rows", () => {
       filedAt: filedA.filedAt,
       matched: true,
       document: { docId, sha256, size: bytes.length },
+      // This deployment has no email system: the queue says so (filingEmailCommands.test.ts).
+      filingEmail: "no_email_system",
       operator: OPERATOR,
       operatorOsUser: OS_USER,
       next: "formation:record-ein when the IRS letter arrives",

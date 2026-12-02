@@ -2,6 +2,7 @@ import type { Readable, Writable } from "node:stream";
 import type Database from "better-sqlite3";
 import type { Command } from "commander";
 import { type Config, PLAIN_ADDRESS } from "../config/env";
+import { checkFilingEmail, filingEmailDepsOf, queueFilingEmail } from "../email/filingEmail";
 import {
   type EmailDeps,
   OUTBOX_KINDS,
@@ -18,6 +19,8 @@ import {
   identityLinkIdempotencyKey,
 } from "../email/templates/identityLink";
 import { opsLog } from "../observability/opsLog";
+import { SqliteCompanyRepository } from "../persistence/companyRepository";
+import { SqliteFormationPartyRepository } from "../persistence/formationPartyRepository";
 import {
   OPERATOR_NAME,
   OTHER_CHARACTER,
@@ -570,6 +573,50 @@ export function sendIdentityLink(
  *  command's one JSON object. */
 const promptForAddress = () => readAddress(process.stdin, process.stderr);
 
+/**
+ * `email:queue-filing <companyId>`: queues a company's filing email that no writer queued, after
+ * a `filing_email_enqueue_failed` line (the queue failed, so no row exists for `email:resend`).
+ * The same queue the writers ask (`queueFilingEmail`), under the same key, so it never queues a
+ * second one. Without --yes, what it would do: `due`, `already_queued`, or why none is due.
+ */
+export function queueFilingEmailByOperator(
+  db: Database.Database,
+  cfg: Config,
+  companyId: string,
+  opts: { operator: string; yes?: boolean },
+): Record<string, unknown> {
+  const operator = parseOperator(opts.operator);
+  const email = requireEmail(db, cfg);
+  const deps = filingEmailDepsOf(
+    email,
+    new SqliteCompanyRepository(db),
+    new SqliteFormationPartyRepository(db),
+  );
+  // Defined: `requireEmail` refused a deployment without the email system.
+  if (deps === undefined) refuse(NOT_CONFIGURED);
+  if (opts.yes !== true) {
+    const filingEmail = checkFilingEmail(deps, companyId);
+    return {
+      companyId,
+      queued: false,
+      filingEmail,
+      ...(filingEmail === "due"
+        ? { next: `nothing was queued: run email:queue-filing ${companyId} --yes to queue it` }
+        : {}),
+    };
+  }
+  const result = queueFilingEmail(deps, companyId);
+  if (result.queued)
+    opsLog("filing_email_queued_by_operator", { companyId, operator, operatorOsUser: osUser() });
+  return {
+    companyId,
+    queued: result.queued,
+    filingEmail: result.reason,
+    ...(result.queued ? { next: QUEUED_NEXT } : {}),
+    operator,
+  };
+}
+
 export function registerEmailCommands(program: Command): void {
   program
     .command("email:list")
@@ -637,4 +684,18 @@ export function registerEmailCommands(program: Command): void {
         loaded,
       );
     });
+
+  program
+    .command("email:queue-filing")
+    .argument("<companyId>", "the company whose filing email no writer queued")
+    .description(
+      "queue a company's filing email when no writer did (after a filing_email_enqueue_failed line): one per company, never a second; without --yes, say whether it is due",
+    )
+    .requiredOption("--operator <name>", `who queues: ${OPERATOR_NAME.source}`)
+    .option("--yes", "confirm: queue the email")
+    .action((companyId: string, opts: { operator: string; yes?: boolean }) =>
+      withDatabase((db, _docStoreDir, cfg) =>
+        print(queueFilingEmailByOperator(db, cfg, companyId, opts)),
+      ),
+    );
 }

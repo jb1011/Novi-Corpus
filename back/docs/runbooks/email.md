@@ -52,6 +52,11 @@ without `PUBLIC_APP_URL`; the key or the secret with `console`; with `resend`, a
 `PUBLIC_APP_URL` or `EMAIL_CONSOLE_SHOW_BODY`, on any deployment. The console sender may run in
 production mode (`ARC_NETWORK=mainnet`, the staging proof) with both.
 
+A deployment that charges for formation with the legal-body feature on (`FORMATION_PAYMENT_REQUIRED`
+and `LEGAL_BODY_FACTORY_ADDRESS`) refuses to boot without the email system on the provider's sender
+(`EMAIL_PROVIDER=resend`): its formed door may sell a company, and the guardian learns that the
+State filed it only from the filing email (section 9).
+
 ## 2. The two sending domains and their records
 
 Two domains in Resend's US region, each with its own records on Cloudflare:
@@ -276,6 +281,19 @@ Without `--yes` it prints the email it would queue (subject, key, link) and writ
 writes one ops line, `identity_link_queued { emailId, tenant, operator, operatorOsUser }`, the
 tenant cut to its first ten characters.
 
+### `email:queue-filing`
+
+```bash
+npm run cli -- email:queue-filing <companyId> --operator <your operator name>
+```
+
+Queues a company's filing email (section 9) that no writer queued, after a
+`filing_email_enqueue_failed` line: the queue failed, so there is no row for `email:resend`.
+Without `--yes` it says what it would do (`filingEmail`: `due`, `already_queued`, or why none is
+due) and writes nothing; with `--yes` it queues it under the company's key, the same one the
+writers use, so it never queues a second. It writes `filing_email_queued` and
+`filing_email_queued_by_operator { companyId, operator, operatorOsUser }`.
+
 ## 7. Staging: following the links
 
 The staging instance runs the console sender: no email leaves, and each one is an `email_console`
@@ -298,3 +316,33 @@ Its key is used: a later consent from the same address writes nothing. So once a
 configured, the contacts from before it are **backfilled from the waitlist table** (its confirmed
 entries, whose consent it records): a one-off import into the segment, never by re-running the
 skipped rows.
+
+## 9. The filing email
+
+One email per company Novi formed through the formed door for a legal body, when the State has
+filed it: the guardian's first name, the company's name as the State filed it, its filing number,
+its filing day, the link back to `<PUBLIC_APP_URL>/legal-body` to finish the agent's legal body,
+and that the EIN comes later. Its subject, `Your company is filed`, names no company: a sent row
+keeps its subject. Transactional: no consent condition and no unsubscribe line.
+
+**When it is queued.** Once the company holds all three of the State's facts (the filed name, the
+number, the day), by whichever writer completes them:
+
+- the processor, when doola's filing is confirmed, or when a later read fills a fact in (a name
+  doola lists after the confirmation);
+- `company:filed-name`, when doola's name matched none of ours (formed-companies.md, section 2);
+- `formation:record-filed`, for a filing doola did by hand (formed-companies.md, section 5).
+
+Only for a company pinned to production, for a legal body, whose party still holds an address.
+The key is `filing_landed:<companyId>`: one email per company, ever. A corrected name
+(`company:filed-name --replace`) sends no second one.
+
+**What says it happened.** `filing_email_queued { companyId, emailId }`. Both commands print a
+`filingEmail` field: `queued`, `already_queued`, or why none was queued (`sandbox`,
+`not_a_legal_body`, `not_filed_yet`, `no_party_address`, `no_email_system`, `failed`).
+
+**If queuing failed.** It never holds the filing up: the filing is recorded, and one error line,
+`filing_email_enqueue_failed { companyId }`, says no row was written. Find the cause, then queue
+it with `email:queue-filing` (section 6). Once a row exists, an undelivered email is section 5's
+`filing_landed` row: reach the customer another way the same day.
+
