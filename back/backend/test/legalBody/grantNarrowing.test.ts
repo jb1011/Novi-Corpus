@@ -278,6 +278,24 @@ describe("a wider change of one line", () => {
       ["acts.pay"],
     ],
     [
+      "acts.buy: a lower perAct with per30Days 1000 to 1001 is wider as a whole",
+      A,
+      edited(A, (c) => {
+        c.acts.buy = { allowed: true, perAct: 100, per30Days: 1001, above: "guardian_signature" };
+      }),
+      ["acts.buy"],
+    ],
+    [
+      "acts.acceptEngagement: perAct 2000 to 1000 with above not_allowed to guardian_signature is wider as a whole",
+      edited(A, (c) => {
+        c.acts.acceptEngagement = { allowed: true, perAct: 2000, above: "not_allowed" };
+      }),
+      edited(A, (c) => {
+        c.acts.acceptEngagement = { allowed: true, perAct: 1000, above: "guardian_signature" };
+      }),
+      ["acts.acceptEngagement"],
+    ],
+    [
       "acts.buy: an act not allowed to allowed",
       edited(A, (c) => {
         c.acts.buy = { allowed: false };
@@ -540,8 +558,98 @@ function generator(seed: number) {
   };
 }
 
+// ── A model of what a line lets the agent do ──────────────────────────────────────────────────
+
+/** What the agent may do at one point of a line: 0 not at all, 1 only with the Guardian Wallet's
+ *  signature, 2 alone. */
+type Level = 0 | 1 | 2;
+
+/** A plain act at amount n. */
+const actLevel = (s: GrantActSetting, n: number): Level =>
+  !s.allowed ? 0 : n <= s.perAct ? 2 : s.above === "guardian_signature" ? 1 : 0;
+
+/** A spending act at n per act and m per thirty days. */
+function spendLevel(s: GrantSpendSetting, n: number, m: number): Level {
+  if (!s.allowed) return 0;
+  if (n <= s.perAct && m <= s.per30Days) return 2;
+  return s.above === "guardian_signature" ? 1 : 0;
+}
+
+/** An act of section 5.6 at amount n. */
+const heavyLevel = (s: GrantHeavySetting, n: number): Level =>
+  s.mode === "not_allowed" ? 0 : s.mode === "guardian_signature" ? 1 : n <= s.perAct ? 2 : 1;
+
+/** The end, on day d (`YYYY-MM-DD`, which compares as text). */
+const endLevel = (end: string | null, d: string): Level => (end === null || d <= end ? 2 : 0);
+
+/** The day after d. */
+const dayAfter = (d: string): string =>
+  new Date(Date.parse(`${d}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+
+/** The amounts a line is looked at: every amount the generator draws from, each of the two
+ *  settings' own `perAct` and `per30Days`, and each of those plus 1. */
+function amountsOf(...settings: object[]): number[] {
+  const amounts = new Set<number>(AMOUNTS);
+  for (const s of settings)
+    for (const key of ["perAct", "per30Days"] as const)
+      if (key in s) amounts.add((s as Record<typeof key, number>)[key]);
+  return [...new Set([...amounts].flatMap((n) => [n, n + 1]))];
+}
+
+/** A line's levels before and after, at the same points. */
+type Levels = [before: Level[], after: Level[]];
+
+function plain(before: GrantActSetting, after: GrantActSetting): Levels {
+  const ns = amountsOf(before, after);
+  return [ns.map((n) => actLevel(before, n)), ns.map((n) => actLevel(after, n))];
+}
+
+function spending(before: GrantSpendSetting, after: GrantSpendSetting): Levels {
+  const ns = amountsOf(before, after);
+  const pairs = ns.flatMap((n) => ns.map((m): [number, number] => [n, m]));
+  return [
+    pairs.map(([n, m]) => spendLevel(before, n, m)),
+    pairs.map(([n, m]) => spendLevel(after, n, m)),
+  ];
+}
+
+function heavy(before: GrantHeavySetting, after: GrantHeavySetting): Levels {
+  const ns = amountsOf(before, after);
+  return [ns.map((n) => heavyLevel(before, n)), ns.map((n) => heavyLevel(after, n))];
+}
+
+/** Each line of the model, for a change from `b` to `a`. A counterparty is one with no active
+ *  legal body; the end is looked at on both end days and the day after each. */
+const MODEL: Readonly<Record<GrantLine, (b: GrantChoices, a: GrantChoices) => Levels>> = {
+  "acts.provideServices": (b, a) => plain(b.acts.provideServices, a.acts.provideServices),
+  "acts.acceptEngagement": (b, a) => plain(b.acts.acceptEngagement, a.acts.acceptEngagement),
+  "acts.issueInvoice": (b, a) => plain(b.acts.issueInvoice, a.acts.issueInvoice),
+  "acts.receivePayment": (b, a) => [
+    [b.acts.receivePayment.allowed ? 2 : 0],
+    [a.acts.receivePayment.allowed ? 2 : 0],
+  ],
+  "acts.buy": (b, a) => spending(b.acts.buy, a.acts.buy),
+  "acts.pay": (b, a) => spending(b.acts.pay, a.acts.pay),
+  "acts.engageContractor": (b, a) => spending(b.acts.engageContractor, a.acts.engageContractor),
+  "heavyActs.employ": (b, a) => heavy(b.heavyActs.employ, a.heavyActs.employ),
+  "heavyActs.borrow": (b, a) => heavy(b.heavyActs.borrow, a.heavyActs.borrow),
+  "heavyActs.guarantee": (b, a) => heavy(b.heavyActs.guarantee, a.heavyActs.guarantee),
+  "heavyActs.transferProperty": (b, a) =>
+    heavy(b.heavyActs.transferProperty, a.heavyActs.transferProperty),
+  counterparties: (b, a) => [
+    [b.counterparties === "anyone" ? 2 : 0],
+    [a.counterparties === "anyone" ? 2 : 0],
+  ],
+  endsOn: (b, a) => {
+    const days = [b.endsOn, a.endsOn]
+      .filter((d): d is string => d !== null)
+      .flatMap((d) => [d, dayAfter(d)]);
+    return [days.map((d) => endLevel(b.endsOn, d)), days.map((d) => endLevel(a.endsOn, d))];
+  },
+};
+
 describe("a property over generated pairs", () => {
-  test("isNarrowing(a, b) and isNarrowing(b, a) are never both true, nor is any line narrower both ways", () => {
+  test("isNarrowing(a, b) and isNarrowing(b, a) are never both true, nor is any line narrower both ways; every line reads as the model of what the agent may do says", () => {
     const draw = generator(20261202);
     const PAIRS = 400;
     let narrowings = 0;
@@ -550,20 +658,31 @@ describe("a property over generated pairs", () => {
     for (let i = 0; i < PAIRS; i++) {
       const a = draw.choices();
       const b = i % 5 === 0 ? draw.choices() : draw.near(a);
-      expect(checkGrantChoices(a)).toEqual({ choices: a });
-      expect(checkGrantChoices(b)).toEqual({ choices: b });
+      const pair = JSON.stringify({ before: a, after: b });
+      expect(checkGrantChoices(a), pair).toEqual({ choices: a });
+      expect(checkGrantChoices(b), pair).toEqual({ choices: b });
 
       const ab = compareGrantChoices(a, b);
       const ba = compareGrantChoices(b, a);
-      expect(isNarrowing(a, b) && isNarrowing(b, a)).toBe(false);
+      expect(isNarrowing(a, b) && isNarrowing(b, a), pair).toBe(false);
       for (const l of GRANT_LINES) {
-        expect(ab.lines[l] === "narrower" && ba.lines[l] === "narrower").toBe(false);
-        expect(ab.lines[l] === "same").toBe(ba.lines[l] === "same");
+        const line = `${l} ${pair}`;
+        expect(ab.lines[l] === "narrower" && ba.lines[l] === "narrower", line).toBe(false);
+        expect(ab.lines[l] === "same", line).toBe(ba.lines[l] === "same");
+
+        // The model: `same` is equal levels at every point; `narrower`, the new level at most the
+        // old at every point and lower at one; `wider`, the new level higher at one point.
+        const [before, after] = MODEL[l](a, b);
+        const higher = after.some((level, at) => level > (before[at] as Level));
+        const lower = after.some((level, at) => level < (before[at] as Level));
+        expect(ab.lines[l] === "same", line).toBe(!higher && !lower);
+        expect(ab.lines[l] === "narrower", line).toBe(!higher && lower);
+        expect(ab.lines[l] === "wider", line).toBe(higher);
       }
       // The two lists say what the lines say, in the order of GRANT_LINES.
-      expect(ab.narrower).toEqual(GRANT_LINES.filter((l) => ab.lines[l] === "narrower"));
-      expect(ab.wider).toEqual(GRANT_LINES.filter((l) => ab.lines[l] === "wider"));
-      expect(isNarrowing(a, b)).toBe(ab.wider.length === 0 && ab.narrower.length > 0);
+      expect(ab.narrower, pair).toEqual(GRANT_LINES.filter((l) => ab.lines[l] === "narrower"));
+      expect(ab.wider, pair).toEqual(GRANT_LINES.filter((l) => ab.lines[l] === "wider"));
+      expect(isNarrowing(a, b), pair).toBe(ab.wider.length === 0 && ab.narrower.length > 0);
 
       if (isNarrowing(a, b) || isNarrowing(b, a)) narrowings++;
       else if (ab.narrower.length === 0 && ab.wider.length === 0) identical++;
