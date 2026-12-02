@@ -2,12 +2,18 @@ import "dotenv/config";
 import type { Address } from "viem";
 import { legalManagerFactoryAbi } from "../abis/generated";
 import { managerAccount, publicClientFor } from "../adapters/arc/clients";
+import { verifyDeployByBlock } from "../adapters/arc/wildcardLedger";
 import { loadConfig } from "../config/env";
 import { opsLog } from "../observability/opsLog";
 import { buildAlertSink } from "./alerts";
 import { SqliteEntityLookup, assertLookupSchema } from "./entityLookup";
 import { MonitorConfigError } from "./errors";
-import { Monitor, uniqueAddresses, watchedLegalBodyFactories } from "./monitor";
+import {
+  Monitor,
+  provedControllerDeploy,
+  uniqueAddresses,
+  watchedLegalBodyFactories,
+} from "./monitor";
 import { fromPublicClient } from "./rpc";
 import { SqliteMonitorStore } from "./store";
 
@@ -52,6 +58,16 @@ async function main() {
     monitorCfg.watchLegalBodyFactories,
   );
 
+  // The controller's creation transaction, proved as the API proves it: its constructor's grants
+  // and pins are then recorded at INFO instead of paging. Not proved, they page; the monitor runs.
+  const controllerDeploy = await provedControllerDeploy(
+    cfg.controllerAddress,
+    cfg.controllerDeployTx && cfg.controllerDeployBlock
+      ? { tx: cfg.controllerDeployTx, block: BigInt(cfg.controllerDeployBlock) }
+      : undefined,
+    (controller, tx, block) => verifyDeployByBlock(publicClient, controller, tx, block),
+  );
+
   const store = SqliteMonitorStore.open(monitorCfg.dbPath);
   const entities = new SqliteEntityLookup(cfg.dbPath);
   // Before the loop, and deliberately fatal: a monitor whose entity query cannot run is a monitor
@@ -82,6 +98,7 @@ async function main() {
       pollMs: monitorCfg.pollSec * 1000,
       grantTtlMs: monitorCfg.grantTtlMin * 60_000,
       lookbackBlocks: monitorCfg.lookbackBlocks,
+      controllerDeploy,
     },
   });
 
@@ -95,6 +112,7 @@ async function main() {
     pollSec: monitorCfg.pollSec,
     grantTtlMin: monitorCfg.grantTtlMin,
     lookbackBlocks: monitorCfg.lookbackBlocks,
+    controllerDeploy: controllerDeploy ? "proved" : "not proved",
     webhook: cfg.alertWebhookUrl ? "configured" : "none",
     monitorDb: monitorCfg.dbPath,
   });

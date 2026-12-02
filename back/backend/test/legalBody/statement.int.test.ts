@@ -234,6 +234,8 @@ beforeAll(async () => {
     chainId: anvilChain.id,
     factory: stack.factory,
     identityRegistry: stack.registry,
+    // The stack deploys a factory that lists versions, proved so at start in production.
+    factoryListsVersions: true,
     maxHeadAgeSeconds: 120,
     now,
   };
@@ -707,19 +709,30 @@ describe.each([
 
     // The snapshot: one eth_call, to Multicall3, or one per fact without it, none of them to
     // Multicall3. Around it, one head read and one code read (the wallet is the creator). Then the
-    // body's code: the factory's kind, asked once per deployment and on its own, then two rounds,
-    // through Multicall3 or one call per fact.
+    // body's code: two rounds, the factory's kind being the start checks' answer, through
+    // Multicall3 or one call per fact, and beside the second the body's own code and its
+    // implementation slot.
     const toMulticall3 = during.filter(
       (r) => r.method === "eth_call" && r.to === MULTICALL3_ADDRESS.toLowerCase(),
     );
     if (reads === "multicall3") {
-      expect(byMethod(during)).toEqual({ eth_getBlockByNumber: 1, eth_call: 4, eth_getCode: 1 });
+      expect(byMethod(during)).toEqual({
+        eth_getBlockByNumber: 1,
+        eth_call: 3,
+        eth_getCode: 2,
+        eth_getStorageAt: 1,
+      });
       expect(toMulticall3).toHaveLength(3);
     } else {
       // linkedLegalBody and getAgentWallet; the body's creator, status() and meta(); the factory's
-      // versionCount(); its versionOf(), pendingUpgrade() and UPGRADE_EXECUTION_WINDOW(); and the
-      // versionInfo() of the version the body runs.
-      expect(byMethod(during)).toEqual({ eth_getBlockByNumber: 1, eth_call: 10, eth_getCode: 1 });
+      // versionOf(), pendingUpgrade() and UPGRADE_EXECUTION_WINDOW(); and the versionInfo() of the
+      // version the body runs.
+      expect(byMethod(during)).toEqual({
+        eth_getBlockByNumber: 1,
+        eth_call: 9,
+        eth_getCode: 2,
+        eth_getStorageAt: 1,
+      });
       expect(toMulticall3).toHaveLength(0);
     }
   });

@@ -64,10 +64,18 @@ import {
   CREATE_MAX_FEE_WEI,
   LegalBodyChain,
   LegalBodyChainFaultError,
+  LegalBodyCodeMismatchError,
   type LegalBodyCreated,
   LegalBodyGasTooHighError,
   type SubmitCreateResult,
 } from "../../../src/adapters/arc/legalBodyChain";
+import {
+  ERC1967_IMPLEMENTATION_SLOT,
+  STANDARD_PROXY_RUNTIMES,
+  implementationInSlot,
+  isStandardProxyRuntime,
+  withoutMetadataTrailer,
+} from "../../../src/adapters/arc/legalBodyProxyCode";
 import { ContractRevertError } from "../../../src/adapters/arc/relay";
 import { withSenderLock } from "../../../src/adapters/arc/senderLock";
 import { anvilChain } from "../../../src/chains";
@@ -182,6 +190,8 @@ beforeAll(async () => {
     chainId: anvilChain.id,
     factory: stack.factory,
     identityRegistry: stack.registry,
+    // The stack deploys a factory that lists versions, proved so at start in production.
+    factoryListsVersions: true,
   });
 }, 60_000);
 
@@ -1040,6 +1050,60 @@ describe("faults, races and recovery of the create, on the same chain", () => {
 });
 
 describe("the code a body runs, read from the real factory", () => {
+  test("the pinned proxy code is the factory's own: the build's ERC1967Proxy and a body the real factory created both match it, and the body's slot names version 1", async () => {
+    // The build the factory was deployed from: its ERC1967Proxy runtime, trailer cut, is the pin.
+    const proxyArtifact = JSON.parse(
+      readFileSync(
+        resolve(process.cwd(), "..", "out", "ERC1967Proxy.sol", "ERC1967Proxy.json"),
+        "utf8",
+      ),
+    ) as { deployedBytecode: { object: Hex } };
+    expect(withoutMetadataTrailer(proxyArtifact.deployedBytecode.object)).toBe(
+      STANDARD_PROXY_RUNTIMES[0],
+    );
+
+    // A body the real factory created, read as any reader would read it.
+    const link = await newLink(await registerByKey(owner));
+    const check = accepted(
+      await checkLink(lb, { link, signature: await signLink(owner, link), expected }),
+    );
+    const { created } = await createAccepted(link, check);
+    const body = created.legalBody;
+    expect(isStandardProxyRuntime(await pub.getCode({ address: body }))).toBe(true);
+    const slot = await pub.getStorageAt({ address: body, slot: ERC1967_IMPLEMENTATION_SLOT });
+    expect(slot && implementationInSlot(slot)).toBe(stack.implementation);
+  });
+
+  test("a body whose slot was set to other code outside the factory: bodyCode refuses it as a mismatch of its implementation", async () => {
+    if (!anvil) throw new Error("anvil is not running");
+    const control = createTestClient({
+      chain: anvilChain,
+      mode: "anvil",
+      transport: http(anvil.rpcUrl),
+    });
+    const link = await newLink(await registerByKey(owner));
+    const check = accepted(
+      await checkLink(lb, { link, signature: await signLink(owner, link), expected }),
+    );
+    const { created } = await createAccepted(link, check);
+    const body = created.legalBody;
+
+    // anvil writes the slot directly: no factory call, no event, as a broken lock would leave it.
+    await control.setStorageAt({
+      address: body,
+      index: ERC1967_IMPLEMENTATION_SLOT,
+      value: `0x${"0".repeat(24)}${stranger.address.slice(2).toLowerCase()}`,
+    });
+    await control.mine({ blocks: 1 });
+
+    const err = await lb.bodyCode(body, (await pub.getBlock()).number).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(LegalBodyCodeMismatchError);
+    expect((err as LegalBodyCodeMismatchError).check).toBe("implementation");
+  });
+
   test("a fresh body runs version 1, the factory's own implementation, with no upgrade waiting; once its guardian schedules version 2 the upgrade is waiting for its delay", async () => {
     const link = await newLink(await registerByKey(owner));
     const check = accepted(

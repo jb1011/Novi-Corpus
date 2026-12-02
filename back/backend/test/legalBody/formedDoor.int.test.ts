@@ -205,6 +205,8 @@ beforeAll(async () => {
     chainId: anvilChain.id,
     factory: stack.factory,
     identityRegistry: stack.registry,
+    // The stack deploys a factory that lists versions, proved so at start in production.
+    factoryListsVersions: true,
     maxHeadAgeSeconds: 120,
     now,
   });

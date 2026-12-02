@@ -114,12 +114,14 @@ No statement could be made just now, because the chain could not be read:
 * `{ "kind": "fixed" }`: a body of a factory that keeps no list of versions. Its code is fixed and nothing can replace it.
 * `{ "kind": "versioned", … }`: the body keeps its address and runs `version`, whose code is at `implementation`. Novi Corpus publishes versions of the code in the factory, and cannot move a legal body to one. Only the body's guardian can, by signing an upgrade to a later version, which can be carried out only once the body's delay has passed. Withdrawn versions cannot be scheduled or carried out.
 
+Before it states a `versioned` body, the service reads the body itself at the same block, not only the factory's record of it: its runtime code must be the standard ERC-1967 proxy (OpenZeppelin's `ERC1967Proxy` v5.1.0, as the factory deploys it; the 80 bytes the service expects are in `back/backend/src/adapters/arc/legalBodyProxyCode.ts`), and its implementation slot (`0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc`) must hold the `implementation` of the version the factory records. You can repeat both reads with `eth_getCode` and `eth_getStorageAt` at `observedAtBlock`. Compare the code without its last bytes: compiled code ends with a hash of the build's settings, and its final two bytes give that trailer's length. If either read differs, no statement is made about the body: the answer is the unknown one (`standing: "unknown"`, `statement: null`), the same answer as when a read fails.
+
 `pendingUpgrade` is `null` when no upgrade is recorded for the body. Otherwise it gives the `version` the guardian signed for, its `implementation`, `executableAt` and `lapsesAt` (Unix seconds, both included in the window), and its `state` at the statement's block:
 
 | `state` | Meaning |
 |---|---|
 | `waiting` | The body's delay has not passed yet. The upgrade cannot be carried out. |
-| `executable` | The delay has passed, the window is open and the version is not withdrawn: anyone can send the upgrade. The factory still refuses it if the code at the version's address no longer has the hash recorded when the version was published (`VersionCodeChanged`), or if the version's migration does not leave the body on that version (`MigrationNumberMismatch`). |
+| `executable` | The delay has passed, the window is open and the version is not withdrawn: anyone can send the upgrade. The factory still refuses it if the code at the version's address no longer has the hash recorded when the version was published (`VersionCodeChanged`), or if the version's migration does not leave the body on that version (`MigrationNumberMismatch`), or if the migration itself reverts, with its own error. |
 | `lapsed` | The window passed without the upgrade being carried out. It can no longer be, and the guardian must sign again. |
 | `withdrawn` | The version was withdrawn after the upgrade was signed. It can no longer be carried out. |
 
