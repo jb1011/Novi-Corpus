@@ -7,14 +7,15 @@ import {
   isAddressEqual,
   zeroAddress,
 } from "viem";
-import type {
-  AgentSnapshot,
-  BodyCode,
-  BodySnapshot,
-  CodeKind,
-  PendingBodyUpgrade,
-  StatementChainPort,
-  StatementSnapshot,
+import {
+  type AgentSnapshot,
+  type BodyCode,
+  type BodySnapshot,
+  type CodeKind,
+  LegalBodyCodeMismatchError,
+  type PendingBodyUpgrade,
+  type StatementChainPort,
+  type StatementSnapshot,
 } from "../adapters/arc/legalBodyChain";
 import { type WorldIdDeps, realHumanState } from "../api/routes/worldId";
 import { companyFiled, einIssued } from "../formation/status";
@@ -274,6 +275,15 @@ const nameOf = (e: unknown): string => (e instanceof Error ? e.name : "not_an_er
 function unavailable(agentId: string | null, stage: Stage, failure: unknown): StatementOutcome {
   const errorName = nameOf(failure);
   opsLog("legal_body_statement_unavailable", { stage, errorName });
+  // A body that is not the proxy its factory creates, or that runs other code than the factory
+  // records: unlike a failed read, it points at the body itself, so it is said once more, as an
+  // error.
+  if (failure instanceof LegalBodyCodeMismatchError)
+    opsLog("legal_body_code_mismatch", {
+      level: "error",
+      body: failure.body,
+      check: failure.check,
+    });
   return { kind: "unknown", agentId, stage, errorName };
 }
 

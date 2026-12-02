@@ -157,6 +157,20 @@ import { buildWorldIdDeps } from "./routes/worldId";
 import { buildX402DemoDeps } from "./routes/x402Demo";
 import { installShutdownHandlers, shouldInstallSignalHandlers } from "./shutdown";
 
+/**
+ * The legal-body factory's kind as the start check proved it: a number of versions, or `null` for
+ * a factory proved to create fixed copies. A deployment that builds the legal-body chain has run
+ * that check (the config requires a controller with a legal-body factory), so a missing answer is
+ * a fault of this start sequence, and nothing guesses one instead.
+ */
+function factoryKindProved(versionCount: bigint | null | undefined): bigint | null {
+  if (versionCount === undefined)
+    throw new Error(
+      "boot: the legal-body factory's kind was not proved at start, so no legal body's code can be stated: the start sequence skipped assertLegalBodyFactoryWiring",
+    );
+  return versionCount;
+}
+
 async function main() {
   const cfg = loadConfig();
   /**
@@ -726,10 +740,7 @@ async function main() {
           identityRegistry: cfg.identityRegistry,
           maxHeadAgeSeconds: 120,
           multicall3: MULTICALL3_BY_CHAIN[cfg.chainId],
-          factoryListsVersions:
-            legalBodyFactoryVersionCount === undefined
-              ? undefined
-              : legalBodyFactoryVersionCount !== null,
+          factoryListsVersions: factoryKindProved(legalBodyFactoryVersionCount) !== null,
         })
       : undefined;
   const legalBodyOrders =

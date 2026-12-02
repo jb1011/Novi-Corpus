@@ -112,19 +112,19 @@ Severity: **INFO** = recorded, never paged · **WARN** = look today · **CRITICA
 
 | Rule | Severity | Fires on |
 |---|---|---|
-| `controller_role_granted` | WARN, **CRITICAL** if WILDCARD or a role outside the 7 standing selectors | controller `RoleGranted` |
+| `controller_role_granted` | WARN, **CRITICAL** if WILDCARD or a role outside the 7 standing selectors; INFO for the first admin and the executor's standing grants in the controller's creation transaction (below) | controller `RoleGranted` |
 | `controller_grant_ttl_exceeded` | CRITICAL, re-pages every TTL | a grant still open after `MONITOR_GRANT_TTL_MIN` |
 | `controller_role_revoked` | INFO | controller `RoleRevoked` (closes the TTL row) |
 | `controller_admin_transfer_scheduled` | CRITICAL | `DefaultAdminTransferScheduled` |
 | `controller_admin_transfer_canceled` | CRITICAL | `DefaultAdminTransferCanceled` |
 | `controller_admin_delay_change_scheduled` | CRITICAL | `DefaultAdminDelayChangeScheduled` |
 | `controller_admin_delay_change_canceled` | CRITICAL | `DefaultAdminDelayChangeCanceled` |
-| `controller_default_admin_granted` | CRITICAL | `DEFAULT_ADMIN_ROLE` granted = handover COMPLETED |
-| `controller_bound_target_set` | CRITICAL | `BoundTargetSet` (a selector pin changed or unpinned; the detail names the selector when the executor holds it) |
+| `controller_default_admin_granted` | CRITICAL; INFO for the first admin in the controller's creation transaction (below) | `DEFAULT_ADMIN_ROLE` granted = handover COMPLETED |
+| `controller_bound_target_set` | CRITICAL; INFO for a pin, never an unpin, in the controller's creation transaction (below) | `BoundTargetSet` (a selector pin changed or unpinned; the detail names the selector when the executor holds it) |
 | `controller_relayed` | INFO | `Relayed` — audit trail only, never paged |
 | `beacon_upgraded` | CRITICAL | `Upgraded` on any watched beacon |
 | `factory_ownership_transfer_started` | CRITICAL | `OwnershipTransferStarted` on any watched factory, legal-body factories included |
-| `factory_ownership_transferred` | CRITICAL | `OwnershipTransferred` on any watched factory, legal-body factories included |
+| `factory_ownership_transferred` | CRITICAL; INFO when the zero address hands the factory to `CONTROLLER_ADDRESS`, which only its constructor does (neither factory can renounce) | `OwnershipTransferred` on any watched factory, legal-body factories included |
 | `registry_agent_wallet_set` | INFO on match, **CRITICAL** on rebind or clear | registry wallet bind for one of our agents |
 | `registry_identity_transfer` | INFO if it lands on the recorded manager, else **CRITICAL** | identity NFT moved (mints ignored) |
 | `treasury_policy_update_scheduled` | WARN, **CRITICAL** if the payout address changes | `PolicyUpdateScheduled` on any of our treasuries |
@@ -146,6 +146,8 @@ Severity: **INFO** = recorded, never paged · **WARN** = look today · **CRITICA
 | `legal_body_upgrade_cancelled` | INFO | `LegalBodyUpgradeCancelled`: the guardian cancelled the waiting upgrade |
 | `legal_body_upgraded` | INFO | `LegalBodyUpgraded`: the factory moved the body to the version its guardian signed for |
 | `legal_body_upgraded_outside_factory` | CRITICAL | `Upgraded` on a legal body with no matching record from its factory in the same transaction; also when the body's factory is unknown or not watched, or when a body is created on code that is not its factory's version 1 |
+
+**The deployment's own events.** At its start the monitor proves, as the API does, that `CONTROLLER_DEPLOY_TX` in `CONTROLLER_DEPLOY_BLOCK` created `CONTROLLER_ADDRESS`. The controller's constructor emits its first admin's grant, the executor's standing grants and its selector pins in that transaction, and no later transaction can carry its hash, so those are recorded at INFO with `atDeploy: true` in the detail. WILDCARD, any other role, a standing role to another account and an unpin stay at their usual severity even there. If the proof fails or cannot be read, the monitor logs `monitor_deploy_tx_unproved` (error) and starts anyway: it then recognises nothing, and those events page as any other. The proof runs at every start, so once the node no longer serves the deploy block's receipts, every start logs that line; the deployment's events are then long scanned, and the line is harmless unless a scan still has to reach the deploy block.
 
 ---
 
@@ -430,8 +432,10 @@ sqlite3 data/monitor.db "SELECT last_scanned_block FROM cursor;"
   `bootVerify` asserts at every API boot). Anything else is treated as a ceremony grant.
 - **Silence is not proof.** If `monitor_scanned` stops appearing, the watcher is not watching:
   `systemctl status legalbody-monitor`. Persistent `monitor_scan_failed` /
-  `monitor_head_read_failed` lines mean the RPC is the problem, not the chain. The heartbeat below
-  turns a frozen cursor into an alert.
+  `monitor_head_read_failed` / `monitor_first_version_read_failed` lines mean the RPC is the
+  problem, not the chain: the last one holds the cursor on a window that holds a legal body's
+  creation until version 1 of its factory can be read. The heartbeat below turns a frozen cursor
+  into an alert.
 
 ## Dead-man's switch
 
@@ -447,7 +451,7 @@ alerts.
 | Check | Fails when |
 |---|---|
 | `/transparency` over the public hostname | the API does not answer, DNS or TLS is broken, or it reports `"legalBodiesAvailable":false` (it cannot read the chain) |
-| Monitor progress | `last_scanned_block` in `monitor.db` has not moved since the previous run. It moves on every tick that reads a window, rate-limited catch-up included, and freezes when the chain head cannot be read. |
+| Monitor progress | `last_scanned_block` in `monitor.db` has not moved since the previous run. It moves on every tick that reads a window, rate-limited catch-up included, and freezes when the chain head cannot be read, or when version 1 of a legal-body factory cannot be read for a window that holds a creation (`monitor_first_version_read_failed`). |
 | Units | `legalbody-api`, `legalbody-monitor` or `litestream` is not active |
 | Disk | the filesystem holding `DATA_DIR` is 90% full or more |
 | Certificate | the public certificate expires within 7 days |
