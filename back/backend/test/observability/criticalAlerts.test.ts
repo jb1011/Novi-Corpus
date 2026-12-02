@@ -318,3 +318,78 @@ test("main.ts starts the forwarder right after loading its configuration, and sa
     "  const cfg = loadConfig();\n  console.log(`[boot] CRITICAL lines to the alert channel: ${startCriticalAlerts(cfg)}`);",
   );
 });
+
+describe("the audit's round", () => {
+  test("a second company's alert inside the hour is its own: the subject shapes the key without leaving", async () => {
+    const a = alertOf("formation_abandoned", {
+      severity: "CRITICAL",
+      companyId: "co_A",
+      code: "x",
+    });
+    const b = alertOf("formation_abandoned", {
+      severity: "CRITICAL",
+      companyId: "co_B",
+      code: "x",
+    });
+    expect(a?.key).not.toBe(b?.key);
+    expect(a?.detail).toEqual({ code: "x" });
+    const alerts = build();
+    alerts.tap("formation_abandoned", { severity: "CRITICAL", companyId: "co_A" });
+    clock.now += 20 * MINUTE;
+    alerts.tap("formation_abandoned", {
+      severity: "CRITICAL",
+      entityKey: "ent:1",
+      paymentId: "p1",
+    });
+    alerts.tap("formation_abandoned", { severity: "CRITICAL", companyId: "co_B" });
+    await alerts.idle();
+    expect(posts).toHaveLength(3);
+    for (const p of posts) expect(JSON.stringify(p.body)).not.toMatch(/co_A|co_B|ent:1|p1/);
+  });
+
+  test("a 5xx is tried once more, and a retry that succeeds writes no warning", async () => {
+    answer = async (call) => (call === 1 ? { ok: false, status: 503 } : { ok: true, status: 204 });
+    const alerts = build();
+    alerts.tap("job_skipped", { severity: "CRITICAL", name: "email_deliver", consecutiveSkips: 3 });
+    await alerts.idle();
+    expect(posts).toHaveLength(2);
+    expect(posts[1]?.body.detail).toEqual({ name: "email_deliver", consecutiveSkips: 3 });
+    expect(lines("alert_post_failed")).toEqual([]);
+  });
+
+  test("the wiring the API runs: on with the URL (absent switch reads on), the right mark, a real post through fetch", async () => {
+    const calls: { body: Record<string, unknown> }[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: { body: string }) => {
+      calls.push({ body: JSON.parse(init.body) as Record<string, unknown> });
+      return { ok: true, status: 204 };
+    });
+    try {
+      expect(startCriticalAlerts({ alertWebhookUrl: URL, arcNetwork: "mainnet" })).toBe("on");
+      opsLog("job_failed", { level: "error", severity: "CRITICAL", name: "email_deliver" });
+      await vi.waitFor(() => expect(calls).toHaveLength(1));
+      expect(calls[0]?.body).toMatchObject({ subject: "api mainnet", rule: "job_failed" });
+
+      expect(startCriticalAlerts({ alertWebhookUrl: URL, arcNetwork: "testnet" })).toBe("on");
+      opsLog("job_failed", { level: "error", severity: "CRITICAL", name: "identity_sweep" });
+      await vi.waitFor(() => expect(calls).toHaveLength(2));
+      expect(calls[1]?.body).toMatchObject({ subject: "api testnet" });
+
+      expect(startCriticalAlerts({ alertWebhookUrl: URL, alertApiCritical: false })).toBe("off");
+      opsLog("job_failed", { level: "error", severity: "CRITICAL", name: "other" });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(calls).toHaveLength(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test("an alert queued as a drain ends is still posted", async () => {
+    const alerts = build();
+    alerts.tap("job_failed", { severity: "CRITICAL", name: "a" });
+    await alerts.idle();
+    // Straight after the drain ended, in the same turn.
+    alerts.tap("job_failed", { severity: "CRITICAL", name: "b" });
+    await alerts.idle();
+    expect(posts.map((p) => p.body.detail)).toEqual([{ name: "a" }, { name: "b" }]);
+  });
+});

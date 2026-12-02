@@ -44,6 +44,12 @@ export const FORWARDED_FIELDS = [
 ] as const;
 /** The lines whose `name` is the job's name, and so may leave. */
 const NAMED_JOB_LINES: ReadonlySet<string> = new Set(["job_failed", "job_skipped"]);
+/**
+ * The subjects that shape the key without ever leaving: a second company, payment or entity is
+ * its own alert inside the hour, while the channel still shows ids and codes only. Held in memory,
+ * never posted, never logged.
+ */
+const KEY_ONLY_FIELDS = ["companyId", "paymentId", "entityKey"] as const;
 
 export const REPEAT_AFTER_MS = 60 * 60 * 1000;
 export const MIN_GAP_MS = 2_000;
@@ -86,9 +92,12 @@ export function alertOf(
   }
   const strings = Object.entries(detail)
     .filter(([, v]) => typeof v === "string")
-    .map(([k, v]) => `${k}=${v}`)
-    .sort();
-  return { rule: event, key: [event, ...strings].join("|"), detail };
+    .map(([k, v]) => `${k}=${v}`);
+  for (const name of KEY_ONLY_FIELDS) {
+    const v = fields[name];
+    if (typeof v === "string" || typeof v === "number") strings.push(`${name}=${v}`);
+  }
+  return { rule: event, key: [event, ...strings.sort()].join("|"), detail };
 }
 
 export interface CriticalAlertsDeps {
@@ -211,11 +220,16 @@ export function buildCriticalAlerts(deps: CriticalAlertsDeps): CriticalAlerts {
     opsLog("alert_post_failed", { level: "warn", rule: q.rule, status: outcome.status });
   }
 
+  /** Runs until the queue is empty, and says it has stopped in the same turn as it finds it empty,
+   *  so an alert queued an instant later starts a new drain instead of waiting on this one. */
   async function drain(): Promise<void> {
     for (;;) {
       const next = queue.shift();
       if (next === undefined) {
-        if (notPosted === 0) return;
+        if (notPosted === 0) {
+          running = undefined;
+          return;
+        }
         const count = notPosted;
         notPosted = 0;
         queue.push({ rule: "alerts_not_posted", key: undefined, detail: { count } });
@@ -251,8 +265,13 @@ export function buildCriticalAlerts(deps: CriticalAlertsDeps): CriticalAlerts {
       detail: held > 0 ? { ...alert.detail, repeats: held } : alert.detail,
     });
     if (running === undefined)
-      running = drain().finally(() => {
+      running = drain().catch(() => {
+        // `post` never throws; should a broken dependency throw all the same, the queue starts
+        // over at the next alert rather than rejecting with no one to hear it.
+        queue.length = 0;
+        inFlight = 0;
         running = undefined;
+        opsLog("alert_post_failed", { level: "warn", rule: "forwarder", status: null });
       });
   };
 

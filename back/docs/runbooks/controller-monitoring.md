@@ -111,8 +111,11 @@ monitor's shape, marked `api testnet` or `api mainnet` as its subject.
   one `alert_post_failed { rule, status }` warning in the API's journal (not posted). The next
   occurrence posts again.
 - **The switch:** `ALERT_API_CRITICAL=false` stops the API's posts and leaves the monitor's. The
-  boot line says which: `journalctl -u legalbody-api -n 50 | grep 'CRITICAL lines to the alert
-  channel'` reads `on` or `off`.
+  boot line says which, `on` or `off`:
+  `journalctl -u legalbody-api --since '7 days ago' | grep 'CRITICAL lines to the alert channel' | tail -1`.
+- **Before the first deploy with it:** count a week of the API's CRITICAL lines, to know what the
+  channel will see: `journalctl -u legalbody-api --since '7 days ago' | grep -c '"severity":"CRITICAL"'`
+  (and without `-c`, by event, to see which repeat).
 - **Not covered:** an API that is down or crash-looping posts nothing. The dead-man's switch below
   is what sees it.
 
