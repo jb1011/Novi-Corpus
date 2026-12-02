@@ -23,9 +23,9 @@ import type { ApiDeps } from "../app";
 import { TokenBucket } from "./agentBook";
 import {
   AnswerMemo,
-  FRESH_CACHE_CONTROL,
   MEMO_MAX_ENTRIES,
   MEMO_TTL_MS,
+  type MemoEntry,
   NO_STORE,
   RATE_LIMITED_BODY,
   THROTTLE_LOG_WINDOW_MS,
@@ -33,6 +33,8 @@ import {
   clientKeyOf,
   createClientLimiter,
   errorNameOf,
+  lookupCacheControl,
+  replayable,
 } from "./legalBodies";
 
 /**
@@ -112,6 +114,13 @@ import {
  * the statement's own facts and makes no chain read of its own. The Charter's text is shown only
  * where the statement shows the company's name. It is null on the unsigned `unknown`. A database
  * read or write of it that fails is this route's 503, like any other.
+ *
+ * A change of a grant shows at once, as on the lookup by address and by the same two rules: the
+ * memo replays an answer about a legal body only when the body has no change of its grant, or the
+ * answer was made in a later second than its last change (`replayable`, one database read on each
+ * hit, whose failure is the same 503); and an answer whose `charter` block reads `published`,
+ * `not_published` or `unavailable` is sent `no-store`, replayed or not (`lookupCacheControl`).
+ * Every other definitive answer keeps `public, max-age=15`.
  */
 
 /** The read rows the route may write, for all callers together: 600 at once, then 1 a second. */
@@ -263,12 +272,10 @@ export type ByAgentAnswer =
       charter?: CharterBlock;
     };
 
-/** What the memo keeps for an agent: the answer, and the legal body it states when it states one,
- *  so that a replay is recorded as a read like the answer it replays. */
-interface Memoised {
-  answer: ByAgentAnswer;
-  legalBodyId: string | null;
-}
+/** What the memo keeps for an agent: the answer, the legal body it states when it states one (so
+ *  that a replay is recorded as a read like the answer it replays, and is replayed only while no
+ *  change of that body's grant is newer than it), and the second it was made. */
+type Memoised = MemoEntry<ByAgentAnswer>;
 
 /**
  * The tenant of the request's session, when it carries a valid one: read, never required. The
@@ -379,16 +386,31 @@ export function mountLegalBodyStatementRoutes(
 
     const hit = memo.get(agentId);
     if (hit !== undefined) {
-      // Definitive by construction: replayed as checked, with no token and no chain read. A
-      // replayed statement is a read of it all the same.
-      if (hit.legalBodyId !== null) await recordRead(c, hit.legalBodyId);
-      c.header("Cache-Control", FRESH_CACHE_CONTROL);
-      return c.json(hit.answer);
+      // Replayed only if no change of the stated body's grant was written since it was made.
+      let fresh: boolean;
+      try {
+        fresh = replayable(deps.legalBodyCharter?.grantChanges, hit);
+      } catch (e) {
+        opsLog("legal_body_statement_db_failed", { errorName: errorNameOf(e) });
+        c.header("Cache-Control", NO_STORE);
+        return c.json(UNAVAILABLE_BODY, 503);
+      }
+      if (fresh) {
+        // Definitive by construction: replayed as checked, with no token and no chain read, and
+        // the header of the answer it replays. A replayed statement is a read of it all the same.
+        if (hit.legalBodyId !== null) await recordRead(c, hit.legalBodyId);
+        c.header("Cache-Control", lookupCacheControl(charterOfAnswer(hit.answer)));
+        return c.json(hit.answer);
+      }
+      // Older than a change: made again below, as a miss.
+      memo.delete(agentId);
     }
     // The caller's own allowance first, so a scanner runs itself out before the shared one.
     if (!clientBucket(c).take()) return throttled(c, "client");
     if (!st.readBudget.take()) return throttled(c, "shared");
 
+    // The second this answer is made in, read before it reads anything (`MemoEntry.madeAt`).
+    const madeAt = Math.floor(now() / 1000);
     let outcome: StatementOutcome;
     let treasury: TreasuryBlock | null = null;
     let pot: PotBlock | null = null;
@@ -408,9 +430,11 @@ export function mountLegalBodyStatementRoutes(
       // statement's own facts, with no chain read of its own. A failed database read or write
       // throws, so the same 503.
       if (outcome.kind === "statement" && deps.legalBodyCharter)
-        charter = charterOfStatement(deps.legalBodyCharter, outcome, {
-          textUrl: `${st.links.statementBase}${agentId}/charter`,
-        }).block;
+        charter = (
+          await charterOfStatement(deps.legalBodyCharter, outcome, {
+            textUrl: `${st.links.statementBase}${agentId}/charter`,
+          })
+        ).block;
     } catch (e) {
       // Only the DATABASE throws here: a read by the statement service or of a record served beside
       // the statement, or the write of a Charter's first publication. No answer here has a value
@@ -468,9 +492,14 @@ export function mountLegalBodyStatementRoutes(
     // A pot the chain could not be read for is not an answer anything may reuse, as `unknown`: the
     // signed statement beside it is served, and recorded as a read, all the same.
     const definitive = pot?.state !== "unavailable";
-    if (definitive) memo.set(agentId, { answer, legalBodyId });
+    if (definitive) memo.set(agentId, { answer, legalBodyId, madeAt });
     if (legalBodyId !== null) await recordRead(c, legalBodyId);
-    c.header("Cache-Control", definitive ? FRESH_CACHE_CONTROL : NO_STORE);
+    c.header("Cache-Control", definitive ? lookupCacheControl(charter) : NO_STORE);
     return c.json(answer);
   });
+}
+
+/** The `charter` block an answer of this lookup carries, if any. */
+function charterOfAnswer(answer: ByAgentAnswer): CharterBlock | null | undefined {
+  return "charter" in answer ? answer.charter : undefined;
 }

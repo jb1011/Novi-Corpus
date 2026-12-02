@@ -449,6 +449,18 @@ async function verifiedChange(
   }
 }
 
+/**
+ * The time a change is written at, in unix seconds: the server's clock read right before the
+ * repository's write, with no wait between the two, never the clock the door read at its start
+ * (which the signature's window is checked at). A change takes effect the second it is written, and
+ * the public lookups replay an answer only if it was made in a later second than the body's last
+ * change: with a time read before the door's waits, an answer made in between would be replayed
+ * without the change.
+ */
+function writeTime(deps: LegalBodyOrderDeps): number {
+  return Math.floor((deps.now ?? Date.now)() / 1000);
+}
+
 /** The Guardian's signed act, as the repository writes it, written at `changedAt`. */
 function actOf(
   message: GrantChangeMessage,
@@ -499,8 +511,9 @@ function written<T>(
  * deployment, steps 1 to 3; a post of a narrowing already applied answers what it answered then
  * (`appliedChange`), with nothing written; then steps 4 to 6, the signature (step 7), and the
  * repository's transaction, which writes the next version, the change and the Guardian's note at
- * once, at the server's clock. Answers the grant as it now stands and when it changed, after one
- * ops line.
+ * once, at the server's clock read right before it (`writeTime`); the signature's window is checked
+ * at the clock read when the post arrived. Answers the grant as it now stands and when it changed,
+ * after one ops line.
  */
 export async function narrowGrant(
   deps: LegalBodyOrderDeps,
@@ -530,7 +543,8 @@ export async function narrowGrant(
     toDigestAt,
     nowSec,
   );
-  const act = actOf(message, digest, input.signature as Hex, nowSec);
+  // From here to the write nothing waits: the time read is the second the change is written.
+  const act = actOf(message, digest, input.signature as Hex, writeTime(deps));
   const { answer, wrote } = written(
     deps,
     body.legalBodyId,
@@ -556,8 +570,9 @@ export async function narrowGrant(
  * message the revocation message door served. As the narrowing, without steps 5 and 6: the real
  * human, a token, the tenant's order of this deployment, steps 1 to 3; a post of the revocation
  * already applied answers its time, with nothing written; then step 4, the signature, and the
- * repository's transaction, which writes the change and the Guardian's note at once. Answers when
- * the grant was revoked, after one ops line.
+ * repository's transaction, which writes the change and the Guardian's note at once, at the
+ * server's clock read right before it (`writeTime`). Answers when the grant was revoked, after one
+ * ops line.
  */
 export async function revokeGrant(
   deps: LegalBodyOrderDeps,
@@ -580,7 +595,8 @@ export async function revokeGrant(
     null,
     nowSec,
   );
-  const act = actOf(message, digest, input.signature as Hex, nowSec);
+  // From here to the write nothing waits: the time read is the second the change is written.
+  const act = actOf(message, digest, input.signature as Hex, writeTime(deps));
   const { answer, wrote } = written(
     deps,
     body.legalBodyId,

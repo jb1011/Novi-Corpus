@@ -48,11 +48,14 @@ import {
  *     ops line naming the error;
  *  4. a chain that could not be read (`unknown`) is 503 too: no answer here says "could not tell";
  *  5. no legal body, or a block that does not read `published`: 404, one body for all of them;
- *  6. 200: the stored manifest and terms, decoded as UTF-8 with nothing added or trimmed, and the
- *     facts of the text, under the names the order's own agreement door gives them.
+ *  6. 200: the stored manifest and terms, decoded as UTF-8 with nothing added or trimmed, the
+ *     facts of the text, under the names the order's own agreement door gives them, and
+ *     `grantNote`: the sentence that says Schedule A in the text is the grant as adopted, once the
+ *     Guardian has narrowed or revoked it (section 5.8 of the Charter), else null.
  *
- * A 200 is `public, max-age=15`, as a lookup's answer with a statement is: the text never changes;
- * whether it is shown can. Everything else is `no-store`.
+ * A 200 is `public, max-age=15`: the text is the adopted one and never changes; whether it is shown
+ * can. The grant as it stands is the lookup by agent's to say, and that answer is never stored by a
+ * shared cache. Everything else is `no-store`.
  *
  * NOTHING ELSE IS SERVED: the two stored files of the agreement and the facts above, never the
  * declaration of authority, its declarant, the adoption's signature or the identity record. The
@@ -88,6 +91,9 @@ export interface CharterTextAnswer {
   textStatus: LegalTextStatus;
   /** The notice the stored terms state before their first section, word for word, or null. */
   notice: string | null;
+  /** Once the Guardian has narrowed or revoked the grant: the sentence that says Schedule A in this
+   *  text is the grant as adopted, and the lookup by agent shows it as it stands. Else null. */
+  grantNote: string | null;
 }
 
 /** Mounts nothing unless both the statement and the Charter record are wired: the path is then a
@@ -138,7 +144,7 @@ export function mountLegalBodyCharterRoutes(
     try {
       outcome = await statementForAgent(st, agentId);
       if (outcome.kind === "statement")
-        read = charterOfStatement(record, outcome, {
+        read = await charterOfStatement(record, outcome, {
           textUrl: `${st.links.statementBase}${agentId}/charter`,
         });
     } catch (e) {
@@ -166,6 +172,7 @@ export function mountLegalBodyCharterRoutes(
       textVersion: text.textVersion,
       textStatus: text.textStatus,
       notice: text.notice,
+      grantNote: text.grantNote,
     };
     c.header("Cache-Control", FRESH_CACHE_CONTROL);
     return c.json(answer);

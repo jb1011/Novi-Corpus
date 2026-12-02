@@ -590,6 +590,58 @@ describe("a revocation, end to end", () => {
   });
 });
 
+// ── The time a change is written at ──────────────────────────────────────────────────────────
+
+describe("the time of a change: the server's clock read right before the write", () => {
+  /**
+   * Once armed, the next read of the grant's changes moves the server's clock 601 seconds on: a
+   * read the acting door makes after it read its clock at its start (the lineage, step 3), before
+   * its write. 601 seconds is past the signature's window (600 by default), so a door that checked
+   * the window at the moved clock would refuse the post as expired.
+   */
+  function clockMovesInsideTheDoor(): { arm(): void } {
+    let armed = false;
+    const list = s.grantChanges.list.bind(s.grantChanges);
+    vi.spyOn(s.grantChanges, "list").mockImplementation((legalBodyId) => {
+      if (armed) {
+        armed = false;
+        nowMs += 601_000;
+      }
+      return list(legalBodyId);
+    });
+    return {
+      arm: () => {
+        armed = true;
+      },
+    };
+  }
+
+  test("a narrowing is written at the clock read before its write; the signature's window is the clock at the post's arrival", async () => {
+    const row = created();
+    const app = makeApp();
+    const id = row.legalBodyId;
+    const moves = clockMovesInsideTheDoor();
+    const { body } = await servedNarrowing(app, id, Y);
+    moves.arm();
+    const res = await post(app, narrowingPath(id), body);
+    expect(res).toMatchObject({ status: 200, body: { changedAt: NOW_S + 601 } });
+    expect(s.grantChanges.list(id).map((change) => change.changedAt)).toEqual([NOW_S + 601]);
+    expect(s.grantChanges.latestChangedAt(id)).toBe(NOW_S + 601);
+  });
+
+  test("a revocation is written at the clock read before its write; the signature's window is the clock at the post's arrival", async () => {
+    const row = created();
+    const app = makeApp();
+    const id = row.legalBodyId;
+    const moves = clockMovesInsideTheDoor();
+    const { body } = await servedRevocation(app, id);
+    moves.arm();
+    const res = await post(app, revocationPath(id), body);
+    expect(res).toMatchObject({ status: 200, body: { revokedAt: NOW_S + 601 } });
+    expect(s.grantChanges.list(id).map((change) => change.changedAt)).toEqual([NOW_S + 601]);
+  });
+});
+
 // ── A re-post ────────────────────────────────────────────────────────────────────────────────
 
 describe("a second post of a change already applied", () => {
