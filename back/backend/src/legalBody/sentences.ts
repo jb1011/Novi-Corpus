@@ -56,6 +56,14 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
     "This adoption message was issued too long ago, or ahead of the server's clock: ask for a new adoption message and sign that.",
   adoption_not_valid:
     "The adoption is not valid: the signature must be your own wallet's signature of the adoption message served for this order, as it was served.",
+  // The two doors that take the Guardian's signed narrowing or revocation of a grant, for a
+  // message issued outside the adoption's window.
+  grant_change_expired:
+    "This message to change the grant was issued too long ago, or ahead of the server's clock: ask for a new message and sign that.",
+  // …and for a signature that is not the Guardian's of the message the server builds for the
+  // change.
+  grant_change_not_valid:
+    "The change of the grant is not valid: the signature must be your own wallet's signature of the message served for this change, as it was served.",
   invalid_agent_id:
     "The agentId must be the identity's ERC-8004 id as a decimal string: digits only, no leading zero, below 2^256.",
   invalid_link_ttl:
