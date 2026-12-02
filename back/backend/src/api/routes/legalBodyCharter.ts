@@ -15,7 +15,6 @@ import type { LegalTextStatus } from "../../legalBody/texts/index";
 import { opsLog } from "../../observability/opsLog";
 import type { ApiDeps } from "../app";
 import {
-  FRESH_CACHE_CONTROL,
   NO_STORE,
   RATE_LIMITED_BODY,
   THROTTLE_LOG_WINDOW_MS,
@@ -53,9 +52,9 @@ import {
  *     `grantNote`: the sentence that says Schedule A in the text is the grant as adopted, once the
  *     Guardian has narrowed or revoked it (section 5.8 of the Charter), else null.
  *
- * A 200 is `public, max-age=15`: the text is the adopted one and never changes; whether it is shown
- * can. The grant as it stands is the lookup by agent's to say, and that answer is never stored by a
- * shared cache. Everything else is `no-store`.
+ * Every answer of the door is `no-store`: the text is the adopted one and never changes, but
+ * `grantNote` says whether the Guardian has changed the grant since, and no cache may hold an
+ * answer older than a change.
  *
  * NOTHING ELSE IS SERVED: the two stored files of the agreement and the facts above, never the
  * declaration of authority, its declarant, the adoption's signature or the identity record. The
@@ -174,7 +173,7 @@ export function mountLegalBodyCharterRoutes(
       notice: text.notice,
       grantNote: text.grantNote,
     };
-    c.header("Cache-Control", FRESH_CACHE_CONTROL);
+    c.header("Cache-Control", NO_STORE);
     return c.json(answer);
   });
 }

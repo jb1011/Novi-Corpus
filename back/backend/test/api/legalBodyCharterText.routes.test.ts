@@ -195,12 +195,12 @@ function linkedCharterBody() {
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 describe("a published Charter", () => {
-  test("200: the twelve keys in order; the stored files as they are, hashing to the hash the statement signs; Schedule A holds the grant; public for 15 seconds, CORS *", async () => {
+  test("200: the twelve keys in order; the stored files as they are, hashing to the hash the statement signs; Schedule A holds the grant; no-store, CORS *", async () => {
     const { row, grant } = linkedCharterBody();
     const app = makeApp();
     const res = await app.request(DOOR_42, { headers: { Origin: "https://seller.example" } });
     expect(res.status).toBe(200);
-    expect(res.headers.get("cache-control")).toBe(FRESH);
+    expect(res.headers.get("cache-control")).toBe(NO_STORE);
     expect(res.headers.get("access-control-allow-origin")).toBe("*");
     const body = await res.json();
     expect(Object.keys(body)).toEqual(KEYS);
@@ -266,7 +266,7 @@ describe("a published Charter", () => {
     clock += 3_600_000;
     const later = await door(app);
     expect(later.status).toBe(200);
-    expect(later.headers.get("cache-control")).toBe(FRESH);
+    expect(later.headers.get("cache-control")).toBe(NO_STORE);
     const body = await later.json();
     expect(body.asOf).toBe(CLOCK_S + 3_600);
     expect(body.publishedAt).toBe(CLOCK_S);
@@ -294,7 +294,7 @@ describe("a published Charter", () => {
     expect(Object.keys(JSON.parse(text))).toEqual(KEYS);
   });
 
-  test("the grant's note: null while the grant is as adopted; once the Guardian narrows it, then revokes it, the sentence, the text unchanged, public for 15 seconds", async () => {
+  test("the grant's note: null while the grant is as adopted; once the Guardian narrows it, then revokes it, the sentence, the text unchanged, no-store", async () => {
     const { row, grant } = linkedCharterBody();
     const app = makeApp();
     const before = await (await door(app)).json();
@@ -310,7 +310,7 @@ describe("a published Charter", () => {
     clock += 120_000;
     const narrowed = await door(app);
     expect(narrowed.status).toBe(200);
-    expect(narrowed.headers.get("cache-control")).toBe(FRESH);
+    expect(narrowed.headers.get("cache-control")).toBe(NO_STORE);
     const after = await narrowed.json();
     expect(Object.keys(after)).toEqual(KEYS);
     expect(after.grantNote).toBe(CHARTER_RECORD_NOTES.textAsAdopted);
@@ -547,7 +547,7 @@ describe("the refusals", () => {
 
       const next = await door(app);
       expect(next.status).toBe(200);
-      expect(next.headers.get("cache-control")).toBe(FRESH);
+      expect(next.headers.get("cache-control")).toBe(NO_STORE);
       expect(publications()).toHaveLength(1);
     });
 });
