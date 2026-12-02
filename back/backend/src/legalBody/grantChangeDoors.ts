@@ -81,17 +81,19 @@ import { refusal } from "./sentences";
  * says "at any time". No chain is read.
  *
  * The message is built by the server from the stored lineage, never taken from the client: the
- * legal body's contract, the order and the Guardian from the row, the grant number, the version
+ * legal body's contract, its public id and the Guardian from the row, the grant number, the version
  * changed and its digest from the grant's latest version, and, for a narrowing, the digest of the
  * next version built from the posted choices. The acting door builds it again from the stored
  * lineage and the posted time and choices, and checks the signature over that.
  *
  * A message names the version it changes, and a version is changed once, so a message is applied
  * once. A second post of a message already applied answers what the first post answered and writes
- * nothing, whatever the time window and whatever changed since (`appliedChange`); any other post
- * of a message signed for a version already changed is 409 `grant_changed_meanwhile`, whether the
- * version changed before the post was read (`signedForAnEarlierVersion`) or between that read and
- * the write (the repository's `GrantChangeConflict`).
+ * nothing, whatever the time window and whatever changed since (`appliedChange`). Any other post
+ * of a message signed for a version already changed first meets steps 4 to 6 against the grant as
+ * it now stands, and is answered by the first of them that refuses; one that passes them is 409
+ * `grant_changed_meanwhile`, whether the version changed before the post was read
+ * (`signedForAnEarlierVersion`) or between that read and the write (the repository's
+ * `GrantChangeConflict`).
  *
  * There is no tool for it: a change is the Guardian's own signature, by the wallet signed in to the
  * web app.

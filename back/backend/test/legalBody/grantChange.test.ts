@@ -190,6 +190,9 @@ describe("the words", () => {
   });
 
   test("each kind of change is signed in its own words", () => {
+    // Before a later wording replaces either entry, the stored check (`storedGrantChangeMessage`,
+    // `grantChange.ts`) must first accept the earlier words for the rows signed under them; until
+    // it does, every stored change of that kind reads `change_not_signed`.
     expect(GRANT_CHANGE_STATEMENTS).toEqual({
       narrowed: GRANT_NARROWING_STATEMENT_2026_12_DRAFT_1,
       revoked: GRANT_REVOCATION_STATEMENT_2026_12_DRAFT_1,
@@ -199,7 +202,7 @@ describe("the words", () => {
 });
 
 describe("the typed data", () => {
-  /** The type strings, as design 3.3 states the two messages field by field. */
+  /** The type strings: the two messages field by field. */
   const NARROWING_TYPE =
     "GrantNarrowing(string statement,address legalBody,string publicId,uint256 grantNumber,uint256 fromVersion,bytes32 fromDigest,uint256 toVersion,bytes32 toDigest,address guardian,uint256 issuedAt)";
   const REVOCATION_TYPE =

@@ -19,9 +19,10 @@ import { GRANT_CHANGE_STATEMENTS } from "./texts/grantChangeStatement";
  * digest, the Guardian and the time the message was issued. `GrantRevocation` names the same but
  * the version made. The words are fixed for each kind (`texts/grantChangeStatement.ts`), and the
  * message is built by the server from the legal body's row and its stored grant, never taken from
- * the client. Every value it names is in the public record (the lookups serve the public id, the
- * statement the contract, the chain and the factory, the Charter block the rest), so anyone can
- * rebuild it and check the signature; nothing internal to this server is signed.
+ * the client. Every value it names is in the public answer wherever the record shows the change
+ * (the lookups serve the public id, the statement the contract, the chain and the factory, the
+ * Charter block the rest), so anyone can rebuild it and check the signature; nothing internal to
+ * this server is signed.
  *
  * The wallet shows digests, not the grant's words: the message door serves the two Schedule A
  * texts beside it, and the record publishes the new canonical form, from which anyone recomputes

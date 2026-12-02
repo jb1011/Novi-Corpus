@@ -350,8 +350,9 @@ export interface MemoEntry<T> {
  * entry's second and the change's second are read from the same clock, so an entry stamped in a
  * later second was made after the change was written. With a second API process it would not: a
  * change's write can wait on the database's lock into a later second, after another process has
- * read its clock and the old lineage. A second process would need the change's time read inside
- * the repository's transaction.
+ * read its clock and the old lineage. A second process would need another rule, with no clock in
+ * it: for example the number of the body's changes, read before the lineage, kept with the entry
+ * and compared on a hit.
  */
 export function replayable(
   changes: Pick<CharterGrantChangeRepository, "latestChangedAt"> | undefined,

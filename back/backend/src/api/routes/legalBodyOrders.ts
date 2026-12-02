@@ -90,8 +90,8 @@ import { assertRealHuman } from "./worldId";
  *    Guardian's signed revocation at once: 200 with `{ revokedAt }`. A change already applied,
  *    posted again to its door as it was first posted, answers what it answered then and writes
  *    nothing, past its time window too; a message signed for a version another change replaced
- *    is 409 `grant_changed_meanwhile`. On an order whose agreement takes no grant, the four answer
- *    409 `grant_none`;
+ *    is 409 `grant_changed_meanwhile` once it passes the checks made against the grant as it now
+ *    stands. On an order whose agreement takes no grant, the four answer 409 `grant_none`;
  *  - `POST /legal-body-orders/:id/link-message` with `{ agentId, ttlSeconds? }` serves the EIP-712
  *    message the identity's owner signs, and writes nothing;
  *  - `POST /legal-body-orders/:id/link` with `{ message, signature }` accepts the signed link and

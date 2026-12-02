@@ -77,8 +77,10 @@ function spendChange(before: GrantSpendSetting, after: GrantSpendSetting): LineC
 }
 
 /** Receiving payment: `true` to `false` is narrower. */
-const receivePaymentChange = (before: { allowed: boolean }, after: { allowed: boolean }) =>
-  changeOf(after.allowed === before.allowed, !after.allowed);
+const receivePaymentChange = (
+  before: { allowed: boolean },
+  after: { allowed: boolean },
+): LineChange => changeOf(after.allowed === before.allowed, !after.allowed);
 
 /** An act of section 5.6: a lower mode is narrower; between two `alone`, a lower amount. */
 function heavyChange(before: GrantHeavySetting, after: GrantHeavySetting): LineChange {

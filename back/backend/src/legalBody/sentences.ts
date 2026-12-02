@@ -180,7 +180,7 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // …an order whose legal body was not created, a draft or an order reserved for its link: a
   // draft's grant is changed by placing another order;
   legal_body_not_created:
-    "This order's legal body has not been created yet, so there is no grant in force to narrow or revoke. A draft's grant is changed by abandoning it and placing a new order.",
+    "This order's legal body has not been created, so there is no grant in force to narrow or revoke. A draft's grant is changed by abandoning it and placing a new order.",
   // …the two narrowing doors, for a grant whose last day is over;
   grant_ended:
     "The last day of this grant has passed, so it can no longer be narrowed. It can still be revoked.",

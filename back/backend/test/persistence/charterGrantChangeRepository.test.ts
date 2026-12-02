@@ -7,8 +7,8 @@
  *
  * A real in-memory database, and an order placed through the order door for a checked company, its
  * first grant row written directly. The digests and signatures of the changes are placeholders of
- * the right shape (Ruling R4): the database checks shapes and lineage, and the reader of a grant's
- * versions checks signatures. Every key is one of anvil's published test accounts, every name,
+ * the right shape: the database checks shapes and lineage, and the reader of a grant's versions
+ * checks signatures. Every key is one of anvil's published test accounts, every name,
  * company and filing number an invention, and every amount of the grants a made-up fixture
  * (`grantFixtures.ts`).
  */

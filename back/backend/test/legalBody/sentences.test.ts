@@ -333,7 +333,7 @@ describe("what the sentences say", () => {
       "This order's agreement sets out no grant, so there is none to narrow or revoke.",
     );
     expect(LEGAL_BODY_SENTENCES.legal_body_not_created).toBe(
-      "This order's legal body has not been created yet, so there is no grant in force to narrow or revoke. A draft's grant is changed by abandoning it and placing a new order.",
+      "This order's legal body has not been created, so there is no grant in force to narrow or revoke. A draft's grant is changed by abandoning it and placing a new order.",
     );
     expect(LEGAL_BODY_SENTENCES.grant_ended).toBe(
       "The last day of this grant has passed, so it can no longer be narrowed. It can still be revoked.",
