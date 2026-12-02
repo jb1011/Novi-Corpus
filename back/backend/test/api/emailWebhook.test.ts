@@ -1,15 +1,3 @@
-/**
- * The provider's delivery webhook (`POST /email/webhook/resend`, src/api/routes/emailWebhook.ts):
- * a Svix-signed event recorded on the outbox row of the email it names. A refused signature is a
- * 401 that writes nothing; an event we do not record is a 200 that writes nothing (the provider
- * retries eight times over about a day); a delivery event for an id no sent email carries is a
- * 200 that keeps it as an orphan, which the delivery job records when it sends a row with that id
- * (its answer was lost, or the event raced the send) and deletes after 7 days otherwise; a bounce
- * or a complaint also writes the WARN line an operator acts on the same day. Every answer is
- * `no-store`.
- *
- * Every address here is on example.com, and no fixture holds a readable name.
- */
 import { createHmac } from "node:crypto";
 import type Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -21,6 +9,19 @@ import {
 import { loadConfig } from "../../src/config/env";
 import { type EmailDeps, SqliteEmailOutbox, buildEmailDeps } from "../../src/email/outbox";
 import { ConsoleEmailSender, type EmailSender } from "../../src/email/sender";
+/**
+ * The provider's delivery webhook (`POST /webhooks/resend`, src/api/routes/emailWebhook.ts):
+ * a Svix-signed event recorded on the outbox row of the email it names. A refused signature is a
+ * 401 that writes nothing; an event we do not record is a 200 that writes nothing (the provider
+ * retries eight times over about a day); a delivery event for an id no sent email carries is a
+ * 200 that keeps it as an orphan, which the delivery job records when it sends a row with that id
+ * (its answer was lost, or the event raced the send) and deletes after 7 days otherwise; a bounce
+ * or a complaint also writes the WARN line an operator acts on the same day. Every answer is
+ * `no-store`.
+ *
+ * Every address here is on example.com, and no fixture holds a readable name.
+ */
+import { toSecret } from "../../src/formation/pii";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 
@@ -60,7 +61,7 @@ function emailDeps(over: Partial<EmailDeps> = {}): EmailDeps {
     outbox,
     publicAppUrl: "https://app.example.com",
     postalAddress: "1 Example Street, Dover, DE 19901, USA",
-    webhookSecret: SECRET,
+    webhookSecret: toSecret(SECRET),
     ...over,
   };
 }
@@ -561,7 +562,7 @@ describe("the route exists only where the provider's webhook can be verified", (
       RESEND_WEBHOOK_SECRET: SECRET,
     };
     const resend = buildEmailDeps(db, loadConfig(RESEND));
-    expect(resend?.webhookSecret).toBe(SECRET);
+    expect(resend?.webhookSecret?.reveal()).toBe(SECRET);
     const emailId = sentEmail("re_msg_1");
     expect((await post(event("email.delivered"), { email: resend })).status).toBe(200);
     expect(row(emailId).delivery_state).toBe("delivered");
@@ -578,4 +579,14 @@ describe("the route exists only where the provider's webhook can be verified", (
     expect(res.status).toBe(200);
     expect(row(emailId).delivery_state).toBe("delivered");
   });
+});
+
+test("the path follows the other provider webhooks: /webhooks/<provider>", async () => {
+  expect(RESEND_WEBHOOK_PATH).toBe("/webhooks/resend");
+  // The old path is gone.
+  const res = await app(emailDeps()).request("/email/webhook/resend", {
+    method: "POST",
+    body: "{}",
+  });
+  expect(res.status).toBe(404);
 });

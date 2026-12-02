@@ -8,11 +8,12 @@ import {
   svixSigningKey,
   verifySvixSignature,
 } from "../../email/svix";
+import type { Secret } from "../../formation/pii";
 import { opsLog } from "../../observability/opsLog";
 import { readCappedBody } from "../cappedBody";
 
 /**
- * `POST /email/webhook/resend`: the email provider's delivery webhook, Svix-signed
+ * `POST /webhooks/resend`: the email provider's delivery webhook, Svix-signed
  * (src/email/svix.ts), recording what happened to a sent email on its outbox row
  * (`EmailOutbox.recordDelivery`).
  *
@@ -53,7 +54,7 @@ import { readCappedBody } from "../cappedBody";
  * does not forward the signature headers (the doola webhook's lesson).
  */
 
-export const RESEND_WEBHOOK_PATH = "/email/webhook/resend";
+export const RESEND_WEBHOOK_PATH = "/webhooks/resend";
 
 /** The body cap. A delivery event is a few hundred bytes; 16 KiB clears any we record. */
 export const EMAIL_WEBHOOK_MAX_BODY_BYTES = 16 * 1024;
@@ -128,10 +129,10 @@ export function parseResendEvent(
  */
 export function mountEmailWebhookRoutes(
   app: Hono<{ Variables: AuthVars }>,
-  email: EmailDeps & { webhookSecret: string },
+  email: EmailDeps & { webhookSecret: Secret },
   now: () => number,
 ) {
-  const key = svixSigningKey(email.webhookSecret);
+  const key = svixSigningKey(email.webhookSecret.reveal());
 
   // On every answer, the route's own and an error's: set after the handler has answered.
   app.use(RESEND_WEBHOOK_PATH, async (c, next) => {

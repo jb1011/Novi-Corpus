@@ -6,6 +6,10 @@ sender. The mainnet box sends through **Resend** (US region). The staging instan
 **console sender**, which sends nothing and writes one `email_console` ops line per email. The
 testnet box has no email system at all (it sets no `PUBLIC_APP_URL`) and sends nothing.
 
+**What is live in this build:** one email, the identity link an operator sends (section 6,
+`email:send-link`). The other kinds this runbook names (the filing email, the waitlist
+confirmation, invite codes, the marketing contacts) arrive with the pull requests that add them.
+
 Every command below runs on the box, from the backend directory:
 
 ```bash
@@ -14,8 +18,10 @@ npm run cli -- email:list --status failed
 
 **Never put an address in a ticket, a chat or a commit.** Not a customer's, not a guardian's, not
 in a screenshot of the provider's dashboard. Ops lines and `email:list` carry ids, kinds, states
-and codes, never an address or a body. The outbox keeps the address and the body only until the
-email is sent; a sent row keeps its subject, kind, ids and states. Only two commands take an
+and codes, never an address or a body. The outbox keeps the address only while an email waits
+to be sent, and the body until it is sent: a sent row keeps its subject, kind, ids and states; a
+failed row keeps its body for `email:resend` and no address, and is deleted 30 days after it
+failed. Only two commands take an
 address, `email:send-link` and `email:resend`, and neither prints it back.
 
 **Type the address at the prompt, `--to-prompt`**, never on the command line: an address on the
@@ -39,18 +45,23 @@ no webhook route, and the `email:*` commands refuse (`email is not configured on
 | `EMAIL_FROM`                  | staging, mainnet         | `Name <address>` on a sending domain (section 2), or an address.                               |
 | `EMAIL_POSTAL_ADDRESS`        | staging, mainnet         | The company's postal address, one line, at the foot of every email.                            |
 | `EMAIL_REPLY_TO`              | optional                 | A plain address for replies, when not `EMAIL_FROM`. The identity-link email asks for a reply (section 6). |
-| `EMAIL_PROVIDER`              | mainnet: `resend`        | `resend` or `console` (the default).                                                           |
-| `RESEND_API_KEY`              | mainnet only             | A secret. Required with `resend`; refused with `console`.                                      |
-| `RESEND_WEBHOOK_SECRET`       | mainnet only             | A secret, `whsec_` then base64 (section 3). Required with `resend`; refused with `console`.    |
+| `EMAIL_PROVIDER`              | mainnet: written out     | `resend` or `console` (the default off mainnet). On mainnet it must be written out (`resend`, or `console` for the staging proof). |
+| `RESEND_API_KEY`              | the box that sends       | A secret: a sending key limited to `novicorpus.com`. Required with `resend`; refused with `console`. The mainnet box, and the box of the first live send (section 9) for that send only. |
+| `RESEND_WEBHOOK_SECRET`       | the box that sends       | A secret, `whsec_` then base64 (section 3). Required with `resend`; refused with `console`.    |
 | `RESEND_MARKETING_SEGMENT_ID` | optional                 | The campaign's segment. Without it contact writes are skipped (section 6).                    |
 | `EMAIL_CONSOLE_SHOW_BODY`     | staging only             | `true`: the console sender prints each text body (section 7). Refused with the provider sender (`resend`). |
 
-The two secrets go into the mainnet environment file only, never into a chat, a ticket, a commit
-or the staging instance. The box refuses to boot on a half-configured block: `resend` without
+The two secrets go into the environment file of the box that sends only (the mainnet box, and
+for its one send the box of the first live send, section 9), never into a chat, a ticket, a
+commit or the staging instance. The box refuses to boot on a half-configured block: `resend` without
 its key, its secret, `EMAIL_FROM`, `EMAIL_POSTAL_ADDRESS` or `PUBLIC_APP_URL`; any email setting
 without `PUBLIC_APP_URL`; the key or the secret with `console`; with `resend`, an http
 `PUBLIC_APP_URL` or `EMAIL_CONSOLE_SHOW_BODY`, on any deployment. The console sender may run in
-production mode (`ARC_NETWORK=mainnet`, the staging proof) with both.
+production mode (`ARC_NETWORK=mainnet`, the staging proof) with both. On mainnet,
+`EMAIL_PROVIDER` must be written out: the email system with no `EMAIL_PROVIDER` there is refused,
+so a forgotten line can never leave the box on the console sender, marking every email sent while
+nothing leaves. The commands that queue an email name the sender in their output (`sender`), and
+on the console sender they say that nothing leaves the box.
 
 ## 2. The two sending domains and their records
 
@@ -80,18 +91,15 @@ per domain and per region: copy them from that page, never from memory or from t
 Any CNAME the provider gives is set to **DNS only** (grey cloud), never proxied. MX and TXT
 records are never proxied anyway.
 
-Then wait until the provider's domain page shows every record verified, and make the live send
-the merge gate asks for: one email to a founder's own address from a non-production box with the
-real key, and the same contact written twice. That box runs `EMAIL_PROVIDER=resend`, so its
-`PUBLIC_APP_URL` must be an https origin: an http value is refused with the provider sender
-(section 1). In the received email's headers, `dkim=pass`, `spf=pass` and `dmarc=pass`.
+Then wait until the provider's domain page shows every record verified, and make the first live
+send (section 9).
 
 ## 3. The delivery webhook
 
 The provider tells us what happened to each sent email through a Svix-signed webhook:
 
 ```
-POST https://<api host>/email/webhook/resend
+POST https://<api host>/webhooks/resend
 ```
 
 **The backend's own origin, never the web proxy.** The proxy forwards a fixed list of headers and
@@ -150,8 +158,9 @@ refused in between are retried by the provider (immediately, then after 5 s, 5 m
   and the body are cleared. The webhook then records its **delivery state**.
 - **failed**: the provider refused it for good (a 4xx, but for a 429 and a 409
   `concurrent_idempotent_requests`), or a retryable error (a timeout, a network error, a 429, a
-  5xx) came back nine times. The row keeps its address and its body for
-  `email:resend`. Retries wait 2, 4, 8, 16, 32, 60, 60 and 60 minutes; each writes an
+  5xx) came back nine times. The row keeps its body for `email:resend`, not its address (the
+  operator gives it again, re-read from the row the email is about); `email:list` shows when it
+  failed (`failedAt`), and the delivery job deletes it 30 days after that. Retries wait 2, 4, 8, 16, 32, 60, 60 and 60 minutes; each writes an
   `email_retry` warning, and the failure writes a CRITICAL `email_failed` line with the HTTP
   status and the provider's code. A 429 `daily_quota_exceeded` or `monthly_quota_exceeded` will
   not clear by waiting: raise the plan, then re-queue.
@@ -249,11 +258,12 @@ npm run cli -- email:send-link <tenantId> --url '<the full link>' --to-prompt \
   --operator <your operator name>
 ```
 
-Queues the beta's identity-check email to a guardian (docs/runbooks/guardian-identity.md, step 2):
+Queues the operator's identity-check email to a guardian, the path for when the automatic check is
+not there (docs/runbooks/guardian-identity.md, section 1, step 2):
 subject "Confirm who you are", what is checked, what we keep and what we never keep, the link and
 how to copy it, the request for the guardian's legal name exactly as printed on the document they
-will use, the request not to attach the document or a photo of it, a link to the privacy page, the
-postal address. It names no provider and promises no expiry.
+will use, the request not to attach the document or a photo of it, a link to the Guardian's
+privacy notice on the docs site, the postal address. It names no provider and promises no expiry.
 
 **The replies.** The guardian answers with their name by replying, so the reply goes to
 `EMAIL_REPLY_TO`, or to `EMAIL_FROM` where it is not set. That mailbox must be watched before the
@@ -298,3 +308,56 @@ Its key is used: a later consent from the same address writes nothing. So once a
 configured, the contacts from before it are **backfilled from the waitlist table** (its confirmed
 entries, whose consent it records): a one-off import into the segment, never by re-running the
 skipped rows.
+
+## 9. The first live send
+
+Before the email system's pull request leaves draft: one real email, from a box that is not the
+mainnet box, through the provider. It proves the domain, the key, the sender and the webhook.
+
+**What is set up first (Martin):**
+
+1. The provider account, and in it the domain `novicorpus.com` in the US region (section 2).
+2. The DNS records of section 2 on Cloudflare, until the provider's domain page shows each one
+   verified.
+3. An API key with sending access only, limited to `novicorpus.com`. Name it for the test.
+4. The sender, `EMAIL_FROM`, on `novicorpus.com`, and a mailbox that receives replies
+   (`EMAIL_REPLY_TO`, or `EMAIL_FROM` itself if it is a real mailbox): the identity-link email
+   asks the person to reply.
+5. The company's postal address, one line, for `EMAIL_POSTAL_ADDRESS`.
+6. A webhook endpoint at the provider on the six delivery events, pointed at
+   `https://<that box's API origin>/webhooks/resend`, never the website's proxy. Its signing
+   secret goes into `RESEND_WEBHOOK_SECRET`. The box does not boot with the provider without it,
+   so the endpoint comes first. A local box needs a tunnel to its API port for the events to
+   reach it; without one the send still works and the row stays `sent` with no delivery state.
+
+**On the box:** `PUBLIC_APP_URL` (https), `EMAIL_FROM`, `EMAIL_POSTAL_ADDRESS`,
+`EMAIL_PROVIDER=resend`, `RESEND_API_KEY`, `RESEND_WEBHOOK_SECRET`, and `EMAIL_REPLY_TO` if used.
+No `EMAIL_CONSOLE_SHOW_BODY`. The box's clock within five minutes of real time, or every event is
+refused (`bad_timestamp`). Start the API once with this build: it creates the tables and logs
+`Email ENABLED (sender resend, ...)`.
+
+**The send:**
+
+```bash
+npm run cli -- email:send-link <a test wallet address> --url '<an https link>' --to-prompt \
+  --operator <your operator name>
+```
+
+Read the dry run, then the same line with `--yes`, typing a founder's own address at the prompt.
+Its output names `sender: resend`. The delivery job sends it within a minute
+(`npm run cli -- scheduler:run email_deliver --yes` sends it at once).
+
+**The checks:**
+
+- the email arrives, and its headers show `dkim=pass`, `spf=pass` and `dmarc=pass`;
+- `email:list --kind identity_link` shows it `sent`, then `delivered` once the webhook is reached;
+- no ops line holds the address;
+- a reply lands in the reply mailbox;
+- the same `--yes` line again writes nothing and names the first email.
+
+**After it:** delete the test key at the provider and the endpoint of that box (the provider
+sends every event of the account to every endpoint), and remove both secrets from the box.
+
+The contact write (a consenting address added to the marketing segment) has no caller in this
+build: its live check moves to the pull request that adds the first one (the waitlist).
+
