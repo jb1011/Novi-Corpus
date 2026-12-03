@@ -163,9 +163,12 @@ export type ProductionNeed = (typeof PRODUCTION_NEEDS)[number];
 
 /** The needs this build has built: the step that builds one adds its name here. The Guardian's
  *  narrowing and revocation of a grant is built (`grantChangeDoors.ts`, and the record that shows
- *  each change). */
+ *  each change). The form of an agent's signed act is published: the form's module
+ *  (`agentAct.ts`), the form's address (`api/routes/legalBodyActForm.ts`), and the Charter block's
+ *  `actForm`, which names it (`charterRecord.ts`). */
 export const PRODUCTION_NEEDS_BUILT: ReadonlySet<ProductionNeed> = new Set<ProductionNeed>([
   "narrowing_and_revocation",
+  "act_form_published",
 ]);
 
 /** How a refusal names each need a production deployment has not built. */
