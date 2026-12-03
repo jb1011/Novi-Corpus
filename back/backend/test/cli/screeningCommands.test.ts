@@ -18,6 +18,7 @@ import type Database from "better-sqlite3";
 import { getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { buildCli } from "../../src/cli/index";
+import { osUser } from "../../src/cli/operator";
 import {
   CLEAR_REASON_CODES,
   CONFIRM_REASON_CODES,
@@ -670,11 +671,66 @@ describe("screening:run", () => {
         kind: "company_name",
         moment: "operator",
       }),
+      expect.objectContaining({ opslog: "screening_run", kind: "company_name", hits: 1 }),
     ]);
   });
 
-  test("run without --yes sends nothing", async () => {
+  test("a run with --yes writes one screening_run line with the operator and the OS user, never the subject or the account", async () => {
+    const from = printed.length;
+    await runScreening(db, config(), { tenant: T, wallet: WALLET, operator: "martin", yes: true });
+
+    expect(opsSince(from)).toEqual([
+      {
+        opslog: "screening_run",
+        at: expect.any(String),
+        kind: "wallet",
+        screened: 1,
+        hits: 0,
+        errors: 0,
+        operator: "martin",
+        operatorOsUser: osUser(),
+      },
+    ]);
+    const line = JSON.stringify(opsSince(from)).toLowerCase();
+    expect(line).not.toContain(WALLET.toLowerCase());
+    expect(line).not.toContain(T.toLowerCase());
+    expect(line).not.toContain(T.toLowerCase().slice(2, 10));
+  });
+
+  test("a run whose write fails still writes its screening_run line, then throws", async () => {
     const screening = countingScreening();
+    const failing = Object.create(repo, {
+      appendScreened: {
+        value: () => {
+          throw new Error("database is locked");
+        },
+      },
+    }) as SqliteScreeningRepository;
+    const from = printed.length;
+
+    await expect(
+      runScreening(
+        db,
+        config(),
+        { tenant: T, wallet: WALLET, operator: "martin", yes: true },
+        { ...screening, repo: failing },
+      ),
+    ).rejects.toThrow("database is locked");
+    expect(opsSince(from)).toEqual([
+      {
+        opslog: "screening_run",
+        at: expect.any(String),
+        kind: "wallet",
+        failed: true,
+        operator: "martin",
+        operatorOsUser: osUser(),
+      },
+    ]);
+  });
+
+  test("run without --yes sends nothing and writes no line", async () => {
+    const screening = countingScreening();
+    const from = printed.length;
     const out = await runScreening(
       db,
       config(),
@@ -684,6 +740,7 @@ describe("screening:run", () => {
     expect(out).toMatchObject({ ran: false, wouldCheck: { kind: "wallet", subjects: 1 } });
     expect(screening.calls()).toBe(0);
     expect(repo.list({ limit: 10 })).toEqual([]);
+    expect(opsSince(from)).toEqual([]);
   });
 
   test("run refuses both or neither of --wallet and --company", async () => {

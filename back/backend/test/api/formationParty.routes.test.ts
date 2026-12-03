@@ -1070,9 +1070,10 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /**
  * A production deployment (doola's production pin, and the network read as the pin's). The
  * guardian holds a World row unless `world` is false, and a passed identity record holding
- * NAMES_OF_RECORD unless `record` is false.
+ * NAMES_OF_RECORD unless `record` is false. `blocked`: the countries it does not serve (none
+ * unless given).
  */
-function productionApp(opts: { world?: boolean; record?: boolean } = {}) {
+function productionApp(opts: { world?: boolean; record?: boolean; blocked?: string[] } = {}) {
   const identityRepo = new SqliteIdentityRepository(db);
   if (opts.record !== false)
     recordIdentity(identityRepo, account.address, {
@@ -1084,7 +1085,10 @@ function productionApp(opts: { world?: boolean; record?: boolean } = {}) {
     required: true,
     environment: "production",
     world: opts.world === false ? worldFor(new SqliteWorldStore(db)) : realHuman(),
-    identity: identityOver(identityRepo, Date.now),
+    identity: {
+      ...identityOver(identityRepo, Date.now),
+      blockedCountries: new Set(opts.blocked ?? []),
+    },
   });
 }
 
@@ -1126,6 +1130,23 @@ test("PRODUCTION: a body carrying either name is refused 400 party_name_is_writt
     });
   }
   expect(partyCount()).toBe(0);
+});
+
+test("PRODUCTION: POST /formation-party with an address in a country not served answers 403 country_not_served, and stores nothing", async () => {
+  const app = productionApp({ blocked: ["CUB", "IRN", "PRK"] });
+  const token = await login(app);
+  const res = await post(app, "/formation-party", token, {
+    ...PARTY_WITHOUT_NAMES,
+    address: { ...PARTY_WITHOUT_NAMES.address, country: "PRK" },
+  });
+  expect(res.status).toBe(403);
+  expect(await res.json()).toEqual({
+    error: { code: "country_not_served", message: LEGAL_BODY_SENTENCES.country_not_served },
+  });
+  expect(partyCount()).toBe(0);
+  // The same body in a country served is written.
+  expect((await post(app, "/formation-party", token, PARTY_WITHOUT_NAMES)).status).toBe(201);
+  expect(partyCount()).toBe(1);
 });
 
 test("PRODUCTION: the name refusal comes first, as on MCP: before the World gate", async () => {

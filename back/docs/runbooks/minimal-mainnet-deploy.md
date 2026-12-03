@@ -348,11 +348,14 @@ curl -s -o /dev/null -w "%{http_code}\n" "$EXPLORER/api/v2/smart-contracts/<lega
 
    | Setting                         | On mainnet                                                                 |
    | ------------------------------- | -------------------------------------------------------------------------- |
-   | `SCREENING_WALLET_PROVIDER`     | Required: `trm` or `opensanctions`.                                        |
-   | `TRM_API_KEY`                   | Required with `trm`. A secret.                                             |
+   | `SCREENING_WALLET_PROVIDER`     | Required: `opensanctions`. `trm` is not available in this build.           |
+   | `TRM_API_KEY`                   | Unset: it is for `trm`, once that is available. A secret.                  |
    | `SCREENING_NAME_RECHECK_DAYS`   | Optional, default 30 (1 to 90).                                            |
-   | `SCREENING_WALLET_RECHECK_DAYS` | Optional, default 1 with `trm`, the names' period with `opensanctions`.    |
+   | `SCREENING_WALLET_RECHECK_DAYS` | Optional, default the names' period with `opensanctions`.                  |
    | `SCREENING_ON_SANDBOX`          | Unset or `false`: the box refuses to start with `true`.                    |
+
+   With `SCREENING_WALLET_PROVIDER=trm` the box refuses to start ("the trm wallet provider is not
+   available in this build: set SCREENING_WALLET_PROVIDER=opensanctions").
 
    A door asks the provider again whenever a verdict is more than a day old, and a clear verdict
    stays good for its period plus six days while the provider is down. After the start, check that

@@ -203,7 +203,8 @@ export function mountCustomerCompanyRoutes(
    * rule and the field rules are all checked BEFORE anything is rendered, so a caller any of them
    * refuses is never shown a sentence. On production the declarant's name in it is the one written
    * from the identity record.
-   * It writes nothing: the statement only becomes a declaration once it comes back signed.
+   * It writes no declaration (the statement only becomes one once it comes back signed); its door
+   * checks record their verdicts as rows of the screenings table.
    */
   app.post("/companies/customer/statement-message", limit, async (c) => {
     const body = (await readJson(c)) as CustomerStatementInput;

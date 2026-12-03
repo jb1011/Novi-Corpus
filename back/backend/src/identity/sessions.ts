@@ -107,7 +107,8 @@ export interface IdentitySessionDeps {
   /**
    * Records a screen that gave a verdict (`clear` or `hit`) in the screenings table, as a record
    * only: the account, the verdict and the completion's instant, never the name. Set by the
-   * identity wiring where the screener is built; absent, nothing is recorded.
+   * identity wiring where the screener is built; absent, nothing is recorded. A throw here never
+   * fails the check: one warning, `identity_screen_not_recorded { sessionId }`.
    */
   recordScreen?: (entry: { tenantId: string; verdict: "clear" | "hit"; at: number }) => void;
   limits: {
@@ -1127,8 +1128,16 @@ async function completeVerified(
     if (result === "screen_pending") opsLog("identity_screen_pending", { sessionId });
     return result;
   }
-  if (watchlist !== "not_run")
-    deps.recordScreen?.({ tenantId: session.tenantId, verdict: watchlist, at: now });
+  if (watchlist !== "not_run") {
+    try {
+      deps.recordScreen?.({ tenantId: session.tenantId, verdict: watchlist, at: now });
+    } catch {
+      // The row is a record only (the identity record decides this screen): a write that fails
+      // (a busy database) never fails a check that is otherwise done. The error's text may name
+      // the account, so only the session is said.
+      opsLog("identity_screen_not_recorded", { level: "warn", sessionId });
+    }
+  }
 
   const result = onOpenSession(deps, sessionId, (fresh) => {
     // An operator's row written while the screen ran stands as well.

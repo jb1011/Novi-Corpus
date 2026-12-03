@@ -522,7 +522,8 @@ const EnvSchema = z.object({
   /** Document countries a check is never verified for without review: comma-separated ISO
    *  3166-1 alpha-3 codes, upper case. Parsed by `parseCountryList`. An empty value
    *  (`SCREENING_BLOCKED_COUNTRIES=` with nothing after it) is refused on purpose, so the list
-   *  cannot be cleared by accident. */
+   *  cannot be cleared by accident. On a production deployment the same countries are refused
+   *  for a formation party's address (403 `country_not_served`, the party doors). */
   SCREENING_BLOCKED_COUNTRIES: z.string().default("CUB,IRN,PRK"),
 
   // --- THE EMAIL SYSTEM (trust-and-access T-A, PR 2a). ---------------------------------------
@@ -1552,7 +1553,8 @@ export function screeningEnvironmentOf(
 /**
  * The door checks' start rule. A production deployment (`screeningEnvironmentOf`) holds the names'
  * key and a wallet provider, and never the sandbox switch; `trm` comes with its key on any
- * deployment. A sandbox needs nothing: without the switch it checks nobody.
+ * deployment, and is refused on every deployment while this build has no adapter for it. A
+ * sandbox needs nothing: without the switch it checks nobody.
  */
 export function assertScreeningConfig(
   cfg: Pick<Config, "arcNetwork" | "doola" | "screening" | "doorScreening">,
@@ -1569,6 +1571,12 @@ export function assertScreeningConfig(
     );
   if (door?.walletProvider === "trm" && !door.trm)
     throw new Error("Invalid config: SCREENING_WALLET_PROVIDER=trm requires TRM_API_KEY");
+  // No trm adapter is built yet: refused here rather than at the wiring, where the box would
+  // restart in a loop. The change that adds the adapter removes this refusal.
+  if (door?.walletProvider === "trm")
+    throw new Error(
+      "Invalid config: the trm wallet provider is not available in this build: set SCREENING_WALLET_PROVIDER=opensanctions",
+    );
   if (production && door?.onSandbox === true)
     throw new Error(
       "Invalid config: SCREENING_ON_SANDBOX=true is refused on a production deployment (ARC_NETWORK=mainnet or DOOLA_ENVIRONMENT=production): its test screeners check nobody",

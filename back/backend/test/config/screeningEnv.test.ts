@@ -162,14 +162,20 @@ test("the defaults on a sandbox: names every 30 days, wallets every day, switch 
   });
 });
 
-test("with trm and no wallet period set, wallets are checked every day", () => {
-  const cfg = loadConfig({ ...BASE, SCREENING_WALLET_PROVIDER: "trm", TRM_API_KEY: TRM_KEY });
-  expect(cfg.doorScreening).toMatchObject({
-    walletProvider: "trm",
-    walletRecheckDays: 1,
-    nameRecheckDays: 30,
-  });
-  expect(cfg.doorScreening?.trm?.apiKey.reveal()).toBe(TRM_KEY);
+test("trm with its key is refused on any deployment: it is not available in this build", () => {
+  for (const env of [BASE, MAINNET]) {
+    const message = thrownBy(() =>
+      loadConfig({ ...env, SCREENING_WALLET_PROVIDER: "trm", TRM_API_KEY: TRM_KEY }),
+    );
+    expect(message).toBe(
+      "Invalid config: the trm wallet provider is not available in this build: set SCREENING_WALLET_PROVIDER=opensanctions",
+    );
+    expect(message).not.toContain(TRM_KEY);
+  }
+  // A trm key beside the opensanctions provider is not a trm provider: it boots.
+  expect(loadConfig({ ...MAINNET, TRM_API_KEY: TRM_KEY }).doorScreening?.walletProvider).toBe(
+    "opensanctions",
+  );
 });
 
 test("with opensanctions and no wallet period set, wallets follow the names' period", () => {
@@ -189,12 +195,7 @@ test("a wallet period that is set is kept", () => {
     }).doorScreening?.walletRecheckDays,
   ).toBe(2);
   expect(
-    loadConfig({
-      ...BASE,
-      SCREENING_WALLET_PROVIDER: "trm",
-      TRM_API_KEY: TRM_KEY,
-      SCREENING_WALLET_RECHECK_DAYS: "3",
-    }).doorScreening?.walletRecheckDays,
+    loadConfig({ ...BASE, SCREENING_WALLET_RECHECK_DAYS: "3" }).doorScreening?.walletRecheckDays,
   ).toBe(3);
 });
 

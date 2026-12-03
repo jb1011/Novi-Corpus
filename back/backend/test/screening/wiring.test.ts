@@ -16,6 +16,7 @@
 import type Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type Config, loadConfig } from "../../src/config/env";
+import { toSecret } from "../../src/formation/pii";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteScreeningRepository } from "../../src/persistence/screeningRepository";
 import {
@@ -85,6 +86,21 @@ const TESTNET_DOOLA_PRODUCTION = {
 /** A made-up wallet provider key. Never a real one. */
 const TRM_KEY = "trm_fixture_not_a_key_0000";
 const ADDRESS = `0x${"ab".repeat(20)}`;
+
+/**
+ * `cfg` asking for the trm wallet provider, built in code: the start rule refuses trm while this
+ * build has no adapter for it, so `loadConfig` never returns such a config.
+ */
+const withTrm = (cfg: Config): Config => ({
+  ...cfg,
+  doorScreening: {
+    walletProvider: "trm",
+    trm: { apiKey: toSecret(TRM_KEY) },
+    nameRecheckDays: 30,
+    walletRecheckDays: 1,
+    onSandbox: false,
+  },
+});
 
 let db: Database.Database;
 beforeEach(() => {
@@ -173,9 +189,8 @@ describe("the screeners each deployment builds", () => {
     expect(events).toEqual(["name_screen_error", "wallet_screen_error"]);
   });
 
-  test("trm on production is not built yet", () => {
-    const cfg = loadConfig({ ...MAINNET, SCREENING_WALLET_PROVIDER: "trm", TRM_API_KEY: TRM_KEY });
-    expect(() => screeningWiringOf(cfg, db)).toThrow(/not built yet/);
+  test("trm on production is not built yet: a config that skipped the start rule is refused", () => {
+    expect(() => screeningWiringOf(withTrm(loadConfig(MAINNET)), db)).toThrow(/not built yet/);
   });
 
   test("a testnet box whose doola pin is production is wired as production", () => {
@@ -200,10 +215,7 @@ describe("the screeners each deployment builds", () => {
 describe("the ages", () => {
   test("the max age of a clear verdict is its period plus six days", () => {
     expect(SCREENING_GRACE_DAYS).toBe(6);
-    const deps = screeningWiringOf(
-      loadConfig({ ...BASE, SCREENING_WALLET_PROVIDER: "trm", TRM_API_KEY: TRM_KEY }),
-      db,
-    );
+    const deps = screeningWiringOf(loadConfig(BASE), db);
     expect(deps.recheckMs).toEqual({ name: 30 * DAY, wallet: DAY });
     expect(deps.maxAgeMs).toEqual({ name: 36 * DAY, wallet: 7 * DAY });
   });
@@ -222,7 +234,7 @@ describe("the ages", () => {
 
   test("every age is a finite positive number, whatever the wallet provider", () => {
     const configs: Config[] = [
-      loadConfig({ ...BASE, SCREENING_WALLET_PROVIDER: "trm", TRM_API_KEY: TRM_KEY }),
+      withTrm(loadConfig(BASE)),
       loadConfig({ ...BASE, SCREENING_WALLET_PROVIDER: "opensanctions" }),
       loadConfig(BASE),
       loadConfig(MAINNET),
@@ -289,7 +301,7 @@ describe("the boot line", () => {
   });
 
   test("production with trm names trm, and the wallets' day", () => {
-    const cfg = loadConfig({ ...MAINNET, SCREENING_WALLET_PROVIDER: "trm", TRM_API_KEY: TRM_KEY });
+    const cfg = withTrm(loadConfig(MAINNET));
     expect(screeningBootLine(cfg)).toEqual({
       enforce: true,
       names: "opensanctions",

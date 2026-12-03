@@ -293,6 +293,34 @@ describe("the link", () => {
     expect(chain.submitCreate).not.toHaveBeenCalled();
   });
 
+  test("a production link with no checks wired fails closed: pending, the draft kept, nothing written", async () => {
+    const row = adoptedDraft();
+    const unwired = linkDeps({ screening: undefined });
+    const pending = {
+      code: "request_check_pending",
+      status: 503,
+      message: LEGAL_BODY_SENTENCES.request_check_pending,
+    };
+
+    await expect(linkMessage(unwired, T, row.legalBodyId, { agentId: "42" })).rejects.toMatchObject(
+      pending,
+    );
+    await expect(
+      submitLinkAndCreate(unwired, T, row.legalBodyId, await signedLink(linkFor(row))),
+    ).rejects.toMatchObject(pending);
+
+    expect(stateOf(row)).toBe("draft");
+    expect(chain.submitCreate).not.toHaveBeenCalled();
+    expect(wallets.calls).toBe(0);
+    expect(count("screenings")).toBe(0);
+    // Said on the CRITICAL channel, at each door.
+    const notWired = vi
+      .mocked(console.log)
+      .mock.calls.map((args) => String(args[0]))
+      .filter((line) => line.includes('"opslog":"screening_not_wired"'));
+    expect(notWired).toHaveLength(2);
+  });
+
   test("a sandbox link reads nothing", async () => {
     const row = adoptedDraft();
     const off: ScreeningDeps = { ...screening, environment: "sandbox", enforce: false };

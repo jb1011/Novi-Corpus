@@ -1129,6 +1129,31 @@ describe("syncSession", () => {
     expect(recordScreen.mock.calls).toEqual([[{ tenantId: GUARDIAN, verdict: "clear", at: now }]]);
   });
 
+  test("a record of the screen that fails never fails the check: it completes, and one warning names the session only", async () => {
+    const s = await started();
+    provider.verify(s.ref);
+    now = T0 + 2 * MINUTE;
+    const recordScreen = vi.fn(() => {
+      throw new Error(`database is locked for ${GUARDIAN}`);
+    });
+
+    expect(await syncSession(deps({ recordScreen }), s.sessionId)).toBe("completed");
+    expect(recordScreen).toHaveBeenCalledOnce();
+    expect(latestRow()).toMatchObject({ status: "passed", watchlist: "clear" });
+    expect(opsLines("identity_screen_not_recorded")).toEqual([
+      {
+        opslog: "identity_screen_not_recorded",
+        at: expect.any(String),
+        level: "warn",
+        sessionId: s.sessionId,
+      },
+    ]);
+    // Neither the account nor the error's text.
+    const line = JSON.stringify(opsLines("identity_screen_not_recorded"));
+    expect(line.toLowerCase()).not.toContain(GUARDIAN.toLowerCase().slice(2, 10));
+    expect(line).not.toContain("locked");
+  });
+
   test("a screen that gave no verdict records nothing", async () => {
     const s = await started();
     provider.verify(s.ref);

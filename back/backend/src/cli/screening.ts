@@ -63,6 +63,9 @@ import {
  *   already holds: nothing is revoked by this command.
  * - `screening:run` checks one wallet or one company's names at the moment `operator`, with the
  *   deployment's screeners: never skipped for age, and never sent while the subject is held.
+ *   With `--yes` it writes one `screening_run` line (the kind, the counts, the operator and the
+ *   OS user, never the subject or the account), even when a write fails: a hold it raises is
+ *   attributed. Without `--yes` it sends nothing and writes nothing.
  *
  * Rows are kept for ever: a reason holds no personal data.
  */
@@ -380,7 +383,8 @@ function targetOf(
 /**
  * One check by hand. `screening` is the deployment's checks (`screeningWiringOf`) unless a caller
  * hands its own. Prints the counts and the state the subjects add up to (the worst of a company's
- * names), never the address or a name.
+ * names), never the address or a name. With `--yes`, one `screening_run` line: the kind, the
+ * counts, the operator and the OS user (`failed: true` instead of the counts when a write threw).
  */
 export async function runScreening(
   db: Database.Database,
@@ -410,8 +414,18 @@ export async function runScreening(
       next: NOTHING_SENT,
     };
 
+  // The OS user is read before anything is sent: a run that cannot record it sends nothing.
+  const operatorOsUser = osUser();
   // At the moment `operator`: never skipped for age; a held subject is sent to nobody.
-  const tally = await ensureScreened(deps, tenantId, target.subjects, "operator");
+  let tally: Awaited<ReturnType<typeof ensureScreened>>;
+  try {
+    tally = await ensureScreened(deps, tenantId, target.subjects, "operator");
+  } catch (err) {
+    // Some verdicts may be written already: the run is attributed all the same.
+    opsLog("screening_run", { kind: target.kind, failed: true, operator, operatorOsUser });
+    throw err;
+  }
+  opsLog("screening_run", { kind: target.kind, ...tally, operator, operatorOsUser });
   const nowMs = (deps.now ?? Date.now)();
   const states = target.subjects.map((s) =>
     deps.repo.subjectState(
@@ -499,7 +513,7 @@ export function registerScreeningCommands(program: Command): void {
   program
     .command("screening:run")
     .description(
-      "check one wallet, or one company's names, now, at the moment operator, with this deployment's checks; a subject on hold is not sent. Prints the counts and the state, never the address or the name",
+      "check one wallet, or one company's names, now, at the moment operator, with this deployment's checks; a subject on hold is not sent. Prints the counts and the state, never the address or the name. With --yes, writes one screening_run ops line with the counts, the operator and the OS user. A wrong --tenant holds the wrong account: --wallet is recorded under --tenant, whatever the address",
     )
     .requiredOption("--tenant <tenantId>", "the account: the Guardian's wallet address")
     .option("--wallet <address>", "the wallet to check")
