@@ -15,8 +15,11 @@ import { readCappedText } from "../util/readStreamCapped";
  *
  * The request is pinned, and the person screen's tests pin it byte for byte:
  *
- * - `POST https://api.opensanctions.org/match/<dataset>?algorithm=logic-v2&threshold=<t>&limit=5`,
+ * - `POST https://api.opensanctions.org/match/<dataset>?algorithm=logic-v2&threshold=<t>&limit=<n>`
  *   with `Authorization: ApiKey <key>` and `Content-Type: application/json`, and no other header.
+ *   `n`, the number of results asked for, is set by whoever builds the client: five for the
+ *   person screen, which keeps the verdict only; six for the name and wallet screeners, one more
+ *   than a hit keeps, so that a sixth match is seen.
  * - One query, `q`: `{ schema, properties }`, the properties as the caller gave them.
  * - One deadline (10 s by default) covers the request and the body read and aborts both; the body
  *   is read under a size cap; a redirect is never followed (the key would ride along).
@@ -29,8 +32,10 @@ import { readCappedText } from "../util/readStreamCapped";
  *   the caller, never a refusal here.
  * - A hit is `partial` when it could not pass on every matched result: a matched result without
  *   a usable id or score (left out), a result beside it that cannot be read, or more than five
- *   matched (the five highest kept). Its readable entries are still passed on, for the operator;
- *   the flag tells the screenings table never to carry such a hit as already cleared.
+ *   matched (the five highest kept; seen only by a client that asks for more than five results,
+ *   as the name and wallet screeners' clients do). Its readable entries are still passed on, for
+ *   the operator; the flag tells the screenings table never to carry such a hit as already
+ *   cleared.
  * - `"clear"`: every result says `match: false`, or there is none. No entries, not partial.
  * - `"error"`: no verdict reached us. A non-2xx, a timeout, a torn connection, a body that cannot
  *   be read, a query whose own `status` is not 200, a result whose `match` is not a boolean (and
@@ -67,11 +72,10 @@ export interface MatchOutcome {
   partial: boolean;
 }
 
-/** The matching algorithm and the number of results asked for, pinned. */
+/** The matching algorithm, pinned. */
 const ALGORITHM = "logic-v2";
-const LIMIT = "5";
 
-/** Five results with their properties stay well under this; the cap only stops a runaway answer. */
+/** A few results with their properties stay well under this; it only stops a runaway answer. */
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 
 /** The statuses that refuse the key or its credits: an outage no retry ends. */
@@ -115,6 +119,8 @@ class MatchFailed extends Error {
 export class OpenSanctionsMatch {
   /** What the verdict was reached against: `<dataset>/<algorithm>/<threshold>`. */
   readonly scope: string;
+  /** The number of results asked for. */
+  readonly limit: number;
   readonly #apiKey: Secret;
   readonly #url: string;
   readonly #errorEvent: string;
@@ -125,6 +131,8 @@ export class OpenSanctionsMatch {
     apiKey: Secret;
     dataset: string;
     threshold: number;
+    /** The number of results to ask for: a whole number of at least 1. */
+    limit: number;
     errorEvent: string;
     fetch?: typeof fetch;
     timeoutMs?: number;
@@ -133,6 +141,8 @@ export class OpenSanctionsMatch {
       throw new Error("OpenSanctionsMatch: the dataset must be a plain dataset name");
     if (!Number.isFinite(opts.threshold) || opts.threshold <= 0 || opts.threshold > 1)
       throw new Error("OpenSanctionsMatch: the threshold must be above 0 and at most 1");
+    if (!Number.isSafeInteger(opts.limit) || opts.limit < 1)
+      throw new Error("OpenSanctionsMatch: the limit must be a whole number of at least 1");
     if (typeof opts.errorEvent !== "string" || !ERROR_EVENT.test(opts.errorEvent))
       throw new Error("OpenSanctionsMatch: the error event must be a snake_case event name");
     this.#apiKey = opts.apiKey;
@@ -145,10 +155,11 @@ export class OpenSanctionsMatch {
     const query = new URLSearchParams([
       ["algorithm", ALGORITHM],
       ["threshold", threshold],
-      ["limit", LIMIT],
+      ["limit", String(opts.limit)],
     ]);
     this.#url = `${OPENSANCTIONS_MATCH_URL}/${opts.dataset}?${query.toString()}`;
     this.scope = `${opts.dataset}/${ALGORITHM}/${threshold}`;
+    this.limit = opts.limit;
   }
 
   /** One query, one outcome. Never throws. */

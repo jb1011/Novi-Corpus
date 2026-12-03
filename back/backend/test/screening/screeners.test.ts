@@ -21,6 +21,7 @@ import { OpenSanctionsMatch } from "../../src/screening/openSanctionsMatch";
 import {
   OpenSanctionsNameScreener,
   OpenSanctionsWalletScreener,
+  SCREENER_RESULT_LIMIT,
   sandboxScreeners,
 } from "../../src/screening/screeners";
 
@@ -33,9 +34,12 @@ const COMPANY = "Acme Trading DAO LLC";
 const ADDRESS = "0xAbCdEf0123456789aBcDeF0123456789AbCdEf01";
 const ADDRESS_LOWER = "0xabcdef0123456789abcdef0123456789abcdef01";
 
-/** The request for the default settings, spelled out rather than built, so the test pins it. */
+/**
+ * The request of the name and wallet screeners for the default settings, spelled out rather than
+ * built, so the test pins it: six results, one more than a hit keeps, so a sixth match is seen.
+ */
 const URL_DEFAULT =
-  "https://api.opensanctions.org/match/default?algorithm=logic-v2&threshold=0.8&limit=5";
+  "https://api.opensanctions.org/match/default?algorithm=logic-v2&threshold=0.8&limit=6";
 
 interface Recorded {
   url: string;
@@ -97,13 +101,14 @@ function answer(results: unknown[], status = 200) {
 
 function client(
   responses: FakeResponse[],
-  opts: { errorEvent?: string; timeoutMs?: number; fetch?: typeof fetch } = {},
+  opts: { errorEvent?: string; timeoutMs?: number; fetch?: typeof fetch; limit?: number } = {},
 ) {
   const f = fakeFetch(responses);
   const match = new OpenSanctionsMatch({
     apiKey: KEY,
     dataset: "default",
     threshold: 0.8,
+    limit: opts.limit ?? SCREENER_RESULT_LIMIT,
     errorEvent: opts.errorEvent ?? "name_screen_error",
     fetch: opts.fetch ?? f.fetch,
     timeoutMs: opts.timeoutMs,
@@ -174,6 +179,25 @@ describe("the request", () => {
     });
   });
 
+  test("the name and wallet screeners ask for six results", async () => {
+    expect(SCREENER_RESULT_LIMIT).toBe(6);
+    const n = names([{ status: 200, body: answer([]) }]);
+    await n.s.screenName({ schema: "Company", name: COMPANY });
+    const w = wallets([{ status: 200, body: answer([]) }]);
+    await w.s.screenWallet(ADDRESS);
+    expect([n.calls[0]!.url, w.calls[0]!.url]).toEqual([URL_DEFAULT, URL_DEFAULT]);
+    expect(new URL(URL_DEFAULT).searchParams.get("limit")).toBe("6");
+  });
+
+  test("a screener refuses a client that asks for any other number of results", () => {
+    for (const limit of [5, 7]) {
+      const { match } = client([], { limit });
+      expect(match.limit).toBe(limit);
+      expect(() => new OpenSanctionsNameScreener(match), String(limit)).toThrow();
+      expect(() => new OpenSanctionsWalletScreener(match), String(limit)).toThrow();
+    }
+  });
+
   test("a wallet is one CryptoWallet query on publicKey, in lower case", async () => {
     const { s, calls } = wallets([{ status: 200, body: answer([]) }]);
     await s.screenWallet(ADDRESS);
@@ -193,16 +217,22 @@ describe("the request", () => {
     expect([wallet.provider, wallet.scope]).toEqual(["opensanctions", "default/logic-v2/0.8"]);
   });
 
-  test("a dataset that is not a plain path segment, a threshold out of range, or no event is refused", () => {
+  test("a dataset that is not a plain path segment, a threshold out of range, no event, or a bad limit is refused", () => {
     const make =
-      (dataset: string, threshold: number, errorEvent = "name_screen_error") =>
+      (dataset: string, threshold: number, errorEvent = "name_screen_error", limit = 6) =>
       () =>
-        new OpenSanctionsMatch({ apiKey: KEY, dataset, threshold, errorEvent });
+        new OpenSanctionsMatch({ apiKey: KEY, dataset, threshold, limit, errorEvent });
     expect(make("../admin", 0.8)).toThrow();
     expect(make("default", 0)).toThrow();
     expect(make("default", 1.2)).toThrow();
     expect(make("default", Number.NaN)).toThrow();
     expect(make("default", 0.8, "")).toThrow();
+    for (const limit of [0, -1, 1.5, Number.NaN])
+      expect(make("default", 0.8, "name_screen_error", limit), String(limit)).toThrow();
+    const noLimit = { apiKey: KEY, dataset: "default", threshold: 0.8, errorEvent: "e" };
+    expect(
+      () => new OpenSanctionsMatch(noLimit as ConstructorParameters<typeof OpenSanctionsMatch>[0]),
+    ).toThrow();
     expect(make("default", 0.8)).not.toThrow();
   });
 });
@@ -279,6 +309,33 @@ describe("the outcome", () => {
       }
     }
     expect(opsLines()).toHaveLength(0);
+  });
+
+  test("six matched results give a partial hit with the five highest", async () => {
+    const { s } = names([
+      {
+        status: 200,
+        body: answer([
+          result("NK-1", 0.99, true),
+          result("NK-2", 0.97, true),
+          result("NK-3", 0.95, true),
+          result("NK-4", 0.93, true),
+          result("NK-5", 0.91, true),
+          result("NK-6", 0.81, true),
+        ]),
+      },
+    ]);
+    expect(await s.screenName({ schema: "Company", name: COMPANY })).toEqual({
+      verdict: "hit",
+      matches: [
+        { id: "NK-1", score: 0.99 },
+        { id: "NK-2", score: 0.97 },
+        { id: "NK-3", score: 0.95 },
+        { id: "NK-4", score: 0.93 },
+        { id: "NK-5", score: 0.91 },
+      ],
+      partial: true,
+    });
   });
 
   test("seven matched results keep the five highest scores and the hit is partial", async () => {

@@ -33,6 +33,9 @@ export interface PersonScreener {
   screenPerson(q: { name: string; birthDate: string | null }): Promise<ScreenVerdict>;
 }
 
+/** The person screen keeps the verdict only, never the entries: five results, as pinned. */
+const PERSON_RESULT_LIMIT = 5;
+
 export class OpenSanctionsPersonScreener implements PersonScreener {
   readonly #match: OpenSanctionsMatch;
 
@@ -43,7 +46,11 @@ export class OpenSanctionsPersonScreener implements PersonScreener {
     fetch?: typeof fetch;
     timeoutMs?: number;
   }) {
-    this.#match = new OpenSanctionsMatch({ ...opts, errorEvent: "person_screen_error" });
+    this.#match = new OpenSanctionsMatch({
+      ...opts,
+      limit: PERSON_RESULT_LIMIT,
+      errorEvent: "person_screen_error",
+    });
   }
 
   async screenPerson(q: { name: string; birthDate: string | null }): Promise<ScreenVerdict> {

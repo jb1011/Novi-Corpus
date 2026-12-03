@@ -1,4 +1,4 @@
-import type { ScreeningProvider } from "../persistence/screeningRepository";
+import { MAX_ENTRIES, type ScreeningProvider } from "../persistence/screeningRepository";
 import type { MatchOutcome, OpenSanctionsMatch } from "./openSanctionsMatch";
 
 /**
@@ -7,14 +7,20 @@ import type { MatchOutcome, OpenSanctionsMatch } from "./openSanctionsMatch";
  * and the scope its verdicts were reached against, so a row of the screenings table records both.
  *
  * - The OpenSanctions screeners are thin callers of one `OpenSanctionsMatch` each: the request,
- *   the error rules and the ops line are the client's. A name is sent as `{ name: [name] }`; an
- *   address as `{ publicKey: [address in lower case] }`. A blank name or an address that is not
- *   `0x` and 40 hex digits is an error and nothing is sent (the client's rule).
+ *   the error rules and the ops line are the client's. Each refuses a client that does not ask
+ *   for `SCREENER_RESULT_LIMIT` results: one more than a hit keeps, so a sixth match makes the
+ *   hit partial instead of going unseen while the five kept are carried as cleared. A name is
+ *   sent as `{ name: [name] }`; an address as `{ publicKey: [address in lower case] }`. A blank
+ *   name or an address that is not `0x` and 40 hex digits is an error and nothing is sent (the
+ *   client's rule).
  * - The sandbox screeners call nobody, for a deployment that must show a hold without a key: a
  *   name containing `REVIEWTEST` (any case) is a hit on one invented entry, one containing
  *   `PENDINGTEST` (any case) is an error, an address ending in `0000dead` is a hit with no entry,
  *   and everything else is clear.
  */
+
+/** The number of results the name and wallet screeners' client must ask for. */
+export const SCREENER_RESULT_LIMIT = MAX_ENTRIES + 1;
 
 export interface NameScreener {
   readonly provider: ScreeningProvider;
@@ -34,7 +40,7 @@ export class OpenSanctionsNameScreener implements NameScreener {
   readonly #match: OpenSanctionsMatch;
 
   constructor(match: OpenSanctionsMatch) {
-    this.#match = match;
+    this.#match = askingEnough(match);
     this.scope = match.scope;
   }
 
@@ -49,7 +55,7 @@ export class OpenSanctionsWalletScreener implements WalletScreener {
   readonly #match: OpenSanctionsMatch;
 
   constructor(match: OpenSanctionsMatch) {
-    this.#match = match;
+    this.#match = askingEnough(match);
     this.scope = match.scope;
   }
 
@@ -58,6 +64,14 @@ export class OpenSanctionsWalletScreener implements WalletScreener {
     const key = typeof address === "string" ? address.toLowerCase() : address;
     return this.#match.match({ schema: "CryptoWallet", properties: { publicKey: [key] } });
   }
+}
+
+function askingEnough(match: OpenSanctionsMatch): OpenSanctionsMatch {
+  if (match.limit !== SCREENER_RESULT_LIMIT)
+    throw new Error(
+      `a name or wallet screener's client must ask for ${SCREENER_RESULT_LIMIT} results`,
+    );
+  return match;
 }
 
 export function sandboxScreeners(): { names: NameScreener; wallets: WalletScreener } {
