@@ -1,6 +1,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { describe, expect, test } from "vitest";
 import type { Alert } from "../../src/monitor/alerts";
 import { SqliteMonitorStore } from "../../src/monitor/store";
@@ -193,5 +194,95 @@ describe("migration", () => {
     const path = tempDbPath();
     SqliteMonitorStore.open(path).close();
     expect(() => SqliteMonitorStore.open(path).close()).not.toThrow();
+  });
+});
+
+describe("alert delivery", () => {
+  /** The alerts table as it was made before delivery existed: six columns. */
+  const OLD_ALERTS_DDL = `
+    CREATE TABLE alerts (
+      id        INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts        INTEGER NOT NULL,
+      severity  TEXT NOT NULL CHECK (severity IN ('INFO','WARN','CRITICAL')),
+      rule      TEXT NOT NULL,
+      subject   TEXT NOT NULL,
+      detail    TEXT NOT NULL,
+      dedup_key TEXT NOT NULL UNIQUE
+    );`;
+  const OLD_INSERT =
+    "INSERT INTO alerts (ts, severity, rule, subject, detail, dedup_key) VALUES (?,?,?,?,?,?)";
+
+  test("a database made before delivery gains its columns: its old alerts are never posted again, and an older build still inserts", () => {
+    const path = tempDbPath();
+    const old = new Database(path);
+    old.exec(OLD_ALERTS_DDL);
+    old.prepare(OLD_INSERT).run(1, "CRITICAL", "beacon_upgraded", ADDR.beacon, "{}", "old:1");
+    old.close();
+
+    const store = SqliteMonitorStore.open(path);
+    expect(store.listPendingAlerts(Number.MAX_SAFE_INTEGER, 100)).toEqual([]);
+    expect(store.listAlerts()).toHaveLength(1);
+    store.close();
+    // A second open changes nothing.
+    const again = SqliteMonitorStore.open(path);
+    expect(again.listPendingAlerts(Number.MAX_SAFE_INTEGER, 100)).toEqual([]);
+    again.close();
+
+    // An older build, which knows six columns, still records an alert, as `none`.
+    const older = new Database(path);
+    older
+      .prepare(OLD_INSERT)
+      .run(2, "WARN", "factory_ownership_transferred", ADDR.factory, "{}", "old:2");
+    older.close();
+    const reopened = SqliteMonitorStore.open(path);
+    expect(reopened.listAlerts()).toHaveLength(2);
+    expect(reopened.listPendingAlerts(Number.MAX_SAFE_INTEGER, 100)).toEqual([]);
+    reopened.close();
+  });
+
+  test("an alert recorded to deliver is pending, due at once; one recorded not to is never listed", () => {
+    const store = SqliteMonitorStore.open(":memory:");
+    store.recordAlert(alert({ dedupKey: "a" }), { deliver: true });
+    store.recordAlert(alert({ dedupKey: "b" }));
+    store.recordAlert(alert({ dedupKey: "c" }), { deliver: false });
+    expect(store.listPendingAlerts(0, 10)).toEqual([{ ...alert({ dedupKey: "a" }), attempts: 0 }]);
+  });
+
+  test("pending alerts are listed oldest first, at most the limit, and only once due", () => {
+    const store = SqliteMonitorStore.open(":memory:");
+    for (const key of ["1", "2", "3"])
+      store.recordAlert(alert({ dedupKey: key }), { deliver: true });
+    expect(store.listPendingAlerts(0, 2).map((a) => a.dedupKey)).toEqual(["1", "2"]);
+    store.markAlertAttemptFailed("1", 5_000);
+    expect(store.listPendingAlerts(4_999, 10).map((a) => a.dedupKey)).toEqual(["2", "3"]);
+    const due = store.listPendingAlerts(5_000, 10);
+    expect(due.map((a) => [a.dedupKey, a.attempts])).toEqual([
+      ["1", 1],
+      ["2", 0],
+      ["3", 0],
+    ]);
+  });
+
+  test("delivered and given up are final: never listed, and a later failure mark changes nothing", () => {
+    const store = SqliteMonitorStore.open(":memory:");
+    store.recordAlert(alert({ dedupKey: "d" }), { deliver: true });
+    store.recordAlert(alert({ dedupKey: "g" }), { deliver: true });
+    store.markAlertDelivered("d", 10);
+    store.giveUpAlert("g");
+    store.markAlertAttemptFailed("d", 0);
+    store.markAlertAttemptFailed("g", 0);
+    expect(store.listPendingAlerts(Number.MAX_SAFE_INTEGER, 10)).toEqual([]);
+  });
+
+  test("a waiting alert survives a restart, with its count and its next attempt", () => {
+    const path = tempDbPath();
+    const store = SqliteMonitorStore.open(path);
+    store.recordAlert(alert({ dedupKey: "w" }), { deliver: true });
+    store.markAlertAttemptFailed("w", 9_000);
+    store.close();
+    const again = SqliteMonitorStore.open(path);
+    expect(again.listPendingAlerts(8_999, 10)).toEqual([]);
+    expect(again.listPendingAlerts(9_000, 10).map((a) => a.attempts)).toEqual([1]);
+    again.close();
   });
 });
