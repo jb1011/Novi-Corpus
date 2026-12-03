@@ -7,8 +7,9 @@
  * to every name and every wallet. The gate is not weakened: a door called through its wrapper
  * (`withScreening`, `screenAtDoor`) asks these screeners and reads the verdicts they leave; a
  * synchronous door a test calls bare reads the table only, so its fixture writes the clear
- * verdicts first (`clearedAtDoor`), as a door's checks would have. A hit an operator's check
- * writes on this table still holds the account.
+ * verdicts first (`clearedAtDoor`), as a door's checks would have, or runs the door through
+ * `runWithClearChecks`, which writes them for the subjects the gate named. A hit an operator's
+ * check writes on this table still holds the account.
  *
  * The checks themselves are tested in test/screening/.
  */
@@ -16,6 +17,7 @@ import type Database from "better-sqlite3";
 import { companyNameOptions } from "../../src/formation/intake";
 import { SqliteScreeningRepository } from "../../src/persistence/screeningRepository";
 import type { MatchOutcome } from "../../src/screening/openSanctionsMatch";
+import { ScreeningPending } from "../../src/screening/screen";
 import { type Subject, formedNamesOf, subjectKey } from "../../src/screening/subjects";
 import type { ScreeningDeps } from "../../src/screening/wiring";
 
@@ -64,6 +66,26 @@ export function clearedAtDoor(
       environment: deps.environment,
       at,
     });
+}
+
+/**
+ * A synchronous door a test calls itself, run as its route's two passes would run it with checks
+ * that answer clear: when the first run is pending (`ScreeningPending`), a clear verdict is
+ * written now for each subject its gate named (`clearedAtDoor`), and the door runs once more.
+ * Anything else, a hold included, passes through as it is.
+ */
+export function runWithClearChecks<T>(
+  deps: ScreeningDeps | undefined,
+  tenantId: string,
+  run: () => T,
+): T {
+  try {
+    return run();
+  } catch (err) {
+    if (!(err instanceof ScreeningPending) || deps === undefined) throw err;
+    clearedAtDoor(deps, tenantId, err.subjects);
+    return run();
+  }
 }
 
 /**

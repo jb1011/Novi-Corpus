@@ -45,6 +45,7 @@ import {
 } from "../../legalBody/treasury";
 import { opsLog } from "../../observability/opsLog";
 import { withKeyedLock } from "../../payments/keyedMutex";
+import { withScreening } from "../../screening/screen";
 import { ApiError, readJson } from "../errors";
 import { TokenBucket } from "./agentBook";
 import { assertRealHuman } from "./worldId";
@@ -246,10 +247,11 @@ export function mountLegalBodyOrderRoutes(
       // `createOrder` checks the real human first, and reads anything but a string `companyId`
       // as an id no company holds: the same 404 as an id that is not the tenant's. Any value under
       // `grant` is held to the agreement this deployment serves: refused where it takes none.
-      const view = createOrder(
-        deps,
-        c.get("tenantId"),
-        body as { companyId: string; grant?: unknown },
+      // Through the door checks' two passes (`withScreening`): a wallet or a name with no verdict
+      // younger than a day is asked about, then the order runs again.
+      const tenantId = c.get("tenantId");
+      const view = await withScreening(deps.screening, tenantId, () =>
+        createOrder(deps, tenantId, body as { companyId: string; grant?: unknown }),
       );
       return c.json(view, 201);
     }),

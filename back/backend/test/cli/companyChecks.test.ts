@@ -20,11 +20,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { toCompanyView } from "../../src/api/views";
 import { companyNameKeyOf } from "../../src/cli/companyChecks";
 import { buildCli } from "../../src/cli/index";
-import {
-  CUSTOMER_PROVIDER,
-  abandonCustomerCompany,
-  createCustomerCompany,
-} from "../../src/legalBody/customerCompany";
+import { CUSTOMER_PROVIDER, abandonCustomerCompany } from "../../src/legalBody/customerCompany";
 import { type EvidenceKind, acceptEvidence } from "../../src/legalBody/evidence";
 import { buildStatementMessage, statementTypedDataWire } from "../../src/legalBody/statement";
 import {
@@ -41,6 +37,7 @@ import {
 } from "../../src/persistence/documentIndexRepository";
 import { FileDocumentStore } from "../../src/persistence/documentStore";
 import { SqliteLegalBodyRepository } from "../../src/persistence/legalBodyRepository";
+import { SqliteScreeningRepository } from "../../src/persistence/screeningRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import {
   ANVIL_ACCOUNT_2,
@@ -50,6 +47,7 @@ import {
   FACTORY,
   FORMATION_PROVIDER,
   type Signer,
+  createThroughChecks,
   customerCompanyDeps,
   everyGuardianVerified,
   recordHuman,
@@ -130,7 +128,8 @@ afterEach(() => {
 /**
  * A customer's company, declared with a real signature by a verified human. The door writes the
  * declarant's name from the guardian's identity record, so the record holds the name this
- * declaration names (its first and last names) and the body leaves the name out.
+ * declaration names (its first and last names) and the body leaves the name out. The create runs
+ * as its route runs it, through the door checks, which answer clear here.
  */
 async function declare(signer: Signer, nullifier: string, typed: Typed): Promise<string> {
   const nowMs = Date.now();
@@ -145,7 +144,7 @@ async function declare(signer: Signer, nullifier: string, typed: Typed): Promise
   const signature = await signer.signTypedData(JSON.parse(JSON.stringify(served)));
   const { declarantName, ...body } = typed;
   const [first = "", last = ""] = declarantName.split(" ");
-  const { companyId } = await createCustomerCompany(
+  const { companyId } = await createThroughChecks(
     customerCompanyDeps({ db, companies, declarations, checks, store }, () => nowMs, {
       identity: everyGuardianVerified(() => nowMs, { first, last }),
     }),
@@ -770,6 +769,64 @@ describe("company:check --result passed", () => {
     expect(output.check).toMatchObject({ companyId, result: "passed" });
     expect(checks.list(companyId).map((c) => c.result)).toEqual(["revoked", "passed"]);
     expect(tenantVerification(companyId)?.state).toBe("verified");
+  });
+});
+
+// ── an open hold of the account ───────────────────────────────────────────────────────────────
+
+describe("company:check and an open hold of the account", () => {
+  /** A possible match of the owner's wallet, at an operator's check, undecided: an open hold. */
+  function holdOwner(): void {
+    new SqliteScreeningRepository(db).appendScreened({
+      tenantId: owner.address,
+      kind: "wallet",
+      key: owner.address.toLowerCase(),
+      moment: "operator",
+      provider: "sandbox",
+      providerScope: null,
+      result: "hit",
+      matches: [{ id: "entry-1", score: 0.93 }],
+      partial: false,
+      environment: "sandbox",
+      at: Date.now(),
+    });
+  }
+
+  test("a passed check is refused while the account has an open hold, and records nothing", async () => {
+    // This deployment is a sandbox: its checks are read with the test switch on.
+    process.env.SCREENING_ON_SANDBOX = "true";
+    const { companyId, control } = await ownerCompany();
+    holdOwner();
+    const held =
+      /^refusing: this account has an open hold: decide it first \(screening:list --open\)$/;
+    expect(await refusal(passedCheck(companyId, control))).toMatch(held);
+    // Without --yes too: a dry run refuses whatever the write would.
+    expect(await refusal(passedCheck(companyId, control, {}, false))).toMatch(held);
+    expect(checks.list(companyId)).toEqual([]);
+  });
+
+  test("a failed check is recorded as today while the account has an open hold", async () => {
+    process.env.SCREENING_ON_SANDBOX = "true";
+    const { companyId } = await ownerCompany();
+    holdOwner();
+    const { output } = await run<Recorded>(failedCheck(companyId));
+    expect(output.check).toMatchObject({ companyId, result: "failed" });
+  });
+
+  test("on a sandbox with the checks off, a row of the table holds nothing, as the account's own view says", async () => {
+    const { companyId, control } = await ownerCompany();
+    holdOwner();
+    const { output } = await run<Recorded>(passedCheck(companyId, control));
+    expect(output.check).toMatchObject({ companyId, result: "passed" });
+  });
+
+  test("a passed check on a database without the checks' table is refused, and says what to do", async () => {
+    const { companyId, control } = await ownerCompany();
+    db.exec("DROP TABLE screenings");
+    expect(await refusal(passedCheck(companyId, control))).toMatch(
+      /^refusing: the screenings table is not here yet: start the API of this build once, then check again$/,
+    );
+    expect(checks.list(companyId)).toEqual([]);
   });
 });
 

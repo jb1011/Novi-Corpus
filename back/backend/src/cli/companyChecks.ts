@@ -25,9 +25,12 @@ import { type CompanyRecord, SqliteCompanyRepository } from "../persistence/comp
 import { SqliteDocumentIndexRepository } from "../persistence/documentIndexRepository";
 import { type DocumentStore, FileDocumentStore } from "../persistence/documentStore";
 import { SqliteLegalBodyRepository } from "../persistence/legalBodyRepository";
+import { tenantHoldOf } from "../screening/screen";
+import { screeningWiringOf } from "../screening/wiring";
 import { isCalendarDate, wyomingDate } from "../util/wyomingCalendar";
 import {
   OPERATOR_NAME,
+  hasTables,
   osUser,
   parseExpectLatest,
   parseOperator,
@@ -498,7 +501,16 @@ function checkCompany(companyId: string, opts: CheckOptions): void {
     opts.lastReportPeriod === undefined
       ? missingReportWarning(row.formationDate as string, row.checkedAt)
       : undefined;
-  withDatabase((db, docStoreDir) => {
+  withDatabase((db, docStoreDir, cfg) => {
+    // A passed check waits for the account's open hold to be decided. The hold is read as the
+    // account's own view reads it (`tenantHoldOf`, on the declared doors' environment), so a
+    // sandbox that does not enforce the checks holds nobody here either.
+    if (!hasTables(db, ["screenings"]))
+      refuse(
+        "the screenings table is not here yet: start the API of this build once, then check again",
+      );
+    const screening = screeningWiringOf(cfg, db);
+    const environment = legalBodyEnvironment(cfg);
     const s = storesOf(db);
     const docStore = new FileDocumentStore(docStoreDir);
     recordCheck({
@@ -514,6 +526,8 @@ function checkCompany(companyId: string, opts: CheckOptions): void {
         if (!declaration) refuse(`company ${companyId} has no declaration`);
         if (declaration.piiErasedAt !== null)
           refuse(`the declaration of company ${companyId} was erased`);
+        if (tenantHoldOf(screening, environment, company.tenantId) !== "none")
+          refuse("this account has an open hold: decide it first (screening:list --open)");
         return declaration;
       },
       stateRules: (declaration) => {

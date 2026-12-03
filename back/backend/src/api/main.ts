@@ -811,6 +811,8 @@ async function main() {
           tenantBucket: bucketsByKey(5, 1 / 10),
           identityBucket: bucketsByKey(3, 1 / 20),
           transaction: <T>(fn: () => T) => legalBodies.transaction(fn),
+          // The door checks built above: the order gates on the wallet and the name it prints.
+          screening,
         }
       : undefined;
 
@@ -943,6 +945,9 @@ async function main() {
           // The evidence uploads, through the index and the file store the document routes read.
           documents: formationDocuments,
           docStore,
+          // The door checks built above: the statement and the create gate on the wallet and the
+          // declared name.
+          screening,
         }
       : undefined;
 
