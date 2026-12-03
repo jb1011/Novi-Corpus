@@ -244,8 +244,9 @@ Then check on the explorer:
    service for that body's statement: a `bodyCode` of kind `versioned` on version 1 means the
    backend read the body's own code and implementation slot and found the standard proxy on
    version 1. An unknown answer (`standing: "unknown"`) with an error line
-   `legal_body_code_mismatch` in the API's log means it did not: stop, and compare the body's
-   code with the factory's before anything else.
+   `legal_body_code_mismatch` in the API's log, and the monitor's CRITICAL alert of that name,
+   means it did not: stop, and compare the body's code with the factory's before anything
+   else.
 
 ## Verify the source on the explorer
 
@@ -364,7 +365,8 @@ curl -s -o /dev/null -w "%{http_code}\n" "$EXPLORER/api/v2/smart-contracts/<lega
    ERC-1967 proxy's: the deploy script makes that comparison, in the build that deployed the
    factory. What the factory created is checked on each body instead, every time the service
    states one: its runtime code is the standard proxy and its implementation slot names the
-   version the factory records (`legal_body_code_mismatch` in the API's log when not).
+   version the factory records. When not, the API logs `legal_body_code_mismatch` and the
+   monitor, which checks every body in turn, pages CRITICAL under the same name.
 
    If the factory lists more than one version, the start goes on and logs a warning: the
    agreement describes the first version. Read the agreement against each later version before a
