@@ -88,6 +88,7 @@ import {
   linkTypedDataWire,
   offChainLinkDigest,
 } from "../../../src/legalBody/link";
+import { publicBodyCodeReader } from "../../../src/monitor/bodyCode";
 import { type AnvilHandle, startAnvil } from "../../helpers/anvil";
 import {
   LEGAL_BODY_FACTORY_SELECTORS,
@@ -1072,6 +1073,13 @@ describe("the code a body runs, read from the real factory", () => {
     expect(isStandardProxyRuntime(await pub.getCode({ address: body }))).toBe(true);
     const slot = await pub.getStorageAt({ address: body, slot: ERC1967_IMPLEMENTATION_SLOT });
     expect(slot && implementationInSlot(slot)).toBe(stack.implementation);
+
+    // The list-wise check and the monitor's reader pass it too, at the head.
+    const head = (await pub.getBlock()).number;
+    await expect(lb.bodyCodeFaults([body], head)).resolves.toEqual([undefined]);
+    const reader = publicBodyCodeReader(pub);
+    expect(await reader.listsVersions(stack.factory)).toBe(true);
+    await expect(reader.check(stack.factory, body, head)).resolves.toEqual({ kind: "ok" });
   });
 
   test("a body whose slot was set to other code outside the factory: bodyCode refuses it as a mismatch of its implementation", async () => {
@@ -1102,6 +1110,18 @@ describe("the code a body runs, read from the real factory", () => {
     );
     expect(err).toBeInstanceOf(LegalBodyCodeMismatchError);
     expect((err as LegalBodyCodeMismatchError).check).toBe("implementation");
+
+    // The list-wise check and the monitor's reader name the same check.
+    const head = (await pub.getBlock()).number;
+    await expect(lb.bodyCodeFaults([body], head)).resolves.toEqual(["implementation"]);
+    await expect(publicBodyCodeReader(pub).check(stack.factory, body, head)).resolves.toMatchObject(
+      {
+        kind: "fault",
+        fault: { check: "implementation" },
+        version: 1n,
+        recorded: stack.implementation,
+      },
+    );
   });
 
   test("a fresh body runs version 1, the factory's own implementation, with no upgrade waiting; once its guardian schedules version 2 the upgrade is waiting for its delay", async () => {

@@ -161,6 +161,7 @@ function identityCheck(environment: "sandbox" | "production" = "sandbox"): Ident
   const provider: IdentityProviderClient = {
     createSession: never("createSession"),
     retrieveSession: never("retrieveSession"),
+    retrieveStatus: never("retrieveStatus"),
     cancelSession: never("cancelSession"),
     redactSession: never("redactSession"),
   };

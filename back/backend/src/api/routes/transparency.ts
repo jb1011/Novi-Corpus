@@ -72,8 +72,10 @@ function hederaFactsOf(deps: ApiDeps, e: PublicEntityRow, base: string | null) {
  *
  *  Where the public legal-body statement is wired (`deps.legalBodyStatements`), the body also lists
  *  `legalBodies`: the deployment's linked legal bodies whose statement would read `active`, worked
- *  out from one snapshot of the chain (`activeLegalBodies`), with their count in `stats`. When the
- *  chain could not be read the list is empty and `legalBodiesAvailable` is false. A listed body
+ *  out from one snapshot of the chain (`activeLegalBodies`), with their count in `stats`. A body
+ *  whose own code fails the statement's code check has no statement and is not listed. When the
+ *  chain could not be read, that check included, the list is empty and `legalBodiesAvailable` is
+ *  false. A listed body
  *  carries what its statement states and nothing about the people behind it: no human reference,
  *  no credential, no tenant, no guardian address. Such a body is cached downstream no longer than
  *  a statement (`cacheControlOf`). Without the statement the body, and its header, are exactly what

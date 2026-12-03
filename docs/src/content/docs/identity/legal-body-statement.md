@@ -214,7 +214,7 @@ Both routes share the same rate limits, one per client and one for all callers t
 
 ### The transparency list
 
-On a deployment that serves statements, the API's `GET /transparency` also lists, under `legalBodies`, each linked legal body whose statement would read `active`, with its name, its filing number and `links.statement`. `stats.legalBodies` counts them. When the chain could not be read, the list is empty and `legalBodiesAvailable` is `false`. The list is not signed and can be up to about half a minute old; a body linked moments ago is listed once the binding check has recorded the link. Follow `links.statement` for a signed, current answer.
+On a deployment that serves statements, the API's `GET /transparency` also lists, under `legalBodies`, each linked legal body whose statement would read `active`, with its name, its filing number and `links.statement`. `stats.legalBodies` counts them. A body whose own code fails the check described under [The body's code](#the-bodys-code) has no statement, so it is not listed either. When the chain could not be read, that check included, the list is empty and `legalBodiesAvailable` is `false`. The list is not signed and can be up to about half a minute old; a body linked moments ago is listed once the binding check has recorded the link. Follow `links.statement` for a signed, current answer.
 
 ## The Charter and its grant
 

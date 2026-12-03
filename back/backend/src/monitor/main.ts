@@ -6,6 +6,7 @@ import { verifyDeployByBlock } from "../adapters/arc/wildcardLedger";
 import { loadConfig } from "../config/env";
 import { opsLog } from "../observability/opsLog";
 import { buildAlertSink } from "./alerts";
+import { publicBodyCodeReader } from "./bodyCode";
 import { SqliteEntityLookup, assertLookupSchema } from "./entityLookup";
 import { MonitorConfigError } from "./errors";
 import {
@@ -82,6 +83,8 @@ async function main() {
     entities,
     sink,
     beaconSource: cfg.factoryAddress,
+    // The check of each legal body's own code, over the same node (`bodyCode.ts`).
+    bodyCode: publicBodyCodeReader(publicClient),
     readBeacon: async (factory) =>
       (await publicClient.readContract({
         address: factory,

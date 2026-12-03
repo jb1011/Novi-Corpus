@@ -86,6 +86,7 @@ import {
   legalTextsOf,
 } from "../legalBody/texts/sets";
 import type { LegalBodyTreasuryDeps } from "../legalBody/treasury";
+import { startCriticalAlerts } from "../observability/criticalAlerts";
 import { opsLog } from "../observability/opsLog";
 import { AGENT_BOOK_CAIP2, createAgentBookReader } from "../payments/agentBookReader";
 import { buildEntityPaymentService } from "../payments/entityPayment";
@@ -174,6 +175,7 @@ function factoryKindProved(versionCount: bigint | null | undefined): bigint | nu
 
 async function main() {
   const cfg = loadConfig();
+  console.log(`[boot] CRITICAL lines to the alert channel: ${startCriticalAlerts(cfg)}`);
   /**
    * The pair of legal texts this deployment serves, chosen once here by the setting
    * LEGAL_BODY_AGREEMENT_VERSION: the order doors and the formed door read its agreement, the

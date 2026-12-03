@@ -385,6 +385,9 @@ const EnvSchema = z.object({
   /** Ops webhook for WARN/CRITICAL monitor alerts (Discord/Slack incoming-webhook compatible).
    *  TREAT AS A SECRET — a Discord/Slack webhook URL is a bearer credential (redacted below). */
   ALERT_WEBHOOK_URL: z.string().url().optional(),
+  /** "false" stops the API posting its CRITICAL lines to ALERT_WEBHOOK_URL; the monitor's own
+   *  alerts are unchanged. Default "true": wherever the URL is set, the API posts too. */
+  ALERT_API_CRITICAL: z.preprocess(blankAsUnset, z.enum(["true", "false"]).default("true")),
   MONITOR_POLL_SEC: z.coerce.number().int().positive().default(30),
   /** How long a break-glass grant may stand before the monitor pages. The ceremony is one tx. */
   MONITOR_GRANT_TTL_MIN: z.coerce.number().int().positive().default(15),
@@ -1150,6 +1153,9 @@ export interface Config {
   agentBook?: { submitterPrivateKey: Hex; rpcUrl: string };
   /** Ops webhook for monitor alerts. SECRET (bearer credential in the URL) — see redact(). */
   alertWebhookUrl?: string;
+  /** ALERT_API_CRITICAL: whether the API posts its CRITICAL lines to the alert channel; absent
+   *  reads as true (`loadConfig` always sets it). */
+  alertApiCritical?: boolean;
   /** Controller monitoring (design §8). Optional in the TYPE only, for the same reason as
    *  `worldChain`: test fixtures build Config literals and must not have to know about a process
    *  they never start. loadConfig always populates it. */
@@ -1772,6 +1778,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
         }
       : undefined,
     alertWebhookUrl: e.ALERT_WEBHOOK_URL,
+    alertApiCritical: e.ALERT_API_CRITICAL === "true",
     monitor: {
       pollSec: e.MONITOR_POLL_SEC,
       grantTtlMin: e.MONITOR_GRANT_TTL_MIN,

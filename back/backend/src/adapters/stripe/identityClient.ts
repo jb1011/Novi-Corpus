@@ -4,13 +4,15 @@ import { withDeadline } from "../../util/deadline";
 import { readCappedText } from "../../util/readStreamCapped";
 import {
   type ProviderSession,
+  type ProviderStatusRead,
   STRIPE_SESSION_ID,
   UnreadableSession,
   parseProviderSession,
+  parseProviderStatus,
 } from "./mapSession";
 
 /**
- * The Stripe Identity client (identity check plan, Task 4): four calls on VerificationSessions,
+ * The Stripe Identity client (identity check plan, Task 4): five calls on VerificationSessions,
  * and the check of the signature Stripe puts on a webhook. No database, no clock but the deadline.
  *
  * The requests are pinned to Stripe's documented REST shape, and the tests pin them byte for byte:
@@ -27,8 +29,12 @@ import {
  *   (`settingsMismatch`, the first field that differs): a session that would check less than we
  *   asked, or more, or other, is reported, never thrown, since it already exists at Stripe and the
  *   caller cancels it.
- * - A read expands the verified outputs (which Stripe includes only through an expand, ruling
- *   R19) and the last verification report, and the birth date when asked (ruling R3: Stripe
+ * - A status read (`retrieveStatus`) asks for no expand at all: the status, the last error's code,
+ *   the redaction, the reference, the URL and the last report's id. Nothing of the person's: it
+ *   is every read the service makes until a session is verified.
+ * - A full read (`retrieveSession`), only once a session is verified, expands the verified outputs
+ *   (which Stripe includes only through an expand, ruling R19) and the last verification report,
+ *   and the birth date when asked (ruling R3: Stripe
  *   serves the birth date only under the "recent detailed verification results" permission and
  *   within 48 hours of processing, so the caller retries once without it when Stripe refuses).
  *   Nothing else is expanded: the document number, the address and the images are never asked
@@ -105,6 +111,8 @@ export interface IdentityProviderClient {
    *  `last_verification_report`; `withDob: false` expands `verified_outputs` and the report, never
    *  the birth date (rulings R3, R19). */
   retrieveSession(providerRef: string, opts: { withDob: boolean }): Promise<ProviderSession>;
+  /** GET the session with no query string: no expand at all, so nothing of the person's. */
+  retrieveStatus(providerRef: string): Promise<ProviderStatusRead>;
   cancelSession(providerRef: string): Promise<void>;
   redactSession(providerRef: string): Promise<void>;
 }
@@ -218,6 +226,16 @@ export class StripeIdentityClient implements IdentityProviderClient {
   async retrieveSession(providerRef: string, opts: { withDob: boolean }): Promise<ProviderSession> {
     const url = `${sessionUrl(providerRef)}${opts.withDob ? EXPAND_WITH_DOB : EXPAND_WITHOUT_DOB}`;
     return sessionOf("retrieve", await this.#call("retrieve", "GET", url));
+  }
+
+  async retrieveStatus(providerRef: string): Promise<ProviderStatusRead> {
+    const answer = await this.#call("retrieve", "GET", sessionUrl(providerRef));
+    const json = jsonOf("retrieve", answer);
+    try {
+      return parseProviderStatus(json);
+    } catch (e) {
+      throw unreadable("retrieve", answer, e);
+    }
   }
 
   async cancelSession(providerRef: string): Promise<void> {
@@ -359,14 +377,18 @@ function sessionFrom(op: Operation, answer: Answer, json: unknown): ProviderSess
   try {
     return parseProviderSession(json);
   } catch (e) {
-    // The parser's messages name a field, never a value.
-    const field = e instanceof UnreadableSession ? e.field : "session";
-    throw new StripeUnavailable(
-      answer.status,
-      `Stripe Identity ${op}: the answer's ${field} cannot be read`,
-      { requestId: answer.requestId },
-    );
+    throw unreadable(op, answer, e);
   }
+}
+
+/** A parser's refusal as `StripeUnavailable`. The parser's messages name a field, never a value. */
+function unreadable(op: Operation, answer: Answer, e: unknown): StripeUnavailable {
+  const field = e instanceof UnreadableSession ? e.field : "session";
+  return new StripeUnavailable(
+    answer.status,
+    `Stripe Identity ${op}: the answer's ${field} cannot be read`,
+    { requestId: answer.requestId },
+  );
 }
 
 /** A failing status to its class. Stripe's machine code is kept; its sentence never is. */

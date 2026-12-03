@@ -2,6 +2,12 @@ import { type Address, type Hex, getAddress } from "viem";
 import { agentTreasuryAbi, legalBodyFactoryAbi } from "../abis/generated";
 import { opsLog } from "../observability/opsLog";
 import type { AlertSink } from "./alerts";
+import {
+  BODY_CODE_CHECKS_PER_TICK,
+  BodyCodeLine,
+  type BodyCodeReader,
+  bodyCodeMismatchAlert,
+} from "./bodyCode";
 import type {
   EntityIndex,
   EntityLookup,
@@ -128,6 +134,9 @@ export interface MonitorDeps {
   beaconSource?: Address;
   /** Injected for tests; production passes viem's `beacon()` read. */
   readBeacon?: (factory: Address) => Promise<Address>;
+  /** The reads of a legal body's own code (`bodyCode.ts`). Absent = no code check, as with
+   *  `readBeacon`: production passes `publicBodyCodeReader`. */
+  bodyCode?: BodyCodeReader;
 }
 
 export class Monitor {
@@ -153,6 +162,8 @@ export class Monitor {
   /** Version 1 of each factory's code, by lowercased factory. It is fixed when the factory is
    *  deployed, so an answer is kept for the life of the process; a failed read is not kept. */
   private firstVersions = new Map<string, Address>();
+  /** The legal bodies whose own code is checked next (`checkBodyCodes`). */
+  private readonly codeLine = new BodyCodeLine();
   private stopped = false;
   private timer?: NodeJS.Timeout;
 
@@ -267,8 +278,100 @@ export class Monitor {
     const index = indexEntities(entities);
     const ctx = this.buildContext(index, this.refreshLegalBodies());
 
-    await this.scan(ctx, index);
-    await this.sweepGrantTtl(ctx);
+    try {
+      await this.scan(ctx, index);
+      await this.sweepGrantTtl(ctx);
+    } finally {
+      // In its own right: a scan or a sweep that throws (a store that cannot be written) must not
+      // stop the check of bodies' code, and a check that throws must not hide their error.
+      try {
+        await this.checkBodyCodes(ctx);
+      } catch (err) {
+        this.log("monitor_body_code_check_failed", { message: (err as Error).message });
+      }
+    }
+  }
+
+  /**
+   * Check the own code of at most {BODY_CODE_CHECKS_PER_TICK} legal bodies, every read at one
+   * block: the bodies seen created or upgraded first, then every watched body in turn (`bodyCode.ts`
+   * says why both). A body of an unknown or unwatched factory is skipped: its `Upgraded` already
+   * pages as `legal_body_upgraded_outside_factory`. A body of a factory of fixed copies, and a body
+   * its factory records no version for yet, are skipped with no page. A failed read pages nothing:
+   * one line, and the body goes back in line for the next tick. Nothing here moves the cursor.
+   */
+  private async checkBodyCodes(ctx: RuleContext): Promise<void> {
+    const reader = this.deps.bodyCode;
+    if (!reader) return;
+    const watched = [...ctx.legalBodies.keys()];
+    const bodies = this.codeLine.take(watched, BODY_CODE_CHECKS_PER_TICK);
+    if (bodies.length === 0) return;
+
+    // Which factories list versions, asked before the head: a box whose factories all create fixed
+    // copies reads one versionCount() a factory a tick and nothing else. One answer per factory a
+    // tick; a factory whose answer could not be read puts its bodies back in line.
+    const listing = new Map<string, boolean | "unread">();
+    const toCheck: { body: string; factory: string }[] = [];
+    for (const body of bodies) {
+      const factory =
+        ctx.legalBodies.get(body)?.factory ?? this.sightedBodies.get(body)?.factory ?? null;
+      if (factory === null || !ctx.legalBodyFactories.has(factory)) continue;
+      let lists = listing.get(factory);
+      if (lists === undefined) {
+        try {
+          lists = await reader.listsVersions(getAddress(factory));
+        } catch (err) {
+          this.log("monitor_body_code_read_failed", {
+            read: "versionCount",
+            factory,
+            message: (err as Error).message,
+          });
+          lists = "unread";
+        }
+        listing.set(factory, lists);
+      }
+      if (lists === "unread") this.codeLine.push(body);
+      else if (lists) toCheck.push({ body, factory });
+    }
+    if (toCheck.length === 0) return;
+
+    let head: bigint;
+    try {
+      head = await reader.head();
+    } catch (err) {
+      this.log("monitor_body_code_read_failed", { read: "head", message: (err as Error).message });
+      for (const { body } of toCheck) this.codeLine.push(body);
+      return;
+    }
+    for (const { body, factory } of toCheck) {
+      // A body seen created above the head this read reports: the node is behind the one the scan
+      // read. Not read at a block that does not hold it yet; first in line at the next tick.
+      const sighted = this.sightedBodies.get(body);
+      if (sighted !== undefined && sighted.block > head) {
+        this.codeLine.push(body);
+        continue;
+      }
+      try {
+        const found = await reader.check(getAddress(factory), getAddress(body), head);
+        if (found.kind === "fault")
+          await this.deps.sink.emit(
+            bodyCodeMismatchAlert({
+              body: getAddress(body),
+              factory: getAddress(factory),
+              found,
+              blockNumber: head,
+              ts: this.now(),
+            }),
+          );
+      } catch (err) {
+        this.log("monitor_body_code_read_failed", {
+          body,
+          factory,
+          message: (err as Error).message,
+        });
+        this.codeLine.push(body);
+      }
+    }
   }
 
   /**
@@ -304,7 +407,15 @@ export class Monitor {
         for (const body of outcome.legalBodies ?? []) {
           this.recordLegalBody(body);
           created.push(body);
+          // Its code was just set: checked first, at the next check of bodies' code.
+          this.codeLine.push(body.address);
         }
+        // A watched body that emits `Upgraded` had its code set again: checked first too.
+        if (
+          log.topics[0]?.toLowerCase() === TOPIC.upgraded.toLowerCase() &&
+          ctx.legalBodies.has(log.address.toLowerCase())
+        )
+          this.codeLine.push(log.address);
         const grants = await this.stampGrantTimestamps(outcome.grants);
         this.applyGrants(grants);
         for (const alert of outcome.alerts) await this.deps.sink.emit(alert);

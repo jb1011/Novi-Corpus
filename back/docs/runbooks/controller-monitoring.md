@@ -91,12 +91,41 @@ Two rules once the webhook is on:
   channel: a post the chat service rate-limits is logged as `webhook_rejected` and not retried,
   while the alert itself stays in the database.
 
+#### The API's CRITICAL lines
+
+The API posts its own CRITICAL ops lines to the same `ALERT_WEBHOOK_URL`: the identity check, the
+person search, the scheduler's `job_failed`, the email system, formation. Each post is in the
+monitor's shape, marked `api testnet` or `api mainnet` as its subject.
+
+- **What it carries:** the event name and, from the line, only ids, codes and counts
+  (`sessionId`, `emailId`, `kind`, `op`, `status`, `code`, `field`, `consecutive`,
+  `consecutiveSkips`, `attempts`, `hours`, `ageHours`, and the job's `name` on `job_failed` and
+  `job_skipped`). Never an error text, a tenant or anything about a person. **The journal stays
+  the record:** read the full line with `journalctl -u legalbody-api | grep <event>`.
+- **A standing condition** (a session waiting for an operator, a job failing at every run) posts
+  once, then at most once an hour, with `repeats`: how many were held back. A restart forgets it,
+  so it posts once more after a restart.
+- **Bounded:** posts are 2 seconds apart and at most 50 wait; the rest are counted in one
+  `alerts_not_posted { count }` post.
+- **The channel down:** a post that fails is tried once more after 30 seconds, then dropped with
+  one `alert_post_failed { rule, status }` warning in the API's journal (not posted). The next
+  occurrence posts again.
+- **The switch:** `ALERT_API_CRITICAL=false` stops the API's posts and leaves the monitor's. The
+  boot line says which, `on` or `off`:
+  `journalctl -u legalbody-api --since '7 days ago' | grep 'CRITICAL lines to the alert channel' | tail -1`.
+- **Before the first deploy with it:** count a week of the API's CRITICAL lines, to know what the
+  channel will see: `journalctl -u legalbody-api --since '7 days ago' | grep -c '"severity":"CRITICAL"'`
+  (and without `-c`, by event, to see which repeat).
+- **Not covered:** an API that is down or crash-looping posts nothing. The dead-man's switch below
+  is what sees it.
+
 ### Config
 
 | Var | Default | Notes |
 |---|---|---|
 | `CONTROLLER_ADDRESS` | — | **Required.** Refuses to start without it. |
-| `ALERT_WEBHOOK_URL` | none | Discord/Slack. Secret. |
+| `ALERT_WEBHOOK_URL` | none | Discord/Slack. Secret. The API posts its CRITICAL lines to it too. |
+| `ALERT_API_CRITICAL` | true | `false` stops the API's posts; the monitor's are unchanged. |
 | `MONITOR_POLL_SEC` | 30 | Poll interval. |
 | `MONITOR_GRANT_TTL_MIN` | 15 | How long a break-glass grant may stand before paging. |
 | `MONITOR_LOOKBACK_BLOCKS` | 5000 | Cold-start window only (never genesis). |
@@ -146,6 +175,7 @@ Severity: **INFO** = recorded, never paged · **WARN** = look today · **CRITICA
 | `legal_body_upgrade_cancelled` | INFO | `LegalBodyUpgradeCancelled`: the guardian cancelled the waiting upgrade |
 | `legal_body_upgraded` | INFO | `LegalBodyUpgraded`: the factory moved the body to the version its guardian signed for |
 | `legal_body_upgraded_outside_factory` | CRITICAL | `Upgraded` on a legal body with no matching record from its factory in the same transaction; also when the body's factory is unknown or not watched, or when a body is created on code that is not its factory's version 1 |
+| `legal_body_code_mismatch` | CRITICAL, once per body and wrong code seen | A legal body of a watched factory that lists versions whose own code is not the standard ERC-1967 proxy (`check: "runtime"`), or whose implementation slot names other code than the version its factory records (`check: "implementation"`). Checked for each body seen created or upgraded, then for every watched body in turn, four a tick |
 
 **The deployment's own events.** At its start the monitor proves, as the API does, that `CONTROLLER_DEPLOY_TX` in `CONTROLLER_DEPLOY_BLOCK` created `CONTROLLER_ADDRESS`. The controller's constructor emits its first admin's grant, the executor's standing grants and its selector pins in that transaction, and no later transaction can carry its hash, so those are recorded at INFO with `atDeploy: true` in the detail. WILDCARD, any other role, a standing role to another account and an unpin stay at their usual severity even there. If the proof fails or cannot be read, the monitor logs `monitor_deploy_tx_unproved` (error) and starts anyway: it then recognises nothing, and those events page as any other. The proof runs at every start, so once the node no longer serves the deploy block's receipts, every start logs that line; the deployment's events are then long scanned, and the line is harmless unless a scan still has to reach the deploy block.
 
@@ -374,6 +404,35 @@ body accepts a new code only from its factory, so this should not be possible: r
    factory's `implementation()` by hand.
 3. Otherwise treat the body as compromised: stop serving it, and check its code against the
    factory's list before anything else.
+
+### `legal_body_code_mismatch` (CRITICAL)
+
+A legal body's own code is not what its factory records. The public statement already refuses
+it: every request about the body answers `unknown`, it is not on the `/transparency` list, and the
+API logs `legal_body_code_mismatch` at most once an hour. The alert's `detail` says which check
+failed, at which block, what was seen and what the factory records (`version`, `recorded`).
+
+1. Read the body yourself at the alert's `block`, with `--block <block>` on each command:
+   `cast code <body>` and
+   `cast storage <body> 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc`, and
+   the factory's `versionOf(body)` and `versionInfo(version)`. For `check: "runtime"` the alert's
+   `seen` is the keccak256 of the code: compare it with `cast keccak $(cast code <body> --block
+   <block>)`. For `check: "implementation"`, `seen` is the slot's word itself.
+2. `check: "runtime"`: the body is not the standard proxy. If every new body of a factory pages
+   this way, the factory was built with another proxy than the one the backend pins
+   (`STANDARD_PROXY_RUNTIMES` in `back/backend/src/adapters/arc/legalBodyProxyCode.ts`): stop
+   creating bodies on it until the build is understood.
+3. `check: "implementation"`: the body runs other code than its recorded version. Treat it as
+   compromised, as above: stop serving it, and compare the code it points to with the factory's
+   list before anything else.
+
+A read that fails pages nothing: the monitor logs `monitor_body_code_read_failed` and checks that
+body again at the next tick. Lasting lines of it mean the RPC is the problem, not the body.
+
+The page is sent once per body and wrong code seen: the alert is recorded first, then posted. If the
+post fails (`webhook_failed` or `webhook_rejected` in the monitor's log), the alert stays in
+`monitor.db` and in its `monitor_alert` line, and is not posted again. After any webhook outage,
+read the `alerts` table for this rule.
 
 ### `controller_relayed`, `treasury_policy_updated`, `treasury_policy_update_vetoed`, `legal_veto_lifted` (INFO)
 
