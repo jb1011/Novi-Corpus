@@ -59,7 +59,12 @@ address the full-product resolver does not know, so every full-product answer is
 agents whose legal-body rows record the address as the identity owner, then those whose logged statements record it
 as the agent's wallet (at most 5); one snapshot reads their wallets, and only an agent whose `getAgentWallet` is that
 address, read fresh and again at the statement's own block, gets a statement (the first 3 confirmed; an `active` one
-is preferred). The answer then carries the signed statement (`docs/identity/legal-body-statement.md`): `standing` may
+is preferred). An address for which neither the agent's wallet nor a pot (below) answers is asked last as a legal
+body's own address: `GET /legal-bodies/<legal body's address>` answers that body's statement, made fresh for the row's
+agent, with `treasury: null` (the treasury block is always about the address asked) and the pot on the record, unless
+the agent now states a newer legal body: a replaced body's address answers `legalBody: false`. An address no row
+records as a legal body costs one indexed database read and no chain read. The answer then carries the signed
+statement (`docs/identity/legal-body-statement.md`): `standing` may
 also be `pending`, `name` is the statement's `legalName` (empty until it may be shown), `links.metadata` and
 `formation` are null, and `links.statement` is the by-agent URL. A signed statement is memoised whatever its
 standing, a signed `unknown` included, and served `public, max-age=15`, except beside a `charter` block that reads
@@ -315,6 +320,54 @@ the pot's money.
 address, never served: worth an alarm; `legal_body_chain_unavailable` with a `stage` of `pot_code`,
 `pot_agent_wallet` or `pot_read`, the 503 of a door or a tool.
 
+## An agent's signed act
+
+**The form's address.** `GET /legal-bodies/act-form/1` serves the form of an agent's signed act, `novi.agent-act/1`:
+one fixed JSON document built from the form's module (`legalBody/agentAct.ts`), served with `Cache-Control: public,
+max-age=3600`. It reads no database, no chain and no key, and takes no token of the lookups' budgets. It is mounted
+wherever the Charter record is wired (`api/routes/legalBodyActForm.ts`): every deployment that serves statements, the
+ones on the October texts included, where no legal body has a Charter; where statements are off, the path is a 404.
+Its address is `<PUBLIC_API_URL, else METADATA_BASE_URL>/legal-bodies/act-form/1`, the same base as `text.url`, and the
+`charter` block of both lookups names it as `actForm.url`, beside `actForm.record` (the agent's lookup by agent, what an
+act names as its `record`) and `guardianWallet`. Any other number after `/act-form/` answers 404
+`{"error":"not_found","message":"This record publishes no form under that number."}`, `no-store`;
+`/legal-bodies/act-form` alone is the lookup by address's own 400.
+
+```bash
+curl -s https://api.novicorpus.com/legal-bodies/act-form/1 | jq -r '.form, .words.version, .maxSignWindowSeconds'
+# novi.agent-act/1
+# 2026-12-draft-1
+# 259200
+curl -s https://api.novicorpus.com/legal-bodies/by-agent/<agentId> | jq '.charter.guardianWallet, .charter.actForm'
+```
+
+**The server stores no act.** No table, no door that takes an act, no list of an agent's acts, and no ops line for an
+act: nothing in the API's log or database says an act was made or checked. A counterparty checks an act itself,
+against the public record, with the docs page (`docs/src/content/docs/identity/agent-act.md`), the reference check
+(`legalBody/agentActCheck.ts`) or the script below. An operator asked about an act reads the lookups, as the
+counterparty does; the log has nothing to add.
+
+**The script, `npm run act:check`.** From `back/backend`, on any machine with the repository: it reads no `.env` and
+nothing of the box but the public record.
+
+```bash
+npm run act:check -- --act act.json --record-base https://api.novicorpus.com --attestor <attestor address> \
+  [--rpc <node>] [--content <file>] [--now <unix seconds>]
+```
+
+`--record-base` and `--attestor` are the two pins: the attestor is the address `attestation_key_loaded` logs at boot,
+the address in the ENS record `com.novicorpus.attestor`. The script reads the lookup by agent on the base (never the
+act's own `record`), the Charter text door when the act names a Guardian Wallet, and the lookup by address of the
+counterparty's legal body when the act names one, with no redirect; verifies each statement against the attestor, for
+the chain the statement names (compare it with the chain on the first line of the output); runs `checkAgentAct`; and
+prints the result. Exit codes: 0 passes; 1 fails, `statement_not_verified` included (a statement that does not verify
+against the attestor given: the output stops after its sentence); 2 cannot tell; 3 the record or the node could not be
+read, or the command is not well formed, with why on standard error. Exit 3 covers a lookup that answers 503, a lookup
+that could not read the chain (`statement: null` beside `legalBody: true`, the counterparty's included: ask again
+later), and a contract account whose signature check fails without a revert (out of gas, an invalid opcode). `--rpc`
+is never printed: a node's address may hold a key. Each read is an ordinary public request, counted against the
+lookups' rate limits like any other.
+
 ## The seller policy
 
 `X402_TRUST_POLICY=legal-bodies-only` (third value, `config/env.ts`) applies to the deployment's configured wall at
@@ -441,10 +494,22 @@ body is missing or no longer checks: the API's log names it (`legal_body_agreeme
 lookup not served from memory, until the stored file is put right. An empty status beside `statement: null` means
 the chain could not be read: ask again. A legal body the list does not name is read the same way, by its agent id.
 
+**After a deploy: the form's address and the lookup by a legal body's own address.** On every deployment that serves
+statements, `curl -s https://api.novicorpus.com/legal-bodies/act-form/1 | jq -r .form` prints `novi.agent-act/1`. For
+a legal body the transparency list names, its own address answers its statement:
+
+```bash
+curl -s https://api.novicorpus.com/transparency | jq -r '.legalBodies[0].links.statement' | xargs curl -s \
+  | jq -r '.statement.message.legalBody' | xargs -I{} curl -s https://api.novicorpus.com/legal-bodies/{} \
+  | jq '{legalBody, standing, legalBodyStated: .statement.message.legalBody, treasury}'
+# legalBody true, the standing, the address asked, treasury null
+```
+
 ## What to watch — `journalctl -u legalbody-api -f | grep opslog`
 
-- `legal_body_lookup` — one JSON line per memo MISS: `{"matchedBy":"pocket"|"treasury"|"statement"|"pot"|"none","standing":…}`
-  (`statement` for a Minimal legal body, `pot` for one found by a pot it declared). Never the address.
+- `legal_body_lookup`: one JSON line per memo MISS: `{"matchedBy":"pocket"|"treasury"|"statement"|"pot"|"body"|"none","standing":…}`
+  (`statement` for a Minimal legal body found by its agent's wallet, `pot` for one found by a pot it declared, `body`
+  for one found by its own address). Never the address.
 - `legal_body_lookup_throttled` — `{"bucket":"client"|"shared"}`, at most once per 60 s whatever the volume.
 - `attestation_key_loaded`: once at boot, `{"attestor":"0x…"}`, the attestor's public address; compare it with the ENS
   record `com.novicorpus.attestor`. `legal_body_statements_off` `{"reason":"no_attestation_key"}` instead: the

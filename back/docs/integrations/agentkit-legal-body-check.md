@@ -99,8 +99,9 @@ anything but `active`. A definitive 200 carries `Cache-Control: public, max-age=
 answer `no-store`.
 
 **A Minimal legal body.** One that Novi's legal-body factory created for an ERC-8004 agent whose owner
-brought an existing Wyoming LLC. The lookup answers for it by the agent's wallet: the address must be
-the wallet the identity registry returns for the agent, read fresh. Its 200 has the keys above and a
+brought an existing Wyoming LLC. The lookup answers for it by the agent's wallet, or by the legal body's
+own address (the statement's `legalBody`). The agent's wallet must be the wallet the identity registry
+returns for the agent, read fresh. Its 200 has the keys above and a
 `statement`, the statement Novi signed about the body;
 [the legal-body statement](../../../docs/src/content/docs/identity/legal-body-statement.md) gives each of its fields and
 how to verify it. `name` is the LLC name the statement carries, empty until the statement may show it;
