@@ -27,6 +27,7 @@ import {
   grantChangeDigest,
   grantChangeTypedDataWire,
 } from "../../src/legalBody/grantChange";
+import { GRANT_VERSIONS_MAX } from "../../src/legalBody/grantChangeDoors";
 import { toGrantView } from "../../src/legalBody/grantDoors";
 import { type LegalBodyOrderDeps, createOrder } from "../../src/legalBody/orders";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
@@ -1157,6 +1158,97 @@ describe("each refusal, in its order, on a message door and its acting door alik
 });
 
 // ── When a change is taken ───────────────────────────────────────────────────────────────────
+
+// ── The limit on versions ────────────────────────────────────────────────────────────────────
+
+describe("at most GRANT_VERSIONS_MAX versions of one grant", () => {
+  /** Grant A with the amount per act of providing services lowered by `k`: each version here
+   *  lowers it by one. */
+  const lowered = (k: number): GrantChoices => ({
+    ...A,
+    acts: {
+      ...A.acts,
+      provideServices: { allowed: true, perAct: 2000 - k, above: "guardian_signature" },
+    },
+  });
+  /** Version `version` of the grant here: grant A for version 1. */
+  const versionOf = (version: number) => (version === 1 ? v1 : at(lowered(version - 1), version));
+
+  /** A legal body of the Guardian whose grant stands at `version`: `version - 1` narrowings written
+   *  through the repository, each signed with the Guardian's key, each lowering one amount by one. */
+  async function narrowedTo(version: number): Promise<LegalBodyRecord> {
+    const row = created();
+    for (let from = 1; from < version; from += 1)
+      await signedChange(s.grantChanges, row, versionOf(from), versionOf(from + 1), {
+        signer: keyed,
+        issuedAt: NOW_S - 200 + from,
+        changedAt: NOW_S - 200 + from,
+      });
+    return row;
+  }
+
+  test("the limit is 50 versions", () => {
+    expect(GRANT_VERSIONS_MAX).toBe(50);
+  });
+
+  test("a grant at version 50 is refused on both narrowing doors, 409 grant_versions_exhausted, with nothing written; the revocation doors still take it, and the reader reads every version", async () => {
+    const row = await narrowedTo(GRANT_VERSIONS_MAX);
+    const app = makeApp();
+    const id = row.legalBodyId;
+    expect(s.grants.list(id)).toHaveLength(GRANT_VERSIONS_MAX);
+    const before = snapshot();
+
+    // A narrowing that would be taken but for the limit: one dollar less again.
+    await expectEachRefused(
+      app,
+      narrowingDoors(id, lowered(GRANT_VERSIONS_MAX)),
+      refused(409, "grant_versions_exhausted"),
+    );
+    expect(snapshot()).toEqual(before);
+    expect(opsLines("legal_body_grant_narrowed")).toEqual([]);
+
+    // The revocation is taken, of version 50.
+    const revocation = await servedRevocation(app, id);
+    expect(revocation.served.from.version).toBe(GRANT_VERSIONS_MAX);
+    expect(await post(app, revocationPath(id), revocation.body)).toMatchObject({
+      status: 200,
+      body: { revokedAt: NOW_S },
+    });
+    expect(s.grantChanges.list(id).at(-1)).toMatchObject({
+      kind: "revoked",
+      fromVersion: GRANT_VERSIONS_MAX,
+    });
+    // The reader applies no limit: the order's grant door reads the whole lineage.
+    expect(await answerOf(await call(app, "GET", grantPath(id), await token()))).toMatchObject({
+      status: 200,
+      body: { grant: { version: GRANT_VERSIONS_MAX }, revokedAt: NOW_S },
+    });
+  });
+
+  test("a grant at version 49 is narrowed once more, to version 50; that narrowing posted again is answered as it was, the limit read after it; the next narrowing is 409 grant_versions_exhausted", async () => {
+    const row = await narrowedTo(GRANT_VERSIONS_MAX - 1);
+    const app = makeApp();
+    const id = row.legalBodyId;
+
+    const last = await narrowed(app, id, lowered(GRANT_VERSIONS_MAX - 1));
+    expect(last.answer).toEqual({
+      grant: toGrantView(versionOf(GRANT_VERSIONS_MAX)),
+      changedAt: NOW_S,
+    });
+    const once = snapshot();
+    expect(await post(app, narrowingPath(id), last.body)).toEqual(
+      expect.objectContaining({ status: 200, body: last.answer }),
+    );
+    expect(snapshot()).toEqual(once);
+
+    await expectEachRefused(
+      app,
+      narrowingDoors(id, lowered(GRANT_VERSIONS_MAX)),
+      refused(409, "grant_versions_exhausted"),
+    );
+    expect(snapshot()).toEqual(once);
+  });
+});
 
 describe("when a change is taken", () => {
   test("in each state from the creation of the legal body on, with or without the operator's revoked flag, and under a standing that is not active; no chain is read", async () => {

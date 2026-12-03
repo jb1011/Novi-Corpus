@@ -184,6 +184,10 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // …the two narrowing doors, for a grant whose last day is over;
   grant_ended:
     "The last day of this grant has passed, so it can no longer be narrowed. It can still be revoked.",
+  // …the two narrowing doors, for a grant at the most versions the record keeps for one grant
+  // (`GRANT_VERSIONS_MAX`, grantChangeDoors.ts, whose figure the sentence states);
+  grant_versions_exhausted:
+    "This grant has reached the 50 versions this record keeps for one grant, so it can no longer be narrowed. It can still be revoked.",
   // …new choices that allow nothing;
   grant_change_allows_nothing:
     "A narrowed grant must still allow at least one act. To allow nothing, revoke the grant.",

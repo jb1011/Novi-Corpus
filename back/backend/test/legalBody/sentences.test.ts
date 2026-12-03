@@ -17,6 +17,7 @@ import { readJson } from "../../src/api/errors";
 import { type WorldIdDeps, assertRealHuman } from "../../src/api/routes/worldId";
 import { ApiError } from "../../src/errors";
 import type { LinkRefusalCode } from "../../src/legalBody/checkLink";
+import { GRANT_VERSIONS_MAX } from "../../src/legalBody/grantChangeDoors";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import type { GuardianVerification } from "../../src/persistence/worldStore";
 import { ANVIL_ACCOUNT_2 } from "../helpers/customerCompanyFixtures";
@@ -109,6 +110,7 @@ const NAMED_CODES = [
   "grant_none",
   "legal_body_not_created",
   "grant_ended",
+  "grant_versions_exhausted",
   "grant_change_allows_nothing",
   "grant_change_same",
   "grant_change_not_narrower",
@@ -338,6 +340,13 @@ describe("what the sentences say", () => {
     expect(LEGAL_BODY_SENTENCES.grant_ended).toBe(
       "The last day of this grant has passed, so it can no longer be narrowed. It can still be revoked.",
     );
+    expect(LEGAL_BODY_SENTENCES.grant_versions_exhausted).toBe(
+      "This grant has reached the 50 versions this record keeps for one grant, so it can no longer be narrowed. It can still be revoked.",
+    );
+    // The figure in the sentence is the doors' limit.
+    expect(LEGAL_BODY_SENTENCES.grant_versions_exhausted).toContain(
+      `reached the ${GRANT_VERSIONS_MAX} versions`,
+    );
     expect(LEGAL_BODY_SENTENCES.grant_change_allows_nothing).toBe(
       "A narrowed grant must still allow at least one act. To allow nothing, revoke the grant.",
     );
@@ -358,6 +367,7 @@ describe("what the sentences say", () => {
       "grant_none",
       "legal_body_not_created",
       "grant_ended",
+      "grant_versions_exhausted",
       "grant_change_allows_nothing",
       "grant_change_same",
       "grant_change_not_narrower",

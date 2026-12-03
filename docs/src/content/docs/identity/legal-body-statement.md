@@ -388,7 +388,7 @@ Every answer of this route carries `Cache-Control: no-store`: the text never cha
 
 ## When the Guardian narrows or revokes a grant
 
-Section 5.8 of the Charter lets the Guardian narrow a grant or revoke it at any time, with one signature of the Guardian Wallet. A narrowing lowers an amount, moves an act to a stricter setting, stops a kind of act, restricts the counterparties or brings the last day forward. Novi takes a change once the legal body is created, and takes a narrowing only when no line of the grant allows more than before and at least one allows less: a change that narrows one line and widens another is refused as a whole. A revoked grant takes no further change.
+Section 5.8 of the Charter lets the Guardian narrow a grant or revoke it at any time, with one signature of the Guardian Wallet. A narrowing lowers an amount, moves an act to a stricter setting, stops a kind of act, restricts the counterparties or brings the last day forward. Novi takes a change once the legal body is created, and takes a narrowing only when no line of the grant allows more than before and at least one allows less: a change that narrows one line and widens another is refused as a whole. A revoked grant takes no further change. A grant has at most 50 versions: after 49 narrowings it can still be revoked.
 
 A change is written once, and nothing written before it is edited: the grant as adopted, the adopted text and the hash the statement signs stay as they are. The signed statement does not change either. The grant as it stands is in the `charter` block, which Novi does not sign; each change in it carries the Guardian Wallet's own signature, which you can check from the answer alone.
 

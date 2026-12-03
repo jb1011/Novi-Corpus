@@ -71,8 +71,9 @@ import { refusal } from "./sentences";
  *     (`readOrderLineage`), else 500 `grant_unreadable` after its error line;
  *  4. the grant is not revoked, else 409 `grant_revoked`;
  *  5. a narrowing only: the grant's last day is not over by the server's clock, as the record
- *     reads `ended` (`grantEndedAt`), else 409 `grant_ended`. A revocation of an ended grant is
- *     taken;
+ *     reads `ended` (`grantEndedAt`), else 409 `grant_ended`; then the grant has fewer than
+ *     `GRANT_VERSIONS_MAX` versions, else 409 `grant_versions_exhausted`. A revocation of an ended
+ *     grant, or of a grant at the limit, is taken;
  *  6. a narrowing only, on the new choices (`narrowedGrant`): their shape, the product's offer,
  *     that they change something and widen nothing, and a changed end;
  *  7. the acting doors: the signature, then the transaction.
@@ -98,6 +99,14 @@ import { refusal } from "./sentences";
  * There is no tool for it: a change is the Guardian's own signature, by the wallet signed in to the
  * web app.
  */
+
+/**
+ * The most versions one grant can have. A grant at this many versions takes no further narrowing
+ * (409 `grant_versions_exhausted`, step 5), and is still revoked. Every version stays in the public
+ * answer and is checked again at every read, so the limit bounds what one Guardian can make a
+ * public answer cost. The reader applies no limit: a lineage is never refused for its length.
+ */
+export const GRANT_VERSIONS_MAX = 50;
 
 /** The narrowing message door's answer: the typed data; the time it was issued, as the decimal
  *  string the acting door takes back; the grant as it stands and as it would stand, so a page can
@@ -179,6 +188,13 @@ function assertNotRevoked(stored: StoredGrant): void {
 /** Step 5, at `nowSec`, by the rule the record reads `ended` with. */
 function assertNotEnded(stored: StoredGrant, nowSec: number): void {
   if (grantEndedAt(stored.current.grant.value.choices, nowSec)) throw refusal("grant_ended", 409);
+}
+
+/** Step 5, then: a grant whose current version is numbered `GRANT_VERSIONS_MAX` or more takes no
+ *  further narrowing. */
+function assertVersionsLeft(stored: StoredGrant): void {
+  if (stored.current.row.version >= GRANT_VERSIONS_MAX)
+    throw refusal("grant_versions_exhausted", 409);
 }
 
 /**
@@ -280,6 +296,7 @@ export async function grantNarrowingMessage(
   const { body, stored } = await changeableGrant(deps, row);
   assertNotRevoked(stored);
   assertNotEnded(stored, nowSec);
+  assertVersionsLeft(stored);
   const { grant, narrower } = narrowedGrant(stored, input?.grant, nowMs);
   const message = buildGrantNarrowingMessage({
     ...subjectOf(body, stored.current),
@@ -533,6 +550,7 @@ export async function narrowGrant(
     return { grant: toGrantView(applied.made.grant), changedAt: applied.change.changedAt };
   assertNotRevoked(stored);
   assertNotEnded(stored, nowSec);
+  assertVersionsLeft(stored);
   const { grant } = narrowedGrant(stored, input?.grant, nowMs);
   const choices = grant.value.choices;
   const toDigestAt = (version: number) =>

@@ -522,6 +522,10 @@ sqlite3 -header "$DATA_DIR/legalbody.db" \
     ORDER BY c.legal_body_id, c.grant_number, c.from_version;"
 ```
 
+A grant has at most 50 versions (`GRANT_VERSIONS_MAX`, `grantChangeDoors.ts`): once its latest version is 50, the
+two narrowing doors answer 409 `grant_versions_exhausted`, with nothing written, and the revocation is still taken.
+The reader applies no limit: a lineage is never refused for its length.
+
 On a deployment on the October texts the table is empty: no agreement there takes a grant, and the four doors that
 narrow or revoke one answer 409 `grant_none`.
 
