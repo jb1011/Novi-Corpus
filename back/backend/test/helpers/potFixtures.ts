@@ -367,6 +367,7 @@ export function potDeps(
     chainId: o.chainId ?? POT_CHAIN_ID,
     now: o.now,
     grants: s.grants,
+    grantChanges: s.grantChanges,
     docStore: s.docStore,
     offered: o.offered ?? (() => true),
   };

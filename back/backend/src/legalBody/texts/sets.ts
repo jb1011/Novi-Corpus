@@ -156,11 +156,17 @@ export const PRODUCTION_NEEDS = [
   "email_notice_at_grant",
   "guardian_notice_before_adoption",
   "guardian_residence_scope",
+  "narrowing_and_revocation",
+  "act_form_published",
 ] as const;
 export type ProductionNeed = (typeof PRODUCTION_NEEDS)[number];
 
-/** The needs this build has built. None yet: the step that builds one adds its name here. */
-export const PRODUCTION_NEEDS_BUILT: ReadonlySet<ProductionNeed> = new Set<ProductionNeed>();
+/** The needs this build has built: the step that builds one adds its name here. The Guardian's
+ *  narrowing and revocation of a grant is built (`grantChangeDoors.ts`, and the record that shows
+ *  each change). */
+export const PRODUCTION_NEEDS_BUILT: ReadonlySet<ProductionNeed> = new Set<ProductionNeed>([
+  "narrowing_and_revocation",
+]);
 
 /** How a refusal names each need a production deployment has not built. */
 const PHRASE_OF_NEED: Readonly<Record<ProductionNeed, string>> = Object.freeze({
@@ -168,6 +174,8 @@ const PHRASE_OF_NEED: Readonly<Record<ProductionNeed, string>> = Object.freeze({
   email_notice_at_grant: "the notice by email before a grant is served for signature",
   guardian_notice_before_adoption: "the Guardian's notice shown before the adoption",
   guardian_residence_scope: "the check of where the Guardian lives",
+  narrowing_and_revocation: "the Guardian's narrowing and revocation of a grant",
+  act_form_published: "the published form of an agent's signed act",
 });
 
 /** The two texts a deployment serves together. Paired here by name, never by equal version

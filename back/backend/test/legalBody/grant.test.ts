@@ -22,8 +22,10 @@ import {
   checkGrantChoices,
   grantAllowsNothing,
   grantEndProblem,
+  grantEndedAt,
   grantFromCanonical,
   grantLastDayStartsAt,
+  narrowedEndProblem,
   parseGrantChoices,
   utcDay,
 } from "../../src/legalBody/grant";
@@ -434,6 +436,28 @@ test("the first second of a grant's last day", () => {
   expect(grantLastDayStartsAt({ ...A, endsOn: "2027-01-16" })).toBe(1_800_057_600);
   expect(grantLastDayStartsAt({ ...A, endsOn: "2028-02-29" })).toBe(1_835_395_200);
   expect(grantLastDayStartsAt(A)).toBeNull();
+});
+
+test("a grant has ended from the first second after its last day (UTC), and one with no end never has", () => {
+  const ending = { ...A, endsOn: "2027-01-15" };
+  // 2027-01-15T00:00:00Z is 1,799,971,200: the last day runs to the second before the next day.
+  expect(grantEndedAt(ending, 1_799_971_200)).toBe(false);
+  expect(grantEndedAt(ending, 1_799_971_200 + 86_399)).toBe(false);
+  expect(grantEndedAt(ending, 1_799_971_200 + 86_400)).toBe(true);
+  expect(grantEndedAt(A, Number.MAX_SAFE_INTEGER)).toBe(false);
+});
+
+test("a narrowed grant may end today or on a later day, or not at all; an earlier day is its end's problem", () => {
+  expect(narrowedEndProblem({ ...A, endsOn: "2026-11-10" }, "2026-11-11")).toEqual({
+    field: "endsOn",
+    problem: "must be today (UTC) or a later day",
+  });
+  expect(narrowedEndProblem({ ...A, endsOn: "2026-11-11" }, "2026-11-11")).toBeNull();
+  expect(narrowedEndProblem({ ...A, endsOn: "2026-11-12" }, "2026-11-11")).toBeNull();
+  expect(narrowedEndProblem(A, "2026-11-11")).toBeNull();
+  expect(() => narrowedEndProblem(A, "2026-11-31")).toThrow(
+    new Error("grant: today must be a calendar date written YYYY-MM-DD"),
+  );
 });
 
 test("at most twenty problems are listed, then one line says there are more", () => {

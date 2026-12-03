@@ -61,12 +61,15 @@ as the agent's wallet (at most 5); one snapshot reads their wallets, and only an
 address, read fresh and again at the statement's own block, gets a statement (the first 3 confirmed; an `active` one
 is preferred). The answer then carries the signed statement (`docs/identity/legal-body-statement.md`): `standing` may
 also be `pending`, `name` is the statement's `legalName` (empty until it may be shown), `links.metadata` and
-`formation` are null, and `links.statement` is the by-agent URL. A signed statement is memoised and served
-`public, max-age=15` whatever its standing, a signed `unknown` included. A chain failure answers `unknown` with
-`statement: null` and `agentId: null`: `no-store`, never memoised, no statement-log row. It can rest on candidates the
-chain could not confirm, so it is not a yes. The 503 still means the local database. The by-agent route has its own
-15-second memo, and shares both token buckets: one token from each per miss, however many reads the miss makes. Its
-400 is
+`formation` are null, and `links.statement` is the by-agent URL. A signed statement is memoised whatever its
+standing, a signed `unknown` included, and served `public, max-age=15`, except beside a `charter` block that reads
+`published`, `not_published` or `unavailable`: that answer is `no-store`, memo hit or not. A memoised answer about a
+legal body is replayed only if no change of its grant (the Guardian's narrowing or revocation) was written in or after
+the second it was made: one database read per such hit, on both routes, whose failure is the 503. A chain failure answers
+`unknown` with `statement: null` and `agentId: null`: `no-store`, never memoised, no statement-log row. It can rest on
+candidates the chain could not confirm, so it is not a yes. The 503 still means the local database. The by-agent route
+has its own 15-second memo, and shares both token buckets: one token from each per miss, however many reads the miss
+makes. Its 400 is
 `{"error":"validation_error","message":"agentId must be a decimal token id of at most 78 digits, without leading zeros"}`.
 A wallet that is not the identity owner is found by address only after a by-agent miss has logged it, and after the
 address's own 15-second memo of `legalBody: false` has passed.
@@ -74,6 +77,7 @@ address's own 15-second memo of `legalBody: false` has passed.
 ```bash
 curl -s https://api.novicorpus.com/legal-bodies/by-agent/<agentId> | jq '.legalBody, .standing, .statement.message.bindingState'
 curl -s https://api.novicorpus.com/legal-bodies/by-agent/<agentId> | jq '.charter.status, .charter.grants[0].state'
+curl -s https://api.novicorpus.com/legal-bodies/by-agent/<agentId> | jq '{status: .charter.status} + ((.charter.grants[0] // {}) | {version, state, revokedAt, history: [(.history // [])[] | {version, until}]})'
 ```
 
 ## The agent's own wallet at the link
@@ -241,10 +245,12 @@ off it; and the record still names a pot that holds a pot's code, with "Its limi
 - `POST /legal-body-orders/:id/pot`, the note, before the setup transaction (after the real-human check and the
   doors' throttle): 409 `pot_not_offered`; 404 `not_found`; 409 `order_closed`, `legal_body_revoked`,
   `other_deployment`; 400 `pot_invalid`, `pot_declaration_required`; 409 `pot_chain_unsupported`,
-  `grant_allows_no_spending`, `ceiling_above_grant`, `pot_address_mismatch` (also a first key that is not the
-  registry's), `pot_taken` (another legal body noted this address), `pot_exists` (one pot for life: another noted
-  pot of this body holds code), `pot_pending` (a pot noted earlier is still being set up: it is finished at its own
-  address), `agent_wallet_required`; 503 `chain_unavailable`; 429 `rate_limited`.
+  `grant_revoked` (the Guardian revoked the grant: no new pot; an address the body declared before is answered as
+  before), `grant_allows_no_spending`, `ceiling_above_grant` (both against the grant as it stands: version 1, or
+  its last narrowing), `pot_address_mismatch` (also a first key that is not the registry's), `pot_taken` (another
+  legal body noted this address), `pot_exists` (one pot for life: another noted pot of this body holds code),
+  `pot_pending` (a pot noted earlier is still being set up: it is finished at its own address),
+  `agent_wallet_required`; 503 `chain_unavailable`; 429 `rate_limited`.
 - `GET /legal-body-orders/:id/pot`: 404 `not_found`; otherwise `{ "pot": null }` or the latest note.
 - `POST /legal-body-orders/:id/pot/off-record`: 404 `not_found`; 409 `pot_not_on_record`. Any state, any deployment,
   whatever the switch: a guardian may always take a claim back. The pot itself, its money and its allowance are
@@ -454,21 +460,74 @@ the chain could not be read: ask again. A legal body the list does not name is r
   written.
 - `legal_body_statement_throttled`: the by-agent route's throttle line, `{"bucket"}`, at most once per 60 s.
 - `legal_body_statement_db_failed`: `{"errorName"}`, a database read of the statement, or a read or write of a record
-  served beside it (the treasury of record, the company's pot, the Charter record), failed: the 503 of the by-agent
-  route, or of the address route's Minimal branch (the full-product resolver's own 503 writes no line).
+  served beside it (the treasury of record, the company's pot, the Charter record), or the read of a grant's last
+  change on a memo hit, failed: the 503 of the by-agent route, or of the address route's Minimal branch (the
+  full-product resolver's own 503 writes no line).
 - `legal_body_charter_published`: `{"legalBodyId"}`, once per text of a legal body: the first answer that showed its
   Charter wrote when the record first showed it.
-- `legal_body_charter_unavailable`: `{"level":"error","legalBodyId","reason":"row_incomplete"|"version_unknown"|"rows_unknown"}`,
+- `legal_body_charter_unavailable`: `{"level":"error","legalBodyId","reason":"row_incomplete"|"version_unknown"}`,
   the `charter` block read `unavailable`: in a lookup, beside the statement served as before; at the Charter text
   route, which reads the same block, its 404. An operator looks at the stored
   agreement of that body. A stored file that no longer checks writes `legal_body_agreement_unverifiable` instead, and
   a grant that does not check `legal_body_grant_unverifiable`; the block reads `unavailable` either way.
+- `legal_body_grant_unverifiable`: `{"level":"error","legalBodyId","reason"}`, a grant whose versions or changes do
+  not check, so it is neither served nor acted on: in a lookup the `charter` block reads `unavailable`; at the
+  order's grant door, the doors that act on a draft (adoption, link), the four doors that narrow or revoke a grant
+  and the pot's note door (a new pot), 500 `grant_unreadable`, with nothing written. No door writes a grant like
+  this, and the database's triggers refuse much of it, so a word means rows written or changed past the doors, a
+  database put back from copies of different times, or (`change_not_signed`) a build that reads the stored changes
+  otherwise. The rows are append-only: read them (the grant's versions in `charter_grants`, its changes with the
+  query below) and the restore history, and change nothing by hand. The `reason`:
+  - `no_row`: the agreement takes a grant and the order has no grant row.
+  - `rows_unknown`: a row of a grant other than number 1. A legal body has one grant; no door writes a second.
+  - `wording_unknown`, `not_canonical`, `digest_mismatch`: a row in a wording this build does not write, a canonical
+    form that does not read back as a grant, or one whose digest is not the row's.
+  - `key_mismatch`: a row whose canonical form states another grant number or version than the row's own key.
+  - `not_in_terms`: the Schedule A of version 1 is not, whole, in the frozen text.
+  - `lineage_broken`: the versions are not 1, 2, 3 and so on without a gap; or the changes are not exactly one
+    narrowing from each version below the latest into the next, naming both versions' digests, and at most one
+    revocation, of the latest version, naming its digest; or a change names another Guardian than the body's.
+  - `not_narrower`: a version is not a narrowing of the one before it: some line allows more, or nothing changed.
+  - `change_not_signed`: a change whose signature does not recover to the body's Guardian over the message rebuilt
+    from its row, or whose signed digest or words are not the ones rebuilt; or, on an order whose legal body was not
+    created, any change at all. A build whose words of a change differ from the words stored with the changes reads
+    every such change this way: check what the build changed before anything else.
+- `legal_body_grant_narrowed`: `{"legalBodyId","grantNumber","fromVersion","toVersion","fromDigest","toDigest"}`,
+  once per narrowing the Guardian signed: the grant's next version, the change and the Guardian's note in the body's
+  event log (`{"act":"grant_narrowed",…}`) were written in one transaction, and every answer of the record shows the
+  narrowing from that second.
+- `legal_body_grant_revoked`: `{"legalBodyId","grantNumber","fromVersion","fromDigest"}`, once per revocation: the
+  change and the Guardian's note (`{"act":"grant_revoked",…}`) were written in one transaction, and the record reads
+  `revoked` from that second. A post of a change already written answers as the first post did and writes no line.
 - `legal_body_charter_text_throttled`: the Charter text route's throttle line
   (`GET /legal-bodies/by-agent/:agentId/charter`), `{"bucket":"client"|"shared"}`, at most once per 60 s.
 - `legal_body_charter_text_db_failed`: `{"errorName"}`, a database read or write failed while the Charter text route
   answered: its 503. In the two lookups, the same failure is `legal_body_statement_db_failed`.
 - The seller logs nothing per request. It warns ONCE at boot (`console.warn`, same unit log) when
   `legal-bodies-only` has no `agentkit` config or no resolver: "every request is refused 503", and it is.
+
+**A legal body's changes of its grant.** One row per narrowing or revocation the Guardian signed, oldest first, with
+ids, versions, digests and times only (never the signature or the words). `changed_at` is the `at` the record shows,
+in unix seconds; `to_digest` is the digest of the version a narrowing made. By the agent id the lookups answer for
+(`b.public_id = '<publicId>'` works too):
+
+```bash
+sqlite3 -header "$DATA_DIR/legalbody.db" \
+  "SELECT c.legal_body_id, c.grant_number, c.from_version,
+          CASE c.kind WHEN 'narrowed' THEN c.from_version + 1 END AS to_version, c.kind,
+          c.from_digest, c.to_digest, c.signed_digest, c.issued_at, c.changed_at,
+          datetime(c.changed_at, 'unixepoch') AS changed_utc
+     FROM charter_grant_changes c JOIN legal_bodies b ON b.legal_body_id = c.legal_body_id
+    WHERE b.agent_id = '<agentId>'
+    ORDER BY c.legal_body_id, c.grant_number, c.from_version;"
+```
+
+A grant has at most 50 versions (`GRANT_VERSIONS_MAX`, `grantChangeDoors.ts`): once its latest version is 50, the
+two narrowing doors answer 409 `grant_versions_exhausted`, with nothing written, and the revocation is still taken.
+The reader applies no limit: a lineage is never refused for its length.
+
+On a deployment on the October texts the table is empty: no agreement there takes a grant, and the four doors that
+narrow or revoke one answer 409 `grant_none`.
 
 ## Records
 
