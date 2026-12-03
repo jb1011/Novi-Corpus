@@ -1,4 +1,4 @@
-import { type Address, type Hex, getAddress } from "viem";
+import { type Address, type Hex, getAddress, isAddressEqual, keccak256 } from "viem";
 
 /**
  * The code a legal body of a factory that lists versions runs at its own address: the standard
@@ -61,4 +61,39 @@ export function implementationInSlot(word: Hex): Address | undefined {
   const hex = word.slice(2).padStart(64, "0");
   if (hex.length !== 64 || !/^0{24}/.test(hex)) return undefined;
   return getAddress(`0x${hex.slice(24)}`);
+}
+
+/** Which of a body's two checks failed, and what was seen there: the keccak256 of the runtime
+ *  read, or the slot's word. `seen` tells one wrong code from another, so a change pages again. */
+export interface BodyCodeFault {
+  check: "runtime" | "implementation";
+  seen: Hex;
+}
+
+/**
+ * The rule the public statement and the monitor share: a body of a factory that lists versions
+ * runs the standard proxy, and its implementation slot names `recorded`, the code of the version
+ * the factory records for it. `undefined` when both hold; otherwise the first check that failed.
+ * The runtime is checked first: a body that is not the proxy has no slot worth reading.
+ */
+export function bodyCodeFault(
+  runtime: Hex | undefined,
+  slot: Hex | undefined,
+  recorded: Address,
+): BodyCodeFault | undefined {
+  if (!isStandardProxyRuntime(runtime))
+    return {
+      check: "runtime",
+      seen:
+        runtime !== undefined && /^0x(?:[0-9a-fA-F]{2})*$/.test(runtime)
+          ? keccak256(runtime)
+          : "0x",
+    };
+  const inSlot = slot === undefined ? undefined : implementationInSlot(slot);
+  if (inSlot === undefined || !isAddressEqual(inSlot, recorded))
+    return {
+      check: "implementation",
+      seen: slot === undefined ? "0x" : (slot.toLowerCase() as Hex),
+    };
+  return undefined;
 }

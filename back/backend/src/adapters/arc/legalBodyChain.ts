@@ -26,11 +26,7 @@ import type { LinkChainPort } from "../../legalBody/checkLink";
 import type { LegalBodyLink } from "../../legalBody/link";
 import { isRangeTooLargeError } from "../../monitor/scan";
 import type { ArcAdapter, PreparedRelayedCall, RelayedCall } from "./arcAdapter";
-import {
-  ERC1967_IMPLEMENTATION_SLOT,
-  implementationInSlot,
-  isStandardProxyRuntime,
-} from "./legalBodyProxyCode";
+import { ERC1967_IMPLEMENTATION_SLOT, bodyCodeFault } from "./legalBodyProxyCode";
 import { RECEIPT_TIMEOUT_MS } from "./receipts";
 import { ContractRevertError } from "./relay";
 import { withSenderLock } from "./senderLock";
@@ -816,10 +812,8 @@ export class LegalBodyChain {
       }),
     ]);
     const [running, waiting] = infos as readonly (VersionInfo | undefined)[];
-    if (!isStandardProxyRuntime(runtime)) throw new LegalBodyCodeMismatchError(body, "runtime");
-    const inSlot = slot === undefined ? undefined : implementationInSlot(slot);
-    if (inSlot === undefined || !isAddressEqual(inSlot, (running as VersionInfo).implementation))
-      throw new LegalBodyCodeMismatchError(body, "implementation");
+    const fault = bodyCodeFault(runtime, slot, (running as VersionInfo).implementation);
+    if (fault) throw new LegalBodyCodeMismatchError(body, fault.check);
     return {
       kind: "versioned",
       version,
