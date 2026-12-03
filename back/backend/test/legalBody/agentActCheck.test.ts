@@ -953,13 +953,25 @@ const CASES: Case[] = [
   },
   {
     reason: "guardian_wallet_mismatch",
-    name: "a manifest that does not hash to the statement's",
+    name: "a manifest edited to name a third wallet",
     make: async () => {
       const b = await body();
       return {
         answer: b.answer,
         act: await act(valuesFrom(b.answer, withGuardian({ amountUsd: "200.01" })), BOTH),
         manifest: b.built.manifest.replace(TENANT, THIRD_KEY.address),
+      };
+    },
+  },
+  {
+    reason: "guardian_wallet_mismatch",
+    name: "the manifest with one space after it, which names the Guardian Wallet and does not hash to the statement's",
+    make: async () => {
+      const b = await body();
+      return {
+        answer: b.answer,
+        act: await act(valuesFrom(b.answer, withGuardian({ amountUsd: "200.01" })), BOTH),
+        manifest: `${b.built.manifest} `,
       };
     },
   },
@@ -1454,6 +1466,31 @@ describe("the Agent Key as an account that holds code (ERC-1271)", () => {
     }
   });
 
+  test.each([
+    { name: "accepted reads the raw bytes4 0xffffffff", hasCode: true, accepted: "0xffffffff" },
+    { name: "hasCode reads the code itself", hasCode: "0x6080", accepted: true },
+  ])(
+    "a reader whose answer is not a boolean ($name): agent_signature_not_valid",
+    async ({ hasCode, accepted }) => {
+      const b = await body({ contract: true });
+      const theAct = await act(valuesFrom(b.answer), { agent: THIRD_KEY });
+      // A reader of the caller's own that answers values of another type: only `true` accepts.
+      const reader: ActChainReader = {
+        erc1271: async () =>
+          ({ chainId: CHAIN_ID, block: READ_BLOCK, hasCode, accepted }) as unknown as Awaited<
+            ReturnType<ActChainReader["erc1271"]>
+          >,
+      };
+      expect(await check(b.answer, theAct, { chain: reader })).toMatchObject({
+        verdict: "fails",
+        reason: "agent_signature_not_valid",
+        signedBy: null,
+        agentSignature: null,
+        readAtBlock: "5000",
+      });
+    },
+  );
+
   test("a signature of 200 bytes is taken to the reader as it is", async () => {
     const b = await body({ contract: true });
     const long = `0x${"5a".repeat(200)}` as Hex;
@@ -1577,7 +1614,23 @@ describe("the Guardian Wallet held to the manifest", () => {
     });
   });
 
-  test("a manifest that does not hash, or names another wallet: signed by both, yet not answered as signed by the Guardian Wallet", async () => {
+  test("a manifest that names the Guardian Wallet but does not hash to the statement's: signed by both, yet not answered as signed by the Guardian Wallet", async () => {
+    const b = await body();
+    const theAct = await act(valuesFrom(b.answer, withGuardian({ amountUsd: "200.01" })), BOTH);
+    // One space after it: it still reads, and still names the block's Guardian Wallet; only its
+    // hash, the wallet's one tie to what Novi Corpus signs, is not the statement's.
+    const spaced = `${b.built.manifest} `;
+    expect(JSON.parse(spaced).guardian).toBe(b.answer.charter.guardianWallet);
+    expect(keccak256(stringToBytes(spaced))).not.toBe(b.answer.statement.message.oaManifestHash);
+    expect(await check(b.answer, theAct, { manifest: spaced })).toMatchObject({
+      verdict: "fails",
+      reason: "guardian_wallet_mismatch",
+      signedBy: "agent_key",
+      notTold: [...ALWAYS, CONTENT_NOT_GIVEN],
+    });
+  });
+
+  test("a manifest edited to name another wallet: signed by both, yet not answered as signed by the Guardian Wallet", async () => {
     const b = await body();
     const theAct = await act(valuesFrom(b.answer, withGuardian({ amountUsd: "200.01" })), BOTH);
     expect(

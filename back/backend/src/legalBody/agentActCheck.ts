@@ -56,13 +56,13 @@ import { AGENT_ACT_STATEMENTS_ACCEPTED } from "./texts/agentActStatement";
  * digest: one that ends with the ERC-6492 marker is refused; 65 bytes that recover, by plain ECDSA,
  * to the key are accepted (a key that delegated its account under EIP-7702 still signs so), and the
  * reader is never called for them, whatever the statement flags; any other is taken to the reader,
- * which answers at one block whether the address holds code and accepts it under ERC-1271. With no
- * reader the check cannot tell. The Guardian Wallet signs with a plain signature of its key only,
- * 65 bytes that recover to the wallet the document names, and is never taken to the reader. A
- * 65-byte signature is read as the grant change reads one: no rule on the low half of `s`. The
- * Guardian Wallet a document names is held to the block's `guardianWallet` and, when the manifest
- * is given, to the manifest's `guardian`, the manifest hashing to the statement's `oaManifestHash`;
- * a document that names none reads neither.
+ * which answers at one block whether the address holds code and accepts it under ERC-1271; only
+ * `true` for both accepts. With no reader the check cannot tell. The Guardian Wallet signs with a
+ * plain signature of its key only, 65 bytes that recover to the wallet the document names, and is
+ * never taken to the reader. A 65-byte signature is read as the grant change reads one: no rule on
+ * the low half of `s`. The Guardian Wallet a document names is held to the block's
+ * `guardianWallet` and, when the manifest is given, to the manifest's `guardian`, the manifest
+ * hashing to the statement's `oaManifestHash`; a document that names none reads neither.
  *
  * WHAT THE GRANT SAYS is read from the grant's canonical text, the text its digest is taken over,
  * never from the block's `choices`, and asked of `actUnderGrant`. A kind or an amount the grant does
@@ -416,7 +416,9 @@ export async function checkAgentAct(input: ActCheckInput): Promise<ActCheckResul
         found.add("node_other_chain");
       else {
         readAtBlock = read.block.toString();
-        if (read.hasCode && read.accepted) agentSignature = "erc1271";
+        // Only `true` accepts: a reader that answers another value (the raw bytes4, the code
+        // itself) never makes a signature the Agent Key's.
+        if (read.hasCode === true && read.accepted === true) agentSignature = "erc1271";
         else found.add("agent_signature_not_valid");
       }
     }
