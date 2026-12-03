@@ -55,6 +55,26 @@ export type ProviderSession = {
   } | null;
 };
 
+/**
+ * A session read without expands (`retrieveStatus`): what the service needs to act on every
+ * outcome but a verified one. Nothing of the person's is in this type: no outputs, no report body.
+ */
+export type ProviderStatusRead = Pick<
+  ProviderSession,
+  "id" | "livemode" | "status" | "clientReferenceId" | "url" | "lastErrorCode" | "redaction"
+> & {
+  /** `vr_...` of the last report, from the unexpanded field (or an expanded report's id): each
+   *  attempt makes a new report, so it counts attempts. */
+  reportId: string | null;
+};
+
+/** What a status read means, before any outputs are read: `verified` asks for them. */
+export type StatusOutcome =
+  | { kind: "pending" }
+  | { kind: "attempt_failed"; code: string; final: boolean }
+  | { kind: "canceled" }
+  | { kind: "verified" };
+
 /** What a session means for the identity record. */
 export type ProviderOutcome =
   | { kind: "pending" }
@@ -125,19 +145,11 @@ function isRecord(v: unknown): v is Record<string, unknown> {
  * facts, and a placeholder the parser refused would stop the redaction from ever being recorded.
  */
 export function parseProviderSession(json: unknown): ProviderSession {
-  if (!isRecord(json)) throw new UnreadableSession("session");
-  if (json.object !== undefined && json.object !== "identity.verification_session")
-    throw new UnreadableSession("object");
-  const { id, livemode, status } = json;
-  if (typeof id !== "string" || !STRIPE_SESSION_ID.test(id)) throw new UnreadableSession("id");
-  if (typeof livemode !== "boolean") throw new UnreadableSession("livemode");
-  if (typeof status !== "string" || !STATUSES.includes(status as ProviderSessionStatus))
-    throw new UnreadableSession("status");
-  const redaction = readRedaction(json.redaction);
-  const base = { id, livemode, status: status as ProviderSessionStatus, redaction };
+  const { json: record, base } = readHead(json);
+  const redaction = base.redaction;
 
   if (redaction !== null) {
-    const ref = json.client_reference_id;
+    const ref = record.client_reference_id;
     return {
       ...base,
       clientReferenceId: typeof ref === "string" ? ref : null,
@@ -150,12 +162,80 @@ export function parseProviderSession(json: unknown): ProviderSession {
 
   return {
     ...base,
-    clientReferenceId: readClientReference(json.client_reference_id),
-    url: readUrl(json.url),
-    lastErrorCode: readLastErrorCode(json.last_error),
-    outputs: readOutputs(json.verified_outputs),
-    report: readReport(json.last_verification_report),
+    clientReferenceId: readClientReference(record.client_reference_id),
+    url: readUrl(record.url),
+    lastErrorCode: readLastErrorCode(record.last_error),
+    outputs: readOutputs(record.verified_outputs),
+    report: readReport(record.last_verification_report),
   };
+}
+
+/** The fields every read checks first: what the session is, and whether it is under redaction. */
+function readHead(json: unknown): {
+  json: Record<string, unknown>;
+  base: Pick<ProviderSession, "id" | "livemode" | "status" | "redaction">;
+} {
+  if (!isRecord(json)) throw new UnreadableSession("session");
+  if (json.object !== undefined && json.object !== "identity.verification_session")
+    throw new UnreadableSession("object");
+  const { id, livemode, status } = json;
+  if (typeof id !== "string" || !STRIPE_SESSION_ID.test(id)) throw new UnreadableSession("id");
+  if (typeof livemode !== "boolean") throw new UnreadableSession("livemode");
+  if (typeof status !== "string" || !STATUSES.includes(status as ProviderSessionStatus))
+    throw new UnreadableSession("status");
+  const redaction = readRedaction(json.redaction);
+  return { json, base: { id, livemode, status: status as ProviderSessionStatus, redaction } };
+}
+
+/**
+ * Read one VerificationSession for its status alone, as a read with no expand answers it: the
+ * same refusals as `parseProviderSession` for the fields it reads, and `verified_outputs` and a
+ * report's body are never read, whatever the JSON holds. The last report is its id: the plain
+ * string an unexpanded read carries, or an expanded report's id. Under redaction: the id, mode,
+ * status and reference, and nothing else.
+ */
+export function parseProviderStatus(json: unknown): ProviderStatusRead {
+  const { json: record, base } = readHead(json);
+  if (base.redaction !== null) {
+    const ref = record.client_reference_id;
+    return {
+      ...base,
+      clientReferenceId: typeof ref === "string" ? ref : null,
+      url: null,
+      lastErrorCode: null,
+      reportId: null,
+    };
+  }
+  return {
+    ...base,
+    clientReferenceId: readClientReference(record.client_reference_id),
+    url: readUrl(record.url),
+    lastErrorCode: readLastErrorCode(record.last_error),
+    reportId: readReportId(record.last_verification_report),
+  };
+}
+
+/** The status read of a full read: the same fields, the report as its id. */
+export function statusOf(read: ProviderSession): ProviderStatusRead {
+  return {
+    id: read.id,
+    livemode: read.livemode,
+    status: read.status,
+    clientReferenceId: read.clientReferenceId,
+    url: read.url,
+    lastErrorCode: read.lastErrorCode,
+    redaction: read.redaction,
+    reportId: read.report?.id ?? null,
+  };
+}
+
+/** The last report's id: the plain string of an unexpanded read, or an expanded report's id. */
+function readReportId(v: unknown): string | null {
+  if (v === undefined || v === null) return null;
+  const id = isRecord(v) ? v.id : v;
+  if (typeof id !== "string" || !STRIPE_REPORT_ID.test(id))
+    throw new UnreadableSession("last_verification_report");
+  return id;
 }
 
 function readRedaction(v: unknown): ProviderSession["redaction"] {
@@ -278,6 +358,36 @@ function isoDate(d: { year: number; month: number; day: number }): string {
  * read without its outputs or its report (nothing could be recorded from it).
  */
 export function outcomeOf(s: ProviderSession): ProviderOutcome {
+  // The redaction, pending, failed and canceled: one home, the status read's.
+  const first = statusOutcomeOf(statusOf(s));
+  if (first.kind !== "verified") return first;
+  const { outputs, report } = s;
+  if (outputs === null) throw new UnreadableSession("verified_outputs");
+  if (report === null) throw new UnreadableSession("last_verification_report");
+  return {
+    kind: "verified",
+    names: { first: outputs.firstName, last: outputs.lastName },
+    dob: outputs.dob === null ? null : isoDate(outputs.dob),
+    country: report.issuingCountry === null ? null : alpha3Of(report.issuingCountry),
+    documentType: report.documentType === null ? null : DOCUMENT_TYPE_OF[report.documentType],
+    liveness:
+      report.selfieStatus === "verified"
+        ? "passed"
+        : report.selfieStatus === "unverified"
+          ? "failed"
+          : "not_run",
+    reportId: report.id,
+    completedAt: report.created * 1000,
+  };
+}
+
+/**
+ * The outcome of a status read, the same rules as `outcomeOf` for every outcome but a verified
+ * one, which is `verified` alone: its facts need the read with the outputs.
+ *
+ * THROWS `UnreadableSession` for a session under redaction, as `outcomeOf` does.
+ */
+export function statusOutcomeOf(s: ProviderStatusRead): StatusOutcome {
   if (s.redaction !== null)
     throw new UnreadableSession("redaction", "is set: a session under redaction has no outcome");
   switch (s.status) {
@@ -285,6 +395,8 @@ export function outcomeOf(s: ProviderSession): ProviderOutcome {
       return { kind: "pending" };
     case "canceled":
       return { kind: "canceled" };
+    case "verified":
+      return { kind: "verified" };
     case "requires_input":
       return s.lastErrorCode === null
         ? { kind: "pending" }
@@ -293,25 +405,5 @@ export function outcomeOf(s: ProviderSession): ProviderOutcome {
             code: s.lastErrorCode,
             final: FINAL_CODES.has(s.lastErrorCode),
           };
-    case "verified": {
-      const { outputs, report } = s;
-      if (outputs === null) throw new UnreadableSession("verified_outputs");
-      if (report === null) throw new UnreadableSession("last_verification_report");
-      return {
-        kind: "verified",
-        names: { first: outputs.firstName, last: outputs.lastName },
-        dob: outputs.dob === null ? null : isoDate(outputs.dob),
-        country: report.issuingCountry === null ? null : alpha3Of(report.issuingCountry),
-        documentType: report.documentType === null ? null : DOCUMENT_TYPE_OF[report.documentType],
-        liveness:
-          report.selfieStatus === "verified"
-            ? "passed"
-            : report.selfieStatus === "unverified"
-              ? "failed"
-              : "not_run",
-        reportId: report.id,
-        completedAt: report.created * 1000,
-      };
-    }
   }
 }

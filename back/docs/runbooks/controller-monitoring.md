@@ -91,12 +91,41 @@ Two rules once the webhook is on:
   channel: a post the chat service rate-limits is logged as `webhook_rejected` and not retried,
   while the alert itself stays in the database.
 
+#### The API's CRITICAL lines
+
+The API posts its own CRITICAL ops lines to the same `ALERT_WEBHOOK_URL`: the identity check, the
+person search, the scheduler's `job_failed`, the email system, formation. Each post is in the
+monitor's shape, marked `api testnet` or `api mainnet` as its subject.
+
+- **What it carries:** the event name and, from the line, only ids, codes and counts
+  (`sessionId`, `emailId`, `kind`, `op`, `status`, `code`, `field`, `consecutive`,
+  `consecutiveSkips`, `attempts`, `hours`, `ageHours`, and the job's `name` on `job_failed` and
+  `job_skipped`). Never an error text, a tenant or anything about a person. **The journal stays
+  the record:** read the full line with `journalctl -u legalbody-api | grep <event>`.
+- **A standing condition** (a session waiting for an operator, a job failing at every run) posts
+  once, then at most once an hour, with `repeats`: how many were held back. A restart forgets it,
+  so it posts once more after a restart.
+- **Bounded:** posts are 2 seconds apart and at most 50 wait; the rest are counted in one
+  `alerts_not_posted { count }` post.
+- **The channel down:** a post that fails is tried once more after 30 seconds, then dropped with
+  one `alert_post_failed { rule, status }` warning in the API's journal (not posted). The next
+  occurrence posts again.
+- **The switch:** `ALERT_API_CRITICAL=false` stops the API's posts and leaves the monitor's. The
+  boot line says which, `on` or `off`:
+  `journalctl -u legalbody-api --since '7 days ago' | grep 'CRITICAL lines to the alert channel' | tail -1`.
+- **Before the first deploy with it:** count a week of the API's CRITICAL lines, to know what the
+  channel will see: `journalctl -u legalbody-api --since '7 days ago' | grep -c '"severity":"CRITICAL"'`
+  (and without `-c`, by event, to see which repeat).
+- **Not covered:** an API that is down or crash-looping posts nothing. The dead-man's switch below
+  is what sees it.
+
 ### Config
 
 | Var | Default | Notes |
 |---|---|---|
 | `CONTROLLER_ADDRESS` | — | **Required.** Refuses to start without it. |
-| `ALERT_WEBHOOK_URL` | none | Discord/Slack. Secret. |
+| `ALERT_WEBHOOK_URL` | none | Discord/Slack. Secret. The API posts its CRITICAL lines to it too. |
+| `ALERT_API_CRITICAL` | true | `false` stops the API's posts; the monitor's are unchanged. |
 | `MONITOR_POLL_SEC` | 30 | Poll interval. |
 | `MONITOR_GRANT_TTL_MIN` | 15 | How long a break-glass grant may stand before paging. |
 | `MONITOR_LOOKBACK_BLOCKS` | 5000 | Cold-start window only (never genesis). |
