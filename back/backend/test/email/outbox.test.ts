@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   type EmailDeps,
   type EmailOutbox,
+  OUTBOX_KINDS,
   SqliteEmailOutbox,
   contactIdempotencyKey,
   enqueueContactUpsert,
@@ -138,6 +139,34 @@ describe("enqueue", () => {
     expect(() => invite("invite:hash-0002", "")).toThrow(/CHECK constraint failed/);
     expect(count()).toBe(0);
     expect(invite("k".repeat(256)).inserted).toBe(true);
+  });
+});
+
+describe("the kinds of email", () => {
+  test("the table takes exactly the kinds the code names, and no other", () => {
+    const { sql } = db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'email_outbox'")
+      .get() as { sql: string };
+    const list = /kind\s+TEXT NOT NULL CHECK \(kind IN \(([^)]*)\)\)/.exec(sql)?.[1] ?? "";
+    const inTable = list.split(",").map((k) => k.trim().replace(/^'|'$/g, ""));
+    expect([...inTable].sort()).toEqual([...OUTBOX_KINDS].sort());
+  });
+
+  test("an email of a legal body's grant is taken with its subject, and refused without one", () => {
+    const row = (kind: string, emailId: string, subject: string | null) =>
+      db
+        .prepare(
+          `INSERT INTO email_outbox (email_id, kind, subject_ref, idempotency_key, to_address,
+             subject, text, html, status, attempts, next_attempt_at, created_at)
+           VALUES (?, ?, 'lb-public-id', ?, ?, ?, 't', 'h', 'pending', 0, ?, ?)`,
+        )
+        .run(emailId, kind, `k-${emailId}`, ADDRESS, subject, T0, T0);
+    for (const kind of ["grant_signature_notice", "grant_change_notice"]) {
+      row(kind, `em_${kind}`, "s");
+      expect(raw(`em_${kind}`)).toMatchObject({ kind, subject: "s", status: "pending" });
+      expect(() => row(kind, `em_${kind}_bare`, null)).toThrow(/CHECK constraint failed/);
+    }
+    expect(() => row("grant_email", "em_unknown", "s")).toThrow(/CHECK constraint failed/);
   });
 });
 

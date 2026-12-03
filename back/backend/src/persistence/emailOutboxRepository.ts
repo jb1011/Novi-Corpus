@@ -21,6 +21,13 @@ export const OUTBOX_KINDS = [
   "invite_code",
   "identity_link",
   "contact_upsert",
+  // The two emails of a legal body's grant, named here before their senders are built, because
+  // the table's list of kinds is fixed when the table is first made: the notice to the Guardian
+  // when a grant, or a widening of one, is served for the Guardian Wallet's signature (with its
+  // link to cancel), and the notice when the Guardian narrows or revokes a grant. Their
+  // `subject_ref` is the legal body's public id, never a wallet, so a log prints it whole.
+  "grant_signature_notice",
+  "grant_change_notice",
 ] as const;
 export type OutboxKind = (typeof OUTBOX_KINDS)[number];
 
