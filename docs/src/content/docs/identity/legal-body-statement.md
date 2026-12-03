@@ -384,7 +384,7 @@ Only a text that passes all four is the one the signed statement commits to, wit
 | 429 | `{ "error": "rate_limited", "message": "try again in a few seconds" }` | Too many requests: slow down. This route shares the lookups' rate limits and remembers no answer, so every request counts. |
 | 503 | `{ "error": "unavailable", "message": "could not check right now; try again shortly" }` | Novi's own database could not be read or written, or the chain could not be read (where the lookup by agent answers `unknown` with `statement: null`). |
 
-Every answer of this route carries `Cache-Control: no-store`: the text never changes, but `grantNote` says whether the Guardian has changed the grant, and no cache between you and Novi may keep an answer older than a change.
+Where a deployment serves this route, every answer carries `Cache-Control: no-store`: the text never changes, but `grantNote` says whether the Guardian has changed the grant, and no cache between you and Novi may keep an answer older than a change.
 
 ## When the Guardian narrows or revokes a grant
 

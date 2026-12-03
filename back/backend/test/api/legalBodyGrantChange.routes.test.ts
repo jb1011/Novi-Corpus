@@ -1157,8 +1157,6 @@ describe("each refusal, in its order, on a message door and its acting door alik
   });
 });
 
-// ── When a change is taken ───────────────────────────────────────────────────────────────────
-
 // ── The limit on versions ────────────────────────────────────────────────────────────────────
 
 describe("at most GRANT_VERSIONS_MAX versions of one grant", () => {
@@ -1249,6 +1247,8 @@ describe("at most GRANT_VERSIONS_MAX versions of one grant", () => {
     expect(snapshot()).toEqual(once);
   });
 });
+
+// ── When a change is taken ───────────────────────────────────────────────────────────────────
 
 describe("when a change is taken", () => {
   test("in each state from the creation of the legal body on, with or without the operator's revoked flag, and under a standing that is not active; no chain is read", async () => {

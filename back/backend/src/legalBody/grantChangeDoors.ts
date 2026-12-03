@@ -91,9 +91,9 @@ import { refusal } from "./sentences";
  * once. A second post of a message already applied answers what the first post answered and writes
  * nothing, whatever the time window and whatever changed since (`appliedChange`). Any other post
  * of a message signed for a version already changed first meets steps 4 to 6 against the grant as
- * it now stands, and is answered by the first of them that refuses; one that passes them is 409
- * `grant_changed_meanwhile`, whether the version changed before the post was read
- * (`signedForAnEarlierVersion`) or between that read and the write (the repository's
+ * it now stands, and is answered by the first of them that refuses; one that passes them, inside
+ * its time window, is 409 `grant_changed_meanwhile`, whether the version changed before the post
+ * was read (`signedForAnEarlierVersion`) or between that read and the write (the repository's
  * `GrantChangeConflict`).
  *
  * There is no tool for it: a change is the Guardian's own signature, by the wallet signed in to the
