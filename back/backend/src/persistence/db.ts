@@ -2123,6 +2123,77 @@ const POT_DECLARATIONS_DDL = `
   END;
 `;
 
+/**
+ * THE SCREENINGS (see `screeningRepository.ts`): every check of a subject (a person, a company's
+ * name, a wallet) and every operator's decision on a possible match, one row each, append-only. A
+ * `screened` row is a verdict: the account, the kind and key of the subject (the address in lower
+ * case, the SHA-256 of the canonical name, `guardian` for the person), the moment, the provider
+ * and its scope, `clear` or `hit`, and for a hit the ids and scores of at most five list entries,
+ * never a name and never the provider's answer. A hit with no entry stores `[]`, never NULL, so
+ * every hit reads one shape; a clear row stores NULL. A `decided` row is an operator's `cleared`
+ * or `confirmed` on the hit it `decides`, with a reason code, a reason, the operator and the OS
+ * user, and the hit's account, kind and key copied. A subject's state is derived from its rows by
+ * the repository, never stored. `at` is unix MILLISECONDS.
+ *
+ * The four triggers are those of `company_checks`: no UPDATE, no DELETE, no INSERT over an
+ * existing id, and an id written out by hand is at most the next one. The no-replace guard relies
+ * on `CHECK (screening_id > 0)`: for an automatic id SQLite shows a BEFORE INSERT trigger a
+ * placeholder (-1), which must never match a stored row. `screening_id` is the rowid, so the guard
+ * covers the rowid too, and no other index is unique.
+ *
+ * The two foreign keys point into the table itself, at rows that can never go away.
+ */
+const SCREENINGS_DDL = `
+  CREATE TABLE IF NOT EXISTS screenings (
+    screening_id     INTEGER PRIMARY KEY AUTOINCREMENT CHECK (screening_id > 0),
+    act              TEXT NOT NULL CHECK (act IN ('screened','decided')),
+    tenant_id        TEXT NOT NULL CHECK (tenant_id = lower(tenant_id)),
+    subject_kind     TEXT NOT NULL CHECK (subject_kind IN ('person','company_name','wallet')),
+    subject_key      TEXT NOT NULL CHECK (subject_key = lower(subject_key) AND length(subject_key) BETWEEN 1 AND 80),
+    moment           TEXT CHECK (moment IN ('door','recheck','operator','identity_check')),
+    provider         TEXT CHECK (provider IN ('opensanctions','trm','sandbox')),
+    provider_scope   TEXT,
+    result           TEXT NOT NULL CHECK (result IN ('clear','hit','cleared','confirmed')),
+    matches          TEXT,                                   -- JSON array, a hit only, at most 5 entries
+    carried_from     INTEGER REFERENCES screenings(screening_id),
+    decides          INTEGER REFERENCES screenings(screening_id),
+    reason_code      TEXT, reason TEXT, operator TEXT, operator_os_user TEXT,
+    environment      TEXT NOT NULL CHECK (environment IN ('sandbox','production')),
+    at               INTEGER NOT NULL,                       -- unix milliseconds
+    created_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK ((act = 'screened' AND result IN ('clear','hit') AND moment IS NOT NULL AND provider IS NOT NULL
+              AND decides IS NULL AND operator IS NULL AND (result = 'hit' OR (matches IS NULL AND carried_from IS NULL)))
+        OR (act = 'decided' AND result IN ('cleared','confirmed') AND decides IS NOT NULL AND reason_code IS NOT NULL
+              AND reason IS NOT NULL AND operator IS NOT NULL AND operator_os_user IS NOT NULL
+              AND moment IS NULL AND provider IS NULL AND matches IS NULL AND carried_from IS NULL))
+  );
+  CREATE INDEX IF NOT EXISTS idx_screenings_subject ON screenings(tenant_id, subject_kind, subject_key, screening_id);
+  CREATE INDEX IF NOT EXISTS idx_screenings_decides ON screenings(decides) WHERE decides IS NOT NULL;
+
+  CREATE TRIGGER IF NOT EXISTS trg_screenings_no_update
+  BEFORE UPDATE ON screenings
+  BEGIN
+    SELECT RAISE(ABORT, 'screenings is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_screenings_no_delete
+  BEFORE DELETE ON screenings
+  BEGIN
+    SELECT RAISE(ABORT, 'screenings is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_screenings_no_replace
+  BEFORE INSERT ON screenings FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM screenings WHERE screening_id = NEW.screening_id)
+  BEGIN
+    SELECT RAISE(ABORT, 'screenings is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_screenings_next_id
+  BEFORE INSERT ON screenings FOR EACH ROW
+  WHEN NEW.screening_id > (SELECT IFNULL(MAX(screening_id), 0) FROM screenings) + 1
+  BEGIN
+    SELECT RAISE(ABORT, 'screenings: ids are assigned in order');
+  END;
+`;
+
 /** Create tables if absent. Idempotent. */
 export function migrate(db: Database.Database): void {
   db.exec(`
@@ -3022,6 +3093,8 @@ export function migrate(db: Database.Database): void {
   db.exec(TREASURY_DECLARATIONS_DDL);
   // …and so do the notes of the company's pot.
   db.exec(POT_DECLARATIONS_DDL);
+  // The screenings reference only their own rows.
+  db.exec(SCREENINGS_DDL);
 
   // Founding 5 applications. Additive and independent of formation: a row is a person who asked
   // to be considered, not a company. Nothing here mints an invite or waives a filing fee. It lives

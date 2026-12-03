@@ -1,0 +1,485 @@
+import type Database from "better-sqlite3";
+
+/**
+ * THE SCREENINGS, append-only: each check of a subject is a `screened` row (a verdict, `clear` or
+ * `hit`), and each operator's decision on a hit is a `decided` row (`cleared` or `confirmed`). The
+ * table, and the guards the database itself holds (no update, no delete, no insert over an
+ * existing row, what each kind of row must carry), are `screenings` in db.ts.
+ *
+ * The repository lower-cases the account and the key on every write and every read, so one
+ * address in two spellings is one subject. It checks the SHAPE of a row before writing it, and the
+ * message names the field and the rule, never the value.
+ *
+ * What a subject's rows add up to is derived here, never stored. The rows of the moment
+ * `identity_check` are a record only: they hold nobody, are never open, and are never a subject's
+ * latest verdict (the identity record is where such a hit is decided).
+ *
+ * - A hit HOLDS while its latest decision is `confirmed` (whatever came after it), or while it is
+ *   undecided, not carried, and the latest verdict of its subject.
+ * - `not_served`: a hit of the subject holds, confirmed. `under_review`: a hit of the subject
+ *   holds, undecided. Otherwise the latest verdict counts: `pending` when there is none or it is
+ *   older than the max age, else `clear`.
+ *
+ * THE CLEARANCE CARRIES. A new hit whose every entry id is among the entries of this subject's
+ * hits whose latest decision is `cleared` is written with `carried_from`, the latest of those
+ * decisions, and holds nobody. A hit with no entry id is never carried.
+ */
+
+export type SubjectKind = "person" | "company_name" | "wallet";
+export type ScreeningMoment = "door" | "recheck" | "operator" | "identity_check";
+export type ScreeningProvider = "opensanctions" | "trm" | "sandbox";
+export type SubjectState = "clear" | "pending" | "under_review" | "not_served";
+export type TenantHold = "none" | "under_review" | "not_served";
+export type ScreeningEnvironment = "sandbox" | "production";
+
+export interface SubjectRef {
+  tenantId: string;
+  kind: SubjectKind;
+  key: string;
+}
+
+export interface ListEntry {
+  id: string;
+  score: number;
+}
+
+export interface ScreeningRow {
+  screeningId: number;
+  act: "screened" | "decided";
+  tenantId: string;
+  kind: SubjectKind;
+  key: string;
+  moment: ScreeningMoment | null;
+  provider: ScreeningProvider | null;
+  providerScope: string | null;
+  result: "clear" | "hit" | "cleared" | "confirmed";
+  /** A hit's entries; empty on every other row. */
+  matches: ListEntry[];
+  carriedFrom: number | null;
+  decides: number | null;
+  reasonCode: string | null;
+  reason: string | null;
+  operator: string | null;
+  operatorOsUser: string | null;
+  environment: ScreeningEnvironment;
+  /** Unix milliseconds. */
+  at: number;
+}
+
+/** A verdict to append. */
+export type NewScreened = SubjectRef & {
+  moment: ScreeningMoment;
+  provider: ScreeningProvider;
+  providerScope: string | null;
+  result: "clear" | "hit";
+  matches: readonly ListEntry[];
+  environment: ScreeningEnvironment;
+  at: number;
+};
+
+/** An operator's decision to append, on the hit it `decides`. */
+export interface NewDecision {
+  decides: number;
+  result: "cleared" | "confirmed";
+  reasonCode: string;
+  reason: string;
+  operator: string;
+  operatorOsUser: string;
+  at: number;
+}
+
+/** A decision the rows refuse: its message starts "refusing: ". */
+export class ScreeningDecisionRefused extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ScreeningDecisionRefused";
+  }
+}
+
+export interface ScreeningRepository {
+  /** Validates the verdict, computes `carried_from`, and appends it, in one immediate transaction. */
+  appendScreened(row: NewScreened): ScreeningRow;
+  /**
+   * Appends a decision on a hit, copying the hit's account, kind, key and deployment. Refuses
+   * (`ScreeningDecisionRefused`) a row that is not a hit, a carried hit, an identity check's hit,
+   * and the decision the hit already stands at.
+   */
+  appendDecision(row: NewDecision): ScreeningRow;
+  find(screeningId: number): ScreeningRow | undefined;
+  /** The subject's latest verdict, never an identity check's. */
+  latestScreened(ref: SubjectRef): ScreeningRow | undefined;
+  latestDecision(hitId: number): ScreeningRow | undefined;
+  /** A verdict exactly `maxAgeMs` old is still clear; one older is pending. */
+  subjectState(ref: SubjectRef, nowMs: number, maxAgeMs: number): SubjectState;
+  tenantHold(tenantId: string): TenantHold;
+  /** The hits that hold, of every account, oldest first. */
+  listOpen(): ScreeningRow[];
+  /** Every row, of one account or all, newest first. */
+  list(filter: { tenantId?: string; limit: number }): ScreeningRow[];
+  /** The accounts with a row of this deployment, in lower case, once each. */
+  tenants(environment: ScreeningEnvironment): string[];
+}
+
+interface Row {
+  screening_id: number;
+  act: ScreeningRow["act"];
+  tenant_id: string;
+  subject_kind: SubjectKind;
+  subject_key: string;
+  moment: ScreeningMoment | null;
+  provider: ScreeningProvider | null;
+  provider_scope: string | null;
+  result: ScreeningRow["result"];
+  matches: string | null;
+  carried_from: number | null;
+  decides: number | null;
+  reason_code: string | null;
+  reason: string | null;
+  operator: string | null;
+  operator_os_user: string | null;
+  environment: ScreeningEnvironment;
+  at: number;
+}
+
+/** A hit that holds, with its latest decision: `confirmed`, or null for an undecided one. */
+type HoldingRow = Row & { decision: "confirmed" | null };
+
+function toScreening(r: Row): ScreeningRow {
+  return {
+    screeningId: r.screening_id,
+    act: r.act,
+    tenantId: r.tenant_id,
+    kind: r.subject_kind,
+    key: r.subject_key,
+    moment: r.moment,
+    provider: r.provider,
+    providerScope: r.provider_scope,
+    result: r.result,
+    matches: r.matches === null ? [] : (JSON.parse(r.matches) as ListEntry[]),
+    carriedFrom: r.carried_from,
+    decides: r.decides,
+    reasonCode: r.reason_code,
+    reason: r.reason,
+    operator: r.operator,
+    operatorOsUser: r.operator_os_user,
+    environment: r.environment,
+    at: r.at,
+  };
+}
+
+const KINDS: readonly SubjectKind[] = ["person", "company_name", "wallet"];
+const MOMENTS: readonly ScreeningMoment[] = ["door", "recheck", "operator", "identity_check"];
+const PROVIDERS: readonly ScreeningProvider[] = ["opensanctions", "trm", "sandbox"];
+const ENVIRONMENTS: readonly ScreeningEnvironment[] = ["sandbox", "production"];
+
+const MAX_ENTRIES = 5;
+const MAX_ENTRY_ID_CODE_POINTS = 200;
+const MAX_KEY_CODE_POINTS = 80;
+const MAX_TEXT_CODE_POINTS = 300;
+const OPERATOR_NAME = /^[a-z0-9._-]{2,40}$/;
+/** A code from the operator's closed lists: lower-case words joined by underscores. */
+const REASON_CODE = /^[a-z][a-z0-9_]{0,39}$/;
+/** Control, format, surrogate, private-use and unassigned characters. */
+const OTHER_CHARACTER = /\p{C}/u;
+
+/** A row of a bad shape: names the field and the rule, never the value. */
+function bad(field: string, rule: string): never {
+  throw new Error(`screening: ${field} ${rule}`);
+}
+
+function refuseDecision(message: string): never {
+  throw new ScreeningDecisionRefused(`refusing: ${message}`);
+}
+
+function oneOf<T extends string>(field: string, value: unknown, allowed: readonly T[]): T {
+  if (!(allowed as readonly unknown[]).includes(value))
+    bad(field, `must be one of ${allowed.join(", ")}`);
+  return value as T;
+}
+
+/** Text of 1 to `max` code points holding no character of class `\p{C}`. */
+function text(field: string, value: unknown, max = MAX_TEXT_CODE_POINTS): string {
+  if (typeof value !== "string" || value.length === 0) bad(field, "must be non-empty text");
+  if ([...value].length > max) bad(field, `must be at most ${max} characters`);
+  if (OTHER_CHARACTER.test(value))
+    bad(field, "must not hold a control, format or other invisible character");
+  return value;
+}
+
+function millis(value: unknown): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
+    bad("at", "must be a whole number of unix milliseconds");
+  return value;
+}
+
+/** The account and the key in lower case, as they are stored and compared. */
+function subjectOf(ref: SubjectRef): {
+  tenant_id: string;
+  subject_kind: SubjectKind;
+  subject_key: string;
+} {
+  const tenantId = text("tenantId", ref.tenantId).toLowerCase();
+  const key = typeof ref.key === "string" ? ref.key.toLowerCase() : ref.key;
+  return {
+    tenant_id: tenantId,
+    subject_kind: oneOf("kind", ref.kind, KINDS),
+    subject_key: text("key", key, MAX_KEY_CODE_POINTS),
+  };
+}
+
+/** Only the id and the score of each entry, nothing else the provider said. */
+function entriesOf(result: "clear" | "hit", matches: unknown): ListEntry[] {
+  if (!Array.isArray(matches)) bad("matches", "must be a list");
+  if (result === "clear" && matches.length > 0) bad("matches", "are recorded on a hit only");
+  if (matches.length > MAX_ENTRIES) bad("matches", `must hold at most ${MAX_ENTRIES} entries`);
+  return matches.map((e: unknown) => {
+    const entry = (e ?? {}) as { id?: unknown; score?: unknown };
+    const id = entry.id;
+    if (typeof id !== "string" || id.length === 0 || [...id].length > MAX_ENTRY_ID_CODE_POINTS)
+      bad("matches", `must have entry ids of 1 to ${MAX_ENTRY_ID_CODE_POINTS} characters`);
+    if (typeof entry.score !== "number" || !Number.isFinite(entry.score))
+      bad("matches", "must have a finite number as each entry's score");
+    return { id, score: entry.score };
+  });
+}
+
+/**
+ * The hits that hold, among the hits `where` selects (`h` is the hit): confirmed, or undecided,
+ * not carried and the latest verdict of their subject. Identity checks are left out.
+ */
+function holdingHitsSql(where: string): string {
+  return `
+    WITH hits AS (
+      SELECT h.*,
+             (SELECT d.result FROM screenings d WHERE d.decides = h.screening_id
+               ORDER BY d.screening_id DESC LIMIT 1) AS decision
+        FROM screenings h
+       WHERE h.act = 'screened' AND h.result = 'hit' AND h.moment <> 'identity_check' AND ${where}
+    )
+    SELECT * FROM hits
+     WHERE decision = 'confirmed'
+        OR (decision IS NULL AND carried_from IS NULL
+            AND screening_id = (SELECT s.screening_id FROM screenings s
+                                 WHERE s.tenant_id = hits.tenant_id
+                                   AND s.subject_kind = hits.subject_kind
+                                   AND s.subject_key = hits.subject_key
+                                   AND s.act = 'screened' AND s.moment <> 'identity_check'
+                                 ORDER BY s.screening_id DESC LIMIT 1))
+     ORDER BY screening_id`;
+}
+
+/** The rows of one subject, as `subjectOf` gives it, under the table alias `a`. */
+function subjectWhere(a: string): string {
+  return `${a}.tenant_id = @tenant_id AND ${a}.subject_kind = @subject_kind AND ${a}.subject_key = @subject_key`;
+}
+
+export class SqliteScreeningRepository implements ScreeningRepository {
+  private readonly stmts;
+
+  constructor(private readonly db: Database.Database) {
+    this.stmts = {
+      insert: db.prepare(
+        `INSERT INTO screenings
+           (act, tenant_id, subject_kind, subject_key, moment, provider, provider_scope, result,
+            matches, carried_from, decides, reason_code, reason, operator, operator_os_user,
+            environment, at)
+         VALUES (@act, @tenant_id, @subject_kind, @subject_key, @moment, @provider, @provider_scope,
+                 @result, @matches, @carried_from, @decides, @reason_code, @reason, @operator,
+                 @operator_os_user, @environment, @at)
+         RETURNING *`,
+      ),
+      find: db.prepare("SELECT * FROM screenings WHERE screening_id = ?"),
+      latestScreened: db.prepare(
+        `SELECT * FROM screenings s
+          WHERE ${subjectWhere("s")} AND s.act = 'screened' AND s.moment <> 'identity_check'
+          ORDER BY s.screening_id DESC LIMIT 1`,
+      ),
+      latestDecision: db.prepare(
+        "SELECT * FROM screenings WHERE decides = ? ORDER BY screening_id DESC LIMIT 1",
+      ),
+      // The subject's hits whose latest decision is `cleared`, with that decision's id.
+      clearedHits: db.prepare(
+        `SELECT h.matches AS matches, d.screening_id AS decision_id
+           FROM screenings h
+           JOIN screenings d
+             ON d.screening_id = (SELECT MAX(x.screening_id) FROM screenings x
+                                   WHERE x.decides = h.screening_id)
+          WHERE ${subjectWhere("h")}
+            AND h.act = 'screened' AND h.result = 'hit' AND d.result = 'cleared'`,
+      ),
+      holdingOfSubject: db.prepare(holdingHitsSql(subjectWhere("h"))),
+      holdingOfTenant: db.prepare(holdingHitsSql("h.tenant_id = @tenant_id")),
+      holdingAll: db.prepare(holdingHitsSql("1")),
+      listAll: db.prepare("SELECT * FROM screenings ORDER BY screening_id DESC LIMIT ?"),
+      listOfTenant: db.prepare(
+        "SELECT * FROM screenings WHERE tenant_id = ? ORDER BY screening_id DESC LIMIT ?",
+      ),
+      tenants: db.prepare(
+        "SELECT DISTINCT tenant_id FROM screenings WHERE environment = ? ORDER BY tenant_id",
+      ),
+    };
+  }
+
+  appendScreened(row: NewScreened): ScreeningRow {
+    const subject = subjectOf(row);
+    const result = oneOf("result", row.result, ["clear", "hit"] as const);
+    const matches = entriesOf(result, row.matches);
+    const values = {
+      act: "screened",
+      ...subject,
+      moment: oneOf("moment", row.moment, MOMENTS),
+      provider: oneOf("provider", row.provider, PROVIDERS),
+      provider_scope: row.providerScope === null ? null : text("providerScope", row.providerScope),
+      result,
+      // A hit with no entry stores `[]`; a clear row stores nothing.
+      matches: result === "hit" ? JSON.stringify(matches) : null,
+      decides: null,
+      reason_code: null,
+      reason: null,
+      operator: null,
+      operator_os_user: null,
+      environment: oneOf("environment", row.environment, ENVIRONMENTS),
+      at: millis(row.at),
+    };
+    // IMMEDIATE: the write lock is held from the read of the clearances to the insert, so no
+    // decision can land between them.
+    return this.db
+      .transaction((): ScreeningRow => {
+        const carried = result === "hit" ? this.clearanceCovering(subject, matches) : null;
+        return toScreening(this.stmts.insert.get({ ...values, carried_from: carried }) as Row);
+      })
+      .immediate();
+  }
+
+  appendDecision(row: NewDecision): ScreeningRow {
+    const id = row.decides;
+    if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1)
+      bad("decides", "must be a screening id");
+    const values = {
+      result: oneOf("result", row.result, ["cleared", "confirmed"] as const),
+      reason_code:
+        typeof row.reasonCode === "string" && REASON_CODE.test(row.reasonCode)
+          ? row.reasonCode
+          : bad("reasonCode", `must match ${REASON_CODE.source}`),
+      reason: text("reason", row.reason),
+      operator:
+        typeof row.operator === "string" && OPERATOR_NAME.test(row.operator)
+          ? row.operator
+          : bad("operator", `must match ${OPERATOR_NAME.source}`),
+      operator_os_user: text("operatorOsUser", row.operatorOsUser),
+      at: millis(row.at),
+    };
+    // IMMEDIATE: the hit's latest decision is read under the write lock, so two operators typing
+    // the same decision at once write it once.
+    return this.db
+      .transaction((): ScreeningRow => {
+        const hit = this.stmts.find.get(id) as Row | undefined;
+        if (hit === undefined) refuseDecision(`there is no screening ${id}`);
+        if (hit.act !== "screened" || hit.result !== "hit")
+          refuseDecision(`screening ${id} is not a hit`);
+        if (hit.moment === "identity_check")
+          refuseDecision("this hit is decided on the identity record");
+        if (hit.carried_from !== null)
+          refuseDecision(
+            `hit ${id} holds nobody: its entries were cleared by decision ${hit.carried_from}`,
+          );
+        const latest = this.stmts.latestDecision.get(id) as Row | undefined;
+        if (latest?.result === values.result)
+          refuseDecision(`hit ${id} is already ${values.result}`);
+        const stored = this.stmts.insert.get({
+          ...values,
+          act: "decided",
+          tenant_id: hit.tenant_id,
+          subject_kind: hit.subject_kind,
+          subject_key: hit.subject_key,
+          moment: null,
+          provider: null,
+          provider_scope: null,
+          matches: null,
+          carried_from: null,
+          decides: id,
+          environment: hit.environment,
+        }) as Row;
+        return toScreening(stored);
+      })
+      .immediate();
+  }
+
+  find(screeningId: number): ScreeningRow | undefined {
+    const r = this.stmts.find.get(screeningId) as Row | undefined;
+    return r ? toScreening(r) : undefined;
+  }
+
+  latestScreened(ref: SubjectRef): ScreeningRow | undefined {
+    const r = this.stmts.latestScreened.get(subjectOf(ref)) as Row | undefined;
+    return r ? toScreening(r) : undefined;
+  }
+
+  latestDecision(hitId: number): ScreeningRow | undefined {
+    const r = this.stmts.latestDecision.get(hitId) as Row | undefined;
+    return r ? toScreening(r) : undefined;
+  }
+
+  subjectState(ref: SubjectRef, nowMs: number, maxAgeMs: number): SubjectState {
+    const subject = subjectOf(ref);
+    const hold = holdOf(this.stmts.holdingOfSubject.all(subject) as HoldingRow[]);
+    if (hold !== "none") return hold;
+    const latest = this.stmts.latestScreened.get(subject) as Row | undefined;
+    if (latest === undefined || nowMs - latest.at > maxAgeMs) return "pending";
+    return "clear";
+  }
+
+  tenantHold(tenantId: string): TenantHold {
+    const tenant = text("tenantId", tenantId).toLowerCase();
+    return holdOf(this.stmts.holdingOfTenant.all({ tenant_id: tenant }) as HoldingRow[]);
+  }
+
+  listOpen(): ScreeningRow[] {
+    return (this.stmts.holdingAll.all() as HoldingRow[]).map(toScreening);
+  }
+
+  list(filter: { tenantId?: string; limit: number }): ScreeningRow[] {
+    const limit = filter.limit;
+    if (!Number.isSafeInteger(limit) || limit < 1)
+      bad("limit", "must be a whole number of at least 1");
+    const rows =
+      filter.tenantId === undefined
+        ? this.stmts.listAll.all(limit)
+        : this.stmts.listOfTenant.all(text("tenantId", filter.tenantId).toLowerCase(), limit);
+    return (rows as Row[]).map(toScreening);
+  }
+
+  tenants(environment: ScreeningEnvironment): string[] {
+    return this.stmts.tenants
+      .pluck()
+      .all(oneOf("environment", environment, ENVIRONMENTS)) as string[];
+  }
+
+  /**
+   * Under the write lock: the latest `cleared` decision of the subject when every entry id of the
+   * new hit is among the entries of the subject's hits whose latest decision is `cleared`; else
+   * null. A hit with no entry id is never covered.
+   */
+  private clearanceCovering(
+    subject: ReturnType<typeof subjectOf>,
+    matches: readonly ListEntry[],
+  ): number | null {
+    if (matches.length === 0) return null;
+    const cleared = this.stmts.clearedHits.all(subject) as {
+      matches: string | null;
+      decision_id: number;
+    }[];
+    const covered = new Set<string>();
+    for (const c of cleared)
+      for (const e of c.matches === null ? [] : (JSON.parse(c.matches) as ListEntry[]))
+        covered.add(e.id);
+    if (!matches.every((e) => covered.has(e.id))) return null;
+    return Math.max(...cleared.map((c) => c.decision_id));
+  }
+}
+
+/** The worst hold among the hits that hold: a confirmed one, then an undecided one. */
+function holdOf(holding: readonly HoldingRow[]): TenantHold {
+  if (holding.some((h) => h.decision === "confirmed")) return "not_served";
+  return holding.length > 0 ? "under_review" : "none";
+}
