@@ -1,5 +1,11 @@
 import type Database from "better-sqlite3";
 import type { Config } from "../config/env";
+import {
+  EMAIL_DELIVER_EVERY_MS,
+  EMAIL_DELIVER_LIMIT,
+  type EmailDeps,
+  buildEmailDeps,
+} from "../email/outbox";
 import { type IdentitySessionDeps, sweepSessions } from "../identity/sessions";
 import { sweepIdentityNames } from "../identity/sweep";
 import type { Job } from "./scheduler";
@@ -19,15 +25,29 @@ import type { Job } from "./scheduler";
  * provider client and the screener the API builds. Another process cannot run it: it is named
  * for that process by `apiProcessOnlyJobs`, under the same condition.
  *
- * Later jobs join here: `email_deliver`, `waitlist_sweep`, `screening_recheck`.
+ * The email delivery, `email_deliver`, sends the outbox's due rows (src/email/outbox.ts): it exists
+ * only where the email system does (`cfg.email`, which PUBLIC_APP_URL turns on; the testnet box
+ * sets none of it), every 30 seconds, `quiet`: a run with nothing to send writes no `job_ran` line.
+ * The API process hands in the email system it built, so its routes and the job share one; an
+ * operator's command builds its own from the same configuration.
+ *
+ * Later jobs join here: `waitlist_sweep`, `screening_recheck`.
+ *
+ * The API process hands its scheduler `scheduled_job_runs`, where each job's last run is kept
+ * across restarts; `scheduler:run` runs a job from this list without it.
  */
 
 export const IDENTITY_SWEEP_EVERY_MS = 24 * 60 * 60 * 1000;
 export const IDENTITY_SESSIONS_SYNC = "identity_sessions_sync";
 
-/** What the API process hands the list: the dependencies only it builds. */
+/**
+ * What the API process hands the list: the dependencies only it builds, and the email system it
+ * built for its routes (so the routes and the job share one). Without `email`, the list builds its
+ * own from the configuration, as an operator's command does.
+ */
 export interface ScheduledJobDeps {
   identitySessions?: IdentitySessionDeps;
+  email?: EmailDeps;
 }
 
 /** A job of this deployment that runs in the API process only, as another process names it. */
@@ -43,16 +63,27 @@ export function buildScheduledJobs(
   deps: ScheduledJobDeps = {},
 ): Job[] {
   const jobs: Job[] = [];
+  const email = deps.email ?? buildEmailDeps(db, cfg);
   if (cfg.pii)
     jobs.push({
       name: "identity_sweep",
       everyMs: IDENTITY_SWEEP_EVERY_MS,
       // The retention rules' erasure, as `identity:sweep --yes` runs it; it writes its own
-      // `identity_names_erased` line, and its counts per rule ride on `job_ran`.
+      // `identity_names_erased` line, and its counts per rule ride on `job_ran`. Loud, not
+      // `quiet`: its daily line, zero counts included, is the trace that the sweep ran.
       run: async (nowMs) => {
         const swept = sweepIdentityNames(db, cfg, { yes: true, nowMs });
         return { count: swept.count, ...swept.rules };
       },
+    });
+  if (email)
+    jobs.push({
+      name: "email_deliver",
+      everyMs: EMAIL_DELIVER_EVERY_MS,
+      quiet: true,
+      // At most 20 rows, one at a time, none taken after 45 seconds or once the scheduler stops.
+      run: (nowMs, signal) =>
+        email.outbox.deliverDue(email.sender, nowMs, EMAIL_DELIVER_LIMIT, { signal }),
     });
   const sessions = deps.identitySessions;
   if (sessions !== undefined && cfg.stripeIdentity)

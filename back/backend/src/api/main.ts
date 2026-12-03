@@ -55,6 +55,7 @@ import {
   legalBodyEnvironment,
   loadConfig,
 } from "../config/env";
+import { buildEmailDeps } from "../email/outbox";
 import { resolveFormationDeployment } from "../formation";
 import { createCompany } from "../formation/company";
 import { newChainHeadCache } from "../formation/payment";
@@ -125,6 +126,7 @@ import { SqliteLinkCodeStore } from "../persistence/linkCodeStore";
 import { SqliteOaAnchorRepository } from "../persistence/oaAnchorRepository";
 import { SqlitePasskeyStore } from "../persistence/passkeyStore";
 import { SqlitePaymentIdempotencyStore } from "../persistence/paymentIdempotencyStore";
+import { SqliteScheduledJobRunRepository } from "../persistence/scheduledJobRunRepository";
 import { SqliteStatementReadRepository } from "../persistence/statementReadRepository";
 import { SqliteTenantFirstSeenRepository } from "../persistence/tenantFirstSeenRepository";
 import {
@@ -567,6 +569,18 @@ async function main() {
   );
   const identityLine = identityCheckBootLine(cfg);
   if (identityLine) console.warn(identityLine);
+  // The email system: built only where `cfg.email` is, which is only where PUBLIC_APP_URL is set.
+  // The testnet box sets none of the email settings, so it builds no sender, no outbox and no
+  // delivery job, and sends nothing. Every email is enqueued to the outbox and sent by the
+  // scheduler's `email_deliver` job, handed this same one below. The console sender writes one ops
+  // line per email (never the address; the text body only with EMAIL_CONSOLE_SHOW_BODY, which
+  // the provider sender refuses) and sends nothing; the provider sender sends. On mainnet the
+  // sender is written out, so the console one there is never an accident.
+  const email = buildEmailDeps(db, cfg);
+  if (email)
+    console.warn(
+      `⚠ Email ENABLED (sender ${email.sender.kind}, website ${email.publicAppUrl}${email.marketingSegmentId ? ", marketing segment set" : ", no marketing segment: contact writes are skipped"}${cfg.email?.provider === "console" && cfg.email.consoleShowBody ? ", the console sender PRINTS each text body (EMAIL_CONSOLE_SHOW_BODY)" : ""})`,
+    );
   // A customer company door needs a verified human behind the guardian. On testnet nothing else
   // stops the doors being mounted with no World block, and then every one of them refuses.
   if (cfg.legalBodyFactory && !cfg.world && legalBodyEnvironment(cfg) === "sandbox")
@@ -1109,13 +1123,17 @@ async function main() {
   /**
    * THE IN-PROCESS SCHEDULER (src/scheduler): named periodic jobs, run inside this process so the
    * box needs no cron line. Built only when the deployment registers at least one job: the
-   * identity sweep where the PII key is set, and the identity check's session sync where the
-   * Stripe block is set, with the session service built above. A box with neither, as the testnet
-   * box today, starts none; once its environment gains the Stripe block (and so the PII key), it
-   * starts both.
+   * identity sweep where the PII key is set, the identity check's session sync where the Stripe
+   * block is set (with the session service built above), and the email delivery where the email
+   * system is (handed the one built above). A box with none of them, as the testnet box today,
+   * starts none. Each job's last run is kept in `scheduled_job_runs`, so the count of failures in
+   * a row survives a restart.
    */
-  const scheduledJobs = buildScheduledJobs(db, cfg, { identitySessions: identityCheck });
-  const scheduler = scheduledJobs.length > 0 ? new Scheduler({}) : undefined;
+  const scheduledJobs = buildScheduledJobs(db, cfg, { identitySessions: identityCheck, email });
+  const scheduler =
+    scheduledJobs.length > 0
+      ? new Scheduler({ runs: new SqliteScheduledJobRunRepository(db) })
+      : undefined;
   for (const job of scheduledJobs) scheduler?.register(job);
 
   const jobDeps = buildJobDeps(cfg, db, repo, docStore, circleApi);
@@ -1503,6 +1521,7 @@ async function main() {
     ens,
     worldId,
     identity,
+    email,
     // The automatic identity check and its webhook, where the Stripe block is set: the check's
     // record is `identity` above, and the two name one environment (the app's build refuses two).
     identityCheck,
