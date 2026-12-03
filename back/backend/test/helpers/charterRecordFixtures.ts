@@ -115,12 +115,13 @@ export function octoberBody(
   return { row, built };
 }
 
-/** The block's dependencies over the stores: their legal bodies, grants and documents, and the
- *  first publications in the same database. */
+/** The block's dependencies over the stores: their legal bodies, grants, grants' changes and
+ *  documents, and the first publications in the same database. */
 export function recordDeps(s: LegalBodyStores): CharterRecordDeps {
   return {
     bodies: s.repo,
     grants: s.grants,
+    grantChanges: s.grantChanges,
     publications: new SqliteCharterPublicationRepository(s.db),
     docStore: s.docStore,
   };

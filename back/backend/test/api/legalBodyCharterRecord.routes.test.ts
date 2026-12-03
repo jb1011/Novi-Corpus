@@ -20,6 +20,7 @@ import {
   type CharterRecordDeps,
   charterOfStatement,
 } from "../../src/legalBody/charterRecord";
+import { type Grant, type GrantChoices, buildGrant } from "../../src/legalBody/grant";
 import type { LegalBodyPotDeps } from "../../src/legalBody/pot";
 import {
   LEGAL_BODY_STATEMENT_TYPES,
@@ -32,9 +33,12 @@ import {
 import { statementForAgent } from "../../src/legalBody/statements";
 import type { LegalBodyResolution } from "../../src/payments/legalBody";
 import { SqliteLegalBodyPotRepository } from "../../src/persistence/legalBodyPotRepository";
+import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import type { EntityRecord } from "../../src/types";
 import { charterBody, octoberBody, recordDeps } from "../helpers/charterRecordFixtures";
-import { CHAIN_ID } from "../helpers/customerCompanyFixtures";
+import { ANVIL_ACCOUNT_2, CHAIN_ID } from "../helpers/customerCompanyFixtures";
+import { signedChange } from "../helpers/grantChangeFixtures";
+import { A } from "../helpers/grantFixtures";
 import {
   CLOCK_MS,
   CLOCK_S,
@@ -190,13 +194,13 @@ const signerOf = (signed: SignedStatementJson): Promise<Address> =>
   });
 
 describe("by agent", () => {
-  test("a published Charter: the block after pot, the one the record gives at the same clock; the memo replays the answer, and one publication is written", async () => {
+  test("a published Charter: the block after pot, the one the record gives at the same clock; the memo replays the answer, no-store both times, and one publication is written", async () => {
     const { row } = linkedCharterBody();
     const record = recordDeps(s);
     const app = makeApp({ record });
     const res = await byAgent(app);
     expect(res.status).toBe(200);
-    expect(res.headers.get("cache-control")).toBe(FRESH);
+    expect(res.headers.get("cache-control")).toBe(NO_STORE);
     const body = await res.json();
     expect(Object.keys(body).slice(-4)).toEqual(["statement", "treasury", "pot", "charter"]);
     expect(body.charter.status).toBe("published");
@@ -206,7 +210,7 @@ describe("by agent", () => {
     const direct = await statementForAgent(statementDeps(s, chain), "42");
     if (direct.kind !== "statement") throw new Error(`expected a statement, got ${direct.kind}`);
     expect(body.charter).toEqual(
-      charterOfStatement(recordDeps(s), direct, { textUrl: TEXT_URL }).block,
+      (await charterOfStatement(recordDeps(s), direct, { textUrl: TEXT_URL })).block,
     );
 
     // Within the memo's window the answer is replayed as it was, the block with it: the record
@@ -215,7 +219,7 @@ describe("by agent", () => {
     const find = vi.spyOn(record.publications, "find");
     clock += 14_999;
     const again = await byAgent(app);
-    expect(again.headers.get("cache-control")).toBe(FRESH);
+    expect(again.headers.get("cache-control")).toBe(NO_STORE);
     expect(await again.json()).toEqual(body);
     expect(publishOnce).not.toHaveBeenCalled();
     expect(find).not.toHaveBeenCalled();
@@ -290,7 +294,7 @@ describe("by address", () => {
     const agent = await (await byAgent(app)).json();
     const res = await byAddress(app, OWNER);
     expect(res.status).toBe(200);
-    expect(res.headers.get("cache-control")).toBe(FRESH);
+    expect(res.headers.get("cache-control")).toBe(NO_STORE);
     const body = await res.json();
     expect(body).toMatchObject({ address: OWNER, legalBody: true, agentId: "42" });
     expect(Object.keys(body).slice(-4)).toEqual(["statement", "treasury", "pot", "charter"]);
@@ -325,21 +329,241 @@ describe("by address", () => {
   });
 });
 
-test("the signed statement with the record wired is the one an app without it signs at the same clock", async () => {
-  linkedCharterBody();
+test("the signed statement with the record wired is the one an app without it signs at the same clock, before and after the Guardian narrows the grant", async () => {
+  const { row, grant } = linkedCharterBody();
   const lookups: [string, (app: App) => Promise<Response>][] = [
     ["by agent", (app) => byAgent(app)],
     ["by address", (app) => byAddress(app, OWNER)],
   ];
+  const compare = async (version: number) => {
+    for (const [name, lookup] of lookups) {
+      const withRecord = await (await lookup(makeApp())).json();
+      const without = await (await lookup(makeApp({ record: false }))).json();
+      expect(withRecord.charter?.status, name).toBe("published");
+      expect(withRecord.charter.grants[0].version, name).toBe(version);
+      expect(without, name).not.toHaveProperty("charter");
+      expect(withRecord.statement, name).toEqual(without.statement);
+      expect(await signerOf(withRecord.statement), name).toBe(TEST_ATTESTOR.address);
+      expect(await signerOf(without.statement), name).toBe(TEST_ATTESTOR.address);
+    }
+  };
+  await compare(1);
+  await changeOf(row, grant, at(Y, 2), CLOCK_S - 60);
+  await compare(2);
+});
+
+/** Grant A narrowed: only counterparties with an active legal body. */
+const Y: GrantChoices = { ...A, counterparties: "active_legal_body" };
+const at = (choices: GrantChoices, version: number) => buildGrant(choices, { number: 1, version });
+
+/** The Guardian's change of `from`, the latest version, into `to` (a revocation for null), signed
+ *  with the Guardian's key (anvil's account 2, the tenant here) and written at `changedAt` (unix
+ *  seconds), through the repository as the acting doors write one. */
+const changeOf = (row: LegalBodyRecord, from: Grant, to: Grant | null, changedAt: number) =>
+  signedChange(s.grantChanges, row, from, to, {
+    signer: ANVIL_ACCOUNT_2,
+    issuedAt: changedAt - 10,
+    changedAt,
+  });
+
+describe("at once: a change of the grant shows from the second it is written", () => {
+  const lookups: [string, (app: App) => Promise<Response>][] = [
+    ["by agent", (app) => byAgent(app)],
+    ["by the agent's wallet", (app) => byAddress(app, OWNER)],
+  ];
   for (const [name, lookup] of lookups) {
-    const withRecord = await (await lookup(makeApp())).json();
-    const without = await (await lookup(makeApp({ record: false }))).json();
-    expect(withRecord.charter?.status, name).toBe("published");
-    expect(without, name).not.toHaveProperty("charter");
-    expect(withRecord.statement, name).toEqual(without.statement);
-    expect(await signerOf(withRecord.statement), name).toBe(TEST_ATTESTOR.address);
-    expect(await signerOf(without.statement), name).toBe(TEST_ATTESTOR.address);
+    test(`${name}: an answer memoised, then a narrowing, then the next read within the same 15 seconds shows version 2; an answer made after the change is replayed`, async () => {
+      const { row, grant } = linkedCharterBody();
+      const app = makeApp();
+      const first = await lookup(app);
+      expect(first.headers.get("cache-control")).toBe(NO_STORE);
+      expect((await first.json()).charter.grants[0]).toMatchObject({ version: 1, history: [] });
+      // The chain reads one answer makes: one by agent, two by address (the candidates, then the
+      // statement).
+      const reads = chain.snapshots.length;
+
+      // The Guardian narrows the grant a second later.
+      clock += 1_000;
+      await changeOf(row, grant, at(Y, 2), CLOCK_S + 1);
+      // Two seconds after the first answer: inside the memo's window, and the answer is made again.
+      clock += 1_000;
+      const next = await lookup(app);
+      expect(next.status).toBe(200);
+      expect(next.headers.get("cache-control")).toBe(NO_STORE);
+      const body = await next.json();
+      expect(body.charter.grants[0]).toMatchObject({
+        version: 2,
+        choices: Y,
+        publishedAt: CLOCK_S + 1,
+        history: [{ version: 1, until: CLOCK_S + 1 }],
+        change: { kind: "narrowed", at: CLOCK_S + 1 },
+        versionNote: CHARTER_RECORD_NOTES.narrowed,
+      });
+      expect(chain.snapshots).toHaveLength(2 * reads);
+
+      // That answer was made in a later second than the change: it is replayed, no-store.
+      clock += 1_000;
+      const replay = await lookup(app);
+      expect(replay.headers.get("cache-control")).toBe(NO_STORE);
+      expect(await replay.json()).toEqual(body);
+      expect(chain.snapshots).toHaveLength(2 * reads);
+    });
+
+    test(`${name}: a revocation written in the second the answer was memoised: the next read, half a second later, is made again and reads revoked`, async () => {
+      const { row, grant } = linkedCharterBody();
+      const app = makeApp();
+      expect((await (await lookup(app)).json()).charter.grants[0].state).toBe("in_force");
+      // The chain reads one answer makes.
+      const reads = chain.snapshots.length;
+
+      await changeOf(row, grant, null, CLOCK_S);
+      clock += 500;
+      const next = await (await lookup(app)).json();
+      expect(next.charter.grants[0]).toMatchObject({
+        state: "revoked",
+        stateNote: CHARTER_RECORD_NOTES.revoked,
+        revokedAt: CLOCK_S,
+      });
+      expect(chain.snapshots).toHaveLength(2 * reads);
+    });
+
+    test(`${name}: a revocation written while the first answer is made, after its lineage is read, in the second the answer began: that answer reads in_force, and the next read, inside the memo's 15 seconds, is made again and reads revoked`, async () => {
+      const { row, grant } = linkedCharterBody();
+      const record = recordDeps(s);
+      // The revocation, signed before the lookup with the current second as its time; its write is
+      // kept as a function.
+      let writeRevocation: (() => void) | undefined;
+      await signedChange(
+        {
+          narrow: () => {
+            throw new Error("not a narrowing");
+          },
+          revoke: (bodyId, act) => {
+            writeRevocation = () => {
+              s.grantChanges.revoke(bodyId, act);
+            };
+            return undefined as never;
+          },
+        },
+        row,
+        grant,
+        null,
+        { signer: ANVIL_ACCOUNT_2, issuedAt: CLOCK_S - 10, changedAt: CLOCK_S },
+      );
+      // The record's first publication is written after the lineage is read and before the answer
+      // is memoised. On the first lookup only, the revocation is written there, and the clock then
+      // moves one second on.
+      const publishOnce = record.publications.publishOnce.bind(record.publications);
+      vi.spyOn(record.publications, "publishOnce").mockImplementation((legalBodyId, hash, asOf) => {
+        const published = publishOnce(legalBodyId, hash, asOf);
+        if (writeRevocation !== undefined) {
+          writeRevocation();
+          writeRevocation = undefined;
+          clock += 1_000;
+        }
+        return published;
+      });
+      const app = makeApp({ record });
+
+      const first = await (await lookup(app)).json();
+      expect(first.charter.grants[0].state).toBe("in_force");
+      expect(s.grantChanges.latestChangedAt(row.legalBodyId)).toBe(CLOCK_S);
+      expect(clock).toBe(CLOCK_MS + 1_000);
+      // The chain reads one answer makes.
+      const reads = chain.snapshots.length;
+
+      // The answer's second was read before it read anything, so it is the change's second: the
+      // next read is made again, not replayed.
+      const next = await (await lookup(app)).json();
+      expect(next.charter.grants[0]).toMatchObject({
+        state: "revoked",
+        stateNote: CHARTER_RECORD_NOTES.revoked,
+        revokedAt: CLOCK_S,
+      });
+      expect(chain.snapshots).toHaveLength(2 * reads);
+    });
+
+    test(`${name}: without a change the memo still replays, and a change of another body leaves it be`, async () => {
+      linkedCharterBody();
+      // Another Charter body, of agent 43, whose Guardian narrows its grant.
+      const other = charterBody(s, checkedCompany(), { agentId: "43" });
+      chain.link(other.row, { wallet: getAddress("0x00000000000000000000000000000000000a0043") });
+      const app = makeApp();
+      const body = await (await lookup(app)).json();
+      const reads = chain.snapshots.length;
+
+      clock += 5_000;
+      await changeOf(other.row, other.grant, at(Y, 2), CLOCK_S + 5);
+      clock += 9_999;
+      const hit = await lookup(app);
+      expect(hit.headers.get("cache-control")).toBe(NO_STORE);
+      expect(await hit.json()).toEqual(body);
+      expect(chain.snapshots).toHaveLength(reads);
+    });
   }
+
+  test("a database read of the last change that fails on a memo hit: the route's 503, no-store, one ops line naming the error", async () => {
+    linkedCharterBody();
+    const record = recordDeps(s);
+    const app = makeApp({ record });
+    for (const lookup of [(a: App) => byAgent(a), (a: App) => byAddress(a, OWNER)]) {
+      expect((await lookup(app)).status).toBe(200);
+      vi.spyOn(record.grantChanges, "latestChangedAt").mockImplementationOnce(() => {
+        throw Object.assign(new Error("SQLITE_BUSY: database is locked"), { name: "SqliteError" });
+      });
+      const res = await lookup(app);
+      expect(res.status).toBe(503);
+      expect(res.headers.get("cache-control")).toBe(NO_STORE);
+      expect(await res.json()).toEqual(UNAVAILABLE);
+    }
+    expect(opsLines("legal_body_statement_db_failed")).toEqual([
+      { errorName: "SqliteError" },
+      { errorName: "SqliteError" },
+    ]);
+    expect(printed.join("\n")).not.toContain("database is locked");
+  });
+});
+
+describe("the cache headers: no-store beside a Charter the record speaks of, public for 15 seconds beside none", () => {
+  const cases: { status: string; setUp: () => void; header: string }[] = [
+    { status: "published", setUp: () => void linkedCharterBody(), header: NO_STORE },
+    {
+      status: "not_published",
+      setUp: () => chain.link(charterBody(s, readyCompany(s)).row),
+      header: NO_STORE,
+    },
+    {
+      status: "unavailable",
+      setUp: () => chain.link(charterBody(s, checkedCompany(), { storedGrant: null }).row),
+      header: NO_STORE,
+    },
+    {
+      status: "no_charter",
+      setUp: () => chain.link(octoberBody(s, checkedCompany()).row),
+      header: FRESH,
+    },
+  ];
+  const lookups: [string, (app: App) => Promise<Response>][] = [
+    ["by agent", (app) => byAgent(app)],
+    ["by the agent's wallet", (app) => byAddress(app, OWNER)],
+  ];
+  for (const c of cases)
+    for (const [name, lookup] of lookups)
+      test(`${name}, ${c.status}: ${c.header} on the answer and on its replay`, async () => {
+        c.setUp();
+        const app = makeApp();
+        const res = await lookup(app);
+        expect(res.status).toBe(200);
+        const body = await res.json();
+        expect(body.charter.status).toBe(c.status);
+        expect(res.headers.get("cache-control")).toBe(c.header);
+        const reads = chain.snapshots.length;
+        clock += 14_999;
+        const hit = await lookup(app);
+        expect(hit.headers.get("cache-control")).toBe(c.header);
+        expect(await hit.json()).toEqual(body);
+        expect(chain.snapshots).toHaveLength(reads);
+      });
 });
 
 describe("a publications repository that throws", () => {
@@ -370,7 +594,7 @@ describe("a publications repository that throws", () => {
       // Never memoised: the next request reads again, and the repository works.
       const next = await lookup(app);
       expect(next.status).toBe(200);
-      expect(next.headers.get("cache-control")).toBe(FRESH);
+      expect(next.headers.get("cache-control")).toBe(NO_STORE);
       expect((await next.json()).charter.status).toBe("published");
       expect(publications()).toHaveLength(1);
     });
@@ -446,7 +670,7 @@ describe("the company's pot beside the Charter", () => {
     const app = makeApp({ pot: pot() });
     const res = await byAddress(app, POT);
     expect(res.status).toBe(200);
-    expect(res.headers.get("cache-control")).toBe(FRESH);
+    expect(res.headers.get("cache-control")).toBe(NO_STORE);
     const body = await res.json();
     expect(body).toMatchObject({
       address: POT,

@@ -17,6 +17,7 @@ import { readJson } from "../../src/api/errors";
 import { type WorldIdDeps, assertRealHuman } from "../../src/api/routes/worldId";
 import { ApiError } from "../../src/errors";
 import type { LinkRefusalCode } from "../../src/legalBody/checkLink";
+import { GRANT_VERSIONS_MAX } from "../../src/legalBody/grantChangeDoors";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import type { GuardianVerification } from "../../src/persistence/worldStore";
 import { ANVIL_ACCOUNT_2 } from "../helpers/customerCompanyFixtures";
@@ -30,6 +31,8 @@ const ANSWERING_MODULES = [
   "legalBody/orderGrant.ts",
   "legalBody/grantDoors.ts",
   "legalBody/adoption.ts",
+  "legalBody/grantChange.ts",
+  "legalBody/grantChangeDoors.ts",
   "legalBody/linkDoor.ts",
   "legalBody/create.ts",
   "legalBody/resolver.ts",
@@ -81,6 +84,8 @@ const NAMED_CODES = [
   "agreement_not_adopted",
   "adoption_stale",
   "adoption_not_valid",
+  "grant_change_not_valid",
+  "grant_change_expired",
   "agreement_unreadable",
   "other_deployment",
   "chain_unavailable",
@@ -101,6 +106,15 @@ const NAMED_CODES = [
   "grant_ends_too_soon",
   "link_outlasts_grant",
   "grant_unreadable",
+  "grant_revoked",
+  "grant_none",
+  "legal_body_not_created",
+  "grant_ended",
+  "grant_versions_exhausted",
+  "grant_change_allows_nothing",
+  "grant_change_same",
+  "grant_change_not_narrower",
+  "grant_changed_meanwhile",
   "declaration_outdated",
   "pot_not_offered",
   "pot_invalid",
@@ -276,6 +290,11 @@ describe("what the sentences say", () => {
     expect(LEGAL_BODY_SENTENCES.pot_take_bad_payee).toBe(
       "A take cannot pay the pot itself, the token's own contract or the allowance feature's contract. Nothing was prepared.",
     );
+    // Answered by the pot's note door for a NEW pot only (a pot the body declared before is
+    // answered as before), and by the four doors that narrow or revoke a grant: true at each.
+    expect(LEGAL_BODY_SENTENCES.grant_revoked).toBe(
+      "The Guardian revoked this legal body's grant: a revoked grant takes no further change, and no new pot is noted under it. Nothing was written.",
+    );
     const pot = [
       "pot_not_offered",
       "pot_invalid",
@@ -283,6 +302,7 @@ describe("what the sentences say", () => {
       "pot_chain_unsupported",
       "ceiling_above_grant",
       "grant_allows_no_spending",
+      "grant_revoked",
       "pot_address_mismatch",
       "pot_exists",
       "pot_taken",
@@ -308,6 +328,56 @@ describe("what the sentences say", () => {
     for (const code of ["ceiling_above_grant", "grant_allows_no_spending"])
       expect(LEGAL_BODY_SENTENCES[code], code).toContain("in each thirty-day period");
     expect(LEGAL_BODY_SENTENCES.pot_take_over_ceiling).toContain("the current thirty-day period");
+  });
+
+  test("the sentences of the doors that narrow or revoke a grant: each answered before anything is written, none wider than what the door does", () => {
+    expect(LEGAL_BODY_SENTENCES.grant_none).toBe(
+      "This order's agreement sets out no grant, so there is none to narrow or revoke.",
+    );
+    expect(LEGAL_BODY_SENTENCES.legal_body_not_created).toBe(
+      "This order's legal body has not been created, so there is no grant in force to narrow or revoke. A draft's grant is changed by abandoning it and placing a new order.",
+    );
+    expect(LEGAL_BODY_SENTENCES.grant_ended).toBe(
+      "The last day of this grant has passed, so it can no longer be narrowed. It can still be revoked.",
+    );
+    expect(LEGAL_BODY_SENTENCES.grant_versions_exhausted).toBe(
+      "This grant has reached the 50 versions this record keeps for one grant, so it can no longer be narrowed. It can still be revoked.",
+    );
+    // The figure in the sentence is the doors' limit.
+    expect(LEGAL_BODY_SENTENCES.grant_versions_exhausted).toContain(
+      `reached the ${GRANT_VERSIONS_MAX} versions`,
+    );
+    expect(LEGAL_BODY_SENTENCES.grant_change_allows_nothing).toBe(
+      "A narrowed grant must still allow at least one act. To allow nothing, revoke the grant.",
+    );
+    expect(LEGAL_BODY_SENTENCES.grant_change_same).toBe(
+      "These choices are the grant as it stands: a narrowing changes at least one line of it.",
+    );
+    expect(LEGAL_BODY_SENTENCES.grant_change_not_narrower).toBe(
+      "This change is not a narrowing: each line named in the details would allow more than the grant as it stands, and a change that widens any line is not taken.",
+    );
+    expect(LEGAL_BODY_SENTENCES.grant_changed_meanwhile).toBe(
+      "The grant changed after this message was served: ask for a new message and sign that.",
+    );
+    // The order door, the preview and the two narrowing doors: no word of an order.
+    expect(LEGAL_BODY_SENTENCES.grant_not_valid).toBe(
+      "The grant is not valid: each field named in the details breaks the rule given beside it. Nothing was written.",
+    );
+    for (const code of [
+      "grant_none",
+      "legal_body_not_created",
+      "grant_ended",
+      "grant_versions_exhausted",
+      "grant_change_allows_nothing",
+      "grant_change_same",
+      "grant_change_not_narrower",
+      "grant_changed_meanwhile",
+      "grant_revoked",
+      "grant_not_valid",
+    ])
+      expect(LEGAL_BODY_SENTENCES[code], code).not.toMatch(
+        /manager|enforced|guarantee|our agents|\bLLC\b|\u2014/i,
+      );
   });
 
   test("a sentence that can be followed by order_lapsed sends nobody back to the order it ends", () => {

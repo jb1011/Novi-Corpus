@@ -69,13 +69,37 @@ any kind (a locked DB, a file replaced by a restore or a litestream recovery) lo
 
 Discord: server → **Edit Channel → Integrations → Webhooks → New Webhook → Copy URL**.
 Slack: **Incoming Webhooks** app → **Add New Webhook to Workspace** → copy URL.
-Put it in `ALERT_WEBHOOK_URL` and restart. The POST body carries `severity/rule/subject/detail/ts`
-plus `content` (Discord) and `text` (Slack), so one URL works for either.
+Put it in `ALERT_WEBHOOK_URL` and restart. The POST body carries
+`severity/rule/subject/detail/ts/dedupKey/attempt` plus `content` (Discord) and `text` (Slack), so
+one URL works for either.
 
 **The webhook URL is a bearer credential** — anyone holding it can post to the channel. It is
 redacted from `redact()` and never logged. `chmod 600 .env`.
 
 Only `WARN` and `CRITICAL` are posted. `INFO` is recorded and logged only.
+
+**The channel down.** A post the channel does not take (a timeout, any status that is not 2xx, a
+429 included) is not lost. The alert waits in `monitor.db` and is posted again:
+
+- **When:** after 30 seconds, then 1, 2 and 4 minutes, then every 5 minutes.
+- **How many:** at most 5 waiting alerts a tick, oldest first. A tick stops at the first post that
+  fails, so a dead channel costs one timeout a tick, and a recovered one gets the backlog a few at
+  a time.
+- **What it says:** a late post's text ends with `(posted late: attempt N, alert of <time>)`.
+- **Duplicates:** a page can repeat, for two reasons. A post that timed out may have arrived, and
+  a post the channel took whose mark could not be written is posted once more after a restart.
+  Two pages are safe; a lost one is not.
+- **The cap:** after 1,000 failed posts (about 3.5 days), one `webhook_gave_up` line, and that
+  alert is not posted again.
+- **The heartbeat** (below) starts failing once an alert has failed five posts, about 8 minutes,
+  and Healthchecks emails about 10 minutes after that: a dead webhook becomes an email some 18
+  minutes after the first refused post. It keeps failing for 24 hours after an alert is given up
+  on, so the cap is not read as a recovery.
+- **The store down:** an alert that can be neither recorded nor posted is kept in memory (at most
+  100, the oldest dropped with `alert_delivery_dropped`) and posted by the same rounds, until a
+  restart.
+- Alerts recorded before this delivery existed are never posted again, including posts that failed
+  before it.
 
 After a restart, `journalctl -u legalbody-monitor -n 20 | grep monitor_start` shows
 `"webhook":"configured"`. Post one test message to the URL with `curl` and see it land.
@@ -87,16 +111,45 @@ Two rules once the webhook is on:
   treated as a ceremony grant and `controller_grant_ttl_exceeded` re-pages every TTL until that
   build ships.
 - **Ceremony days page.** Planned CRITICALs (wallet binds, role grants, pins) still post. Say so in
-  the channel before you start. After a burst, read the `alerts` table in `monitor.db`, not the
-  channel: a post the chat service rate-limits is logged as `webhook_rejected` and not retried,
-  while the alert itself stays in the database.
+  the channel before you start. A post the chat service rate-limits is logged as
+  `webhook_rejected` and posted again later ("The channel down" above), so a burst reaches the
+  channel late rather than not at all; the `alerts` table in `monitor.db` has them all at once.
+
+#### The API's CRITICAL lines
+
+The API posts its own CRITICAL ops lines to the same `ALERT_WEBHOOK_URL`: the identity check, the
+person search, the scheduler's `job_failed`, the email system, formation. Each post is in the
+monitor's shape, marked `api testnet` or `api mainnet` as its subject.
+
+- **What it carries:** the event name and, from the line, only ids, codes and counts
+  (`sessionId`, `emailId`, `kind`, `op`, `status`, `code`, `field`, `consecutive`,
+  `consecutiveSkips`, `attempts`, `hours`, `ageHours`, and the job's `name` on `job_failed` and
+  `job_skipped`). Never an error text, a tenant or anything about a person. **The journal stays
+  the record:** read the full line with `journalctl -u legalbody-api | grep <event>`.
+- **A standing condition** (a session waiting for an operator, a job failing at every run) posts
+  once, then at most once an hour, with `repeats`: how many were held back. A restart forgets it,
+  so it posts once more after a restart.
+- **Bounded:** posts are 2 seconds apart and at most 50 wait; the rest are counted in one
+  `alerts_not_posted { count }` post.
+- **The channel down:** a post that fails is tried once more after 30 seconds, then dropped with
+  one `alert_post_failed { rule, status }` warning in the API's journal (not posted). The next
+  occurrence posts again.
+- **The switch:** `ALERT_API_CRITICAL=false` stops the API's posts and leaves the monitor's. The
+  boot line says which, `on` or `off`:
+  `journalctl -u legalbody-api --since '7 days ago' | grep 'CRITICAL lines to the alert channel' | tail -1`.
+- **Before the first deploy with it:** count a week of the API's CRITICAL lines, to know what the
+  channel will see: `journalctl -u legalbody-api --since '7 days ago' | grep -c '"severity":"CRITICAL"'`
+  (and without `-c`, by event, to see which repeat).
+- **Not covered:** an API that is down or crash-looping posts nothing. The dead-man's switch below
+  is what sees it.
 
 ### Config
 
 | Var | Default | Notes |
 |---|---|---|
 | `CONTROLLER_ADDRESS` | — | **Required.** Refuses to start without it. |
-| `ALERT_WEBHOOK_URL` | none | Discord/Slack. Secret. |
+| `ALERT_WEBHOOK_URL` | none | Discord/Slack. Secret. The API posts its CRITICAL lines to it too. |
+| `ALERT_API_CRITICAL` | true | `false` stops the API's posts; the monitor's are unchanged. |
 | `MONITOR_POLL_SEC` | 30 | Poll interval. |
 | `MONITOR_GRANT_TTL_MIN` | 15 | How long a break-glass grant may stand before paging. |
 | `MONITOR_LOOKBACK_BLOCKS` | 5000 | Cold-start window only (never genesis). |
@@ -112,19 +165,19 @@ Severity: **INFO** = recorded, never paged · **WARN** = look today · **CRITICA
 
 | Rule | Severity | Fires on |
 |---|---|---|
-| `controller_role_granted` | WARN, **CRITICAL** if WILDCARD or a role outside the 7 standing selectors | controller `RoleGranted` |
+| `controller_role_granted` | WARN, **CRITICAL** if WILDCARD or a role outside the 7 standing selectors; INFO for the first admin and the executor's standing grants in the controller's creation transaction (below) | controller `RoleGranted` |
 | `controller_grant_ttl_exceeded` | CRITICAL, re-pages every TTL | a grant still open after `MONITOR_GRANT_TTL_MIN` |
 | `controller_role_revoked` | INFO | controller `RoleRevoked` (closes the TTL row) |
 | `controller_admin_transfer_scheduled` | CRITICAL | `DefaultAdminTransferScheduled` |
 | `controller_admin_transfer_canceled` | CRITICAL | `DefaultAdminTransferCanceled` |
 | `controller_admin_delay_change_scheduled` | CRITICAL | `DefaultAdminDelayChangeScheduled` |
 | `controller_admin_delay_change_canceled` | CRITICAL | `DefaultAdminDelayChangeCanceled` |
-| `controller_default_admin_granted` | CRITICAL | `DEFAULT_ADMIN_ROLE` granted = handover COMPLETED |
-| `controller_bound_target_set` | CRITICAL | `BoundTargetSet` (a selector pin changed or unpinned; the detail names the selector when the executor holds it) |
+| `controller_default_admin_granted` | CRITICAL; INFO for the first admin in the controller's creation transaction (below) | `DEFAULT_ADMIN_ROLE` granted = handover COMPLETED |
+| `controller_bound_target_set` | CRITICAL; INFO for a pin, never an unpin, in the controller's creation transaction (below) | `BoundTargetSet` (a selector pin changed or unpinned; the detail names the selector when the executor holds it) |
 | `controller_relayed` | INFO | `Relayed` — audit trail only, never paged |
 | `beacon_upgraded` | CRITICAL | `Upgraded` on any watched beacon |
 | `factory_ownership_transfer_started` | CRITICAL | `OwnershipTransferStarted` on any watched factory, legal-body factories included |
-| `factory_ownership_transferred` | CRITICAL | `OwnershipTransferred` on any watched factory, legal-body factories included |
+| `factory_ownership_transferred` | CRITICAL; INFO when the zero address hands the factory to `CONTROLLER_ADDRESS`, which only its constructor does (neither factory can renounce) | `OwnershipTransferred` on any watched factory, legal-body factories included |
 | `registry_agent_wallet_set` | INFO on match, **CRITICAL** on rebind or clear | registry wallet bind for one of our agents |
 | `registry_identity_transfer` | INFO if it lands on the recorded manager, else **CRITICAL** | identity NFT moved (mints ignored) |
 | `treasury_policy_update_scheduled` | WARN, **CRITICAL** if the payout address changes | `PolicyUpdateScheduled` on any of our treasuries |
@@ -146,6 +199,9 @@ Severity: **INFO** = recorded, never paged · **WARN** = look today · **CRITICA
 | `legal_body_upgrade_cancelled` | INFO | `LegalBodyUpgradeCancelled`: the guardian cancelled the waiting upgrade |
 | `legal_body_upgraded` | INFO | `LegalBodyUpgraded`: the factory moved the body to the version its guardian signed for |
 | `legal_body_upgraded_outside_factory` | CRITICAL | `Upgraded` on a legal body with no matching record from its factory in the same transaction; also when the body's factory is unknown or not watched, or when a body is created on code that is not its factory's version 1 |
+| `legal_body_code_mismatch` | CRITICAL, once per body and wrong code seen | A legal body of a watched factory that lists versions whose own code is not the standard ERC-1967 proxy (`check: "runtime"`), or whose implementation slot names other code than the version its factory records (`check: "implementation"`). Checked for each body seen created or upgraded, then for every watched body in turn, four a tick |
+
+**The deployment's own events.** At its start the monitor proves, as the API does, that `CONTROLLER_DEPLOY_TX` in `CONTROLLER_DEPLOY_BLOCK` created `CONTROLLER_ADDRESS`. The controller's constructor emits its first admin's grant, the executor's standing grants and its selector pins in that transaction, and no later transaction can carry its hash, so those are recorded at INFO with `atDeploy: true` in the detail. WILDCARD, any other role, a standing role to another account and an unpin stay at their usual severity even there. If the proof fails or cannot be read, the monitor logs `monitor_deploy_tx_unproved` (error) and starts anyway: it then recognises nothing, and those events page as any other. The proof runs at every start, so once the node no longer serves the deploy block's receipts, every start logs that line; the deployment's events are then long scanned, and the line is harmless unless a scan still has to reach the deploy block.
 
 ---
 
@@ -373,6 +429,33 @@ body accepts a new code only from its factory, so this should not be possible: r
 3. Otherwise treat the body as compromised: stop serving it, and check its code against the
    factory's list before anything else.
 
+### `legal_body_code_mismatch` (CRITICAL)
+
+A legal body's own code is not what its factory records. The public statement already refuses
+it: every request about the body answers `unknown`, it is not on the `/transparency` list, and the
+API logs `legal_body_code_mismatch` at most once an hour. The alert's `detail` says which check
+failed, at which block, what was seen and what the factory records (`version`, `recorded`).
+
+1. Read the body yourself at the alert's `block`, with `--block <block>` on each command:
+   `cast code <body>` and
+   `cast storage <body> 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc`, and
+   the factory's `versionOf(body)` and `versionInfo(version)`. For `check: "runtime"` the alert's
+   `seen` is the keccak256 of the code: compare it with `cast keccak $(cast code <body> --block
+   <block>)`. For `check: "implementation"`, `seen` is the slot's word itself.
+2. `check: "runtime"`: the body is not the standard proxy. If every new body of a factory pages
+   this way, the factory was built with another proxy than the one the backend pins
+   (`STANDARD_PROXY_RUNTIMES` in `back/backend/src/adapters/arc/legalBodyProxyCode.ts`): stop
+   creating bodies on it until the build is understood.
+3. `check: "implementation"`: the body runs other code than its recorded version. Treat it as
+   compromised, as above: stop serving it, and compare the code it points to with the factory's
+   list before anything else.
+
+A read that fails pages nothing: the monitor logs `monitor_body_code_read_failed` and checks that
+body again at the next tick. Lasting lines of it mean the RPC is the problem, not the body.
+
+The page is sent once per body and wrong code seen. A post the channel does not take is posted
+again until it does ("The channel down" above).
+
 ### `controller_relayed`, `treasury_policy_updated`, `treasury_policy_update_vetoed`, `legal_veto_lifted` (INFO)
 
 Never paged. These are the trail you read to answer "was this us?" during any of the above.
@@ -392,6 +475,10 @@ journalctl -u legalbody-monitor --since today | grep '"severity":"CRITICAL"'
 sqlite3 -header data/monitor.db \
   "SELECT datetime(ts/1000,'unixepoch') AS t, severity, rule, subject FROM alerts ORDER BY id DESC LIMIT 40;"
 
+# alerts the channel has not taken yet, and those given up on
+sqlite3 -header data/monitor.db \
+  "SELECT datetime(ts/1000,'unixepoch') AS t, severity, rule, subject, delivery, delivery_attempts AS attempts FROM alerts WHERE delivery IN ('pending','gave_up') ORDER BY id;"
+
 # grants the monitor believes are still open
 sqlite3 -header data/monitor.db "SELECT * FROM open_grants;"
 
@@ -406,7 +493,7 @@ sqlite3 data/monitor.db "SELECT last_scanned_block FROM cursor;"
   `sqlite3 data/monitor.db "UPDATE cursor SET last_scanned_block = <block>;"` and restart.
 - **Deleting `monitor.db` is a cold start**, not a disaster: the monitor resumes from
   `latest - MONITOR_LOOKBACK_BLOCKS`. It will re-alert on anything in that window, and it forgets
-  which grants were open.
+  which grants were open and which alerts were waiting for the channel.
 - **`getLogs` block-range caps differ per endpoint.** The token'd RPC the box once used accepted
   100,000. Arc's public RPC rejected 90,000 and 50,000 but served 5,000 (measured 2026-08-18 at its
   old address `rpc.testnet.arc.network`). At its current address `rpc.testnet.arc.io`, Arc's docs
@@ -430,8 +517,10 @@ sqlite3 data/monitor.db "SELECT last_scanned_block FROM cursor;"
   `bootVerify` asserts at every API boot). Anything else is treated as a ceremony grant.
 - **Silence is not proof.** If `monitor_scanned` stops appearing, the watcher is not watching:
   `systemctl status legalbody-monitor`. Persistent `monitor_scan_failed` /
-  `monitor_head_read_failed` lines mean the RPC is the problem, not the chain. The heartbeat below
-  turns a frozen cursor into an alert.
+  `monitor_head_read_failed` / `monitor_first_version_read_failed` lines mean the RPC is the
+  problem, not the chain: the last one holds the cursor on a window that holds a legal body's
+  creation until version 1 of its factory can be read. The heartbeat below turns a frozen cursor
+  into an alert.
 
 ## Dead-man's switch
 
@@ -447,11 +536,12 @@ alerts.
 | Check | Fails when |
 |---|---|
 | `/transparency` over the public hostname | the API does not answer, DNS or TLS is broken, or it reports `"legalBodiesAvailable":false` (it cannot read the chain) |
-| Monitor progress | `last_scanned_block` in `monitor.db` has not moved since the previous run. It moves on every tick that reads a window, rate-limited catch-up included, and freezes when the chain head cannot be read. |
+| Monitor progress | `last_scanned_block` in `monitor.db` has not moved since the previous run. It moves on every tick that reads a window, rate-limited catch-up included, and freezes when the chain head cannot be read, or when version 1 of a legal-body factory cannot be read for a window that holds a creation (`monitor_first_version_read_failed`). |
 | Units | `legalbody-api`, `legalbody-monitor` or `litestream` is not active |
 | Disk | the filesystem holding `DATA_DIR` is 90% full or more |
 | Certificate | the public certificate expires within 7 days |
 | Gas (optional) | a chosen address holds less native USDC than a floor |
+| Alert channel | an alert in `monitor.db` has failed five posts or more (about 8 minutes of failures), or one was given up on in the last 24 hours ("The channel down"). A count that cannot be read, as before the monitor added its delivery columns, is only logged |
 
 With no linked legal body, `/transparency` reports `true` without reading the chain; the monitor
 progress check still covers a dead RPC.
@@ -462,6 +552,19 @@ reasons, one per line. Then go to the matching place: `systemctl status <unit>`,
 did not run or could not reach Healthchecks: the box, its network or the timer itself is down
 (`systemctl list-timers novi-heartbeat.timer`). The check comes back up, with a notice, on the
 first good run after the fix.
+
+**`N alert(s) wait for the alert channel`.** The channel is refusing the monitor's posts.
+1. Read why: `journalctl -u legalbody-monitor --since '1 hour ago' | grep -E 'webhook_(failed|rejected|gave_up)'`.
+   A `status` of 401 or 404 means the URL is wrong or the webhook was deleted; a 429 means the
+   channel is rate-limiting; a timeout means it cannot be reached.
+2. Fix `ALERT_WEBHOOK_URL` if needed and restart the monitor. The waiting alerts then go out by
+   themselves, a few a tick, marked late. Read them all at once in `monitor.db` with the query
+   under "Querying the trail".
+3. To stand them down instead (the webhook was removed on purpose, or the alerts were handled
+   another way), with the monitor running or not:
+   `sqlite3 data/monitor.db "UPDATE alerts SET delivery = 'gave_up', next_attempt_at = 0 WHERE delivery = 'pending' OR (delivery = 'gave_up' AND next_attempt_at > 0);"`.
+   Without a webhook URL nothing is ever posted again, so waiting alerts would otherwise keep the
+   check failed.
 
 **Tuning.** If rate-limit bursts after downtime ever last longer than 10 minutes, raise the grace,
 not the period. Before a planned stop longer than 10 minutes (an upgrade, a restore), pause the
@@ -486,7 +589,10 @@ sleep 5; journalctl -u novi-heartbeat -n 20
 ```
 
 Enabling the timer runs the service at once. Expect no `heartbeat:` line in the journal; any line
-there names a real problem to fix first. To run it by hand later, `sudo systemctl start
+there names a real problem to fix first. One exception: installed before the monitor runs a build
+with alert delivery, the script logs `heartbeat: waiting alerts unreadable` at every run until the
+monitor restarts on that build and adds its columns. Restart the monitor first, then install the
+script. To run it by hand later, `sudo systemctl start
 novi-heartbeat.service`, but not within 30 seconds of the previous run: the monitor polls every
 30 seconds, so a second run that soon reports the cursor stuck (and logs it, without alerting).
 

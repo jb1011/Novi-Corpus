@@ -148,6 +148,8 @@ function world(opts: WorldOptions = {}) {
     chainId: CHAIN_ID,
     factory: FACTORY,
     identityRegistry: REGISTRY,
+    // The factory's kind as the start checks prove it; these tests read no body's code.
+    factoryListsVersions: true,
   });
   return { chain, arc, record, steps };
 }

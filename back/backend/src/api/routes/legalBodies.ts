@@ -14,6 +14,7 @@ import type {
   LegalBodyResolution,
   LegalBodyResolver,
 } from "../../payments/legalBody";
+import type { CharterGrantChangeRepository } from "../../persistence/charterGrantChangeRepository";
 import type { EntityRecord } from "../../types";
 import type { ApiDeps } from "../app";
 import { TokenBucket } from "./agentBook";
@@ -82,6 +83,13 @@ import { TokenBucket } from "./agentBook";
  * own. The Charter's text is shown only where the statement shows the company's name. It is null
  * whenever there is no statement. A database read or write of it that fails is this route's 503.
  * A full-product answer carries no such key.
+ *
+ * A CHANGE OF A GRANT SHOWS AT ONCE. The Guardian's narrowing or revocation takes effect the second
+ * it is written, so no answer older than it is served: the memo replays an answer about a legal
+ * body only when the body has no change, or the answer was made in a later second than its last
+ * change (`replayable`), and an answer whose `charter` block reads `published`, `not_published` or
+ * `unavailable` is sent `no-store`, replayed or not (`lookupCacheControl`), so no shared cache holds
+ * it either. Every other definitive answer keeps `public, max-age=15`.
  */
 
 /** The lookup's own dependencies. Optional on `ApiDeps` as a whole, so a deployment that never
@@ -310,6 +318,61 @@ export class AnswerMemo<T> {
       this.entries.delete(oldest);
     }
   }
+
+  /** Drops the answer of `key`, if any: one the caller will not replay. */
+  delete(key: string): void {
+    this.entries.delete(key);
+  }
+}
+
+/**
+ * What the memo of a public legal-body lookup keeps for a key: the answer, the legal body it states
+ * (null for an answer that states none), and the second it was made.
+ */
+export interface MemoEntry<T> {
+  answer: T;
+  legalBodyId: string | null;
+  /** Unix seconds: the server's clock read before the answer read anything, so every change of a
+   *  grant written in an earlier second is in the answer. */
+  madeAt: number;
+}
+
+/**
+ * Whether a memo entry may be replayed: always for an answer that states no legal body, or where
+ * the deployment wires no Charter record (no answer then shows a grant); else only when the legal
+ * body has no change of its grant, or the entry was made in a LATER second than its last change.
+ * An entry made in the same second as the change may have been made before it, so it is not
+ * replayed. One read of the database; a failed read throws, and the lookups answer it with their
+ * 503.
+ *
+ * The rule holds with ONE API process, which is how the box runs: the door reads a change's time
+ * and writes the change with nothing waiting in between (`writeTime`, grantChangeDoors.ts), and the
+ * entry's second and the change's second are read from the same clock, so an entry stamped in a
+ * later second was made after the change was written. With a second API process it would not: a
+ * change's write can wait on the database's lock into a later second, after another process has
+ * read its clock and the old lineage. A second process would need another rule, with no clock in
+ * it: for example the number of the body's changes, read before the lineage, kept with the entry
+ * and compared on a hit.
+ */
+export function replayable(
+  changes: Pick<CharterGrantChangeRepository, "latestChangedAt"> | undefined,
+  entry: Pick<MemoEntry<unknown>, "legalBodyId" | "madeAt">,
+): boolean {
+  if (changes === undefined || entry.legalBodyId === null) return true;
+  const last = changes.latestChangedAt(entry.legalBodyId);
+  return last === null || entry.madeAt > last;
+}
+
+/**
+ * The `Cache-Control` of a definitive answer of a public legal-body lookup, fresh or replayed:
+ * `no-store` beside a `charter` block that reads `published`, `not_published` or `unavailable`, so
+ * no shared cache holds an answer older than a change of the grant; `public, max-age=15` beside
+ * none, or beside `no_charter` (a body under the October agreement), as before.
+ */
+export function lookupCacheControl(charter: CharterBlock | null | undefined): string {
+  return charter === null || charter === undefined || charter.status === "no_charter"
+    ? FRESH_CACHE_CONTROL
+    : NO_STORE;
 }
 
 /** Anything with a request header bag — a Hono `Context`, and nothing more than that. */
@@ -494,7 +557,7 @@ export function mountLegalBodyRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
   const lb = deps.legalBody;
   if (!lb) return;
   const now = () => (deps.now ?? Date.now)();
-  const memo = new AnswerMemo<LookupAnswer>(MEMO_TTL_MS, MEMO_MAX_ENTRIES, now);
+  const memo = new AnswerMemo<MemoEntry<LookupAnswer>>(MEMO_TTL_MS, MEMO_MAX_ENTRIES, now);
   const clientBucket = createClientLimiter(deps);
   const readBudget = sharedReadBudget(deps);
   /** When the last throttle line was written, so a sustained drain costs one line per minute. */
@@ -542,11 +605,24 @@ export function mountLegalBodyRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
 
     const hit = memo.get(key);
     if (hit !== undefined) {
-      // A memo hit is a definitive answer by construction (`unknown` is never stored), so it
-      // carries the same freshness as the read that produced it — and it costs a token from
-      // NEITHER bucket, which is what lets a refreshing page ride the memo instead of a 429.
-      c.header("Cache-Control", FRESH_CACHE_CONTROL);
-      return c.json(hit);
+      // Replayed only if no change of the stated body's grant was written since it was made (one
+      // database read; a failure is the route's 503, like any other).
+      let fresh: boolean;
+      try {
+        fresh = replayable(deps.legalBodyCharter?.grantChanges, hit);
+      } catch (e) {
+        opsLog("legal_body_statement_db_failed", { errorName: errorNameOf(e) });
+        return unavailable(c);
+      }
+      if (fresh) {
+        // A memo hit is a definitive answer by construction (`unknown` is never stored), so it
+        // carries the same header as the read that produced it, and it costs a token from
+        // NEITHER bucket, which is what lets a refreshing page ride the memo instead of a 429.
+        c.header("Cache-Control", lookupCacheControl(charterOfAnswer(hit.answer)));
+        return c.json(hit.answer);
+      }
+      // Older than a change: made again below, as a miss.
+      memo.delete(key);
     }
     // Both budgets are spent on a MISS ONLY, like the AgentBook status route's read budget: they
     // exist to bound the CHAIN READS, and a memo hit makes none. The caller's own allowance is
@@ -554,6 +630,8 @@ export function mountLegalBodyRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     if (!clientBucket(c).take()) return throttled(c, "client");
     if (!readBudget.take()) return throttled(c, "shared");
 
+    // The second this answer is made in, read before it reads anything (`MemoEntry.madeAt`).
+    const madeAt = Math.floor(now() / 1000);
     let resolved: LegalBodyResolution;
     try {
       resolved = await lb.resolver.resolve(address);
@@ -600,9 +678,11 @@ export function mountLegalBodyRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
         // agent it names, from that statement's own facts, with no chain read of its own. A failed
         // database read or write throws, so this route's 503.
         if (minimal.kind === "statement" && deps.legalBodyCharter)
-          charter = charterOfStatement(deps.legalBodyCharter, minimal, {
-            textUrl: `${statements.links.statementBase}${minimal.agentId}/charter`,
-          }).block;
+          charter = (
+            await charterOfStatement(deps.legalBodyCharter, minimal, {
+              textUrl: `${statements.links.statementBase}${minimal.agentId}/charter`,
+            })
+          ).block;
       } catch (e) {
         opsLog("legal_body_statement_db_failed", { errorName: errorNameOf(e) });
         return unavailable(c);
@@ -654,7 +734,12 @@ export function mountLegalBodyRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
       !(resolved.kind === "body" && resolved.standing === "unknown") &&
       minimal.kind !== "unknown" &&
       pot?.state !== "unavailable";
-    if (definitive) memo.set(key, answer);
+    if (definitive)
+      memo.set(key, {
+        answer,
+        legalBodyId: minimal.kind === "statement" ? minimal.legalBodyId : null,
+        madeAt,
+      });
 
     // One line per MISS (a hit costs nothing and says nothing new). No address: this is a
     // high-volume public route and the two fields that matter for ops — which index matched and
@@ -672,7 +757,12 @@ export function mountLegalBodyRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
       standing: answer.standing,
     });
     // `unknown` is not an answer anything may reuse — it is the absence of one (D8).
-    c.header("Cache-Control", definitive ? FRESH_CACHE_CONTROL : NO_STORE);
+    c.header("Cache-Control", definitive ? lookupCacheControl(charter) : NO_STORE);
     return c.json(answer);
   });
+}
+
+/** The `charter` block an answer of this lookup carries, if any. */
+function charterOfAnswer(answer: LookupAnswer): CharterBlock | null | undefined {
+  return "charter" in answer ? answer.charter : undefined;
 }

@@ -22,7 +22,11 @@ import {
   StripeNotFound,
   StripeUnavailable,
 } from "../../src/adapters/stripe/identityClient";
-import type { ProviderSession } from "../../src/adapters/stripe/mapSession";
+import {
+  type ProviderSession,
+  type ProviderStatusRead,
+  statusOf,
+} from "../../src/adapters/stripe/mapSession";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import {
   STRIPE_SIGNATURE_HEADER,
@@ -129,6 +133,11 @@ class FakeProvider implements IdentityProviderClient {
     } finally {
       this.inflight -= 1;
     }
+  }
+
+  /** The status read, counted as a read: the same session, its status alone. */
+  async retrieveStatus(ref: string): Promise<ProviderStatusRead> {
+    return statusOf(await this.retrieveSession(ref, { withDob: false }));
   }
 
   async cancelSession(ref: string): Promise<void> {
@@ -721,8 +730,9 @@ describe("the Stripe Identity webhook: the wake-up", () => {
     provider.releaseReads();
     await tasks.settled();
     expect(provider.maxInflight).toBe(1);
-    // The read that followed found the session completed, and read nothing.
-    expect(provider.reads).toBe(1);
+    // The first sync read the session twice, its status, then its outputs; the sync that followed
+    // found the session completed, and read nothing.
+    expect(provider.reads).toBe(2);
     expect(screener.screens).toBe(1);
     expect(sessions.byId(sessionId)?.closedAt).not.toBeNull();
     expect(identityState(identityCheck.identity.repo, GUARDIAN, now, "sandbox")).toBe("verified");
@@ -755,7 +765,9 @@ describe("the Stripe Identity webhook: the wake-up", () => {
     provider.releaseReads();
     await tasks.settled();
     expect(provider.maxInflight).toBe(1);
-    expect(provider.reads).toBe(2);
+    // The first sync read a status still processing; the one that followed read the verified
+    // status, then the outputs.
+    expect(provider.reads).toBe(3);
     expect(sessions.byId(sessionId)?.closedAt).not.toBeNull();
     expect(identityState(identityCheck.identity.repo, GUARDIAN, now, "sandbox")).toBe("verified");
   });

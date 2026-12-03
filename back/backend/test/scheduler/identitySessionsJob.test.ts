@@ -15,7 +15,11 @@ import {
   type IdentityProviderClient,
   StripeUnavailable,
 } from "../../src/adapters/stripe/identityClient";
-import type { ProviderSession } from "../../src/adapters/stripe/mapSession";
+import {
+  type ProviderSession,
+  type ProviderStatusRead,
+  statusOf,
+} from "../../src/adapters/stripe/mapSession";
 import { type Config, loadConfig } from "../../src/config/env";
 import type { IdentitySessionDeps } from "../../src/identity/sessions";
 import { migrate, openDatabase } from "../../src/persistence/db";
@@ -88,6 +92,10 @@ class FakeProvider implements IdentityProviderClient {
       report: null,
     };
   }
+  async retrieveStatus(ref: string): Promise<ProviderStatusRead> {
+    return statusOf(await this.retrieveSession(ref));
+  }
+
   async cancelSession(): Promise<never> {
     throw new Error("no session here is past its days");
   }

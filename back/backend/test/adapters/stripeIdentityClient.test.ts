@@ -206,6 +206,29 @@ describe("the requests, pinned", () => {
     expect(s.outputs?.dob).toBeNull();
   });
 
+  test("a status read asks for no expand, and answers the status with the report's id alone", async () => {
+    const unexpanded = {
+      ...VERIFIED,
+      verified_outputs: null,
+      last_verification_report: "vr_1FixtureReport",
+    };
+    const { c, calls } = client([{ status: 200, body: unexpanded }]);
+    const s = await c.retrieveStatus(VS);
+    expect(calls[0]!.url).toBe(SESSION_URL);
+    expect(calls[0]!.method).toBe("GET");
+    expect(calls[0]!.headers).toEqual({ Authorization: `Bearer ${KEY_TEXT}` });
+    expect(calls[0]!.body).toBeUndefined();
+    expect(s).toMatchObject({ id: VS, status: "verified", reportId: "vr_1FixtureReport" });
+    expect(s).not.toHaveProperty("outputs");
+  });
+
+  test("a status read whose answer cannot be read is StripeUnavailable, naming the field", async () => {
+    const { c } = client([{ status: 200, body: { ...VERIFIED, status: "done" } }]);
+    await expect(c.retrieveStatus(VS)).rejects.toThrow(
+      /Stripe Identity retrieve: the answer's status cannot be read/,
+    );
+  });
+
   test("a cancel posts to the session's cancel URL, with no idempotency key", async () => {
     const { c, calls } = client([{ status: 200, body: { ...CREATED, status: "canceled" } }]);
     await expect(c.cancelSession(VS)).resolves.toBeUndefined();
