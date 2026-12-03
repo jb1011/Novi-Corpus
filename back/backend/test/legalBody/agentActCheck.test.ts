@@ -191,7 +191,7 @@ const SENTENCES: Record<string, string> = {
   guardian_signature_required:
     "The grant allows this act only with the Guardian Wallet's signature beside the agent's, and the document names no Guardian Wallet.",
   counterparty_not_named:
-    "The grant covers only a party whose own legal body reads active in the record, and the document names no legal body of the counterparty.",
+    "The grant covers only a party whose own legal body reads active in the record, and the document names no legal body of the counterparty: it names none, or it names the agent's own.",
   counterparty_not_active:
     "The legal body the document names for the counterparty does not read active in the record.",
   counterparty_not_read:
@@ -218,6 +218,10 @@ const ACCOUNT_ACCEPTED =
 /** When the document names a Guardian Wallet and the manifest was not given. */
 const MANIFEST_NOT_GIVEN =
   "The Guardian Wallet was read from the record's Charter block and was not held to the manifest the legal body commits to.";
+/** When the grant the document recites covers only a party whose own legal body reads active, and
+ *  the document names a legal body that is neither the zero address nor the agent's own. */
+const COUNTERPARTY_AS_STATED =
+  "The counterparty's legal body is the one the document states. The check tells whether it reads active in the record, not whether it is the legal body of the party the agent deals with: compare the two.";
 
 /** The long dash, U+2014, written as its code so this file holds none. */
 const EM_DASH = String.fromCharCode(0x2014);
@@ -536,6 +540,43 @@ async function underB(): Promise<{ b: Body; counterparty: Json; act: Json }> {
     }),
   );
   return { b, counterparty, act: theAct };
+}
+
+/** The answer of the lookup by address for the acting legal body's own address, as received: the
+ *  agent's own statement, as the record answers a legal body's own address. */
+function ownAnswer(b: Body): Json {
+  const m = b.answer.statement.message;
+  return asReceived({
+    address: m.legalBody,
+    legalBody: true,
+    standing: b.answer.standing,
+    agentId: b.answer.agentId,
+    publicId: b.answer.publicId,
+    name: m.legalName,
+    network: "testnet",
+    links: {
+      transparency: "https://www.example.test/transparency",
+      metadata: null,
+      statement: RECORD_URL,
+    },
+    formation: null,
+    checkedAt: new Date(CLOCK_MS).toISOString(),
+    statement: b.answer.statement,
+    treasury: null,
+    pot: null,
+  });
+}
+
+/** An act under fixture B, services provided for 100.00, naming the acting legal body itself for
+ *  the counterparty. */
+async function namingItself(b: Body): Promise<Json> {
+  return act(
+    valuesFrom(b.answer, (v) => ({
+      kind: "provideServices",
+      amountUsd: "100.00",
+      counterpartyLegalBody: v.legalBody,
+    })),
+  );
 }
 
 /** A body whose grant the Guardian narrowed to `A_NARROWED`, before the record first showed the
@@ -1135,6 +1176,14 @@ const CASES: Case[] = [
     },
   },
   {
+    reason: "counterparty_not_named",
+    name: "under fixture B, the document names the acting legal body itself, beside that body's own active answer",
+    make: async () => {
+      const b = await body({ choices: B });
+      return { answer: b.answer, act: await namingItself(b), counterparty: ownAnswer(b) };
+    },
+  },
+  {
     reason: "counterparty_not_active",
     name: "under fixture B, the counterparty's answer reads inactive",
     make: async () => {
@@ -1209,7 +1258,22 @@ describe("the reasons and the sentences", () => {
       thirtyDays: THIRTY_DAYS,
       accountAccepted: ACCOUNT_ACCEPTED,
       manifestNotGiven: MANIFEST_NOT_GIVEN,
+      counterpartyAsStated: COUNTERPARTY_AS_STATED,
     });
+    // Ten sentences, the five that every result holds first, the counterparty's last.
+    expect(Object.keys(ACT_CHECK_NOT_TOLD)).toEqual([
+      "limitsDeclared",
+      "amountAsStated",
+      "kindAsStated",
+      "whenSigned",
+      "blockNotSigned",
+      "contentNotGiven",
+      "thirtyDays",
+      "accountAccepted",
+      "manifestNotGiven",
+      "counterpartyAsStated",
+    ]);
+    expect(ACT_CHECK_NOT_TOLD_ALWAYS).toHaveLength(5);
     for (const sentence of Object.values(ACT_CHECK_NOT_TOLD)) expectPlainWords(sentence);
   });
 
@@ -1700,7 +1764,102 @@ describe("the counterparty", () => {
     expect(await check(b.answer, theAct, { counterparty })).toMatchObject({
       verdict: "passes",
       grantSays: "agent_alone",
+      notTold: [...ALWAYS, CONTENT_NOT_GIVEN, COUNTERPARTY_AS_STATED],
+    });
+  });
+
+  test("under fixture B, a document that names the acting legal body itself: counterparty_not_named, with no answer for it and with that body's own active answer, and no sentence of the counterparty", async () => {
+    const b = await body({ choices: B });
+    const own = ownAnswer(b);
+    expect(own.statement.message).toMatchObject({
+      legalBody: b.answer.statement.message.legalBody,
+      standing: "active",
+    });
+    const theAct = await namingItself(b);
+    for (const counterparty of [undefined, own])
+      expect(
+        await check(b.answer, theAct, { counterparty }),
+        counterparty === undefined ? "no answer" : "its own answer",
+      ).toEqual({
+        verdict: "fails",
+        reason: "counterparty_not_named",
+        digest: digestOf(theAct),
+        signedBy: "agent_key",
+        agentSignature: "key",
+        readAtBlock: null,
+        grantSays: "agent_alone",
+        notTold: [...ALWAYS, CONTENT_NOT_GIVEN],
+      });
+  });
+
+  test("under fixture B, the zero address: counterparty_not_named, and no sentence of the counterparty", async () => {
+    const b = await body({ choices: B });
+    const theAct = await act(
+      valuesFrom(b.answer, { kind: "provideServices", amountUsd: "100.00" }),
+    );
+    expect(await check(b.answer, theAct, { counterparty: ownAnswer(b) })).toMatchObject({
+      verdict: "fails",
+      reason: "counterparty_not_named",
       notTold: [...ALWAYS, CONTENT_NOT_GIVEN],
+    });
+  });
+
+  test("under fixture A, a document that names the acting legal body itself passes as before, and holds no sentence of the counterparty", async () => {
+    const b = await body();
+    const theAct = await act(valuesFrom(b.answer, (v) => ({ counterpartyLegalBody: v.legalBody })));
+    for (const counterparty of [undefined, ownAnswer(b)])
+      expect(await check(b.answer, theAct, { counterparty })).toMatchObject({
+        verdict: "passes",
+        reason: null,
+        notTold: [...ALWAYS, CONTENT_NOT_GIVEN, THIRTY_DAYS],
+      });
+  });
+
+  test("under fixture B, a named legal body other than the agent's own: notTold ends with the sentence of the counterparty, whatever the verdict", async () => {
+    const { b, counterparty, act: theAct } = await underB();
+    const inactive = edited(counterparty, (c) => {
+      c.standing = "inactive";
+      c.statement.message.standing = "inactive";
+    });
+    const cases: [Json, string, string | null][] = [
+      [counterparty, "passes", null],
+      [inactive, "fails", "counterparty_not_active"],
+      [undefined, "cannot_tell", "counterparty_not_read"],
+    ];
+    for (const [given, verdict, reason] of cases) {
+      const result = await check(b.answer, theAct, { counterparty: given });
+      expect(result, verdict).toMatchObject({ verdict, reason });
+      expect(result.notTold, verdict).toEqual([
+        ...ALWAYS,
+        CONTENT_NOT_GIVEN,
+        COUNTERPARTY_AS_STATED,
+      ]);
+    }
+
+    // A refusal before checks 37 to 39: still told.
+    const mismatch = await check(b.answer, theAct, {
+      counterparty,
+      content: stringToBytes("order 2"),
+    });
+    expect(mismatch).toMatchObject({ verdict: "fails", reason: "content_mismatch" });
+    expect(mismatch.notTold).toEqual([...ALWAYS, COUNTERPARTY_AS_STATED]);
+
+    // Last, after the manifest's sentence.
+    const both = await act(
+      valuesFrom(
+        b.answer,
+        withGuardian({
+          kind: "provideServices",
+          amountUsd: "100.00",
+          counterpartyLegalBody: counterparty.statement.message.legalBody,
+        }),
+      ),
+      BOTH,
+    );
+    expect(await check(b.answer, both, { counterparty })).toMatchObject({
+      verdict: "passes",
+      signedBy: "agent_key_and_guardian_wallet",
+      notTold: [...ALWAYS, CONTENT_NOT_GIVEN, MANIFEST_NOT_GIVEN, COUNTERPARTY_AS_STATED],
     });
   });
 

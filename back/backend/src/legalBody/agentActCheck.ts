@@ -75,6 +75,12 @@ import { AGENT_ACT_STATEMENTS_ACCEPTED } from "./texts/agentActStatement";
  * document states of itself is within that grant's declared limits per act. Every limit is
  * declared: the check never says the agent was stopped, and `notTold` says what it cannot tell.
  *
+ * THE COUNTERPARTY, under a grant that covers only a party whose own legal body reads active: the
+ * document names that legal body by its address, and the caller gives the lookup by address for it.
+ * A document that names none, or names the agent's own legal body, names no legal body of the
+ * counterparty. The check tells whether the legal body named reads active in the record, never
+ * whether it is the legal body of the party in front of the agent: `notTold` says so.
+ *
  * It throws only for a clock that is not a finite number, the caller's mistake, and passes on what
  * the reader throws: a node that could not be read is not an answer about the act.
  */
@@ -198,7 +204,7 @@ export const ACT_CHECK_SENTENCES: Readonly<Record<ActCheckReason, string>> = Obj
   guardian_signature_required:
     "The grant allows this act only with the Guardian Wallet's signature beside the agent's, and the document names no Guardian Wallet.",
   counterparty_not_named:
-    "The grant covers only a party whose own legal body reads active in the record, and the document names no legal body of the counterparty.",
+    "The grant covers only a party whose own legal body reads active in the record, and the document names no legal body of the counterparty: it names none, or it names the agent's own.",
   counterparty_not_active:
     "The legal body the document names for the counterparty does not read active in the record.",
   counterparty_not_read:
@@ -236,6 +242,11 @@ export const ACT_CHECK_NOT_TOLD = Object.freeze({
    *  not given. */
   manifestNotGiven:
     "The Guardian Wallet was read from the record's Charter block and was not held to the manifest the legal body commits to.",
+  /** When the grant the document recites covers only a party whose own legal body reads active,
+   *  and the document names a legal body that is neither the zero address nor the agent's own,
+   *  whatever the verdict. */
+  counterpartyAsStated:
+    "The counterparty's legal body is the one the document states. The check tells whether it reads active in the record, not whether it is the legal body of the party the agent deals with: compare the two.",
 });
 
 /** The five sentences every result holds, in their order. */
@@ -451,6 +462,8 @@ export async function checkAgentAct(input: ActCheckInput): Promise<ActCheckResul
 
   // 28. to 39.
   let grantSays: GrantAllows | null = null;
+  /** Checks 38 and 39 read a legal body the document names for the counterparty. */
+  let counterpartyNamed = false;
   if (charter !== null) {
     const grant = grantAsItStands(charter);
     if (grant === null) found.add("grant_unreadable");
@@ -476,13 +489,20 @@ export async function checkAgentAct(input: ActCheckInput): Promise<ActCheckResul
           if (says === "with_guardian_signature" && !namesGuardian)
             found.add("guardian_signature_required");
         }
-        // 37. to 39.
+        // 37. to 39. A counterparty is another party: a document that names the agent's own legal
+        // body names no legal body of the counterparty, whatever answer is given for it.
         if (grant.choices.counterparties === "active_legal_body") {
-          if (isAddressEqual(m.counterpartyLegalBody, zeroAddress))
+          if (
+            isAddressEqual(m.counterpartyLegalBody, zeroAddress) ||
+            isAddressEqual(m.counterpartyLegalBody, m.legalBody)
+          )
             found.add("counterparty_not_named");
-          else if (input.counterparty === undefined) found.add("counterparty_not_read");
-          else if (!readsActive(input.counterparty, m.counterpartyLegalBody))
-            found.add("counterparty_not_active");
+          else {
+            counterpartyNamed = true;
+            if (input.counterparty === undefined) found.add("counterparty_not_read");
+            else if (!readsActive(input.counterparty, m.counterpartyLegalBody))
+              found.add("counterparty_not_active");
+          }
         }
       }
     }
@@ -497,6 +517,7 @@ export async function checkAgentAct(input: ActCheckInput): Promise<ActCheckResul
   if (agentSignature === "erc1271") notTold.push(ACT_CHECK_NOT_TOLD.accountAccepted);
   if (guardianRead && input.manifest === undefined)
     notTold.push(ACT_CHECK_NOT_TOLD.manifestNotGiven);
+  if (counterpartyNamed) notTold.push(ACT_CHECK_NOT_TOLD.counterpartyAsStated);
   return {
     verdict: refusal !== null ? "fails" : unknown !== null ? "cannot_tell" : "passes",
     reason: refusal ?? unknown,

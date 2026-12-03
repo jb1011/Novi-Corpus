@@ -40,7 +40,7 @@ import {
 } from "../../src/legalBody/agentActCheck";
 import { agentActNodeReader } from "../../src/legalBody/agentActNode";
 import type { GrantChoices } from "../../src/legalBody/grant";
-import { charterBody, recordDeps } from "../helpers/charterRecordFixtures";
+import { charterBody, octoberBody, recordDeps } from "../helpers/charterRecordFixtures";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -48,6 +48,7 @@ import {
   CHAIN_ID,
 } from "../helpers/customerCompanyFixtures";
 import { signedChange } from "../helpers/grantChangeFixtures";
+import { B } from "../helpers/grantFixtures";
 import {
   CLOCK_MS,
   CLOCK_S,
@@ -470,6 +471,209 @@ describe("npm run act:check", () => {
       "Result: PASSES",
     ]);
     expect(ran.asked).toEqual([RECORD, `${BASE}/legal-bodies/${counterparty}`]);
+  });
+
+  describe("under a grant that covers only a party whose own legal body reads active (fixture B)", () => {
+    /** Sentence 37, written out. */
+    const NOT_NAMED =
+      "The grant covers only a party whose own legal body reads active in the record, and the document names no legal body of the counterparty: it names none, or it names the agent's own.";
+
+    /** Another legal body: agent 43's, of another checked company under the October agreement,
+     *  linked on chain with the helpers' placeholder owner as its agent's wallet; active, or
+     *  pending while its company is a draft. Its address. */
+    function counterpartyBody(o: { status?: "draft" | "ready" } = {}): Address {
+      const companyId = readyCompany(s, { status: o.status });
+      s.checks.append(passedCheck(companyId));
+      const { row } = octoberBody(s, companyId, { agentId: "43" });
+      chain.link(row);
+      return row.bodyAddress as Address;
+    }
+
+    /** Services provided for 100.00, under fixture B, to the legal body the act names. */
+    const servicesTo = async (app: App, counterpartyLegalBody: Address) =>
+      actFrom(await lookup(app), {
+        kind: "provideServices",
+        amountUsd: "100.00",
+        counterpartyLegalBody,
+      });
+
+    /** The first three lines of such an act. */
+    const servicesHead = (legalBody: Address, digest: Hex) =>
+      head(legalBody, digest, "provideServices", "100.00 US dollars");
+
+    /** The lines after the reason, for an act the agent signed alone that the grant allows alone. */
+    const signedAlone = [
+      "Signed by: the Agent Key, with a plain signature of its key.",
+      "What the grant says: the agent may make this act alone.",
+      "This is a test record.",
+    ];
+
+    /** `app`, with `before` run around the read of `url` only: the answers stay the app's. */
+    function around(app: App, url: string, before: () => () => void): App {
+      return {
+        request: async (input: string, init?: RequestInit) => {
+          if (input !== url) return app.request(input, init);
+          const after = before();
+          try {
+            return await app.request(input, init);
+          } finally {
+            after();
+          }
+        },
+      } as unknown as App;
+    }
+
+    /** `app`, with the JSON answer at `url` changed by `change` on its way to the script. */
+    function altering(app: App, url: string, change: (answer: Json) => void): App {
+      return {
+        request: async (input: string, init?: RequestInit) => {
+          const res = await app.request(input, init);
+          if (input !== url) return res;
+          const answer = await res.json();
+          change(answer);
+          return new Response(JSON.stringify(answer), { status: res.status, headers: res.headers });
+        },
+      } as unknown as App;
+    }
+
+    test("the act names another agent's active legal body: Result: PASSES, exit 0, the two lookups read, the counterparty's sentence last", async () => {
+      const { row } = linkedCharterBody({ choices: B });
+      const theirs = counterpartyBody();
+      const app = makeApp();
+      const act = await servicesTo(app, theirs);
+
+      const ran = await run(app, ["--act", ACT_FILE, ...PINS, "--content", CONTENT_FILE], {
+        [ACT_FILE]: act.text,
+        [CONTENT_FILE]: CONTENT,
+      });
+      expect(ran.code).toBe(0);
+      expect(ran.out).toEqual([
+        ...servicesHead(row.bodyAddress as Address, act.digest),
+        "Result: PASSES",
+        ...signedAlone,
+        ...notTold(...ACT_CHECK_NOT_TOLD_ALWAYS, ACT_CHECK_NOT_TOLD.counterpartyAsStated),
+      ]);
+      expect(ran.err).toEqual([]);
+      // The lookup by agent, then the lookup by the legal body's own address, on the pinned base.
+      expect(ran.asked).toEqual([RECORD, `${BASE}/legal-bodies/${theirs}`]);
+    });
+
+    test("the act names that agent's wallet in place of its legal body: Result: FAILS (counterparty_not_active), exit 1", async () => {
+      const { row } = linkedCharterBody({ choices: B });
+      counterpartyBody();
+      const app = makeApp();
+      // The other agent's wallet answers that agent's statement, about its legal body's address.
+      const act = await servicesTo(app, OWNER);
+
+      const ran = await run(app, ["--act", ACT_FILE, ...PINS, "--content", CONTENT_FILE], {
+        [ACT_FILE]: act.text,
+        [CONTENT_FILE]: CONTENT,
+      });
+      expect(ran.code).toBe(1);
+      expect(ran.out).toEqual([
+        ...servicesHead(row.bodyAddress as Address, act.digest),
+        "Result: FAILS (counterparty_not_active)",
+        ACT_CHECK_SENTENCES.counterparty_not_active,
+        ...signedAlone,
+        ...notTold(...ACT_CHECK_NOT_TOLD_ALWAYS, ACT_CHECK_NOT_TOLD.counterpartyAsStated),
+      ]);
+      expect(ran.asked).toEqual([RECORD, `${BASE}/legal-bodies/${OWNER}`]);
+    });
+
+    test("the act names an address the record does not know: Result: FAILS (counterparty_not_active), exit 1", async () => {
+      const { row } = linkedCharterBody({ choices: B });
+      const app = makeApp();
+      const unknown = bodyAddressOf(999);
+      const act = await servicesTo(app, unknown);
+
+      const ran = await run(app, ["--act", ACT_FILE, ...PINS, "--content", CONTENT_FILE], {
+        [ACT_FILE]: act.text,
+        [CONTENT_FILE]: CONTENT,
+      });
+      expect(ran.code).toBe(1);
+      expect(ran.out.slice(3, 5)).toEqual([
+        "Result: FAILS (counterparty_not_active)",
+        ACT_CHECK_SENTENCES.counterparty_not_active,
+      ]);
+      expect(ran.out.at(-1)).toBe(`- ${ACT_CHECK_NOT_TOLD.counterpartyAsStated}`);
+      expect(ran.out[0]).toBe(servicesHead(row.bodyAddress as Address, act.digest)[0]);
+      expect(ran.asked).toEqual([RECORD, `${BASE}/legal-bodies/${unknown}`]);
+    });
+
+    test("the act names the acting legal body itself: Result: FAILS (counterparty_not_named), its sentence, exit 1, no sentence of the counterparty", async () => {
+      const { row } = linkedCharterBody({ choices: B });
+      const own = row.bodyAddress as Address;
+      const app = makeApp();
+      const act = await servicesTo(app, own);
+
+      const ran = await run(app, ["--act", ACT_FILE, ...PINS, "--content", CONTENT_FILE], {
+        [ACT_FILE]: act.text,
+        [CONTENT_FILE]: CONTENT,
+      });
+      expect(ran.code).toBe(1);
+      expect(ran.out).toEqual([
+        ...servicesHead(own, act.digest),
+        "Result: FAILS (counterparty_not_named)",
+        NOT_NAMED,
+        ...signedAlone,
+        ...notTold(...ACT_CHECK_NOT_TOLD_ALWAYS),
+      ]);
+      expect(ACT_CHECK_SENTENCES.counterparty_not_named).toBe(NOT_NAMED);
+      // The script reads the address the act names: the record answers the acting body's own
+      // statement there, which verifies, and the check refuses it.
+      expect(ran.asked).toEqual([RECORD, `${BASE}/legal-bodies/${own}`]);
+    });
+
+    test("a counterparty's statement changed on its way, a pending legal body shown as active: Result: FAILS (statement_not_verified), exit 1, nothing more told", async () => {
+      const { row } = linkedCharterBody({ choices: B });
+      const theirs = counterpartyBody({ status: "draft" });
+      const app = makeApp();
+      const theirUrl = `${BASE}/legal-bodies/${theirs}`;
+      expect((await (await app.request(theirUrl)).json()).statement.message.standing).toBe(
+        "pending",
+      );
+      const act = await servicesTo(app, theirs);
+      const changed = altering(app, theirUrl, (answer) => {
+        answer.standing = "active";
+        answer.statement.message.standing = "active";
+      });
+
+      const ran = await run(changed, ["--act", ACT_FILE, ...PINS], { [ACT_FILE]: act.text });
+      expect(ran.code).toBe(1);
+      expect(ran.out).toEqual([
+        ...servicesHead(row.bodyAddress as Address, act.digest),
+        "Result: FAILS (statement_not_verified)",
+        NOT_VERIFIED_SENTENCE,
+      ]);
+      expect(ran.err).toEqual([]);
+      expect(ran.asked).toEqual([RECORD, theirUrl]);
+    });
+
+    test("a counterparty's statement no longer valid at the checker's clock: Result: FAILS (statement_not_verified), exit 1", async () => {
+      const { row } = linkedCharterBody({ choices: B });
+      const theirs = counterpartyBody();
+      const app = makeApp();
+      const theirUrl = `${BASE}/legal-bodies/${theirs}`;
+      const act = await servicesTo(app, theirs);
+      // The counterparty's statement is made 400 seconds before the clock: it expired 100 seconds
+      // before it, and the agent's own statement is still valid.
+      const stale = around(app, theirUrl, () => {
+        const at = clock;
+        clock = CLOCK_MS - 400_000;
+        return () => {
+          clock = at;
+        };
+      });
+
+      const ran = await run(stale, ["--act", ACT_FILE, ...PINS], { [ACT_FILE]: act.text });
+      expect(ran.code).toBe(1);
+      expect(ran.out).toEqual([
+        ...servicesHead(row.bodyAddress as Address, act.digest),
+        "Result: FAILS (statement_not_verified)",
+        NOT_VERIFIED_SENTENCE,
+      ]);
+      expect(ran.asked).toEqual([RECORD, theirUrl]);
+    });
   });
 
   test("a document not in the form: refused before anything is read", async () => {
