@@ -591,6 +591,73 @@ describe("the day a door trusts, and the periods", () => {
     expect(deps.repo.list({ limit: 10 })).toEqual(before);
   });
 
+  test("two gates in one wrapped run: the second gate's subject, not asked, is pending when its verdict is older than a day", async () => {
+    await screenAtDoor(deps, "production", T, [name, wallet]); // both clear, at NOW
+    clock.now = NOW + 2 * DAY; // the provider is up
+    let runs = 0;
+    const door = () =>
+      withScreening(deps, T, () => {
+        runs += 1;
+        assertScreeningClear(deps, "production", T, [name]);
+        assertScreeningClear(deps, "production", T, [wallet]);
+        return "done";
+      });
+    const refused = await door().catch((err: unknown) => err);
+    expect(refused).toBeInstanceOf(ScreeningPending);
+    expect((refused as ScreeningPending).subjects).toEqual([wallet]);
+    // The first gate's name was asked; the wallet, within its max age, was not, and is not let by.
+    expect([runs, fake.names.calls, fake.wallets.calls]).toEqual([2, 2, 1]);
+    // The next call asks for the wallet in its turn, and passes.
+    runs = 0;
+    await expect(door()).resolves.toBe("done");
+    expect([runs, fake.names.calls, fake.wallets.calls]).toEqual([2, 2, 2]);
+  });
+
+  test("a subject asked in the first pass passes the second while the provider is down", async () => {
+    await screenAtDoor(deps, "production", T, [wallet]);
+    clock.now = NOW + 3 * DAY;
+    fake.wallets.next = "error";
+    let runs = 0;
+    // The door spells the account in lower case: it is the same account.
+    const out = await withScreening(deps, T, () => {
+      runs += 1;
+      assertScreeningClear(deps, "production", T.toLowerCase(), [
+        { kind: "wallet", address: WALLET_ADDRESS.toLowerCase() },
+      ]);
+      return "done";
+    });
+    expect([out, runs, fake.wallets.calls]).toEqual(["done", 2, 2]);
+    expect(deps.repo.list({ limit: 10 })).toHaveLength(1);
+  });
+
+  test("a different tenant in the second pass is not relaxed", async () => {
+    const OTHER = "0x00000000000000000000000000000000000000B2";
+    await screenAtDoor(deps, "production", T, [name]);
+    await screenAtDoor(deps, "production", OTHER, [name]);
+    clock.now = NOW + 2 * DAY;
+    fake.names.next = "error";
+    let runs = 0;
+    const refused = await withScreening(deps, T, () => {
+      runs += 1;
+      assertScreeningClear(deps, "production", T, [name]);
+      // The same name of another account: its verdict was not asked about at this door.
+      assertScreeningClear(deps, "production", OTHER, [name]);
+      return "done";
+    }).catch((err: unknown) => err);
+    expect(refused).toBeInstanceOf(ScreeningPending);
+    expect(runs).toBe(2);
+  });
+
+  test("what screenAtDoor asked lets its own gate by, and no gate after it", async () => {
+    await screenAtDoor(deps, "production", T, [wallet]);
+    clock.now = NOW + 3 * DAY;
+    fake.wallets.next = "error";
+    await expect(screenAtDoor(deps, "production", T, [wallet])).resolves.toBeUndefined();
+    expect(() => assertScreeningClear(deps, "production", T, [wallet])).toThrow(
+      expect.objectContaining({ code: "request_check_pending" }),
+    );
+  });
+
   test("a second pass that is still pending answers the 503", async () => {
     fake.wallets.next = "error";
     let runs = 0;

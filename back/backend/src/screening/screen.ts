@@ -26,13 +26,16 @@ import type { ScreeningDeps } from "./wiring";
  *   sandbox that does not enforce it returns at once. Otherwise: an account with a confirmed match
  *   is not served (403), one with an undecided match is under review (409), and a subject with no
  *   verdict young enough is pending (503, `ScreeningPending`). Young enough: within the kind's max
- *   age; and in a door's FIRST pass, within a day as well, so a door whose provider answers never
- *   acts on a verdict older than a day.
- * - The pass is held here, out of every signature: `withScreening` runs a synchronous door as a
- *   first pass, asks the screeners for the subjects its gate found pending, then runs the door
- *   once more as a second pass; `screenAtDoor` asks first, then runs the gate as a second pass. A
- *   door called with no wrapper is a first pass, and fails closed on a verdict older than a day.
- *   So a provider that is down at a door still passes a subject cleared within its max age.
+ *   age, and within a day as well, unless this door has just asked the provider about that very
+ *   subject of that very account. So a door whose provider answers never acts on a verdict older
+ *   than a day, and a provider that is down at a door still passes a subject cleared within its
+ *   max age.
+ * - What a door just asked is held here, out of every signature: `withScreening` runs a
+ *   synchronous door as a first pass (nothing asked), asks the screeners for the subjects its gate
+ *   named, then runs the door once more as a second pass, in which those subjects, and only those,
+ *   are the asked ones; `screenAtDoor` asks first, then runs its own gate with the subjects it
+ *   asked. Any other gate, a second gate of the same run included, keeps the one-day rule. A door
+ *   called with no wrapper asked nothing, and fails closed on a verdict older than a day.
  *
  * An ops line here carries a screening id, a kind and a moment, never a name, an address, a key
  * or the account.
@@ -41,8 +44,19 @@ import type { ScreeningDeps } from "./wiring";
 /** How old a verdict a door acts on without asking again. */
 export const DOOR_FRESH_MS = 24 * 60 * 60 * 1000;
 
-/** True while a door's gate runs as its second pass, the screeners just asked. */
-const secondPass = new AsyncLocalStorage<boolean>();
+/**
+ * The subjects the running door has just asked the provider about, each as `askedId` writes it:
+ * only these may pass its gate on a verdict older than a day. Empty, or no store, elsewhere.
+ */
+const askedAtDoor = new AsyncLocalStorage<ReadonlySet<string>>();
+const NONE_ASKED: ReadonlySet<string> = new Set();
+
+/** A subject of an account as the table compares it: the account and the key in lower case. */
+const askedId = (tenantId: string, s: Subject): string =>
+  `${tenantId.toLowerCase()}|${s.kind}|${subjectKey(s).toLowerCase()}`;
+
+const askedIds = (tenantId: string, subjects: readonly Subject[]): ReadonlySet<string> =>
+  new Set(subjects.map((s) => askedId(tenantId, s)));
 
 /**
  * A subject with no verdict young enough: the door answers 503 with the fixed sentence. The
@@ -236,20 +250,22 @@ export function assertScreeningClear(
   if (hold === "not_served") throw refusal("request_not_served", 403);
   if (hold === "under_review") throw refusal("request_under_review", 409);
   const nowMs = nowOf(deps);
-  const second = secondPass.getStore() === true;
+  const asked = askedAtDoor.getStore() ?? NONE_ASKED;
   const pending = distinct(subjects).filter((s) => {
     const ref = refOf(tenantId, s);
     const state = deps.repo.subjectState(ref, nowMs, deps.maxAgeMs[periodOf(s.kind)]);
     if (state !== "clear") return true;
-    return !second && !isFresh(deps.repo.latestScreened(ref), nowMs, DOOR_FRESH_MS);
+    if (isFresh(deps.repo.latestScreened(ref), nowMs, DOOR_FRESH_MS)) return false;
+    // Older than a day: it passes only when this door has just asked about it.
+    return !asked.has(askedId(tenantId, s));
   });
   if (pending.length > 0) throw new ScreeningPending(pending);
 }
 
 /**
- * Ask at the moment `door` for the subjects that need it, then run the gate as a second pass. A
- * held account asks nothing new: the gate answers its hold, as the first pass of a synchronous
- * door would.
+ * Ask at the moment `door` for the subjects that need it, then run the gate with those subjects
+ * as the asked ones. A held account asks nothing new, so nothing counts as asked: the gate answers
+ * its hold, as the first pass of a synchronous door would.
  */
 export async function screenAtDoor(
   deps: ScreeningDeps | undefined,
@@ -257,16 +273,17 @@ export async function screenAtDoor(
   tenantId: string,
   subjects: readonly Subject[],
 ): Promise<void> {
-  if (tenantHoldOf(deps, environment, tenantId) === "none")
-    await ensureScreened(deps, tenantId, subjects, "door");
-  secondPass.run(true, () => assertScreeningClear(deps, environment, tenantId, subjects));
+  const held = tenantHoldOf(deps, environment, tenantId) !== "none";
+  if (!held) await ensureScreened(deps, tenantId, subjects, "door");
+  const asked = held ? NONE_ASKED : askedIds(tenantId, subjects);
+  askedAtDoor.run(asked, () => assertScreeningClear(deps, environment, tenantId, subjects));
 }
 
 /**
- * Run a synchronous door, whose gate sits before any write, as a first pass. On
+ * Run a synchronous door, whose gate sits before any write, as a first pass, nothing asked. On
  * `ScreeningPending`, ask at the moment `door` for the subjects its gate named, then run the door
- * once more as a second pass, whose `ScreeningPending` is the answer. Anything else passes
- * through.
+ * once more as a second pass with those subjects of this account as the asked ones; its
+ * `ScreeningPending` is the answer. Anything else passes through.
  */
 export async function withScreening<T>(
   deps: ScreeningDeps | undefined,
@@ -274,10 +291,10 @@ export async function withScreening<T>(
   run: () => T | Promise<T>,
 ): Promise<T> {
   try {
-    return await secondPass.run(false, run);
+    return await askedAtDoor.run(NONE_ASKED, run);
   } catch (err) {
     if (!(err instanceof ScreeningPending)) throw err;
     await ensureScreened(deps, tenantId, err.subjects, "door");
-    return await secondPass.run(true, run);
+    return await askedAtDoor.run(askedIds(tenantId, err.subjects), run);
   }
 }
