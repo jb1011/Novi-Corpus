@@ -210,6 +210,8 @@ earlier hard bounce or complaint). A **failed** delivery is the provider unable 
 | `invite_code`      | The person's invite                          | Confirm the address another way and invite them again to the right one.                                          |
 | `waitlist_confirm` | The confirmation of a waitlist entry         | Nothing: the entry stays unconfirmed. The person typed a wrong address, or will write in.                       |
 | `contact_upsert`   | Not an email: an address for the campaign's segment | No delivery events. A failed row means the address is not in the segment; re-queue it under its own address, or leave it. |
+| `grant_signature_notice` | The Guardian's notice that a grant, or a widening of one, waits for the Guardian Wallet's signature, with its link to cancel | Nothing sends it yet: the kind is named before its sender because the table's list of kinds is fixed when the table is first made. Its sender writes what to do here. |
+| `grant_change_notice` | The Guardian's notice that a grant was narrowed or revoked | Nothing sends it yet, as above. |
 
 After a **complaint**, send that person nothing more by email unless they ask; for a filing,
 reach them another way. After a **suppression**, remove the address from the provider's

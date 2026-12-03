@@ -468,7 +468,7 @@ describe("email:list", () => {
       "refusing: --status must be one of pending, sent, failed",
     );
     expect(await refusal(["email:list", "--kind", "newsletter"])).toBe(
-      "refusing: --kind must be one of filing_landed, waitlist_confirm, invite_code, identity_link, contact_upsert",
+      "refusing: --kind must be one of filing_landed, waitlist_confirm, invite_code, identity_link, contact_upsert, grant_signature_notice, grant_change_notice",
     );
     const since =
       "refusing: --since must be a date (2026-11-10) or an ISO-8601 time with its zone (2026-11-10T08:00:00Z), on a real calendar date";
