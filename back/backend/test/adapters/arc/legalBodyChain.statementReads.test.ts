@@ -35,10 +35,15 @@ import {
   LegalBodyChain,
   type LegalBodyChainDeps,
   type LegalBodyChainPort,
+  LegalBodyCodeMismatchError,
   type SnapshotRequest,
   type StatementChainPort,
   codeKindOf,
 } from "../../../src/adapters/arc/legalBodyChain";
+import {
+  ERC1967_IMPLEMENTATION_SLOT,
+  STANDARD_PROXY_RUNTIMES,
+} from "../../../src/adapters/arc/legalBodyProxyCode";
 import { MULTICALL3_BY_CHAIN } from "../../../src/chains";
 import {
   FAKE_NODE_CHAIN,
@@ -104,6 +109,8 @@ interface FakeChain {
   wallets: Map<bigint, Address>;
   bodies: Map<Address, FakeBody>;
   code: Map<Address, Hex>;
+  /** Per body, the word in its ERC-1967 implementation slot. Absent = an empty slot. */
+  slots: Map<Address, Hex>;
   failing: Set<string>;
   versions?: FakeVersions;
 }
@@ -114,6 +121,7 @@ function emptyChain(): FakeChain {
     wallets: new Map(),
     bodies: new Map(),
     code: new Map(),
+    slots: new Map(),
     failing: new Set(),
   };
 }
@@ -225,8 +233,9 @@ function aggregate3(chain: FakeChain, data: Hex): NodeAnswer {
 }
 
 /**
- * A node over `chain`: the head, every `eth_call` (Multicall3's `aggregate3` included) and
- * `eth_getCode`. `first` is asked before anything else, for a test that changes one answer.
+ * A node over `chain`: the head, every `eth_call` (Multicall3's `aggregate3` included),
+ * `eth_getCode`, and `eth_getStorageAt` of the ERC-1967 implementation slot. `first` is asked
+ * before anything else, for a test that changes one answer.
  */
 function nodeOver(
   chain: FakeChain,
@@ -239,6 +248,10 @@ function nodeOver(
       if (method === "eth_getBlockByNumber") return { result: HEAD_BLOCK };
       if (method === "eth_getCode")
         return { result: chain.code.get(getAddress(params[0] as Address)) ?? "0x" };
+      if (method === "eth_getStorageAt") {
+        if ((params[1] as Hex).toLowerCase() !== ERC1967_IMPLEMENTATION_SLOT) return undefined;
+        return { result: chain.slots.get(getAddress(params[0] as Address)) ?? word("00") };
+      }
       if (method !== "eth_call") return undefined;
       const { to, data } = params[0] as { to: Address; data: Hex };
       if (isAddressEqual(to, MULTICALL3)) return aggregate3(chain, data);
@@ -265,6 +278,8 @@ function chainOver(
     identityRegistry: REGISTRY,
     maxHeadAgeSeconds: MAX_HEAD_AGE_SECONDS,
     now: () => Number(HEAD.timestamp + 5n) * 1000,
+    // A factory that lists versions, as the start checks prove it; a test of a fixed one says so.
+    factoryListsVersions: true,
     ...deps,
   });
 }
@@ -826,7 +841,14 @@ describe("bodyCode", () => {
   const V2 = getAddress("0x0000000000000000000000000000000000000e02");
   const V3 = getAddress("0x0000000000000000000000000000000000000e03");
 
-  /** A factory that lists three versions, the third withdrawn, and body 1 on version 2. */
+  /** The standard proxy's runtime as a node returns it: the pinned code and a metadata trailer. */
+  const PROXY_RUNTIME: Hex = `${STANDARD_PROXY_RUNTIMES[0]!}a2646970667358221220${"5a".repeat(32)}64736f6c63430008180033`;
+  /** The implementation slot's word for `implementation`. */
+  const slotOf = (implementation: Address): Hex =>
+    `0x${"0".repeat(24)}${implementation.slice(2).toLowerCase()}`;
+
+  /** A factory that lists three versions, the third withdrawn, and body 1 on version 2: body 1 is
+   *  the standard proxy, its slot naming version 2's code. */
   function versionedChain(): FakeChain {
     const chain = emptyChain();
     chain.versions = {
@@ -838,26 +860,12 @@ describe("bodyCode", () => {
       versionOf: new Map([[bodyAt(1), 2n]]),
       pending: new Map(),
     };
+    chain.code.set(bodyAt(1), PROXY_RUNTIME);
+    chain.slots.set(bodyAt(1), slotOf(V2));
     return chain;
   }
 
   describe.each(MODES)("$mode", ({ deps }) => {
-    test("a factory with no list of versions, and no answer from the start checks: fixed, and asked again at the next call, since a refusal alone is never kept", async () => {
-      const chain = emptyChain();
-      const node = nodeOver(chain);
-      const reader = chainOver(node, deps);
-
-      await expect(reader.bodyCode(bodyAt(1), HEAD.number)).resolves.toStrictEqual({
-        kind: "fixed",
-      });
-      await expect(reader.bodyCode(bodyAt(2), HEAD.number)).resolves.toStrictEqual({
-        kind: "fixed",
-      });
-
-      expect(node.calls).toEqual(["eth_call", "eth_call"]);
-      expect(viewsRead(chain, node)).toEqual(["factory.versionCount()", "factory.versionCount()"]);
-    });
-
     test("a factory the start checks proved to create fixed copies: fixed, with no read at all", async () => {
       const chain = emptyChain();
       const node = nodeOver(chain);
@@ -893,17 +901,15 @@ describe("bodyCode", () => {
         implementation: V2,
         pendingUpgrade: null,
       });
-      // The kind probe, then the two rounds; nothing about a pending version is asked.
+      // The two rounds, the kind being the start checks'; nothing about a pending version is asked.
       expect(viewsRead(chain, node)).toEqual([
-        "factory.versionCount()",
         `factory.versionOf(${bodyAt(1)})`,
         `factory.pendingUpgrade(${bodyAt(1)})`,
         "factory.UPGRADE_EXECUTION_WINDOW()",
         "factory.versionInfo(2)",
       ]);
-      // Every read but the kind probe is at the given block.
-      const calls = ethCalls(node);
-      for (const call of calls.slice(1)) expect(call.params[1]).toBe(HEAD_ON_WIRE);
+      // Every read is at the given block.
+      for (const call of ethCalls(node)) expect(call.params[1]).toBe(HEAD_ON_WIRE);
     });
 
     test("a versioned body with an upgrade recorded: the pending version, its code, its window and whether it is withdrawn", async () => {
@@ -927,7 +933,75 @@ describe("bodyCode", () => {
         "factory.versionInfo(2)",
         "factory.versionInfo(3)",
       ]);
-      for (const call of ethCalls(node).slice(1)) expect(call.params[1]).toBe(HEAD_ON_WIRE);
+      for (const call of ethCalls(node)) expect(call.params[1]).toBe(HEAD_ON_WIRE);
+    });
+
+    test("the body's own code and implementation slot are read at the block, and a standard proxy on its recorded version passes", async () => {
+      const chain = versionedChain();
+      const node = nodeOver(chain);
+
+      await expect(chainOver(node, deps).bodyCode(bodyAt(1), HEAD.number)).resolves.toMatchObject({
+        kind: "versioned",
+        version: 2n,
+        implementation: V2,
+      });
+      const bodyReads = node.requests
+        .filter((r) => r.method === "eth_getCode" || r.method === "eth_getStorageAt")
+        .map((r) => [r.method, ...r.params]);
+      expect(bodyReads).toEqual(
+        expect.arrayContaining([
+          ["eth_getCode", bodyAt(1), HEAD_ON_WIRE],
+          ["eth_getStorageAt", bodyAt(1), ERC1967_IMPLEMENTATION_SLOT, HEAD_ON_WIRE],
+        ]),
+      );
+      expect(bodyReads).toHaveLength(2);
+    });
+
+    test("a body whose code is not the standard proxy states nothing: a mismatch of its runtime", async () => {
+      for (const code of [
+        // An EIP-1167 copy, a proxy with one byte changed, and no code at all.
+        `0x363d3d373d3d3d363d73${V2.slice(2)}5af43d82803e903d91602b57fd5bf3`,
+        PROXY_RUNTIME.replace("fdfea264", "fd00a264"),
+        "0x",
+      ] as Hex[]) {
+        const chain = versionedChain();
+        chain.code.set(bodyAt(1), code);
+        const err = await failureOf(
+          chainOver(nodeOver(chain), deps).bodyCode(bodyAt(1), HEAD.number),
+        );
+        expect(err, code).toBeInstanceOf(LegalBodyCodeMismatchError);
+        expect((err as LegalBodyCodeMismatchError).check).toBe("runtime");
+        expect((err as LegalBodyCodeMismatchError).body).toBe(bodyAt(1));
+      }
+    });
+
+    test("a body whose slot names other code than its recorded version states nothing: a mismatch of its implementation", async () => {
+      for (const slot of [
+        slotOf(V1),
+        slotOf(V3),
+        word("00"),
+        // An address with a byte set above it: not a word the factory leaves.
+        `0x${"0".repeat(23)}1${V2.slice(2).toLowerCase()}`,
+      ] as Hex[]) {
+        const chain = versionedChain();
+        chain.slots.set(bodyAt(1), slot);
+        const err = await failureOf(
+          chainOver(nodeOver(chain), deps).bodyCode(bodyAt(1), HEAD.number),
+        );
+        expect(err, slot).toBeInstanceOf(LegalBodyCodeMismatchError);
+        expect((err as LegalBodyCodeMismatchError).check).toBe("implementation");
+      }
+    });
+
+    test("a failed read of the body's code or slot throws the node's error, never a mismatch", async () => {
+      for (const failing of ["eth_getCode", "eth_getStorageAt"]) {
+        const node = nodeOver(versionedChain(), (method) =>
+          method === failing ? { error: { code: -32603, message: "Internal error" } } : undefined,
+        );
+        const err = await failureOf(chainOver(node, deps).bodyCode(bodyAt(1), HEAD.number));
+        expect(err, failing).not.toBeInstanceOf(LegalBodyCodeMismatchError);
+        expect(causeChain(err).join(" "), failing).toMatch(/Internal error|RpcRequestError/);
+      }
     });
 
     test("a body the factory records no version for throws: the factory did not create it", async () => {
@@ -947,56 +1021,5 @@ describe("bodyCode", () => {
         ).rejects.toThrow();
       }
     });
-  });
-
-  test("a transport failure on the kind probe throws, and the next call asks again", async () => {
-    const chain = versionedChain();
-    let refuse = true;
-    const node = nodeOver(chain, (method) => {
-      if (method !== "eth_call" || !refuse) return undefined;
-      refuse = false;
-      return { httpStatus: 429, body: "Too Many Requests" };
-    });
-    const reader = chainOver(node);
-
-    const err = await failureOf(reader.bodyCode(bodyAt(1), HEAD.number));
-    expect(causeChain(err)).toContain("HttpRequestError");
-
-    await expect(reader.bodyCode(bodyAt(1), HEAD.number)).resolves.toMatchObject({
-      kind: "versioned",
-      version: 2n,
-    });
-    expect(viewsRead(chain, node).filter((v) => v === "factory.versionCount()")).toHaveLength(2);
-  });
-
-  test("with no answer from the start checks, a refused kind probe is not kept: once the factory shows its list, its bodies are versioned, and the list is kept", async () => {
-    const chain = versionedChain();
-    chain.failing.add("versionCount");
-    const node = nodeOver(chain);
-    const reader = chainOver(node);
-
-    // The one call a refusal can mislead: production gives the start checks' answer instead.
-    await expect(reader.bodyCode(bodyAt(1), HEAD.number)).resolves.toStrictEqual({
-      kind: "fixed",
-    });
-    chain.failing.delete("versionCount");
-    await expect(reader.bodyCode(bodyAt(1), HEAD.number)).resolves.toMatchObject({
-      kind: "versioned",
-      version: 2n,
-    });
-    await reader.bodyCode(bodyAt(1), HEAD.number);
-
-    expect(viewsRead(chain, node).filter((v) => v === "factory.versionCount()")).toHaveLength(2);
-  });
-
-  test("a versioned factory is asked its kind once, over two calls", async () => {
-    const chain = versionedChain();
-    const node = nodeOver(chain);
-    const reader = chainOver(node);
-
-    await reader.bodyCode(bodyAt(1), HEAD.number);
-    await reader.bodyCode(bodyAt(1), HEAD.number);
-
-    expect(viewsRead(chain, node).filter((v) => v === "factory.versionCount()")).toHaveLength(1);
   });
 });

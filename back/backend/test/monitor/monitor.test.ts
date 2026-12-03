@@ -9,8 +9,13 @@ import type {
   MonitoredEntity,
 } from "../../src/monitor/entityLookup";
 import { EntityLookupError } from "../../src/monitor/errors";
-import { WILDCARD_ROLE, beaconUpgradedEvent } from "../../src/monitor/events";
-import { Monitor, type MonitorConfig, watchedLegalBodyFactories } from "../../src/monitor/monitor";
+import { DEFAULT_ADMIN_ROLE, WILDCARD_ROLE, beaconUpgradedEvent } from "../../src/monitor/events";
+import {
+  Monitor,
+  type MonitorConfig,
+  provedControllerDeploy,
+  watchedLegalBodyFactories,
+} from "../../src/monitor/monitor";
 import type { LogQuery, MonitorRpc, RawLog } from "../../src/monitor/rpc";
 import { type MonitorStore, SqliteMonitorStore } from "../../src/monitor/store";
 import { ADDR, entity, makeLog, placeholderAddresses } from "./helpers";
@@ -1394,5 +1399,114 @@ describe("legal bodies", () => {
     await monitor.tick();
     expect(calls).toBe(2);
     expect(ownAddresses(rpc, before)).toContain(ADDR.body.toLowerCase());
+  });
+});
+
+describe("the controller's creation transaction, proved at the monitor's start", () => {
+  const DEPLOY = { tx: `0x${"de".repeat(32)}` as `0x${string}`, block: 1000n };
+
+  test("proved: the transaction and block come back as given, from one check of them", async () => {
+    const verify = vi.fn(async () => {});
+    await expect(provedControllerDeploy(ADDR.controller, DEPLOY, verify)).resolves.toEqual(DEPLOY);
+    expect(verify).toHaveBeenCalledWith(ADDR.controller, DEPLOY.tx, DEPLOY.block);
+  });
+
+  test("not proved: nothing comes back, and one error line says so; the monitor still starts", async () => {
+    const printed: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      printed.push(args.map(String).join(" "));
+    });
+    try {
+      const verify = vi.fn(async () => {
+        throw new Error("boot: CONTROLLER_DEPLOY_TX is a call, not a contract creation");
+      });
+      await expect(
+        provedControllerDeploy(ADDR.controller, DEPLOY, verify),
+      ).resolves.toBeUndefined();
+      const lines = printed
+        .map((l) => JSON.parse(l) as Record<string, unknown>)
+        .filter((l) => l.opslog === "monitor_deploy_tx_unproved");
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatchObject({
+        level: "error",
+        controller: ADDR.controller,
+        tx: DEPLOY.tx,
+        block: "1000",
+      });
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  test("not configured: nothing to prove, nothing checked", async () => {
+    const verify = vi.fn(async () => {});
+    await expect(
+      provedControllerDeploy(ADDR.controller, undefined, verify),
+    ).resolves.toBeUndefined();
+    expect(verify).not.toHaveBeenCalled();
+  });
+
+  /** The controller's constructor logs: its first admin and one pin, in the deploy transaction. */
+  const constructorLogs: RawLog[] = [
+    makeLog({
+      abi: noviControllerAbi,
+      eventName: "RoleGranted",
+      args: { role: DEFAULT_ADMIN_ROLE, account: ADDR.admin, sender: ADDR.admin },
+      address: ADDR.controller,
+      blockNumber: DEPLOY.block,
+      transactionHash: DEPLOY.tx,
+      logIndex: 0,
+    }),
+    makeLog({
+      abi: noviControllerAbi,
+      eventName: "BoundTargetSet",
+      args: { selector: LEGAL_BODY_GRANTED_SELECTORS[0]!.selector, target: ADDR.legalBodyFactory },
+      address: ADDR.controller,
+      blockNumber: DEPLOY.block,
+      transactionHash: DEPLOY.tx,
+      logIndex: 1,
+    }),
+  ];
+
+  async function tickOver(cfg: MonitorConfig) {
+    const store = SqliteMonitorStore.open(":memory:");
+    store.setCursor(DEPLOY.block - 1n);
+    const { sink, alerts } = collectingSink();
+    const monitor = new Monitor({
+      rpc: rpcStub({
+        head: DEPLOY.block,
+        logsFor: (q) =>
+          q.event
+            ? []
+            : constructorLogs.filter(
+                (l) =>
+                  (Array.isArray(q.address) ? q.address : [q.address]).some(
+                    (a) => a?.toLowerCase() === l.address.toLowerCase(),
+                  ) &&
+                  l.blockNumber >= q.fromBlock &&
+                  l.blockNumber <= q.toBlock,
+              ),
+      }),
+      store,
+      entities: lookup([]),
+      sink,
+      cfg,
+      log: () => {},
+    });
+    await monitor.tick();
+    return alerts.map((a) => `${a.severity} ${a.rule}`).sort();
+  }
+
+  test("a monitor given the proved transaction records the constructor's grant and pin at INFO; one without it pages them", async () => {
+    expect(await tickOver({ ...BASE_CFG, controllerDeploy: DEPLOY })).toEqual([
+      "INFO controller_bound_target_set",
+      "INFO controller_default_admin_granted",
+      "INFO controller_role_granted",
+    ]);
+    expect(await tickOver(BASE_CFG)).toEqual([
+      "CRITICAL controller_bound_target_set",
+      "CRITICAL controller_default_admin_granted",
+      "CRITICAL controller_role_granted",
+    ]);
   });
 });

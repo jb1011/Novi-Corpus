@@ -59,6 +59,38 @@ export interface MonitorConfig {
   grantTtlMs: number;
   lookbackBlocks: number;
   maxLogRange?: bigint;
+  /** The transaction that created `controller`, and its block, once proved at the monitor's start
+   *  ({provedControllerDeploy}). Unset when it was not proved: then nothing of the deployment is
+   *  recognised, and its grants and pins page as any other. */
+  controllerDeploy?: { tx: Hex; block: bigint };
+}
+
+/**
+ * The controller's creation transaction, once proved: `verify` must show that `deploy.tx`, in
+ * `deploy.block`, created `controller` (the API's own start check, `verifyDeployByBlock`). A
+ * transaction that is not proved is not recognised: one error line, and the monitor starts anyway,
+ * paging the deployment's grants and pins as it pages any other. A monitor that cannot prove the
+ * deployment still watches; it only stays louder.
+ */
+export async function provedControllerDeploy(
+  controller: Address,
+  deploy: { tx: Hex; block: bigint } | undefined,
+  verify: (controller: Address, tx: Hex, block: bigint) => Promise<void>,
+): Promise<{ tx: Hex; block: bigint } | undefined> {
+  if (deploy === undefined) return undefined;
+  try {
+    await verify(controller, deploy.tx, deploy.block);
+    return deploy;
+  } catch (err) {
+    opsLog("monitor_deploy_tx_unproved", {
+      level: "error",
+      controller,
+      tx: deploy.tx,
+      block: deploy.block.toString(),
+      message: (err as Error).message,
+    });
+    return undefined;
+  }
 }
 
 /** `addresses` with case-insensitive duplicates dropped, first occurrence and order kept. */
@@ -221,6 +253,10 @@ export class Monitor {
       executor: cfg.executor,
       standingRoles: standingRoles(),
       entities: index,
+      controllerDeploy: cfg.controllerDeploy && {
+        tx: cfg.controllerDeploy.tx.toLowerCase(),
+        block: cfg.controllerDeploy.block,
+      },
     };
   }
 

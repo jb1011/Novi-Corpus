@@ -369,6 +369,165 @@ describe("rule 7 — factory ownership", () => {
   });
 });
 
+describe("the deployment's own events: recognised only in the proved creation transaction", () => {
+  const DEPLOY = { tx: `0x${"de".repeat(32)}`, block: 500n };
+  const inDeploy = { transactionHash: DEPLOY.tx as `0x${string}`, blockNumber: DEPLOY.block };
+  const withDeploy = () => ruleContext({ controllerDeploy: DEPLOY });
+  const PIN = LEGAL_BODY_GRANTED_SELECTORS[0]!.selector;
+
+  function boundTargetLog(target: string, over = {}) {
+    return makeLog({
+      abi: noviControllerAbi,
+      eventName: "BoundTargetSet",
+      args: { selector: PIN, target },
+      address: ADDR.controller,
+      ...over,
+    });
+  }
+
+  function ownershipLog(address: `0x${string}`, previousOwner: string, newOwner: string) {
+    return makeLog({
+      abi: legalManagerFactoryAbi,
+      eventName: "OwnershipTransferred",
+      args: { previousOwner, newOwner },
+      address,
+    });
+  }
+
+  const severities = (out: Awaited<ReturnType<typeof evaluateLog>>) =>
+    out.alerts.map((a) => `${a.severity} ${a.rule}`);
+
+  test("the seven that paged at a deploy are INFO there: the first admin (two records), the four pins and the factory's first owner", async () => {
+    const admin = await evaluateLog(
+      roleGrantedLog({ role: DEFAULT_ADMIN_ROLE, account: ADDR.admin }, inDeploy),
+      withDeploy(),
+      ruleDeps(),
+    );
+    expect(severities(admin)).toEqual([
+      "INFO controller_role_granted",
+      "INFO controller_default_admin_granted",
+    ]);
+    expect(admin.alerts.every((a) => a.detail.atDeploy === true)).toBe(true);
+    // Permanent by design, as everywhere: no TTL row.
+    expect(admin.grants).toEqual([]);
+
+    for (let i = 0; i < 4; i++) {
+      const pin = await evaluateLog(
+        boundTargetLog(ADDR.legalBodyFactory, { ...inDeploy, logIndex: i + 1 }),
+        withDeploy(),
+        ruleDeps(),
+      );
+      expect(severities(pin)).toEqual(["INFO controller_bound_target_set"]);
+      expect(pin.alerts[0]?.detail).toMatchObject({ atDeploy: true, unpinned: false });
+    }
+
+    for (const factory of [ADDR.legalBodyFactory, ADDR.factory]) {
+      const owned = await evaluateLog(
+        ownershipLog(factory, zeroAddress, ADDR.controller),
+        ruleContext(),
+        ruleDeps(),
+      );
+      expect(severities(owned)).toEqual(["INFO factory_ownership_transferred"]);
+      expect(owned.alerts[0]?.detail.atCreation).toBe(true);
+    }
+  });
+
+  test("the executor's standing grants in the deploy are INFO, not WARN, and still open no TTL row", async () => {
+    for (const role of [STANDING_ROLE, LEGAL_BODY_ROLE]) {
+      const out = await evaluateLog(
+        roleGrantedLog({ role, account: ADDR.executor }, inDeploy),
+        withDeploy(),
+        ruleDeps(),
+      );
+      expect(severities(out)).toEqual(["INFO controller_role_granted"]);
+      expect(out.grants).toEqual([]);
+    }
+  });
+
+  test("the transaction hash is compared in any case", async () => {
+    const out = await evaluateLog(
+      boundTargetLog(ADDR.legalBodyFactory, {
+        transactionHash: DEPLOY.tx.toUpperCase().replace("0X", "0x"),
+        blockNumber: DEPLOY.block,
+      }),
+      withDeploy(),
+      ruleDeps(),
+    );
+    expect(severities(out)).toEqual(["INFO controller_bound_target_set"]);
+  });
+
+  test("the same events page as before in another transaction, at another block, or with no proved deploy", async () => {
+    const elsewhere = [
+      { transactionHash: `0x${"ee".repeat(32)}`, blockNumber: DEPLOY.block },
+      { transactionHash: DEPLOY.tx, blockNumber: DEPLOY.block + 1n },
+    ];
+    for (const [over, ctx] of [
+      ...elsewhere.map((o) => [o, withDeploy()] as const),
+      [inDeploy, ruleContext()] as const,
+    ]) {
+      const admin = await evaluateLog(
+        roleGrantedLog({ role: DEFAULT_ADMIN_ROLE, account: ADDR.admin }, over),
+        ctx,
+        ruleDeps(),
+      );
+      expect(severities(admin)).toEqual([
+        "CRITICAL controller_role_granted",
+        "CRITICAL controller_default_admin_granted",
+      ]);
+      const pin = await evaluateLog(boundTargetLog(ADDR.legalBodyFactory, over), ctx, ruleDeps());
+      expect(severities(pin)).toEqual(["CRITICAL controller_bound_target_set"]);
+      const standing = await evaluateLog(
+        roleGrantedLog({ role: STANDING_ROLE, account: ADDR.executor }, over),
+        ctx,
+        ruleDeps(),
+      );
+      expect(severities(standing)).toEqual(["WARN controller_role_granted"]);
+    }
+  });
+
+  test("inside the deploy transaction, WILDCARD, any other role, a standing role to another account and an unpin still page", async () => {
+    const wildcard = await evaluateLog(
+      roleGrantedLog({ role: WILDCARD_ROLE, account: ADDR.executor }, inDeploy),
+      withDeploy(),
+      ruleDeps(),
+    );
+    expect(severities(wildcard)).toEqual(["CRITICAL controller_role_granted"]);
+    const unknown = await evaluateLog(
+      roleGrantedLog({ role: UNKNOWN_ROLE, account: ADDR.executor }, inDeploy),
+      withDeploy(),
+      ruleDeps(),
+    );
+    expect(severities(unknown)).toEqual(["CRITICAL controller_role_granted"]);
+    const toAnother = await evaluateLog(
+      roleGrantedLog({ role: STANDING_ROLE, account: ADDR.attacker }, inDeploy),
+      withDeploy(),
+      ruleDeps(),
+    );
+    expect(severities(toAnother)).toEqual(["WARN controller_role_granted"]);
+    const unpin = await evaluateLog(
+      boundTargetLog(zeroAddress, inDeploy),
+      withDeploy(),
+      ruleDeps(),
+    );
+    expect(severities(unpin)).toEqual(["CRITICAL controller_bound_target_set"]);
+  });
+
+  test("a factory's first owner other than the controller, and every later transfer, still page", async () => {
+    for (const [previousOwner, newOwner] of [
+      [zeroAddress, ADDR.attacker],
+      [ADDR.controller, ADDR.attacker],
+      [ADDR.attacker, ADDR.controller],
+    ]) {
+      const out = await evaluateLog(
+        ownershipLog(ADDR.legalBodyFactory, previousOwner!, newOwner!),
+        withDeploy(),
+        ruleDeps(),
+      );
+      expect(severities(out)).toEqual(["CRITICAL factory_ownership_transferred"]);
+    }
+  });
+});
+
 describe("rule 8 — registry wallet bind (MetadataSet 'agentWallet')", () => {
   const bind = (agentId: bigint, value: string, address = ADDR.registry) =>
     makeLog({
