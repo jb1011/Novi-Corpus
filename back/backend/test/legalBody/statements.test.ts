@@ -788,6 +788,7 @@ describe("when the chain or the signer fails", () => {
         factory: chain.factory,
         codeKind: (address, blockNumber) => chain.codeKind(address, blockNumber),
         bodyCode: (body, blockNumber) => chain.bodyCode(body, blockNumber),
+        bodyCodeFaults: (bodies, blockNumber) => chain.bodyCodeFaults(bodies, blockNumber),
         readStatementSnapshot: async (requests) => {
           const snap = await chain.readStatementSnapshot(requests);
           return { ...snap, agents: alter(snap.agents) };
@@ -1231,6 +1232,7 @@ describe("by address", () => {
         factory: chain.factory,
         codeKind: (address, blockNumber) => chain.codeKind(address, blockNumber),
         bodyCode: (body, blockNumber) => chain.bodyCode(body, blockNumber),
+        bodyCodeFaults: (bodies, blockNumber) => chain.bodyCodeFaults(bodies, blockNumber),
         readStatementSnapshot: async (requests) => {
           const snap = await chain.readStatementSnapshot(requests);
           return chain.snapshots.length === 1 ? { ...snap, agents: alter(snap.agents) } : snap;

@@ -26,7 +26,11 @@ import type { LinkChainPort } from "../../legalBody/checkLink";
 import type { LegalBodyLink } from "../../legalBody/link";
 import { isRangeTooLargeError } from "../../monitor/scan";
 import type { ArcAdapter, PreparedRelayedCall, RelayedCall } from "./arcAdapter";
-import { ERC1967_IMPLEMENTATION_SLOT, bodyCodeFault } from "./legalBodyProxyCode";
+import {
+  type BodyCodeFault,
+  ERC1967_IMPLEMENTATION_SLOT,
+  bodyCodeFault,
+} from "./legalBodyProxyCode";
 import { RECEIPT_TIMEOUT_MS } from "./receipts";
 import { ContractRevertError } from "./relay";
 import { withSenderLock } from "./senderLock";
@@ -831,6 +835,59 @@ export class LegalBodyChain {
     };
   }
 
+  /**
+   * The per-body code check of {bodyCode}, for many bodies at once at `blockNumber`: one entry per
+   * body, in order, `undefined` when the body passes or the check that failed. For a list that
+   * states several bodies, at about half the reads of {bodyCode} per body: `versionOf` of every
+   * body in one round, `versionInfo` once per distinct version, then each body's code and
+   * implementation slot, at most {SNAPSHOT_READS_IN_FLIGHT} reads in flight. A factory with no
+   * list of versions answers every body `undefined` with no read.
+   *
+   * A failed read throws, and so does a body the factory records no version for: either way
+   * nothing is known of the bodies, and the caller states none of them.
+   */
+  async bodyCodeFaults(
+    bodies: readonly Address[],
+    blockNumber: bigint,
+  ): Promise<readonly (BodyCodeFault["check"] | undefined)[]> {
+    if (!this.d.factoryListsVersions || bodies.length === 0) return bodies.map(() => undefined);
+    const factory = { address: this.d.factory, abi: legalBodyFactoryAbi } as const;
+    const versions = (await this.readAtBlock(
+      bodies.map((body) => ({ ...factory, functionName: "versionOf", args: [body] })),
+      blockNumber,
+    )) as readonly bigint[];
+    versions.forEach((version, i) => {
+      if (version === 0n)
+        throw new Error(
+          `LegalBodyChain: the factory records no version for the body at ${bodies[i]}, so it did not create it`,
+        );
+    });
+    const distinct = [...new Set(versions)];
+    const infos = (await this.readAtBlock(
+      distinct.map((version) => ({ ...factory, functionName: "versionInfo", args: [version] })),
+      blockNumber,
+    )) as readonly VersionInfo[];
+    const recorded = new Map(distinct.map((version, i) => [version, infos[i]!.implementation]));
+    const reads = bodies.flatMap((body) => [
+      { body, read: "code" as const },
+      { body, read: "slot" as const },
+    ]);
+    const answers = await mapInFlight(reads, SNAPSHOT_READS_IN_FLIGHT, ({ body, read }) =>
+      read === "code"
+        ? this.d.publicClient.getCode({ address: body, blockNumber })
+        : this.d.publicClient.getStorageAt({
+            address: body,
+            slot: ERC1967_IMPLEMENTATION_SLOT,
+            blockNumber,
+          }),
+    );
+    return bodies.map(
+      (_, i) =>
+        bodyCodeFault(answers[2 * i], answers[2 * i + 1], recorded.get(versions[i]!) as Address)
+          ?.check,
+    );
+  }
+
   /** The exact pointer bytes the identity owner writes to link the agent to `legalBody`. */
   encodePointer(legalBody: Address): Promise<Hex> {
     return this.d.publicClient.readContract({
@@ -1169,5 +1226,5 @@ export type LegalBodyChainPort = LinkChainPort &
  */
 export type StatementChainPort = Pick<
   LegalBodyChain,
-  "chainId" | "factory" | "readStatementSnapshot" | "codeKind" | "bodyCode"
+  "chainId" | "factory" | "readStatementSnapshot" | "codeKind" | "bodyCode" | "bodyCodeFaults"
 >;

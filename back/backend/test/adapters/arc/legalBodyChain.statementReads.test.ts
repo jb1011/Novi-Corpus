@@ -812,6 +812,9 @@ describe("StatementChainPort", () => {
       })),
       codeKind: vi.fn<StatementChainPort["codeKind"]>(async () => "none"),
       bodyCode: vi.fn<StatementChainPort["bodyCode"]>(async () => ({ kind: "fixed" })),
+      bodyCodeFaults: vi.fn<StatementChainPort["bodyCodeFaults"]>(async (bodies) =>
+        bodies.map(() => undefined),
+      ),
     } satisfies StatementChainPort;
     const port: StatementChainPort = plain;
     await expect(port.codeKind(OWNER, HEAD.number)).resolves.toBe("none");
@@ -1002,6 +1005,85 @@ describe("bodyCode", () => {
         expect(err, failing).not.toBeInstanceOf(LegalBodyCodeMismatchError);
         expect(causeChain(err).join(" "), failing).toMatch(/Internal error|RpcRequestError/);
       }
+    });
+
+    test("many bodies at once: versionOf in one round, versionInfo once per distinct version, then each body's code and slot, all at the block; bodies that pass are undefined", async () => {
+      const chain = versionedChain();
+      // Body 2 on version 1, body 3 on version 2 like body 1.
+      chain.versions?.versionOf.set(bodyAt(2), 1n);
+      chain.versions?.versionOf.set(bodyAt(3), 2n);
+      chain.code.set(bodyAt(2), PROXY_RUNTIME);
+      chain.slots.set(bodyAt(2), slotOf(V1));
+      chain.code.set(bodyAt(3), PROXY_RUNTIME);
+      chain.slots.set(bodyAt(3), slotOf(V2));
+      const node = nodeOver(chain);
+      const bodies = [bodyAt(1), bodyAt(2), bodyAt(3)];
+
+      await expect(chainOver(node, deps).bodyCodeFaults(bodies, HEAD.number)).resolves.toEqual([
+        undefined,
+        undefined,
+        undefined,
+      ]);
+      expect(viewsRead(chain, node)).toEqual([
+        ...bodies.map((b) => `factory.versionOf(${b})`),
+        "factory.versionInfo(2)",
+        "factory.versionInfo(1)",
+      ]);
+      for (const call of ethCalls(node)) expect(call.params[1]).toBe(HEAD_ON_WIRE);
+      const bodyReads = node.requests.filter(
+        (r) => r.method === "eth_getCode" || r.method === "eth_getStorageAt",
+      );
+      expect(bodyReads).toHaveLength(6);
+      for (const r of bodyReads) expect(r.params.at(-1)).toBe(HEAD_ON_WIRE);
+    });
+
+    test("many bodies at once: a body whose code or slot is off is named by its check, the others pass", async () => {
+      const chain = versionedChain();
+      chain.versions?.versionOf.set(bodyAt(2), 2n);
+      chain.versions?.versionOf.set(bodyAt(3), 2n);
+      chain.code.set(
+        bodyAt(2),
+        `0x363d3d373d3d3d363d73${V2.slice(2)}5af43d82803e903d91602b57fd5bf3`,
+      );
+      chain.code.set(bodyAt(3), PROXY_RUNTIME);
+      chain.slots.set(bodyAt(3), slotOf(V1));
+
+      await expect(
+        chainOver(nodeOver(chain), deps).bodyCodeFaults(
+          [bodyAt(1), bodyAt(2), bodyAt(3)],
+          HEAD.number,
+        ),
+      ).resolves.toEqual([undefined, "runtime", "implementation"]);
+    });
+
+    test("many bodies at once: a body with no recorded version, or a failed read, fails the whole call", async () => {
+      await expect(
+        chainOver(nodeOver(versionedChain()), deps).bodyCodeFaults(
+          [bodyAt(1), bodyAt(9)],
+          HEAD.number,
+        ),
+      ).rejects.toThrow("the factory records no version for the body");
+      for (const failing of ["eth_getCode", "eth_getStorageAt"]) {
+        const node = nodeOver(versionedChain(), (method) =>
+          method === failing ? { error: { code: -32603, message: "Internal error" } } : undefined,
+        );
+        await expect(
+          chainOver(node, deps).bodyCodeFaults([bodyAt(1)], HEAD.number),
+          failing,
+        ).rejects.not.toBeInstanceOf(LegalBodyCodeMismatchError);
+      }
+    });
+
+    test("many bodies at once: a factory of fixed copies, or no body, answers with no read", async () => {
+      const node = nodeOver(emptyChain());
+      await expect(
+        chainOver(node, { ...deps, factoryListsVersions: false }).bodyCodeFaults(
+          [bodyAt(1), bodyAt(2)],
+          HEAD.number,
+        ),
+      ).resolves.toEqual([undefined, undefined]);
+      await expect(chainOver(node, deps).bodyCodeFaults([], HEAD.number)).resolves.toEqual([]);
+      expect(node.calls).toEqual([]);
     });
 
     test("a body the factory records no version for throws: the factory did not create it", async () => {

@@ -408,6 +408,7 @@ describe("activeLegalBodies", () => {
         factory: chain.factory,
         codeKind: (address, blockNumber) => chain.codeKind(address, blockNumber),
         bodyCode: (body, blockNumber) => chain.bodyCode(body, blockNumber),
+        bodyCodeFaults: (bodies, blockNumber) => chain.bodyCodeFaults(bodies, blockNumber),
         readStatementSnapshot: async (requests) => {
           const snap = await chain.readStatementSnapshot(requests);
           return { ...snap, agents: alter(snap.agents) };
@@ -717,6 +718,7 @@ describe("GET /transparency", () => {
       factory: chain.factory,
       codeKind: (address, blockNumber) => chain.codeKind(address, blockNumber),
       bodyCode: (body, blockNumber) => chain.bodyCode(body, blockNumber),
+      bodyCodeFaults: (bodies, blockNumber) => chain.bodyCodeFaults(bodies, blockNumber),
       readStatementSnapshot: async (requests) => {
         snapshotsAsked += 1;
         // Asked, and held until the test opens `held`.
@@ -797,6 +799,7 @@ describe("GET /transparency", () => {
       factory: chain.factory,
       codeKind: (address, blockNumber) => chain.codeKind(address, blockNumber),
       bodyCode: (body, blockNumber) => chain.bodyCode(body, blockNumber),
+      bodyCodeFaults: (bodies, blockNumber) => chain.bodyCodeFaults(bodies, blockNumber),
       readStatementSnapshot: async (requests) => {
         const n = snapshotsAsked;
         snapshotsAsked += 1;
