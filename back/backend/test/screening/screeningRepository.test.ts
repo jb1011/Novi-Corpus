@@ -119,6 +119,18 @@ describe("what a subject's rows add up to", () => {
     expect(repo.subjectState(ref, NOW + WEEK + 1, WEEK)).toBe("pending");
   });
 
+  test("an age that cannot be computed is never clear: it reads pending", () => {
+    screened();
+    expect(repo.subjectState(ref, NOW, Number.NaN)).toBe("pending");
+    expect(repo.subjectState(ref, NOW, undefined as unknown as number)).toBe("pending");
+    expect(repo.subjectState(ref, Number.NaN, WEEK)).toBe("pending");
+    expect(repo.subjectState(ref, NOW, Number.POSITIVE_INFINITY)).toBe("pending");
+    expect(repo.subjectState(ref, Number.NEGATIVE_INFINITY, WEEK)).toBe("pending");
+    // A hold does not depend on the time: it stands whatever the age given.
+    screened({ result: "hit", matches: [], at: NOW + 1 });
+    expect(repo.subjectState(ref, NOW, Number.NaN)).toBe("under_review");
+  });
+
   test("one address in two spellings is one subject", () => {
     screened();
     expect(

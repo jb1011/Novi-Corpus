@@ -109,7 +109,11 @@ export interface ScreeningRepository {
   /** The subject's latest verdict, never an identity check's. */
   latestScreened(ref: SubjectRef): ScreeningRow | undefined;
   latestDecision(hitId: number): ScreeningRow | undefined;
-  /** A verdict exactly `maxAgeMs` old is still clear; one older is pending. */
+  /**
+   * A verdict exactly `maxAgeMs` old is still clear; one older is pending. A `nowMs` or a
+   * `maxAgeMs` that is not a finite number reads pending (never a throw, never clear); a hold
+   * stands whatever the time given.
+   */
   subjectState(ref: SubjectRef, nowMs: number, maxAgeMs: number): SubjectState;
   tenantHold(tenantId: string): TenantHold;
   /** The hits that hold, of every account, oldest first. */
@@ -425,8 +429,14 @@ export class SqliteScreeningRepository implements ScreeningRepository {
     const hold = holdOf(this.stmts.holdingOfSubject.all(subject) as HoldingRow[]);
     if (hold !== "none") return hold;
     const latest = this.stmts.latestScreened.get(subject) as Row | undefined;
-    if (latest === undefined || nowMs - latest.at > maxAgeMs) return "pending";
-    return "clear";
+    // Written the closed way round: clear only when every term is shown true, so a time or an age
+    // that is not a finite number (NaN, an infinity, a missing setting) reads pending, never clear.
+    const young =
+      latest !== undefined &&
+      Number.isFinite(nowMs) &&
+      Number.isFinite(maxAgeMs) &&
+      nowMs - latest.at <= maxAgeMs;
+    return young ? "clear" : "pending";
   }
 
   tenantHold(tenantId: string): TenantHold {
