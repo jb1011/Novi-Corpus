@@ -112,13 +112,17 @@ if [[ -n "${GAS_ADDRESS:-}" ]]; then
 fi
 
 # (g) The alert channel takes the pages: no alert has failed five posts or more (about 8 minutes of
-#     failures; the monitor posts a waiting alert again after 30 s, 1, 2 and 4 minutes). This is
-#     what turns a dead webhook into an email. A count that cannot be read, as before the monitor
-#     has added its delivery columns, is only logged.
+#     failures; the monitor posts a waiting alert again after 30 s, 1, 2 and 4 minutes), and none
+#     was given up on in the last 24 hours (so reaching the cap does not read as a recovery). This
+#     is what turns a dead webhook into an email. A count that cannot be read, as before the
+#     monitor has added its delivery columns, is only logged.
 waiting=$(sqlite3 -readonly -cmd ".timeout 5000" "$DATA_DIR/monitor.db" \
-  "SELECT count(*) FROM alerts WHERE delivery = 'pending' AND delivery_attempts >= 5;" 2>&1)
+  "SELECT (SELECT count(*) FROM alerts WHERE delivery = 'pending' AND delivery_attempts >= 5)
+        + (SELECT count(*) FROM alerts WHERE delivery = 'gave_up'
+             AND next_attempt_at > (CAST(strftime('%s','now') AS INTEGER) - 86400) * 1000);" 2>&1)
 if [[ "$waiting" =~ ^[0-9]+$ ]]; then
-  (( waiting == 0 )) || fail "$waiting alert(s) wait for the alert channel"
+  (( waiting == 0 )) \
+    || fail "$waiting alert(s) wait for the alert channel, or were given up on in the last 24 hours"
 else
   echo "heartbeat: waiting alerts unreadable: ${waiting:0:200}" >&2
 fi

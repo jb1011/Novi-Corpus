@@ -86,13 +86,20 @@ Only `WARN` and `CRITICAL` are posted. `INFO` is recorded and logged only.
   fails, so a dead channel costs one timeout a tick, and a recovered one gets the backlog a few at
   a time.
 - **What it says:** a late post's text ends with `(posted late: attempt N, alert of <time>)`.
-- **Duplicates:** a post that timed out may have arrived, so a late post can repeat a page. Two
-  pages are safe; a lost one is not.
+- **Duplicates:** a page can repeat, for two reasons. A post that timed out may have arrived, and
+  a post the channel took whose mark could not be written is posted once more after a restart.
+  Two pages are safe; a lost one is not.
 - **The cap:** after 1,000 failed posts (about 3.5 days), one `webhook_gave_up` line, and that
   alert is not posted again.
-- **The heartbeat** fails (below) once an alert has failed five posts, about 8 minutes: a dead
-  webhook becomes an email.
-- Alerts recorded before this delivery existed are never posted again.
+- **The heartbeat** (below) starts failing once an alert has failed five posts, about 8 minutes,
+  and Healthchecks emails about 10 minutes after that: a dead webhook becomes an email some 18
+  minutes after the first refused post. It keeps failing for 24 hours after an alert is given up
+  on, so the cap is not read as a recovery.
+- **The store down:** an alert that can be neither recorded nor posted is kept in memory (at most
+  100, the oldest dropped with `alert_delivery_dropped`) and posted by the same rounds, until a
+  restart.
+- Alerts recorded before this delivery existed are never posted again, including posts that failed
+  before it.
 
 After a restart, `journalctl -u legalbody-monitor -n 20 | grep monitor_start` shows
 `"webhook":"configured"`. Post one test message to the URL with `curl` and see it land.
@@ -534,7 +541,7 @@ alerts.
 | Disk | the filesystem holding `DATA_DIR` is 90% full or more |
 | Certificate | the public certificate expires within 7 days |
 | Gas (optional) | a chosen address holds less native USDC than a floor |
-| Alert channel | an alert in `monitor.db` has failed five posts or more, about 8 minutes of failures ("The channel down"). A count that cannot be read, as before the monitor added its delivery columns, is only logged |
+| Alert channel | an alert in `monitor.db` has failed five posts or more (about 8 minutes of failures), or one was given up on in the last 24 hours ("The channel down"). A count that cannot be read, as before the monitor added its delivery columns, is only logged |
 
 With no linked legal body, `/transparency` reports `true` without reading the chain; the monitor
 progress check still covers a dead RPC.
@@ -545,6 +552,19 @@ reasons, one per line. Then go to the matching place: `systemctl status <unit>`,
 did not run or could not reach Healthchecks: the box, its network or the timer itself is down
 (`systemctl list-timers novi-heartbeat.timer`). The check comes back up, with a notice, on the
 first good run after the fix.
+
+**`N alert(s) wait for the alert channel`.** The channel is refusing the monitor's posts.
+1. Read why: `journalctl -u legalbody-monitor --since '1 hour ago' | grep -E 'webhook_(failed|rejected|gave_up)'`.
+   A `status` of 401 or 404 means the URL is wrong or the webhook was deleted; a 429 means the
+   channel is rate-limiting; a timeout means it cannot be reached.
+2. Fix `ALERT_WEBHOOK_URL` if needed and restart the monitor. The waiting alerts then go out by
+   themselves, a few a tick, marked late. Read them all at once in `monitor.db` with the query
+   under "Querying the trail".
+3. To stand them down instead (the webhook was removed on purpose, or the alerts were handled
+   another way), with the monitor running or not:
+   `sqlite3 data/monitor.db "UPDATE alerts SET delivery = 'gave_up', next_attempt_at = 0 WHERE delivery = 'pending' OR (delivery = 'gave_up' AND next_attempt_at > 0);"`.
+   Without a webhook URL nothing is ever posted again, so waiting alerts would otherwise keep the
+   check failed.
 
 **Tuning.** If rate-limit bursts after downtime ever last longer than 10 minutes, raise the grace,
 not the period. Before a planned stop longer than 10 minutes (an upgrade, a restore), pause the
@@ -569,7 +589,10 @@ sleep 5; journalctl -u novi-heartbeat -n 20
 ```
 
 Enabling the timer runs the service at once. Expect no `heartbeat:` line in the journal; any line
-there names a real problem to fix first. To run it by hand later, `sudo systemctl start
+there names a real problem to fix first. One exception: installed before the monitor runs a build
+with alert delivery, the script logs `heartbeat: waiting alerts unreadable` at every run until the
+monitor restarts on that build and adds its columns. Restart the monitor first, then install the
+script. To run it by hand later, `sudo systemctl start
 novi-heartbeat.service`, but not within 30 seconds of the previous run: the monitor polls every
 30 seconds, so a second run that soon reports the cursor stuck (and logs it, without alerting).
 

@@ -365,6 +365,103 @@ describe("delivery: the webhook again until it takes an alert", () => {
     expect(d.store.listPendingAlerts(Number.MAX_SAFE_INTEGER, 10)).toEqual([]);
   });
 
+  test("a row left waiting and never posted (a crash between record and post) goes out late, marked late", async () => {
+    const d = delivery([204]);
+    d.store.recordAlert(alert(), { deliver: true });
+    d.at(6 * 3_600_000);
+    await d.sink.deliverPending();
+    expect(d.posts).toHaveLength(1);
+    expect(d.posts[0]?.attempt).toBe(1);
+    expect(d.posts[0]?.content).toContain(
+      "(posted late: attempt 1, alert of 2023-11-14T22:13:20.000Z)",
+    );
+    expect(d.lines.map((l) => JSON.parse(l)).filter((l) => l.monitor_delivery)).toHaveLength(1);
+  });
+
+  test("a failed post whose mark cannot be written waits its delay in memory: not posted again every tick", async () => {
+    const d = delivery([new Error("down")]);
+    vi.spyOn(d.store, "markAlertAttemptFailed").mockImplementation(() => {
+      throw new Error("disk I/O error");
+    });
+    await d.sink.emit(alert());
+    expect(d.errors("alert_delivery_mark_failed")).toHaveLength(1);
+    await d.sink.deliverPending();
+    d.at(29_999);
+    await d.sink.deliverPending();
+    expect(d.posts).toHaveLength(1);
+    d.at(30_000);
+    await d.sink.deliverPending();
+    expect(d.posts).toHaveLength(2);
+  });
+
+  test("a give-up that cannot be marked is one line, and no give-up line", async () => {
+    const d = delivery([new Error("down")], { maxAttempts: 1 });
+    vi.spyOn(d.store, "giveUpAlert").mockImplementation(() => {
+      throw new Error("disk I/O error");
+    });
+    await d.sink.emit(alert());
+    expect(d.errors("alert_delivery_mark_failed")).toHaveLength(1);
+    expect(d.errors("webhook_gave_up")).toEqual([]);
+  });
+
+  test("a listing that fails is one line, and the sweep goes on with what memory holds", async () => {
+    const d = delivery([new Error("down"), 204]);
+    vi.spyOn(d.store, "recordAlert").mockImplementation(() => {
+      throw new Error("database is locked");
+    });
+    await d.sink.emit(alert());
+    vi.spyOn(d.store, "listPendingAlerts").mockImplementation(() => {
+      throw new Error("database is locked");
+    });
+    d.at(30_000);
+    await expect(d.sink.deliverPending()).resolves.toBeUndefined();
+    expect(d.errors("alert_delivery_list_failed")).toHaveLength(1);
+    expect(d.posts.map((p) => p.attempt)).toEqual([1, 2]);
+  });
+
+  test("an alert neither recorded nor posted is kept in memory and posted by the sweep, late", async () => {
+    const d = delivery([new Error("down"), 204]);
+    vi.spyOn(d.store, "recordAlert").mockImplementation(() => {
+      throw new Error("database is locked");
+    });
+    await d.sink.emit(alert());
+    d.at(29_999);
+    await d.sink.deliverPending();
+    expect(d.posts).toHaveLength(1);
+    d.at(30_000);
+    await d.sink.deliverPending();
+    expect(d.posts.map((p) => p.attempt)).toEqual([1, 2]);
+    expect(d.posts[1]?.content).toContain("posted late: attempt 2");
+    d.at(3_600_000);
+    await d.sink.deliverPending();
+    expect(d.posts).toHaveLength(2);
+  });
+
+  test("a taken key whose mark failed, among more than five waiting, does not take a place: the five oldest others go out", async () => {
+    const d = delivery([new Error("down")]);
+    for (let i = 1; i <= 7; i++) await d.sink.emit(alert({ dedupKey: `k${i}`, ts: T0 + i }));
+    const posts: string[] = [];
+    const mark = vi.spyOn(d.store, "markAlertDelivered").mockImplementationOnce(() => {
+      throw new Error("disk I/O error");
+    });
+    const up = buildAlertSink({
+      store: d.store,
+      webhookUrl: URL,
+      fetchImpl: async (_u, init) => {
+        posts.push(JSON.parse(init.body).dedupKey);
+        return { ok: true, status: 204 };
+      },
+      writeLine: () => {},
+      now: () => T0 + 30_000,
+    });
+    await up.deliverPending();
+    expect(posts).toEqual(["k1", "k2", "k3", "k4", "k5"]);
+    // k1 was taken but its mark failed: the next sweep writes the mark and posts k6, k7, not k1.
+    await up.deliverPending();
+    expect(posts.slice(5)).toEqual(["k6", "k7"]);
+    expect(mark).toHaveBeenCalled();
+  });
+
   test("a sink built again on the same store posts what was left waiting: a restart loses no page", async () => {
     const d = delivery([new Error("down"), 204]);
     await d.sink.emit(alert());

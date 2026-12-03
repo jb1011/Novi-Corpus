@@ -1,4 +1,4 @@
-import type { MonitorStore } from "./store";
+import type { MonitorStore, PendingAlert } from "./store";
 
 /**
  * Alerts and their three sinks: the database, stdout and the webhook, which is posted to again
@@ -92,6 +92,9 @@ export function summarize(alert: Alert): string {
   return `[${alert.severity}] ${alert.rule} — ${alert.subject}`;
 }
 
+/** The most alerts kept in memory when they could be neither recorded nor posted. */
+const UNRECORDED_KEPT = 100;
+
 /**
  * Build the fan-out sink: dedup -> stdout -> webhook, and the webhook again until it takes it.
  *
@@ -103,10 +106,17 @@ export function summarize(alert: Alert): string {
  * first post, so a crash in between is covered. That first post is made at once. If it fails (a
  * throw, a timeout, any status that is not 2xx: a revoked URL must post once it is fixed), the
  * alert is posted again by `deliverPending` after {retryDelayMs}, until the webhook takes it or
- * {MAX_DELIVERY_ATTEMPTS} posts have failed. A timed-out post may have arrived, so a late post can
- * repeat one: two pages are safe, a lost page is not. A late post says so in its text, and every
- * post carries its `dedupKey` and `attempt`. A later emit of a known key stays silent: the sweep is
- * the one path that posts again.
+ * {MAX_DELIVERY_ATTEMPTS} posts have failed. Every post `deliverPending` makes says it is late, and
+ * every post carries its `dedupKey` and `attempt`. A later emit of a known key stays silent: the
+ * sweep is the one path that posts again.
+ *
+ * Two pages are safe, a lost one is not, so a page can repeat: a post that timed out may have
+ * arrived, and a post the webhook took whose mark could not be written is not posted again by this
+ * process but is once more after a restart.
+ *
+ * What the store cannot hold is held in memory, for this process: an alert neither recorded nor
+ * posted (at most {UNRECORDED_KEPT}, the oldest dropped with a line), and the delay of an alert
+ * whose failed post could not be marked, so it is not posted again every tick.
  */
 export function buildAlertSink(deps: AlertSinkDeps): AlertSink {
   const write = deps.writeLine ?? ((l: string) => console.log(l));
@@ -115,15 +125,21 @@ export function buildAlertSink(deps: AlertSinkDeps): AlertSink {
   const now = deps.now ?? Date.now;
   const maxAttempts = deps.maxAttempts ?? MAX_DELIVERY_ATTEMPTS;
   /** Keys the webhook took whose mark could not be written: the sweep writes the mark again and
-   *  never posts them again. */
+   *  this process never posts them again. */
   const takenUnmarked = new Set<string>();
+  /** Keys whose failed post could not be marked → not before this time (ms), in this process. */
+  const deferred = new Map<string, number>();
+  /** Alerts neither recorded nor posted, oldest first: posted by the sweep like a waiting row. */
+  const unrecorded = new Map<string, { alert: Alert; attempts: number; next: number }>();
 
-  /** One post of `alert`, its `attempt`-th. True when the webhook took it. */
-  async function post(url: string, alert: Alert, attempt: number): Promise<boolean> {
-    const late =
-      attempt > 1
-        ? ` (posted late: attempt ${attempt}, alert of ${new Date(alert.ts).toISOString()})`
-        : "";
+  const line = (fields: Record<string, unknown>) => write(JSON.stringify(fields));
+
+  /** One post of `alert`, its `attempt`-th; `late` when the sweep makes it. True when the webhook
+   *  took it. */
+  async function post(url: string, alert: Alert, attempt: number, late: boolean): Promise<boolean> {
+    const marker = late
+      ? ` (posted late: attempt ${attempt}, alert of ${new Date(alert.ts).toISOString()})`
+      : "";
     try {
       const res = await doFetch(url, {
         method: "POST",
@@ -138,58 +154,61 @@ export function buildAlertSink(deps: AlertSinkDeps): AlertSink {
           attempt,
           // Discord requires `content`, Slack requires `text`: without these the POST is a 400
           // and the operator is left with a webhook that is configured but silent.
-          content: `${summarize(alert)}${late}`,
-          text: `${summarize(alert)}${late}`,
+          content: `${summarize(alert)}${marker}`,
+          text: `${summarize(alert)}${marker}`,
         }),
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (res.ok) return true;
-      write(
-        JSON.stringify({
-          monitor_error: "webhook_rejected",
-          rule: alert.rule,
-          status: res.status,
-          attempt,
-          dedupKey: alert.dedupKey,
-        }),
-      );
+      line({
+        monitor_error: "webhook_rejected",
+        rule: alert.rule,
+        status: res.status,
+        attempt,
+        dedupKey: alert.dedupKey,
+      });
     } catch (err) {
       // Never fatal: a down webhook must not stop the watcher. The alert is in the DB and on
       // stdout, and the sweep posts it again.
-      write(
-        JSON.stringify({
-          monitor_error: "webhook_failed",
-          rule: alert.rule,
-          message: (err as Error).message,
-          attempt,
-          dedupKey: alert.dedupKey,
-        }),
-      );
+      line({
+        monitor_error: "webhook_failed",
+        rule: alert.rule,
+        message: (err as Error).message,
+        attempt,
+        dedupKey: alert.dedupKey,
+      });
     }
     return false;
   }
 
-  /** Write what one post of `alert` came to. A mark that cannot be written is one line. */
-  function settle(alert: Alert, attempt: number, taken: boolean): void {
+  const lateLine = (alert: Alert, attempt: number) =>
+    line({
+      monitor_delivery: "webhook_delivered_late",
+      rule: alert.rule,
+      attempt,
+      dedupKey: alert.dedupKey,
+    });
+  const gaveUpLine = (alert: Alert, attempts: number) =>
+    line({
+      monitor_error: "webhook_gave_up",
+      rule: alert.rule,
+      attempts,
+      dedupKey: alert.dedupKey,
+    });
+
+  /** Write what one post of a recorded `alert` came to. A mark that cannot be written is one line,
+   *  and a failed post's delay is then kept in memory. */
+  function settle(alert: Alert, attempt: number, taken: boolean, late: boolean): void {
     const markFailed = (err: unknown) =>
-      write(
-        JSON.stringify({
-          monitor_error: "alert_delivery_mark_failed",
-          rule: alert.rule,
-          dedupKey: alert.dedupKey,
-          message: (err as Error).message,
-        }),
-      );
+      line({
+        monitor_error: "alert_delivery_mark_failed",
+        rule: alert.rule,
+        dedupKey: alert.dedupKey,
+        message: (err as Error).message,
+      });
     if (taken) {
-      if (attempt > 1)
-        write(
-          JSON.stringify({
-            monitor_delivery: "webhook_delivered_late",
-            rule: alert.rule,
-            attempt,
-            dedupKey: alert.dedupKey,
-          }),
-        );
+      deferred.delete(alert.dedupKey);
+      if (late) lateLine(alert, attempt);
       try {
         deps.store.markAlertDelivered(alert.dedupKey, now());
       } catch (err) {
@@ -200,19 +219,50 @@ export function buildAlertSink(deps: AlertSinkDeps): AlertSink {
     }
     try {
       if (attempt >= maxAttempts) {
-        deps.store.giveUpAlert(alert.dedupKey);
-        write(
-          JSON.stringify({
-            monitor_error: "webhook_gave_up",
-            rule: alert.rule,
-            attempts: attempt,
-            dedupKey: alert.dedupKey,
-          }),
-        );
+        deps.store.giveUpAlert(alert.dedupKey, now());
+        gaveUpLine(alert, attempt);
       } else deps.store.markAlertAttemptFailed(alert.dedupKey, now() + retryDelayMs(attempt));
+      deferred.delete(alert.dedupKey);
     } catch (err) {
+      deferred.set(alert.dedupKey, now() + retryDelayMs(attempt));
       markFailed(err);
     }
+  }
+
+  /** Write what one post of an unrecorded `alert` came to, in memory. */
+  function settleUnrecorded(alert: Alert, attempt: number, taken: boolean): void {
+    if (taken) {
+      unrecorded.delete(alert.dedupKey);
+      lateLine(alert, attempt);
+      return;
+    }
+    if (attempt >= maxAttempts) {
+      unrecorded.delete(alert.dedupKey);
+      gaveUpLine(alert, attempt);
+      return;
+    }
+    unrecorded.set(alert.dedupKey, {
+      alert,
+      attempts: attempt,
+      next: now() + retryDelayMs(attempt),
+    });
+  }
+
+  /** Keep an alert that could be neither recorded nor posted, for the sweep. */
+  function keepUnrecorded(alert: Alert): void {
+    if (!unrecorded.has(alert.dedupKey) && unrecorded.size >= UNRECORDED_KEPT) {
+      const [oldest] = unrecorded.keys();
+      if (oldest !== undefined) {
+        const dropped = unrecorded.get(oldest);
+        unrecorded.delete(oldest);
+        line({
+          monitor_error: "alert_delivery_dropped",
+          rule: dropped?.alert.rule,
+          dedupKey: oldest,
+        });
+      }
+    }
+    unrecorded.set(alert.dedupKey, { alert, attempts: 1, next: now() + retryDelayMs(1) });
   }
 
   return {
@@ -224,22 +274,23 @@ export function buildAlertSink(deps: AlertSinkDeps): AlertSink {
         fresh = deps.store.recordAlert(alert, { deliver });
       } catch (err) {
         recorded = false;
-        write(
-          JSON.stringify({
-            monitor_error: "alert_persist_failed",
-            rule: alert.rule,
-            message: (err as Error).message,
-          }),
-        );
+        line({
+          monitor_error: "alert_persist_failed",
+          rule: alert.rule,
+          message: (err as Error).message,
+        });
       }
       if (!fresh) return; // already recorded (re-scanned chunk / restart): stay silent.
+      // Recorded now: the row carries it, not the memory of an earlier failed record.
+      if (recorded) unrecorded.delete(alert.dedupKey);
 
       logAlertLine(alert, write);
 
-      if (!deliver || !deps.webhookUrl) return;
-      const taken = await post(deps.webhookUrl, alert, 1);
-      // Not recorded: no row to mark. The alert was posted once, and is in the line above.
-      if (recorded) settle(alert, 1, taken);
+      const url = deps.webhookUrl;
+      if (!deliver || !url) return;
+      const taken = await post(url, alert, 1, false);
+      if (recorded) settle(alert, 1, taken, false);
+      else if (!taken) keepUnrecorded(alert);
     },
 
     async deliverPending(): Promise<void> {
@@ -253,15 +304,29 @@ export function buildAlertSink(deps: AlertSinkDeps): AlertSink {
           // Still unwritable: tried again next sweep, and the alert is not posted again.
         }
       }
-      const due = deps.store
-        .listPendingAlerts(now(), DELIVERIES_PER_SWEEP + takenUnmarked.size)
-        .filter((a) => !takenUnmarked.has(a.dedupKey))
+      const at = now();
+      let rows: PendingAlert[] = [];
+      try {
+        rows = deps.store
+          .listPendingAlerts(at, DELIVERIES_PER_SWEEP + takenUnmarked.size + deferred.size)
+          .filter((a) => !takenUnmarked.has(a.dedupKey) && !((deferred.get(a.dedupKey) ?? 0) > at));
+      } catch (err) {
+        // The alerts held in memory still go out.
+        line({ monitor_error: "alert_delivery_list_failed", message: (err as Error).message });
+      }
+      const due = [
+        ...rows.map(({ attempts, ...alert }) => ({ alert, attempts, recorded: true })),
+        ...[...unrecorded.values()]
+          .filter((u) => u.next <= at)
+          .map((u) => ({ alert: u.alert, attempts: u.attempts, recorded: false })),
+      ]
+        .sort((a, b) => a.alert.ts - b.alert.ts)
         .slice(0, DELIVERIES_PER_SWEEP);
-      for (const pending of due) {
-        const attempt = pending.attempts + 1;
-        const { attempts: _attempts, ...alert } = pending;
-        const taken = await post(url, alert, attempt);
-        settle(alert, attempt, taken);
+      for (const d of due) {
+        const attempt = d.attempts + 1;
+        const taken = await post(url, d.alert, attempt, true);
+        if (d.recorded) settle(d.alert, attempt, taken, true);
+        else settleUnrecorded(d.alert, attempt, taken);
         // A channel that refused one is not asked again this sweep: a dead one costs one timeout.
         if (!taken) break;
       }

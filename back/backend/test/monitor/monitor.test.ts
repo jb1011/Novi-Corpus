@@ -1792,6 +1792,22 @@ describe("the alerts the webhook has not taken are posted again at the end of ev
     expect(deliverPending).toHaveBeenCalledTimes(1);
   });
 
+  test("a scan and a sweep that both throw: the scan's error surfaces, the sweep's is one line", async () => {
+    const store = SqliteMonitorStore.open(":memory:");
+    store.setCursor(999n);
+    vi.spyOn(store, "setCursor").mockImplementation(() => {
+      throw new Error("disk I/O error");
+    });
+    const { monitor, lines } = deliveringMonitor({
+      store,
+      deliverPending: async () => {
+        throw new Error("database is locked");
+      },
+    });
+    await expect(monitor.tick()).rejects.toThrow("disk I/O error");
+    expect(lines.filter((l) => l.event === "monitor_alert_delivery_failed")).toHaveLength(1);
+  });
+
   test("a sweep that throws is one line, and the tick goes on", async () => {
     const { monitor, lines } = deliveringMonitor({
       deliverPending: async () => {

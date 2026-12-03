@@ -17,6 +17,8 @@ import type { Alert, Severity } from "./alerts";
  *  - `open_grants` grants seen but not yet revoked — the working set rule 2 sweeps for TTL.
  *  - `alerts`      every alert at every severity. This IS the audit log and the guardian
  *                  notification record required by design §8, which is why INFO is written too.
+ *                  It also carries each alert's delivery to the webhook (`delivery`: none, pending,
+ *                  delivered, gave_up), which the sink's sweep reads to post again what failed.
  *  - `legal_bodies_seen` every legal body whose `LegalBodyCreated` the monitor read on chain. The
  *                  API's own record of legal bodies is the other half of the watch set; this half
  *                  covers a body created while the API was down, or on a factory the API no longer
@@ -74,8 +76,9 @@ export interface MonitorStore {
   markAlertDelivered(dedupKey: string, at: number): void;
   /** One more post failed: its count goes up, and the next is not before `nextAttemptAt`. */
   markAlertAttemptFailed(dedupKey: string, nextAttemptAt: number): void;
-  /** Posted too many times without success: no more posts. */
-  giveUpAlert(dedupKey: string): void;
+  /** Posted too many times without success: the last failed post is counted, no more posts, and
+   *  `at` is kept in `next_attempt_at` as the time it was given up (the heartbeat reads it). */
+  giveUpAlert(dedupKey: string, at: number): void;
   /** Idempotent: the first sighting of a body wins (a re-scanned creation log is a no-op). */
   recordLegalBody(body: SeenLegalBody): void;
   listLegalBodies(): SeenLegalBody[];
@@ -88,6 +91,16 @@ export function openMonitorDatabase(path: string): Database.Database {
   db.pragma("journal_mode = WAL");
   db.pragma("synchronous = NORMAL");
   return db;
+}
+
+/** A stored detail, or a stand-in when it is not JSON (only a hand-edited row): one such row must
+ *  not stop every delivery after it. */
+function parsedDetail(detail: string): Record<string, unknown> {
+  try {
+    return JSON.parse(detail) as Record<string, unknown>;
+  } catch {
+    return { unreadable: "the stored detail is not JSON" };
+  }
 }
 
 /** An alert waiting for the webhook: the alert as recorded, and how many posts of it failed. */
@@ -275,7 +288,7 @@ export class SqliteMonitorStore implements MonitorStore {
       severity: r.severity,
       rule: r.rule,
       subject: r.subject,
-      detail: JSON.parse(r.detail),
+      detail: parsedDetail(r.detail),
       dedupKey: r.dedup_key,
       attempts: r.delivery_attempts,
     }));
@@ -295,12 +308,12 @@ export class SqliteMonitorStore implements MonitorStore {
       .run(nextAttemptAt, dedupKey);
   }
 
-  giveUpAlert(dedupKey: string): void {
+  giveUpAlert(dedupKey: string, at: number): void {
     this.db
       .prepare(
-        "UPDATE alerts SET delivery = 'gave_up' WHERE dedup_key = ? AND delivery = 'pending'",
+        "UPDATE alerts SET delivery = 'gave_up', delivery_attempts = delivery_attempts + 1, next_attempt_at = ? WHERE dedup_key = ? AND delivery = 'pending'",
       )
-      .run(dedupKey);
+      .run(at, dedupKey);
   }
 
   listAlerts(limit = 100): StoredAlert[] {

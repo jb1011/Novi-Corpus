@@ -268,10 +268,39 @@ describe("alert delivery", () => {
     store.recordAlert(alert({ dedupKey: "d" }), { deliver: true });
     store.recordAlert(alert({ dedupKey: "g" }), { deliver: true });
     store.markAlertDelivered("d", 10);
-    store.giveUpAlert("g");
+    store.giveUpAlert("g", 20);
     store.markAlertAttemptFailed("d", 0);
     store.markAlertAttemptFailed("g", 0);
     expect(store.listPendingAlerts(Number.MAX_SAFE_INTEGER, 10)).toEqual([]);
+  });
+
+  test("giving up counts the post that just failed, and keeps when it was given up", () => {
+    const path = tempDbPath();
+    const store = SqliteMonitorStore.open(path);
+    store.recordAlert(alert({ dedupKey: "g" }), { deliver: true });
+    store.markAlertAttemptFailed("g", 1);
+    store.markAlertAttemptFailed("g", 2);
+    store.giveUpAlert("g", 7_000);
+    store.close();
+    const raw = new Database(path, { readonly: true });
+    expect(
+      raw.prepare("SELECT delivery, delivery_attempts, next_attempt_at FROM alerts").get(),
+    ).toEqual({ delivery: "gave_up", delivery_attempts: 3, next_attempt_at: 7_000 });
+    raw.close();
+  });
+
+  test("a stored detail that is not JSON does not stop the listing", () => {
+    const path = tempDbPath();
+    const store = SqliteMonitorStore.open(path);
+    store.recordAlert(alert({ dedupKey: "bad" }), { deliver: true });
+    store.recordAlert(alert({ dedupKey: "good" }), { deliver: true });
+    const raw = new Database(path);
+    raw.prepare("UPDATE alerts SET detail = 'not json' WHERE dedup_key = 'bad'").run();
+    raw.close();
+    const listed = store.listPendingAlerts(0, 10);
+    expect(listed.map((a) => a.dedupKey)).toEqual(["bad", "good"]);
+    expect(listed[0]?.detail).toEqual({ unreadable: "the stored detail is not JSON" });
+    store.close();
   });
 
   test("a waiting alert survives a restart, with its count and its next attempt", () => {
