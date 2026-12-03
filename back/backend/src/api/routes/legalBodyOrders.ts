@@ -45,7 +45,7 @@ import {
 } from "../../legalBody/treasury";
 import { opsLog } from "../../observability/opsLog";
 import { withKeyedLock } from "../../payments/keyedMutex";
-import { withScreening } from "../../screening/screen";
+import { screenAtDoor, withScreening } from "../../screening/screen";
 import { ApiError, readJson } from "../errors";
 import { TokenBucket } from "./agentBook";
 import { assertRealHuman } from "./worldId";
@@ -469,7 +469,8 @@ export function mountLegalBodyOrderRoutes(
   // the real-human check and before the order is read, so a probe of order ids spends tokens too.
   // A row of another factory or chain is read-only here. `declareTreasury` reads the order again
   // and makes every other check itself, the body's fields included: any field it does not define
-  // is refused.
+  // is refused. It is handed the door checks on the tenant's account (`screenAtDoor`), which it
+  // runs on the declared address before it writes.
   if (treasury)
     app.post("/legal-body-orders/:id/treasury", limit, (c) =>
       door("treasury", async () => {
@@ -488,6 +489,7 @@ export function mountLegalBodyOrderRoutes(
           tenantId,
           row.legalBodyId,
           body as TreasuryInput,
+          (subjects) => screenAtDoor(deps.screening, deps.environment, tenantId, subjects),
         );
         return c.json(treasuryView(declared));
       }),
@@ -500,8 +502,9 @@ export function mountLegalBodyOrderRoutes(
   // and the chain, so it takes a token as the treasury door does: after the real-human check and
   // before the order is read. A row of another factory or chain is read-only here, but for taking
   // its pot off the record. `declarePot` reads the order again and makes every other check
-  // itself, the body's fields included. The read takes no token, as the order's own read takes
-  // none.
+  // itself, the body's fields included, and runs the door checks it is handed on the tenant's
+  // account (`screenAtDoor`) before it writes a note. The read takes no token, as the order's own
+  // read takes none.
   if (pot) {
     app.post("/legal-body-orders/:id/pot", limit, (c) =>
       door("pot", async () => {
@@ -511,7 +514,11 @@ export function mountLegalBodyOrderRoutes(
         takeDoorTokens(deps, tenantId);
         const row = requireOwnedOrder(deps, tenantId, c.req.param("id"));
         assertThisDeployment(deps, row);
-        return c.json(await declarePot(pot, tenantId, row.legalBodyId, body));
+        return c.json(
+          await declarePot(pot, tenantId, row.legalBodyId, body, (subjects) =>
+            screenAtDoor(deps.screening, deps.environment, tenantId, subjects),
+          ),
+        );
       }),
     );
     app.get("/legal-body-orders/:id/pot", (c) =>
