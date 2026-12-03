@@ -46,6 +46,7 @@ const ANSWERING_MODULES = [
   "workflow/formationPayment.ts",
   "api/routes/legalBodyOrders.ts",
   "mcp/server.ts",
+  "screening/screen.ts",
 ];
 
 /** Every member of `LinkRefusalCode`: a member missing here, or a key that is not one, does not
@@ -136,6 +137,9 @@ const NAMED_CODES = [
   "pot_take_low_fee_money",
   "pot_take_body_not_in_force",
   "pot_take_bad_payee",
+  "request_under_review",
+  "request_not_served",
+  "request_check_pending",
 ];
 
 const CODE = "([a-z][a-z0-9_]*)";
@@ -235,8 +239,15 @@ describe("what the sentences say", () => {
     const sayNothingChanged = Object.keys(LEGAL_BODY_SENTENCES)
       .filter((code) => NOTHING_CHANGED.test(LEGAL_BODY_SENTENCES[code] as string))
       .sort();
-    // Each of these is answered only before any write, or by a pass that moved no state.
-    expect(sayNothingChanged).toEqual(["chain_unavailable", "order_closed"]);
+    // Each of these is answered only before any write, or by a pass that moved no state: the
+    // checks' two answers come from the gate, which runs before every write of its door (the
+    // link's, before the reserve).
+    expect(sayNothingChanged).toEqual([
+      "chain_unavailable",
+      "order_closed",
+      "request_check_pending",
+      "request_under_review",
+    ]);
     // A refusal of the link can follow the reserve, with the order lapsed; so can an error the
     // door did not choose.
     for (const code of [...Object.keys(LINK_REFUSAL_CODES), "order_lapsed", "internal_error"])

@@ -1,0 +1,283 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { ApiError } from "../errors";
+import { refusal, sentenceFor } from "../legalBody/sentences";
+import { opsLog } from "../observability/opsLog";
+import type {
+  ScreeningProvider,
+  ScreeningRow,
+  SubjectRef,
+  SubjectState,
+  TenantHold,
+} from "../persistence/screeningRepository";
+import type { MatchOutcome } from "./openSanctionsMatch";
+import { type Subject, periodOf, subjectKey } from "./subjects";
+import type { ScreeningDeps } from "./wiring";
+
+/**
+ * THE CHECKS AND THE GATE.
+ *
+ * - `ensureScreened` asks the screeners about the subjects that need it and appends their
+ *   verdicts. A subject is sent to nobody while it is held (`under_review`, `not_served`), at every
+ *   moment; nor while its latest verdict is younger than the moment's freshness: a day at a door
+ *   (`DOOR_FRESH_MS`), the kind's re-check period at a re-check, never at an operator's check. An
+ *   answer that is not a verdict (the provider down, a key refused, a screener missing or one that
+ *   throws) is counted as an error and writes no row: it is never read as clear.
+ * - `assertScreeningClear` is the synchronous gate a door calls before it writes anything. On a
+ *   sandbox that does not enforce it returns at once. Otherwise: an account with a confirmed match
+ *   is not served (403), one with an undecided match is under review (409), and a subject with no
+ *   verdict young enough is pending (503, `ScreeningPending`). Young enough: within the kind's max
+ *   age; and in a door's FIRST pass, within a day as well, so a door whose provider answers never
+ *   acts on a verdict older than a day.
+ * - The pass is held here, out of every signature: `withScreening` runs a synchronous door as a
+ *   first pass, asks the screeners for the subjects its gate found pending, then runs the door
+ *   once more as a second pass; `screenAtDoor` asks first, then runs the gate as a second pass. A
+ *   door called with no wrapper is a first pass, and fails closed on a verdict older than a day.
+ *   So a provider that is down at a door still passes a subject cleared within its max age.
+ *
+ * An ops line here carries a screening id, a kind and a moment, never a name, an address, a key
+ * or the account.
+ */
+
+/** How old a verdict a door acts on without asking again. */
+export const DOOR_FRESH_MS = 24 * 60 * 60 * 1000;
+
+/** True while a door's gate runs as its second pass, the screeners just asked. */
+const secondPass = new AsyncLocalStorage<boolean>();
+
+/**
+ * A subject with no verdict young enough: the door answers 503 with the fixed sentence. The
+ * pending subjects are the door's own to read (`withScreening` asks about them): they are never
+ * the error's details, so never a response body, and not enumerable, so never in a printed error.
+ */
+export class ScreeningPending extends ApiError {
+  declare readonly subjects: readonly Subject[];
+
+  constructor(subjects: readonly Subject[]) {
+    super("request_check_pending", 503, sentenceFor("request_check_pending"));
+    this.name = "ScreeningPending";
+    Object.defineProperty(this, "subjects", {
+      value: Object.freeze([...subjects]),
+      enumerable: false,
+      writable: false,
+    });
+  }
+}
+
+type Moment = "door" | "recheck" | "operator";
+
+const nowOf = (deps: ScreeningDeps): number => (deps.now ?? Date.now)();
+
+const refOf = (tenantId: string, s: Subject): SubjectRef => ({
+  tenantId,
+  kind: s.kind,
+  key: subjectKey(s),
+});
+
+/** The subjects, each key once, in the order given. */
+function distinct(subjects: readonly Subject[]): Subject[] {
+  const seen = new Set<string>();
+  return subjects.filter((s) => {
+    const id = `${s.kind}:${subjectKey(s)}`;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
+
+/** Written the closed way round: fresh only when every term is shown true. */
+function isFresh(latest: ScreeningRow | undefined, nowMs: number, freshMs: number): boolean {
+  return (
+    latest !== undefined &&
+    Number.isFinite(nowMs) &&
+    Number.isFinite(freshMs) &&
+    nowMs - latest.at < freshMs
+  );
+}
+
+const isHeld = (state: SubjectState): boolean => state === "under_review" || state === "not_served";
+
+/** Whether a subject is sent to the provider at this moment. */
+function isDue(
+  deps: ScreeningDeps,
+  tenantId: string,
+  subject: Subject,
+  moment: Moment,
+  nowMs: number,
+): boolean {
+  const ref = refOf(tenantId, subject);
+  const period = periodOf(subject.kind);
+  if (isHeld(deps.repo.subjectState(ref, nowMs, deps.maxAgeMs[period]))) return false;
+  if (moment === "operator") return true;
+  const freshMs = moment === "door" ? DOOR_FRESH_MS : deps.recheckMs[period];
+  return !isFresh(deps.repo.latestScreened(ref), nowMs, freshMs);
+}
+
+/** The screener's answer and who gave it, or undefined when no verdict came. Never throws. */
+async function ask(
+  deps: ScreeningDeps,
+  subject: Subject,
+): Promise<
+  { provider: ScreeningProvider; scope: string | null; outcome: MatchOutcome } | undefined
+> {
+  try {
+    if (subject.kind === "wallet") {
+      const wallets = deps.wallets;
+      if (wallets === undefined) return undefined;
+      const outcome = await wallets.screenWallet(subject.address);
+      return { provider: wallets.provider, scope: wallets.scope, outcome };
+    }
+    const names = deps.names;
+    if (names === undefined) return undefined;
+    const schema = subject.kind === "company_name" ? "Company" : "Person";
+    const outcome = await names.screenName({ schema, name: subject.name });
+    return { provider: names.provider, scope: names.scope, outcome };
+  } catch {
+    // A screener answers with an outcome, never a throw; one that throws reached no verdict, and
+    // its message may quote the subject, so nothing of it is kept.
+    return undefined;
+  }
+}
+
+/** One subject asked, and its verdict appended: what came of it. */
+async function checkOne(
+  deps: ScreeningDeps,
+  tenantId: string,
+  subject: Subject,
+  moment: Moment,
+): Promise<"clear" | "hit" | "carried" | "error"> {
+  const answer = await ask(deps, subject);
+  if (answer === undefined) return "error";
+  const { verdict, matches } = answer.outcome;
+  if (verdict !== "clear" && verdict !== "hit") return "error";
+  const hit = verdict === "hit";
+  const row = deps.repo.appendScreened({
+    tenantId,
+    kind: subject.kind,
+    key: subjectKey(subject),
+    moment,
+    provider: answer.provider,
+    providerScope: answer.scope,
+    result: verdict,
+    matches: hit ? matches : [],
+    // A hit is partial unless the screener says it is not: a partial hit is never carried.
+    partial: hit && answer.outcome.partial !== false,
+    environment: deps.environment,
+    at: nowOf(deps),
+  });
+  if (!hit) return "clear";
+  if (row.carriedFrom !== null) return "carried";
+  opsLog("screening_hit", {
+    level: "error",
+    severity: "CRITICAL",
+    screeningId: row.screeningId,
+    kind: row.kind,
+    moment,
+  });
+  return "hit";
+}
+
+/**
+ * Ask the screeners about the subjects that need it, together, and append each verdict. Zeros
+ * when nothing is wired or nothing is enforced. `screened` counts the verdicts written, `hits`
+ * the new hits that hold (a hit carried by an earlier clearance holds nobody), `errors` the
+ * subjects that got no verdict. Never throws for a provider's failure.
+ */
+export async function ensureScreened(
+  deps: ScreeningDeps | undefined,
+  tenantId: string,
+  subjects: readonly Subject[],
+  moment: Moment,
+): Promise<{ screened: number; hits: number; errors: number }> {
+  const tally = { screened: 0, hits: 0, errors: 0 };
+  if (deps === undefined || !deps.enforce) return tally;
+  const nowMs = nowOf(deps);
+  const due = distinct(subjects).filter((s) => isDue(deps, tenantId, s, moment, nowMs));
+  const results = await Promise.all(due.map((s) => checkOne(deps, tenantId, s, moment)));
+  for (const result of results) {
+    if (result === "error") tally.errors += 1;
+    else tally.screened += 1;
+    if (result === "hit") tally.hits += 1;
+  }
+  return tally;
+}
+
+/** The hold of the account: none on a sandbox that does not enforce, or with nothing wired. */
+export function tenantHoldOf(
+  deps: ScreeningDeps | undefined,
+  environment: "sandbox" | "production",
+  tenantId: string,
+): TenantHold {
+  if (deps === undefined) return "none";
+  if (environment === "sandbox" && !deps.enforce) return "none";
+  return deps.repo.tenantHold(tenantId);
+}
+
+/**
+ * The gate. Throws the account's hold, or `ScreeningPending` with the subjects that have no
+ * verdict young enough; returns when the door may go on. A person is never a subject here: the
+ * Guardian's name is checked at the identity check and by the re-check, and holds through the
+ * account.
+ */
+export function assertScreeningClear(
+  deps: ScreeningDeps | undefined,
+  environment: "sandbox" | "production",
+  tenantId: string,
+  subjects: readonly Subject[],
+): void {
+  if (environment === "sandbox" && (deps === undefined || !deps.enforce)) return;
+  if (subjects.some((s) => s.kind === "person"))
+    throw new Error("the door gate takes no person subject");
+  if (deps === undefined || !deps.enforce) {
+    // A production door with nothing that checks: closed, and said once on the CRITICAL channel.
+    opsLog("screening_not_wired", { level: "error", severity: "CRITICAL" });
+    throw new ScreeningPending(distinct(subjects));
+  }
+  const hold = deps.repo.tenantHold(tenantId);
+  if (hold === "not_served") throw refusal("request_not_served", 403);
+  if (hold === "under_review") throw refusal("request_under_review", 409);
+  const nowMs = nowOf(deps);
+  const second = secondPass.getStore() === true;
+  const pending = distinct(subjects).filter((s) => {
+    const ref = refOf(tenantId, s);
+    const state = deps.repo.subjectState(ref, nowMs, deps.maxAgeMs[periodOf(s.kind)]);
+    if (state !== "clear") return true;
+    return !second && !isFresh(deps.repo.latestScreened(ref), nowMs, DOOR_FRESH_MS);
+  });
+  if (pending.length > 0) throw new ScreeningPending(pending);
+}
+
+/**
+ * Ask at the moment `door` for the subjects that need it, then run the gate as a second pass. A
+ * held account asks nothing new: the gate answers its hold, as the first pass of a synchronous
+ * door would.
+ */
+export async function screenAtDoor(
+  deps: ScreeningDeps | undefined,
+  environment: "sandbox" | "production",
+  tenantId: string,
+  subjects: readonly Subject[],
+): Promise<void> {
+  if (tenantHoldOf(deps, environment, tenantId) === "none")
+    await ensureScreened(deps, tenantId, subjects, "door");
+  secondPass.run(true, () => assertScreeningClear(deps, environment, tenantId, subjects));
+}
+
+/**
+ * Run a synchronous door, whose gate sits before any write, as a first pass. On
+ * `ScreeningPending`, ask at the moment `door` for the subjects its gate named, then run the door
+ * once more as a second pass, whose `ScreeningPending` is the answer. Anything else passes
+ * through.
+ */
+export async function withScreening<T>(
+  deps: ScreeningDeps | undefined,
+  tenantId: string,
+  run: () => T | Promise<T>,
+): Promise<T> {
+  try {
+    return await secondPass.run(false, run);
+  } catch (err) {
+    if (!(err instanceof ScreeningPending)) throw err;
+    await ensureScreened(deps, tenantId, err.subjects, "door");
+    return await secondPass.run(true, run);
+  }
+}
