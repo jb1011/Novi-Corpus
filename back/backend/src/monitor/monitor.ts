@@ -289,6 +289,14 @@ export class Monitor {
       } catch (err) {
         this.log("monitor_body_code_check_failed", { message: (err as Error).message });
       }
+      // Last, and in its own right too: the alerts the webhook has not taken yet are posted again,
+      // whatever else this tick did, so a page lost to an outage reaches the channel once it is
+      // back.
+      try {
+        await this.deps.sink.deliverPending();
+      } catch (err) {
+        this.log("monitor_alert_delivery_failed", { message: (err as Error).message });
+      }
     }
   }
 
