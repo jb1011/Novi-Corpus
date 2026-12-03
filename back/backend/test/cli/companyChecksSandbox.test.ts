@@ -61,6 +61,7 @@ import {
   recordHuman,
   sandboxCustomerCompanyDeps,
 } from "../helpers/customerCompanyFixtures";
+import { SCREENING_PRODUCTION_ENV } from "../helpers/prodEnv";
 
 /** anvil's published accounts #2 and #3: test keys, never real wallets. */
 const owner = ANVIL_ACCOUNT_2;
@@ -568,6 +569,7 @@ describe("company:reinstate on a sandbox deployment", () => {
     // A legal mainnet configuration: the network, a chain that is not the testnet's, and the
     // formation provider in production with the identity and personal-data floors it demands.
     Object.assign(process.env, {
+      ...SCREENING_PRODUCTION_ENV,
       ARC_NETWORK: "mainnet",
       ARC_CHAIN_ID: "8004",
       // The funnel's salt: a production deployment refuses to boot without one.

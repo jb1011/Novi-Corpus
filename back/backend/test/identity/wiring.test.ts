@@ -23,6 +23,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { buildScheduledJobs } from "../../src/scheduler/jobs";
 import { OpenSanctionsPersonScreener } from "../../src/screening/personScreener";
 import { TaskTracker } from "../../src/util/taskTracker";
+import { SCREENING_PRODUCTION_ENV } from "../helpers/prodEnv";
 
 const BASE = {
   PLATFORM_PRIVATE_KEY: `0x${"1".repeat(64)}`,
@@ -59,6 +60,7 @@ const SANDBOX_DOOLA_CHECK = {
 };
 /** A mainnet deployment with the legal-body feature and the identity check, that boots. */
 const PRODUCTION_CHECK = {
+  ...SCREENING_PRODUCTION_ENV,
   ...BASE,
   ...PII,
   CONTROLLER_ADDRESS: "0x1111111111111111111111111111111111111111",
