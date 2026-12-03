@@ -44,6 +44,7 @@ const screened = (over: Partial<NewScreened> = {}) =>
     providerScope: null,
     result: "clear",
     matches: [],
+    partial: false,
     environment: "production",
     at: NOW,
     ...over,
@@ -68,6 +69,7 @@ const identityHit = (tenantId = ref.tenantId) =>
     providerScope: "default/logic-v2/0.8",
     result: "hit",
     matches: [],
+    partial: false,
     environment: "production",
     at: NOW,
   });
@@ -107,6 +109,38 @@ describe("the database keeps the rows as they were written", () => {
       expect(() => rawInsert("INSERT", id), String(id)).toThrow(/ids are assigned in order/);
     expect(rawInsert("INSERT", 2).changes).toBe(1);
     expect(screened().screeningId).toBe(3);
+  });
+
+  test("a clear row cannot be partial", () => {
+    expect(() => screened({ partial: true })).toThrow(/^screening: /);
+    expect(() => screened({ partial: "yes" as unknown as boolean })).toThrow(/^screening: /);
+    expect(rowsOf()).toEqual([]);
+    const rawScreened = (result: string, partial: number) =>
+      db
+        .prepare(
+          `INSERT INTO screenings
+             (act, tenant_id, subject_kind, subject_key, moment, provider, result, matches,
+              partial, environment, at)
+           VALUES ('screened', '0xabc', 'wallet', '0xdef', 'door', 'sandbox', ?, ?, ?,
+                   'production', ?)`,
+        )
+        .run(result, result === "hit" ? "[]" : null, partial, NOW);
+    expect(() => rawScreened("clear", 1)).toThrow(/CHECK/);
+    expect(() => rawScreened("hit", 2)).toThrow(/CHECK/);
+    expect(rawScreened("hit", 1).changes).toBe(1);
+    expect(() =>
+      db
+        .prepare(
+          `INSERT INTO screenings
+             (act, tenant_id, subject_kind, subject_key, result, decides, reason_code, reason,
+              operator, operator_os_user, partial, environment, at)
+           VALUES ('decided', '0xabc', 'wallet', '0xdef', 'cleared', 1, 'test_subject', 'r',
+                   'op', 'u', 1, 'production', ?)`,
+        )
+        .run(NOW),
+    ).toThrow(/CHECK/);
+    expect(repo.find(1)?.partial).toBe(true);
+    expect(screened().partial).toBe(false);
   });
 });
 
@@ -222,6 +256,27 @@ describe("what a subject's rows add up to", () => {
     expect(repo.subjectState(ref, NOW + 1, WEEK)).toBe("under_review");
   });
 
+  test("a partial hit whose every entry was cleared before is not carried and holds the account", () => {
+    const hit = screened({ result: "hit", matches: [{ id: "e1", score: 0.9 }] });
+    decide(hit.screeningId, "cleared");
+    const partial = screened({
+      result: "hit",
+      matches: [{ id: "e1", score: 0.9 }],
+      partial: true,
+      at: NOW + 1,
+    });
+    expect(partial.carriedFrom).toBeNull();
+    expect(partial.partial).toBe(true);
+    expect(repo.find(partial.screeningId)?.partial).toBe(true);
+    expect(repo.subjectState(ref, NOW + 1, WEEK)).toBe("under_review");
+    expect(repo.tenantHold(ref.tenantId)).toBe("under_review");
+    expect(repo.listOpen().map((r) => r.screeningId)).toEqual([partial.screeningId]);
+    // Once it is cleared in turn, the same entries in a complete hit are carried as before.
+    const cleared = decide(partial.screeningId, "cleared", NOW + 2);
+    const complete = screened({ result: "hit", matches: [{ id: "e1", score: 0.9 }], at: NOW + 3 });
+    expect([complete.carriedFrom, complete.partial]).toEqual([cleared.screeningId, false]);
+  });
+
   test("another subject's clearance carries nothing", () => {
     const hit = screened({ result: "hit", matches: [{ id: "e1", score: 0.9 }] });
     decide(hit.screeningId, "cleared");
@@ -289,6 +344,7 @@ describe("an operator's decision", () => {
       providerScope: null,
       result: "confirmed",
       matches: [],
+      partial: false,
       carriedFrom: null,
       decides: hit.screeningId,
       reasonCode: "not_the_listed_party",
@@ -340,6 +396,7 @@ describe("the record and the reads", () => {
       providerScope: "default/logic-v2/0.8",
       result: "hit",
       matches: [],
+      partial: false,
       environment: "production",
       at: NOW,
     });

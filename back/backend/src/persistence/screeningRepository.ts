@@ -22,7 +22,9 @@ import type Database from "better-sqlite3";
  *
  * THE CLEARANCE CARRIES. A new hit whose every entry id is among the entries of this subject's
  * hits whose latest decision is `cleared` is written with `carried_from`, the latest of those
- * decisions, and holds nobody. A hit with no entry id is never carried.
+ * decisions, and holds nobody. A hit with no entry id is never carried, and neither is a
+ * `partial` hit (the provider matched an entry the client could not pass on, or more than five):
+ * an entry nobody has seen may be among those left out, so it holds like a new hit.
  */
 
 export type SubjectKind = "person" | "company_name" | "wallet";
@@ -55,6 +57,8 @@ export interface ScreeningRow {
   result: "clear" | "hit" | "cleared" | "confirmed";
   /** A hit's entries; empty on every other row. */
   matches: ListEntry[];
+  /** A hit whose entries are not all of what the provider matched; false on every other row. */
+  partial: boolean;
   carriedFrom: number | null;
   decides: number | null;
   reasonCode: string | null;
@@ -73,6 +77,8 @@ export type NewScreened = SubjectRef & {
   providerScope: string | null;
   result: "clear" | "hit";
   matches: readonly ListEntry[];
+  /** A hit only: the provider matched more than `matches` holds. Never carried. */
+  partial: boolean;
   environment: ScreeningEnvironment;
   at: number;
 };
@@ -135,6 +141,7 @@ interface Row {
   provider_scope: string | null;
   result: ScreeningRow["result"];
   matches: string | null;
+  partial: number;
   carried_from: number | null;
   decides: number | null;
   reason_code: string | null;
@@ -160,6 +167,7 @@ function toScreening(r: Row): ScreeningRow {
     providerScope: r.provider_scope,
     result: r.result,
     matches: r.matches === null ? [] : (JSON.parse(r.matches) as ListEntry[]),
+    partial: r.partial === 1,
     carriedFrom: r.carried_from,
     decides: r.decides,
     reasonCode: r.reason_code,
@@ -286,11 +294,11 @@ export class SqliteScreeningRepository implements ScreeningRepository {
       insert: db.prepare(
         `INSERT INTO screenings
            (act, tenant_id, subject_kind, subject_key, moment, provider, provider_scope, result,
-            matches, carried_from, decides, reason_code, reason, operator, operator_os_user,
-            environment, at)
+            matches, partial, carried_from, decides, reason_code, reason, operator,
+            operator_os_user, environment, at)
          VALUES (@act, @tenant_id, @subject_kind, @subject_key, @moment, @provider, @provider_scope,
-                 @result, @matches, @carried_from, @decides, @reason_code, @reason, @operator,
-                 @operator_os_user, @environment, @at)
+                 @result, @matches, @partial, @carried_from, @decides, @reason_code, @reason,
+                 @operator, @operator_os_user, @environment, @at)
          RETURNING *`,
       ),
       find: db.prepare("SELECT * FROM screenings WHERE screening_id = ?"),
@@ -329,6 +337,9 @@ export class SqliteScreeningRepository implements ScreeningRepository {
     const subject = subjectOf(row);
     const result = oneOf("result", row.result, ["clear", "hit"] as const);
     const matches = entriesOf(result, row.matches);
+    if (typeof row.partial !== "boolean") bad("partial", "must be true or false");
+    if (row.partial && result !== "hit") bad("partial", "is set on a hit only");
+    const partial = row.partial;
     const values = {
       act: "screened",
       ...subject,
@@ -338,6 +349,7 @@ export class SqliteScreeningRepository implements ScreeningRepository {
       result,
       // A hit with no entry stores `[]`; a clear row stores nothing.
       matches: result === "hit" ? JSON.stringify(matches) : null,
+      partial: partial ? 1 : 0,
       decides: null,
       reason_code: null,
       reason: null,
@@ -350,7 +362,9 @@ export class SqliteScreeningRepository implements ScreeningRepository {
     // decision can land between them.
     return this.db
       .transaction((): ScreeningRow => {
-        const carried = result === "hit" ? this.clearanceCovering(subject, matches) : null;
+        // A partial hit is never carried: what it left out may be an entry nobody cleared.
+        const carried =
+          result === "hit" && !partial ? this.clearanceCovering(subject, matches) : null;
         return toScreening(this.stmts.insert.get({ ...values, carried_from: carried }) as Row);
       })
       .immediate();
@@ -401,6 +415,7 @@ export class SqliteScreeningRepository implements ScreeningRepository {
           provider: null,
           provider_scope: null,
           matches: null,
+          partial: 0,
           carried_from: null,
           decides: id,
           environment: hit.environment,

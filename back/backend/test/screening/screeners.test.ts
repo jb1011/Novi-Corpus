@@ -216,66 +216,129 @@ describe("the outcome", () => {
     expect(await s.screenName({ schema: "Company", name: COMPANY })).toEqual({
       verdict: "hit",
       matches: [{ id: "NK-1", score: 0.93 }],
+      partial: false,
     });
     expect(await s.screenName({ schema: "Company", name: COMPANY })).toEqual({
       verdict: "clear",
       matches: [],
+      partial: false,
     });
     expect(opsLines()).toHaveLength(0);
   });
 
-  test("an entry without a usable id is left out, and at most five are kept", async () => {
+  test("an unusable matched entry beside a usable one gives a partial hit that keeps the usable one", async () => {
+    for (const id of [42, "", "x".repeat(201), null, undefined]) {
+      const { s } = names([
+        { status: 200, body: answer([result(id, 0.99, true), result("NK-1", 0.93, true)]) },
+      ]);
+      expect(await s.screenName({ schema: "Company", name: COMPANY }), String(id)).toEqual({
+        verdict: "hit",
+        matches: [{ id: "NK-1", score: 0.93 }],
+        partial: true,
+      });
+    }
+    // An id of 200 characters is usable: nothing is dropped.
+    const { s } = names([{ status: 200, body: answer([result("y".repeat(200), 0.92, true)]) }]);
+    expect(await s.screenName({ schema: "Company", name: COMPANY })).toEqual({
+      verdict: "hit",
+      matches: [{ id: "y".repeat(200), score: 0.92 }],
+      partial: false,
+    });
+  });
+
+  test("an entry without a usable score is left out, and the hit is partial", async () => {
+    const results = [
+      result("NK-1", undefined, true),
+      result("NK-2", null, true),
+      result("NK-3", "0.9", true),
+      result("NK-4", "__INF__", true),
+      result("NK-5", 0.95, true),
+    ];
+    // JSON has no infinity: a number too large to hold reads as one.
+    const text = JSON.stringify(answer(results)).replace('"__INF__"', "1e999");
+    const { s } = names([{ status: 200, text }]);
+    expect(await s.screenName({ schema: "Company", name: COMPANY })).toEqual({
+      verdict: "hit",
+      matches: [{ id: "NK-5", score: 0.95 }],
+      partial: true,
+    });
+  });
+
+  test("a sibling result that cannot be read gives a partial hit", async () => {
+    for (const unreadable of [{ id: "NK-2", score: 0.99, match: "yes" }, null, "NK-2"]) {
+      for (const results of [
+        [result("NK-1", 0.95, true), unreadable],
+        [unreadable, result("NK-1", 0.95, true)],
+      ]) {
+        const { s } = names([{ status: 200, body: answer(results) }]);
+        expect(await s.screenName({ schema: "Company", name: COMPANY })).toEqual({
+          verdict: "hit",
+          matches: [{ id: "NK-1", score: 0.95 }],
+          partial: true,
+        });
+      }
+    }
+    expect(opsLines()).toHaveLength(0);
+  });
+
+  test("seven matched results keep the five highest scores and the hit is partial", async () => {
     const { s } = names([
       {
         status: 200,
         body: answer([
-          result(42, 0.99, true),
-          result("", 0.99, true),
-          result("x".repeat(201), 0.99, true),
-          result(null, 0.99, true),
-          result("y".repeat(200), 0.92, true),
-          result("NK-1", 0.91, true),
-          result("NK-2", 0.9, true),
-          result("NK-3", 0.89, true),
-          result("NK-4", 0.88, true),
-          result("NK-5", 0.87, true),
+          result("NK-1", 0.81, true),
+          result("NK-2", 0.97, true),
+          result("NK-3", 0.85, true),
+          result("NK-4", 0.99, true),
+          result("NK-5", 0.8, true),
+          result("NK-6", 0.9, true),
+          result("NK-7", 0.88, true),
         ]),
       },
     ]);
     expect(await s.screenName({ schema: "Company", name: COMPANY })).toEqual({
       verdict: "hit",
       matches: [
-        { id: "y".repeat(200), score: 0.92 },
-        { id: "NK-1", score: 0.91 },
-        { id: "NK-2", score: 0.9 },
-        { id: "NK-3", score: 0.89 },
-        { id: "NK-4", score: 0.88 },
+        { id: "NK-4", score: 0.99 },
+        { id: "NK-2", score: 0.97 },
+        { id: "NK-6", score: 0.9 },
+        { id: "NK-7", score: 0.88 },
+        { id: "NK-3", score: 0.85 },
       ],
+      partial: true,
     });
   });
 
-  test("an entry without a usable score is left out", async () => {
+  test("exactly five matched results give a complete hit, highest score first", async () => {
     const { s } = names([
       {
         status: 200,
         body: answer([
-          result("NK-1", undefined, true),
-          result("NK-2", null, true),
-          result("NK-3", "0.9", true),
-          { id: "NK-4", score: Number.POSITIVE_INFINITY, match: true },
-          result("NK-5", 0.95, true),
+          result("NK-1", 0.81, true),
+          result("NK-2", 0.97, true),
+          result("NK-3", 0.85, true),
+          result("NK-4", 0.99, true),
+          result("NK-5", 0.9, true),
+          result("NK-6", 0.4, false),
         ]),
       },
     ]);
     expect(await s.screenName({ schema: "Company", name: COMPANY })).toEqual({
       verdict: "hit",
-      matches: [{ id: "NK-5", score: 0.95 }],
+      matches: [
+        { id: "NK-4", score: 0.99 },
+        { id: "NK-2", score: 0.97 },
+        { id: "NK-5", score: 0.9 },
+        { id: "NK-3", score: 0.85 },
+        { id: "NK-1", score: 0.81 },
+      ],
+      partial: false,
     });
   });
 
-  test("a match with no usable entry is still a hit", async () => {
+  test("a match with no usable entry is still a hit, and partial", async () => {
     const { s } = wallets([{ status: 200, body: answer([result(undefined, undefined, true)]) }]);
-    expect(await s.screenWallet(ADDRESS)).toEqual({ verdict: "hit", matches: [] });
+    expect(await s.screenWallet(ADDRESS)).toEqual({ verdict: "hit", matches: [], partial: true });
   });
 });
 
@@ -285,6 +348,7 @@ describe("an error is never a verdict", () => {
     expect(await s.screenName({ schema: "Company", name: COMPANY })).toEqual({
       verdict: "error",
       matches: [],
+      partial: false,
     });
     expect(opsLines()).toEqual([
       {
@@ -315,16 +379,19 @@ describe("an error is never a verdict", () => {
     expect(await timedOut.s.screenName({ schema: "Company", name: COMPANY })).toEqual({
       verdict: "error",
       matches: [],
+      partial: false,
     });
     const failed = names([{ status: 500, body: {} }]);
     expect(await failed.s.screenName({ schema: "Company", name: COMPANY })).toEqual({
       verdict: "error",
       matches: [],
+      partial: false,
     });
     const unreadable = names([{ status: 200, text: "not json" }]);
     expect(await unreadable.s.screenName({ schema: "Company", name: COMPANY })).toEqual({
       verdict: "error",
       matches: [],
+      partial: false,
     });
     expect(opsLines().map((l) => [l.opslog, l.status, l.level])).toEqual([
       ["name_screen_error", "timeout", "warn"],
@@ -339,6 +406,7 @@ describe("an error is never a verdict", () => {
       expect(await n.s.screenName({ schema: "Company", name })).toEqual({
         verdict: "error",
         matches: [],
+        partial: false,
       });
     }
     const w = wallets([{ status: 200, body: answer([]) }]);
@@ -351,7 +419,11 @@ describe("an error is never a verdict", () => {
       ` ${ADDRESS}`,
       undefined as unknown as string,
     ]) {
-      expect(await w.s.screenWallet(address)).toEqual({ verdict: "error", matches: [] });
+      expect(await w.s.screenWallet(address)).toEqual({
+        verdict: "error",
+        matches: [],
+        partial: false,
+      });
     }
     expect(n.calls).toHaveLength(0);
     expect(w.calls).toHaveLength(0);
@@ -409,20 +481,28 @@ describe("the sandbox screeners", () => {
       expect(await n.screenName({ schema: "Company", name: "Acme reviewtest DAO LLC" })).toEqual({
         verdict: "hit",
         matches: [{ id: "sandbox-entry", score: 1 }],
+        partial: false,
       });
       expect(await n.screenName({ schema: "Company", name: "Acme PENDINGTEST DAO LLC" })).toEqual({
         verdict: "error",
         matches: [],
+        partial: false,
       });
       expect(await n.screenName({ schema: "Person", name: COMPANY })).toEqual({
         verdict: "clear",
         matches: [],
+        partial: false,
       });
       expect(await w.screenWallet(`0x${"1".repeat(32)}0000DEAD`)).toEqual({
         verdict: "hit",
         matches: [],
+        partial: false,
       });
-      expect(await w.screenWallet(ADDRESS)).toEqual({ verdict: "clear", matches: [] });
+      expect(await w.screenWallet(ADDRESS)).toEqual({
+        verdict: "clear",
+        matches: [],
+        partial: false,
+      });
       expect([n.provider, n.scope, w.provider, w.scope]).toEqual([
         "sandbox",
         null,

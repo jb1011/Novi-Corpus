@@ -69,9 +69,9 @@ export function sandboxScreeners(): { names: NameScreener; wallets: WalletScreen
         const name = String(q.name).toUpperCase();
         // The one invented entry a sandbox hit on a name carries.
         if (name.includes("REVIEWTEST"))
-          return { verdict: "hit", matches: [{ id: "sandbox-entry", score: 1 }] };
-        if (name.includes("PENDINGTEST")) return { verdict: "error", matches: [] };
-        return { verdict: "clear", matches: [] };
+          return { verdict: "hit", matches: [{ id: "sandbox-entry", score: 1 }], partial: false };
+        if (name.includes("PENDINGTEST")) return { verdict: "error", matches: [], partial: false };
+        return { verdict: "clear", matches: [], partial: false };
       },
     },
     wallets: {
@@ -79,8 +79,8 @@ export function sandboxScreeners(): { names: NameScreener; wallets: WalletScreen
       scope: null,
       async screenWallet(address) {
         if (String(address).toLowerCase().endsWith("0000dead"))
-          return { verdict: "hit", matches: [] };
-        return { verdict: "clear", matches: [] };
+          return { verdict: "hit", matches: [], partial: false };
+        return { verdict: "clear", matches: [], partial: false };
       },
     },
   };

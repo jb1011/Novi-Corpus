@@ -2130,7 +2130,9 @@ const POT_DECLARATIONS_DDL = `
  * case, the SHA-256 of the canonical name, `guardian` for the person), the moment, the provider
  * and its scope, `clear` or `hit`, and for a hit the ids and scores of at most five list entries,
  * never a name and never the provider's answer. A hit with no entry stores `[]`, never NULL, so
- * every hit reads one shape; a clear row stores NULL. A `decided` row is an operator's `cleared`
+ * every hit reads one shape; a clear row stores NULL. A hit is `partial` (1) when the provider
+ * matched more than the client could pass on (an entry it could not read, or more than five):
+ * such a hit is never carried, and only a hit can be partial. A `decided` row is an operator's `cleared`
  * or `confirmed` on the hit it `decides`, with a reason code, a reason, the operator and the OS
  * user, and the hit's account, kind and key copied. A subject's state is derived from its rows by
  * the repository, never stored. `at` is unix MILLISECONDS.
@@ -2155,6 +2157,7 @@ const SCREENINGS_DDL = `
     provider_scope   TEXT,
     result           TEXT NOT NULL CHECK (result IN ('clear','hit','cleared','confirmed')),
     matches          TEXT,                                   -- JSON array, a hit only, at most 5 entries
+    partial          INTEGER NOT NULL DEFAULT 0 CHECK (partial IN (0, 1)),  -- 1: a hit missing some entries
     carried_from     INTEGER REFERENCES screenings(screening_id),
     decides          INTEGER REFERENCES screenings(screening_id),
     reason_code      TEXT, reason TEXT, operator TEXT, operator_os_user TEXT,
@@ -2165,7 +2168,8 @@ const SCREENINGS_DDL = `
               AND decides IS NULL AND operator IS NULL AND (result = 'hit' OR (matches IS NULL AND carried_from IS NULL)))
         OR (act = 'decided' AND result IN ('cleared','confirmed') AND decides IS NOT NULL AND reason_code IS NOT NULL
               AND reason IS NOT NULL AND operator IS NOT NULL AND operator_os_user IS NOT NULL
-              AND moment IS NULL AND provider IS NULL AND matches IS NULL AND carried_from IS NULL))
+              AND moment IS NULL AND provider IS NULL AND matches IS NULL AND carried_from IS NULL)),
+    CHECK (partial = 0 OR result = 'hit')
   );
   CREATE INDEX IF NOT EXISTS idx_screenings_subject ON screenings(tenant_id, subject_kind, subject_key, screening_id);
   CREATE INDEX IF NOT EXISTS idx_screenings_decides ON screenings(decides) WHERE decides IS NOT NULL;

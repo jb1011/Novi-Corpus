@@ -25,13 +25,17 @@ import { readCappedText } from "../util/readStreamCapped";
  *
  * - `"hit"`: at least one result of query `q` says `match: true` (the API sets it when the score
  *   is at or above the threshold), even beside a result that cannot be read. Its `matches` are
- *   those results' ids and scores, at most five; a result without a usable id or score is left
- *   out, and a hit may carry none. A hit is a review for the caller, never a refusal here.
- * - `"clear"`: every result says `match: false`, or there is none. No entries.
+ *   those results' ids and scores, the highest scores first, at most five. A hit is a review for
+ *   the caller, never a refusal here.
+ * - A hit is `partial` when it could not pass on every matched result: a matched result without
+ *   a usable id or score (left out), a result beside it that cannot be read, or more than five
+ *   matched (the five highest kept). Its readable entries are still passed on, for the operator;
+ *   the flag tells the screenings table never to carry such a hit as already cleared.
+ * - `"clear"`: every result says `match: false`, or there is none. No entries, not partial.
  * - `"error"`: no verdict reached us. A non-2xx, a timeout, a torn connection, a body that cannot
  *   be read, a query whose own `status` is not 200, a result whose `match` is not a boolean (and
  *   no readable match beside it), or a query this client will not send (see `PROPERTY_RULES`).
- *   The caller waits and retries; an error is never read as clear. No entries.
+ *   The caller waits and retries; an error is never read as clear. No entries, not partial.
  *
  * Each error writes ONE ops line under the client's `errorEvent`, `{ status }`, with the HTTP
  * status or a short reason word: CRITICAL on a 401, a 402 or a 403 (the key refused, or its
@@ -53,10 +57,14 @@ export interface MatchQuery {
   properties: Record<string, string[]>;
 }
 
-/** The verdict, and for a hit the list entries it matched (empty otherwise). */
+/**
+ * The verdict, and for a hit the list entries it matched (empty otherwise). `partial`: a hit whose
+ * `matches` are not all of what the provider matched; false on a clear and on an error.
+ */
 export interface MatchOutcome {
   verdict: ScreenVerdict;
   matches: readonly ListEntry[];
+  partial: boolean;
 }
 
 /** The matching algorithm and the number of results asked for, pinned. */
@@ -153,7 +161,7 @@ export class OpenSanctionsMatch {
       if (typeof status === "number" && KEY_REFUSED.includes(status))
         opsLog(this.#errorEvent, { level: "error", severity: "CRITICAL", status });
       else opsLog(this.#errorEvent, { level: "warn", status });
-      return { verdict: "error", matches: [] };
+      return { verdict: "error", matches: [], partial: false };
     }
   }
 
@@ -260,18 +268,27 @@ function outcomeOf(json: unknown): MatchOutcome {
   const matched = results.filter(
     (r): r is Record<string, unknown> => isObject(r) && r.match === true,
   );
-  if (matched.length > 0) return { verdict: "hit", matches: entriesOf(matched) };
-  if (results.some((r) => !isObject(r) || typeof r.match !== "boolean"))
-    throw new MatchFailed("unreadable");
-  return { verdict: "clear", matches: [] };
+  const unreadable = results.some((r) => !isObject(r) || typeof r.match !== "boolean");
+  if (matched.length > 0) {
+    const usable = usableEntries(matched);
+    return {
+      verdict: "hit",
+      matches: usable.slice(0, MAX_ENTRIES),
+      // Anything matched or unread that the entries do not show: an entry nobody has seen may be
+      // among it, so the hit must reach an operator even if every entry kept was cleared before.
+      partial: unreadable || usable.length < matched.length || usable.length > MAX_ENTRIES,
+    };
+  }
+  if (unreadable) throw new MatchFailed("unreadable");
+  return { verdict: "clear", matches: [], partial: false };
 }
 
 /**
- * The id and the score of each matched result, nothing else the provider said: at most five, in
- * the provider's order, and only those the screenings table accepts (an id of 1 to 200
- * characters, a finite score). A result without them is left out; the hit stands.
+ * The id and the score of each matched result, nothing else the provider said, the highest
+ * scores first (the provider's order is not relied on), and only those the screenings table
+ * accepts: an id of 1 to 200 characters, a finite score. A result without them is left out.
  */
-function entriesOf(matched: readonly Record<string, unknown>[]): ListEntry[] {
+function usableEntries(matched: readonly Record<string, unknown>[]): ListEntry[] {
   const entries: ListEntry[] = [];
   for (const r of matched) {
     const { id, score } = r;
@@ -279,9 +296,8 @@ function entriesOf(matched: readonly Record<string, unknown>[]): ListEntry[] {
       continue;
     if (typeof score !== "number" || !Number.isFinite(score)) continue;
     entries.push({ id, score });
-    if (entries.length === MAX_ENTRIES) break;
   }
-  return entries;
+  return entries.sort((a, b) => b.score - a.score);
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {
