@@ -1,8 +1,9 @@
-import { type Hex, getAddress } from "viem";
+import { type Hex, getAddress, keccak256 } from "viem";
 import { describe, expect, test } from "vitest";
 import {
   ERC1967_IMPLEMENTATION_SLOT,
   STANDARD_PROXY_RUNTIMES,
+  bodyCodeFault,
   implementationInSlot,
   isStandardProxyRuntime,
   withoutMetadataTrailer,
@@ -95,5 +96,52 @@ describe("implementationInSlot", () => {
 
   test("a word longer than 32 bytes is not an address", () => {
     expect(implementationInSlot(`0x00${"0".repeat(64)}`)).toBeUndefined();
+  });
+});
+
+describe("bodyCodeFault, the rule the statement and the monitor share", () => {
+  const IMPL = getAddress("0xc2e89abf562f2eb366e4dde42325af16eef542a6");
+  const OTHER = getAddress("0x00000000000000000000000000000000000000aa");
+  const slotOf = (a: string): Hex => `0x${"0".repeat(24)}${a.slice(2).toLowerCase()}`;
+
+  test("the standard proxy whose slot names the recorded code: no fault", () => {
+    expect(bodyCodeFault(REAL_RUNTIME, slotOf(IMPL), IMPL)).toBeUndefined();
+    expect(bodyCodeFault(OTHER_BUILD, slotOf(IMPL), IMPL)).toBeUndefined();
+  });
+
+  test("other runtime: a runtime fault, seen as the hash of the code read; checked before the slot", () => {
+    expect(bodyCodeFault(MINIMAL_PROXY, slotOf(OTHER), IMPL)).toEqual({
+      check: "runtime",
+      seen: keccak256(MINIMAL_PROXY),
+    });
+    expect(bodyCodeFault(undefined, slotOf(IMPL), IMPL)).toEqual({ check: "runtime", seen: "0x" });
+  });
+
+  test("a slot that names other code, holds no address or was not read: an implementation fault, seen as the word", () => {
+    expect(bodyCodeFault(REAL_RUNTIME, slotOf(OTHER), IMPL)).toEqual({
+      check: "implementation",
+      seen: slotOf(OTHER),
+    });
+    const notAnAddress = `0x${"ff".repeat(32)}` as Hex;
+    expect(bodyCodeFault(REAL_RUNTIME, notAnAddress, IMPL)).toEqual({
+      check: "implementation",
+      seen: notAnAddress,
+    });
+    expect(bodyCodeFault(REAL_RUNTIME, undefined, IMPL)).toEqual({
+      check: "implementation",
+      seen: "0x",
+    });
+  });
+
+  test("a slot's word is seen as 32 bytes: a short zero and the full zero word are one value", () => {
+    const full = `0x${"0".repeat(64)}` as Hex;
+    expect(bodyCodeFault(REAL_RUNTIME, "0x0", IMPL)?.seen).toBe(full);
+    expect(bodyCodeFault(REAL_RUNTIME, full, IMPL)?.seen).toBe(full);
+  });
+
+  test("two different wrong codes are seen differently, so a change pages again", () => {
+    const a = bodyCodeFault(MINIMAL_PROXY, undefined, IMPL);
+    const b = bodyCodeFault(REAL_RUNTIME.replace("fdfea264", "fd00a264") as Hex, undefined, IMPL);
+    expect(a?.seen).not.toBe(b?.seen);
   });
 });
