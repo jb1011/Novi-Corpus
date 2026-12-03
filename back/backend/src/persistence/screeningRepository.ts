@@ -176,8 +176,9 @@ const MOMENTS: readonly ScreeningMoment[] = ["door", "recheck", "operator", "ide
 const PROVIDERS: readonly ScreeningProvider[] = ["opensanctions", "trm", "sandbox"];
 const ENVIRONMENTS: readonly ScreeningEnvironment[] = ["sandbox", "production"];
 
-const MAX_ENTRIES = 5;
-const MAX_ENTRY_ID_CODE_POINTS = 200;
+/** A hit's entries, and each entry id's length: the match client keeps to both. */
+export const MAX_ENTRIES = 5;
+export const MAX_ENTRY_ID_CODE_POINTS = 200;
 const MAX_KEY_CODE_POINTS = 80;
 const MAX_TEXT_CODE_POINTS = 300;
 const OPERATOR_NAME = /^[a-z0-9._-]{2,40}$/;
