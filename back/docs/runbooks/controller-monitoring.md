@@ -69,13 +69,37 @@ any kind (a locked DB, a file replaced by a restore or a litestream recovery) lo
 
 Discord: server → **Edit Channel → Integrations → Webhooks → New Webhook → Copy URL**.
 Slack: **Incoming Webhooks** app → **Add New Webhook to Workspace** → copy URL.
-Put it in `ALERT_WEBHOOK_URL` and restart. The POST body carries `severity/rule/subject/detail/ts`
-plus `content` (Discord) and `text` (Slack), so one URL works for either.
+Put it in `ALERT_WEBHOOK_URL` and restart. The POST body carries
+`severity/rule/subject/detail/ts/dedupKey/attempt` plus `content` (Discord) and `text` (Slack), so
+one URL works for either.
 
 **The webhook URL is a bearer credential** — anyone holding it can post to the channel. It is
 redacted from `redact()` and never logged. `chmod 600 .env`.
 
 Only `WARN` and `CRITICAL` are posted. `INFO` is recorded and logged only.
+
+**The channel down.** A post the channel does not take (a timeout, any status that is not 2xx, a
+429 included) is not lost. The alert waits in `monitor.db` and is posted again:
+
+- **When:** after 30 seconds, then 1, 2 and 4 minutes, then every 5 minutes.
+- **How many:** at most 5 waiting alerts a tick, oldest first. A tick stops at the first post that
+  fails, so a dead channel costs one timeout a tick, and a recovered one gets the backlog a few at
+  a time.
+- **What it says:** a late post's text ends with `(posted late: attempt N, alert of <time>)`.
+- **Duplicates:** a page can repeat, for two reasons. A post that timed out may have arrived, and
+  a post the channel took whose mark could not be written is posted once more after a restart.
+  Two pages are safe; a lost one is not.
+- **The cap:** after 1,000 failed posts (about 3.5 days), one `webhook_gave_up` line, and that
+  alert is not posted again.
+- **The heartbeat** (below) starts failing once an alert has failed five posts, about 8 minutes,
+  and Healthchecks emails about 10 minutes after that: a dead webhook becomes an email some 18
+  minutes after the first refused post. It keeps failing for 24 hours after an alert is given up
+  on, so the cap is not read as a recovery.
+- **The store down:** an alert that can be neither recorded nor posted is kept in memory (at most
+  100, the oldest dropped with `alert_delivery_dropped`) and posted by the same rounds, until a
+  restart.
+- Alerts recorded before this delivery existed are never posted again, including posts that failed
+  before it.
 
 After a restart, `journalctl -u legalbody-monitor -n 20 | grep monitor_start` shows
 `"webhook":"configured"`. Post one test message to the URL with `curl` and see it land.
@@ -87,9 +111,9 @@ Two rules once the webhook is on:
   treated as a ceremony grant and `controller_grant_ttl_exceeded` re-pages every TTL until that
   build ships.
 - **Ceremony days page.** Planned CRITICALs (wallet binds, role grants, pins) still post. Say so in
-  the channel before you start. After a burst, read the `alerts` table in `monitor.db`, not the
-  channel: a post the chat service rate-limits is logged as `webhook_rejected` and not retried,
-  while the alert itself stays in the database.
+  the channel before you start. A post the chat service rate-limits is logged as
+  `webhook_rejected` and posted again later ("The channel down" above), so a burst reaches the
+  channel late rather than not at all; the `alerts` table in `monitor.db` has them all at once.
 
 #### The API's CRITICAL lines
 
@@ -429,10 +453,8 @@ failed, at which block, what was seen and what the factory records (`version`, `
 A read that fails pages nothing: the monitor logs `monitor_body_code_read_failed` and checks that
 body again at the next tick. Lasting lines of it mean the RPC is the problem, not the body.
 
-The page is sent once per body and wrong code seen: the alert is recorded first, then posted. If the
-post fails (`webhook_failed` or `webhook_rejected` in the monitor's log), the alert stays in
-`monitor.db` and in its `monitor_alert` line, and is not posted again. After any webhook outage,
-read the `alerts` table for this rule.
+The page is sent once per body and wrong code seen. A post the channel does not take is posted
+again until it does ("The channel down" above).
 
 ### `controller_relayed`, `treasury_policy_updated`, `treasury_policy_update_vetoed`, `legal_veto_lifted` (INFO)
 
@@ -453,6 +475,10 @@ journalctl -u legalbody-monitor --since today | grep '"severity":"CRITICAL"'
 sqlite3 -header data/monitor.db \
   "SELECT datetime(ts/1000,'unixepoch') AS t, severity, rule, subject FROM alerts ORDER BY id DESC LIMIT 40;"
 
+# alerts the channel has not taken yet, and those given up on
+sqlite3 -header data/monitor.db \
+  "SELECT datetime(ts/1000,'unixepoch') AS t, severity, rule, subject, delivery, delivery_attempts AS attempts FROM alerts WHERE delivery IN ('pending','gave_up') ORDER BY id;"
+
 # grants the monitor believes are still open
 sqlite3 -header data/monitor.db "SELECT * FROM open_grants;"
 
@@ -467,7 +493,7 @@ sqlite3 data/monitor.db "SELECT last_scanned_block FROM cursor;"
   `sqlite3 data/monitor.db "UPDATE cursor SET last_scanned_block = <block>;"` and restart.
 - **Deleting `monitor.db` is a cold start**, not a disaster: the monitor resumes from
   `latest - MONITOR_LOOKBACK_BLOCKS`. It will re-alert on anything in that window, and it forgets
-  which grants were open.
+  which grants were open and which alerts were waiting for the channel.
 - **`getLogs` block-range caps differ per endpoint.** The token'd RPC the box once used accepted
   100,000. Arc's public RPC rejected 90,000 and 50,000 but served 5,000 (measured 2026-08-18 at its
   old address `rpc.testnet.arc.network`). At its current address `rpc.testnet.arc.io`, Arc's docs
@@ -515,6 +541,7 @@ alerts.
 | Disk | the filesystem holding `DATA_DIR` is 90% full or more |
 | Certificate | the public certificate expires within 7 days |
 | Gas (optional) | a chosen address holds less native USDC than a floor |
+| Alert channel | an alert in `monitor.db` has failed five posts or more (about 8 minutes of failures), or one was given up on in the last 24 hours ("The channel down"). A count that cannot be read, as before the monitor added its delivery columns, is only logged |
 
 With no linked legal body, `/transparency` reports `true` without reading the chain; the monitor
 progress check still covers a dead RPC.
@@ -525,6 +552,19 @@ reasons, one per line. Then go to the matching place: `systemctl status <unit>`,
 did not run or could not reach Healthchecks: the box, its network or the timer itself is down
 (`systemctl list-timers novi-heartbeat.timer`). The check comes back up, with a notice, on the
 first good run after the fix.
+
+**`N alert(s) wait for the alert channel`.** The channel is refusing the monitor's posts.
+1. Read why: `journalctl -u legalbody-monitor --since '1 hour ago' | grep -E 'webhook_(failed|rejected|gave_up)'`.
+   A `status` of 401 or 404 means the URL is wrong or the webhook was deleted; a 429 means the
+   channel is rate-limiting; a timeout means it cannot be reached.
+2. Fix `ALERT_WEBHOOK_URL` if needed and restart the monitor. The waiting alerts then go out by
+   themselves, a few a tick, marked late. Read them all at once in `monitor.db` with the query
+   under "Querying the trail".
+3. To stand them down instead (the webhook was removed on purpose, or the alerts were handled
+   another way), with the monitor running or not:
+   `sqlite3 data/monitor.db "UPDATE alerts SET delivery = 'gave_up', next_attempt_at = 0 WHERE delivery = 'pending' OR (delivery = 'gave_up' AND next_attempt_at > 0);"`.
+   Without a webhook URL nothing is ever posted again, so waiting alerts would otherwise keep the
+   check failed.
 
 **Tuning.** If rate-limit bursts after downtime ever last longer than 10 minutes, raise the grace,
 not the period. Before a planned stop longer than 10 minutes (an upgrade, a restore), pause the
@@ -549,7 +589,10 @@ sleep 5; journalctl -u novi-heartbeat -n 20
 ```
 
 Enabling the timer runs the service at once. Expect no `heartbeat:` line in the journal; any line
-there names a real problem to fix first. To run it by hand later, `sudo systemctl start
+there names a real problem to fix first. One exception: installed before the monitor runs a build
+with alert delivery, the script logs `heartbeat: waiting alerts unreadable` at every run until the
+monitor restarts on that build and adds its columns. Restart the monitor first, then install the
+script. To run it by hand later, `sudo systemctl start
 novi-heartbeat.service`, but not within 30 seconds of the previous run: the monitor polls every
 30 seconds, so a second run that soon reports the cursor stuck (and logs it, without alerting).
 

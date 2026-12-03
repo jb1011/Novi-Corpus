@@ -36,7 +36,10 @@ const BASE_CFG: MonitorConfig = {
 
 function collectingSink() {
   const alerts: Alert[] = [];
-  const sink: AlertSink = { emit: async (a) => void alerts.push(a) };
+  const sink: AlertSink = {
+    emit: async (a) => void alerts.push(a),
+    deliverPending: async () => {},
+  };
   return { sink, alerts };
 }
 
@@ -1748,6 +1751,72 @@ describe("the controller's creation transaction, proved at the monitor's start",
       "CRITICAL controller_bound_target_set",
       "CRITICAL controller_default_admin_granted",
       "CRITICAL controller_role_granted",
+    ]);
+  });
+});
+
+describe("the alerts the webhook has not taken are posted again at the end of every tick", () => {
+  function deliveringMonitor(
+    over: { store?: MonitorStore; deliverPending?: () => Promise<void> } = {},
+  ) {
+    const store = over.store ?? SqliteMonitorStore.open(":memory:");
+    if (store.getCursor() === undefined) store.setCursor(999n);
+    const deliverPending = vi.fn(over.deliverPending ?? (async () => {}));
+    const lines: { event: string; fields?: Record<string, unknown> }[] = [];
+    const monitor = new Monitor({
+      rpc: rpcStub({ head: 1000n }),
+      store,
+      entities: lookup(),
+      sink: { emit: async () => {}, deliverPending },
+      cfg: BASE_CFG,
+      log: (event, fields) => void lines.push({ event, fields }),
+    });
+    return { monitor, store, deliverPending, lines };
+  }
+
+  test("once a tick", async () => {
+    const { monitor, deliverPending } = deliveringMonitor();
+    await monitor.tick();
+    await monitor.tick();
+    expect(deliverPending).toHaveBeenCalledTimes(2);
+  });
+
+  test("still when the scan or the grant sweep throws, whose error still surfaces", async () => {
+    const store = SqliteMonitorStore.open(":memory:");
+    store.setCursor(999n);
+    vi.spyOn(store, "setCursor").mockImplementation(() => {
+      throw new Error("disk I/O error");
+    });
+    const { monitor, deliverPending } = deliveringMonitor({ store });
+    await expect(monitor.tick()).rejects.toThrow("disk I/O error");
+    expect(deliverPending).toHaveBeenCalledTimes(1);
+  });
+
+  test("a scan and a sweep that both throw: the scan's error surfaces, the sweep's is one line", async () => {
+    const store = SqliteMonitorStore.open(":memory:");
+    store.setCursor(999n);
+    vi.spyOn(store, "setCursor").mockImplementation(() => {
+      throw new Error("disk I/O error");
+    });
+    const { monitor, lines } = deliveringMonitor({
+      store,
+      deliverPending: async () => {
+        throw new Error("database is locked");
+      },
+    });
+    await expect(monitor.tick()).rejects.toThrow("disk I/O error");
+    expect(lines.filter((l) => l.event === "monitor_alert_delivery_failed")).toHaveLength(1);
+  });
+
+  test("a sweep that throws is one line, and the tick goes on", async () => {
+    const { monitor, lines } = deliveringMonitor({
+      deliverPending: async () => {
+        throw new Error("database is locked");
+      },
+    });
+    await expect(monitor.tick()).resolves.toBeUndefined();
+    expect(lines.filter((l) => l.event === "monitor_alert_delivery_failed")).toEqual([
+      { event: "monitor_alert_delivery_failed", fields: { message: "database is locked" } },
     ]);
   });
 });

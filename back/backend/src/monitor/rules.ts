@@ -1144,7 +1144,7 @@ async function treasuryRule(
  * The premise is the treasury twin's, restated for a different asset: the timelock and the
  * guardian veto are REACTION WINDOWS, and they only work if the guardian notices. So an
  * `AmendmentScheduled` fires the notification UNCONDITIONALLY at WARN minimum — INFO never leaves
- * the box (`alerts.ts:103`), which would make a "notification" nobody receives (audit H3).
+ * the box (`buildAlertSink` posts nothing at INFO), which would make a "notification" nobody receives (audit H3).
  *
  * The DB comparison ONLY EVER ESCALATES. If the scheduled hash is not the one this deployment
  * says is pending, that is the shape a backend compromise takes — a hash we did not choose,
