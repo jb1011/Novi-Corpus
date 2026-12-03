@@ -4,10 +4,11 @@
  * reader, the amount's spelling, and the form's document the record publishes.
  *
  * Every key that signs is one of anvil's published test accounts, taken from the helpers; every
- * address is a fixture's placeholder, taken from the helpers; the company is the invention the
- * statement fixtures' passed check records; the grant is fixture A, whose amounts are made up.
- * The only values written out here are the words, the type string, the form's document and the
- * two hashes of the worked example.
+ * address is a fixture's placeholder, taken from the helpers; the company's filing number is the
+ * invention the statement fixtures' passed check records, and its legal name an invention of this
+ * test, since the public docs print the worked example; the grant is fixture A, whose amounts are
+ * made up. The only values written out here are the words, the type string, the form's document,
+ * the example's legal name and the two hashes of the worked example.
  */
 import {
   type Address,
@@ -250,10 +251,11 @@ const AGENT_KEY = ANVIL_ACCOUNT_3;
 const GUARDIAN_SIGNER = ANVIL_ACCOUNT_2;
 const GUARDIAN_WALLET: Address = GUARDIAN_SIGNER.address;
 
-/** The company the statement fixtures' passed check records: its legal name and filing number. */
-const COMPANY = passedCheck("the example's company");
-const LEGAL_NAME = COMPANY.registryName!;
-const FILING_NUMBER = COMPANY.registryFilingId!;
+/** The worked example's legal name: its own invention, written here, since the public docs print
+ *  the example and a company is named a DAO LLC there. The filing number is the one the statement
+ *  fixtures' passed check records. */
+const LEGAL_NAME = "Example Holdings DAO LLC";
+const FILING_NUMBER = passedCheck("the example's company").registryFilingId!;
 
 /** Version 1 of fixture grant A. */
 const GRANT_A = buildGrant(A, { number: 1, version: 1 });
@@ -262,10 +264,10 @@ const GRANT_A = buildGrant(A, { number: 1, version: 1 });
 const EXAMPLE_CHAIN_ID = 5_042_002;
 
 /**
- * The worked example: on chain 5042002, the fixtures' factory and legal body, the company the
- * passed check records, agent 42 and its lookup, version 1 of fixture grant A, a purchase of
- * 150.00 with no counterparty named, about the bytes of "order 1", signed by the agent alone,
- * issued at the fixed clock and to be signed within the hour.
+ * The worked example: on chain 5042002, the fixtures' factory and legal body, a company of its own
+ * name with the passed check's filing number, agent 42 and its lookup, version 1 of fixture grant
+ * A, a purchase of 150.00 with no counterparty named, about the bytes of "order 1", signed by the
+ * agent alone, issued at the fixed clock and to be signed within the hour.
  */
 const EXAMPLE: AgentActValues = {
   chainId: EXAMPLE_CHAIN_ID,
@@ -623,7 +625,7 @@ describe("the worked example", () => {
   /** keccak256 of the type string. */
   const TYPE_HASH = "0x9db91977e92c16c149abec3efa328e9a7e4ab06ad369659760c129140693c934";
   /** The EIP-712 digest of the worked example. */
-  const DIGEST = "0x957675ec75e11a9a24e2fb54508e505ce9e8968174074192edefefe1de1d94fa";
+  const DIGEST = "0x9ba36addb37a2b5213d220f035a96aa530ba00a12d655f96c5fbb898afe7d66a";
 
   test("the type hash", () => {
     expect(keccak256(stringToBytes(AGENT_ACT_TYPE_STRING))).toBe(TYPE_HASH);
