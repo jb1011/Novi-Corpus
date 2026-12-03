@@ -1395,7 +1395,8 @@ const EMAIL_OUTBOX_DDL = `
   CREATE TABLE IF NOT EXISTS email_outbox (
     email_id            TEXT PRIMARY KEY,
     kind                TEXT NOT NULL CHECK (kind IN ('filing_landed', 'waitlist_confirm',
-                          'invite_code', 'identity_link', 'contact_upsert')),
+                          'invite_code', 'identity_link', 'contact_upsert',
+                          'grant_signature_notice', 'grant_change_notice')),
     subject_ref         TEXT,
     idempotency_key     TEXT NOT NULL UNIQUE CHECK (length(idempotency_key) BETWEEN 1 AND 256),
     to_address          TEXT CHECK (to_address IS NULL OR to_address != ''),
