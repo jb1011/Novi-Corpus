@@ -446,6 +446,59 @@ describe("the ceiling under the grant as it stands: the Guardian's narrowing or 
     expect(chain.port.codeHash).not.toHaveBeenCalled();
   });
 
+  /** The note door's body for the address `input` names, with another ceiling in whole USDC: the
+   *  details no longer give that address. */
+  const withCeiling = (input: ReturnType<typeof keyedInput>, usdc: bigint) => ({
+    ...input,
+    ceilingUnits: (usdc * 1_000_000n).toString(),
+  });
+
+  test("after a revocation, the address the body declared before, put back with another ceiling, is 409 pot_address_mismatch: the address is recomputed on that path too, and no note is written", async () => {
+    const { row, token } = await keyedBody();
+    const app = makeApp();
+    const noted = await post(app, row.legalBodyId, keyedInput(50n), token);
+    expect(noted).toMatchObject({ status: 200, body: { onRecord: true } });
+    await changed(row, v1, null);
+    expect(await takeOff(app, row.legalBodyId, token)).toMatchObject({
+      status: 200,
+      body: { address: noted.body.address, onRecord: false },
+    });
+    expect(rows()).toHaveLength(2);
+
+    const other = withCeiling(keyedInput(50n), 40n);
+    expect(other.address.toLowerCase()).toBe(noted.body.address.toLowerCase());
+    expect(await post(app, row.legalBodyId, other, token)).toMatchObject(
+      refused(409, "pot_address_mismatch"),
+    );
+    expect(rows()).toHaveLength(2);
+    expect(chain.port.codeHash).not.toHaveBeenCalled();
+  });
+
+  test("after a narrowing below its ceiling, the address the body declared before, put back with another ceiling the grant as it stands allows, is 409 pot_address_mismatch, and no note is written", async () => {
+    const { row, token } = await keyedBody();
+    const app = makeApp();
+    const noted = await post(app, row.legalBodyId, keyedInput(3_000n), token);
+    expect(noted).toMatchObject({
+      status: 200,
+      body: { onRecord: true, birth: { ceilingUnits: "3000000000" } },
+    });
+    await changed(row, v1, v2);
+    expect(await takeOff(app, row.legalBodyId, token)).toMatchObject({
+      status: 200,
+      body: { address: noted.body.address, onRecord: false },
+    });
+    expect(rows()).toHaveLength(2);
+
+    // 2,400 USDC: the whole of the grant as narrowed, which a new pot may have.
+    const other = withCeiling(keyedInput(3_000n), 2_400n);
+    expect(other.address.toLowerCase()).toBe(noted.body.address.toLowerCase());
+    expect(await post(app, row.legalBodyId, other, token)).toMatchObject(
+      refused(409, "pot_address_mismatch"),
+    );
+    expect(rows()).toHaveLength(2);
+    expect(chain.port.codeHash).not.toHaveBeenCalled();
+  });
+
   test("after a narrowing below its ceiling, the pot already noted is answered as before: a re-post and a put-back; a NEW pot above the narrowed total is 409 ceiling_above_grant", async () => {
     const { row, token } = await keyedBody();
     const app = makeApp();

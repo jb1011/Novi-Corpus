@@ -880,7 +880,9 @@ test("12. the words the sentences cite are in every Charter version an order can
       return found[0] ?? "";
     };
 
-    expect(paragraph("5.3 ")).toContain("Until a grant is in force, Novi Corpus's record says so.");
+    const p53 = paragraph("5.3 ");
+    expect(p53).toContain("Until a grant is in force, Novi Corpus's record says so.");
+    expect(p53, `${text.version}: 5.3`).toContain("(b) By amendment");
     const p54 = paragraph("5.4 ");
     for (const words of [
       "Before it gives value, a counterparty is expected to check that",
@@ -888,9 +890,16 @@ test("12. the words the sentences cite are in every Charter version an order can
       "in the form published in the record",
     ])
       expect(p54, `${text.version}: 5.4`).toContain(words);
-    expect(paragraph("5.8 ")).toContain(
+    // What the record's sentences, the two signed statements and the rule of a narrowing cite.
+    const p58 = paragraph("5.8 ");
+    for (const words of [
       "a counterparty must not rely on any grant while the standing is not active",
-    );
+      "The Guardian may narrow or revoke a grant at any time.",
+      "It takes effect when it is published in the record under the Guardian Wallet's signature",
+      "it does not undo an act that was within the grant when it was made",
+      "A change that widens in one respect and narrows in another is a widening as a whole.",
+    ])
+      expect(p58, `${text.version}: 5.8`).toContain(words);
 
     const heading = lines.findIndex((line) => line.startsWith("## 4. "));
     expect(heading, `${text.version}: the heading of section 4`).toBeGreaterThanOrEqual(0);

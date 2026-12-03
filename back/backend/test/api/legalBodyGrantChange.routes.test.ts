@@ -762,6 +762,45 @@ describe("a change of a version already changed", () => {
     expect(snapshot()).toEqual(once);
   });
 
+  test("of two narrowings of version 1 into the same choices, signed a second apart, the second is written; the first, posted after, meets the grant as it now stands and is 409 grant_change_same, and nothing more is written", async () => {
+    const row = created();
+    const app = makeApp();
+    const id = row.legalBodyId;
+    const first = await servedNarrowing(app, id, Y);
+    nowMs += 1_000;
+    const second = await servedNarrowing(app, id, Y);
+    expect(first.served.typedData.message.fromVersion).toBe(1);
+    expect(second.served.typedData.message.fromVersion).toBe(1);
+    expect(second.body.signature).not.toBe(first.body.signature);
+    expect(await post(app, narrowingPath(id), second.body)).toMatchObject({
+      status: 200,
+      body: { grant: toGrantView(at(Y, 2)), changedAt: NOW_S + 1 },
+    });
+    const once = snapshot();
+
+    expect(await post(app, narrowingPath(id), first.body)).toMatchObject(
+      refused(409, "grant_change_same"),
+    );
+    expect(snapshot()).toEqual(once);
+    expect(opsLines("legal_body_grant_narrowed")).toHaveLength(1);
+  });
+
+  test("a narrowing message made for version 1, posted after the grant was revoked, is 409 grant_revoked, and nothing is written", async () => {
+    const row = created();
+    const app = makeApp();
+    const id = row.legalBodyId;
+    const stale = await servedNarrowing(app, id, Y);
+    expect(stale.served.typedData.message.fromVersion).toBe(1);
+    await revoked(app, id);
+    const once = snapshot();
+
+    expect(await post(app, narrowingPath(id), stale.body)).toMatchObject(
+      refused(409, "grant_revoked"),
+    );
+    expect(snapshot()).toEqual(once);
+    expect(opsLines("legal_body_grant_narrowed")).toEqual([]);
+  });
+
   /** The change store, whose `narrow` and `revoke` first run `meanwhile`: another request's write
    *  landing between this door's read and its own write. */
   function racing(meanwhile: {

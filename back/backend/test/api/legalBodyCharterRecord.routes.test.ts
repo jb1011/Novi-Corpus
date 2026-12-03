@@ -427,6 +427,62 @@ describe("at once: a change of the grant shows from the second it is written", (
       expect(chain.snapshots).toHaveLength(2 * reads);
     });
 
+    test(`${name}: a revocation written while the first answer is made, after its lineage is read, in the second the answer began: that answer reads in_force, and the next read, inside the memo's 15 seconds, is made again and reads revoked`, async () => {
+      const { row, grant } = linkedCharterBody();
+      const record = recordDeps(s);
+      // The revocation, signed before the lookup with the current second as its time; its write is
+      // kept as a function.
+      let writeRevocation: (() => void) | undefined;
+      await signedChange(
+        {
+          narrow: () => {
+            throw new Error("not a narrowing");
+          },
+          revoke: (bodyId, act) => {
+            writeRevocation = () => {
+              s.grantChanges.revoke(bodyId, act);
+            };
+            return undefined as never;
+          },
+        },
+        row,
+        grant,
+        null,
+        { signer: ANVIL_ACCOUNT_2, issuedAt: CLOCK_S - 10, changedAt: CLOCK_S },
+      );
+      // The record's first publication is written after the lineage is read and before the answer
+      // is memoised. On the first lookup only, the revocation is written there, and the clock then
+      // moves one second on.
+      const publishOnce = record.publications.publishOnce.bind(record.publications);
+      vi.spyOn(record.publications, "publishOnce").mockImplementation((legalBodyId, hash, asOf) => {
+        const published = publishOnce(legalBodyId, hash, asOf);
+        if (writeRevocation !== undefined) {
+          writeRevocation();
+          writeRevocation = undefined;
+          clock += 1_000;
+        }
+        return published;
+      });
+      const app = makeApp({ record });
+
+      const first = await (await lookup(app)).json();
+      expect(first.charter.grants[0].state).toBe("in_force");
+      expect(s.grantChanges.latestChangedAt(row.legalBodyId)).toBe(CLOCK_S);
+      expect(clock).toBe(CLOCK_MS + 1_000);
+      // The chain reads one answer makes.
+      const reads = chain.snapshots.length;
+
+      // The answer's second was read before it read anything, so it is the change's second: the
+      // next read is made again, not replayed.
+      const next = await (await lookup(app)).json();
+      expect(next.charter.grants[0]).toMatchObject({
+        state: "revoked",
+        stateNote: CHARTER_RECORD_NOTES.revoked,
+        revokedAt: CLOCK_S,
+      });
+      expect(chain.snapshots).toHaveLength(2 * reads);
+    });
+
     test(`${name}: without a change the memo still replays, and a change of another body leaves it be`, async () => {
       linkedCharterBody();
       // Another Charter body, of agent 43, whose Guardian narrows its grant.
