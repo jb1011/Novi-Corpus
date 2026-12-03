@@ -3,7 +3,7 @@ title: "Legal-body statements"
 description: "The signed statement about an agent's legal body: how to ask for it and how to verify it."
 section: "minimal-novi"
 register: "technical"
-reviewed: 2026-12-01
+reviewed: 2026-12-02
 network: arc-testnet
 ---
 
@@ -114,12 +114,14 @@ No statement could be made just now, because the chain could not be read:
 * `{ "kind": "fixed" }`: a body of a factory that keeps no list of versions. Its code is fixed and nothing can replace it.
 * `{ "kind": "versioned", … }`: the body keeps its address and runs `version`, whose code is at `implementation`. Novi Corpus publishes versions of the code in the factory, and cannot move a legal body to one. Only the body's guardian can, by signing an upgrade to a later version, which can be carried out only once the body's delay has passed. Withdrawn versions cannot be scheduled or carried out.
 
+Before it states a `versioned` body, the service reads the body itself at the same block, not only the factory's record of it: its runtime code must be the standard ERC-1967 proxy (OpenZeppelin's `ERC1967Proxy` v5.1.0, as the factory deploys it; the 80 bytes the service expects are in `back/backend/src/adapters/arc/legalBodyProxyCode.ts`), and its implementation slot (`0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc`) must hold the `implementation` of the version the factory records. You can repeat both reads with `eth_getCode` and `eth_getStorageAt` at `observedAtBlock`. Compare the code without its last bytes: compiled code ends with a hash of the build's settings, and its final two bytes give that trailer's length. If either read differs, no statement is made about the body: the answer is the unknown one (`standing: "unknown"`, `statement: null`), the same answer as when a read fails.
+
 `pendingUpgrade` is `null` when no upgrade is recorded for the body. Otherwise it gives the `version` the guardian signed for, its `implementation`, `executableAt` and `lapsesAt` (Unix seconds, both included in the window), and its `state` at the statement's block:
 
 | `state` | Meaning |
 |---|---|
 | `waiting` | The body's delay has not passed yet. The upgrade cannot be carried out. |
-| `executable` | The delay has passed, the window is open and the version is not withdrawn: anyone can send the upgrade. The factory still refuses it if the code at the version's address no longer has the hash recorded when the version was published (`VersionCodeChanged`), or if the version's migration does not leave the body on that version (`MigrationNumberMismatch`). |
+| `executable` | The delay has passed, the window is open and the version is not withdrawn: anyone can send the upgrade. The factory still refuses it if the code at the version's address no longer has the hash recorded when the version was published (`VersionCodeChanged`), or if the version's migration does not leave the body on that version (`MigrationNumberMismatch`), or if the migration itself reverts, with its own error. |
 | `lapsed` | The window passed without the upgrade being carried out. It can no longer be, and the guardian must sign again. |
 | `withdrawn` | The version was withdrawn after the upgrade was signed. It can no longer be carried out. |
 
@@ -204,14 +206,15 @@ Both routes share the same rate limits, one per client and one for all callers t
 
 ### Freshness
 
-* A 200 with a statement, whatever its standing (a statement that reads `unknown` included), and a 200 with `legalBody: false`, are remembered for 15 seconds and carry `Cache-Control: public, max-age=15`. Within those 15 seconds you get the same answer, with the same statement and signature.
+* A 200 with a statement, whatever its standing (a statement that reads `unknown` included), and a 200 with `legalBody: false`, are remembered for 15 seconds. Within those 15 seconds you get the same answer, with the same statement and signature, unless the Guardian narrows or revokes the legal body's grant meanwhile: an answer made before that is never served again.
+* Such an answer carries `Cache-Control: public, max-age=15`, except one whose `charter` reads `published`, `not_published` or `unavailable`, which carries `Cache-Control: no-store`, so no cache between you and Novi keeps it. See [When the Guardian narrows or revokes a grant](#when-the-guardian-narrows-or-revokes-a-grant).
 * The `unknown` with `statement: null` is never remembered and carries `Cache-Control: no-store`: the next request reads the chain again. The 400, the 429 and the 503 carry `no-store` too.
 * A statement lives 300 seconds: `expiresAt = issuedAt + 300`.
-* A change, such as a revocation, shows in Novi's answers within 15 seconds. A cache between you and Novi can hold the earlier answer for up to 15 seconds more. A statement signed before the change still verifies until it expires, so check `expiresAt`, and ask again when you need the current answer.
+* A narrowing or a revocation of a grant by the Guardian shows in Novi's answers from the second it is written. Any other change, such as Novi revoking a legal body, shows within 15 seconds, and a cache between you and Novi can hold an earlier answer that carried `public, max-age=15` for up to 15 seconds more. A statement signed before a change still verifies until it expires, so check `expiresAt`, and ask again when you need the current answer.
 
 ### The transparency list
 
-On a deployment that serves statements, the API's `GET /transparency` also lists, under `legalBodies`, each linked legal body whose statement would read `active`, with its name, its filing number and `links.statement`. `stats.legalBodies` counts them. When the chain could not be read, the list is empty and `legalBodiesAvailable` is `false`. The list is not signed and can be up to about half a minute old; a body linked moments ago is listed once the binding check has recorded the link. Follow `links.statement` for a signed, current answer.
+On a deployment that serves statements, the API's `GET /transparency` also lists, under `legalBodies`, each linked legal body whose statement would read `active`, with its name, its filing number and `links.statement`. `stats.legalBodies` counts them. A body whose own code fails the check described under [The body's code](#the-bodys-code) has no statement, so it is not listed either. When the chain could not be read, that check included, the list is empty and `legalBodiesAvailable` is `false`. The list is not signed and can be up to about half a minute old; a body linked moments ago is listed once the binding check has recorded the link. Follow `links.statement` for a signed, current answer.
 
 ## The Charter and its grant
 
@@ -261,7 +264,12 @@ This record shows the Charter:
       "limits": { "acts.provideServices": "declared", …, "endsOn": "declared" },
       "limitsNote": "…",
       "canonical": "…",
-      "scheduleA": "…"
+      "scheduleA": "…",
+      "revokedAt": null,
+      "change": null,
+      "history": [],
+      "revocation": null,
+      "versionNote": null
     }
   ],
   "agentKey": { "state": "separate", "address": "0x…", "readAtBlock": "…", "note": null },
@@ -273,7 +281,8 @@ This record shows the Charter:
 
 ### What you may rely on
 
-* A grant reads `in_force` only while the statement beside it reads `active`, and only until its last day is over.
+* A grant reads `in_force` only while the statement beside it reads `active`, only until its last day is over, and only until the Guardian revokes it.
+* The grant is shown as it stands: its top-level values are those of its current version, the last the Guardian narrowed it to, or the grant as adopted. See [When the Guardian narrows or revokes a grant](#when-the-guardian-narrows-or-revokes-a-grant).
 * A grant's `state` does not look at `agentKey`: read both. While `agentKey.state` is not `separate`, the block gives no address to check an agent's signature against, and `agentKey.note` says what follows.
 * `asOf` is the statement's `issuedAt`, as a number of unix seconds.
 * `publishedAt` is when this record first showed this text, in unix seconds. It does not move: every later answer gives the same time, also after a while in which the text was not shown.
@@ -281,25 +290,33 @@ This record shows the Charter:
 
 ### The grant
 
-`grants` is a list, and this record serves one grant in it.
+`grants` is a list, and this record serves one grant in it. Its top-level keys describe the grant's current version: version 1, as adopted, until the Guardian narrows it.
 
 | Key | What it holds |
 | --- | --- |
-| `number`, `version` | The grant's number and version. |
+| `number`, `version` | The grant's number and the current version's number. |
 | `digest` | keccak256 of `canonical`. |
 | `wording` | The id of the wording its Schedule A is written in. |
-| `state`, `stateNote` | `state` is one of the three below. `stateNote` is `null` for `in_force`, and a sentence otherwise. |
-| `publishedAt` | The block's `publishedAt`. |
+| `state`, `stateNote` | `state` is one of the four below. `stateNote` is `null` for `in_force`, and a sentence otherwise. |
+| `publishedAt` | When this record first showed this version: for version 1, the block's `publishedAt`; for a later version, the later of the block's `publishedAt` and the time of the narrowing that made it. |
 | `choices` | The grant's choices, as `canonical` holds them. `choices.endsOn` is the grant's last day (UTC, `YYYY-MM-DD`), or `null`. |
 | `limits`, `limitsNote` | See [Every limit is declared](#every-limit-is-declared). |
 | `canonical` | The grant in RFC 8785 JSON: the text `digest` is taken over. |
-| `scheduleA` | The grant's Schedule A, word for word as the text of the Charter holds it. |
+| `scheduleA` | This version's Schedule A, word for word. For version 1 it is the one the text of the Charter holds. |
+| `revokedAt` | When the Guardian revoked the grant, in unix seconds, or `null`. |
+| `change` | The narrowing that made the current version, with the Guardian's signature, or `null` for version 1. |
+| `history` | The earlier versions, oldest first, each with the time it stopped applying; `[]` for a grant never narrowed. |
+| `revocation` | The Guardian's revocation, with its signature, or `null`. |
+| `versionNote` | `null` for version 1, and a sentence for a narrowed version. |
+
+The last five are described in [When the Guardian narrows or revokes a grant](#when-the-guardian-narrows-or-revokes-a-grant).
 
 | `state` | When |
 | --- | --- |
-| `in_force` | The statement beside it reads `active`, and the grant's last day is not over. |
-| `standing_not_active` | The statement's `standing` is not `active`, and the grant's last day is not over. |
-| `ended` | The grant's last day (`choices.endsOn`, UTC) is over, whatever the standing. A grant whose `endsOn` is `null` never reads `ended`. |
+| `revoked` | The Guardian revoked the grant, whatever its last day and whatever the standing. |
+| `in_force` | The grant is not revoked, the statement beside it reads `active`, and the grant's last day is not over. |
+| `standing_not_active` | The grant is not revoked, the statement's `standing` is not `active`, and the grant's last day is not over. |
+| `ended` | The grant is not revoked, and its last day (`choices.endsOn`, UTC) is over, whatever the standing. A grant whose `endsOn` is `null` never reads `ended`. |
 
 ### Every limit is declared
 
@@ -343,20 +360,21 @@ GET /legal-bodies/by-agent/<agentId>/charter
   "textId": "…",
   "textVersion": "…",
   "textStatus": "…",
-  "notice": "…"
+  "notice": "…",
+  "grantNote": null
 }
 ```
 
-`asOf` and `publishedAt` are the block's. `textId`, `textVersion` and `textStatus` are its `text.id`, `text.version` and `text.status`. `notice` is the first line of `termsDoc` that starts with `Notice: ` before its first section, or `null`. Each request is answered from a statement made for it, so this route serves the text exactly when a fresh answer of the lookup by agent carries a `published` block.
+`asOf` and `publishedAt` are the block's. `textId`, `textVersion` and `textStatus` are its `text.id`, `text.version` and `text.status`. `notice` is the first line of `termsDoc` that starts with `Notice: ` before its first section, or `null`. `grantNote` is `null` while the grant has never been narrowed or revoked, and a sentence after: see [The text after a change](#the-text-after-a-change). Each request is answered from a statement made for it, so this route serves the text exactly when a fresh answer of the lookup by agent carries a `published` block.
 
 Hashes are keccak256 over the UTF-8 bytes of the served string, with nothing added or trimmed (`manifest` ends with a newline). With viem: `keccak256(stringToBytes(text))`.
 
 1. Verify the statement (see [How to verify](#how-to-verify)) and read its `message.oaManifestHash`.
 2. `GET /legal-bodies/by-agent/<agentId>/charter`.
 3. The hash of `manifest` must equal `oaManifestHash`. Hash it yourself: never take the answer's `manifestHash` on trust.
-4. `manifest` is JSON: its `terms.hash` must equal the hash of `termsDoc`. The Schedule A of `termsDoc` holds the `scheduleA` of the block's grant, word for word, and with it the grant's `digest`, which is the hash of the grant's `canonical`.
+4. `manifest` is JSON: its `terms.hash` must equal the hash of `termsDoc`. The Schedule A of `termsDoc` holds the Schedule A of version 1 of the grant, word for word (in the block, the grant's `scheduleA` while it has one version, else `history[0].scheduleA`), and with it that version's `digest`, which is the hash of its `canonical`.
 
-Only a text that passes all four is the one the signed statement commits to, with the grant the block shows.
+Only a text that passes all four is the one the signed statement commits to, with the grant as adopted. A narrowing or a revocation never changes the text: the block shows the grant as it stands.
 
 | Status | Body | When |
 | --- | --- | --- |
@@ -366,7 +384,256 @@ Only a text that passes all four is the one the signed statement commits to, wit
 | 429 | `{ "error": "rate_limited", "message": "try again in a few seconds" }` | Too many requests: slow down. This route shares the lookups' rate limits and remembers no answer, so every request counts. |
 | 503 | `{ "error": "unavailable", "message": "could not check right now; try again shortly" }` | Novi's own database could not be read or written, or the chain could not be read (where the lookup by agent answers `unknown` with `statement: null`). |
 
-A 200 carries `Cache-Control: public, max-age=15`. The 400, the 404 with the body above, the 429 and the 503 carry `no-store`.
+Where a deployment serves this route, every answer carries `Cache-Control: no-store`: the text never changes, but `grantNote` says whether the Guardian has changed the grant, and no cache between you and Novi may keep an answer older than a change.
+
+## When the Guardian narrows or revokes a grant
+
+Section 5.8 of the Charter lets the Guardian narrow a grant or revoke it at any time, with one signature of the Guardian Wallet. A narrowing lowers an amount, moves an act to a stricter setting, stops a kind of act, restricts the counterparties or brings the last day forward. Novi takes a change once the legal body is created, and takes a narrowing only when no line of the grant allows more than before and at least one allows less: a change that narrows one line and widens another is refused as a whole. A revoked grant takes no further change. A grant has at most 50 versions: after 49 narrowings it can still be revoked.
+
+A change is written once, and nothing written before it is edited: the grant as adopted, the adopted text and the hash the statement signs stay as they are. The signed statement does not change either. The grant as it stands is in the `charter` block, which Novi does not sign; each change in it carries the Guardian Wallet's own signature, which you can check from the answer alone.
+
+### What the block shows
+
+A grant the Guardian narrowed once, then revoked:
+
+```json
+{
+  "number": 1,
+  "version": 2,
+  "digest": "0x…",
+  "wording": "…",
+  "state": "revoked",
+  "stateNote": "…",
+  "publishedAt": …,
+  "choices": { … },
+  "limits": { … },
+  "limitsNote": "…",
+  "canonical": "…",
+  "scheduleA": "…",
+  "revokedAt": …,
+  "change": { "kind": "narrowed", "statement": "…", "at": …, "issuedAt": …, "guardian": "0x…", "signedDigest": "0x…", "signature": "0x…" },
+  "history": [
+    { "version": 1, "digest": "0x…", "choices": { … }, "canonical": "…", "scheduleA": "…", "publishedAt": …, "until": …, "change": null }
+  ],
+  "revocation": { "kind": "revoked", "statement": "…", "at": …, "issuedAt": …, "guardian": "0x…", "signedDigest": "0x…", "signature": "0x…" },
+  "versionNote": "…"
+}
+```
+
+* The top-level values are the current version's: the last version the Guardian narrowed the grant to, or version 1. A version's `scheduleA` starts with its number and its digest ("Grant 1, version 2. Digest 0x…").
+* `change` is the narrowing that made the current version, and `null` for version 1.
+* `versionNote` is `null` for version 1. For a narrowed version it reads:
+
+  > This is the grant as the Guardian last narrowed it. Earlier versions are listed with the time each one stopped applying (section 5.8 of the Charter).
+
+* `history` lists the earlier versions, oldest first, and is `[]` for a grant never narrowed. Each holds its `version`, `digest`, `choices`, `canonical` and `scheduleA`; `publishedAt`, when this record first showed it; `until`, when it stopped applying, the time of the narrowing that replaced it; and `change`, the narrowing that made it, `null` for version 1.
+* `revocation` is the Guardian's revocation, or `null`, and `revokedAt` its time.
+
+Each change, the `change` of a version or the `revocation`, holds:
+
+| Key | What it holds |
+| --- | --- |
+| `kind` | `narrowed` or `revoked`. |
+| `statement` | The words the Guardian signed: see [What the Guardian signs](#what-the-guardian-signs). |
+| `at` | When Novi wrote the change, in unix seconds. The change takes effect from that second. |
+| `issuedAt` | When the message the Guardian signed was issued, in unix seconds. |
+| `guardian` | The Guardian Wallet that signed, in EIP-55 form. |
+| `signedDigest` | The EIP-712 digest the signature covers. |
+| `signature` | The Guardian Wallet's signature, 65 bytes. |
+
+### A revoked grant
+
+`state: "revoked"` says the Guardian revoked the grant. It comes before every other state: a revoked grant reads `revoked` whatever its last day and whatever the standing. `revokedAt` is the second the revocation was written, the time its `stateNote` refers to:
+
+> The Guardian revoked this grant. It gives the agent no authority from the time shown (section 5.8 of the Charter).
+
+The top-level values of a revoked grant are those of the version that was revoked: they say what the grant was, not what is in force. A revoked grant takes no further narrowing, and no later version of it is shown.
+
+### When a change shows
+
+* A change takes effect the second Novi writes it: its `at`, and for a revocation `revokedAt`.
+* From that second, every answer of the two lookups shows it. Novi replays a remembered answer about a legal body only when that answer was made in a later second than the last change of the legal body's grant; otherwise it makes the answer again. An answer whose `charter` reads `published`, `not_published` or `unavailable` carries `Cache-Control: no-store`, so no cache between you and Novi keeps an older one.
+* A version's `publishedAt` is when this record first showed it: for version 1, the block's `publishedAt`; for a later version, the later of the `at` of the narrowing that made it and the block's `publishedAt`. An earlier version's `until` is the `at` of the narrowing that replaced it.
+* Novi takes a change whether or not the record shows the text at that time. While the block does not read `published`, nothing of the grant is shown, changed or not, and the change shows when the block next reads `published`. A narrowing written before this record first showed the text gives version 1 a `publishedAt` later than its `until`: both are served as they were written.
+
+### The text after a change
+
+The text door serves the adopted text, which never changes: its Schedule A is version 1 of the grant. Once the Guardian has narrowed or revoked the grant, the door's `grantNote` reads:
+
+> Schedule A in this text is the grant as adopted. The Guardian has since narrowed or revoked it: the lookup of this agent shows the grant as it stands now (section 5.8 of the Charter).
+
+### What the Guardian signs
+
+A change is one EIP-712 signature of the Guardian Wallet, by its key: 65 bytes, checked with plain ECDSA. Novi builds the message itself, from the grant it holds and, for a narrowing, the new choices, and never takes a message from a client; the Guardian signs it as served. The domain:
+
+```text
+{ name: "Novi Corpus Grant Change", version: "1", chainId, verifyingContract: <the factory> }
+```
+
+`chainId` is the chain the legal body is on, the statement's `chainId`, and `verifyingContract` is the legal-body factory, the statement's `factory`, so a change signed for one deployment checks on no other. No contract reads these signatures.
+
+A narrowing is a `GrantNarrowing`, a revocation a `GrantRevocation`:
+
+```text
+GrantNarrowing(string statement,address legalBody,string publicId,uint256 grantNumber,uint256 fromVersion,bytes32 fromDigest,uint256 toVersion,bytes32 toDigest,address guardian,uint256 issuedAt)
+GrantRevocation(string statement,address legalBody,string publicId,uint256 grantNumber,uint256 fromVersion,bytes32 fromDigest,address guardian,uint256 issuedAt)
+```
+
+A message names the version it changes and that version's digest, and a version is changed once, so a message is applied once. The wallet shows digests, not the grant's words: the words of every version are in the block, and each version's `canonical` hashes to the digest a message names.
+
+`statement` holds the fixed words of its kind. A narrowing:
+
+> As the Guardian, I narrow the grant named in this message to the version named in this message, under section 5.8 of the Legal Body Charter of the Legal Body named in this message. I understand that the narrowing takes effect when Novi Corpus publishes it in its record, that it does not undo an act that was within the grant when it was made, and that widening the grant again is an amendment of the Charter under section 5.3(b).
+
+A revocation:
+
+> As the Guardian, I revoke the grant named in this message, under section 5.8 of the Legal Body Charter of the Legal Body named in this message. I understand that the revocation takes effect when Novi Corpus publishes it in its record, that it does not undo an act that was within the grant when it was made, and that giving the agent authority again is an amendment of the Charter under section 5.3(b).
+
+### How to check a change
+
+From the public answer alone, by agent or by address:
+
+1. Verify the statement (see [How to verify](#how-to-verify)) and check the text (see [How to check the text](#how-to-check-the-text)). Keep the statement's `message.chainId`, `message.factory` and `message.legalBody`, and the answer's `publicId`.
+2. For each version, the grant's top level and each element of `history`, keccak256 of the UTF-8 bytes of `canonical` is its `digest`.
+3. Rebuild the message of each change. The narrowing that made version v is the `change` of version v, and it changed version v - 1, the version before it. The revocation changed the current version, the grant's top level.
+
+   | Field | `GrantNarrowing`: the `change` of version v | `GrantRevocation`: the `revocation` |
+   | --- | --- | --- |
+   | `statement` | the change's `statement` | the revocation's `statement` |
+   | `legalBody` | the statement's `message.legalBody` | the same |
+   | `publicId` | the answer's `publicId` | the same |
+   | `grantNumber` | the grant's `number` | the same |
+   | `fromVersion` | v - 1 | the grant's `version` |
+   | `fromDigest` | the `digest` of version v - 1 | the grant's `digest` |
+   | `toVersion` | v | (no such field) |
+   | `toDigest` | the `digest` of version v | (no such field) |
+   | `guardian` | the change's `guardian` | the revocation's `guardian` |
+   | `issuedAt` | the change's `issuedAt` | the revocation's `issuedAt` |
+
+4. The EIP-712 digest of that message, under the domain above with your chain id and the factory you pin, is the change's `signedDigest`. Compute it yourself: never take `signedDigest` on trust.
+5. The address recovered from `signature` over that digest, with plain ECDSA, is the change's `guardian`, and is the Guardian Wallet that section 2 of the Charter's text names ("through the wallet 0x… (the "Guardian Wallet")"), compared in any letter case.
+6. `kind` is `narrowed` for the `change` of a version, and `revoked` for the `revocation`.
+
+Only a change that passes all six was signed by the Guardian Wallet. Novi makes the same checks at every read of the grant, and checks as well that each version narrows the one before (no line allows more, and at least one allows less): a grant whose versions or changes do not check is never shown, and the block reads `unavailable` instead.
+
+With viem:
+
+```ts
+import {
+  type Address,
+  type Hex,
+  hashTypedData,
+  isAddressEqual,
+  keccak256,
+  recoverAddress,
+  stringToBytes,
+} from "viem";
+
+/** The fields of a type string above, in order: what viem hashes. */
+const fieldsOf = (type: string) =>
+  type
+    .slice(type.indexOf("(") + 1, -1)
+    .split(",")
+    .map((field) => {
+      const [kind, name] = field.split(" ") as [string, string];
+      return { name, type: kind };
+    });
+const NARROWING = fieldsOf(
+  "GrantNarrowing(string statement,address legalBody,string publicId,uint256 grantNumber,uint256 fromVersion,bytes32 fromDigest,uint256 toVersion,bytes32 toDigest,address guardian,uint256 issuedAt)",
+);
+const REVOCATION = fieldsOf(
+  "GrantRevocation(string statement,address legalBody,string publicId,uint256 grantNumber,uint256 fromVersion,bytes32 fromDigest,address guardian,uint256 issuedAt)",
+);
+
+interface Change {
+  kind: string;
+  statement: string;
+  issuedAt: number;
+  guardian: Address;
+  signedDigest: Hex;
+  signature: Hex;
+}
+interface Version {
+  version: number;
+  digest: Hex;
+  canonical: string;
+  change: Change | null;
+}
+interface PublishedGrant extends Version {
+  number: number;
+  history: Version[];
+  revocation: Change | null;
+}
+
+/** True only when every version of `grant` hashes to its digest and every change of it was signed
+ *  by `guardianWallet`, the wallet section 2 of the Charter's text names. `statement` is the
+ *  message of a statement you verified; `publicId` is the answer's. */
+async function changesCheck(
+  grant: PublishedGrant,
+  publicId: string,
+  statement: { chainId: string; factory: Address; legalBody: Address },
+  guardianWallet: Address,
+): Promise<boolean> {
+  const domain = {
+    name: "Novi Corpus Grant Change",
+    version: "1",
+    chainId: Number(statement.chainId),
+    verifyingContract: statement.factory,
+  };
+  const named = { legalBody: statement.legalBody, publicId, grantNumber: BigInt(grant.number) };
+  const signedBy = async (change: Change, kind: string, digest: Hex) => {
+    if (change.kind !== kind || digest !== change.signedDigest.toLowerCase()) return false;
+    const signer = await recoverAddress({ hash: digest, signature: change.signature });
+    return isAddressEqual(signer, change.guardian) && isAddressEqual(signer, guardianWallet);
+  };
+  try {
+    const versions: Version[] = [...grant.history, grant];
+    for (const [i, v] of versions.entries())
+      if (v.version !== i + 1 || keccak256(stringToBytes(v.canonical)) !== v.digest.toLowerCase())
+        return false;
+    if (versions[0]?.change !== null) return false;
+    for (let i = 1; i < versions.length; i += 1) {
+      const from = versions[i - 1] as Version;
+      const to = versions[i] as Version;
+      if (to.change === null) return false;
+      const digest = hashTypedData({
+        domain,
+        types: { GrantNarrowing: NARROWING },
+        primaryType: "GrantNarrowing",
+        message: {
+          statement: to.change.statement,
+          ...named,
+          fromVersion: BigInt(from.version),
+          fromDigest: from.digest,
+          toVersion: BigInt(to.version),
+          toDigest: to.digest,
+          guardian: to.change.guardian,
+          issuedAt: BigInt(to.change.issuedAt),
+        },
+      });
+      if (!(await signedBy(to.change, "narrowed", digest))) return false;
+    }
+    const revocation = grant.revocation;
+    if (revocation === null) return true;
+    const digest = hashTypedData({
+      domain,
+      types: { GrantRevocation: REVOCATION },
+      primaryType: "GrantRevocation",
+      message: {
+        statement: revocation.statement,
+        ...named,
+        fromVersion: BigInt(grant.version),
+        fromDigest: grant.digest,
+        guardian: revocation.guardian,
+        issuedAt: BigInt(revocation.issuedAt),
+      },
+    });
+    return await signedBy(revocation, "revoked", digest);
+  } catch {
+    return false;
+  }
+}
+```
 
 ## The signed statement
 

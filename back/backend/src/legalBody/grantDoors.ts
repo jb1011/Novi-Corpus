@@ -107,24 +107,27 @@ export function previewGrant(
 }
 
 /**
- * The grant the tenant's order states, read back from its row and checked against its frozen
- * agreement (`readOrderGrant`), or null: an agreement that takes no grant, or a row with no frozen
- * agreement. One 404 for unknown and not-yours. It reads an order in any state, and one of another
- * deployment: a read.
+ * The grant the tenant's order states as it stands, read back from its rows and checked against
+ * its frozen agreement, every change and its signature included (`readOrderGrant`): its current
+ * version (the Guardian's last narrowing, or the grant as adopted), and when the Guardian revoked
+ * it, or null. `grant` is null for an agreement that takes no grant, or a row with no frozen
+ * agreement, and `revokedAt` is then null too. One 404 for unknown and not-yours. It reads an
+ * order in any state, and one of another deployment: a read.
  */
-export function orderGrant(
+export async function orderGrant(
   deps: LegalBodyOrderDeps,
   tenantId: Address,
   id: string,
-): { grant: GrantView | null } {
+): Promise<{ grant: GrantView | null; revokedAt: number | null }> {
   assertRealHuman(deps.world, tenantId, deps.environment);
   const row = requireOwnedOrder(deps, tenantId, id);
   const hash = row.oaManifestHash;
-  if (hash === null) return { grant: null };
+  if (hash === null) return { grant: null, revokedAt: null };
   // A failure has already written its error line, naming the order and a fixed reason.
   const verified = readVerifiedAgreement(deps.docStore, row.legalBodyId, hash);
   if (verified === undefined) throw refusal("agreement_unreadable", 500);
   // As above: a grant that does not check has written its error line.
-  const grant = readOrderGrant(deps, row.legalBodyId, verified);
-  return { grant: grant === null ? null : toGrantView(grant) };
+  const read = await readOrderGrant(deps, row, verified);
+  if (read === null) return { grant: null, revokedAt: null };
+  return { grant: toGrantView(read.grant), revokedAt: read.revokedAt };
 }

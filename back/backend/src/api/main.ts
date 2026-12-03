@@ -88,6 +88,7 @@ import {
   legalTextsOf,
 } from "../legalBody/texts/sets";
 import type { LegalBodyTreasuryDeps } from "../legalBody/treasury";
+import { startCriticalAlerts } from "../observability/criticalAlerts";
 import { opsLog } from "../observability/opsLog";
 import { AGENT_BOOK_CAIP2, createAgentBookReader } from "../payments/agentBookReader";
 import { buildEntityPaymentService } from "../payments/entityPayment";
@@ -103,6 +104,7 @@ import { SqliteAgentRunStore } from "../persistence/agentRunStore";
 import { SqliteApiKeyStore } from "../persistence/apiKeyStore";
 import { SqliteBridgeLegRepository } from "../persistence/bridgeLegRepository";
 import { SqliteChallengeStore } from "../persistence/challengeStore";
+import { SqliteCharterGrantChangeRepository } from "../persistence/charterGrantChangeRepository";
 import { SqliteCharterGrantRepository } from "../persistence/charterGrantRepository";
 import { SqliteCharterPublicationRepository } from "../persistence/charterPublicationRepository";
 import { SqliteCompanyCheckRepository } from "../persistence/companyCheckRepository";
@@ -160,8 +162,23 @@ import { buildWorldIdDeps } from "./routes/worldId";
 import { buildX402DemoDeps } from "./routes/x402Demo";
 import { installShutdownHandlers, shouldInstallSignalHandlers } from "./shutdown";
 
+/**
+ * The legal-body factory's kind as the start check proved it: a number of versions, or `null` for
+ * a factory proved to create fixed copies. A deployment that builds the legal-body chain has run
+ * that check (the config requires a controller with a legal-body factory), so a missing answer is
+ * a fault of this start sequence, and nothing guesses one instead.
+ */
+function factoryKindProved(versionCount: bigint | null | undefined): bigint | null {
+  if (versionCount === undefined)
+    throw new Error(
+      "boot: the legal-body factory's kind was not proved at start, so no legal body's code can be stated: the start sequence skipped assertLegalBodyFactoryWiring",
+    );
+  return versionCount;
+}
+
 async function main() {
   const cfg = loadConfig();
+  console.log(`[boot] CRITICAL lines to the alert channel: ${startCriticalAlerts(cfg)}`);
   /**
    * The pair of legal texts this deployment serves, chosen once here by the setting
    * LEGAL_BODY_AGREEMENT_VERSION: the order doors and the formed door read its agreement, the
@@ -741,10 +758,7 @@ async function main() {
           identityRegistry: cfg.identityRegistry,
           maxHeadAgeSeconds: 120,
           multicall3: MULTICALL3_BY_CHAIN[cfg.chainId],
-          factoryListsVersions:
-            legalBodyFactoryVersionCount === undefined
-              ? undefined
-              : legalBodyFactoryVersionCount !== null,
+          factoryListsVersions: factoryKindProved(legalBodyFactoryVersionCount) !== null,
         })
       : undefined;
   const legalBodyOrders =
@@ -756,6 +770,9 @@ async function main() {
           // The grants of orders on the Charter, over the same handle the order's transaction
           // writes through, so a grant is written in that transaction.
           grants: new SqliteCharterGrantRepository(db),
+          // The Guardian's narrowings and revocations of those grants, over the same handle: every
+          // reader of a created legal body's grant reads them with its versions.
+          grantChanges: new SqliteCharterGrantChangeRepository(db),
           companies,
           declarations: companyDeclarations,
           checks: companyChecks,
@@ -837,7 +854,7 @@ async function main() {
    * event are one transaction of that store); the agent's key is read from the registry through
    * this process's `ArcAdapter` (`getAgentWallet` on `cfg.identityRegistry`, as the treasury of
    * record reads it); the code of a noted address through the public client; the grant that caps
-   * the ceiling from the orders' grants and the agreements' store.
+   * the ceiling from the orders' grants, their changes and the agreements' store.
    */
   const potTable = potAddresses(cfg.chainId);
   const potGate =
@@ -857,6 +874,7 @@ async function main() {
           chainId: cfg.chainId,
           now: Date.now,
           grants: legalBodyOrders.grants,
+          grantChanges: legalBodyOrders.grantChanges,
           docStore,
           offered: potGate.offered,
         }
@@ -1333,15 +1351,16 @@ async function main() {
 
   /**
    * THE CHARTER IN THE PUBLIC RECORD's dependencies, wherever the statement's are: the statement's
-   * own legal-body store, the grants of orders on the Charter and the first publications of a
-   * Charter, both over the db handle that store writes through, and the file store every agreement
-   * is in. The two public lookups read it for the `charter` block they serve beside a statement,
-   * and the Charter's text route reads it for the text.
+   * own legal-body store, the grants of orders on the Charter, their changes and the first
+   * publications of a Charter, all over the db handle that store writes through, and the file store
+   * every agreement is in. The two public lookups read it for the `charter` block they serve beside
+   * a statement, and the Charter's text route reads it for the text.
    */
   const legalBodyCharter: CharterRecordDeps | undefined = legalBodyStatements
     ? {
         bodies: legalBodyStatements.repo,
         grants: new SqliteCharterGrantRepository(db),
+        grantChanges: new SqliteCharterGrantChangeRepository(db),
         publications: new SqliteCharterPublicationRepository(db),
         docStore,
       }

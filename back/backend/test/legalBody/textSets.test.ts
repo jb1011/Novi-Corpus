@@ -188,23 +188,30 @@ test("what each pair needs", () => {
     "email_notice_at_grant",
     "guardian_notice_before_adoption",
     "guardian_residence_scope",
+    "narrowing_and_revocation",
+    "act_form_published",
   ]);
   expect(CHARTER_LEGAL_TEXTS.productionNeeds).toEqual([...PRODUCTION_NEEDS]);
-  expect(PRODUCTION_NEEDS_BUILT.size).toBe(0);
+  // The Guardian's narrowing and revocation of a grant is built; nothing else is yet.
+  expect([...PRODUCTION_NEEDS_BUILT]).toEqual(["narrowing_and_revocation"]);
 });
 
 test("a production deployment serves the Charter only once every need is built", () => {
   expect(() => assertProductionNeedsBuilt(CHARTER_LEGAL_TEXTS, "production", new Set())).toThrow(
     new Error(
-      "Invalid config: LEGAL_BODY_AGREEMENT_VERSION 2026-11-draft-6 cannot be served on a production deployment yet. Not built: the presence check before a grant is served for signature; the notice by email before a grant is served for signature; the Guardian's notice shown before the adoption; the check of where the Guardian lives",
+      "Invalid config: LEGAL_BODY_AGREEMENT_VERSION 2026-11-draft-6 cannot be served on a production deployment yet. Not built: the presence check before a grant is served for signature; the notice by email before a grant is served for signature; the Guardian's notice shown before the adoption; the check of where the Guardian lives; the Guardian's narrowing and revocation of a grant; the published form of an agent's signed act",
     ),
   );
-  const firstThree = new Set<ProductionNeed>([
+  const allButResidence = new Set<ProductionNeed>([
     "presence_check_at_grant",
     "email_notice_at_grant",
     "guardian_notice_before_adoption",
+    "narrowing_and_revocation",
+    "act_form_published",
   ]);
-  expect(() => assertProductionNeedsBuilt(CHARTER_LEGAL_TEXTS, "production", firstThree)).toThrow(
+  expect(() =>
+    assertProductionNeedsBuilt(CHARTER_LEGAL_TEXTS, "production", allButResidence),
+  ).toThrow(
     new Error(
       "Invalid config: LEGAL_BODY_AGREEMENT_VERSION 2026-11-draft-6 cannot be served on a production deployment yet. Not built: the check of where the Guardian lives",
     ),
@@ -214,6 +221,23 @@ test("a production deployment serves the Charter only once every need is built",
   expect(() => assertProductionNeedsBuilt(CHARTER_LEGAL_TEXTS, "sandbox", new Set())).not.toThrow();
   expect(() =>
     assertProductionNeedsBuilt(octoberLegalTexts(), "production", new Set()),
+  ).not.toThrow();
+});
+
+test("with what this build has built, a production deployment still refuses the Charter, and names what is not built", () => {
+  expect(() =>
+    assertProductionNeedsBuilt(CHARTER_LEGAL_TEXTS, "production", PRODUCTION_NEEDS_BUILT),
+  ).toThrow(
+    new Error(
+      "Invalid config: LEGAL_BODY_AGREEMENT_VERSION 2026-11-draft-6 cannot be served on a production deployment yet. Not built: the presence check before a grant is served for signature; the notice by email before a grant is served for signature; the Guardian's notice shown before the adoption; the check of where the Guardian lives; the published form of an agent's signed act",
+    ),
+  );
+  // A sandbox serves it, and a production deployment the October pair, as before.
+  expect(() =>
+    assertProductionNeedsBuilt(CHARTER_LEGAL_TEXTS, "sandbox", PRODUCTION_NEEDS_BUILT),
+  ).not.toThrow();
+  expect(() =>
+    assertProductionNeedsBuilt(octoberLegalTexts(), "production", PRODUCTION_NEEDS_BUILT),
   ).not.toThrow();
 });
 
