@@ -20,6 +20,7 @@ import {
   type LegalBodyStatementDeps,
   type TransparencyLegalBody,
   activeLegalBodies,
+  forgetCodeMismatchLines,
   statementForAgent,
 } from "../../src/legalBody/statements";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
@@ -60,6 +61,7 @@ let clock: number;
 let printed: string[];
 
 beforeEach(() => {
+  forgetCodeMismatchLines();
   s = openStatementStores();
   chain = new FakeStatementChain();
   clock = CLOCK_MS;
@@ -391,6 +393,45 @@ describe("activeLegalBodies", () => {
     expect(logRows()).toEqual([]);
   });
 
+  test("the bodies that read active are checked for their own code in ONE call at the snapshot's block; one that fails is left out, with the error line", async () => {
+    const one = linkedBody("1");
+    const two = linkedBody("2");
+    linkedBody("3", { status: "draft" });
+    chain.codeFaults.set((one.bodyAddress as string).toLowerCase(), "runtime");
+
+    expect(agentIdsOf(await list())).toEqual(["2"]);
+    // Only the rows that read active; the draft one is not checked.
+    expect(chain.bodyCodeFaultReads).toEqual([
+      {
+        bodies: [getAddress(two.bodyAddress as string), getAddress(one.bodyAddress as string)],
+        blockNumber: chain.head.number,
+      },
+    ]);
+    expect(opsLines("legal_body_code_mismatch")).toEqual([
+      { level: "error", body: getAddress(one.bodyAddress as string), check: "runtime" },
+    ]);
+    expect(logRows()).toEqual([]);
+  });
+
+  test("no body that reads active: no code check", async () => {
+    linkedBody("3", { status: "draft" });
+    expect(agentIdsOf(await list())).toEqual([]);
+    expect(chain.bodyCodeFaultReads).toEqual([]);
+  });
+
+  test("a code check that fails: unavailable, with the statement's ops line at the code stage", async () => {
+    linkedBody("42");
+    chain.beforeBodyCodeFaultsRead = () => {
+      throw new TransportFailure();
+    };
+    await expect(list()).resolves.toBe("unavailable");
+    expect(opsLines("legal_body_statement_unavailable")).toEqual([
+      { stage: "code", errorName: "HttpRequestError" },
+    ]);
+    expect(opsLines("legal_body_code_mismatch")).toEqual([]);
+    expect(printed.join("\n")).not.toContain("rpc.example");
+  });
+
   test("a snapshot that does not hold exactly what was asked: unavailable", async () => {
     linkedBody("1");
     linkedBody("2");
@@ -647,6 +688,16 @@ describe("GET /transparency", () => {
       { stage: "snapshot", errorName: "HttpRequestError" },
     ]);
     expect(JSON.stringify(body)).not.toContain("rpc.example");
+  });
+
+  test("a body whose own code fails the check is not in the section, and the count follows", async () => {
+    const one = linkedBody("1");
+    linkedBody("2");
+    chain.codeFaults.set((one.bodyAddress as string).toLowerCase(), "implementation");
+    const body = await getBody(makeApp());
+    expect(body.legalBodiesAvailable).toBe(true);
+    expect(body.legalBodies.map((b: Json) => b.agentId)).toEqual(["2"]);
+    expect(body.stats.legalBodies).toBe(1);
   });
 
   test("without the statement's dependencies: the body is exactly today's, and the chain is never read", async () => {

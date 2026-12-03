@@ -17,6 +17,7 @@ import { verifyPublicStatement } from "../../src/legalBody/publicStatement";
 import {
   type StatementOutcome,
   bodyCodeView,
+  forgetCodeMismatchLines,
   isCanonicalAgentId,
   pendingUpgradeState,
   statementForAddress,
@@ -54,6 +55,7 @@ let chain: FakeStatementChain;
 let printed: string[];
 
 beforeEach(() => {
+  forgetCodeMismatchLines();
   s = openStatementStores();
   chain = new FakeStatementChain();
   printed = [];
@@ -871,6 +873,25 @@ describe("when the chain or the signer fails", () => {
       ]);
       expect(opsLines("legal_body_code_mismatch")).toEqual([{ level: "error", body, check }]);
     }
+  });
+
+  test("a lasting mismatch: the error line at once, not again within the hour, again after it; the request's own line every time", async () => {
+    const row = linkedBody();
+    const body = row.bodyAddress as Address;
+    let now = 1_900_000_000_000;
+    const deps = statementDeps(s, chain, { now: () => now });
+    chain.beforeBodyCodeRead = (read) => {
+      throw new LegalBodyCodeMismatchError(read, "implementation");
+    };
+    for (const at of [0, 59 * 60_000, 61 * 60_000]) {
+      now = 1_900_000_000_000 + at;
+      await expect(agent42(deps)).resolves.toMatchObject({ kind: "unknown", stage: "code" });
+    }
+    expect(opsLines("legal_body_statement_unavailable")).toHaveLength(3);
+    expect(opsLines("legal_body_code_mismatch")).toEqual([
+      { level: "error", body, check: "implementation" },
+      { level: "error", body, check: "implementation" },
+    ]);
   });
 
   test("a signer that fails: unknown at the sign stage, nothing logged", async () => {
