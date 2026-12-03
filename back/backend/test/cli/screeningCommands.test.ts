@@ -1,0 +1,747 @@
+/**
+ * The operator's commands over the checks of names and wallets: `screening:list`, `screening:show`,
+ * `screening:clear`, `screening:confirm` and `screening:run`.
+ *
+ * Each command opens the database through the configuration, so every test works in a temporary
+ * data directory and writes its rows through its own connection over the same file. With
+ * ARC_NETWORK unset the deployment is a sandbox; `SCREENING_ON_SANDBOX=true` gives it the test
+ * screeners, which call nobody. The exported functions are called with that configuration, and
+ * `screening:run` with screeners of the test's own where it counts their calls.
+ *
+ * The tenant is one of anvil's published test accounts, every other address a placeholder, every
+ * name and entry id an invention.
+ */
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type Database from "better-sqlite3";
+import { getAddress } from "viem";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { buildCli } from "../../src/cli/index";
+import {
+  CLEAR_REASON_CODES,
+  CONFIRM_REASON_CODES,
+  decideScreening,
+  listScreenings,
+  runScreening,
+  showScreening,
+} from "../../src/cli/screening";
+import { type Config, loadConfig } from "../../src/config/env";
+import { migrate, openDatabase } from "../../src/persistence/db";
+import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
+import {
+  type NewScreened,
+  SqliteScreeningRepository,
+} from "../../src/persistence/screeningRepository";
+import type { MatchOutcome } from "../../src/screening/openSanctionsMatch";
+import { subjectKey } from "../../src/screening/subjects";
+import type { ScreeningDeps } from "../../src/screening/wiring";
+import {
+  ANVIL_ACCOUNT_2,
+  ANVIL_ACCOUNT_3,
+  recordIdentity,
+} from "../helpers/customerCompanyFixtures";
+import {
+  type LegalBodyStores,
+  customerCompany,
+  openLegalBodyStores,
+} from "../helpers/legalBodyFixtures";
+import { potBody } from "../helpers/potFixtures";
+
+const DAY = 24 * 60 * 60 * 1000;
+/** The Guardian: anvil's published account #2, stored checksummed in the source tables. */
+const T = ANVIL_ACCOUNT_2.address;
+const OTHER = ANVIL_ACCOUNT_3.address;
+/** A placeholder wallet, and one the sandbox's test screener holds (it ends in 0000dead). */
+const WALLET = getAddress("0x00000000000000000000000000000000000c0de1");
+const HELD_WALLET = getAddress("0x0000000000000000000000000000000c0000dead");
+const COMPANY_NAME = "Example Holdings LLC";
+const SCOPE = "default/logic-v2/0.8";
+
+let dir: string;
+let db: Database.Database;
+let repo: SqliteScreeningRepository;
+let s: LegalBodyStores;
+/** Every line written to standard output, the commands' and the ops lines alike. */
+let printed: string[];
+const savedEnv = { ...process.env };
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "screening-commands-"));
+  process.env.DATA_DIR = dir;
+  process.env.ARC_TESTNET_RPC_URL = "https://rpc.example";
+  process.env.PLATFORM_PRIVATE_KEY = `0x${"a".repeat(64)}`;
+  for (const name of [
+    "ARC_NETWORK",
+    "DOOLA_API_KEY",
+    "DOOLA_WEBHOOK_SECRET",
+    "DOOLA_ENVIRONMENT",
+    "OPERATOR_NAME",
+    "SCREENING_WALLET_PROVIDER",
+    "TRM_API_KEY",
+    "SCREENING_NAME_RECHECK_DAYS",
+    "SCREENING_WALLET_RECHECK_DAYS",
+  ])
+    Reflect.deleteProperty(process.env, name);
+  // The test screeners, which call nobody: the sandbox's switch.
+  process.env.SCREENING_ON_SANDBOX = "true";
+  db = openDatabase(join(dir, "legalbody.db"));
+  migrate(db);
+  repo = new SqliteScreeningRepository(db);
+  s = openLegalBodyStores(db);
+  printed = [];
+  vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+    printed.push(args.map(String).join(" "));
+  });
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  process.env = { ...savedEnv };
+  db.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+// ── Fixtures ──────────────────────────────────────────────────────────────────────────────────
+
+const config = (): Config => loadConfig();
+
+const isOpsLine = (line: string): boolean => {
+  try {
+    const parsed = JSON.parse(line) as unknown;
+    return typeof parsed === "object" && parsed !== null && "opslog" in parsed;
+  } catch {
+    return false;
+  }
+};
+
+/** The ops lines written since `from`, parsed. */
+const opsSince = (from: number): Record<string, unknown>[] =>
+  printed
+    .slice(from)
+    .filter(isOpsLine)
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+
+const nameKey = (name: string): string => subjectKey({ kind: "company_name", name });
+
+/** A verdict of the account T, a possible match on WALLET at a door unless told otherwise. */
+function screened(over: Partial<NewScreened> = {}) {
+  return repo.appendScreened({
+    tenantId: T,
+    kind: "wallet",
+    key: WALLET,
+    moment: "door",
+    provider: "opensanctions",
+    providerScope: SCOPE,
+    result: "hit",
+    matches: [{ id: "NK-example-1", score: 0.91 }],
+    partial: false,
+    environment: "sandbox",
+    at: Date.now(),
+    ...over,
+  });
+}
+
+const CLEAR_OPTS = {
+  reasonCode: "not_the_listed_party",
+  reason: "another country and another date of birth",
+  operator: "martin",
+};
+const CONFIRM_OPTS = {
+  reasonCode: "listed_party",
+  reason: "same entry, same dates",
+  operator: "martin",
+};
+
+/** Screeners that count their calls and answer clear. */
+function countingScreening(): ScreeningDeps & { calls: () => number } {
+  let calls = 0;
+  const clear: MatchOutcome = { verdict: "clear", matches: [], partial: false };
+  return {
+    repo,
+    names: {
+      provider: "sandbox",
+      scope: null,
+      screenName: async () => {
+        calls += 1;
+        return clear;
+      },
+    },
+    wallets: {
+      provider: "sandbox",
+      scope: null,
+      screenWallet: async () => {
+        calls += 1;
+        return clear;
+      },
+    },
+    environment: "sandbox",
+    enforce: true,
+    recheckMs: { name: 30 * DAY, wallet: DAY },
+    maxAgeMs: { name: 36 * DAY, wallet: 7 * DAY },
+    calls: () => calls,
+  };
+}
+
+const noChain = () => {
+  throw new Error("this command must not build a chain context");
+};
+
+async function cli(args: string[]): Promise<Record<string, unknown>> {
+  const from = printed.length;
+  await buildCli(noChain).parseAsync(["node", "cli", ...args]);
+  const outputs = printed.slice(from).filter((line) => !isOpsLine(line));
+  expect(outputs).toHaveLength(1);
+  return JSON.parse(outputs[0] as string) as Record<string, unknown>;
+}
+
+async function cliRefusal(args: string[]): Promise<string> {
+  try {
+    await buildCli(noChain).parseAsync(["node", "cli", ...args]);
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
+  throw new Error(`expected ${args[0]} to be refused`);
+}
+
+// ── screening:list ────────────────────────────────────────────────────────────────────────────
+
+describe("screening:list", () => {
+  test("the list prints ids, kinds and states, never an address or a name", () => {
+    customerCompany(s, T, { companyName: COMPANY_NAME });
+    screened({ result: "clear", matches: [] });
+    const hit = screened({ kind: "company_name", key: nameKey(COMPANY_NAME) });
+    decideScreening(db, config(), "cleared", hit.screeningId, { ...CLEAR_OPTS, yes: true });
+
+    const out = listScreenings(db, config(), {});
+
+    expect(out.screenings).toHaveLength(3);
+    for (const row of out.screenings)
+      expect(Object.keys(row).sort()).toEqual(
+        [
+          "act",
+          "at",
+          "carried",
+          "decides",
+          "decision",
+          "kind",
+          "moment",
+          "partial",
+          "result",
+          "screeningId",
+        ].sort(),
+      );
+    // Newest first: the decision, the hit it decided, the clear verdict.
+    expect(out.screenings[0]).toMatchObject({
+      act: "decided",
+      result: "cleared",
+      decides: hit.screeningId,
+    });
+    expect(out.screenings[1]).toMatchObject({
+      screeningId: hit.screeningId,
+      act: "screened",
+      kind: "company_name",
+      moment: "door",
+      result: "hit",
+      partial: false,
+      decision: "cleared",
+      carried: null,
+    });
+    const text = JSON.stringify(out).toLowerCase();
+    expect(text).not.toContain(WALLET.toLowerCase());
+    expect(text).not.toContain(T.toLowerCase());
+    expect(text).not.toContain("example holdings");
+    expect(text).not.toContain(nameKey(COMPANY_NAME));
+  });
+
+  test("--open lists the hits that hold, and no identity check's hit", () => {
+    const open = screened();
+    const cleared = screened({ key: getAddress("0x00000000000000000000000000000000000c0de2") });
+    repo.appendDecision({
+      decides: cleared.screeningId,
+      result: "cleared",
+      reasonCode: "not_the_listed_party",
+      reason: "another country",
+      operator: "martin",
+      operatorOsUser: "ops",
+      at: Date.now(),
+    });
+    screened({ kind: "person", key: "guardian", moment: "identity_check" });
+
+    const out = listScreenings(db, config(), { open: true });
+
+    expect(out.screenings).toHaveLength(1);
+    expect(out.screenings[0]).toMatchObject({ screeningId: open.screeningId, decision: null });
+    // Another account holds nothing.
+    expect(listScreenings(db, config(), { open: true, tenant: OTHER }).screenings).toEqual([]);
+    expect(listScreenings(db, config(), { open: true, tenant: T }).screenings).toHaveLength(1);
+  });
+
+  test("a partial hit says so", () => {
+    screened({ partial: true });
+    expect(listScreenings(db, config(), { open: true }).screenings[0]).toMatchObject({
+      partial: true,
+    });
+  });
+});
+
+// ── screening:show ────────────────────────────────────────────────────────────────────────────
+
+describe("screening:show", () => {
+  test("show prints the subject and writes no ops line", () => {
+    const companyId = customerCompany(s, T, { companyName: COMPANY_NAME });
+    const hit = screened({
+      kind: "company_name",
+      key: nameKey(COMPANY_NAME),
+      matches: [
+        { id: "NK-example-1", score: 0.91 },
+        { id: "NK-example-2", score: 0.84 },
+      ],
+      partial: true,
+    });
+    const from = printed.length;
+
+    const out = showScreening(db, config(), hit.screeningId);
+
+    expect(out).toMatchObject({
+      screeningId: hit.screeningId,
+      act: "screened",
+      kind: "company_name",
+      moment: "door",
+      result: "hit",
+      partial: true,
+      tenantId: T,
+      subject: { companyId, name: COMPANY_NAME },
+      provider: "opensanctions",
+      providerScope: SCOPE,
+      matches: [
+        { id: "NK-example-1", score: 0.91 },
+        { id: "NK-example-2", score: 0.84 },
+      ],
+      decisions: [],
+    });
+    expect(opsSince(from)).toEqual([]);
+  });
+
+  test("show of a name no company holds any more prints null", () => {
+    customerCompany(s, T, { companyName: COMPANY_NAME });
+    // The names were edited since: no company of the account holds this one now.
+    const hit = screened({ kind: "company_name", key: nameKey("Former Example Name LLC") });
+    expect(showScreening(db, config(), hit.screeningId).subject).toBeNull();
+  });
+
+  test("show prints a wallet's address, only a pointer for the Guardian's name, and each decision", () => {
+    const hit = screened();
+    decideScreening(db, config(), "confirmed", hit.screeningId, { ...CONFIRM_OPTS, yes: true });
+    decideScreening(db, config(), "cleared", hit.screeningId, { ...CLEAR_OPTS, yes: true });
+
+    const out = showScreening(db, config(), hit.screeningId);
+
+    expect(out.subject).toBe(WALLET);
+    expect(out.decision).toBe("cleared");
+    expect(out.decisions).toEqual([
+      expect.objectContaining({
+        result: "confirmed",
+        reasonCode: "listed_party",
+        operator: "martin",
+      }),
+      expect.objectContaining({
+        result: "cleared",
+        reasonCode: "not_the_listed_party",
+        reason: CLEAR_OPTS.reason,
+        operator: "martin",
+      }),
+    ]);
+
+    const person = screened({ kind: "person", key: "guardian", moment: "recheck", matches: [] });
+    expect(showScreening(db, config(), person.screeningId).subject).toBe(
+      "the Guardian's name of record",
+    );
+  });
+
+  test("an id that names no row is refused", () => {
+    expect(() => showScreening(db, config(), 99)).toThrow(/^refusing: there is no screening 99$/);
+  });
+});
+
+// ── screening:clear, screening:confirm ───────────────────────────────────────────────────────
+
+describe("screening:clear and screening:confirm", () => {
+  test("the reason codes are the closed lists", () => {
+    expect(CLEAR_REASON_CODES).toEqual([
+      "not_the_listed_party",
+      "list_entry_removed",
+      "test_subject",
+    ]);
+    expect(CONFIRM_REASON_CODES).toEqual(["listed_party", "controlled_by_listed_party"]);
+  });
+
+  test("clear without --yes writes nothing", () => {
+    const hit = screened();
+    const from = printed.length;
+
+    const out = decideScreening(db, config(), "cleared", hit.screeningId, CLEAR_OPTS);
+
+    expect(out).toMatchObject({
+      recorded: false,
+      wouldWrite: {
+        decides: hit.screeningId,
+        result: "cleared",
+        reasonCode: "not_the_listed_party",
+        reason: CLEAR_OPTS.reason,
+        operator: "martin",
+      },
+    });
+    expect(repo.latestDecision(hit.screeningId)).toBeUndefined();
+    expect(repo.tenantHold(T)).toBe("under_review");
+    expect(opsSince(from)).toEqual([]);
+  });
+
+  test("clear lifts the hold and writes one line with ids only", () => {
+    const hit = screened();
+    const id = hit.screeningId;
+    expect(repo.tenantHold(T)).toBe("under_review");
+    const from = printed.length;
+
+    const out = decideScreening(db, config(), "cleared", id, {
+      reasonCode: "not_the_listed_party",
+      reason: "another country",
+      operator: "martin",
+      yes: true,
+    });
+
+    expect(repo.tenantHold(T)).toBe("none");
+    const lines = opsSince(from);
+    expect(lines).toEqual([
+      expect.objectContaining({
+        opslog: "screening_decided",
+        screeningId: id,
+        decision: "cleared",
+        reasonCode: "not_the_listed_party",
+        operator: "martin",
+      }),
+    ]);
+    const text = JSON.stringify(lines).toLowerCase();
+    expect(text).not.toContain(T.toLowerCase());
+    expect(text).not.toContain(WALLET.toLowerCase());
+    expect(text).not.toContain("another country");
+    expect(out).toMatchObject({
+      recorded: true,
+      decision: { decides: id, result: "cleared", operator: "martin" },
+      hold: "none",
+    });
+    expect(out).not.toHaveProperty("next");
+  });
+
+  test("the same command typed twice is refused, its dry run too", () => {
+    const hit = screened();
+    decideScreening(db, config(), "cleared", hit.screeningId, { ...CLEAR_OPTS, yes: true });
+    const again = new RegExp(`^refusing: hit ${hit.screeningId} is already cleared$`);
+    expect(() =>
+      decideScreening(db, config(), "cleared", hit.screeningId, { ...CLEAR_OPTS, yes: true }),
+    ).toThrow(again);
+    expect(() => decideScreening(db, config(), "cleared", hit.screeningId, CLEAR_OPTS)).toThrow(
+      again,
+    );
+    // A clear verdict is no hit.
+    const clear = screened({ result: "clear", matches: [] });
+    expect(() => decideScreening(db, config(), "cleared", clear.screeningId, CLEAR_OPTS)).toThrow(
+      new RegExp(`^refusing: screening ${clear.screeningId} is not a hit$`),
+    );
+  });
+
+  test("a reason code of the other decision is refused", () => {
+    const hit = screened();
+    expect(() =>
+      decideScreening(db, config(), "confirmed", hit.screeningId, {
+        ...CONFIRM_OPTS,
+        reasonCode: "not_the_listed_party",
+        yes: true,
+      }),
+    ).toThrow(/^refusing: --reason-code must be one of listed_party, controlled_by_listed_party$/);
+    expect(() =>
+      decideScreening(db, config(), "cleared", hit.screeningId, {
+        ...CLEAR_OPTS,
+        reasonCode: "listed_party",
+        yes: true,
+      }),
+    ).toThrow(
+      /^refusing: --reason-code must be one of not_the_listed_party, list_entry_removed, test_subject$/,
+    );
+    expect(repo.latestDecision(hit.screeningId)).toBeUndefined();
+  });
+
+  test("an operator's name off the rule is refused", () => {
+    const hit = screened();
+    expect(() =>
+      decideScreening(db, config(), "cleared", hit.screeningId, {
+        ...CLEAR_OPTS,
+        operator: "Martin B",
+        yes: true,
+      }),
+    ).toThrow(/^refusing: --operator must match/);
+  });
+
+  test("confirm prints the revoke lines for what the account holds", () => {
+    // A company and the legal body linked over it, a company abandoned, and a passed identity.
+    const body = potBody(s, { tenant: T });
+    const abandoned = customerCompany(s, T, { filingNumber: "TEST-0009" });
+    expect(s.companies.setStatus(abandoned, "ready", "abandoned")).toBe(true);
+    recordIdentity(new SqliteIdentityRepository(db), T, {
+      at: Date.now(),
+      expiresAt: Date.now() + 365 * DAY,
+    });
+    const hit = screened();
+
+    const out = decideScreening(db, config(), "confirmed", hit.screeningId, {
+      ...CONFIRM_OPTS,
+      yes: true,
+    });
+
+    expect(out).toMatchObject({ recorded: true, hold: "not_served" });
+    expect(out.next).toEqual([
+      `company:revoke ${body.companyId}`,
+      `legal-body:revoke ${body.legalBodyId}`,
+      `identity:revoke ${T}`,
+    ]);
+    expect(repo.tenantHold(T)).toBe("not_served");
+  });
+
+  test("a confirmation on an account that holds nothing prints no line to run", () => {
+    const hit = screened();
+    const out = decideScreening(db, config(), "confirmed", hit.screeningId, {
+      ...CONFIRM_OPTS,
+      yes: true,
+    });
+    expect(out.next).toEqual([]);
+  });
+});
+
+// ── screening:run ─────────────────────────────────────────────────────────────────────────────
+
+describe("screening:run", () => {
+  test("run checks one wallet at the moment operator", async () => {
+    const out = await runScreening(db, config(), {
+      tenant: T,
+      wallet: WALLET,
+      operator: "martin",
+      yes: true,
+    });
+
+    expect(out).toMatchObject({
+      ran: true,
+      kind: "wallet",
+      screened: 1,
+      hits: 0,
+      errors: 0,
+      state: "clear",
+    });
+    expect(repo.latestScreened({ tenantId: T, kind: "wallet", key: WALLET })).toMatchObject({
+      moment: "operator",
+      provider: "sandbox",
+      result: "clear",
+    });
+    // Never the address it checked.
+    expect(JSON.stringify(out).toLowerCase()).not.toContain(WALLET.toLowerCase());
+  });
+
+  test("run is never skipped for age: a verdict of a minute ago is asked again", async () => {
+    const screening = countingScreening();
+    screened({ result: "clear", matches: [], at: Date.now() - 60_000 });
+    const out = await runScreening(
+      db,
+      config(),
+      { tenant: T, wallet: WALLET, operator: "martin", yes: true },
+      screening,
+    );
+    expect(screening.calls()).toBe(1);
+    expect(out).toMatchObject({ screened: 1, state: "clear" });
+  });
+
+  test("run on a held subject calls nobody and prints its state", async () => {
+    const screening = countingScreening();
+    const hit = screened();
+    const opts = { tenant: T, wallet: WALLET, operator: "martin", yes: true };
+
+    expect(await runScreening(db, config(), opts, screening)).toMatchObject({
+      screened: 0,
+      hits: 0,
+      errors: 0,
+      state: "under_review",
+    });
+    decideScreening(db, config(), "confirmed", hit.screeningId, { ...CONFIRM_OPTS, yes: true });
+    expect(await runScreening(db, config(), opts, screening)).toMatchObject({
+      screened: 0,
+      hits: 0,
+      errors: 0,
+      state: "not_served",
+    });
+    expect(screening.calls()).toBe(0);
+  });
+
+  test("run checks a company's names, and a hit holds the account with one CRITICAL line", async () => {
+    const companyId = customerCompany(s, T, { companyName: "Reviewtest Holdings LLC" });
+    const from = printed.length;
+
+    const out = await runScreening(db, config(), {
+      tenant: T,
+      company: companyId,
+      operator: "martin",
+      yes: true,
+    });
+
+    expect(out).toMatchObject({
+      ran: true,
+      kind: "company_name",
+      companyId,
+      screened: 1,
+      hits: 1,
+      errors: 0,
+      state: "under_review",
+    });
+    expect(JSON.stringify(out).toLowerCase()).not.toContain("reviewtest");
+    expect(repo.tenantHold(T)).toBe("under_review");
+    expect(opsSince(from)).toEqual([
+      expect.objectContaining({
+        opslog: "screening_hit",
+        severity: "CRITICAL",
+        kind: "company_name",
+        moment: "operator",
+      }),
+    ]);
+  });
+
+  test("run without --yes sends nothing", async () => {
+    const screening = countingScreening();
+    const out = await runScreening(
+      db,
+      config(),
+      { tenant: T, wallet: WALLET, operator: "martin" },
+      screening,
+    );
+    expect(out).toMatchObject({ ran: false, wouldCheck: { kind: "wallet", subjects: 1 } });
+    expect(screening.calls()).toBe(0);
+    expect(repo.list({ limit: 10 })).toEqual([]);
+  });
+
+  test("run refuses both or neither of --wallet and --company", async () => {
+    const companyId = customerCompany(s, T, { companyName: COMPANY_NAME });
+    const both = { tenant: T, wallet: WALLET, company: companyId, operator: "martin", yes: true };
+    const neither = { tenant: T, operator: "martin", yes: true };
+    await expect(runScreening(db, config(), both)).rejects.toThrow(
+      /^refusing: give exactly one of --wallet and --company$/,
+    );
+    await expect(runScreening(db, config(), neither)).rejects.toThrow(
+      /^refusing: give exactly one of --wallet and --company$/,
+    );
+  });
+
+  test("run refuses a company of another account, and an address that is not one", async () => {
+    const companyId = customerCompany(s, OTHER, { companyName: COMPANY_NAME });
+    await expect(
+      runScreening(db, config(), { tenant: T, company: companyId, operator: "martin", yes: true }),
+    ).rejects.toThrow(new RegExp(`^refusing: no company ${companyId} of this account$`));
+    await expect(
+      runScreening(db, config(), { tenant: T, wallet: "0x1234", operator: "martin", yes: true }),
+    ).rejects.toThrow(/^refusing: --wallet must be a wallet address$/);
+  });
+
+  test("run refuses on a deployment that checks nothing", async () => {
+    process.env.SCREENING_ON_SANDBOX = "false";
+    await expect(
+      runScreening(db, config(), { tenant: T, wallet: WALLET, operator: "martin", yes: true }),
+    ).rejects.toThrow(/^refusing: this deployment checks nothing$/);
+    expect(repo.list({ limit: 10 })).toEqual([]);
+  });
+});
+
+// ── The commands as an operator types them ────────────────────────────────────────────────────
+
+describe("the commands", () => {
+  test("each prints one JSON object", async () => {
+    const hit = screened();
+    const id = String(hit.screeningId);
+
+    expect(await cli(["screening:list", "--open"])).toMatchObject({
+      screenings: [{ screeningId: hit.screeningId }],
+    });
+    expect(await cli(["screening:show", id])).toMatchObject({ subject: WALLET });
+    expect(
+      await cli([
+        "screening:clear",
+        id,
+        "--reason-code",
+        "test_subject",
+        "--reason",
+        "a test account",
+        "--operator",
+        "martin",
+      ]),
+    ).toMatchObject({ recorded: false });
+    expect(
+      await cli([
+        "screening:confirm",
+        id,
+        "--reason-code",
+        "listed_party",
+        "--reason",
+        "same entry",
+        "--operator",
+        "martin",
+        "--yes",
+      ]),
+    ).toMatchObject({ recorded: true, next: [] });
+    expect(
+      await cli([
+        "screening:run",
+        "--tenant",
+        T,
+        "--wallet",
+        WALLET,
+        "--operator",
+        "martin",
+        "--yes",
+      ]),
+    ).toMatchObject({ ran: true, state: "not_served" });
+  });
+
+  test("an id that is not a number is refused", async () => {
+    expect(await cliRefusal(["screening:show", "12a"])).toBe(
+      "refusing: <screeningId> must be a screening id, as screening:list prints it",
+    );
+  });
+
+  test("on a database the API of this build has not migrated, each command says so", async () => {
+    db.exec("DROP TABLE screenings");
+    const NOT_HERE =
+      "refusing: the screenings table is not here yet: start the API of this build once, then check again";
+    expect(await cliRefusal(["screening:list"])).toBe(NOT_HERE);
+    expect(await cliRefusal(["screening:show", "1"])).toBe(NOT_HERE);
+    for (const [command, code] of [
+      ["screening:clear", "test_subject"],
+      ["screening:confirm", "listed_party"],
+    ])
+      expect(
+        await cliRefusal([
+          command as string,
+          "1",
+          "--reason-code",
+          code as string,
+          "--reason",
+          "r",
+          "--operator",
+          "martin",
+        ]),
+      ).toBe(NOT_HERE);
+    expect(
+      await cliRefusal([
+        "screening:run",
+        "--tenant",
+        T,
+        "--wallet",
+        WALLET,
+        "--operator",
+        "martin",
+      ]),
+    ).toBe(NOT_HERE);
+  });
+});

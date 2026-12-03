@@ -111,10 +111,17 @@ export interface ScreeningRepository {
    * and the decision the hit already stands at.
    */
   appendDecision(row: NewDecision): ScreeningRow;
+  /**
+   * The hit a decision would be appended on, once `appendDecision`'s rules hold, its shape rules
+   * and its refusals alike: what the operator's dry run prints. Writes nothing.
+   */
+  previewDecision(row: NewDecision): ScreeningRow;
   find(screeningId: number): ScreeningRow | undefined;
   /** The subject's latest verdict, never an identity check's. */
   latestScreened(ref: SubjectRef): ScreeningRow | undefined;
   latestDecision(hitId: number): ScreeningRow | undefined;
+  /** Every decision on a hit, oldest first: none on another row. */
+  decisionsOf(hitId: number): ScreeningRow[];
   /**
    * A verdict exactly `maxAgeMs` old is still clear; one older is pending. A `nowMs` or a
    * `maxAgeMs` that is not a finite number reads pending (never a throw, never clear); a hold
@@ -256,6 +263,28 @@ function entriesOf(result: "clear" | "hit", matches: unknown): ListEntry[] {
   });
 }
 
+/** A decision's fields, validated as they are written: the id of the hit it decides first. */
+function decisionValuesOf(row: NewDecision) {
+  const id = row.decides;
+  if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1)
+    bad("decides", "must be a screening id");
+  return {
+    decides: id,
+    result: oneOf("result", row.result, ["cleared", "confirmed"] as const),
+    reason_code:
+      typeof row.reasonCode === "string" && REASON_CODE.test(row.reasonCode)
+        ? row.reasonCode
+        : bad("reasonCode", `must match ${REASON_CODE.source}`),
+    reason: text("reason", row.reason),
+    operator:
+      typeof row.operator === "string" && OPERATOR_NAME.test(row.operator)
+        ? row.operator
+        : bad("operator", `must match ${OPERATOR_NAME.source}`),
+    operator_os_user: text("operatorOsUser", row.operatorOsUser),
+    at: millis(row.at),
+  };
+}
+
 /**
  * The hits that hold, among the hits `where` selects (`h` is the hit): confirmed, or undecided,
  * not carried and the latest verdict of their subject. Identity checks are left out.
@@ -310,6 +339,7 @@ export class SqliteScreeningRepository implements ScreeningRepository {
       latestDecision: db.prepare(
         "SELECT * FROM screenings WHERE decides = ? ORDER BY screening_id DESC LIMIT 1",
       ),
+      decisionsOf: db.prepare("SELECT * FROM screenings WHERE decides = ? ORDER BY screening_id"),
       // The subject's hits whose latest decision is `cleared`, with that decision's id.
       clearedHits: db.prepare(
         `SELECT h.matches AS matches, d.screening_id AS decision_id
@@ -371,40 +401,12 @@ export class SqliteScreeningRepository implements ScreeningRepository {
   }
 
   appendDecision(row: NewDecision): ScreeningRow {
-    const id = row.decides;
-    if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1)
-      bad("decides", "must be a screening id");
-    const values = {
-      result: oneOf("result", row.result, ["cleared", "confirmed"] as const),
-      reason_code:
-        typeof row.reasonCode === "string" && REASON_CODE.test(row.reasonCode)
-          ? row.reasonCode
-          : bad("reasonCode", `must match ${REASON_CODE.source}`),
-      reason: text("reason", row.reason),
-      operator:
-        typeof row.operator === "string" && OPERATOR_NAME.test(row.operator)
-          ? row.operator
-          : bad("operator", `must match ${OPERATOR_NAME.source}`),
-      operator_os_user: text("operatorOsUser", row.operatorOsUser),
-      at: millis(row.at),
-    };
+    const values = decisionValuesOf(row);
     // IMMEDIATE: the hit's latest decision is read under the write lock, so two operators typing
     // the same decision at once write it once.
     return this.db
       .transaction((): ScreeningRow => {
-        const hit = this.stmts.find.get(id) as Row | undefined;
-        if (hit === undefined) refuseDecision(`there is no screening ${id}`);
-        if (hit.act !== "screened" || hit.result !== "hit")
-          refuseDecision(`screening ${id} is not a hit`);
-        if (hit.moment === "identity_check")
-          refuseDecision("this hit is decided on the identity record");
-        if (hit.carried_from !== null)
-          refuseDecision(
-            `hit ${id} holds nobody: its entries were cleared by decision ${hit.carried_from}`,
-          );
-        const latest = this.stmts.latestDecision.get(id) as Row | undefined;
-        if (latest?.result === values.result)
-          refuseDecision(`hit ${id} is already ${values.result}`);
+        const hit = this.decidableHit(values.decides, values.result);
         const stored = this.stmts.insert.get({
           ...values,
           act: "decided",
@@ -417,12 +419,36 @@ export class SqliteScreeningRepository implements ScreeningRepository {
           matches: null,
           partial: 0,
           carried_from: null,
-          decides: id,
           environment: hit.environment,
         }) as Row;
         return toScreening(stored);
       })
       .immediate();
+  }
+
+  previewDecision(row: NewDecision): ScreeningRow {
+    const values = decisionValuesOf(row);
+    return toScreening(this.decidableHit(values.decides, values.result));
+  }
+
+  /**
+   * The hit `id` names, once it may take `result`: it is a hit, not an identity check's, not
+   * carried, and not already at `result`. Refuses (`ScreeningDecisionRefused`) otherwise.
+   */
+  private decidableHit(id: number, result: "cleared" | "confirmed"): Row {
+    const hit = this.stmts.find.get(id) as Row | undefined;
+    if (hit === undefined) refuseDecision(`there is no screening ${id}`);
+    if (hit.act !== "screened" || hit.result !== "hit")
+      refuseDecision(`screening ${id} is not a hit`);
+    if (hit.moment === "identity_check")
+      refuseDecision("this hit is decided on the identity record");
+    if (hit.carried_from !== null)
+      refuseDecision(
+        `hit ${id} holds nobody: its entries were cleared by decision ${hit.carried_from}`,
+      );
+    const latest = this.stmts.latestDecision.get(id) as Row | undefined;
+    if (latest?.result === result) refuseDecision(`hit ${id} is already ${result}`);
+    return hit;
   }
 
   find(screeningId: number): ScreeningRow | undefined {
@@ -438,6 +464,10 @@ export class SqliteScreeningRepository implements ScreeningRepository {
   latestDecision(hitId: number): ScreeningRow | undefined {
     const r = this.stmts.latestDecision.get(hitId) as Row | undefined;
     return r ? toScreening(r) : undefined;
+  }
+
+  decisionsOf(hitId: number): ScreeningRow[] {
+    return (this.stmts.decisionsOf.all(hitId) as Row[]).map(toScreening);
   }
 
   subjectState(ref: SubjectRef, nowMs: number, maxAgeMs: number): SubjectState {

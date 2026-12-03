@@ -383,6 +383,42 @@ describe("an operator's decision", () => {
       );
     expect(repo.latestDecision(hit.screeningId)).toBeUndefined();
   });
+
+  test("a preview refuses what the append would, answers the hit, and writes nothing", () => {
+    const hit = screened({ result: "hit", matches: [] });
+    const clear = screened({ at: NOW + 1 });
+    const row = (decides: number, result: "cleared" | "confirmed") => ({
+      decides,
+      result,
+      reasonCode: "not_the_listed_party",
+      reason: "r",
+      operator: "op",
+      operatorOsUser: "u",
+      at: NOW,
+    });
+    expect(repo.previewDecision(row(hit.screeningId, "cleared"))).toEqual(hit);
+    expect(() => repo.previewDecision(row(clear.screeningId, "cleared"))).toThrow(
+      new RegExp(`^refusing: screening ${clear.screeningId} is not a hit$`),
+    );
+    expect(() => repo.previewDecision({ ...row(hit.screeningId, "cleared"), reason: "" })).toThrow(
+      /^screening: reason /,
+    );
+    expect(rowsOf()).toHaveLength(2);
+    decide(hit.screeningId, "cleared");
+    expect(() => repo.previewDecision(row(hit.screeningId, "cleared"))).toThrow(
+      new RegExp(`^refusing: hit ${hit.screeningId} is already cleared$`),
+    );
+    expect(rowsOf()).toHaveLength(3);
+  });
+
+  test("the decisions of a hit, oldest first, and none on another row", () => {
+    const hit = screened({ result: "hit", matches: [] });
+    const first = decide(hit.screeningId, "confirmed");
+    const second = decide(hit.screeningId, "cleared", NOW + 1);
+    expect(repo.decisionsOf(hit.screeningId)).toEqual([first, second]);
+    expect(repo.decisionsOf(first.screeningId)).toEqual([]);
+    expect(repo.decisionsOf(999)).toEqual([]);
+  });
 });
 
 describe("the record and the reads", () => {

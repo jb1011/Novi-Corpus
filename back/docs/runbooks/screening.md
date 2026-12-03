@@ -1,0 +1,260 @@
+# Runbook: the checks of names and wallets (the hold queue, the operator's screening commands)
+
+Every company name, every wallet and the Guardian's name that the product acts on is checked
+with a provider before the act, and again on a schedule. Each answer is one row in the
+`screenings` table: a verdict (`clear` or `hit`) or an operator's decision on a hit (`cleared` or
+`confirmed`). Rows are never changed or deleted.
+
+A **hit** is a possible match: the provider found an entry close to the subject. A hit that no
+operator has decided **holds the account**: the doors refuse its next act until an operator
+clears or confirms it. The hits that hold are **the hold queue**.
+
+**The queue is answered within two working days.** One named person is on the queue each week
+(Martin until he names another). The customer is told "up to two working days" by the doors
+(section 2), so a hit left longer breaks that promise.
+
+Every command below runs on the box, from the backend directory:
+
+```bash
+npm run cli -- screening:list --open
+```
+
+**Never put a subject in a ticket, a chat or a commit**: not a company name, not an address, not
+an entry's name. Ops lines and `screening:list` carry ids, kinds, moments, results and counts
+only. `screening:show` is the only command that prints a subject, and it writes no ops line.
+
+**Rows are kept for ever, so a reason holds no personal data.** Write what you compared ("another
+country, another year of incorporation"), never a name, an address or an entry's text.
+
+Code: `back/backend/src/screening/` (the checks, the gate, the wiring),
+`back/backend/src/persistence/screeningRepository.ts` (the rows and the states they add up to),
+`back/backend/src/cli/screening.ts` (the commands).
+
+## 1. What is checked, and when
+
+| Subject | Sent to the provider | Checked |
+| ------- | -------------------- | ------- |
+| The Guardian's wallet (the account's address) | The address | At the formed create, the payment, the declared statement and create, the order; and on the re-check |
+| A company's names | Each full name as it would be filed | At the create and at each edit of the names (formed), at the statement and the create (declared), at the payment and the order; and on the re-check |
+| The agent's own wallet (the treasury of record names it), the identity's owner | The address | At the link message and the link; the agent's wallet again at the treasury of record, and the first key at the pot; and on the re-check |
+| The pot | The address | At the pot door, before the note is written; and on the re-check while the note stands |
+| The Guardian's name | Name and birth date at the identity check; name only on the re-check | At the identity check (a record only, decided on the identity record); and on the re-check |
+
+**At a door, a verdict more than a day old is asked again.** So every new act is checked that
+day, whatever the re-check period. If the provider does not answer at a door, a subject whose
+clear verdict is younger than its re-check period plus six days still passes; an older one, or
+one never checked, gets the 503 below.
+
+**The re-check** (`screening_recheck`, in the API, every hour) checks again each subject in use
+whose latest verdict is older than its kind's period: names every `SCREENING_NAME_RECHECK_DAYS`,
+wallets every `SCREENING_WALLET_RECHECK_DAYS`. In use: the names of each company of the account
+that stands behind a legal body and is not abandoned; the identity's owner, the agent's wallet and
+the pot of each legal body that is reserved, deployed or linked and not revoked; and the
+Guardian's wallet and name while the account has one of those.
+
+**A subject on hold is never sent again** until an operator decides its hit. **Nothing is revoked
+automatically**: a hold stops new acts; what already stands on the public record stays until you
+revoke it (section 5).
+
+**A clearance carries.** A new hit whose every entry was in a hit of the same subject that an
+operator cleared holds nobody: it is written with `carried` set to that clearance. A hit with an
+entry nobody cleared, a hit with no entry id (`trm` gives none) and a partial hit (section 4) hold
+again.
+
+## 2. What a held customer sees
+
+Four fixed answers, the same through the website and the agent tools:
+
+| Code | Status | When |
+| ---- | ------ | ---- |
+| `request_under_review` | 409 | The account has a hit nobody decided. "Up to two working days." |
+| `request_not_served` | 403 | An operator confirmed a hit of the account. It ends with "write to us": the website gives `support@novicorpus.com`. |
+| `country_not_served` | 403 | A formation party's address is in a country of `SCREENING_BLOCKED_COUNTRIES`. A rule, not a match: no row, no hold. |
+| `request_check_pending` | 503 | A subject has no verdict young enough and the provider did not answer. "Try again in a few minutes." |
+
+At the link door, a 503 comes after the door spent one token of the identity's bucket: **a retry
+within 20 seconds may be refused as `rate_limited`**. Tell a customer who writes in to wait a
+minute before trying again.
+
+`GET /world-id/me` shows the account's hold to the website: `review.state` is `none`,
+`under_review` or `not_served`.
+
+When a customer writes to `support@novicorpus.com` about one of these answers: look the account up
+(`screening:list --tenant <tenantId>`), answer in the words of the answer they got, and never name
+the provider, an entry or a list. A new fact they send (another country of incorporation, a date)
+is a reason to look at the hit again (section 4).
+
+## 3. The five commands
+
+Each opens the database through the box's configuration, prints one JSON object, and refuses
+with a line starting `refusing:`. None migrates: on a database the API of this build has not
+started on, each says "the screenings table is not here yet". The writing commands take
+`--operator <name>` (2 to 40 of `a-z 0-9 . _ -`) and record the OS user beside it; without `--yes`
+they print what they would write, and refuse what the write would refuse.
+
+**`screening:list`**: the newest 200 rows, or with `--open` every hit that holds, oldest first;
+`--tenant <tenantId>` keeps one account. Each row: `screeningId`, `act` (`screened` or
+`decided`), `kind` (`wallet`, `company_name`, `person`), `moment` (`door`, `recheck`, `operator`,
+`identity_check`), `result`, `partial`, `at` (UTC), `decision` (a hit's latest, or null), `carried`
+(the clearance that carries it, or null), `decides` (the hit a decision decides). No ops line.
+
+```bash
+npm run cli -- screening:list --open
+```
+
+**`screening:show <screeningId>`**: one row with the account (`tenantId`), the `subject`, the
+provider and its scope (dataset, algorithm, threshold), `matches` (each entry id and its score),
+`partial`, and every decision on it. The subject is the address for a wallet; for a company name,
+`{ companyId, name }` of the account's company that holds the name now (null when none does: the
+names were edited since); for the Guardian's name, only "the Guardian's name of record" (the name
+is printed by `identity:show <tenantId>`). No ops line.
+
+```bash
+npm run cli -- screening:show 12
+```
+
+**`screening:clear <screeningId>`**: the hit is not the listed party. The hold it puts on the
+account lifts. Reason codes: `not_the_listed_party`, `list_entry_removed`, `test_subject`.
+
+```bash
+npm run cli -- screening:clear 12 --reason-code not_the_listed_party \
+  --reason "another country, incorporated 30 years earlier" --operator martin --yes
+```
+
+**`screening:confirm <screeningId>`**: the hit is the listed party, or a company a listed party
+controls. The account answers `request_not_served` from then on. Reason codes: `listed_party`,
+`controlled_by_listed_party`. It prints `next`: the revoke lines to run (section 5).
+
+```bash
+npm run cli -- screening:confirm 12 --reason-code listed_party \
+  --reason "same entry: country, dates and owners agree" --operator martin --yes
+```
+
+A decision names a hit by its id, so a command run twice, or replayed from the shell history, is
+refused by the row itself: `refusing: hit 12 is already cleared`. The opposite decision may follow
+to correct a mistake, with its own reason: the latest decision of a hit stands. A carried hit, a
+clear row and an identity check's row are refused (the last is decided with `identity:accept` or
+`identity:refuse`, `guardian-identity.md` section 3).
+
+**`screening:run`**: one check by hand, now, at the moment `operator`, with the deployment's
+provider: `--tenant <tenantId>` and exactly one of `--wallet <address>` or `--company
+<companyId>` (all the names of that company of the account). It is never skipped for age. A
+subject on hold is not sent: it prints its state. It prints the counts (`screened`, `hits`,
+`errors`) and `state` (`clear`, `pending`, `under_review`, `not_served`; for a company, the worst
+of its names), never the address or a name. It refuses on a deployment that checks nothing.
+
+```bash
+npm run cli -- screening:run --tenant 0x<the account> --company <companyId> --operator martin --yes
+```
+
+Use it after a provider was down, to check one subject at once instead of waiting for the
+re-check, or after the customer sent a new fact.
+
+## 4. Looking at a possible match
+
+1. Run `screening:show <screeningId>`. Note the kind, the subject and the entries.
+2. Open each entry id on the provider's site: for `opensanctions`,
+   `https://www.opensanctions.org/entities/<id>/`. A wallet hit with no entry id (`trm`, and the
+   test screener): look the address up in the provider's own tool.
+3. Compare the entry with the subject:
+   - **the country**: of incorporation for a company, of the document for the Guardian
+     (`identity:show <tenantId>` prints it), the one the entry gives;
+   - **the dates**: of incorporation or of birth, and when the entry was listed;
+   - **the people named**: the owners, officers or holder the entry names, against the company's
+     own record (`company:show <companyId>` for a declared company, the State's registry for a
+     filed one) and the Guardian's name of record.
+4. **`partial: true`** means the provider matched more than the row keeps (more than five
+   entries, or one that could not be read). Before you clear it, search the subject on the
+   provider's site and look at every result, not only the ids printed. A partial hit is never
+   carried by an earlier clearance.
+
+**Clear** when the entries are someone else: another country, other dates, other people
+(`not_the_listed_party`); when the provider's page shows the entry removed (`list_entry_removed`);
+or when the subject is one of our own test accounts or test names (`test_subject`).
+
+**Confirm** when the subject is the entry: the name, the country, the dates and the people agree
+(`listed_party`); or when the subject is not itself on the entry but a person or company the
+entry names owns or controls it (`controlled_by_listed_party`).
+
+**When you are not sure, do not decide.** The hold stays and the customer reads "under review".
+Ask a second operator to look, within the two working days.
+
+## 5. After a confirmation: the revoke lines
+
+`screening:confirm` prints `next`, the lines to run for what the account already holds, ids only:
+
+- `company:revoke <companyId>` for each company not abandoned and not already revoked;
+- `legal-body:revoke <legalBodyId>` for each legal body reserved, deployed, linked, broken or
+  superseded and not already revoked;
+- `identity:revoke <tenantId>` when the account has a passed identity check.
+
+Each takes its own flags. Run each without `--yes` first, read what it would write, then again
+with `--yes`:
+
+```bash
+npm run cli -- company:show <companyId>          # its latest check id, for --expect-latest
+npm run cli -- company:revoke <companyId> --operator martin --expect-latest <checkId|none> \
+  --reason "revoked after the decision on hit 12"
+npm run cli -- legal-body:revoke <legalBodyId> --operator martin --reason "revoked after the decision on hit 12"
+npm run cli -- identity:show <tenantId>           # its latest check id
+npm run cli -- identity:revoke <tenantId> --reason-code watchlist_confirmed \
+  --reason "revoked after the decision on hit 12" --operator martin --expect-latest <checkId>
+```
+
+An empty `next` means the account holds nothing yet: the hold alone stops it.
+
+**Money the account paid stays where it is.** Do not refund a payment of a confirmed account, and
+do not abandon its filing, on your own: raise it with Martin, with the hit's id only.
+
+A confirmation made by mistake is corrected with `screening:clear` on the same hit. That lifts the
+hold; it does not undo a revocation already run (`company:reinstate` for a company; a legal body
+needs a new order; the Guardian checks their identity again).
+
+## 6. The ops lines
+
+| Line | Level | Fields | What it means, and what to do |
+| ---- | ----- | ------ | ----------------------------- |
+| `screening_hit` | CRITICAL | `screeningId`, `kind`, `moment` | A new possible match holds an account. Run `screening:show <screeningId>` and decide it (sections 3 and 4) within two working days. |
+| `name_screen_error` | CRITICAL on `status` 401, 402 or 403; warn otherwise | `status` | The names' provider gave no verdict. 401 or 403: the key is refused; 402: the credits are spent. Nothing is checked while it lasts: a name never checked gets 503 at its door, one cleared within its period plus six days still passes. Renew the key or the credits, then `screening:run` the subjects a customer is waiting on. Another status (a timeout, a 5xx): the door answered as above and the customer retries; many in a row mean the provider is down. |
+| `wallet_screen_error` | as above | `status` | The same for the wallet provider. |
+| `screening_stale` | CRITICAL | `count`, `nameCount`, `walletCount` | Subjects in use whose latest verdict is older than their period plus a day: `count` in all, `nameCount` names, `walletCount` wallets. The re-check is not getting verdicts. Look for the error lines above, fix the key or wait for the provider; the next hourly runs catch up. |
+| `screening_not_wired` | CRITICAL | none | A production door found no checks wired, and answered 503: it answers 503 to everyone until this is fixed. Read the boot line `screening_configured` (below) and the box's settings, fix them, restart. |
+| `screening_decided` | info | `screeningId`, `decision`, `reasonCode`, `operator` | An operator's decision was written. The record; nothing to do. |
+| `formation_waits_review` | warn | `companyId` | A paid formed company's filing waits because its account has an open hold. Nothing was sent to the formation provider. Decide the account's hit (`screening:list --open`): once it is cleared, the filing goes on by itself. After a confirmation it keeps waiting (section 5 says what to do with the payment). |
+
+The boot line `screening_configured` says what the box checks: `enforce`, `names` and `wallets`
+(the providers, or null), `nameRecheckDays`, `walletRecheckDays`, `graceDays` (6). On production
+`enforce` is `true`.
+
+## 7. The settings
+
+| Setting | Default | What it is |
+| ------- | ------- | ---------- |
+| `SCREENING_WALLET_PROVIDER` | none | `trm` or `opensanctions`: who checks the wallets. Required on production. |
+| `TRM_API_KEY` | none | A secret: the `trm` wallet provider's key. Required with `trm`. |
+| `SCREENING_NAME_RECHECK_DAYS` | 30 | Days between two checks of a name, a company's or the Guardian's (1 to 90). |
+| `SCREENING_WALLET_RECHECK_DAYS` | 1 with `trm`; the names' period with `opensanctions` | Days between two checks of a wallet (1 to 90). |
+| `SCREENING_ON_SANDBOX` | `false` | `true` turns the test screeners on, on a sandbox box only (section 8). Refused on production. |
+
+The names go to the provider of the identity check: `OPENSANCTIONS_API_KEY`, required on
+production, with `OPENSANCTIONS_DATASET` and `OPENSANCTIONS_THRESHOLD` (`guardian-identity.md`).
+`SCREENING_BLOCKED_COUNTRIES` (default `CUB,IRN,PRK`) is the country rule of the formation party
+doors (section 2).
+
+Production is `ARC_NETWORK=mainnet`, or `DOOLA_ENVIRONMENT=production` on any network. A
+production box refuses to start without `OPENSANCTIONS_API_KEY` and `SCREENING_WALLET_PROVIDER`,
+or with `SCREENING_ON_SANDBOX=true`; any box refuses `trm` without `TRM_API_KEY`. A sandbox box
+needs none of them: without the test switch it checks nobody, and its doors and `review.state`
+read as before. So a testnet box with `DOOLA_ENVIRONMENT=production` needs the production
+settings: check that setting before you deploy this build there.
+
+## 8. The test switch, for a local run
+
+On a sandbox box, `SCREENING_ON_SANDBOX=true` turns on the test screeners. They call nobody:
+
+- a company name containing `REVIEWTEST` is a hit (one invented entry, `sandbox-entry`): the
+  account is held, `request_under_review`;
+- a company name containing `PENDINGTEST` gets no verdict: `request_check_pending`;
+- an address ending in `0000dead` is a hit with no entry id: the account is held.
+
+`screening:clear <screeningId> --reason-code test_subject` lifts the hold, as on production.

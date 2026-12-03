@@ -343,6 +343,21 @@ curl -s -o /dev/null -w "%{http_code}\n" "$EXPLORER/api/v2/smart-contracts/<lega
    `back/backend/.env.example` is the complete list, and where it disagrees with this runbook, it
    wins.
 
+   It also requires the checks of names and wallets (`docs/runbooks/screening.md`, section 7):
+   `OPENSANCTIONS_API_KEY`, and the five screening settings:
+
+   | Setting                         | On mainnet                                                                 |
+   | ------------------------------- | -------------------------------------------------------------------------- |
+   | `SCREENING_WALLET_PROVIDER`     | Required: `trm` or `opensanctions`.                                        |
+   | `TRM_API_KEY`                   | Required with `trm`. A secret.                                             |
+   | `SCREENING_NAME_RECHECK_DAYS`   | Optional, default 30 (1 to 90).                                            |
+   | `SCREENING_WALLET_RECHECK_DAYS` | Optional, default 1 with `trm`, the names' period with `opensanctions`.    |
+   | `SCREENING_ON_SANDBOX`          | Unset or `false`: the box refuses to start with `true`.                    |
+
+   A door asks the provider again whenever a verdict is more than a day old, and a clear verdict
+   stays good for its period plus six days while the provider is down. After the start, check that
+   the boot line `screening_configured` says `enforce: true` and names both providers.
+
    `CONTROLLER_EXECUTOR` from the deploy must be the address derived from the box's
    `PLATFORM_PRIVATE_KEY`; otherwise the box relays from a key the controller does not recognize.
 
