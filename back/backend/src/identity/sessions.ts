@@ -104,6 +104,12 @@ export interface IdentitySessionDeps {
   environment: "sandbox" | "production";
   /** Our site's origin: the person comes back to a path on it. */
   webOrigin: string;
+  /**
+   * Records a screen that gave a verdict (`clear` or `hit`) in the screenings table, as a record
+   * only: the account, the verdict and the completion's instant, never the name. Set by the
+   * identity wiring where the screener is built; absent, nothing is recorded.
+   */
+  recordScreen?: (entry: { tenantId: string; verdict: "clear" | "hit"; at: number }) => void;
   limits: {
     sessionDays: number;
     maxPerDay: number;
@@ -1121,6 +1127,8 @@ async function completeVerified(
     if (result === "screen_pending") opsLog("identity_screen_pending", { sessionId });
     return result;
   }
+  if (watchlist !== "not_run")
+    deps.recordScreen?.({ tenantId: session.tenantId, verdict: watchlist, at: now });
 
   const result = onOpenSession(deps, sessionId, (fresh) => {
     // An operator's row written while the screen ran stands as well.

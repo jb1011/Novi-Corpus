@@ -47,10 +47,22 @@ one never checked, gets the 503 below.
 
 **The re-check** (`screening_recheck`, in the API, every hour) checks again each subject in use
 whose latest verdict is older than its kind's period: names every `SCREENING_NAME_RECHECK_DAYS`,
-wallets every `SCREENING_WALLET_RECHECK_DAYS`. In use: the names of each company of the account
-that stands behind a legal body and is not abandoned; the identity's owner, the agent's wallet and
-the pot of each legal body that is reserved, deployed or linked and not revoked; and the
-Guardian's wallet and name while the account has one of those.
+wallets every `SCREENING_WALLET_RECHECK_DAYS`. At most 500 subjects a run, the oldest first: the
+rest wait for the next hour. In use, for each account with a row in the table: the names of each
+of its companies that stands behind a legal body, on this deployment, and is not abandoned; the
+identity's owner, the agent's wallet as the registry names it at that run, and the pot while its
+note stands, of each legal body of this deployment that is reserved, deployed or linked and not
+revoked; and the Guardian's wallet and name (name only) while the account has one of those. The
+identity check's own row does not count for the name's age: the first run checks the Guardian's
+name at once.
+
+The re-check runs where the doors check (production, or a sandbox with the test switch) and the
+legal-body feature is configured (`LEGAL_BODY_FACTORY_ADDRESS` and `CONTROLLER_ADDRESS`). It reads
+each agent's wallet from the registry, so it runs in the API only: `scheduler:list` names it,
+`scheduler:run` refuses it, and you check one subject by hand with `screening:run` (section 3).
+Each run writes `job_ran` with its counts: `subjects` (in use), `screened` (verdicts written),
+`hits` (new holds), `errors` (no verdict, or an agent's wallet the registry did not give),
+`stale`, `staleNames` and `staleWallets` (section 6).
 
 **A subject on hold is never sent again** until an operator decides its hit. **Nothing is revoked
 automatically**: a hold stops new acts; what already stands on the public record stays until you
@@ -232,9 +244,9 @@ needs a new order; the Guardian checks their identity again).
 | Line | Level | Fields | What it means, and what to do |
 | ---- | ----- | ------ | ----------------------------- |
 | `screening_hit` | CRITICAL | `screeningId`, `kind`, `moment` | A new possible match holds an account. Run `screening:show <screeningId>` and decide it (sections 3 and 4) within two working days. |
-| `name_screen_error` | CRITICAL on `status` 401, 402 or 403; warn otherwise | `status` | The names' provider gave no verdict. 401 or 403: the key is refused; 402: the credits are spent. Nothing is checked while it lasts: a name never checked gets 503 at its door, one cleared within its period plus six days still passes. Renew the key or the credits, then `screening:run` the subjects a customer is waiting on. Another status (a timeout, a 5xx): the door answered as above and the customer retries; many in a row mean the provider is down. |
+| `name_screen_error` | CRITICAL on `status` 401, 402 or 403; warn otherwise | `status` | The names' provider gave no verdict, for a company name or for the Guardian's name on the re-check (the identity check's own search writes `person_screen_error`, `guardian-identity.md`). 401 or 403: the key is refused; 402: the credits are spent. Nothing is checked while it lasts: a name never checked gets 503 at its door, one cleared within its period plus six days still passes. Renew the key or the credits, then `screening:run` the subjects a customer is waiting on. Another status (a timeout, a 5xx): the door answered as above and the customer retries; many in a row mean the provider is down. |
 | `wallet_screen_error` | as above | `status` | The same for the wallet provider. |
-| `screening_stale` | CRITICAL | `count`, `nameCount`, `walletCount` | Subjects in use whose latest verdict is older than their period plus a day: `count` in all, `nameCount` names, `walletCount` wallets. The re-check is not getting verdicts. Look for the error lines above, fix the key or wait for the provider; the next hourly runs catch up. |
+| `screening_stale` | CRITICAL | `count`, `nameCount`, `walletCount` | Counted after each hourly run: the subjects in use, not on hold, with no verdict or one older than their period plus a day. `count` in all, `nameCount` names (company names and the Guardian's), `walletCount` wallets. The re-check is not getting verdicts, and the line comes back every hour while it lasts. Look for the error lines above, fix the key or wait for the provider; the next hourly runs catch up, 500 subjects a run, the oldest first. |
 | `screening_not_wired` | CRITICAL | none | A production door found no checks wired, and answered 503: it answers 503 to everyone until this is fixed. Read the boot line `screening_configured` (below) and the box's settings, fix them, restart. |
 | `screening_decided` | info | `screeningId`, `decision`, `reasonCode`, `operator` | An operator's decision was written. The record; nothing to do. |
 | `formation_waits_review` | warn | `companyId` | A paid formed company's filing waits because its account has an open hold. Nothing was sent to the formation provider. Decide the account's hit (`screening:list --open`): once it is cleared, the filing goes on by itself. After a confirmation it keeps waiting (section 5 says what to do with the payment). |

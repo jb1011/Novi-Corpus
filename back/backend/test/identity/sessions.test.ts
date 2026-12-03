@@ -1118,6 +1118,33 @@ describe("syncSession", () => {
     });
   });
 
+  test("a completed check records its screen in the table, with no name", async () => {
+    const s = await started();
+    provider.verify(s.ref);
+    now = T0 + 2 * MINUTE;
+    const recordScreen = vi.fn();
+
+    expect(await syncSession(deps({ recordScreen }), s.sessionId)).toBe("completed");
+    // The account, the verdict and the instant: nothing else, so never the name.
+    expect(recordScreen.mock.calls).toEqual([[{ tenantId: GUARDIAN, verdict: "clear", at: now }]]);
+  });
+
+  test("a screen that gave no verdict records nothing", async () => {
+    const s = await started();
+    provider.verify(s.ref);
+    screener.answer = "error";
+    const recordScreen = vi.fn();
+
+    expect(await syncSession(deps({ recordScreen }), s.sessionId)).toBe("screen_pending");
+    expect(recordScreen).not.toHaveBeenCalled();
+    // No screener (a sandbox without the key): the screen is `not_run`, and nothing is recorded.
+    expect(await syncSession(deps({ recordScreen, screener: undefined }), s.sessionId)).toBe(
+      "completed",
+    );
+    expect(latestRow()).toMatchObject({ status: "passed", watchlist: "not_run" });
+    expect(recordScreen).not.toHaveBeenCalled();
+  });
+
   test("a birth date the provider did not serve: the screen runs on the name alone, the row completes, and the session says the birth date was not read", async () => {
     const s = await started();
     provider.verify(s.ref, { dob: null });

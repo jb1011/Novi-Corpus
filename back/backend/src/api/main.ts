@@ -143,6 +143,7 @@ import { pilotExplorerBase, pilotLookupBase } from "../pilot/views";
 import { usdToUnits } from "../policy/units";
 import { buildScheduledJobs } from "../scheduler/jobs";
 import { Scheduler } from "../scheduler/scheduler";
+import { type RecheckDeps, screeningRecheckRuns } from "../screening/recheck";
 import { tenantHoldOf } from "../screening/screen";
 import { screeningBootLine, screeningWiringOf } from "../screening/wiring";
 import { externalRecordDeps } from "../trackRecord/sources";
@@ -1150,16 +1151,38 @@ async function main() {
       })
     : undefined;
 
+  // The daily re-check of names and wallets (`screening/recheck.ts`), where it runs
+  // (`screeningRecheckRuns`: the checks enforce and the legal-body feature is configured): the
+  // door checks built above, the source tables the subjects in use are read from, this
+  // deployment, each agent's wallet read now through the legal-body chain, and the identity record
+  // for the Guardian's name. `scheduler:list` names the job by the same predicate.
+  const screeningRecheck: RecheckDeps | undefined =
+    screeningRecheckRuns(cfg) && legalBodyOrders && legalBodyChain
+      ? {
+          screening,
+          companies,
+          declarations: companyDeclarations,
+          bodies: legalBodyOrders.repo,
+          pots: new SqliteLegalBodyPotRepository(db),
+          deployment: legalBodyOrders.deployment,
+          agentWallet: (agentId: bigint) => legalBodyChain.agentWallet(agentId),
+          identity,
+        }
+      : undefined;
   /**
    * THE IN-PROCESS SCHEDULER (src/scheduler): named periodic jobs, run inside this process so the
    * box needs no cron line. Built only when the deployment registers at least one job: the
    * identity sweep where the PII key is set, the identity check's session sync where the Stripe
-   * block is set (with the session service built above), and the email delivery where the email
-   * system is (handed the one built above). A box with none of them, as the testnet box today,
-   * starts none. Each job's last run is kept in `scheduled_job_runs`, so the count of failures in
-   * a row survives a restart.
+   * block is set (with the session service built above), the email delivery where the email
+   * system is (handed the one built above), and the re-check where its deps are built just above.
+   * A box with none of them, as the testnet box today, starts none. Each job's last run is kept in
+   * `scheduled_job_runs`, so the count of failures in a row survives a restart.
    */
-  const scheduledJobs = buildScheduledJobs(db, cfg, { identitySessions: identityCheck, email });
+  const scheduledJobs = buildScheduledJobs(db, cfg, {
+    identitySessions: identityCheck,
+    email,
+    screening: screeningRecheck,
+  });
   const scheduler =
     scheduledJobs.length > 0
       ? new Scheduler({ runs: new SqliteScheduledJobRunRepository(db) })

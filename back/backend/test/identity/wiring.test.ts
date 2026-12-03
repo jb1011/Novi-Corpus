@@ -20,8 +20,10 @@ import type { WorldIdDeps } from "../../src/api/routes/worldId";
 import { type Config, loadConfig } from "../../src/config/env";
 import { identityCheckBootLine, identityWiringOf } from "../../src/identity/wiring";
 import { migrate, openDatabase } from "../../src/persistence/db";
+import { SqliteScreeningRepository } from "../../src/persistence/screeningRepository";
 import { buildScheduledJobs } from "../../src/scheduler/jobs";
 import { OpenSanctionsPersonScreener } from "../../src/screening/personScreener";
+import { subjectKey } from "../../src/screening/subjects";
 import { TaskTracker } from "../../src/util/taskTracker";
 import { SCREENING_PRODUCTION_ENV } from "../helpers/prodEnv";
 
@@ -199,6 +201,52 @@ describe("identityWiringOf", () => {
     expect(wired.stripeIdentity?.environment).toBe("production");
     expect(wired.identityCheck?.screener).toBeInstanceOf(OpenSanctionsPersonScreener);
   });
+
+  test("with the screener, a screen's verdict is recorded in the screenings table: the Guardian's name, at the identity check, with no entry, holding nobody", () => {
+    const tenant = "0x00000000000000000000000000000000000000A1";
+    const at = Date.UTC(2026, 11, 3, 12);
+    const screenings = new SqliteScreeningRepository(db);
+    wiringOf(loadConfig(PRODUCTION_CHECK)).identityCheck?.recordScreen?.({
+      tenantId: tenant,
+      verdict: "hit",
+      at,
+    });
+    wiringOf(
+      loadConfig({
+        ...PRODUCTION_CHECK,
+        OPENSANCTIONS_DATASET: "sanctions",
+        OPENSANCTIONS_THRESHOLD: "0.85",
+      }),
+    ).identityCheck?.recordScreen?.({ tenantId: tenant, verdict: "clear", at: at + 1 });
+
+    expect(screenings.list({ limit: 10 }).reverse()).toMatchObject([
+      {
+        act: "screened",
+        tenantId: tenant.toLowerCase(),
+        kind: "person",
+        key: subjectKey({ kind: "person", name: "any name" }),
+        moment: "identity_check",
+        provider: "opensanctions",
+        providerScope: "default/logic-v2/0.8",
+        result: "hit",
+        matches: [],
+        partial: true,
+        environment: "production",
+        at,
+      },
+      {
+        providerScope: "sanctions/logic-v2/0.85",
+        result: "clear",
+        matches: [],
+        partial: false,
+        at: at + 1,
+      },
+    ]);
+    // A record only: the hit is decided on the identity record.
+    expect(screenings.tenantHold(tenant)).toBe("none");
+    // No screener, nothing to record.
+    expect(wiringOf(loadConfig(SANDBOX_CHECK)).identityCheck?.recordScreen).toBeUndefined();
+  });
 });
 
 describe("identityCheckBootLine", () => {
@@ -253,7 +301,9 @@ test("the composition root builds the wiring once and hands it to the app, the s
   );
   // The scheduler's list holds the session sync where the check was built.
   expect(builtAt).toBeLessThan(
-    main.indexOf("buildScheduledJobs(db, cfg, { identitySessions: identityCheck, email })"),
+    main.search(
+      /buildScheduledJobs\(db, cfg, \{\s*identitySessions: identityCheck,\s*email,\s*screening: screeningRecheck,\s*\}\)/,
+    ),
   );
   // The app's deps: the record, the check and the webhook, each by its own name.
   const appAt = main.indexOf("const app = buildApiApp({");

@@ -356,7 +356,8 @@ curl -s -o /dev/null -w "%{http_code}\n" "$EXPLORER/api/v2/smart-contracts/<lega
 
    A door asks the provider again whenever a verdict is more than a day old, and a clear verdict
    stays good for its period plus six days while the provider is down. After the start, check that
-   the boot line `screening_configured` says `enforce: true` and names both providers.
+   the boot line `screening_configured` says `enforce: true` and names both providers, and that
+   `npm run cli -- scheduler:list` names `screening_recheck`, the hourly re-check.
 
    `CONTROLLER_EXECUTOR` from the deploy must be the address derived from the box's
    `PLATFORM_PRIVATE_KEY`; otherwise the box relays from a key the controller does not recognize.
