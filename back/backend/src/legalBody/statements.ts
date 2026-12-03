@@ -71,7 +71,9 @@ import type { Standing } from "./standing";
  * chain links with no such row gets no statement, and an ops line.
  *
  * BY ADDRESS, THE DATABASE IS NEVER BELIEVED ALONE: an address is answered for an agent only when
- * the agent's wallet, read fresh, is that address, and again at the statement's own block.
+ * the agent's wallet, read fresh, is that address, and again at the statement's own block. A legal
+ * body's own address is answered only with the statement of the row's agent, made fresh, and only
+ * while that statement names that address.
  *
  * Every list read is bounded, and an agent or an address with no candidate row costs no chain read.
  *
@@ -810,6 +812,36 @@ export async function statementForAddress(
       kept.push(out);
   }
   return kept.find((k) => k.standing === "active") ?? unknown ?? kept[0] ?? { kind: "none" };
+}
+
+/**
+ * The statement for a legal body's own address: the statement of the agent whose row records that
+ * body, read fresh, while it states that body. The database only proposes the agent; the agent's
+ * own statement confirms it.
+ *
+ *  1. A value that is not an address reads nothing at all: `none`.
+ *  2. The row this chain records for the body. None, a row that is not a public row of this
+ *     deployment, or a row with no agent: `none`, with no chain read.
+ *  3. The agent's statement (`statementForAgent`). An `unknown` is answered as it is, and so is a
+ *     `none`.
+ *  4. Kept only while the legal body it states is the address, in any letter case. An agent that
+ *     now states a newer legal body leaves the replaced body's address leading nowhere, as a
+ *     replaced body's pot does.
+ *  5. Whatever its standing, as by agent.
+ *
+ * A database read that fails throws.
+ */
+export async function statementForBodyAddress(
+  deps: LegalBodyStatementDeps,
+  address: Address,
+): Promise<StatementOutcome> {
+  if (!isAddress(address, { strict: false })) return { kind: "none" };
+  const row = deps.repo.findByBodyAddress(deps.deployment.chainId, address);
+  if (row === undefined || !isPublicRowOf(deps.deployment, row) || row.agentId === null)
+    return { kind: "none" };
+  const out = await statementForAgent(deps, row.agentId);
+  if (out.kind !== "statement") return out;
+  return isAddressEqual(out.statement.message.legalBody, address) ? out : { kind: "none" };
 }
 
 /** One linked legal body whose statement reads `active`, as `/transparency` lists it. */
