@@ -6,8 +6,9 @@
  * - the link checks the same two again, once the link is accepted and before the reserve: a held
  *   account keeps its draft;
  * - the treasury of record checks the declared address before it is stored;
- * - the pot checks its address and its first key before a new note is written; a put-back of an
- *   address the body declared before asks about nothing new, and still holds a held account;
+ * - the pot checks its address and its first key before any note is written, a put-back of an
+ *   address the body declared before included: within a day of their last verdicts nothing is
+ *   asked again, and a held account is refused all the same;
  * - the treasury and the pot routes hand their door its check;
  * - a sandbox that does not enforce the checks reads nothing.
  *
@@ -398,7 +399,7 @@ describe("the pot", () => {
     expect(notesOf(row)).toEqual([]);
   });
 
-  test("a put-back asks about nothing new", async () => {
+  test("a put-back checks both wallets, and within a day of their last verdicts asks nothing new", async () => {
     const row = linkedBody();
     const input = inputFor(50n);
     await declarePot(pots(), G, row.legalBodyId, input, screenOf(G));
@@ -408,9 +409,27 @@ describe("the pot", () => {
     const screen = screenOf(G);
     const view = await declarePot(pots(), G, row.legalBodyId, input, screen);
     expect(view.onRecord).toBe(true);
-    expect(screen.mock.calls).toEqual([[[]]]);
+    expect(screen.mock.calls).toEqual([[[wallet(view.address), wallet(A)]]]);
     expect(wallets.calls).toBe(asked);
     expect(notesOf(row).map((n) => n.act)).toEqual(["declared", "removed", "declared"]);
+  });
+
+  test("a put-back more than a day after the last verdict asks both wallets again, and a hit there writes no note", async () => {
+    const row = linkedBody();
+    const input = inputFor(50n);
+    const first = await declarePot(pots(), G, row.legalBodyId, input, screenOf(G));
+    removePot(pots(), G, row.legalBodyId);
+    clock.now += 35 * DAY;
+    wallets.asked.length = 0;
+    wallets.hitOn = A;
+
+    await expect(declarePot(pots(), G, row.legalBodyId, input, screenOf(G))).rejects.toMatchObject({
+      code: "request_under_review",
+      status: 409,
+      message: LEGAL_BODY_SENTENCES.request_under_review,
+    });
+    expect(wallets.asked).toEqual([first.address, A]);
+    expect(notesOf(row).map((n) => n.act)).toEqual(["declared", "removed"]);
   });
 
   test("a put-back by a held account is refused, and no note is written", async () => {
