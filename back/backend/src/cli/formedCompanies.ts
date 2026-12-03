@@ -1,6 +1,9 @@
 import { readFileSync, statSync } from "node:fs";
 import type Database from "better-sqlite3";
 import type { Command } from "commander";
+import type { Config } from "../config/env";
+import { type FilingEmailReason, filingEmailDepsOf, queueFilingEmail } from "../email/filingEmail";
+import { buildEmailDeps } from "../email/outbox";
 import { isIntakeFrozen } from "../formation/freeze";
 import { hasEntityEnding } from "../formation/intake";
 import { eraseSsnLogged } from "../formation/ssnErasure";
@@ -102,6 +105,23 @@ function storesOf(db: Database.Database): Stores {
     parties: new SqliteFormationPartyRepository(db),
     entities: new SqliteEntityRepository(db),
   };
+}
+
+/**
+ * The filing email's queue, asked after a command wrote a filing fact (`queueFilingEmail`, which
+ * decides whether one is due and never throws), over the email system the configuration builds.
+ * Its answer is the command's `filingEmail`: `queued`, `already_queued`, or why none is.
+ */
+function askFilingEmail(
+  db: Database.Database,
+  cfg: Config,
+  s: Stores,
+  companyId: string,
+): FilingEmailReason {
+  return queueFilingEmail(
+    filingEmailDepsOf(buildEmailDeps(db, cfg), s.companies, s.parties),
+    companyId,
+  ).reason;
 }
 
 /**
@@ -399,7 +419,7 @@ function recordFiledName(companyId: string, opts: FiledNameOptions): void {
   const operatorOsUser = osUser();
   const name = parseFiledName(opts.name);
 
-  withDatabase((db) => {
+  withDatabase((db, _docStoreDir, cfg) => {
     const s = storesOf(db);
     const nowMs = Date.now();
     const found = db
@@ -474,6 +494,7 @@ function recordFiledName(companyId: string, opts: FiledNameOptions): void {
       matched: found.matched,
       ...warnings,
       legalBodies: found.legalBodies,
+      filingEmail: askFilingEmail(db, cfg, s, companyId),
       operator,
       operatorOsUser,
     });
@@ -651,7 +672,7 @@ function recordFiled(companyId: string, opts: RecordFiledOptions): void {
   const legalNameFiled = parseFiledName(opts.legalName, "--legal-name");
   const providerRef = `${MANUAL_REF_PREFIX}${operator}`;
 
-  withDatabase((db, docStoreDir) => {
+  withDatabase((db, docStoreDir, cfg) => {
     const s = storesOf(db);
     const confirmed = opts.doolaConfirmedNoCompany === true;
     const pinned = paidLegalBodyCompany(s, companyId);
@@ -790,6 +811,7 @@ function recordFiled(companyId: string, opts: RecordFiledOptions): void {
       matched: found.matched,
       ...warnings,
       document,
+      filingEmail: askFilingEmail(db, cfg, s, companyId),
       operator,
       operatorOsUser,
       next: RECORD_FILED_NEXT,

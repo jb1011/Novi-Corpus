@@ -89,6 +89,17 @@ function thrownBy(fn: () => unknown): string | undefined {
 
 // ── cfg.attestation ──
 
+/** The email system with the provider's sender: what a deployment that charges with legal
+ *  bodies on needs for the filing email. Placeholders only. */
+const PROVIDER_EMAIL = {
+  PUBLIC_APP_URL: "https://www.example.com",
+  EMAIL_FROM: "Novi Corpus <filings@example.com>",
+  EMAIL_POSTAL_ADDRESS: "1 Example Street, Suite 100, Dover, DE 19901, USA",
+  EMAIL_PROVIDER: "resend",
+  RESEND_API_KEY: "re_placeholder_key_000",
+  RESEND_WEBHOOK_SECRET: "whsec_cGxhY2Vob2xkZXJzZWNyZXQ=",
+};
+
 test("the key with Hedera off: cfg.attestation holds the key and its EIP-55 address, and there is no Hedera block", () => {
   const cfg = loadConfig({ ...BASE, NOVI_ATTESTATION_KEY: KEY });
   expect(cfg.attestation).toEqual({ key: KEY, address: ADDRESS });
@@ -235,6 +246,7 @@ test("loadConfig: the factory's own three rules answer first, then the key's", (
   ).toBe(NEEDS_THE_KEY);
   const priced = loadConfig({
     ...MAINNET_CHARGING,
+    ...PROVIDER_EMAIL,
     LEGAL_BODY_FACTORY_ADDRESS: LB_FACTORY,
     BYO_ATTESTATION_FEE_USDC: "7",
     NOVI_ATTESTATION_KEY: KEY,

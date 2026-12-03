@@ -141,7 +141,13 @@ test("the provider sender names everything it misses, in one message", () => {
     "Invalid config: EMAIL_PROVIDER=resend requires RESEND_API_KEY",
   );
   expect(
-    thrownBy(() => loadConfig({ ...BASE, EMAIL_PROVIDER: "resend", RESEND_API_KEY: API_KEY })),
+    thrownBy(() =>
+      loadConfig({
+        ...BASE,
+        EMAIL_PROVIDER: "resend",
+        RESEND_API_KEY: API_KEY,
+      }),
+    ),
   ).toBe(
     "Invalid config: EMAIL_PROVIDER=resend requires RESEND_WEBHOOK_SECRET and EMAIL_FROM and EMAIL_POSTAL_ADDRESS and PUBLIC_APP_URL",
   );
@@ -181,7 +187,11 @@ test("the provider's key or secret on a console box refuses to boot: the console
   );
   expect(
     thrownBy(() =>
-      loadConfig({ ...CONSOLE, RESEND_API_KEY: API_KEY, RESEND_WEBHOOK_SECRET: WEBHOOK_SECRET }),
+      loadConfig({
+        ...CONSOLE,
+        RESEND_API_KEY: API_KEY,
+        RESEND_WEBHOOK_SECRET: WEBHOOK_SECRET,
+      }),
     ),
   ).toBe(
     "Invalid config: RESEND_API_KEY and RESEND_WEBHOOK_SECRET are set with EMAIL_PROVIDER=console: the console sender sends nothing and verifies no webhook (set EMAIL_PROVIDER=resend, or unset them)",
@@ -311,7 +321,13 @@ test("the provider sender refuses the console body on any deployment; the consol
     BODY_REFUSED,
   );
   expect(
-    thrownBy(() => loadConfig({ ...MAINNET_CONSOLE, ...RESEND, EMAIL_CONSOLE_SHOW_BODY: "true" })),
+    thrownBy(() =>
+      loadConfig({
+        ...MAINNET_CONSOLE,
+        ...RESEND,
+        EMAIL_CONSOLE_SHOW_BODY: "true",
+      }),
+    ),
   ).toBe(BODY_REFUSED);
   // Set to false, it asks for nothing: the provider sender boots.
   expect(loadConfig({ ...RESEND, EMAIL_CONSOLE_SHOW_BODY: "false" }).email?.consoleShowBody).toBe(
@@ -349,6 +365,49 @@ test("redact hides the key and the secret and keeps what an operator checks", ()
   expect(line).not.toContain(WEBHOOK_SECRET);
   expect(redact(loadConfig(CONSOLE)).email).toEqual(loadConfig(CONSOLE).email);
   expect(redact(loadConfig(BASE)).email).toBeUndefined();
+});
+
+/** A deployment that charges for formation, with the legal-body feature on: the formed door's. */
+const CHARGING_LEGAL_BODIES = {
+  ...without(
+    MAINNET_CONSOLE,
+    "PUBLIC_APP_URL",
+    "EMAIL_FROM",
+    "EMAIL_POSTAL_ADDRESS",
+    "EMAIL_PROVIDER",
+  ),
+  FORMATION_PAYMENT_REQUIRED: "true",
+  FORMATION_REVENUE_ADDRESS: "0x000000000000000000000000000000000000BEeF",
+  FORMATION_SETTLE_SUBMITTER_KEY: `0x${"c".repeat(64)}`,
+  BYO_ATTESTATION_FEE_USDC: "99",
+};
+const FILING_EMAIL_NEEDED =
+  "Invalid config: FORMATION_PAYMENT_REQUIRED is on with LEGAL_BODY_FACTORY_ADDRESS, so the formed door may sell a company, and its guardian is sent the filing email when the State files it: set the email system with the provider's sender (PUBLIC_APP_URL, EMAIL_FROM, EMAIL_POSTAL_ADDRESS, EMAIL_PROVIDER=resend, RESEND_API_KEY, RESEND_WEBHOOK_SECRET)";
+
+test("a deployment that charges with legal bodies on needs the provider's sender: no email system, or the console sender, is refused", () => {
+  expect(thrownBy(() => loadConfig(CHARGING_LEGAL_BODIES))).toBe(FILING_EMAIL_NEEDED);
+  expect(
+    thrownBy(() =>
+      loadConfig({
+        ...CHARGING_LEGAL_BODIES,
+        PUBLIC_APP_URL: CONSOLE.PUBLIC_APP_URL,
+        EMAIL_FROM: CONSOLE.EMAIL_FROM,
+        EMAIL_POSTAL_ADDRESS: CONSOLE.EMAIL_POSTAL_ADDRESS,
+        EMAIL_PROVIDER: "console",
+      }),
+    ),
+  ).toBe(FILING_EMAIL_NEEDED);
+  const sending = loadConfig({
+    ...CHARGING_LEGAL_BODIES,
+    ...without(RESEND, ...Object.keys(BASE)),
+  });
+  expect(sending.email?.provider).toBe("resend");
+});
+
+test("a deployment with legal bodies that does not charge needs no email system", () => {
+  expect(
+    loadConfig(without(CHARGING_LEGAL_BODIES, "FORMATION_PAYMENT_REQUIRED")).email,
+  ).toBeUndefined();
 });
 
 test("on mainnet the sender is written out: the email system with no EMAIL_PROVIDER is refused, so the console sender there is never an accident", () => {

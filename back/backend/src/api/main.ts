@@ -55,6 +55,7 @@ import {
   legalBodyEnvironment,
   loadConfig,
 } from "../config/env";
+import { filingEmailDepsOf, queueFilingEmail } from "../email/filingEmail";
 import { buildEmailDeps } from "../email/outbox";
 import { resolveFormationDeployment } from "../formation";
 import { createCompany } from "../formation/company";
@@ -1044,6 +1045,9 @@ async function main() {
   };
 
   const doolaTasks = new TaskTracker("doola_webhook_task");
+  // The filing email's queue (formed door, PR N-A), over the one email system built above; none
+  // where the deployment has no email system (the testnet box).
+  const filingEmail = filingEmailDepsOf(email, companies, formationParties);
   const formationDeps = doolaApi && {
     repo,
     requests: formationRequests,
@@ -1082,6 +1086,12 @@ async function main() {
     // The settling window the anchor gate folds late facts over (§3). The sweep interval IS the
     // window: facts that land inside one tick become one amendment cycle per attached agent.
     sweepIntervalMs: cfg.formation?.sweepMs ?? 60_000,
+    // Asked after the filing step writes a fact, by the sweeper and the webhook alike: the
+    // guardian's filing email is queued once the company holds the State's three facts, once per
+    // company. The queue never throws.
+    onFilingFacts: (companyId: string) => {
+      queueFilingEmail(filingEmail, companyId);
+    },
   };
   const formationSweeper = formationDeps ? new FormationSweeper(formationDeps) : undefined;
 

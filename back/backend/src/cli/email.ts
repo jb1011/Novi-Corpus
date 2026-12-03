@@ -2,6 +2,7 @@ import type { Readable, Writable } from "node:stream";
 import type Database from "better-sqlite3";
 import type { Command } from "commander";
 import { type Config, PLAIN_ADDRESS } from "../config/env";
+import { checkFilingEmail, filingEmailDepsOf, queueFilingEmail } from "../email/filingEmail";
 import {
   type EmailDeps,
   OUTBOX_KINDS,
@@ -18,6 +19,8 @@ import {
   identityLinkIdempotencyKey,
 } from "../email/templates/identityLink";
 import { opsLog } from "../observability/opsLog";
+import { SqliteCompanyRepository } from "../persistence/companyRepository";
+import { SqliteFormationPartyRepository } from "../persistence/formationPartyRepository";
 import {
   OPERATOR_NAME,
   OTHER_CHARACTER,
@@ -50,14 +53,17 @@ import { readAnswers } from "./prompt";
  *    carries an opaque reference), and the request for the guardian's legal name. One per
  *    guardian per UTC day: a second the same day writes nothing and names the first. With
  *    `--again`, a new one the same day under the key's next number, only when the day's latest
- *    failed or was sent and not delivered (bounced, complained, failed, suppressed).
+ *    failed or was sent and not delivered (bounced, complained, failed, suppressed);
+ *  - `email:queue-filing <companyId>` queues a company's filing email that no writer queued
+ *    (src/email/filingEmail.ts), under the company's own key, so never a second one; it takes no
+ *    address (the queue reads the company's party).
  *
  * Every command refuses where the email system is not configured (`cfg.email`, which
- * PUBLIC_APP_URL turns on), and on a database the API of this build has not migrated yet. The two
+ * PUBLIC_APP_URL turns on), and on a database the API of this build has not migrated yet. The three
  * writing commands take `--operator` (the operator rule of `cli/operator.ts`; `system` reserved),
  * print what they would do and write nothing without `--yes`, read and write in one immediate
- * transaction, print ONE JSON object, and throw a refusal as `refusing: ...`. They are the only
- * commands that take an address, and never print it back: not in their output, not in a
+ * transaction, print ONE JSON object, and throw a refusal as `refusing: ...`. The first two are
+ * the only commands that take an address, and never print it back: not in their output, not in a
  * refusal, not in their ops line (`email_requeued`, `identity_link_queued`), which carries ids,
  * the tenant's first ten characters, the operator and the OS user running the command
  * (`operatorOsUser`: the outbox row has no column for them). The address is read at a prompt with
@@ -587,6 +593,56 @@ export function sendIdentityLink(
  *  command's one JSON object. */
 const promptForAddress = () => readAddress(process.stdin, process.stderr);
 
+/**
+ * `email:queue-filing <companyId>`: queues a company's filing email that no writer queued, after
+ * a `filing_email_enqueue_failed` line (the queue failed, so no row exists for `email:resend`).
+ * The same queue the writers ask (`queueFilingEmail`), under the same key, so it never queues a
+ * second one. Without --yes, what it would do: `due`, `already_queued`, or why none is due.
+ */
+export function queueFilingEmailByOperator(
+  db: Database.Database,
+  cfg: Config,
+  companyId: string,
+  opts: { operator: string; yes?: boolean },
+): Record<string, unknown> {
+  const operator = parseOperator(opts.operator, RESERVED_OPERATOR);
+  const email = requireEmail(db, cfg);
+  const deps = filingEmailDepsOf(
+    email,
+    new SqliteCompanyRepository(db),
+    new SqliteFormationPartyRepository(db),
+  );
+  // Defined: `requireEmail` refused a deployment without the email system.
+  if (deps === undefined) refuse(NOT_CONFIGURED);
+  if (opts.yes !== true) {
+    const filingEmail = checkFilingEmail(deps, companyId);
+    return {
+      companyId,
+      queued: false,
+      filingEmail,
+      ...(filingEmail === "due"
+        ? { next: `nothing was queued: run email:queue-filing ${companyId} --yes to queue it` }
+        : {}),
+    };
+  }
+  const result = queueFilingEmail(deps, companyId);
+  if (result.queued)
+    opsLog("filing_email_queued_by_operator", { companyId, operator, operatorOsUser: osUser() });
+  return {
+    companyId,
+    queued: result.queued,
+    filingEmail: result.reason,
+    ...(result.queued
+      ? queuedNext(email, "email:list --kind filing_landed shows its state")
+      : result.reason === "failed"
+        ? {
+            next: "the queue failed and wrote nothing: its filing_email_enqueue_failed line is in the ops log; find the cause and run this again",
+          }
+        : {}),
+    operator,
+  };
+}
+
 export function registerEmailCommands(program: Command): void {
   program
     .command("email:list")
@@ -654,4 +710,18 @@ export function registerEmailCommands(program: Command): void {
         loaded,
       );
     });
+
+  program
+    .command("email:queue-filing")
+    .argument("<companyId>", "the company whose filing email no writer queued")
+    .description(
+      "queue a company's filing email when no writer did (after a filing_email_enqueue_failed line): one per company, never a second; without --yes, say whether it is due",
+    )
+    .requiredOption("--operator <name>", `who queues: ${OPERATOR_NAME.source}`)
+    .option("--yes", "confirm: queue the email")
+    .action((companyId: string, opts: { operator: string; yes?: boolean }) =>
+      withDatabase((db, _docStoreDir, cfg) =>
+        print(queueFilingEmailByOperator(db, cfg, companyId, opts)),
+      ),
+    );
 }

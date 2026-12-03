@@ -715,6 +715,8 @@ describe("the email_deliver job", () => {
     const jobs = buildScheduledJobs(db, loadConfig(CONSOLE));
     expect(jobs.map((j) => [j.name, j.everyMs, j.quiet])).toEqual([
       ["email_deliver", 30 * SECOND, true],
+      // The filing email's reconcile comes with the email system (test/email/filingEmailReconcile).
+      ["filing_email_reconcile", 60 * 60 * SECOND, true],
     ]);
     expect(buildScheduledJobs(db, loadConfig(BASE))).toEqual([]);
     expect(buildEmailDeps(db, loadConfig(BASE))).toBeUndefined();

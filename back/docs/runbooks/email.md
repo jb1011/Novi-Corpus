@@ -6,9 +6,10 @@ sender. The mainnet box sends through **Resend** (US region). The staging instan
 **console sender**, which sends nothing and writes one `email_console` ops line per email. The
 testnet box has no email system at all (it sets no `PUBLIC_APP_URL`) and sends nothing.
 
-**What is live in this build:** one email, the identity link an operator sends (section 6,
-`email:send-link`). The other kinds this runbook names (the filing email, the waitlist
-confirmation, invite codes, the marketing contacts) arrive with the pull requests that add them.
+**What is live in this build:** two emails, the identity link an operator sends (section 6,
+`email:send-link`) and the filing email (section 10). The other kinds this runbook names (the
+waitlist confirmation, invite codes, the marketing contacts) arrive with the pull requests that
+add them.
 
 Every command below runs on the box, from the backend directory:
 
@@ -62,6 +63,11 @@ production mode (`ARC_NETWORK=mainnet`, the staging proof) with both. On mainnet
 so a forgotten line can never leave the box on the console sender, marking every email sent while
 nothing leaves. The commands that queue an email name the sender in their output (`sender`), and
 on the console sender they say that nothing leaves the box.
+
+A deployment that charges for formation with the legal-body feature on (`FORMATION_PAYMENT_REQUIRED`
+and `LEGAL_BODY_FACTORY_ADDRESS`) refuses to boot without the email system on the provider's sender
+(`EMAIL_PROVIDER=resend`): its formed door may sell a company, and the guardian learns that the
+State filed it only from the filing email (section 10).
 
 ## 2. The two sending domains and their records
 
@@ -288,6 +294,19 @@ Without `--yes` it prints the email it would queue (subject, key, link) and writ
 writes one ops line, `identity_link_queued { emailId, tenant, operator, operatorOsUser }`, the
 tenant cut to its first ten characters.
 
+### `email:queue-filing`
+
+```bash
+npm run cli -- email:queue-filing <companyId> --operator <your operator name>
+```
+
+Queues a company's filing email (section 10) that no writer queued, after a
+`filing_email_enqueue_failed` line: the queue failed, so there is no row for `email:resend`.
+Without `--yes` it says what it would do (`filingEmail`: `due`, `already_queued`, or why none is
+due) and writes nothing; with `--yes` it queues it under the company's key, the same one the
+writers use, so it never queues a second. It writes `filing_email_queued` and
+`filing_email_queued_by_operator { companyId, operator, operatorOsUser }`.
+
 ## 7. Staging: following the links
 
 The staging instance runs the console sender: no email leaves, and each one is an `email_console`
@@ -297,7 +316,8 @@ then carries the text body, the recipient's address printed as `<recipient>`. It
 the provider sender: a box with `EMAIL_PROVIDER=resend` refuses to boot with it, on any
 deployment, and so does an http `PUBLIC_APP_URL` there. The staging proof, the console sender in
 production mode (`ARC_NETWORK=mainnet`), may set it and may build its links on
-`http://localhost`.
+`http://localhost`. The filing email's body names a person (the Guardian's first name) and a
+company: never run the staging proof with the body shown on a real person's company.
 
 ## 8. The marketing segment, and contacts from before it
 
@@ -365,4 +385,44 @@ sends every event of the account to every endpoint), and remove both secrets fro
 
 The contact write (a consenting address added to the marketing segment) has no caller in this
 build: its live check moves to the pull request that adds the first one (the waitlist).
+
+## 10. The filing email
+
+One email per company Novi formed through the formed door for a legal body, when the State has
+filed it: the guardian's first name, the company's name as the State filed it, its filing number,
+its filing day when known, the link back to `<PUBLIC_APP_URL>/legal-body` to finish the agent's
+legal body, and that the EIN comes later and is not needed to finish it. Its subject, `Your company is filed`, names no company: a sent row
+keeps its subject. Transactional: no consent condition and no unsubscribe line.
+
+**When it is queued.** Once the company holds the two facts the order door needs (the name the
+State filed it under, and its filing number), by whichever writer completes them:
+
+- the processor, when doola's filing is confirmed, or when a later read fills a fact in (a name
+  doola lists after the confirmation);
+- `company:filed-name`, when doola's name matched none of ours (formed-companies.md, section 2);
+- `formation:record-filed`, for a filing doola did by hand (formed-companies.md, section 5);
+- the hourly job `filing_email_reconcile`, for any a writer missed (below).
+
+Only for a company pinned to production, for a legal body, whose party still holds an address.
+The key is `filing_landed:<companyId>`: one email per company, ever. A corrected name
+(`company:filed-name --replace`) sends no second one.
+
+**What says it happened.** `filing_email_queued { companyId, emailId }`. Both commands print a
+`filingEmail` field: `queued`, `already_queued`, or why none was queued (`sandbox`,
+`not_a_legal_body`, `not_filed_yet`, `no_party_address`, `no_email_system`, `failed`).
+
+**The reconcile.** Every hour, `filing_email_reconcile` looks for production companies for a
+legal body, created in the last 30 days, holding their filed name and number, with no filing
+email queued, and asks the queue again. 30 days is how long a failed email is kept: a failed
+filing email, deleted then, is never queued again. It catches a process stopped between a filing's write
+and its email, and a queue that failed. A company with no address to write to (its party erased,
+or none) is one warning per pass, `filing_email_not_queued { companyId, reason }`, until someone
+looks: reach the Guardian another way. `scheduler:run filing_email_reconcile --yes` runs it at
+once.
+
+**If queuing failed.** It never holds the filing up: the filing is recorded, and one error line,
+`filing_email_enqueue_failed { companyId }`, says no row was written. The reconcile asks again
+within the hour; `email:queue-filing` (section 6) asks at once. Once a row exists, an
+undelivered email is section 5's `filing_landed` row: reach the customer another way the same
+day.
 
