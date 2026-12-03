@@ -48,8 +48,10 @@ export const AGENT_ACT_DOMAIN_VERSION = "1";
 export const AGENT_ACT_PRIMARY_TYPE = "AgentAct";
 
 /** The fields of the `AgentAct` type string, in its order. Fields 2 to 5 carry the signed
- *  statement's own key names, so a builder copies key to key. */
-export const AGENT_ACT_FIELDS = [
+ *  statement's own key names, so a builder copies key to key. Frozen, the list and each field: a
+ *  document built or read here carries this very list, so no caller can rename a field of the form
+ *  in place. */
+export const AGENT_ACT_FIELDS = frozenDeep([
   { name: "statement", type: "string" },
   { name: "legalName", type: "string" },
   { name: "filingNumber", type: "string" },
@@ -64,7 +66,7 @@ export const AGENT_ACT_FIELDS = [
   { name: "guardianWallet", type: "address" },
   { name: "issuedAt", type: "uint256" },
   { name: "signBefore", type: "uint256" },
-] as const;
+] as const);
 export type AgentActField = (typeof AGENT_ACT_FIELDS)[number]["name"];
 
 /** The EIP-712 type string of `AgentAct`, built from its fields. */

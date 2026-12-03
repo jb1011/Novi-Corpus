@@ -470,6 +470,18 @@ describe("the constants", () => {
     expect(AGENT_ACT_FIELDS).toHaveLength(14);
   });
 
+  test("the fourteen fields are frozen: no caller renames a field of the form in place", () => {
+    expect(Object.isFrozen(AGENT_ACT_FIELDS)).toBe(true);
+    for (const field of AGENT_ACT_FIELDS) expect(Object.isFrozen(field)).toBe(true);
+    // A document built here carries the form's own list: changing it in place throws.
+    const fields = buildAgentAct(EXAMPLE).types.AgentAct as { name: string; type: string }[];
+    expect(() => {
+      (fields[8] as { name: string }).name = "amount";
+    }).toThrow(TypeError);
+    expect(() => fields.push({ name: "amount", type: "string" })).toThrow(TypeError);
+    expect(AGENT_ACT_FIELDS).toEqual(FOURTEEN);
+  });
+
   test("the eleven kinds, in order: the grant's seven kinds of act, then its four heavy acts", () => {
     expect(AGENT_ACT_KINDS).toEqual(ELEVEN);
     expect(AGENT_ACT_KINDS).toEqual([...GRANT_ACT_KINDS, ...GRANT_HEAVY_ACTS]);
@@ -830,8 +842,14 @@ describe("the form's document", () => {
       for (const inner of Object.values(v)) walk(inner);
     };
     walk(AGENT_ACT_FORM_DOCUMENT);
-    // Freezing it froze nothing it was built from.
-    expect(Object.isFrozen(EIP712_DOMAIN_FIELDS[0])).toBe(false);
+    // Its lists are its own copies, so freezing it froze nothing it was built from.
+    const { EIP712Domain, AgentAct } = AGENT_ACT_FORM_DOCUMENT.types;
+    expect(EIP712Domain).not.toBe(EIP712_DOMAIN_FIELDS);
+    for (const [i, field] of EIP712Domain.entries())
+      expect(field).not.toBe(EIP712_DOMAIN_FIELDS[i]);
+    expect(AgentAct).not.toBe(AGENT_ACT_FIELDS);
+    for (const [i, field] of AgentAct.entries()) expect(field).not.toBe(AGENT_ACT_FIELDS[i]);
+    expect(AGENT_ACT_FORM_DOCUMENT.kinds).not.toBe(AGENT_ACT_KINDS);
   });
 
   test("every sentence in plain ASCII, under the words rule", () => {
