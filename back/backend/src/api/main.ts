@@ -1551,6 +1551,8 @@ async function main() {
     ens,
     worldId,
     identity,
+    // The door checks, the one object built above: `/world-id/me` reads the account's hold off it.
+    screening,
     email,
     // The automatic identity check and its webhook, where the Stripe block is set: the check's
     // record is `identity` above, and the two name one environment (the app's build refuses two).
