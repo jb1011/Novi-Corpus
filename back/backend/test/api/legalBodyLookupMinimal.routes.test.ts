@@ -50,6 +50,8 @@ const TRANSPARENCY = "https://www.example.test/transparency";
 const METADATA_BASE = "https://api.example.test";
 const STATEMENT_TRANSPARENCY = "https://statements.example.test/transparency";
 const STATEMENT_BASE = "https://statements.example.test/legal-bodies/by-agent/";
+/** The form's address on the same base. */
+const ACT_FORM = "https://statements.example.test/legal-bodies/act-form/1";
 const CHECKED_AT = new Date(CLOCK_MS).toISOString();
 const FRESH = "public, max-age=15";
 const NO_STORE = "no-store";
@@ -166,7 +168,11 @@ function makeApp(o: AppOptions = {}) {
         : statementDeps(s, chain, {
             readBudget,
             now: () => clock,
-            links: { transparency: STATEMENT_TRANSPARENCY, statementBase: STATEMENT_BASE },
+            links: {
+              transparency: STATEMENT_TRANSPARENCY,
+              statementBase: STATEMENT_BASE,
+              actForm: ACT_FORM,
+            },
           }),
   } as never);
 }

@@ -41,6 +41,7 @@ import { mountFoundingRoutes } from "./routes/founding";
 import { mountIdentityCheckRoutes } from "./routes/identityCheck";
 import { mountJobRoutes } from "./routes/jobs";
 import { mountLegalBodyRoutes } from "./routes/legalBodies";
+import { mountLegalBodyActFormRoutes } from "./routes/legalBodyActForm";
 import { mountLegalBodyCharterRoutes } from "./routes/legalBodyCharter";
 import { mountLegalBodyOrderRoutes } from "./routes/legalBodyOrders";
 import { mountLegalBodyStatementRoutes } from "./routes/legalBodyStatements";
@@ -411,7 +412,8 @@ export interface ApiDeps extends EntityViewDeps {
   /**
    * The Charter in the public record: the record the two public lookups read for the `charter`
    * block they serve beside a signed statement, and the Charter's text door reads. Built wherever
-   * `legalBodyStatements` is. Absent, no answer carries the key and the door is not mounted.
+   * `legalBodyStatements` is. Absent, no answer carries the key, and neither the door nor the
+   * form's address is mounted.
    */
   legalBodyCharter?: CharterRecordDeps;
   /**
@@ -730,6 +732,9 @@ export function buildApiApp(deps: ApiDeps) {
   // The adopted Charter's text by agent, beside the statement it is checked against and public for
   // the same reason. Mounted only where the statement and the Charter record are both wired.
   mountLegalBodyCharterRoutes(app, deps);
+  // The form of an agent's signed act, at the address the Charter block names: one fixed document,
+  // public for the same reason, and mounted wherever the Charter record is wired.
+  mountLegalBodyActFormRoutes(app, deps);
   // The PAID standing check, settled on Hedera (task 6). Public and unauthenticated for the same
   // reason the free lookup above is, and mounted beside it so both sit outside `protect()`.
   mountVerifyRoutes(app, deps);

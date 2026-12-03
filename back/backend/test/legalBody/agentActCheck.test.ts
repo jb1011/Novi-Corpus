@@ -4,12 +4,13 @@
  *
  * Each case makes the answer of the lookup by agent for a linked, checked Charter body with the
  * statement service, over the statement fixtures' fake chain, a real in-memory database and the
- * fixed clock, and reads the Charter block for it, as the Charter record's tests do. To the block it
- * adds the two keys the record publishes with the form (section 3.6 of the plan): the Guardian
- * Wallet, and the form reading `published` with the address of this agent's lookup. The agent
- * builds its act from that answer alone and signs it as a wallet signs what it receives; the check
- * reads the act and the answer as received. A change to either is made on a JSON copy. An account
- * that holds code is read through a fake chain reader that answers what the test tells it.
+ * fixed clock, and reads the Charter block for it, as the Charter record's tests do. The block
+ * carries the two keys the record publishes with the form (section 3.6 of the plan), each held here
+ * to what the test expects: the Guardian Wallet, and the form reading `published` with the address
+ * of this agent's lookup. The agent builds its act from that answer alone and signs it as a wallet
+ * signs what it receives; the check reads the act and the answer as received. A change to either is
+ * made on a JSON copy. An account that holds code is read through a fake chain reader that answers
+ * what the test tells it.
  *
  * Every key that signs is one of anvil's published test accounts, taken from the helpers: the Agent
  * Key is account 3, the Guardian Wallet account 2 (the statement fixtures' tenant), a third key
@@ -239,6 +240,13 @@ const FORM_URL = "https://api.example.test/legal-bodies/act-form/1";
 /** The note of the form in the block (section 3.6 of the plan). The check does not read it. */
 const FORM_NOTE =
   "The form of an agent's signed act (sections 5.4 and 5.6 of the Charter) is published at the address in this block. This record keeps no list of the acts an agent signs and checks none of them: a counterparty checks an act against this record itself.";
+/** What the record served as the form before the form was published: a block an earlier
+ *  deployment answered. */
+const FORM_NOT_PUBLISHED = {
+  status: "not_published",
+  url: null,
+  note: "The form of an agent's signed act (section 5.4 of the Charter) is not published in this record yet. Until it is, no act can be made in that form.",
+};
 
 const HOUR = 3_600;
 /** The checker's clock: a minute after the statement, the grant's first showing and the act. */
@@ -303,29 +311,32 @@ function checkedCompany(): string {
   return companyId;
 }
 
-/** The two keys the record publishes in the block with the form: the Guardian Wallet, and the
- *  form at its address naming this agent's lookup. */
-function withTheForm(block: Extract<CharterBlock, { status: "published" }>, guardian: Address) {
-  const { actForm: _before, ...rest } = block;
-  return {
-    ...rest,
-    guardianWallet: getAddress(guardian),
-    actForm: {
-      status: "published",
-      form: AGENT_ACT_FORM,
-      url: FORM_URL,
-      record: RECORD_URL,
-      note: FORM_NOTE,
-    },
-  };
+/** The two keys the record publishes in the block with the form, held to what the check reads:
+ *  the Guardian Wallet, the row's, checksummed; and the form at its address naming this agent's
+ *  lookup, after the Agent Key, the last two keys of the block. */
+function expectTheForm(block: Extract<CharterBlock, { status: "published" }>, guardian: Address) {
+  expect(Object.keys(block).slice(-3)).toEqual(["agentKey", "guardianWallet", "actForm"]);
+  expect(block.guardianWallet).toBe(getAddress(guardian));
+  expect(block.actForm).toEqual({
+    status: "published",
+    form: AGENT_ACT_FORM,
+    url: FORM_URL,
+    record: RECORD_URL,
+    note: FORM_NOTE,
+  });
+  expect(Object.keys(block.actForm)).toEqual(["status", "form", "url", "record", "note"]);
 }
 
-/** The answer of the lookup by agent 42, in the shape the route serves, as received. */
+/** The answer of the lookup by agent 42, in the shape the route serves, as received: the block as
+ *  the record gives it to the lookup by agent. */
 async function answerFor(row: LegalBodyRecord): Promise<Json> {
   const out = await stated();
   const { block } = await charterOfStatement(recordDeps(s), out, {
     textUrl: `${RECORD_URL}/charter`,
+    actFormUrl: FORM_URL,
+    recordUrl: RECORD_URL,
   });
+  if (block.status === "published") expectTheForm(block, row.guardian);
   return asReceived({
     agentId: out.agentId,
     legalBody: true,
@@ -337,7 +348,7 @@ async function answerFor(row: LegalBodyRecord): Promise<Json> {
     statement: out.statement,
     treasury: null,
     pot: null,
-    charter: block.status === "published" ? withTheForm(block, row.guardian) : block,
+    charter: block,
   });
 }
 
@@ -814,11 +825,7 @@ const CASES: Case[] = [
     reason: "form_not_in_record",
     name: "the block's form reads not_published",
     make: answerChanged((a) => {
-      a.charter.actForm = {
-        status: "not_published",
-        url: null,
-        note: CHARTER_RECORD_NOTES.actFormNotPublished,
-      };
+      a.charter.actForm = FORM_NOT_PUBLISHED;
     }),
   },
   {

@@ -103,8 +103,10 @@ export interface LegalBodyStatementDeps {
    *  does not. */
   readBudget: { take(): boolean };
   network: "testnet" | "mainnet";
-  /** `statementBase` ends with "/legal-bodies/by-agent/". */
-  links: { transparency: string; statementBase: string };
+  /** `statementBase` ends with "/legal-bodies/by-agent/". `actForm` is the address of the form of
+   *  an agent's signed act on the same public base, ending with "/legal-bodies/act-form/1": the
+   *  Charter block names it, and the statement does not. */
+  links: { transparency: string; statementBase: string; actForm: string };
   /** The clock, in milliseconds. Defaults to `Date.now`. */
   now?: () => number;
 }

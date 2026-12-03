@@ -681,6 +681,9 @@ export function mountLegalBodyRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
           charter = (
             await charterOfStatement(deps.legalBodyCharter, minimal, {
               textUrl: `${statements.links.statementBase}${minimal.agentId}/charter`,
+              actFormUrl: statements.links.actForm,
+              // The lookup by agent, also here: an agent has one address its acts name.
+              recordUrl: `${statements.links.statementBase}${minimal.agentId}`,
             })
           ).block;
       } catch (e) {
