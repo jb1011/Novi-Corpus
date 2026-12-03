@@ -253,11 +253,10 @@ describe("the gate and the checks", () => {
       errors: 0,
     });
     expect(fake.names.calls).toBe(2);
-    const latest = deps.repo.latestScreened({
-      tenantId: T,
-      kind: "company_name",
-      key: subjectKey(name),
-    });
+    const latest = deps.repo.latestScreened(
+      { tenantId: T, kind: "company_name", key: subjectKey(name) },
+      "production",
+    );
     expect([latest?.result, latest?.carriedFrom]).toEqual(["hit", clearance.screeningId]);
     expect(() => assertScreeningClear(deps, "production", T, [name])).not.toThrow();
     expect(opsLines().filter((l) => l.opslog === "screening_hit")).toHaveLength(1);
@@ -274,11 +273,10 @@ describe("the gate and the checks", () => {
     await expect(screenAtDoor(deps, "production", T, [name])).rejects.toMatchObject({
       code: "request_under_review",
     });
-    const latest = deps.repo.latestScreened({
-      tenantId: T,
-      kind: "company_name",
-      key: subjectKey(name),
-    });
+    const latest = deps.repo.latestScreened(
+      { tenantId: T, kind: "company_name", key: subjectKey(name) },
+      "production",
+    );
     expect([latest?.partial, latest?.carriedFrom]).toEqual([true, null]);
     expect(opsLines().filter((l) => l.opslog === "screening_hit")).toHaveLength(2);
   });
@@ -349,6 +347,31 @@ describe("the gate and the checks", () => {
     );
     await screenAtDoor(on, "sandbox", T, [wallet]);
     expect(deps.repo.list({ limit: 1 })[0]?.environment).toBe("sandbox");
+  });
+
+  test("a sandbox clear is no verdict on production: the production gate answers pending and asks again", async () => {
+    // A clear the test screeners wrote, on a database that then runs as production.
+    deps.repo.appendScreened({
+      tenantId: T,
+      kind: "wallet",
+      key: WALLET_ADDRESS,
+      moment: "door",
+      provider: "sandbox",
+      providerScope: null,
+      result: "clear",
+      matches: [],
+      partial: false,
+      environment: "sandbox",
+      at: NOW,
+    });
+    expect(() => assertScreeningClear(deps, "production", T, [wallet])).toThrow(
+      expect.objectContaining({ code: "request_check_pending", status: 503 }),
+    );
+    fake.wallets.next = "error";
+    await expect(screenAtDoor(deps, "production", T, [wallet])).rejects.toMatchObject({
+      code: "request_check_pending",
+    });
+    expect(fake.wallets.calls).toBe(1);
   });
 
   test("a production door whose deps do not enforce fails closed and says so", () => {

@@ -18,8 +18,8 @@ import { readCappedText } from "../util/readStreamCapped";
  * - `POST https://api.opensanctions.org/match/<dataset>?algorithm=logic-v2&threshold=<t>&limit=<n>`
  *   with `Authorization: ApiKey <key>` and `Content-Type: application/json`, and no other header.
  *   `n`, the number of results asked for, is set by whoever builds the client: five for the
- *   person screen, which keeps the verdict only; six for the name and wallet screeners, one more
- *   than a hit keeps, so that a sixth match is seen.
+ *   person screen, which keeps the verdict only; `MAX_ENTRIES` plus one (twenty-one) for the name
+ *   and wallet screeners, one more than a hit keeps, so that one match more is seen.
  * - One query, `q`: `{ schema, properties }`, the properties as the caller gave them.
  * - One deadline (10 s by default) covers the request and the body read and aborts both; the body
  *   is read under a size cap; a redirect is never followed (the key would ride along).
@@ -28,14 +28,14 @@ import { readCappedText } from "../util/readStreamCapped";
  *
  * - `"hit"`: at least one result of query `q` says `match: true` (the API sets it when the score
  *   is at or above the threshold), even beside a result that cannot be read. Its `matches` are
- *   those results' ids and scores, the highest scores first, at most five. A hit is a review for
- *   the caller, never a refusal here.
+ *   those results' ids and scores, the highest scores first, at most `MAX_ENTRIES` (twenty). A
+ *   hit is a review for the caller, never a refusal here.
  * - A hit is `partial` when it could not pass on every matched result: a matched result without
- *   a usable id or score (left out), a result beside it that cannot be read, or more than five
- *   matched (the five highest kept; seen only by a client that asks for more than five results,
- *   as the name and wallet screeners' clients do). Its readable entries are still passed on, for
- *   the operator; the flag tells the screenings table never to carry such a hit as already
- *   cleared.
+ *   a usable id or score (left out), a result beside it that cannot be read, or more than
+ *   `MAX_ENTRIES` matched (the highest kept; seen only by a client that asks for more results
+ *   than that, as the name and wallet screeners' clients do). Its readable entries are still
+ *   passed on, for the operator; the flag tells the screenings table never to carry such a hit
+ *   as already cleared.
  * - `"clear"`: every result says `match: false`, or there is none. No entries, not partial.
  * - `"error"`: no verdict reached us. A non-2xx, a timeout, a torn connection, a body that cannot
  *   be read, a query whose own `status` is not 200, a result whose `match` is not a boolean (and

@@ -10,6 +10,7 @@ import type Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import {
+  MAX_ENTRIES,
   type NewScreened,
   ScreeningDecisionRefused,
   SqliteScreeningRepository,
@@ -146,23 +147,25 @@ describe("the database keeps the rows as they were written", () => {
 
 describe("what a subject's rows add up to", () => {
   test("no row, then a clear row, then a row too old", () => {
-    expect(repo.subjectState(ref, NOW, WEEK)).toBe("pending");
+    expect(repo.subjectState(ref, "production", NOW, WEEK)).toBe("pending");
     screened();
-    expect(repo.subjectState(ref, NOW, WEEK)).toBe("clear");
-    expect(repo.subjectState(ref, NOW + WEEK, WEEK)).toBe("clear");
-    expect(repo.subjectState(ref, NOW + WEEK + 1, WEEK)).toBe("pending");
+    expect(repo.subjectState(ref, "production", NOW, WEEK)).toBe("clear");
+    expect(repo.subjectState(ref, "production", NOW + WEEK, WEEK)).toBe("clear");
+    expect(repo.subjectState(ref, "production", NOW + WEEK + 1, WEEK)).toBe("pending");
   });
 
   test("an age that cannot be computed is never clear: it reads pending", () => {
     screened();
-    expect(repo.subjectState(ref, NOW, Number.NaN)).toBe("pending");
-    expect(repo.subjectState(ref, NOW, undefined as unknown as number)).toBe("pending");
-    expect(repo.subjectState(ref, Number.NaN, WEEK)).toBe("pending");
-    expect(repo.subjectState(ref, NOW, Number.POSITIVE_INFINITY)).toBe("pending");
-    expect(repo.subjectState(ref, Number.NEGATIVE_INFINITY, WEEK)).toBe("pending");
+    expect(repo.subjectState(ref, "production", NOW, Number.NaN)).toBe("pending");
+    expect(repo.subjectState(ref, "production", NOW, undefined as unknown as number)).toBe(
+      "pending",
+    );
+    expect(repo.subjectState(ref, "production", Number.NaN, WEEK)).toBe("pending");
+    expect(repo.subjectState(ref, "production", NOW, Number.POSITIVE_INFINITY)).toBe("pending");
+    expect(repo.subjectState(ref, "production", Number.NEGATIVE_INFINITY, WEEK)).toBe("pending");
     // A hold does not depend on the time: it stands whatever the age given.
     screened({ result: "hit", matches: [], at: NOW + 1 });
-    expect(repo.subjectState(ref, NOW, Number.NaN)).toBe("under_review");
+    expect(repo.subjectState(ref, "production", NOW, Number.NaN)).toBe("under_review");
   });
 
   test("one address in two spellings is one subject", () => {
@@ -170,13 +173,14 @@ describe("what a subject's rows add up to", () => {
     expect(
       repo.subjectState(
         { ...ref, tenantId: ref.tenantId.toLowerCase(), key: ref.key.toLowerCase() },
+        "production",
         NOW,
         WEEK,
       ),
     ).toBe("clear");
-    expect(repo.latestScreened({ ...ref, key: ref.key.toUpperCase().replace("0X", "0x") })).toEqual(
-      repo.find(1),
-    );
+    expect(
+      repo.latestScreened({ ...ref, key: ref.key.toUpperCase().replace("0X", "0x") }, "production"),
+    ).toEqual(repo.find(1));
     expect(repo.find(1)).toMatchObject({
       tenantId: ref.tenantId.toLowerCase(),
       key: ref.key.toLowerCase(),
@@ -185,20 +189,20 @@ describe("what a subject's rows add up to", () => {
 
   test("a hit holds until it is cleared, and a confirmation stays", () => {
     const hit = screened({ result: "hit", matches: [{ id: "e1", score: 0.9 }] });
-    expect(repo.subjectState(ref, NOW, WEEK)).toBe("under_review");
+    expect(repo.subjectState(ref, "production", NOW, WEEK)).toBe("under_review");
     expect(repo.tenantHold(ref.tenantId)).toBe("under_review");
     decide(hit.screeningId, "confirmed");
     expect(repo.tenantHold(ref.tenantId)).toBe("not_served");
     screened({ at: NOW + 1 }); // a later clear verdict does not lift a confirmation
-    expect(repo.subjectState(ref, NOW + 1, WEEK)).toBe("not_served");
+    expect(repo.subjectState(ref, "production", NOW + 1, WEEK)).toBe("not_served");
     decide(hit.screeningId, "cleared", NOW + 2);
-    expect(repo.subjectState(ref, NOW + 2, WEEK)).toBe("clear");
+    expect(repo.subjectState(ref, "production", NOW + 2, WEEK)).toBe("clear");
     expect(repo.tenantHold(ref.tenantId)).toBe("none");
   });
 
   test("a hit holds however old it is, and another account is not held by it", () => {
     screened({ result: "hit", matches: [{ id: "e1", score: 0.9 }] });
-    expect(repo.subjectState(ref, NOW + 10 * WEEK, WEEK)).toBe("under_review");
+    expect(repo.subjectState(ref, "production", NOW + 10 * WEEK, WEEK)).toBe("under_review");
     expect(repo.tenantHold(OTHER_TENANT)).toBe("none");
   });
 
@@ -214,7 +218,7 @@ describe("what a subject's rows add up to", () => {
     expect(
       screened({ result: "hit", matches: [{ id: "e2", score: 0.86 }], at: NOW + 1 }).carriedFrom,
     ).toBe(cleared.screeningId);
-    expect(repo.subjectState(ref, NOW + 1, WEEK)).toBe("clear");
+    expect(repo.subjectState(ref, "production", NOW + 1, WEEK)).toBe("clear");
     expect(
       screened({
         result: "hit",
@@ -225,7 +229,7 @@ describe("what a subject's rows add up to", () => {
         at: NOW + 2,
       }).carriedFrom,
     ).toBeNull();
-    expect(repo.subjectState(ref, NOW + 2, WEEK)).toBe("under_review");
+    expect(repo.subjectState(ref, "production", NOW + 2, WEEK)).toBe("under_review");
   });
 
   test("the entries of every cleared hit of the subject carry, and the latest clearance is named", () => {
@@ -253,7 +257,7 @@ describe("what a subject's rows add up to", () => {
     const hit = screened({ result: "hit", matches: [] });
     decide(hit.screeningId, "cleared");
     expect(screened({ result: "hit", matches: [], at: NOW + 1 }).carriedFrom).toBeNull();
-    expect(repo.subjectState(ref, NOW + 1, WEEK)).toBe("under_review");
+    expect(repo.subjectState(ref, "production", NOW + 1, WEEK)).toBe("under_review");
   });
 
   test("a partial hit whose every entry was cleared before is not carried and holds the account", () => {
@@ -268,13 +272,40 @@ describe("what a subject's rows add up to", () => {
     expect(partial.carriedFrom).toBeNull();
     expect(partial.partial).toBe(true);
     expect(repo.find(partial.screeningId)?.partial).toBe(true);
-    expect(repo.subjectState(ref, NOW + 1, WEEK)).toBe("under_review");
+    expect(repo.subjectState(ref, "production", NOW + 1, WEEK)).toBe("under_review");
     expect(repo.tenantHold(ref.tenantId)).toBe("under_review");
     expect(repo.listOpen().map((r) => r.screeningId)).toEqual([partial.screeningId]);
     // Once it is cleared in turn, the same entries in a complete hit are carried as before.
     const cleared = decide(partial.screeningId, "cleared", NOW + 2);
     const complete = screened({ result: "hit", matches: [{ id: "e1", score: 0.9 }], at: NOW + 3 });
     expect([complete.carriedFrom, complete.partial]).toEqual([cleared.screeningId, false]);
+  });
+
+  test("a sandbox clear is no verdict on production", () => {
+    const sandboxClear = screened({ environment: "sandbox" });
+    expect(repo.latestScreened(ref, "production")).toBeUndefined();
+    expect(repo.subjectState(ref, "production", NOW, WEEK)).toBe("pending");
+    // The sandbox reads its own.
+    expect(repo.latestScreened(ref, "sandbox")).toEqual(sandboxClear);
+    expect(repo.subjectState(ref, "sandbox", NOW, WEEK)).toBe("clear");
+    // A production verdict is production's, whatever came on the sandbox after it.
+    const productionClear = screened({ at: NOW + 1 });
+    screened({ environment: "sandbox", at: NOW + 2 });
+    expect(repo.latestScreened(ref, "production")).toEqual(productionClear);
+  });
+
+  test("a sandbox hit holds on production too: a stray hold fails closed", () => {
+    screened({ result: "hit", matches: [{ id: "e1", score: 0.9 }], environment: "sandbox" });
+    expect(repo.subjectState(ref, "production", NOW, WEEK)).toBe("under_review");
+    expect(repo.tenantHold(ref.tenantId)).toBe("under_review");
+    // A production clear does not lift a hit of the sandbox, nor a sandbox clear one of production.
+    screened({ at: NOW + 1 });
+    expect(repo.subjectState(ref, "production", NOW + 1, WEEK)).toBe("under_review");
+    const other = { ...ref, key: "0x0000000000000000000000000000000000000b04" };
+    screened({ ...other, result: "hit", matches: [{ id: "e2", score: 0.9 }], at: NOW + 2 });
+    screened({ ...other, environment: "sandbox", at: NOW + 3 });
+    expect(repo.subjectState(other, "production", NOW + 3, WEEK)).toBe("under_review");
+    expect(repo.listOpen()).toHaveLength(2);
   });
 
   test("another subject's clearance carries nothing", () => {
@@ -284,7 +315,7 @@ describe("what a subject's rows add up to", () => {
     expect(
       screened({ ...other, result: "hit", matches: [{ id: "e1", score: 0.9 }] }).carriedFrom,
     ).toBeNull();
-    expect(repo.subjectState(other, NOW, WEEK)).toBe("under_review");
+    expect(repo.subjectState(other, "production", NOW, WEEK)).toBe("under_review");
   });
 });
 
@@ -443,21 +474,22 @@ describe("the record and the reads", () => {
   test("an identity check's row is never the latest verdict of the Guardian", () => {
     const guardian = { tenantId: ref.tenantId, kind: "person" as const, key: "guardian" };
     identityHit();
-    expect(repo.latestScreened(guardian)).toBeUndefined();
-    expect(repo.subjectState(guardian, NOW, WEEK)).toBe("pending");
+    expect(repo.latestScreened(guardian, "production")).toBeUndefined();
+    expect(repo.subjectState(guardian, "production", NOW, WEEK)).toBe("pending");
     const recheck = screened({ ...guardian, moment: "recheck", provider: "opensanctions" });
-    expect(repo.latestScreened(guardian)).toEqual(recheck);
-    expect(repo.subjectState(guardian, NOW, WEEK)).toBe("clear");
+    expect(repo.latestScreened(guardian, "production")).toEqual(recheck);
+    expect(repo.subjectState(guardian, "production", NOW, WEEK)).toBe("clear");
   });
 
-  test("more than five entries, or an entry id over 200 characters, is refused", () => {
+  test("more than twenty entries, or an entry id over 200 characters, is refused", () => {
     const entries = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `e${i}`, score: 1 }));
-    expect(() => screened({ result: "hit", matches: entries(6) })).toThrow(/^screening: /);
+    expect(MAX_ENTRIES).toBe(20);
+    expect(() => screened({ result: "hit", matches: entries(21) })).toThrow(/^screening: /);
     expect(() => screened({ result: "hit", matches: [{ id: "x".repeat(201), score: 1 }] })).toThrow(
       /^screening: /,
     );
     expect(rowsOf()).toEqual([]);
-    expect(screened({ result: "hit", matches: entries(5) }).matches).toHaveLength(5);
+    expect(screened({ result: "hit", matches: entries(20) }).matches).toHaveLength(20);
     expect(
       screened({ result: "hit", matches: [{ id: "x".repeat(200), score: 1 }] }).matches,
     ).toHaveLength(1);
@@ -505,7 +537,7 @@ describe("the record and the reads", () => {
       confirmed.screeningId,
       open.screeningId,
     ]);
-    expect(repo.subjectState(at("0xa4"), NOW + 1, WEEK)).toBe("clear");
+    expect(repo.subjectState(at("0xa4"), "production", NOW + 1, WEEK)).toBe("clear");
     expect(repo.tenantHold(OTHER_TENANT)).toBe("none");
   });
 

@@ -120,10 +120,11 @@ function isDue(
 ): boolean {
   const ref = refOf(tenantId, subject);
   const period = periodOf(subject.kind);
-  if (isHeld(deps.repo.subjectState(ref, nowMs, deps.maxAgeMs[period]))) return false;
+  const state = deps.repo.subjectState(ref, deps.environment, nowMs, deps.maxAgeMs[period]);
+  if (isHeld(state)) return false;
   if (moment === "operator") return true;
   const freshMs = moment === "door" ? DOOR_FRESH_MS : deps.recheckMs[period];
-  return !isFresh(deps.repo.latestScreened(ref), nowMs, freshMs);
+  return !isFresh(deps.repo.latestScreened(ref, deps.environment), nowMs, freshMs);
 }
 
 /** The screener's answer and who gave it, or undefined when no verdict came. Never throws. */
@@ -253,9 +254,16 @@ export function assertScreeningClear(
   const asked = askedAtDoor.getStore() ?? NONE_ASKED;
   const pending = distinct(subjects).filter((s) => {
     const ref = refOf(tenantId, s);
-    const state = deps.repo.subjectState(ref, nowMs, deps.maxAgeMs[periodOf(s.kind)]);
+    // The verdicts of the checks' own deployment, as `ensureScreened` writes them.
+    const state = deps.repo.subjectState(
+      ref,
+      deps.environment,
+      nowMs,
+      deps.maxAgeMs[periodOf(s.kind)],
+    );
     if (state !== "clear") return true;
-    if (isFresh(deps.repo.latestScreened(ref), nowMs, DOOR_FRESH_MS)) return false;
+    if (isFresh(deps.repo.latestScreened(ref, deps.environment), nowMs, DOOR_FRESH_MS))
+      return false;
     // Older than a day: it passes only when this door has just asked about it.
     return !asked.has(askedId(tenantId, s));
   });

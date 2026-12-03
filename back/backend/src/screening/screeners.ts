@@ -8,11 +8,11 @@ import type { MatchOutcome, OpenSanctionsMatch } from "./openSanctionsMatch";
  *
  * - The OpenSanctions screeners are thin callers of one `OpenSanctionsMatch` each: the request,
  *   the error rules and the ops line are the client's. Each refuses a client that does not ask
- *   for `SCREENER_RESULT_LIMIT` results: one more than a hit keeps, so a sixth match makes the
- *   hit partial instead of going unseen while the five kept are carried as cleared. A name is
- *   sent as `{ name: [name] }`; an address as `{ publicKey: [address in lower case] }`. A blank
- *   name or an address that is not `0x` and 40 hex digits is an error and nothing is sent (the
- *   client's rule).
+ *   for `SCREENER_RESULT_LIMIT` results: one more than a hit keeps (`MAX_ENTRIES`), so one match
+ *   more makes the hit partial instead of going unseen while the entries kept are carried as
+ *   cleared. A name is sent as `{ name: [name] }`; an address as `{ publicKey: [address in lower
+ *   case] }`. A blank name or an address that is not `0x` and 40 hex digits is an error and
+ *   nothing is sent (the client's rule).
  * - The sandbox screeners call nobody, for a deployment that must show a hold without a key: a
  *   name containing `REVIEWTEST` (any case) is a hit on one invented entry, one containing
  *   `PENDINGTEST` (any case) is an error, an address ending in `0000dead` is a hit with no entry,

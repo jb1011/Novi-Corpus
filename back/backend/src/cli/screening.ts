@@ -416,6 +416,7 @@ export async function runScreening(
   const states = target.subjects.map((s) =>
     deps.repo.subjectState(
       { tenantId, kind: s.kind, key: subjectKey(s) },
+      deps.environment,
       nowMs,
       deps.maxAgeMs[periodOf(s.kind)],
     ),

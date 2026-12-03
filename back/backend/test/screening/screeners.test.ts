@@ -4,7 +4,7 @@
  *  1. the request: the person screen's URL, method, two headers and no other, no redirect
  *     followed; a company name is one `Company` query on `name`, a wallet one `CryptoWallet`
  *     query on `publicKey`, in lower case;
- *  2. the outcome: a hit carries its entries (id and score, at most five, an unusable entry left
+ *  2. the outcome: a hit carries its entries (id and score, at most twenty, an unusable entry left
  *     out), a clear carries none;
  *  3. what is an error and never a verdict, each with one ops line under the client's event:
  *     CRITICAL on a refused key, a warning otherwise, the status and nothing else;
@@ -36,10 +36,11 @@ const ADDRESS_LOWER = "0xabcdef0123456789abcdef0123456789abcdef01";
 
 /**
  * The request of the name and wallet screeners for the default settings, spelled out rather than
- * built, so the test pins it: six results, one more than a hit keeps, so a sixth match is seen.
+ * built, so the test pins it: twenty-one results, one more than a hit keeps, so a twenty-first
+ * match is seen.
  */
 const URL_DEFAULT =
-  "https://api.opensanctions.org/match/default?algorithm=logic-v2&threshold=0.8&limit=6";
+  "https://api.opensanctions.org/match/default?algorithm=logic-v2&threshold=0.8&limit=21";
 
 interface Recorded {
   url: string;
@@ -179,18 +180,18 @@ describe("the request", () => {
     });
   });
 
-  test("the name and wallet screeners ask for six results", async () => {
-    expect(SCREENER_RESULT_LIMIT).toBe(6);
+  test("the name and wallet screeners ask for twenty-one results", async () => {
+    expect(SCREENER_RESULT_LIMIT).toBe(21);
     const n = names([{ status: 200, body: answer([]) }]);
     await n.s.screenName({ schema: "Company", name: COMPANY });
     const w = wallets([{ status: 200, body: answer([]) }]);
     await w.s.screenWallet(ADDRESS);
     expect([n.calls[0]!.url, w.calls[0]!.url]).toEqual([URL_DEFAULT, URL_DEFAULT]);
-    expect(new URL(URL_DEFAULT).searchParams.get("limit")).toBe("6");
+    expect(new URL(URL_DEFAULT).searchParams.get("limit")).toBe("21");
   });
 
   test("a screener refuses a client that asks for any other number of results", () => {
-    for (const limit of [5, 7]) {
+    for (const limit of [5, 6, 20, 22]) {
       const { match } = client([], { limit });
       expect(match.limit).toBe(limit);
       expect(() => new OpenSanctionsNameScreener(match), String(limit)).toThrow();
@@ -311,84 +312,46 @@ describe("the outcome", () => {
     expect(opsLines()).toHaveLength(0);
   });
 
-  test("six matched results give a partial hit with the five highest", async () => {
-    const { s } = names([
-      {
-        status: 200,
-        body: answer([
-          result("NK-1", 0.99, true),
-          result("NK-2", 0.97, true),
-          result("NK-3", 0.95, true),
-          result("NK-4", 0.93, true),
-          result("NK-5", 0.91, true),
-          result("NK-6", 0.81, true),
-        ]),
-      },
-    ]);
+  /** `n` matched results, ids `NK-1` to `NK-n`, the scores falling from 0.99 by 0.005. */
+  const matchedResults = (n: number) =>
+    Array.from({ length: n }, (_, i) => result(`NK-${i + 1}`, 0.99 - i * 0.005, true));
+  const entriesOf = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({ id: `NK-${i + 1}`, score: 0.99 - i * 0.005 }));
+
+  test("twenty-one matched results give a partial hit with the twenty highest", async () => {
+    const { s } = names([{ status: 200, body: answer(matchedResults(21)) }]);
     expect(await s.screenName({ schema: "Company", name: COMPANY })).toEqual({
       verdict: "hit",
-      matches: [
-        { id: "NK-1", score: 0.99 },
-        { id: "NK-2", score: 0.97 },
-        { id: "NK-3", score: 0.95 },
-        { id: "NK-4", score: 0.93 },
-        { id: "NK-5", score: 0.91 },
-      ],
+      matches: entriesOf(20),
       partial: true,
     });
   });
 
-  test("seven matched results keep the five highest scores and the hit is partial", async () => {
-    const { s } = names([
-      {
-        status: 200,
-        body: answer([
-          result("NK-1", 0.81, true),
-          result("NK-2", 0.97, true),
-          result("NK-3", 0.85, true),
-          result("NK-4", 0.99, true),
-          result("NK-5", 0.8, true),
-          result("NK-6", 0.9, true),
-          result("NK-7", 0.88, true),
-        ]),
-      },
-    ]);
+  test("twenty-two matched results in any order keep the twenty highest scores and the hit is partial", async () => {
+    const shuffled = matchedResults(22).reverse();
+    const { s } = names([{ status: 200, body: answer(shuffled) }]);
     expect(await s.screenName({ schema: "Company", name: COMPANY })).toEqual({
       verdict: "hit",
-      matches: [
-        { id: "NK-4", score: 0.99 },
-        { id: "NK-2", score: 0.97 },
-        { id: "NK-6", score: 0.9 },
-        { id: "NK-7", score: 0.88 },
-        { id: "NK-3", score: 0.85 },
-      ],
+      matches: entriesOf(20),
       partial: true,
     });
   });
 
-  test("exactly five matched results give a complete hit, highest score first", async () => {
-    const { s } = names([
-      {
-        status: 200,
-        body: answer([
-          result("NK-1", 0.81, true),
-          result("NK-2", 0.97, true),
-          result("NK-3", 0.85, true),
-          result("NK-4", 0.99, true),
-          result("NK-5", 0.9, true),
-          result("NK-6", 0.4, false),
-        ]),
-      },
-    ]);
+  test("exactly twenty matched results give a complete hit, highest score first", async () => {
+    const results = [...matchedResults(20).reverse(), result("NK-21", 0.4, false)];
+    const { s } = names([{ status: 200, body: answer(results) }]);
     expect(await s.screenName({ schema: "Company", name: COMPANY })).toEqual({
       verdict: "hit",
-      matches: [
-        { id: "NK-4", score: 0.99 },
-        { id: "NK-2", score: 0.97 },
-        { id: "NK-5", score: 0.9 },
-        { id: "NK-3", score: 0.85 },
-        { id: "NK-1", score: 0.81 },
-      ],
+      matches: entriesOf(20),
+      partial: false,
+    });
+  });
+
+  test("twelve matched results give a complete hit of twelve entries", async () => {
+    const { s } = names([{ status: 200, body: answer(matchedResults(12)) }]);
+    expect(await s.screenName({ schema: "Company", name: COMPANY })).toEqual({
+      verdict: "hit",
+      matches: entriesOf(12),
       partial: false,
     });
   });

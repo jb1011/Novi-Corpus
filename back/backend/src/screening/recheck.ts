@@ -27,17 +27,20 @@ import type { ScreeningDeps } from "./wiring";
  *   agent's wallet as the registry names it now, and the pot while a declared note of it is the
  *   body's latest; and, while the account has one such company or body, the Guardian's wallet and,
  *   with the identity record, the Guardian's name of record (name only). A registry read that
- *   fails, or names of record that cannot be read, is counted and the rest is still returned. The
- *   accounts are those with a row of this deployment in the table (`tenants`, in lower case); the
- *   source tables keep them checksummed, so every read goes through `getAddress`.
+ *   fails, or names of record that cannot be read, is counted (`unread`) and the rest is still
+ *   returned; so is an account whose read throws. The accounts are those with a row of this
+ *   deployment in the table (`tenants`, in lower case); the source tables keep them checksummed,
+ *   so every read goes through `getAddress`.
  * - A run takes the subjects in use whose latest verdict is absent or not younger than their
  *   kind's period (`recheckMs`, names or wallets) and that are not held, the oldest first, at most
  *   `SCREENING_RECHECK_LIMIT`, and checks them at the moment `recheck`, account by account. It
  *   takes no new account once the scheduler's stop signal is set. One account's failure is
  *   counted, never thrown.
  * - Then it counts the subjects in use, not held, whose latest verdict is absent or older than
- *   their period plus a day (`stale`), by kind; above zero, one CRITICAL line, `screening_stale`,
- *   with the counts only.
+ *   their period plus a day (`stale`), by kind. With a subject stale or a read that failed
+ *   (`unread`), one CRITICAL line, `screening_stale`, with the counts only: a subject the run
+ *   could not read is a subject nobody checks. A run the stop signal ended counts nothing stale
+ *   and writes no such line: what it did not send is not late.
  *
  * One clock for a run: the scheduler's, which the subjects are selected by and their verdicts
  * written at. An ops line here carries counts only, never a name, an address or the account.
@@ -73,8 +76,13 @@ export type RecheckCounts = {
   screened: number;
   /** The new hits that hold. */
   hits: number;
-  /** The subjects that got no verdict, and the reads that failed. */
+  /**
+   * The subjects that got no verdict, and the reads that failed: an agent's wallet the registry
+   * did not give, a name of record that could not be read, an account that could not be read.
+   */
   errors: number;
+  /** The reads that failed, of those `errors` counts. Above zero, the `screening_stale` line. */
+  unread: number;
   stale: number;
   staleNames: number;
   staleWallets: number;
@@ -222,6 +230,7 @@ function notOlderThan(at: number | undefined, nowMs: number, ms: number): boolea
 function isHeld(screening: ScreeningDeps, u: InUse, nowMs: number): boolean {
   const state = screening.repo.subjectState(
     u.ref,
+    screening.environment,
     nowMs,
     screening.maxAgeMs[periodOf(u.subject.kind)],
   );
@@ -249,6 +258,7 @@ export async function recheckScreenings(
     screened: 0,
     hits: 0,
     errors: 0,
+    unread: 0,
     stale: 0,
     staleNames: 0,
     staleWallets: 0,
@@ -264,6 +274,7 @@ export async function recheckScreenings(
     try {
       const read = await subjectsInUse(deps, tenantId, nowMs);
       counts.errors += read.readErrors;
+      counts.unread += read.readErrors;
       for (const subject of read.subjects)
         inUse.push({
           tenantId,
@@ -271,14 +282,16 @@ export async function recheckScreenings(
           ref: { tenantId, kind: subject.kind, key: subjectKey(subject) },
         });
     } catch {
+      // The account could not be read: none of its subjects is checked this run.
       counts.errors += 1;
+      counts.unread += 1;
     }
   }
   counts.subjects = inUse.length;
 
   const due = inUse
     .filter((u) => !isHeld(screening, u, nowMs))
-    .map((u) => ({ ...u, at: repo.latestScreened(u.ref)?.at }))
+    .map((u) => ({ ...u, at: repo.latestScreened(u.ref, screening.environment)?.at }))
     .filter((u) => !youngerThan(u.at, nowMs, screening.recheckMs[periodOf(u.subject.kind)]))
     .sort((a, b) => oldestFirst(a.at, b.at))
     .slice(0, SCREENING_RECHECK_LIMIT);
@@ -301,23 +314,27 @@ export async function recheckScreenings(
     }
   }
 
+  // A stopped run sent only part of what was due: the rest is not late, and no line says it is.
+  if (signal?.aborted) return counts;
+
   // A held subject is not sent until an operator decides: its age says nothing of the provider.
   for (const u of inUse) {
     if (isHeld(screening, u, nowMs)) continue;
     const period = periodOf(u.subject.kind);
-    const at = repo.latestScreened(u.ref)?.at;
+    const at = repo.latestScreened(u.ref, screening.environment)?.at;
     if (notOlderThan(at, nowMs, screening.recheckMs[period] + DAY_MS)) continue;
     counts.stale += 1;
     if (period === "name") counts.staleNames += 1;
     else counts.staleWallets += 1;
   }
-  if (counts.stale > 0)
+  if (counts.stale > 0 || counts.unread > 0)
     opsLog("screening_stale", {
       level: "error",
       severity: "CRITICAL",
       count: counts.stale,
       nameCount: counts.staleNames,
       walletCount: counts.staleWallets,
+      unreadCount: counts.unread,
     });
   return counts;
 }

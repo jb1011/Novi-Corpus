@@ -14,16 +14,23 @@ import type Database from "better-sqlite3";
  * `identity_check` are a record only: they hold nobody, are never open, and are never a subject's
  * latest verdict (the identity record is where such a hit is decided).
  *
+ * A VERDICT COUNTS ONLY ON ITS OWN DEPLOYMENT. The reads of a subject's latest verdict take the
+ * deployment's environment, so a clear the sandbox's test screeners wrote is never a verdict on
+ * production (a database that ran with the test switch and then runs as production). The holds
+ * are read across every environment: a stray hold fails closed.
+ *
  * - A hit HOLDS while its latest decision is `confirmed` (whatever came after it), or while it is
- *   undecided, not carried, and the latest verdict of its subject.
+ *   undecided, not carried, and the latest verdict of its subject on its own environment (a
+ *   verdict of another environment never lifts it).
  * - `not_served`: a hit of the subject holds, confirmed. `under_review`: a hit of the subject
- *   holds, undecided. Otherwise the latest verdict counts: `pending` when there is none or it is
- *   older than the max age, else `clear`.
+ *   holds, undecided. Otherwise the latest verdict of the deployment's environment counts:
+ *   `pending` when there is none or it is older than the max age, else `clear`.
  *
  * THE CLEARANCE CARRIES. A new hit whose every entry id is among the entries of this subject's
  * hits whose latest decision is `cleared` is written with `carried_from`, the latest of those
  * decisions, and holds nobody. A hit with no entry id is never carried, and neither is a
- * `partial` hit (the provider matched an entry the client could not pass on, or more than five):
+ * `partial` hit (the provider matched an entry the client could not pass on, or more than
+ * `MAX_ENTRIES`):
  * an entry nobody has seen may be among those left out, so it holds like a new hit.
  */
 
@@ -117,17 +124,23 @@ export interface ScreeningRepository {
    */
   previewDecision(row: NewDecision): ScreeningRow;
   find(screeningId: number): ScreeningRow | undefined;
-  /** The subject's latest verdict, never an identity check's. */
-  latestScreened(ref: SubjectRef): ScreeningRow | undefined;
+  /** The subject's latest verdict on `environment`, never an identity check's. */
+  latestScreened(ref: SubjectRef, environment: ScreeningEnvironment): ScreeningRow | undefined;
   latestDecision(hitId: number): ScreeningRow | undefined;
   /** Every decision on a hit, oldest first: none on another row. */
   decisionsOf(hitId: number): ScreeningRow[];
   /**
-   * A verdict exactly `maxAgeMs` old is still clear; one older is pending. A `nowMs` or a
-   * `maxAgeMs` that is not a finite number reads pending (never a throw, never clear); a hold
-   * stands whatever the time given.
+   * The subject's state on the deployment `environment`: its holds of every environment, then its
+   * latest verdict on `environment`. A verdict exactly `maxAgeMs` old is still clear; one older is
+   * pending. A `nowMs` or a `maxAgeMs` that is not a finite number reads pending (never a throw,
+   * never clear); a hold stands whatever the time given.
    */
-  subjectState(ref: SubjectRef, nowMs: number, maxAgeMs: number): SubjectState;
+  subjectState(
+    ref: SubjectRef,
+    environment: ScreeningEnvironment,
+    nowMs: number,
+    maxAgeMs: number,
+  ): SubjectState;
   tenantHold(tenantId: string): TenantHold;
   /** The hits that hold, of every account, oldest first. */
   listOpen(): ScreeningRow[];
@@ -191,8 +204,11 @@ const MOMENTS: readonly ScreeningMoment[] = ["door", "recheck", "operator", "ide
 const PROVIDERS: readonly ScreeningProvider[] = ["opensanctions", "trm", "sandbox"];
 const ENVIRONMENTS: readonly ScreeningEnvironment[] = ["sandbox", "production"];
 
-/** A hit's entries, and each entry id's length: the match client keeps to both. */
-export const MAX_ENTRIES = 5;
+/**
+ * A hit's entries, and each entry id's length: the match client keeps to both. Twenty, so a common
+ * name's hit is usually whole, and a clearance of it carries; the table holds no check on it.
+ */
+export const MAX_ENTRIES = 20;
 export const MAX_ENTRY_ID_CODE_POINTS = 200;
 const MAX_KEY_CODE_POINTS = 80;
 const MAX_TEXT_CODE_POINTS = 300;
@@ -286,8 +302,9 @@ function decisionValuesOf(row: NewDecision) {
 }
 
 /**
- * The hits that hold, among the hits `where` selects (`h` is the hit): confirmed, or undecided,
- * not carried and the latest verdict of their subject. Identity checks are left out.
+ * The hits that hold, among the hits `where` selects (`h` is the hit), of every environment:
+ * confirmed, or undecided, not carried and the latest verdict of their subject on their own
+ * environment. Identity checks are left out.
  */
 function holdingHitsSql(where: string): string {
   return `
@@ -305,6 +322,7 @@ function holdingHitsSql(where: string): string {
                                  WHERE s.tenant_id = hits.tenant_id
                                    AND s.subject_kind = hits.subject_kind
                                    AND s.subject_key = hits.subject_key
+                                   AND s.environment = hits.environment
                                    AND s.act = 'screened' AND s.moment <> 'identity_check'
                                  ORDER BY s.screening_id DESC LIMIT 1))
      ORDER BY screening_id`;
@@ -333,7 +351,8 @@ export class SqliteScreeningRepository implements ScreeningRepository {
       find: db.prepare("SELECT * FROM screenings WHERE screening_id = ?"),
       latestScreened: db.prepare(
         `SELECT * FROM screenings s
-          WHERE ${subjectWhere("s")} AND s.act = 'screened' AND s.moment <> 'identity_check'
+          WHERE ${subjectWhere("s")} AND s.environment = @environment
+            AND s.act = 'screened' AND s.moment <> 'identity_check'
           ORDER BY s.screening_id DESC LIMIT 1`,
       ),
       latestDecision: db.prepare(
@@ -456,8 +475,11 @@ export class SqliteScreeningRepository implements ScreeningRepository {
     return r ? toScreening(r) : undefined;
   }
 
-  latestScreened(ref: SubjectRef): ScreeningRow | undefined {
-    const r = this.stmts.latestScreened.get(subjectOf(ref)) as Row | undefined;
+  latestScreened(ref: SubjectRef, environment: ScreeningEnvironment): ScreeningRow | undefined {
+    const r = this.stmts.latestScreened.get({
+      ...subjectOf(ref),
+      environment: oneOf("environment", environment, ENVIRONMENTS),
+    }) as Row | undefined;
     return r ? toScreening(r) : undefined;
   }
 
@@ -470,11 +492,21 @@ export class SqliteScreeningRepository implements ScreeningRepository {
     return (this.stmts.decisionsOf.all(hitId) as Row[]).map(toScreening);
   }
 
-  subjectState(ref: SubjectRef, nowMs: number, maxAgeMs: number): SubjectState {
+  subjectState(
+    ref: SubjectRef,
+    environment: ScreeningEnvironment,
+    nowMs: number,
+    maxAgeMs: number,
+  ): SubjectState {
     const subject = subjectOf(ref);
+    const env = oneOf("environment", environment, ENVIRONMENTS);
+    // The holds of every environment: a stray hold fails closed.
     const hold = holdOf(this.stmts.holdingOfSubject.all(subject) as HoldingRow[]);
     if (hold !== "none") return hold;
-    const latest = this.stmts.latestScreened.get(subject) as Row | undefined;
+    // The latest verdict of this deployment only: another environment's is no verdict here.
+    const latest = this.stmts.latestScreened.get({ ...subject, environment: env }) as
+      | Row
+      | undefined;
     // Written the closed way round: clear only when every term is shown true, so a time or an age
     // that is not a finite number (NaN, an infinity, a missing setting) reads pending, never clear.
     const young =

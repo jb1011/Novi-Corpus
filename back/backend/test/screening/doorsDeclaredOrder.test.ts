@@ -406,11 +406,10 @@ describe("the order", () => {
     );
     expect(view.state).toBe("draft");
     expect(fake.names.calls).toBe(2);
-    const latest = screening.repo.latestScreened({
-      tenantId: T,
-      kind: "company_name",
-      key: subjectKey(companyName(TYPED.companyName)),
-    });
+    const latest = screening.repo.latestScreened(
+      { tenantId: T, kind: "company_name", key: subjectKey(companyName(TYPED.companyName)) },
+      "production",
+    );
     expect(latest).toMatchObject({ moment: "door", result: "clear", at: clock.now });
   });
 });

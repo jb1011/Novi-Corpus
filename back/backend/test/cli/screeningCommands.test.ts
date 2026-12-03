@@ -596,7 +596,9 @@ describe("screening:run", () => {
       errors: 0,
       state: "clear",
     });
-    expect(repo.latestScreened({ tenantId: T, kind: "wallet", key: WALLET })).toMatchObject({
+    expect(
+      repo.latestScreened({ tenantId: T, kind: "wallet", key: WALLET }, "sandbox"),
+    ).toMatchObject({
       moment: "operator",
       provider: "sandbox",
       result: "clear",

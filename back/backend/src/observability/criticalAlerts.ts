@@ -46,6 +46,7 @@ export const FORWARDED_FIELDS = [
   "count",
   "nameCount",
   "walletCount",
+  "unreadCount",
 ] as const;
 /** The lines whose `name` is the job's name, and so may leave. */
 const NAMED_JOB_LINES: ReadonlySet<string> = new Set(["job_failed", "job_skipped"]);

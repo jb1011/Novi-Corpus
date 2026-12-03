@@ -139,7 +139,7 @@ describe("the screeners each deployment builds", () => {
     expect(deps.wallets?.scope).toBe("default/logic-v2/0.8");
   });
 
-  test("production's two screeners are two clients: each asks for six results and writes its own error line", async () => {
+  test("production's two screeners are two clients: each asks for twenty-one results and writes its own error line", async () => {
     const urls: string[] = [];
     const keys: string[] = [];
     vi.stubGlobal(

@@ -258,11 +258,10 @@ const keysOf = (subjects: readonly Subject[]): string[] =>
   subjects.map((x) => `${x.kind}:${subjectKey(x)}`).sort();
 
 const latestOf = (tenant: string, subject: Subject) =>
-  deps.screening.repo.latestScreened({
-    tenantId: tenant,
-    kind: subject.kind,
-    key: subjectKey(subject),
-  });
+  deps.screening.repo.latestScreened(
+    { tenantId: tenant, kind: subject.kind, key: subjectKey(subject) },
+    "production",
+  );
 
 /**
  * The account T in use: its company behind a linked body whose owner is OWNER, whose agent the
@@ -329,6 +328,7 @@ describe("the subjects in use", () => {
       screened: 0,
       hits: 0,
       errors: 0,
+      unread: 0,
       stale: 0,
       staleNames: 0,
       staleWallets: 0,
@@ -402,7 +402,10 @@ describe("recheckScreenings", () => {
 
     expect(fake.wallets.queries).toEqual([NEW_WALLET.toLowerCase()]);
     expect(
-      deps.screening.repo.latestScreened({ tenantId: T, kind: "wallet", key: NEW_WALLET })?.moment,
+      deps.screening.repo.latestScreened(
+        { tenantId: T, kind: "wallet", key: NEW_WALLET },
+        "production",
+      )?.moment,
     ).toBe("recheck");
   });
 
@@ -475,6 +478,62 @@ describe("recheckScreenings", () => {
     expect(opsLines("screening_hit")).toEqual([]);
   });
 
+  test("a cleared hit of twelve entries comes back the same after its period and holds nobody", async () => {
+    // The match API itself, over a fake fetch that answers twelve matched results each time.
+    const twelve = Array.from({ length: 12 }, (_, i) => ({
+      id: `NK-invented-${i + 1}`,
+      score: 0.95 - i * 0.01,
+      match: true,
+    }));
+    const fetchFake = (async () =>
+      new Response(
+        JSON.stringify({
+          responses: { q: { status: 200, results: twelve, total: { value: 12 } } },
+        }),
+        { status: 200 },
+      )) as typeof fetch;
+    deps.screening.names = new OpenSanctionsNameScreener(
+      new OpenSanctionsMatch({
+        apiKey: toSecret("osk_fixture_not_a_key"),
+        dataset: "default",
+        threshold: 0.8,
+        limit: SCREENER_RESULT_LIMIT,
+        errorEvent: "name_screen_error",
+        fetch: fetchFake,
+      }),
+    );
+    const subjects = accountInUse();
+    for (const subject of subjects)
+      if (subject.kind === "wallet") verdict(T, subject, NOW + 31 * DAY);
+    // The first check holds the account on twelve entries; the operator clears it.
+    const first = await recheckScreenings(deps, NOW);
+    expect(first.hits).toBe(1);
+    const hit = latestOf(T, companyName(COMPANY_NAME));
+    expect(hit).toMatchObject({ result: "hit", partial: false, carriedFrom: null });
+    expect(hit?.matches).toHaveLength(12);
+    deps.screening.repo.appendDecision({
+      decides: hit?.screeningId as number,
+      result: "cleared",
+      reasonCode: "not_the_listed_party",
+      reason: "another country, another year",
+      operator: "ops.example",
+      operatorOsUser: "ops",
+      at: NOW,
+    });
+
+    const later = await recheckScreenings(deps, NOW + 31 * DAY);
+
+    expect(later).toMatchObject({ screened: 1, hits: 0, errors: 0 });
+    expect(latestOf(T, companyName(COMPANY_NAME))).toMatchObject({
+      result: "hit",
+      moment: "recheck",
+      partial: false,
+      carriedFrom: expect.any(Number),
+    });
+    expect(tenantHoldOf(deps.screening, "production", T)).toBe("none");
+    expect(opsLines("screening_hit")).toHaveLength(1);
+  });
+
   test("the provider is down: nothing is cleared, and the stale line counts each kind", async () => {
     const subjects = accountInUse({ pot: true });
     for (const subject of subjects) verdict(T, subject, NOW);
@@ -495,6 +554,7 @@ describe("recheckScreenings", () => {
         count: 4,
         nameCount: 0,
         walletCount: 4,
+        unreadCount: 0,
       },
     ]);
 
@@ -510,6 +570,31 @@ describe("recheckScreenings", () => {
     expect(deps.screening.repo.list({ limit: 100 })).toHaveLength(rows);
   });
 
+  test("a sandbox clear is no verdict on production: the re-check takes the subject as never checked", async () => {
+    company(T, COMPANY_NAME);
+    verdict(T, wallet(T), NOW - 2 * HOUR);
+    // The name's only verdict is a sandbox clear of an hour ago: production has none.
+    deps.screening.repo.appendScreened({
+      tenantId: T,
+      kind: "company_name",
+      key: subjectKey(companyName(COMPANY_NAME)),
+      moment: "door",
+      provider: "sandbox",
+      providerScope: null,
+      result: "clear",
+      matches: [],
+      partial: false,
+      environment: "sandbox",
+      at: NOW - HOUR,
+    });
+    fake.names.next = "error";
+
+    const run = await recheckScreenings(deps, NOW);
+
+    expect(fake.names.queries).toEqual([{ schema: "Company", name: COMPANY_NAME }]);
+    expect(run).toMatchObject({ subjects: 2, screened: 0, errors: 1, stale: 1, staleNames: 1 });
+  });
+
   test("a registry read that fails is counted and the other subjects are still checked", async () => {
     accountInUse();
     verdict(T, wallet(T), NOW - 2 * DAY);
@@ -518,10 +603,54 @@ describe("recheckScreenings", () => {
     const run = await recheckScreenings(deps, NOW);
 
     // The account's wallet, the owner's and the name: the agent's wallet could not be read.
-    expect(run).toMatchObject({ subjects: 3, screened: 3, errors: 1 });
+    expect(run).toMatchObject({ subjects: 3, screened: 3, errors: 1, unread: 1 });
     expect(latestOf(T, wallet(T))).toMatchObject({ moment: "recheck", at: NOW });
     expect(latestOf(T, wallet(OWNER))?.moment).toBe("recheck");
     expect(latestOf(T, companyName(COMPANY_NAME))?.moment).toBe("recheck");
+  });
+
+  test("a registry read that fails writes one CRITICAL line with the unread count, even when nothing is stale", async () => {
+    for (const subject of accountInUse()) verdict(T, subject, NOW - 2 * HOUR);
+    registry.fail = true;
+
+    const run = await recheckScreenings(deps, NOW);
+
+    expect(run).toMatchObject({ subjects: 3, screened: 0, errors: 1, unread: 1, stale: 0 });
+    expect(opsLines("screening_stale")).toEqual([
+      {
+        opslog: "screening_stale",
+        at: expect.any(String),
+        level: "error",
+        severity: "CRITICAL",
+        count: 0,
+        nameCount: 0,
+        walletCount: 0,
+        unreadCount: 1,
+      },
+    ]);
+  });
+
+  test("an account whose read throws counts its read as unread, and the other accounts are still checked", async () => {
+    company(T, COMPANY_NAME);
+    company(T2, COMPANY_NAME_B);
+    verdict(T, wallet(T), NOW - 2 * HOUR);
+    verdict(T2, wallet(T2), NOW - 2 * DAY);
+    const listByTenant = s.companies.listByTenant.bind(s.companies);
+    deps.companies = {
+      listByTenant: (tenant: string) => {
+        if (tenant.toLowerCase() === T.toLowerCase()) throw new Error("the table is busy");
+        return listByTenant(tenant);
+      },
+    };
+
+    const run = await recheckScreenings(deps, NOW);
+
+    expect(run).toMatchObject({ subjects: 2, errors: 1, unread: 1 });
+    expect(latestOf(T2, wallet(T2))).toMatchObject({ moment: "recheck", at: NOW });
+    expect(opsLines("screening_stale")).toEqual([
+      expect.objectContaining({ severity: "CRITICAL", unreadCount: 1 }),
+    ]);
+    expect(JSON.stringify(written())).not.toContain("busy");
   });
 
   test("at most 500 subjects a run, the oldest first", async () => {
@@ -553,11 +682,13 @@ describe("recheckScreenings", () => {
 
     const run = await recheckScreenings(deps, NOW, stop.signal);
 
-    expect(run).toMatchObject({ subjects: 4, screened: 2 });
+    expect(run).toMatchObject({ subjects: 4, screened: 2, stale: 0 });
     expect(fake.wallets.queries).toEqual([T.toLowerCase()]);
     expect(fake.names.queries).toEqual([{ schema: "Company", name: COMPANY_NAME }]);
     expect(latestOf(T2, wallet(T2))?.moment).toBe("door");
     expect(latestOf(T2, companyName(COMPANY_NAME_B))?.moment).toBe("door");
+    // T2's name, 35 days old, was not sent because the run stopped: no stale line says otherwise.
+    expect(opsLines("screening_stale")).toEqual([]);
   });
 
   test("the Guardian's name is checked again by name only, and no line carries it", async () => {
