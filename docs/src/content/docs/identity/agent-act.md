@@ -352,6 +352,8 @@ When the grant's counterparties line reads `active_legal_body`, the document nam
 
 When the record cannot read the chain for that legal body just now, its answer carries `statement: null`, which does not read active: the reference check answers FAILS (`counterparty_not_active`), and the script stops with exit 3, as it does for the agent's own lookup. A check made again later may pass.
 
+The script reads that lookup whenever the document names a legal body for the counterparty, whatever the grant's counterparties line reads: under `anyone` too, its answer can stop the script with exit 3, or with `statement_not_verified`.
+
 ### The script
 
 In Novi Corpus's public repository, from `back/backend`:
@@ -369,7 +371,7 @@ npm run act:check -- --act <file> --record-base <url> --attestor <address> [--rp
 | `--content <file>` | The bytes of what the act is about. |
 | `--now <unix seconds>` | The checker's clock, in place of the system's, for the statements and the act alike. |
 
-It reads, on the base you pin only: the lookup by agent; the Charter's text when the document names a Guardian Wallet; the lookup by address of the counterparty's legal body when the document names one. It follows no redirect, and it reads nothing for a document refused by checks 1 to 7. It verifies each statement with `verifyPublicStatement` against the attestor you pin, for the chain the statement names: compare the chain on the first line of the output with the chain you expect. Then it runs the reference check, and prints the document, the result, who signed and how, what the grant says, `This is a test record.` for a statement whose `environment` is `sandbox`, and what the check does not tell. For the worked example below, signed by its Agent Key, run with `--content` against a record that shows it:
+It reads, on the base you pin only: the lookup by agent; the Charter's text when the document names a Guardian Wallet; the lookup by address of the counterparty's legal body when the document names one. It follows no redirect, and it reads nothing for a document refused by checks 1 to 7. It verifies the agent's statement with `verifyPublicStatement` against the attestor you pin, for the chain that statement names, and the counterparty's statement against the same attestor for that same chain, so the counterparty's statement must name it too: compare the chain on the first line of the output with the chain you expect. Then it runs the reference check, and prints the document, the result, who signed and how, what the grant says, `This is a test record.` for a statement whose `environment` is `sandbox`, and what the check does not tell. For the worked example below, signed by its Agent Key, run with `--content` within the example's hour (before 19:00 UTC on 7 October 2026), against a record that shows it with a statement valid then:
 
 ```text
 Agent 42, legal body 0x00000000000000000000000000000000000B0d1E, chain 5042002
@@ -388,6 +390,8 @@ What this check does not tell:
 - The amount per thirty days: this record keeps no list of an agent's acts, so the acts of the last thirty days cannot be added up.
 ```
 
+Run after that hour, the same act answers `FAILS (time_passed)`.
+
 A statement that does not verify, the agent's or the counterparty's, is the script's own refusal, `statement_not_verified`. It prints what the document states, the refusal and its sentence, and nothing more:
 
 ```text
@@ -405,7 +409,7 @@ The record's statement is not signed by the attestor given, or is not valid now.
 | 2 | The check cannot tell. |
 | 3 | The record or the node could not be read, or the command is not well formed. Why is written on standard error. |
 
-A contract account whose signature check fails without a revert (out of gas, an invalid opcode) is a node that could not be read: exit 3, never a refusal and never an acceptance.
+A contract account whose signature check fails at the node without a revert, an invalid opcode for example, is a node that could not be read: exit 3. How a node words running out of gas varies, and some wordings read as a revert, which refuses. Neither is ever read as an acceptance.
 
 ### The reference check
 

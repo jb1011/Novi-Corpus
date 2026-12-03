@@ -331,7 +331,8 @@ Its address is `<PUBLIC_API_URL, else METADATA_BASE_URL>/legal-bodies/act-form/1
 `charter` block of both lookups names it as `actForm.url`, beside `actForm.record` (the agent's lookup by agent, what an
 act names as its `record`) and `guardianWallet`. Any other number after `/act-form/` answers 404
 `{"error":"not_found","message":"This record publishes no form under that number."}`, `no-store`;
-`/legal-bodies/act-form` alone is the lookup by address's own 400.
+`/legal-bodies/act-form` alone is the lookup by address's own 400 where that lookup is mounted (a resolver is wired),
+and a 404 where it is not.
 
 ```bash
 curl -s https://api.novicorpus.com/legal-bodies/act-form/1 | jq -r '.form, .words.version, .maxSignWindowSeconds'
@@ -358,15 +359,17 @@ npm run act:check -- --act act.json --record-base https://api.novicorpus.com --a
 `--record-base` and `--attestor` are the two pins: the attestor is the address `attestation_key_loaded` logs at boot,
 the address in the ENS record `com.novicorpus.attestor`. The script reads the lookup by agent on the base (never the
 act's own `record`), the Charter text door when the act names a Guardian Wallet, and the lookup by address of the
-counterparty's legal body when the act names one, with no redirect; verifies each statement against the attestor, for
-the chain the statement names (compare it with the chain on the first line of the output); runs `checkAgentAct`; and
-prints the result. Exit codes: 0 passes; 1 fails, `statement_not_verified` included (a statement that does not verify
-against the attestor given: the output stops after its sentence); 2 cannot tell; 3 the record or the node could not be
-read, or the command is not well formed, with why on standard error. Exit 3 covers a lookup that answers 503, a lookup
-that could not read the chain (`statement: null` beside `legalBody: true`, the counterparty's included: ask again
-later), and a contract account whose signature check fails without a revert (out of gas, an invalid opcode). `--rpc`
-is never printed: a node's address may hold a key. Each read is an ordinary public request, counted against the
-lookups' rate limits like any other.
+counterparty's legal body whenever the act names one, whatever the grant's counterparties line reads, with no
+redirect; verifies the agent's statement against the attestor for the chain that statement names, and the
+counterparty's against the same attestor for that same chain (compare it with the chain on the first line of the
+output); runs `checkAgentAct`; and prints the result. Exit codes: 0 passes; 1 fails, `statement_not_verified` included
+(a statement that does not verify against the attestor given: the output stops after its sentence); 2 cannot tell; 3
+the record or the node could not be read, or the command is not well formed, with why on standard error. Exit 3 covers
+a lookup that answers 503, a lookup that could not read the chain (`statement: null` beside `legalBody: true`, the
+counterparty's included: ask again later), and a contract account whose signature check fails at the node without a
+revert, an invalid opcode for example (how a node words running out of gas varies, and some wordings read as a revert,
+which refuses; neither is ever read as an acceptance). `--rpc` is never printed: a node's address may hold a key. Each
+read is an ordinary public request, counted against the lookups' rate limits like any other.
 
 ## The seller policy
 
