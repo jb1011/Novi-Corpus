@@ -1416,17 +1416,27 @@ describe("legal bodies", () => {
       faults?: Map<string, BodyCodeFault>;
       unrecorded?: Set<string>;
       failing?: Set<string>;
+      /** The heads answered in turn, the last one kept; 1010 by default. */
+      heads?: bigint[];
     }) {
       const checked: string[] = [];
       const listed: string[] = [];
+      const atBlocks: bigint[] = [];
+      let headReads = 0;
       const reader: BodyCodeReader = {
-        head: async () => 1010n,
+        head: async () => {
+          headReads++;
+          return (
+            (world.heads && world.heads.length > 1 ? world.heads.shift() : world.heads?.[0]) ??
+            1010n
+          );
+        },
         listsVersions: async (factory) => {
           listed.push(factory.toLowerCase());
           return world.lists ?? true;
         },
         check: async (_factory, body, blockNumber) => {
-          expect(blockNumber).toBe(1010n);
+          atBlocks.push(blockNumber);
           const key = body.toLowerCase();
           checked.push(key);
           if (world.failing?.has(key)) throw new Error("rpc unavailable");
@@ -1437,7 +1447,7 @@ describe("legal bodies", () => {
             : { kind: "ok" };
         },
       };
-      return { reader, checked, listed };
+      return { reader, checked, listed, atBlocks, headReads: () => headReads };
     }
 
     function codeWatcher(p: {
@@ -1541,6 +1551,74 @@ describe("legal bodies", () => {
         recorded: [RECORDED],
       }).monitor.tick();
       expect(fixed.checked).toEqual([]);
+      expect(pages(store)).toEqual([]);
+    });
+
+    test("a body seen created above the head the reader reports is not read there; it is checked first at the next tick, and pages", async () => {
+      const store = SqliteMonitorStore.open(":memory:");
+      const fake = fakeReader({
+        heads: [1010n, 1012n],
+        faults: new Map([[NEW_BODY.toLowerCase(), fault(`0x${"aa".repeat(32)}`)]]),
+      });
+      const { monitor } = codeWatcher({
+        rpc: rpcStub({ head: 1012n, logsFor: chain([created(ADDR.legalBodyFactory, 1011n)]) }),
+        store,
+        reader: fake.reader,
+      });
+      await monitor.tick();
+      expect(fake.checked).not.toContain(NEW_BODY.toLowerCase());
+      expect(pages(store)).toEqual([]);
+      await monitor.tick();
+      expect(fake.checked[0]).toBe(NEW_BODY.toLowerCase());
+      expect(fake.atBlocks[0]).toBe(1012n);
+      expect(pages(store)).toHaveLength(1);
+    });
+
+    test("a scan that throws still lets the bodies' code be checked, and its error still surfaces", async () => {
+      const store = SqliteMonitorStore.open(":memory:");
+      const fake = fakeReader({});
+      const { monitor } = codeWatcher({
+        rpc: rpcStub({ head: 1010n }),
+        store,
+        reader: fake.reader,
+        recorded: [RECORDED],
+      });
+      vi.spyOn(store, "setCursor").mockImplementation(() => {
+        throw new Error("disk I/O error");
+      });
+      await expect(monitor.tick()).rejects.toThrow("disk I/O error");
+      expect(fake.checked).toEqual([ADDR.body.toLowerCase()]);
+    });
+
+    test("a box whose factory creates fixed copies reads one versionCount() a tick, and never the head", async () => {
+      const store = SqliteMonitorStore.open(":memory:");
+      const fake = fakeReader({ lists: false });
+      const { monitor } = codeWatcher({
+        rpc: rpcStub({ head: 1010n }),
+        store,
+        reader: fake.reader,
+        recorded: [RECORDED, { ...RECORDED, address: NEW_BODY, agentId: "4243" }],
+      });
+      await monitor.tick();
+      await monitor.tick();
+      expect(fake.listed).toHaveLength(2);
+      expect(fake.headReads()).toBe(0);
+      expect(fake.checked).toEqual([]);
+    });
+
+    test("four bodies whose reads keep failing do not stop the rotation over the others", async () => {
+      const store = SqliteMonitorStore.open(":memory:");
+      const bodies = placeholderAddresses(8, "c0");
+      const failing = new Set(bodies.slice(0, 4).map((b) => b.toLowerCase()));
+      const fake = fakeReader({ failing });
+      const { monitor } = codeWatcher({
+        rpc: rpcStub({ head: 1010n }),
+        store,
+        reader: fake.reader,
+        recorded: bodies.map((address, i) => ({ ...RECORDED, address, agentId: `${i + 1}` })),
+      });
+      for (let i = 0; i < 6; i++) await monitor.tick();
+      expect(new Set(fake.checked)).toEqual(new Set(bodies.map((b) => b.toLowerCase())));
       expect(pages(store)).toEqual([]);
     });
 

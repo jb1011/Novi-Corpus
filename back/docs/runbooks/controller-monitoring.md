@@ -383,9 +383,12 @@ it: every request about the body answers `unknown`, it is not on the `/transpare
 API logs `legal_body_code_mismatch` at most once an hour. The alert's `detail` says which check
 failed, at which block, what was seen and what the factory records (`version`, `recorded`).
 
-1. Read the body yourself at the alert's `block`: `cast code <body>` and
+1. Read the body yourself at the alert's `block`, with `--block <block>` on each command:
+   `cast code <body>` and
    `cast storage <body> 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc`, and
-   the factory's `versionOf(body)` and `versionInfo(version)`.
+   the factory's `versionOf(body)` and `versionInfo(version)`. For `check: "runtime"` the alert's
+   `seen` is the keccak256 of the code: compare it with `cast keccak $(cast code <body> --block
+   <block>)`. For `check: "implementation"`, `seen` is the slot's word itself.
 2. `check: "runtime"`: the body is not the standard proxy. If every new body of a factory pages
    this way, the factory was built with another proxy than the one the backend pins
    (`STANDARD_PROXY_RUNTIMES` in `back/backend/src/adapters/arc/legalBodyProxyCode.ts`): stop
@@ -395,7 +398,12 @@ failed, at which block, what was seen and what the factory records (`version`, `
    list before anything else.
 
 A read that fails pages nothing: the monitor logs `monitor_body_code_read_failed` and checks that
-body first at the next tick. Lasting lines of it mean the RPC is the problem, not the body.
+body again at the next tick. Lasting lines of it mean the RPC is the problem, not the body.
+
+The page is sent once per body and wrong code seen: the alert is recorded first, then posted. If the
+post fails (`webhook_failed` or `webhook_rejected` in the monitor's log), the alert stays in
+`monitor.db` and in its `monitor_alert` line, and is not posted again. After any webhook outage,
+read the `alerts` table for this rule.
 
 ### `controller_relayed`, `treasury_policy_updated`, `treasury_policy_update_vetoed`, `legal_veto_lifted` (INFO)
 

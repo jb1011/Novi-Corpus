@@ -856,6 +856,8 @@ export class LegalBodyChain {
       bodies.map((body) => ({ ...factory, functionName: "versionOf", args: [body] })),
       blockNumber,
     )) as readonly bigint[];
+    // Unreachable for the rows `/transparency` lists: a listed row passed `not_ours`, and the factory
+    // records a body's creator and its version in the one transaction that creates it.
     versions.forEach((version, i) => {
       if (version === 0n)
         throw new Error(

@@ -143,6 +143,27 @@ describe("BodyCodeLine", () => {
     expect(line.take([], 4)).toEqual([]);
   });
 
+  test("while anything is watched, one place stays for the turn: bodies that keep coming back cannot stop it", () => {
+    const line = new BodyCodeLine();
+    const failing = ["0x1", "0x2", "0x3", "0x4"];
+    const watched = ["0xa", "0xb", "0xc"];
+    const reached = new Set<string>();
+    for (let tick = 0; tick < 3; tick++) {
+      for (const b of failing) line.push(b);
+      const taken = line.take(watched, 4);
+      expect(taken).toHaveLength(4);
+      for (const b of taken) if (watched.includes(b)) reached.add(b);
+    }
+    expect([...reached].sort()).toEqual(watched);
+  });
+
+  test("the turn goes on after the last body it reached, whatever the watch set gained or lost", () => {
+    const line = new BodyCodeLine();
+    expect(line.take(["0xa", "0xb", "0xc", "0xd"], 2)).toEqual(["0xa", "0xb"]);
+    // 0xa left, 0xbb joined after 0xb: the turn goes on at 0xbb, then 0xc.
+    expect(line.take(["0xb", "0xbb", "0xc", "0xd"], 2)).toEqual(["0xbb", "0xc"]);
+  });
+
   test("a pushed body met again in the turn is taken once", () => {
     const line = new BodyCodeLine();
     line.push("0xc");

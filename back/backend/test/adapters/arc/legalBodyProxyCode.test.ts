@@ -133,6 +133,12 @@ describe("bodyCodeFault, the rule the statement and the monitor share", () => {
     });
   });
 
+  test("a slot's word is seen as 32 bytes: a short zero and the full zero word are one value", () => {
+    const full = `0x${"0".repeat(64)}` as Hex;
+    expect(bodyCodeFault(REAL_RUNTIME, "0x0", IMPL)?.seen).toBe(full);
+    expect(bodyCodeFault(REAL_RUNTIME, full, IMPL)?.seen).toBe(full);
+  });
+
   test("two different wrong codes are seen differently, so a change pages again", () => {
     const a = bodyCodeFault(MINIMAL_PROXY, undefined, IMPL);
     const b = bodyCodeFault(REAL_RUNTIME.replace("fdfea264", "fd00a264") as Hex, undefined, IMPL);

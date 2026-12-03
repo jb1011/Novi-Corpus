@@ -93,7 +93,14 @@ export function bodyCodeFault(
   if (inSlot === undefined || !isAddressEqual(inSlot, recorded))
     return {
       check: "implementation",
-      seen: slot === undefined ? "0x" : (slot.toLowerCase() as Hex),
+      seen: slot === undefined ? "0x" : wordOf(slot),
     };
   return undefined;
+}
+
+/** A slot's word as 32 lower-case bytes, so a node's `0x0` and the full zero word are one value.
+ *  A word that is not hex, or is longer than 32 bytes, is kept as read. */
+function wordOf(slot: Hex): Hex {
+  const word = slot.toLowerCase();
+  return /^0x[0-9a-f]{0,64}$/.test(word) ? `0x${word.slice(2).padStart(64, "0")}` : (word as Hex);
 }

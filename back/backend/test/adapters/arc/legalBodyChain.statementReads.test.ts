@@ -834,8 +834,9 @@ describe("StatementChainPort", () => {
       "readStatementSnapshot",
       "codeKind",
       "bodyCode",
+      "bodyCodeFaults",
     ];
-    expect(statementOnly).toHaveLength(3);
+    expect(statementOnly).toHaveLength(4);
   });
 });
 

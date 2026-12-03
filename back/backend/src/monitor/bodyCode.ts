@@ -101,7 +101,9 @@ export function publicBodyCodeReader(client: ReaderClient): BodyCodeReader {
  */
 export class BodyCodeLine {
   private readonly pushed: string[] = [];
-  private turn = 0;
+  /** The last watched body the turn reached, so the turn goes on after it whatever the watch set
+   *  gained or lost meanwhile. */
+  private lastTurn: string | undefined;
 
   /** `body` (any case) goes to the end of the pushed bodies, once. */
   push(body: string): void {
@@ -109,17 +111,26 @@ export class BodyCodeLine {
     if (!this.pushed.includes(key)) this.pushed.push(key);
   }
 
-  /** At most `n` distinct bodies: the pushed ones first, then the next of `watched` in turn. */
+  /**
+   * At most `n` distinct bodies: the pushed ones first, then the watched ones in turn, in address
+   * order, from the first after the last one the turn reached. While anything is watched, one
+   * place is kept for the turn: bodies whose reads keep failing, and so keep coming back, cannot
+   * stop it.
+   */
   take(watched: readonly string[], n: number): string[] {
+    const sorted = [...new Set(watched.map((a) => a.toLowerCase()))].sort();
     const taken: string[] = [];
-    while (taken.length < n && this.pushed.length > 0) {
+    const pushedRoom = sorted.length > 0 ? n - 1 : n;
+    while (taken.length < pushedRoom && this.pushed.length > 0) {
       const body = this.pushed.shift() as string;
       if (!taken.includes(body)) taken.push(body);
     }
-    const turns = Math.min(watched.length, n - taken.length);
-    for (let i = 0; i < turns && watched.length > 0; i++) {
-      const body = (watched[this.turn % watched.length] as string).toLowerCase();
-      this.turn = (this.turn + 1) % watched.length;
+    const last = this.lastTurn;
+    const after = last === undefined ? 0 : sorted.findIndex((a) => a > last);
+    const start = after === -1 ? 0 : after;
+    for (let i = 0; i < sorted.length && taken.length < n; i++) {
+      const body = sorted[(start + i) % sorted.length] as string;
+      this.lastTurn = body;
       if (!taken.includes(body)) taken.push(body);
     }
     return taken;
