@@ -54,6 +54,7 @@ import {
   legalTextsWithStatus,
   openLegalBodyStores,
 } from "../helpers/legalBodyFixtures";
+import { clearScreening, clearedAtDoor, formedCreateSubjects } from "../helpers/screeningFixtures";
 
 /** The pair both doors serve, each of its two texts approved, so production can offer the door. */
 const APPROVED = legalTextsWithStatus({ agreement: "approved", declaration: "approved" });
@@ -123,8 +124,8 @@ function sandboxDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
 }
 
 /** A production deployment with every gate of the formed door passing (World, the identity
- *  record, the approved agreement, invites required) and a total cap of two. No payment unless a
- *  test passes it: each company then lands `ready`. */
+ *  record, the approved agreement, invites required, the door checks always clear) and a total cap
+ *  of two. No payment unless a test passes it: each company then lands `ready`. */
 function prodDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
   return sandboxDeps({
     pin: { provider: "doola", environment: "production" },
@@ -134,11 +135,13 @@ function prodDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
     identity,
     invites: { required: true },
     maxTotal: 2,
+    screening: clearScreening(db, () => NOW),
     ...over,
   });
 }
 
-/** The guardian is a real human with a passed identity record. */
+/** The guardian is a real human with a passed identity record, and the door checks' verdicts on
+ *  its wallet and the names clear, as a create's checks would leave them. */
 function verified(g: Guardian): Guardian {
   recordHuman(s.store, g.tenant, g.nullifier, NOW - DAY_MS);
   recordIdentity(identityRepo, g.tenant, {
@@ -146,6 +149,11 @@ function verified(g: Guardian): Guardian {
     expiresAt: NOW + 3 * 365 * DAY_MS,
     nullifier: g.nullifier,
   });
+  clearedAtDoor(
+    clearScreening(db, () => NOW),
+    g.tenant,
+    formedCreateSubjects(g.tenant, NAMES),
+  );
   return g;
 }
 

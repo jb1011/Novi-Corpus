@@ -175,6 +175,11 @@ export interface FormationCreateDeps {
    * than sending a body without the SSN: see `resolveSsn`.
    */
   pii?: PiiKeyring;
+  /**
+   * Whether the account has an open hold of the door checks (`tenantHoldOf`): while it has, the
+   * step parks without burning an attempt and nothing is sent to the provider. Absent: never held.
+   */
+  filingHeld?: (tenantId: string) => boolean;
 }
 
 /**
@@ -386,6 +391,24 @@ async function runStep(d: FormationCreateDeps, row: FormationRequestRecord): Pro
   //    company that exists must be adopted whatever the party's data looks like now.
   if (row.providerRef) {
     await adopt(d, row, row.providerRef, { ...detail, adopted: true });
+    return;
+  }
+
+  // ── THE ACCOUNT'S HOLD, before anything is built for the provider. A held account files
+  //    nothing until an operator decides: the step PARKS, burning no attempt (nothing was sent),
+  //    and tries again on its own schedule. A company already created at the provider is adopted
+  //    above whatever the hold: that only reads. One line, the company id only.
+  if (d.filingHeld?.(d.company.tenantId)) {
+    parkFormationStep(d, companyId, "create_provider", "the filing waits for a manual review", {
+      reason: "screening_hold",
+    });
+    recordCompanyEvent(
+      d.repo,
+      d.company.companyId,
+      "formationCreate",
+      "formation create parked: manual review",
+    );
+    opsLog("formation_waits_review", { level: "warn", companyId });
     return;
   }
 

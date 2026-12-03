@@ -143,6 +143,8 @@ import { pilotExplorerBase, pilotLookupBase } from "../pilot/views";
 import { usdToUnits } from "../policy/units";
 import { buildScheduledJobs } from "../scheduler/jobs";
 import { Scheduler } from "../scheduler/scheduler";
+import { tenantHoldOf } from "../screening/screen";
+import { screeningBootLine, screeningWiringOf } from "../screening/wiring";
 import { externalRecordDeps } from "../trackRecord/sources";
 import type { Address } from "../types";
 import { TaskTracker, settledAll } from "../util/taskTracker";
@@ -570,6 +572,13 @@ async function main() {
   );
   const identityLine = identityCheckBootLine(cfg);
   if (identityLine) console.warn(identityLine);
+  // The door checks of company names and wallets, built once (`screening/wiring.ts`) and read by
+  // every gated door; the filers ask it for the account's hold. A sandbox with the switch off
+  // enforces nothing, so `filingHeld` answers false there.
+  const screening = screeningWiringOf(cfg, db);
+  opsLog("screening_configured", screeningBootLine(cfg));
+  const filingHeld = (tenantId: string): boolean =>
+    tenantHoldOf(screening, screening.environment, tenantId) !== "none";
   // The email system: built only where `cfg.email` is, which is only where PUBLIC_APP_URL is set.
   // The testnet box sets none of the email settings, so it builds no sender, no outbox and no
   // delivery job, and sends nothing. Every email is enqueued to the outbox and sent by the
@@ -718,6 +727,8 @@ async function main() {
         // With payment on, `createCompany` lands the company `draft` and writes its quote in the
         // same transaction. Absent = the beta shape, where every company lands `ready`.
         payment: formationPayment,
+        // The door checks: the formed create, its edit of the names and the settle gate on them.
+        screening,
       }
     : undefined;
 
@@ -973,6 +984,8 @@ async function main() {
             // The SSN keyring (§4.2): the create forwards it ONCE and deletes it in the
             // transaction that records the company id.
             pii: formationCfg.pii,
+            // A held account's filing parks until an operator decides.
+            filingHeld,
           }
         : undefined,
     });
@@ -1092,6 +1105,8 @@ async function main() {
     onFilingFacts: (companyId: string) => {
       queueFilingEmail(filingEmail, companyId);
     },
+    // A held account's filing parks until an operator decides.
+    filingHeld,
   };
   const formationSweeper = formationDeps ? new FormationSweeper(formationDeps) : undefined;
 

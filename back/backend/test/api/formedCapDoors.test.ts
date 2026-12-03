@@ -44,6 +44,7 @@ import {
 } from "../helpers/customerCompanyFixtures";
 import { fakeChain, paymentCfg } from "../helpers/formationPayment";
 import { legalTextsWithStatus } from "../helpers/legalBodyFixtures";
+import { clearScreening } from "../helpers/screeningFixtures";
 import { holdWriteLock } from "../helpers/writeLock";
 import { startMcpTestClient } from "../mcp/helpers";
 
@@ -92,8 +93,8 @@ afterEach(() => {
 });
 
 /** A production deployment that charges, with every gate of the formed door passing for TENANT
- *  (a real human with a passed identity record, the approved agreement, invites required) and a
- *  total cap of `maxTotal`. */
+ *  (a real human with a passed identity record, the approved agreement, invites required, the door
+ *  checks always clear) and a total cap of `maxTotal`. */
 function app(maxTotal: number) {
   const store = new SqliteWorldStore(db);
   const identityRepo = new SqliteIdentityRepository(db);
@@ -122,6 +123,7 @@ function app(maxTotal: number) {
     identity: identityOver(identityRepo, () => Date.now()),
     invites: { required: true },
     payment,
+    screening: clearScreening(db),
   };
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",

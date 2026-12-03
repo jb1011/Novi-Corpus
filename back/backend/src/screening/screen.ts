@@ -263,6 +263,26 @@ export function assertScreeningClear(
 }
 
 /**
+ * The four codes a door's checks answer, each with its fixed sentence: a tool that passes a door's
+ * refusal on answers the sentence of these, as it is.
+ */
+export const DOOR_CHECK_CODES: ReadonlySet<string> = new Set([
+  "request_under_review",
+  "request_not_served",
+  "country_not_served",
+  "request_check_pending",
+]);
+
+/**
+ * The country rule of the party doors: an address in a country this deployment does not serve
+ * (`SCREENING_BLOCKED_COUNTRIES`, ISO alpha-3 in upper case) is refused, 403. A rule, not a match:
+ * it writes nothing and holds nobody.
+ */
+export function assertCountryServed(blocked: ReadonlySet<string>, country: string): void {
+  if (blocked.has(country.trim().toUpperCase())) throw refusal("country_not_served", 403);
+}
+
+/**
  * Ask at the moment `door` for the subjects that need it, then run the gate with those subjects
  * as the asked ones. A held account asks nothing new, so nothing counts as asked: the gate answers
  * its hold, as the first pass of a synchronous door would.

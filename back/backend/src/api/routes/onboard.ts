@@ -29,6 +29,7 @@ import {
   UpdateCompanyIntakeBodySchema,
   firstIssueMessage,
 } from "../../policy/agentSpec";
+import { withScreening } from "../../screening/screen";
 import {
   cancelFormationPayment,
   formationPaymentDeps,
@@ -155,22 +156,27 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     const body = CreateCompanyBodySchema.safeParse(await readJson(c));
     if (!body.success) throw new ApiError("validation_error", 400, firstIssueMessage(body.error));
 
-    const result = createCompany(
-      // The composition root's ONE dependency set; this door supplies only its transaction, the
-      // entity repository's, an IMMEDIATE one: the mint reads (the total cap's re-check) before it
-      // writes, and a deferred transaction that reads first cannot wait for another connection's
-      // write lock.
-      { ...deps.formation.companyDeps, transaction: (fn) => deps.repo.transaction(fn) },
-      tenantId,
-      {
-        partyId: body.data.partyId,
-        names: body.data.names,
-        businessPurpose: body.data.businessPurpose,
-        industryLabel: body.data.industryLabel,
-        ssn: body.data.ssn,
-        synthetic: body.data.synthetic === true ? true : undefined,
-        for: body.data.for,
-      },
+    // Run through the door checks' two passes (`withScreening`): a legal-body create whose
+    // wallet or names have no verdict younger than a day asks the screeners, then runs again.
+    const companyDeps = deps.formation.companyDeps;
+    const result = await withScreening(companyDeps.screening, tenantId, () =>
+      createCompany(
+        // The composition root's ONE dependency set; this door supplies only its transaction, the
+        // entity repository's, an IMMEDIATE one: the mint reads (the total cap's re-check) before
+        // it writes, and a deferred transaction that reads first cannot wait for another
+        // connection's write lock.
+        { ...companyDeps, transaction: (fn) => deps.repo.transaction(fn) },
+        tenantId,
+        {
+          partyId: body.data.partyId,
+          names: body.data.names,
+          businessPurpose: body.data.businessPurpose,
+          industryLabel: body.data.industryLabel,
+          ssn: body.data.ssn,
+          synthetic: body.data.synthetic === true ? true : undefined,
+          for: body.data.for,
+        },
+      ),
     );
     if ("error" in result) throw new ApiError("validation_error", 400, result.error);
     // The companyId and — when payment is on — the QUOTE (§6.1). Never the intake: echoing it
@@ -313,19 +319,24 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     const body = UpdateCompanyIntakeBodySchema.safeParse(await readJson(c));
     if (!body.success) throw new ApiError("validation_error", 400, firstIssueMessage(body.error));
 
-    const result = updateCompanyIntake(
-      { ...deps.formation.companyDeps, transaction: (fn) => deps.repo.transaction(fn) },
-      tenantId,
-      c.req.param("companyId"),
-      {
-        names: body.data.names,
-        businessPurpose: body.data.businessPurpose,
-        industryLabel: body.data.industryLabel,
-        ssn: body.data.ssn,
-        // The §4.6a decision, and deliberately a strict `=== true`: "file without one" is a
-        // choice a caller makes, never something a truthy value makes for them.
-        proceedWithoutSsn: body.data.proceedWithoutSsn === true ? true : undefined,
-      },
+    // Through the door checks' two passes, as the create: the new names of a legal-body company
+    // are checked before they are written.
+    const companyDeps = deps.formation.companyDeps;
+    const result = await withScreening(companyDeps.screening, tenantId, () =>
+      updateCompanyIntake(
+        { ...companyDeps, transaction: (fn) => deps.repo.transaction(fn) },
+        tenantId,
+        c.req.param("companyId"),
+        {
+          names: body.data.names,
+          businessPurpose: body.data.businessPurpose,
+          industryLabel: body.data.industryLabel,
+          ssn: body.data.ssn,
+          // The §4.6a decision, and deliberately a strict `=== true`: "file without one" is a
+          // choice a caller makes, never something a truthy value makes for them.
+          proceedWithoutSsn: body.data.proceedWithoutSsn === true ? true : undefined,
+        },
+      ),
     );
     if ("error" in result) throw new ApiError("validation_error", 400, result.error);
     // The id and nothing else — the same rule the create follows, for the same reason.
