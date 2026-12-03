@@ -81,8 +81,9 @@ minute before trying again.
 
 When a customer writes to `support@novicorpus.com` about one of these answers: look the account up
 (`screening:list --tenant <tenantId>`), answer in the words of the answer they got, and never name
-the provider, an entry or a list. A new fact they send (another country of incorporation, a date)
-is a reason to look at the hit again (section 4).
+the provider, an entry or a list. When the account is held on a company name that no company holds
+(section 4, step 2), ask which company name they tried. A new fact they send (another country of
+incorporation, a date) is a reason to look at the hit again (section 4).
 
 ## 3. The five commands
 
@@ -105,12 +106,16 @@ npm run cli -- screening:list --open
 **`screening:show <screeningId>`**: one row with the account (`tenantId`), the `subject`, the
 provider and its scope (dataset, algorithm, threshold), `matches` (each entry id and its score),
 `partial`, and every decision on it. The subject is the address for a wallet; for a company name,
-`{ companyId, name }` of the account's company that holds the name now (null when none does: the
-names were edited since); for the Guardian's name, only "the Guardian's name of record" (the name
-is printed by `identity:show <tenantId>`). No ops line.
+`{ companyId, name }` of the account's company that holds the name now, or null when none does
+(usually the door refused the act before the name was stored, less often the names were changed
+since: section 4, step 2); for the Guardian's name, only "the Guardian's name of record" (the name
+is printed by `identity:show <tenantId>`). On a company name's row, `--name "<name>"` adds
+`nameMatches`: `true` when the name typed is the name the row checked, in any case and spacing,
+else `false`. The name typed is never printed back. No ops line.
 
 ```bash
 npm run cli -- screening:show 12
+npm run cli -- screening:show 12 --name "<the name the customer tried>"
 ```
 
 **`screening:clear <screeningId>`**: the hit is not the listed party. The hold it puts on the
@@ -153,17 +158,29 @@ re-check, or after the customer sent a new fact.
 ## 4. Looking at a possible match
 
 1. Run `screening:show <screeningId>`. Note the kind, the subject and the entries.
-2. Open each entry id on the provider's site: for `opensanctions`,
+2. **A company name's hit with `subject: null`**: no company of the account holds the name.
+   Usually the door refused the act before the name was stored (every door checks the names
+   before it writes anything); less often the names were changed since. You cannot compare it
+   without the name:
+   - the held customer writes to `support@novicorpus.com`: ask which company name they tried;
+   - check it: `screening:show <screeningId> --name "<the name they gave>"`;
+   - `nameMatches: true`: that is the name this row checked. Compare it with the entries (steps 3
+     to 5) and decide;
+   - `nameMatches: false`: it is not. Ask again, and never decide on a guess. Until the name is
+     known, the hit stays undecided and the account stays held.
+
+   Do not copy the name into a ticket or a chat.
+3. Open each entry id on the provider's site: for `opensanctions`,
    `https://www.opensanctions.org/entities/<id>/`. A wallet hit with no entry id (`trm`, and the
    test screener): look the address up in the provider's own tool.
-3. Compare the entry with the subject:
+4. Compare the entry with the subject:
    - **the country**: of incorporation for a company, of the document for the Guardian
      (`identity:show <tenantId>` prints it), the one the entry gives;
    - **the dates**: of incorporation or of birth, and when the entry was listed;
    - **the people named**: the owners, officers or holder the entry names, against the company's
      own record (`company:show <companyId>` for a declared company, the State's registry for a
      filed one) and the Guardian's name of record.
-4. **`partial: true`** means the provider matched more than the row keeps (more than five
+5. **`partial: true`** means the provider matched more than the row keeps (more than five
    entries, or one that could not be read). Before you clear it, search the subject on the
    provider's site and look at every result, not only the ids printed. A partial hit is never
    carried by an earlier clearance.

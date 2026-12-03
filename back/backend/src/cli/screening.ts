@@ -18,7 +18,13 @@ import {
   type SubjectState,
 } from "../persistence/screeningRepository";
 import { ensureScreened } from "../screening/screen";
-import { type Subject, namesOfCompany, periodOf, subjectKey } from "../screening/subjects";
+import {
+  type Subject,
+  canonicalName,
+  namesOfCompany,
+  periodOf,
+  subjectKey,
+} from "../screening/subjects";
 import { type ScreeningDeps, screeningWiringOf } from "../screening/wiring";
 import {
   CHECK_ID,
@@ -46,7 +52,9 @@ import {
  * - `screening:list` prints ids, kinds, moments, results, dates and decisions: never a name, an
  *   address, a key or the account. `screening:show` is the only command that prints a subject (a
  *   wallet's address, or a company's name as the company's row holds it; for the Guardian's name,
- *   only where to read it), and neither writes an ops line.
+ *   only where to read it), and neither writes an ops line. On a company name's row whose name no
+ *   company holds (the door refused the act before storing it), `--name` says whether the name the
+ *   customer tried is the one checked, without printing it.
  * - `screening:clear` and `screening:confirm` name a hit by its id, so a stale view or a line
  *   replayed from the shell history is refused by the row itself. Without `--yes` they print what
  *   they would write, refused where the write would be, and write nothing. With it: one decided
@@ -190,7 +198,8 @@ export function listScreenings(
 
 /**
  * The company of the account that holds this name now, with the name as its row holds it; null
- * when none does (its names were edited since, or the declaration names another).
+ * when none does. Usually the door refused the act before the name was stored (every door checks
+ * the names before it writes anything); less often the names were changed since.
  */
 function companyHolding(
   db: Database.Database,
@@ -220,16 +229,29 @@ function subjectOf(db: Database.Database, row: ScreeningRow, tenantId: string): 
   }
 }
 
+/**
+ * Whether a name the operator types is the name a company-name row checked: its key, as the doors
+ * write it (canonical form, any case). For a hit no company holds, since the door refused the act
+ * before the name was stored: the customer says which name they tried. The name is never echoed.
+ */
+function nameMatchesOf(row: ScreeningRow, name: string): boolean {
+  if (row.kind !== "company_name") refuse("--name is taken on a company name's row only");
+  if (canonicalName(name) === "") refuse("--name must not be empty");
+  return subjectKey({ kind: "company_name", name }) === row.key;
+}
+
 export function showScreening(
   db: Database.Database,
   _cfg: Config,
   id: number,
+  opts: { name?: string } = {},
 ): Record<string, unknown> {
   assertTable(db);
   const screeningId = screeningIdOf(id);
   const repo = new SqliteScreeningRepository(db);
   const row = repo.find(screeningId);
   if (row === undefined) refuse(`there is no screening ${screeningId}`);
+  const nameMatches = opts.name === undefined ? undefined : nameMatchesOf(row, opts.name);
   const tenantId = sourceTenant(row.tenantId);
   return {
     ...rowOf(repo, row),
@@ -239,6 +261,7 @@ export function showScreening(
     providerScope: row.providerScope,
     matches: row.matches,
     decisions: repo.decisionsOf(row.screeningId).map(decisionOf),
+    ...(nameMatches === undefined ? {} : { nameMatches }),
   };
 }
 
@@ -428,9 +451,13 @@ export function registerScreeningCommands(program: Command): void {
     .description(
       "show one row with its subject (the only command that prints a wallet's address or a company's name), the provider, the entries matched and their scores, and the decisions. Writes no ops line",
     )
-    .action((id: string) => {
+    .option(
+      "--name <text>",
+      "a company name's row only: the name the customer says they tried; prints nameMatches, whether it is the name this row checked (in any case and spacing), and never the name",
+    )
+    .action((id: string, opts: { name?: string }) => {
       const screeningId = parseScreeningId(id);
-      withDatabase((db, _docStoreDir, cfg) => print(showScreening(db, cfg, screeningId)));
+      withDatabase((db, _docStoreDir, cfg) => print(showScreening(db, cfg, screeningId, opts)));
     });
 
   const decision = (

@@ -361,6 +361,67 @@ describe("screening:show", () => {
   test("an id that names no row is refused", () => {
     expect(() => showScreening(db, config(), 99)).toThrow(/^refusing: there is no screening 99$/);
   });
+
+  describe("--name: the name the customer says they tried, against a hit no company holds", () => {
+    /** The door refused the act before any company held the name: the hit's subject is null. */
+    const unheldHit = () =>
+      screened({ kind: "company_name", key: nameKey("Northwind Example Trading LLC") });
+
+    test("the hit's own name answers nameMatches true", () => {
+      const hit = unheldHit();
+      const out = showScreening(db, config(), hit.screeningId, {
+        name: "Northwind Example Trading LLC",
+      });
+      expect(out.subject).toBeNull();
+      expect(out.nameMatches).toBe(true);
+    });
+
+    test("another name answers nameMatches false", () => {
+      const hit = unheldHit();
+      expect(
+        showScreening(db, config(), hit.screeningId, { name: "Southwind Example Trading LLC" })
+          .nameMatches,
+      ).toBe(false);
+    });
+
+    test("the same name in another case, with extra spaces, answers true", () => {
+      const hit = unheldHit();
+      expect(
+        showScreening(db, config(), hit.screeningId, {
+          name: "  northwind   EXAMPLE trading\tLLC ",
+        }).nameMatches,
+      ).toBe(true);
+    });
+
+    test("on a row that is not a company name it is refused", () => {
+      const wallet = screened();
+      expect(() =>
+        showScreening(db, config(), wallet.screeningId, { name: "Northwind Example Trading LLC" }),
+      ).toThrow(/^refusing: --name is taken on a company name's row only$/);
+      const person = screened({ kind: "person", key: "guardian", moment: "recheck", matches: [] });
+      expect(() =>
+        showScreening(db, config(), person.screeningId, { name: "Northwind Example Trading LLC" }),
+      ).toThrow(/^refusing: --name is taken on a company name's row only$/);
+      const hit = unheldHit();
+      expect(() => showScreening(db, config(), hit.screeningId, { name: "   " })).toThrow(
+        /^refusing: --name must not be empty$/,
+      );
+    });
+
+    test("the output never holds the typed name, writes no ops line, and is unchanged without it", async () => {
+      const hit = unheldHit();
+      const without = showScreening(db, config(), hit.screeningId);
+      expect(without).not.toHaveProperty("nameMatches");
+      const from = printed.length;
+      const typed = "Southwind Example Trading LLC";
+      const out = await cli(["screening:show", String(hit.screeningId), "--name", typed]);
+      expect(out).toEqual({ ...without, nameMatches: false });
+      expect(JSON.stringify(out).toLowerCase()).not.toContain("southwind");
+      expect(printed.slice(from).join("\n").toLowerCase()).not.toContain("southwind");
+      expect(opsSince(from)).toEqual([]);
+      expect(repo.list({ limit: 10 })).toHaveLength(1);
+    });
+  });
 });
 
 // ── screening:clear, screening:confirm ───────────────────────────────────────────────────────
