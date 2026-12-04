@@ -18,6 +18,13 @@ export function openDatabase(path: string): Database.Database {
   // so a lost final commit is acceptable. Do not raise to FULL without re-measuring the pay path.
   db.pragma("synchronous = NORMAL");
   db.pragma("foreign_keys = ON");
+  // How long a write waits for another connection's write lock before SQLITE_BUSY. Every process
+  // that opens the file through here (the API, its scheduler, operator commands) gets this wait.
+  // The payments authority and the live agent runner open it with `new Database` and get the
+  // driver's default, also 5000 ms. Set here rather than left to that default because every
+  // repository's IMMEDIATE transaction relies on this wait to succeed instead of failing at once.
+  // Do not lower it without re-reading those transactions.
+  db.pragma("busy_timeout = 5000");
   return db;
 }
 
@@ -1342,6 +1349,117 @@ const IDENTITY_CHECK_EVENTS_DDL = `
 `;
 
 /**
+ * THE LAST RUN OF EACH SCHEDULED JOB (see `scheduledJobRunRepository.ts`): one row per job name,
+ * written by the API process's scheduler after every run of the job, a success or a failure, and
+ * read back when it starts. So the count of failures in a row survives a restart, and the rule
+ * that the third one is CRITICAL holds across a process that crash-loops; `scheduler:list` prints
+ * the row beside each registered job. A row is the scheduler's bookkeeping: a job's name, times
+ * and a count, never a job's output. The run history itself is in the ops log.
+ */
+const SCHEDULED_JOB_RUNS_DDL = `
+  CREATE TABLE IF NOT EXISTS scheduled_job_runs (
+    name                 TEXT PRIMARY KEY,
+    last_run_at          INTEGER NOT NULL,
+    last_ok              INTEGER NOT NULL CHECK (last_ok IN (0, 1)),
+    consecutive_failures INTEGER NOT NULL CHECK (consecutive_failures >= 0),
+    updated_at           INTEGER NOT NULL
+  );
+`;
+
+/**
+ * THE EMAIL OUTBOX (see `src/email/outbox.ts` and `emailOutboxRepository.ts`): one row for every
+ * email the product sends, and for every write of a consenting address to the provider's
+ * marketing list (`contact_upsert`). A caller enqueues a row, once per idempotency key (a second
+ * enqueue with the same key writes nothing while the row exists; a failed row is deleted 30 days
+ * after it failed, and its key is then free again); the scheduler's `email_deliver` job sends it and
+ * hands the provider that key, so a retry after a lost answer is never sent twice. The provider's
+ * delivery events (its webhook) land on the sent row.
+ *
+ * What a row keeps, and for how long, is the point of the CHECKs:
+ *  - while a row waits (`pending`) it holds its address and, but for a contact write, its subject,
+ *    text and HTML;
+ *  - once `failed` (which `email:resend` can put back to pending, with the address the operator
+ *    gives again), it holds no address: nothing reads it again. It keeps its content for the
+ *    resend, and its failure time, `failed_at`; the delivery job deletes it 30 days after it;
+ *  - once `sent`, it holds no address, no text and no HTML: an email carries invite codes, tokens
+ *    and links meant for one person, and those must not outlive the send in this database (the
+ *    invite table itself keeps only a hash). The subject, the kind, the ids and the states stay,
+ *    and subjects carry no personal data;
+ *  - a contact write never has a subject or a body;
+ *  - the states hang together: a pending row has its next attempt, a sent row its message id and
+ *    time, and only a sent row a delivery state (with its time).
+ * `last_error` holds an HTTP status and the provider's code, never a body the provider wrote.
+ * Times are ms. The due index serves the job's one query: pending rows by their next attempt.
+ */
+const EMAIL_OUTBOX_DDL = `
+  CREATE TABLE IF NOT EXISTS email_outbox (
+    email_id            TEXT PRIMARY KEY,
+    kind                TEXT NOT NULL CHECK (kind IN ('filing_landed', 'waitlist_confirm',
+                          'invite_code', 'identity_link', 'contact_upsert',
+                          'grant_signature_notice', 'grant_change_notice')),
+    subject_ref         TEXT,
+    idempotency_key     TEXT NOT NULL UNIQUE CHECK (length(idempotency_key) BETWEEN 1 AND 256),
+    to_address          TEXT CHECK (to_address IS NULL OR to_address != ''),
+    subject             TEXT,
+    text                TEXT,
+    html                TEXT,
+    status              TEXT NOT NULL CHECK (status IN ('pending', 'sent', 'failed')),
+    attempts            INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    next_attempt_at     INTEGER,
+    provider_message_id TEXT,
+    delivery_state      TEXT CHECK (delivery_state IS NULL OR delivery_state IN ('delivered',
+                          'delayed', 'bounced', 'complained', 'failed', 'suppressed')),
+    delivery_at         INTEGER,
+    last_error          TEXT,
+    created_at          INTEGER NOT NULL,
+    sent_at             INTEGER,
+    failed_at           INTEGER,
+    CHECK (kind = 'contact_upsert' OR subject IS NOT NULL),
+    CHECK (kind != 'contact_upsert' OR (subject IS NULL AND text IS NULL AND html IS NULL)),
+    CHECK ((status = 'pending') = (to_address IS NOT NULL)),
+    CHECK (status = 'sent' OR kind = 'contact_upsert' OR (text IS NOT NULL AND html IS NOT NULL)),
+    CHECK (status != 'sent' OR (to_address IS NULL AND text IS NULL AND html IS NULL)),
+    CHECK ((status = 'pending') = (next_attempt_at IS NOT NULL)),
+    CHECK ((status = 'sent') = (provider_message_id IS NOT NULL)),
+    CHECK ((status = 'sent') = (sent_at IS NOT NULL)),
+    CHECK ((status = 'failed') = (failed_at IS NOT NULL)),
+    CHECK (delivery_state IS NULL OR status = 'sent'),
+    CHECK ((delivery_state IS NULL) = (delivery_at IS NULL))
+  );
+  CREATE INDEX IF NOT EXISTS idx_email_outbox_due ON email_outbox(status, next_attempt_at);
+  CREATE INDEX IF NOT EXISTS idx_email_outbox_failed ON email_outbox(failed_at)
+    WHERE failed_at IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_email_outbox_provider_message
+    ON email_outbox(provider_message_id) WHERE provider_message_id IS NOT NULL;
+`;
+
+/**
+ * THE DELIVERY EVENTS NO SENT EMAIL CLAIMS YET (`email_delivery_orphans`, see
+ * `src/email/outbox.ts`): a signed delivery event whose provider id no sent row carries. Two ways
+ * it happens to one of ours: the send's answer was lost (the provider took the email, the row is
+ * still pending and is retried under the same key, which the provider answers with the same id),
+ * or an event such as `email.suppressed` arrives before the row is marked sent. It is kept, one
+ * row per id and state (a redelivered event keeps the later event time), and when the delivery
+ * job writes that id on a row, the same transaction applies it through the outbox's ordering
+ * rules and deletes it. The rest never match (campaign emails from the same provider account
+ * reach the same endpoint) and the delivery job deletes them 7 days after they arrived. A
+ * provider id, a state and two times (ms): never an address or anything else the event carries.
+ * The arrival index serves that cleanup, which runs with every delivery run (every 30 seconds).
+ */
+const EMAIL_DELIVERY_ORPHANS_DDL = `
+  CREATE TABLE IF NOT EXISTS email_delivery_orphans (
+    provider_message_id TEXT NOT NULL,
+    state               TEXT NOT NULL CHECK (state IN ('delivered', 'delayed', 'bounced',
+                          'complained', 'failed', 'suppressed')),
+    event_at            INTEGER NOT NULL,
+    received_at         INTEGER NOT NULL,
+    PRIMARY KEY (provider_message_id, state)
+  );
+  CREATE INDEX IF NOT EXISTS idx_email_delivery_orphans_received
+    ON email_delivery_orphans(received_at);
+`;
+
+/**
  * THE PROVIDER SESSIONS of the automatic identity check: one row per session opened at the
  * provider (Stripe Identity), updated as it moves. Operational state, not the record: a session
  * points at its `started` row and, once closed, at its completion row of
@@ -1583,10 +1701,10 @@ export function addAdoptionStatementColumn(db: Database.Database): void {
  * INSERT over an existing key too, before any conflict resolution, so a REPLACE never reaches it,
  * and the rows of an order are in the order they were made.
  *
- * No state column: whether a grant is in force follows from the order's state and from later rows,
- * and a stored state would be a second truth. A later pull request that narrows or removes a grant
- * adds rows, and the column that points a row at the one it changes, with `ALTER TABLE ... ADD
- * COLUMN`.
+ * No state column: whether a grant is in force follows from the order's state, from later rows and
+ * from the grant's changes, and a stored state would be a second truth. A narrowing adds the
+ * grant's next version here; the Guardian's signed act of each narrowing or revocation is a row of
+ * `charter_grant_changes`, whose triggers (one of them on this table) hold the grant's lineage.
  *
  * The shapes. The number and the version are whole numbers from 1. The canonical text is ASCII
  * (its length in bytes is its length in characters), of 2 to 4096 characters. The digest is `0x`
@@ -1673,6 +1791,130 @@ const CHARTER_PUBLICATIONS_DDL = `
                 WHERE legal_body_id = NEW.legal_body_id AND manifest_hash = NEW.manifest_hash)
   BEGIN
     SELECT RAISE(ABORT, 'charter_publications is written once');
+  END;
+`;
+
+/**
+ * THE CHANGES OF AN ORDER'S GRANTS (see `charterGrantChangeRepository.ts`): one row per narrowing
+ * or revocation of a grant, holding the Guardian's signed act (the grant and the version it
+ * changes, that version's digest, the digest of the version a narrowing makes, the Guardian, the
+ * time the message was issued, the signature, the digest it covers, the words signed) and the time
+ * the change was written. Written once.
+ *
+ * Its own table, outside `LEGAL_BODIES_DDL`, for the reasons the statement log is (see
+ * `STATEMENT_LOG_DDL`): the legal-body schema step never sees it, `migrate` creates it once
+ * `legal_bodies` exists, and its foreign key holds in place every legal body it has a row for.
+ * Named off the `legal_bod` prefix, as `charter_grants` is, so a listing of the legal-body tables
+ * by that prefix still finds exactly them.
+ *
+ * WITHOUT ROWID: the primary key is the row's only identity, so no INSERT can name a rowid and
+ * REPLACE a stored row through it. The triggers refuse an UPDATE, a DELETE, and an INSERT over a
+ * stored key (a version of a grant is changed once); that last one fires before any conflict
+ * resolution, so a REPLACE never reaches a stored row.
+ *
+ * The triggers also hold a grant's lineage: a change always changes the latest version of its
+ * grant, and a revoked grant takes no further change and no further version. Before an INSERT they
+ * refuse a change of a grant that has a revocation; a revocation unless `charter_grants` holds the
+ * version it names with the digest it names, and no later version; and a narrowing unless
+ * `charter_grants` holds the version it names with the digest it names, the next version with
+ * `to_digest`, and no later version. So a narrowing writes the grant's next version first, then its
+ * change, in one transaction. One more trigger, on `charter_grants`, refuses a version of a grant
+ * that has a revocation; it is here, after the table it reads.
+ *
+ * `charter_grants` has no column for a change: version N + 1 is the version that changes version N,
+ * and what a version number cannot hold (the signature, the time, a revocation) is here. A stored
+ * row of that write-once table is never altered.
+ *
+ * The shapes. The number and the version are whole numbers from 1. The hashes are `0x` and 64
+ * LOWER-CASE hex digits; `to_digest` is one for a narrowing and NULL for a revocation. The
+ * Guardian is an address in lower case. The times are unix SECONDS. The signature is 65 bytes of
+ * lower-case hex, as `agreement_adoptions.signature`. The words are ASCII (their length in bytes is
+ * their length in characters), of 1 to 2000 characters.
+ */
+const CHARTER_GRANT_CHANGES_DDL = `
+  CREATE TABLE IF NOT EXISTS charter_grant_changes (
+    legal_body_id TEXT NOT NULL REFERENCES legal_bodies(legal_body_id),
+    grant_number  INTEGER NOT NULL CHECK (typeof(grant_number) = 'integer' AND grant_number >= 1),
+    from_version  INTEGER NOT NULL CHECK (typeof(from_version) = 'integer' AND from_version >= 1),
+    kind          TEXT NOT NULL CHECK (kind IN ('narrowed', 'revoked')),
+    from_digest   TEXT NOT NULL CHECK (${sqlIsHash("from_digest")}),
+    to_digest     TEXT,
+    guardian      TEXT NOT NULL CHECK (${sqlIsAddress("guardian")}
+      AND substr(guardian, 3) NOT GLOB '*[^0-9a-f]*'),
+    issued_at     INTEGER NOT NULL CHECK (${sqlIsSeconds("issued_at")}),
+    signature     TEXT NOT NULL CHECK (typeof(signature) = 'text' AND signature GLOB '0x*'
+      AND length(CAST(signature AS BLOB)) = 132 AND length(signature) = 132
+      AND substr(signature, 3) NOT GLOB '*[^0-9a-f]*'),
+    signed_digest TEXT NOT NULL CHECK (${sqlIsHash("signed_digest")}),
+    statement     TEXT NOT NULL CHECK (typeof(statement) = 'text'
+      AND length(CAST(statement AS BLOB)) = length(statement) AND length(statement) BETWEEN 1 AND 2000),
+    changed_at    INTEGER NOT NULL CHECK (${sqlIsSeconds("changed_at")}),
+    CHECK ((kind = 'narrowed' AND to_digest IS NOT NULL AND (${sqlIsHash("to_digest")}))
+        OR (kind = 'revoked' AND to_digest IS NULL)),
+    PRIMARY KEY (legal_body_id, grant_number, from_version)
+  ) WITHOUT ROWID;
+
+  CREATE TRIGGER IF NOT EXISTS trg_charter_grant_changes_no_update
+  BEFORE UPDATE ON charter_grant_changes
+  BEGIN
+    SELECT RAISE(ABORT, 'charter_grant_changes is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_charter_grant_changes_no_delete
+  BEFORE DELETE ON charter_grant_changes
+  BEGIN
+    SELECT RAISE(ABORT, 'charter_grant_changes is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_charter_grant_changes_no_replace
+  BEFORE INSERT ON charter_grant_changes FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM charter_grant_changes
+                WHERE legal_body_id = NEW.legal_body_id AND grant_number = NEW.grant_number
+                  AND from_version = NEW.from_version)
+  BEGIN
+    SELECT RAISE(ABORT, 'charter_grant_changes is append-only: a version of a grant is changed once');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_charter_grant_changes_not_after_revocation
+  BEFORE INSERT ON charter_grant_changes FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM charter_grant_changes
+                WHERE legal_body_id = NEW.legal_body_id AND grant_number = NEW.grant_number
+                  AND kind = 'revoked')
+  BEGIN
+    SELECT RAISE(ABORT, 'charter_grant_changes: a revoked grant takes no further change');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_charter_grant_changes_revoke_latest
+  BEFORE INSERT ON charter_grant_changes FOR EACH ROW
+  WHEN NEW.kind = 'revoked' AND (
+    NOT EXISTS (SELECT 1 FROM charter_grants
+                 WHERE legal_body_id = NEW.legal_body_id AND grant_number = NEW.grant_number
+                   AND grant_version = NEW.from_version AND digest = NEW.from_digest)
+    OR EXISTS (SELECT 1 FROM charter_grants
+                WHERE legal_body_id = NEW.legal_body_id AND grant_number = NEW.grant_number
+                  AND grant_version > NEW.from_version))
+  BEGIN
+    SELECT RAISE(ABORT, 'charter_grant_changes: a revocation names the latest version of its grant and its digest');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_charter_grant_changes_narrow_next
+  BEFORE INSERT ON charter_grant_changes FOR EACH ROW
+  WHEN NEW.kind = 'narrowed' AND (
+    NOT EXISTS (SELECT 1 FROM charter_grants
+                 WHERE legal_body_id = NEW.legal_body_id AND grant_number = NEW.grant_number
+                   AND grant_version = NEW.from_version AND digest = NEW.from_digest)
+    OR NOT EXISTS (SELECT 1 FROM charter_grants
+                    WHERE legal_body_id = NEW.legal_body_id AND grant_number = NEW.grant_number
+                      AND grant_version = NEW.from_version + 1 AND digest = NEW.to_digest)
+    OR EXISTS (SELECT 1 FROM charter_grants
+                WHERE legal_body_id = NEW.legal_body_id AND grant_number = NEW.grant_number
+                  AND grant_version > NEW.from_version + 1))
+  BEGIN
+    SELECT RAISE(ABORT, 'charter_grant_changes: a narrowing names a version and its digest, and the next version, the latest, and its digest');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS trg_charter_grants_not_after_revocation
+  BEFORE INSERT ON charter_grants FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM charter_grant_changes
+                WHERE legal_body_id = NEW.legal_body_id AND grant_number = NEW.grant_number
+                  AND kind = 'revoked')
+  BEGIN
+    SELECT RAISE(ABORT, 'charter_grants: a revoked grant takes no further version');
   END;
 `;
 
@@ -2303,6 +2545,12 @@ export function migrate(db: Database.Database): void {
     ${IDENTITY_CHECK_EVENTS_DDL}
     -- The provider sessions of the automatic identity check.
     ${IDENTITY_SESSIONS_DDL}
+    -- The in-process scheduler's last run of each job.
+    ${SCHEDULED_JOB_RUNS_DDL}
+    -- Every email the product sends, until the delivery job has sent it.
+    ${EMAIL_OUTBOX_DDL}
+    -- The delivery events that arrived before their email's row was sent.
+    ${EMAIL_DELIVERY_ORPHANS_DDL}
 
     -- Anchor cycles: one row PER MANIFEST VERSION. Deliberately NOT keyed like bridge_legs
     -- (entity, step) — a bridge has exactly one of each leg, whereas an entity accumulates
@@ -2725,6 +2973,10 @@ export function migrate(db: Database.Database): void {
   // The first publications of a Charter reference `legal_bodies` too, and stand outside that step
   // alike.
   db.exec(CHARTER_PUBLICATIONS_DDL);
+  // The changes of an order's grants reference `legal_bodies` too, and stand outside that step
+  // alike. After `charter_grants`, whose rows their triggers read and one of whose triggers they
+  // add.
+  db.exec(CHARTER_GRANT_CHANGES_DDL);
   // The funnel's tables: the statement reads reference `legal_bodies` as well. The sign-ins are
   // recorded from the moment their table is created, and that moment is kept with it; the
   // accounts the database already knows are filled in with it (`backfillTenantFirstSeen`).

@@ -51,7 +51,9 @@ Check every row before any transaction. Nothing on chain can prove the first two
      --rpc-url <rpc url> --private-key "$OPERATOR_KEY" --broadcast
    ```
 
-2. Verify its source on the explorer.
+2. Verify its source on the explorer, as `minimal-mainnet-deploy.md` shows ("Verify the source on
+   the explorer"): `forge verify-contract <address> <path>:<contract name> "${VERIFY[@]}"`, with
+   `--constructor-args` if the version takes any.
 3. Read the number it will get, and confirm the code says the same number in `reinitializer(N)`.
 
    ```bash
@@ -70,8 +72,14 @@ Check every row before any transaction. Nothing on chain can prove the first two
    is broadcast. The same rehearsal runs against mock versions on a local chain in every
    `forge test`, so its own logic is tested before it is used here.
 
+   The rehearsal runs on the paris build already in `out/`, the code that ships: on Foundry
+   v1.5.1 a test that forks takes the forked chain's EVM version, so the live registry's code runs
+   without `FOUNDRY_EVM_VERSION`. Setting that variable recompiles the whole project for it, and
+   the next command recompiles it back, each time for several minutes. An older Foundry fails
+   here with `NotActivated`: update it to v1.5.1, or set `FOUNDRY_EVM_VERSION=shanghai` and expect
+   the two rebuilds.
+
    ```bash
-   FOUNDRY_EVM_VERSION=shanghai \
    REHEARSAL_RPC_URL=$RPC \
    REHEARSAL_FACTORY=$FACTORY \
    REHEARSAL_EXECUTOR=<executor address> \
@@ -132,7 +140,8 @@ admin with the cold key.
    operator except the helper's address and the operator's address.
 
    First the two builds. The operator and the admin each build from a full clone of the commit
-   being released, with its submodules checked out recursively and the repo's own `foundry.toml`.
+   being released, with the dependencies installed at the versions `back/README.md` pins (the
+   repo has no submodules), Foundry v1.5.1 and the repo's own `foundry.toml`.
    A git worktree whose `lib` is a link to another checkout is not such a build. Compiled code
    ends with a hash of the build's settings, and those settings include the paths of the
    libraries. So two checkouts laid out differently compile the same source to different code,
@@ -259,7 +268,7 @@ factory, and `initializedVersion()` on the body.
 | What you see | What it means | What to do |
 |---|---|---|
 | `execute` succeeded and `versionCount()` did not move | The factory refused the candidate | Read the `BreakGlassExecuted` revert data, fix the cause, new helper |
-| The two build fingerprints differ at the admin's check | The operator and the admin did not compile the same code from the commit: another checkout layout, missing submodules or other build settings | Grant nothing yet. Each side rebuilds from a full clone with its submodules, then they compare again |
+| The two build fingerprints differ at the admin's check | The operator and the admin did not compile the same code from the commit: another checkout layout, other dependency versions than `back/README.md` pins, another Foundry version or other build settings | Grant nothing yet. Each side rebuilds from a full clone with the pinned dependencies and Foundry v1.5.1, then they compare again |
 | `STOP: helper code differs` at the admin's check, with equal build fingerprints | The helper is not the code of this commit made for this call by this operator | Grant nothing. The operator deploys a new helper from the commit being released |
 | `NotGranted()` when firing the helper | The admin has not granted the role, or granted another helper | The helper is unspent: grant it, then fire |
 | `VersionExists(address)` | That address is already on the list | Nothing to publish |

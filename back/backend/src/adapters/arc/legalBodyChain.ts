@@ -26,7 +26,11 @@ import type { LinkChainPort } from "../../legalBody/checkLink";
 import type { LegalBodyLink } from "../../legalBody/link";
 import { isRangeTooLargeError } from "../../monitor/scan";
 import type { ArcAdapter, PreparedRelayedCall, RelayedCall } from "./arcAdapter";
-import { versionCountOf } from "./legalBodyVersions";
+import {
+  type BodyCodeFault,
+  ERC1967_IMPLEMENTATION_SLOT,
+  bodyCodeFault,
+} from "./legalBodyProxyCode";
 import { RECEIPT_TIMEOUT_MS } from "./receipts";
 import { ContractRevertError } from "./relay";
 import { withSenderLock } from "./senderLock";
@@ -64,10 +68,10 @@ export interface LegalBodyChainDeps {
    *  ignore it. */
   multicall3?: Address;
   /** Whether the factory lists versions of the legal body's code, as the start checks proved it
-   *  ({assertLegalBodyFactoryWiring}: a count, or a factory shown to create fixed copies). Set, it
-   *  is the only answer {LegalBodyChain.bodyCode} uses. Unset, the factory is asked when a body's
-   *  code is first read (see {LegalBodyChain.bodyCode}). */
-  factoryListsVersions?: boolean;
+   *  ({assertLegalBodyFactoryWiring}: a count, or a factory shown to create fixed copies). The only
+   *  answer {LegalBodyChain.bodyCode} uses: nothing guesses a factory's kind later, from a read
+   *  that could fail for another reason. */
+  factoryListsVersions: boolean;
 }
 
 /** Headroom added to the node's estimate to get the gas limit a create is sent with. */
@@ -142,6 +146,26 @@ export class LegalBodyFeeTooHighError extends Error {
       `createLegalBody: the fee could reach ${fee} wei (${priced.gas} gas at ${priced.feePerGas} wei), above the ${CREATE_MAX_FEE_WEI} wei cap: refusing to sign it`,
     );
     this.name = "LegalBodyFeeTooHighError";
+  }
+}
+
+/**
+ * A body of a factory that lists versions whose own code is not what the factory records for it:
+ * its code is not the standard ERC-1967 proxy (`runtime`), or its implementation slot names other
+ * code than the version the factory records (`implementation`). No code is stated for such a body,
+ * and so no statement is made about it.
+ */
+export class LegalBodyCodeMismatchError extends Error {
+  constructor(
+    readonly body: Address,
+    readonly check: "runtime" | "implementation",
+  ) {
+    super(
+      check === "runtime"
+        ? `LegalBodyChain: the code at ${body} is not the standard ERC-1967 proxy the factory creates`
+        : `LegalBodyChain: the implementation slot of ${body} does not name the code of the version the factory records for it`,
+    );
+    this.name = "LegalBodyCodeMismatchError";
   }
 }
 
@@ -475,15 +499,7 @@ async function mapInFlight<T, R>(
  * logs ({findCreation}).
  */
 export class LegalBodyChain {
-  /** Whether the factory lists versions of the body's code: the start checks' answer when given,
-   *  else a list once the factory has shown one. A factory's kind never changes, so a list, once
-   *  seen, is kept. A refused `versionCount()` is never kept: alone it does not prove a factory of
-   *  fixed copies (a node can report a failure as a revert), and keeping it would state every body
-   *  of an upgradeable factory as fixed code until a restart. */
-  private factoryListsVersions: boolean | undefined;
-
   constructor(private readonly d: LegalBodyChainDeps) {
-    this.factoryListsVersions = d.factoryListsVersions;
     if (d.chainId !== d.arc.chainId)
       throw new Error(
         `LegalBodyChain: chain id ${d.chainId} differs from the relay seam's ${d.arc.chainId}: refusing to read one chain and sign for another`,
@@ -753,26 +769,22 @@ export class LegalBodyChain {
   /**
    * The code `body` runs at `blockNumber`, as the factory records it.
    *
-   * The factory's kind comes first: the start checks' answer when the deps carry it (production
-   * always does), else the factory is asked (see {versionCountOf}) until it shows a list. A factory
-   * with no list of versions answers `fixed` with no further read. A factory that lists versions is
+   * The factory's kind comes first, as the start checks proved it (`factoryListsVersions`): a
+   * factory with no list of versions answers `fixed` with no read at all. A factory that lists versions is
    * read in two rounds, both at `blockNumber` and through the same path as the snapshot: first
    * `versionOf(body)`, `pendingUpgrade(body)` and `UPGRADE_EXECUTION_WINDOW()`, then `versionInfo`
    * of the version the body runs and, when an upgrade is pending, of that version.
+   *
+   * With the second round, two reads of the body itself at the same block: its code and its
+   * ERC-1967 implementation slot. The factory's record says which version a body runs; these say
+   * the body really is the standard proxy and really runs that version's code. Either one off
+   * throws {LegalBodyCodeMismatchError}, and nothing is stated.
    *
    * A read that fails throws. So does a body the factory records no version for: the factory did
    * not create it, and no code can be stated for it.
    */
   async bodyCode(body: Address, blockNumber: bigint): Promise<BodyCode> {
-    if (this.factoryListsVersions === undefined) {
-      // At the latest block, where the factory stands: the start checks read it there. An address
-      // with no code answers as a factory without versions would, so an old block could not be
-      // trusted with the one answer that is kept.
-      const count = await versionCountOf(this.d.publicClient, this.d.factory);
-      if (count === null) return { kind: "fixed" };
-      this.factoryListsVersions = true;
-    }
-    if (!this.factoryListsVersions) return { kind: "fixed" };
+    if (!this.d.factoryListsVersions) return { kind: "fixed" };
 
     const factory = { address: this.d.factory, abi: legalBodyFactoryAbi } as const;
     const [versionOf, pending, window] = await this.readAtBlock(
@@ -794,10 +806,18 @@ export class LegalBodyChain {
     ];
     if (pendingVersion !== 0n)
       infoCalls.push({ ...factory, functionName: "versionInfo", args: [pendingVersion] });
-    const [running, waiting] = (await this.readAtBlock(infoCalls, blockNumber)) as readonly (
-      | VersionInfo
-      | undefined
-    )[];
+    const [infos, runtime, slot] = await Promise.all([
+      this.readAtBlock(infoCalls, blockNumber),
+      this.d.publicClient.getCode({ address: body, blockNumber }),
+      this.d.publicClient.getStorageAt({
+        address: body,
+        slot: ERC1967_IMPLEMENTATION_SLOT,
+        blockNumber,
+      }),
+    ]);
+    const [running, waiting] = infos as readonly (VersionInfo | undefined)[];
+    const fault = bodyCodeFault(runtime, slot, (running as VersionInfo).implementation);
+    if (fault) throw new LegalBodyCodeMismatchError(body, fault.check);
     return {
       kind: "versioned",
       version,
@@ -813,6 +833,61 @@ export class LegalBodyChain {
               withdrawn: (waiting as VersionInfo).withdrawn,
             },
     };
+  }
+
+  /**
+   * The per-body code check of {bodyCode}, for many bodies at once at `blockNumber`: one entry per
+   * body, in order, `undefined` when the body passes or the check that failed. For a list that
+   * states several bodies, at about half the reads of {bodyCode} per body: `versionOf` of every
+   * body in one round, `versionInfo` once per distinct version, then each body's code and
+   * implementation slot, at most {SNAPSHOT_READS_IN_FLIGHT} reads in flight. A factory with no
+   * list of versions answers every body `undefined` with no read.
+   *
+   * A failed read throws, and so does a body the factory records no version for: either way
+   * nothing is known of the bodies, and the caller states none of them.
+   */
+  async bodyCodeFaults(
+    bodies: readonly Address[],
+    blockNumber: bigint,
+  ): Promise<readonly (BodyCodeFault["check"] | undefined)[]> {
+    if (!this.d.factoryListsVersions || bodies.length === 0) return bodies.map(() => undefined);
+    const factory = { address: this.d.factory, abi: legalBodyFactoryAbi } as const;
+    const versions = (await this.readAtBlock(
+      bodies.map((body) => ({ ...factory, functionName: "versionOf", args: [body] })),
+      blockNumber,
+    )) as readonly bigint[];
+    // Unreachable for the rows `/transparency` lists: a listed row passed `not_ours`, and the factory
+    // records a body's creator and its version in the one transaction that creates it.
+    versions.forEach((version, i) => {
+      if (version === 0n)
+        throw new Error(
+          `LegalBodyChain: the factory records no version for the body at ${bodies[i]}, so it did not create it`,
+        );
+    });
+    const distinct = [...new Set(versions)];
+    const infos = (await this.readAtBlock(
+      distinct.map((version) => ({ ...factory, functionName: "versionInfo", args: [version] })),
+      blockNumber,
+    )) as readonly VersionInfo[];
+    const recorded = new Map(distinct.map((version, i) => [version, infos[i]!.implementation]));
+    const reads = bodies.flatMap((body) => [
+      { body, read: "code" as const },
+      { body, read: "slot" as const },
+    ]);
+    const answers = await mapInFlight(reads, SNAPSHOT_READS_IN_FLIGHT, ({ body, read }) =>
+      read === "code"
+        ? this.d.publicClient.getCode({ address: body, blockNumber })
+        : this.d.publicClient.getStorageAt({
+            address: body,
+            slot: ERC1967_IMPLEMENTATION_SLOT,
+            blockNumber,
+          }),
+    );
+    return bodies.map(
+      (_, i) =>
+        bodyCodeFault(answers[2 * i], answers[2 * i + 1], recorded.get(versions[i]!) as Address)
+          ?.check,
+    );
   }
 
   /** The exact pointer bytes the identity owner writes to link the agent to `legalBody`. */
@@ -1153,5 +1228,5 @@ export type LegalBodyChainPort = LinkChainPort &
  */
 export type StatementChainPort = Pick<
   LegalBodyChain,
-  "chainId" | "factory" | "readStatementSnapshot" | "codeKind" | "bodyCode"
+  "chainId" | "factory" | "readStatementSnapshot" | "codeKind" | "bodyCode" | "bodyCodeFaults"
 >;

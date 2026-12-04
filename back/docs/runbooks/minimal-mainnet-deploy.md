@@ -61,11 +61,23 @@ shorter delay applies. Arc testnet keeps no bound.
 
    Use a fresh deployer: the Arc RPC refuses well-known development accounts, and a reused key
    could already hold a role somewhere.
-4. **Build the commit you deploy.** From a clean checkout, run `forge build` in `back/` with the
-   repo's own `foundry.toml`. A clean checkout is a full clone with its submodules checked out
-   recursively, not a git worktree whose `lib` is a link to another checkout: compiled code ends
-   with a hash of the build's settings, which include the paths of the libraries. Do not set `FOUNDRY_EVM_VERSION`: the repo pins its deploy EVM
-   version there, and another version produces different bytecode from the one the tests ran on.
+4. **Build the commit you deploy.** From a clean checkout, build in `back/` with the repo's own
+   `foundry.toml` and Foundry v1.5.1, the version CI pins. A clean checkout is a full clone of the
+   commit with its dependencies installed at the versions `back/README.md` pins. The repo has no
+   submodules: `lib/` is git-ignored and installed by hand.
+
+   ```bash
+   cd back
+   forge install foundry-rs/forge-std@v1.16.1 --no-git
+   forge install OpenZeppelin/openzeppelin-contracts@v5.1.0 --no-git
+   forge install OpenZeppelin/openzeppelin-contracts-upgradeable@v5.1.0 --no-git
+   forge build
+   ```
+
+   It is not a git worktree whose `lib` is a link to another checkout: compiled code ends with a
+   hash of the build's settings, which include the paths of the libraries. Do not set
+   `FOUNDRY_EVM_VERSION`: the repo pins its deploy EVM version there, and another version produces
+   different bytecode from the one the tests ran on.
 5. **Rehearse on Arc testnet with this build.** Run the same script on Arc testnet first, with
    fresh keys for all three roles, and follow every section of this runbook with these values.
    This is a gate, not a nicety: the fork job runs on the shanghai EVM while `foundry.toml`
@@ -224,10 +236,68 @@ Then check on the explorer:
    cast call $CONTROLLER "defaultAdmin()(address)" --rpc-url $RPC   # the admin
    ```
 
-4. Verify the three contracts' source on the explorer.
+4. Verify the three contracts' source on the explorer ("Verify the source on the explorer"
+   below).
 5. After the first legal body is created, open it on the explorer: it is an ERC-1967 proxy whose
-   implementation is the `LegalBody` of this deploy. Verify the proxy's source once; every later
-   body has the same code.
+   implementation is the `LegalBody` of this deploy. Verify the proxy's source once, and have the
+   explorer match every later body (same section); every body has the same code. Then ask the
+   service for that body's statement: a `bodyCode` of kind `versioned` on version 1 means the
+   backend read the body's own code and implementation slot and found the standard proxy on
+   version 1. An unknown answer (`standing: "unknown"`) with an error line
+   `legal_body_code_mismatch` in the API's log, and the monitor's CRITICAL alert of that name,
+   means it did not: stop, and compare the body's code with the factory's before anything
+   else.
+
+## Verify the source on the explorer
+
+Run it from the build that deployed, in `back/`: the explorer compares the code at each address
+with what this build compiles. One contract at a time, two seconds apart. The explorer's API
+without a key limits how fast it answers: on a `429`, wait a minute and repeat that command.
+
+```bash
+EXPLORER=https://explorer.testnet.arc.io    # Arc testnet; on mainnet, <arc mainnet explorer url>
+IMPL=<legalBodyImpl>; FACTORY=<legalBodyFactory>; CONTROLLER=<noviController>
+REGISTRY=<identity registry>; ADMIN=<admin address>; EXECUTOR=<executor address>
+DELAY=<CONTROLLER_ADMIN_DELAY of the deploy, in seconds; 86400 when unset>
+# An array, so bash and zsh both pass the flags as separate words.
+VERIFY=(--verifier blockscout --verifier-url "$EXPLORER/api/" --skip-is-verified-check)
+
+forge verify-contract $IMPL src/LegalBody.sol:LegalBody "${VERIFY[@]}"
+sleep 2
+forge verify-contract $FACTORY src/LegalBodyFactory.sol:LegalBodyFactory "${VERIFY[@]}" \
+  --constructor-args $(cast abi-encode "constructor(address,address,address)" \
+    $IMPL $REGISTRY $CONTROLLER)
+sleep 2
+CREATE=$(cast sig "createLegalBody(uint256,address,uint256,bytes32,uint256,bytes)")
+SCHEDULE=$(cast sig "scheduleOperatingAgreementUpdate(address,bytes32,uint256,bytes)")
+PUBLISH=$(cast sig "publishVersion(address)")
+WITHDRAW=$(cast sig "withdrawVersion(uint256)")
+forge verify-contract $CONTROLLER src/NoviController.sol:NoviController "${VERIFY[@]}" \
+  --constructor-args $(cast abi-encode \
+    "constructor(uint48,address,address,bytes4[],bytes4[],address[])" \
+    $DELAY $ADMIN $EXECUTOR "[$CREATE,$SCHEDULE]" "[$CREATE,$SCHEDULE,$PUBLISH,$WITHDRAW]" \
+    "[$FACTORY,$FACTORY,$FACTORY,$FACTORY]")
+```
+
+The constructor arguments are the deploy's own, in the order `DeployMinimal.s.sol` passes them:
+the controller is given the executor's two grants, then the four pins (the two grants and the two
+release selectors), each pinned to the factory.
+
+The legal bodies are copies of one proxy. Verify the first one created as the standard
+`ERC1967Proxy`, built with the implementation and no setup data:
+
+```bash
+forge verify-contract <first legal body> ERC1967Proxy "${VERIFY[@]}" \
+  --constructor-args $(cast abi-encode "constructor(address,bytes)" $IMPL 0x)
+```
+
+Every later body has the same code, and the explorer matches it from its own records once asked.
+Ask for each one, two seconds apart; the command prints the explorer's status, and a `429` means
+ask for that body again a minute later:
+
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" "$EXPLORER/api/v2/smart-contracts/<legal body>"
+```
 
 ## Record the deployment
 
@@ -293,7 +363,10 @@ Then check on the explorer:
    upgrade can be carried out for thirty days, what the guardian signs for an upgrade and for its
    cancel, and the bounds of the amendment delay. It does not compare that creation code with the
    ERC-1967 proxy's: the deploy script makes that comparison, in the build that deployed the
-   factory.
+   factory. What the factory created is checked on each body instead, every time the service
+   states one: its runtime code is the standard proxy and its implementation slot names the
+   version the factory records. When not, the API logs `legal_body_code_mismatch` and the
+   monitor, which checks every body in turn, pages CRITICAL under the same name.
 
    If the factory lists more than one version, the start goes on and logs a warning: the
    agreement describes the first version. Read the agreement against each later version before a
@@ -302,8 +375,21 @@ Then check on the explorer:
    The monitor records the factory's version 1 as `legal_body_version_published` at INFO when a
    scan reaches the deploy block. Its first scan starts `MONITOR_LOOKBACK_BLOCKS` (5,000 by
    default) before the head, so a monitor started later than that after the deploy never sees
-   it. Any later `legal_body_version_published` or
-   `legal_body_version_withdrawn` pages (`docs/runbooks/controller-monitoring.md`).
+   it. Neither does a monitor that already runs, its cursor past the deploy block, when the
+   factory joins its watch list: it reads the factory from its cursor on. Any later
+   `legal_body_version_published` or `legal_body_version_withdrawn` pages
+   (`docs/runbooks/controller-monitoring.md`).
+
+   A monitor whose scan reaches the deploy block records ten INFO lines for the deploy itself,
+   and pages nothing for it: the controller's first admin (`controller_role_granted` and
+   `controller_default_admin_granted`), its four selector pins (`controller_bound_target_set`),
+   the executor's two standing grants (`controller_role_granted`), the factory's first owner
+   (`factory_ownership_transferred`) and version 1 (`legal_body_version_published`). The
+   controller's eight are recognised only once the monitor proved `CONTROLLER_DEPLOY_TX` at its
+   start: check `monitor_start` says `controllerDeploy: "proved"`. If it says `"not proved"`,
+   with a `monitor_deploy_tx_unproved` line before it, the six of the admin and the pins page as
+   CRITICAL and the two grants as WARN. Fix `CONTROLLER_DEPLOY_TX` and `CONTROLLER_DEPLOY_BLOCK`,
+   and compare each paged event with the deploy transaction by hand.
 
 ## Rollback
 

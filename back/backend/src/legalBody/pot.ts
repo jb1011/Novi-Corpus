@@ -1,6 +1,7 @@
 import { type Address, type Hex, getAddress, isAddress } from "viem";
 import type { SafePotChainPort } from "../adapters/arc/safePotChain";
 import { opsLog } from "../observability/opsLog";
+import type { CharterGrantChangeRepository } from "../persistence/charterGrantChangeRepository";
 import type { CharterGrantRepository } from "../persistence/charterGrantRepository";
 import type { DocumentStore } from "../persistence/documentStore";
 import { ZERO_ADDRESS } from "../persistence/legalBodyInput";
@@ -120,8 +121,9 @@ export const POT_DECLARATION = {
 
 /** What the pot's doors need: the notes, the registry the agent's key is read from, the legal
  *  bodies and their event log, the chain the code of a noted address is read from, the chain id
- *  whose pot table the address is recomputed with, the clock, the orders' grants and the store of
- *  their agreements (the grant caps the ceiling), and whether the pot is offered now. */
+ *  whose pot table the address is recomputed with, the clock, the orders' grants, their changes
+ *  and the store of their agreements (the grant as it stands caps the ceiling), and whether the pot
+ *  is offered now. */
 export interface LegalBodyPotDeps {
   repo: LegalBodyPotRepository;
   registry: { getAgentWallet(agentId: bigint): Promise<Address> };
@@ -132,6 +134,9 @@ export interface LegalBodyPotDeps {
   now: () => number;
   /** The grants of orders placed on the Charter: the order's grant caps the ceiling (Ruling R12). */
   grants: CharterGrantRepository;
+  /** The Guardian's narrowings and revocations of those grants: the current version caps the
+   *  ceiling, and a revoked grant takes no pot. */
+  grantChanges: CharterGrantChangeRepository;
   /** The agreements, in the store every other document is in: the grant is read back against its
    *  frozen agreement, as every door that acts on it reads it. */
   docStore: DocumentStore;
@@ -315,15 +320,18 @@ export function assertPotOffered(deps: Pick<LegalBodyPotDeps, "offered">): void 
 }
 
 /**
- * The grant the body's frozen agreement states, read back and checked as every door that acts on a
- * grant reads it (`readOrderGrant`): null for an agreement that takes none. An agreement or a grant
- * that does not read back is refused (500 `agreement_unreadable`, or `grant_unreadable`), after one
- * error line: never read as "no grant", which would lift the cap.
+ * The grant the body's frozen agreement states as it stands, read back and checked as every door
+ * that acts on a grant reads it, every change and its signature included (`readOrderGrant`): its
+ * current version, the Guardian's last narrowing or the grant as adopted; null for an agreement
+ * that takes none. A grant the Guardian revoked is the refusal `grant_revoked` (409). The note door
+ * reads it for a new pot only, so a pot the body declared before is answered as before. An
+ * agreement or a grant that does not read back is refused (500 `agreement_unreadable`, or
+ * `grant_unreadable`), after one error line: never read as "no grant", which would lift the cap.
  */
-function grantOfBody(
-  deps: Pick<LegalBodyPotDeps, "docStore" | "grants">,
+async function grantOfBody(
+  deps: Pick<LegalBodyPotDeps, "docStore" | "grants" | "grantChanges">,
   row: LegalBodyRecord,
-): Grant | null {
+): Promise<Grant | null> {
   const hash = row.oaManifestHash;
   if (hash === null) {
     // A linked body is created from its frozen agreement: a row without one was not made here.
@@ -337,7 +345,10 @@ function grantOfBody(
   // A failure has already written its error line, naming the body and a fixed reason.
   const verified = readVerifiedAgreement(deps.docStore, row.legalBodyId, hash);
   if (verified === undefined) throw refusal("agreement_unreadable", 500);
-  return readOrderGrant(deps, row.legalBodyId, verified);
+  const read = await readOrderGrant(deps, row, verified);
+  if (read === null) return null;
+  if (read.revokedAt !== null) throw refusal("grant_revoked", 409);
+  return read.grant;
 }
 
 /** The latest declared note of the address of `latest`, with its birth details. */
@@ -400,9 +411,18 @@ function linkedBodyOf(
  *     units: else 400 `pot_invalid`. A declaration of another version, or none: 400
  *     `pot_declaration_required`;
  *  3. the deployment's chain has a pot table: else 409 `pot_chain_unsupported`;
- *  4. Ruling R12: where the body's agreement states a grant, a grant that allows none of buying,
- *     paying and engaging contractors takes no pot (409 `grant_allows_no_spending`), and the ceiling
- *     is at most the sum of their thirty-day amounts (409 `ceiling_above_grant`);
+ *  4. Ruling R12, for a NEW POT only: an address the body has not declared before, in any letter
+ *     case, read from its notes (a database read). Where the body's agreement states a grant, the
+ *     grant as it stands is read (its current version, the Guardian's last narrowing or the grant as
+ *     adopted): a grant the Guardian revoked takes no new pot (409 `grant_revoked`); a grant that
+ *     allows none of buying, paying and engaging contractors takes no pot (409
+ *     `grant_allows_no_spending`), and the ceiling is at most the sum of their thirty-day amounts
+ *     (409 `ceiling_above_grant`). An address the body declared before (a re-post of the note on
+ *     the record, or a put-back) reads no grant and is answered as it was before any narrowing or
+ *     revocation: its ceiling is fixed in its address and was held to the grant when it was first
+ *     noted, and nothing is done to a pot that exists (a narrowing or a revocation changes nothing
+ *     on the chain). Step 5 still recomputes the address from the details sent, so no other
+ *     ceiling passes under an address declared before;
  *  5. the address is the one the server recomputes from the guardian (the body's), the first key,
  *     USDC, the ceiling, the thirty-day period and the salt number, in any letter case: else 409
  *     `pot_address_mismatch`. No chain read before this;
@@ -463,11 +483,17 @@ export async function declarePot(
   const table = potAddresses(deps.chainId);
   if (table === null) throw refusal("pot_chain_unsupported", 409);
 
-  // 4.
-  const cap = potCeilingCapFromGrant(grantOfBody(deps, row)?.value ?? null);
-  if (cap.kind === "no_spending") throw refusal("grant_allows_no_spending", 409);
-  if (cap.kind === "capped" && taken.ceilingUnits > BigInt(cap.maxUsdc) * USDC_UNIT)
-    throw refusal("ceiling_above_grant", 409);
+  // 4. A NEW POT only. The notes are read from the database, so no chain read comes before step 5.
+  //    Notes are written once, so an address declared now stays declared at every later read.
+  const declaredEarlier = deps.repo
+    .list(id)
+    .some((n) => n.act === "declared" && sameAddress(n.address, taken.address));
+  if (!declaredEarlier) {
+    const cap = potCeilingCapFromGrant((await grantOfBody(deps, row))?.value ?? null);
+    if (cap.kind === "no_spending") throw refusal("grant_allows_no_spending", 409);
+    if (cap.kind === "capped" && taken.ceilingUnits > BigInt(cap.maxUsdc) * USDC_UNIT)
+      throw refusal("ceiling_above_grant", 409);
+  }
 
   // 5.
   const recomputed = predictPotAddress(

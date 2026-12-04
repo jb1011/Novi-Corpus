@@ -11,9 +11,14 @@ import { describe, expect, test } from "vitest";
 import { ISO3166_ALPHA2_TO_ALPHA3 } from "../../src/adapters/stripe/countries";
 import {
   type ProviderSession,
+  type ProviderStatusRead,
+  UnreadableSession,
   alpha3Of,
   outcomeOf,
   parseProviderSession,
+  parseProviderStatus,
+  statusOf,
+  statusOutcomeOf,
 } from "../../src/adapters/stripe/mapSession";
 
 const SESSION_ID = "0123456789abcdef0123456789abcdef";
@@ -379,6 +384,119 @@ describe("outcomeOf", () => {
     expect(() =>
       outcomeOf(parseProviderSession({ ...VERIFIED, redaction: { status: "processing" } })),
     ).toThrow(/redact/);
+  });
+});
+
+/** What Stripe answers a read with no expand: the report as its id, no verified outputs. */
+const UNEXPANDED_RETRY = {
+  ...DOCUMENT_EXPIRED,
+  last_verification_report: "vr_1FixtureRetry",
+  verified_outputs: null,
+};
+
+describe("parseProviderStatus: a read with no expand", () => {
+  test("keeps the report's id from the plain string, and the code, never the reason", () => {
+    expect(parseProviderStatus(UNEXPANDED_RETRY)).toEqual({
+      id: "vs_1FixtureRetry",
+      livemode: false,
+      status: "requires_input",
+      clientReferenceId: SESSION_ID,
+      url: "https://verify.stripe.com/start/test_fixtureRetry",
+      lastErrorCode: "document_expired",
+      redaction: null,
+      reportId: "vr_1FixtureRetry",
+    });
+  });
+
+  test("a body that carries outputs and a report object still yields neither, only the report's id", () => {
+    const s = parseProviderStatus(VERIFIED);
+    expect(Object.keys(s).sort()).toEqual([
+      "clientReferenceId",
+      "id",
+      "lastErrorCode",
+      "livemode",
+      "redaction",
+      "reportId",
+      "status",
+      "url",
+    ]);
+    expect(s.reportId).toBe("vr_1FixtureVerified");
+    expect(JSON.stringify(s)).not.toMatch(/Jenny|Rosen|1990|ROSEN/);
+  });
+
+  test("no report yet is a null id; a report id of another shape is refused", () => {
+    expect(parseProviderStatus(STARTED).reportId).toBeNull();
+    expect(() => parseProviderStatus({ ...STARTED, last_verification_report: "x/../y" })).toThrow(
+      UnreadableSession,
+    );
+  });
+
+  test("under redaction: the id, mode, status and reference, and nothing else", () => {
+    expect(parseProviderStatus(REDACTED)).toEqual({
+      id: "vs_1FixtureRedacted",
+      livemode: false,
+      status: "verified",
+      clientReferenceId: SESSION_ID,
+      url: null,
+      lastErrorCode: null,
+      redaction: "redacted",
+      reportId: null,
+    });
+  });
+
+  test("a refusal names the field and never quotes its value", () => {
+    let message = "";
+    try {
+      parseProviderStatus({ ...STARTED, last_verification_report: "vr_bad/../Jenny-Rosen" });
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toMatch(/last_verification_report/);
+    expect(message).not.toContain("Jenny");
+  });
+
+  test("refuses what the full read refuses: the id, the mode, the status", () => {
+    for (const bad of [
+      { ...STARTED, id: "vs_bad/../x" },
+      { ...STARTED, livemode: "no" },
+      { ...STARTED, status: "done" },
+    ])
+      expect(() => parseProviderStatus(bad)).toThrow(UnreadableSession);
+  });
+
+  test("statusOf a full read is the same as the status read of the same session", () => {
+    expect(statusOf(parseProviderSession(VERIFIED))).toEqual(parseProviderStatus(VERIFIED));
+    expect(statusOf(parseProviderSession(DOCUMENT_EXPIRED))).toEqual(
+      parseProviderStatus(UNEXPANDED_RETRY),
+    );
+  });
+});
+
+describe("statusOutcomeOf", () => {
+  const status = (over: Partial<ProviderStatusRead>): ProviderStatusRead => ({
+    ...parseProviderStatus(STARTED),
+    ...over,
+  });
+
+  test("each status has its outcome, a verified one of its kind alone", () => {
+    expect(statusOutcomeOf(status({}))).toEqual({ kind: "pending" });
+    expect(statusOutcomeOf(status({ status: "processing" }))).toEqual({ kind: "pending" });
+    expect(statusOutcomeOf(status({ status: "canceled" }))).toEqual({ kind: "canceled" });
+    expect(statusOutcomeOf(status({ status: "verified" }))).toEqual({ kind: "verified" });
+    expect(statusOutcomeOf(status({ lastErrorCode: "document_expired" }))).toEqual({
+      kind: "attempt_failed",
+      code: "document_expired",
+      final: false,
+    });
+    expect(statusOutcomeOf(status({ lastErrorCode: "consent_declined" }))).toEqual({
+      kind: "attempt_failed",
+      code: "consent_declined",
+      final: true,
+    });
+  });
+
+  test("a session under redaction has no outcome", () => {
+    expect(() => statusOutcomeOf(status({ redaction: "processing" }))).toThrow(UnreadableSession);
   });
 });
 

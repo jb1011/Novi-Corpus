@@ -81,6 +81,7 @@ import {
 } from "../../src/legalBody/sweeper";
 import { octoberLegalTexts } from "../../src/legalBody/texts/sets";
 import { createLegalBodyResolver } from "../../src/payments/legalBody";
+import { SqliteCharterGrantChangeRepository } from "../../src/persistence/charterGrantChangeRepository";
 import { SqliteCharterGrantRepository } from "../../src/persistence/charterGrantRepository";
 import { SqliteCompanyCheckRepository } from "../../src/persistence/companyCheckRepository";
 import { SqliteCompanyDeclarationRepository } from "../../src/persistence/companyDeclarationRepository";
@@ -204,6 +205,8 @@ beforeAll(async () => {
     chainId: anvilChain.id,
     factory: stack.factory,
     identityRegistry: stack.registry,
+    // The stack deploys a factory that lists versions, proved so at start in production.
+    factoryListsVersions: true,
     maxHeadAgeSeconds: 120,
     now,
   });
@@ -268,6 +271,7 @@ function deploy(): Deployment {
     repo: legalBodies,
     adoptions: new SqliteLegalBodyAdoptionRepository(db),
     grants: new SqliteCharterGrantRepository(db),
+    grantChanges: new SqliteCharterGrantChangeRepository(db),
     companies,
     declarations,
     checks,

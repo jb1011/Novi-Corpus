@@ -798,9 +798,12 @@ async function factRead<T>(
  * and reads 6, 7 and 11 are the proof of what it is. The creation code of read 5 is not compared
  * with the ERC-1967 proxy's either: compiled code ends with a hash of its build's settings,
  * which differs between two builds of the same source, so that comparison holds only in the
- * build that deployed the factory, where the deploy script makes it (`DeployMinimal.s.sol`). And
- * that the factory's own code cannot be changed rests on which contract stands at the address,
- * as {assertLegalBodyContractFacts} says.
+ * build that deployed the factory, where the deploy script makes it (`DeployMinimal.s.sol`).
+ * What the factory created is checked on each body instead, when the statement states its code
+ * (`LegalBodyChain.bodyCode`): the runtime, its trailer cut, is the pinned standard proxy, and the
+ * implementation slot names the version the factory records. And that the factory's own code
+ * cannot be changed rests on which contract stands at the address, as
+ * {assertLegalBodyContractFacts} says.
  *
  * That only the controller's admin can add a version to the list or withdraw one, through
  * selectors pinned to the factory and granted to no one, is proved with the factory's wiring

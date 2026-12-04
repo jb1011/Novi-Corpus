@@ -10,7 +10,8 @@ import { LegalBodyInputError, isIntegerWithin, requireHash } from "./legalBodyIn
  * the grant was written in. The grant is read back from its canonical form (`grantFromCanonical`).
  *
  * The table and the guards the database itself holds (no update, no delete, a new row only after
- * the order's latest) are `charter_grants` in db.ts.
+ * the order's latest, no version of a revoked grant) are `charter_grants` in db.ts, the last one
+ * with the table of a grant's changes, `charter_grant_changes`, which it reads.
  *
  * By the rules of the legal-body tables (`legalBodyInput.ts`), it throws a `LegalBodyInputError`,
  * before anything is written, for a value no row may hold: that is a bug in the caller, never the
@@ -35,7 +36,8 @@ export interface CharterGrantRepository {
   /** Writes `grant` for the order, in the wording SCHEDULE_A_WORDING names, from the grant its
    *  canonical form states: a grant whose number, version or fingerprint is not that one's is
    *  refused. The database refuses a row that is not after the order's latest (so a second row of
-   *  the same number and version too), and an order that does not exist. */
+   *  the same number and version too), a version of a grant that is revoked, and an order that does
+   *  not exist. */
   insert(legalBodyId: string, grant: Grant): void;
   /** The order's rows, by number, then version. */
   list(legalBodyId: string): CharterGrantRow[];

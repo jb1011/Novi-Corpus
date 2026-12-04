@@ -251,7 +251,7 @@ test("the composition root builds the wiring once and hands it to the app, the s
   );
   // The scheduler's list holds the session sync where the check was built.
   expect(builtAt).toBeLessThan(
-    main.indexOf("buildScheduledJobs(db, cfg, { identitySessions: identityCheck })"),
+    main.indexOf("buildScheduledJobs(db, cfg, { identitySessions: identityCheck, email })"),
   );
   // The app's deps: the record, the check and the webhook, each by its own name.
   const appAt = main.indexOf("const app = buildApiApp({");

@@ -55,6 +55,8 @@ import {
   legalBodyEnvironment,
   loadConfig,
 } from "../config/env";
+import { filingEmailDepsOf, queueFilingEmail } from "../email/filingEmail";
+import { buildEmailDeps } from "../email/outbox";
 import { resolveFormationDeployment } from "../formation";
 import { createCompany } from "../formation/company";
 import { newChainHeadCache } from "../formation/payment";
@@ -86,6 +88,7 @@ import {
   legalTextsOf,
 } from "../legalBody/texts/sets";
 import type { LegalBodyTreasuryDeps } from "../legalBody/treasury";
+import { startCriticalAlerts } from "../observability/criticalAlerts";
 import { opsLog } from "../observability/opsLog";
 import { AGENT_BOOK_CAIP2, createAgentBookReader } from "../payments/agentBookReader";
 import { buildEntityPaymentService } from "../payments/entityPayment";
@@ -101,6 +104,7 @@ import { SqliteAgentRunStore } from "../persistence/agentRunStore";
 import { SqliteApiKeyStore } from "../persistence/apiKeyStore";
 import { SqliteBridgeLegRepository } from "../persistence/bridgeLegRepository";
 import { SqliteChallengeStore } from "../persistence/challengeStore";
+import { SqliteCharterGrantChangeRepository } from "../persistence/charterGrantChangeRepository";
 import { SqliteCharterGrantRepository } from "../persistence/charterGrantRepository";
 import { SqliteCharterPublicationRepository } from "../persistence/charterPublicationRepository";
 import { SqliteCompanyCheckRepository } from "../persistence/companyCheckRepository";
@@ -123,6 +127,7 @@ import { SqliteLinkCodeStore } from "../persistence/linkCodeStore";
 import { SqliteOaAnchorRepository } from "../persistence/oaAnchorRepository";
 import { SqlitePasskeyStore } from "../persistence/passkeyStore";
 import { SqlitePaymentIdempotencyStore } from "../persistence/paymentIdempotencyStore";
+import { SqliteScheduledJobRunRepository } from "../persistence/scheduledJobRunRepository";
 import { SqliteStatementReadRepository } from "../persistence/statementReadRepository";
 import { SqliteTenantFirstSeenRepository } from "../persistence/tenantFirstSeenRepository";
 import {
@@ -157,8 +162,23 @@ import { buildWorldIdDeps } from "./routes/worldId";
 import { buildX402DemoDeps } from "./routes/x402Demo";
 import { installShutdownHandlers, shouldInstallSignalHandlers } from "./shutdown";
 
+/**
+ * The legal-body factory's kind as the start check proved it: a number of versions, or `null` for
+ * a factory proved to create fixed copies. A deployment that builds the legal-body chain has run
+ * that check (the config requires a controller with a legal-body factory), so a missing answer is
+ * a fault of this start sequence, and nothing guesses one instead.
+ */
+function factoryKindProved(versionCount: bigint | null | undefined): bigint | null {
+  if (versionCount === undefined)
+    throw new Error(
+      "boot: the legal-body factory's kind was not proved at start, so no legal body's code can be stated: the start sequence skipped assertLegalBodyFactoryWiring",
+    );
+  return versionCount;
+}
+
 async function main() {
   const cfg = loadConfig();
+  console.log(`[boot] CRITICAL lines to the alert channel: ${startCriticalAlerts(cfg)}`);
   /**
    * The pair of legal texts this deployment serves, chosen once here by the setting
    * LEGAL_BODY_AGREEMENT_VERSION: the order doors and the formed door read its agreement, the
@@ -550,6 +570,18 @@ async function main() {
   );
   const identityLine = identityCheckBootLine(cfg);
   if (identityLine) console.warn(identityLine);
+  // The email system: built only where `cfg.email` is, which is only where PUBLIC_APP_URL is set.
+  // The testnet box sets none of the email settings, so it builds no sender, no outbox and no
+  // delivery job, and sends nothing. Every email is enqueued to the outbox and sent by the
+  // scheduler's `email_deliver` job, handed this same one below. The console sender writes one ops
+  // line per email (never the address; the text body only with EMAIL_CONSOLE_SHOW_BODY, which
+  // the provider sender refuses) and sends nothing; the provider sender sends. On mainnet the
+  // sender is written out, so the console one there is never an accident.
+  const email = buildEmailDeps(db, cfg);
+  if (email)
+    console.warn(
+      `⚠ Email ENABLED (sender ${email.sender.kind}, website ${email.publicAppUrl}${email.marketingSegmentId ? ", marketing segment set" : ", no marketing segment: contact writes are skipped"}${cfg.email?.provider === "console" && cfg.email.consoleShowBody ? ", the console sender PRINTS each text body (EMAIL_CONSOLE_SHOW_BODY)" : ""})`,
+    );
   // A customer company door needs a verified human behind the guardian. On testnet nothing else
   // stops the doors being mounted with no World block, and then every one of them refuses.
   if (cfg.legalBodyFactory && !cfg.world && legalBodyEnvironment(cfg) === "sandbox")
@@ -726,10 +758,7 @@ async function main() {
           identityRegistry: cfg.identityRegistry,
           maxHeadAgeSeconds: 120,
           multicall3: MULTICALL3_BY_CHAIN[cfg.chainId],
-          factoryListsVersions:
-            legalBodyFactoryVersionCount === undefined
-              ? undefined
-              : legalBodyFactoryVersionCount !== null,
+          factoryListsVersions: factoryKindProved(legalBodyFactoryVersionCount) !== null,
         })
       : undefined;
   const legalBodyOrders =
@@ -741,6 +770,9 @@ async function main() {
           // The grants of orders on the Charter, over the same handle the order's transaction
           // writes through, so a grant is written in that transaction.
           grants: new SqliteCharterGrantRepository(db),
+          // The Guardian's narrowings and revocations of those grants, over the same handle: every
+          // reader of a created legal body's grant reads them with its versions.
+          grantChanges: new SqliteCharterGrantChangeRepository(db),
           companies,
           declarations: companyDeclarations,
           checks: companyChecks,
@@ -822,7 +854,7 @@ async function main() {
    * event are one transaction of that store); the agent's key is read from the registry through
    * this process's `ArcAdapter` (`getAgentWallet` on `cfg.identityRegistry`, as the treasury of
    * record reads it); the code of a noted address through the public client; the grant that caps
-   * the ceiling from the orders' grants and the agreements' store.
+   * the ceiling from the orders' grants, their changes and the agreements' store.
    */
   const potTable = potAddresses(cfg.chainId);
   const potGate =
@@ -842,6 +874,7 @@ async function main() {
           chainId: cfg.chainId,
           now: Date.now,
           grants: legalBodyOrders.grants,
+          grantChanges: legalBodyOrders.grantChanges,
           docStore,
           offered: potGate.offered,
         }
@@ -1012,6 +1045,9 @@ async function main() {
   };
 
   const doolaTasks = new TaskTracker("doola_webhook_task");
+  // The filing email's queue (formed door, PR N-A), over the one email system built above; none
+  // where the deployment has no email system (the testnet box).
+  const filingEmail = filingEmailDepsOf(email, companies, formationParties);
   const formationDeps = doolaApi && {
     repo,
     requests: formationRequests,
@@ -1050,6 +1086,12 @@ async function main() {
     // The settling window the anchor gate folds late facts over (§3). The sweep interval IS the
     // window: facts that land inside one tick become one amendment cycle per attached agent.
     sweepIntervalMs: cfg.formation?.sweepMs ?? 60_000,
+    // Asked after the filing step writes a fact, by the sweeper and the webhook alike: the
+    // guardian's filing email is queued once the company holds the State's three facts, once per
+    // company. The queue never throws.
+    onFilingFacts: (companyId: string) => {
+      queueFilingEmail(filingEmail, companyId);
+    },
   };
   const formationSweeper = formationDeps ? new FormationSweeper(formationDeps) : undefined;
 
@@ -1091,13 +1133,17 @@ async function main() {
   /**
    * THE IN-PROCESS SCHEDULER (src/scheduler): named periodic jobs, run inside this process so the
    * box needs no cron line. Built only when the deployment registers at least one job: the
-   * identity sweep where the PII key is set, and the identity check's session sync where the
-   * Stripe block is set, with the session service built above. A box with neither, as the testnet
-   * box today, starts none; once its environment gains the Stripe block (and so the PII key), it
-   * starts both.
+   * identity sweep where the PII key is set, the identity check's session sync where the Stripe
+   * block is set (with the session service built above), and the email delivery where the email
+   * system is (handed the one built above). A box with none of them, as the testnet box today,
+   * starts none. Each job's last run is kept in `scheduled_job_runs`, so the count of failures in
+   * a row survives a restart.
    */
-  const scheduledJobs = buildScheduledJobs(db, cfg, { identitySessions: identityCheck });
-  const scheduler = scheduledJobs.length > 0 ? new Scheduler({}) : undefined;
+  const scheduledJobs = buildScheduledJobs(db, cfg, { identitySessions: identityCheck, email });
+  const scheduler =
+    scheduledJobs.length > 0
+      ? new Scheduler({ runs: new SqliteScheduledJobRunRepository(db) })
+      : undefined;
   for (const job of scheduledJobs) scheduler?.register(job);
 
   const jobDeps = buildJobDeps(cfg, db, repo, docStore, circleApi);
@@ -1305,15 +1351,16 @@ async function main() {
 
   /**
    * THE CHARTER IN THE PUBLIC RECORD's dependencies, wherever the statement's are: the statement's
-   * own legal-body store, the grants of orders on the Charter and the first publications of a
-   * Charter, both over the db handle that store writes through, and the file store every agreement
-   * is in. The two public lookups read it for the `charter` block they serve beside a statement,
-   * and the Charter's text route reads it for the text.
+   * own legal-body store, the grants of orders on the Charter, their changes and the first
+   * publications of a Charter, all over the db handle that store writes through, and the file store
+   * every agreement is in. The two public lookups read it for the `charter` block they serve beside
+   * a statement, and the Charter's text route reads it for the text.
    */
   const legalBodyCharter: CharterRecordDeps | undefined = legalBodyStatements
     ? {
         bodies: legalBodyStatements.repo,
         grants: new SqliteCharterGrantRepository(db),
+        grantChanges: new SqliteCharterGrantChangeRepository(db),
         publications: new SqliteCharterPublicationRepository(db),
         docStore,
       }
@@ -1484,6 +1531,7 @@ async function main() {
     ens,
     worldId,
     identity,
+    email,
     // The automatic identity check and its webhook, where the Stripe block is set: the check's
     // record is `identity` above, and the two name one environment (the app's build refuses two).
     identityCheck,

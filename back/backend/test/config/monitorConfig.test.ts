@@ -123,3 +123,10 @@ describe("MONITOR_WATCH_LEGAL_BODY_FACTORIES", () => {
     ).toThrow(/MONITOR_WATCH_LEGAL_BODY_FACTORIES contains "0xnope"/);
   });
 });
+
+test("ALERT_API_CRITICAL defaults to true and reads false; anything else is refused", () => {
+  expect(loadConfig(base).alertApiCritical).toBe(true);
+  expect(loadConfig({ ...base, ALERT_API_CRITICAL: "false" }).alertApiCritical).toBe(false);
+  expect(loadConfig({ ...base, ALERT_API_CRITICAL: "true" }).alertApiCritical).toBe(true);
+  expect(() => loadConfig({ ...base, ALERT_API_CRITICAL: "maybe" })).toThrow(/ALERT_API_CRITICAL/);
+});

@@ -1,11 +1,11 @@
-import type { Context, Hono } from "hono";
+import type { Hono } from "hono";
 import { verifyStripeSignature } from "../../adapters/stripe/identityClient";
 import type { AuthVars } from "../../auth/middleware";
 import { ApiError } from "../../errors";
 import type { Secret } from "../../formation/pii";
 import { type IdentitySessionDeps, syncSession } from "../../identity/sessions";
 import { opsLog } from "../../observability/opsLog";
-import { readCappedText } from "../../util/readStreamCapped";
+import { readCappedBody } from "../cappedBody";
 
 /**
  * `POST /webhooks/stripe-identity/{sandbox|production}`: Stripe's call when an identity session
@@ -113,32 +113,6 @@ export function parseStripeEvent(rawBody: string): StripeIdentityEvent | null {
     providerRef: nonEmptyString(object?.id),
     clientReferenceId: nonEmptyString(object?.client_reference_id),
   };
-}
-
-/** The receiver's own overflow signal. Never leaves this module: the route turns it into a 413. */
-class WebhookTooLargeError extends Error {}
-
-/**
- * Read the body under a running byte cap, on the shared capped reader (M4). Read as text, before
- * any parse: the signature covers the raw bytes. `undefined` when the cap is exceeded.
- */
-async function readCappedBody(c: Context, max: number): Promise<string | undefined> {
-  try {
-    return await readCappedText(
-      {
-        body: c.req.raw.body as ReadableStream<Uint8Array> | null | undefined,
-        contentLength: c.req.header("content-length"),
-        // No stream (an empty body, or a hand-rolled Request in a test): read it, and let the
-        // shared reader check the result.
-        readAll: async () => Buffer.from(await c.req.text(), "utf8"),
-      },
-      max,
-      { declared: () => new WebhookTooLargeError(), streamed: () => new WebhookTooLargeError() },
-    );
-  } catch (e) {
-    if (e instanceof WebhookTooLargeError) return undefined;
-    throw e;
-  }
 }
 
 /** One event's wake-up, as a coalesced read batches it: ids only, never the payload. */

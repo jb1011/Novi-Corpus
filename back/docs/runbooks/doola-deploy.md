@@ -549,7 +549,10 @@ Run in this order. Steps 1–3 are refused at boot if they are wrong, which is t
    set each to the new figure plus ~20%. Both live runs (2026-09-09 through the platform key,
    2026-09-10 through the dedicated submitter) agree to within twenty gas — transcripts and what
    they establish: `docs/runbooks/formation-settle-probe-2026-09.md`.
-5. `FORMATION_PAYMENT_REQUIRED=true`, restart, and confirm the boot line:
+5. `FORMATION_PAYMENT_REQUIRED=true`, restart, and confirm the boot line. With the legal-body
+   feature on (`LEGAL_BODY_FACTORY_ADDRESS`), the box first needs the email system on the
+   provider's sender (`EMAIL_PROVIDER=resend` and its block, email.md section 1), or it refuses to
+   boot: the Guardian of a formed company hears of the filing only by email. The boot line:
    `⚠ FORMATION PAYMENTS ENABLED: $399 USDC to 0x… (USDC domain "USDC" v2, pinned on-chain)`,
    and the line after it naming the settle submitter and its gas balance.
    The domain is READ from the token and checked against its own `DOMAIN_SEPARATOR()` at boot — a
