@@ -268,7 +268,7 @@ says why the pot is off.
 uptime, run `npm run ledger:prefill` first: `controller-monitoring.md`, the deploy order). No check is run and the
 pot is off for the life of the process, whatever the contracts say; the boot writes its line and one `setting`
 warning. `on`, blank or unset is the default; any other value (`OFF`, `false`, `0`) refuses the boot with a line
-that begins `Invalid config: LEGAL_BODY_POT`. The setting is read at boot only: to offer the pot again, set it to
+that holds `Invalid config: LEGAL_BODY_POT`. The setting is read at boot only: to offer the pot again, set it to
 `on` (or remove it) and restart. Nothing reminds an operator that the setting is `off`: its warning is written once,
 at boot, and never posted, and `/config.legalBodies.pot` reads `false` as it does after a failed check.
 
