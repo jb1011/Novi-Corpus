@@ -505,7 +505,7 @@ function checkCompany(companyId: string, opts: CheckOptions): void {
     // A passed check waits for the account's open hold to be decided. The hold is read as the
     // account's own view reads it (`tenantHoldOf`, on the declared doors' environment), so a
     // sandbox that does not enforce the checks holds nobody here either.
-    if (!hasTables(db, ["screenings"]))
+    if (!hasTables(db, ["screenings", "screening_names"]))
       refuse(
         "the screenings table is not here yet: start the API of this build once, then check again",
       );

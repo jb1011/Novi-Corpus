@@ -828,6 +828,15 @@ describe("company:check and an open hold of the account", () => {
     );
     expect(checks.list(companyId)).toEqual([]);
   });
+
+  test("a passed check on a database without the sealed names' table is refused the same way, not with the database's error", async () => {
+    const { companyId, control } = await ownerCompany();
+    db.exec("DROP TABLE screening_names");
+    expect(await refusal(passedCheck(companyId, control))).toMatch(
+      /^refusing: the screenings table is not here yet: start the API of this build once, then check again$/,
+    );
+    expect(checks.list(companyId)).toEqual([]);
+  });
 });
 
 // ── --expect-latest ───────────────────────────────────────────────────────────────────────────

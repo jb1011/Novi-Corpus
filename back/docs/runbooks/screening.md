@@ -158,7 +158,8 @@ name is printed by `identity:show <tenantId>`). A company name's row also prints
 
 - `shown`: `subject.name` is the name the check sent;
 - `none`: no sealed copy (the hit is decided, or carried, or was written before names were kept,
-  or on a box with no PII key); `subject` is then the company's own row, or null;
+  or on a box with no PII key, or its name could not be sealed); `subject` is then the company's
+  own row, or null;
 - `expired`: the copy is older than 30 days, and is not printed; `subject` as for `none`;
 - `unreadable`: this box does not hold the key that sealed it (section 7); `subject` as for
   `none`.
