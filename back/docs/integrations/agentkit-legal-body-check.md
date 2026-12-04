@@ -104,7 +104,7 @@ agent's wallet, or by the legal body's own address (the statement's `legalBody`)
 must be the wallet the identity registry returns for the agent, read fresh. Its 200 has the keys above and a
 `statement`, the statement Novi signed about the body;
 [the legal-body statement](../../../docs/src/content/docs/identity/legal-body-statement.md) gives each of its fields and
-how to verify it. `name` is the LLC name the statement carries, empty until the statement may show it;
+how to verify it. `name` is the company's legal name the statement carries, empty until the statement may show it;
 `links.metadata` and `formation` are always `null`; `links.statement` is the same statement by agent:
 
 ```json
@@ -131,7 +131,7 @@ For a Minimal legal body `standing` has a fourth value, `pending`, and its four 
 statement's:
 
 - `active`: every fact behind the statement holds. The only value the checker calls yes.
-- `pending`: something to establish is still missing (the operator's check of the LLC, or the
+- `pending`: something to establish is still missing (the operator's check of the company, or the
   payment). Not a yes.
 - `inactive`: a recorded fact says no: the body is winding down or dissolved, the agent's identity no
   longer points at it or changed hands, or Novi revoked it.

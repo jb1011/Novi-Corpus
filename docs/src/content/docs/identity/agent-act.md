@@ -256,6 +256,8 @@ const signature = await window.ethereum.request({
 act.signatures.guardianWallet = signature;
 ```
 
+Some wallets sign typed data only for the chain they are switched to: switch the Guardian Wallet to the chain the document's domain names (`chainId`) before asking for the signature.
+
 The Guardian Wallet signs with its own key: a plain 65-byte signature, never an account's answer. The agent hands the document to the Guardian, and the Guardian hands the signature back, by a channel of their own: the service keeps no list of acts that wait for the Guardian. Before signing, the Guardian can check the document as a counterparty would, below: a document that waits for the Guardian, and is right in every other way, fails with `guardian_signature_missing`.
 
 A document that names the Guardian Wallet needs both signatures, also where the grant would let the agent act alone. A kind or an amount the grant does not allow is refused also when the Guardian Wallet signed.
@@ -352,7 +354,7 @@ When the grant's counterparties line reads `active_legal_body`, the document nam
 
 When the record cannot read the chain for that legal body just now, its answer carries `statement: null`, which does not read active: the reference check answers FAILS (`counterparty_not_active`), and the script stops with exit 3, as it does for the agent's own lookup. A check made again later may pass.
 
-The script reads that lookup whenever the document names a legal body for the counterparty, whatever the grant's counterparties line reads: under `anyone` too, its answer can stop the script with exit 3, or with `statement_not_verified`.
+Once the agent's statement verifies, the script reads that lookup when the document names a legal body for the counterparty, whatever the grant's counterparties line reads: under `anyone` too, its answer can stop the script with exit 3, or with `statement_not_verified`.
 
 ### The script
 
@@ -586,4 +588,4 @@ A check tells what the record showed at the moment it was made. A check made lat
 
 ## Contract accounts
 
-The Agent Key may be an account that holds code: the statement's `agentWalletIsContract` is then `true`. Its signature is checked as the identity registry and the legal-body factory check one: a signature wrapped under ERC-6492 is refused; 65 bytes that recover, by plain ECDSA, to the Agent Key are accepted, which covers a key that delegated its account under EIP-7702; any other signature is taken to a node, which reads at one block whether the account holds code and asks its `isValidSignature(digest, signature)`, and only the answer `0x1626ba7e` accepts. A check with no node cannot tell (`node_needed`), and never answers yes or no. The answer holds for the block read, which the result names, and who controls such an account can change. The Guardian Wallet is always a key: its signature is a plain one.
+The Agent Key may be a contract account: the statement's `agentWalletIsContract` is then `true`. An account whose only code is an EIP-7702 delegation keeps the flag `false`, and its own key still signs with a plain signature. Its signature is checked as the identity registry and the legal-body factory check one: a signature wrapped under ERC-6492 is refused; 65 bytes that recover, by plain ECDSA, to the Agent Key are accepted, which covers a key that delegated its account under EIP-7702; any other signature is taken to a node, which reads at one block whether the account holds code and asks its `isValidSignature(digest, signature)`, and only the answer `0x1626ba7e` accepts. A check with no node cannot tell (`node_needed`), and never answers yes or no. The answer holds for the block read, which the result names, and who controls such an account can change. The Guardian Wallet is always a key: its signature is a plain one.

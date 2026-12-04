@@ -51,9 +51,10 @@ database: a failed read, or for a Minimal legal body (below) a failed write of a
 chain failure is `unknown`, not a throw. A deployment with NO resolver wired never mounts the
 route, so it answers 404 — a fourth non-200, read as `null` by the checker like the other three.
 
-**A Minimal legal body** (one the legal-body factory created for an ERC-8004 agent whose owner brought an existing
-Wyoming LLC). The branch exists only where the legal-body feature is on (`LEGAL_BODY_FACTORY_ADDRESS` and
-`CONTROLLER_ADDRESS`) AND `NOVI_ATTESTATION_KEY` is set: `main.ts` builds `legalBodyStatements` from those. Without it
+**A Minimal legal body** (one the legal-body factory created for an ERC-8004 agent whose owner brought a company they
+already own: a Wyoming LLC or a Wyoming DAO LLC). The branch exists only where the legal-body feature is on
+(`LEGAL_BODY_FACTORY_ADDRESS` and `CONTROLLER_ADDRESS`) AND `NOVI_ATTESTATION_KEY` is set: `main.ts` builds
+`legalBodyStatements` from those. Without it
 the address route answers exactly as above and `GET /legal-bodies/by-agent/:agentId` is a 404. It is asked only for an
 address the full-product resolver does not know, so every full-product answer is unchanged. Its candidates are the
 agents whose legal-body rows record the address as the identity owner, then those whose logged statements record it
@@ -356,13 +357,14 @@ npm run act:check -- --act act.json --record-base https://api.novicorpus.com --a
   [--rpc <node>] [--content <file>] [--now <unix seconds>]
 ```
 
-`--record-base` and `--attestor` are the two pins: the attestor is the address `attestation_key_loaded` logs at boot,
-the address in the ENS record `com.novicorpus.attestor`. The script reads the lookup by agent on the base (never the
-act's own `record`), the Charter text door when the act names a Guardian Wallet, and the lookup by address of the
-counterparty's legal body whenever the act names one, whatever the grant's counterparties line reads, with no
-redirect; verifies the agent's statement against the attestor for the chain that statement names, and the
-counterparty's against the same attestor for that same chain (compare it with the chain on the first line of the
-output); runs `checkAgentAct`; and prints the result. Exit codes: 0 passes; 1 fails, `statement_not_verified` included
+`--record-base` and `--attestor` are the two pins: the base is https (plain http only for localhost), and the attestor
+is the address `attestation_key_loaded` logs at boot, the address in the ENS record `com.novicorpus.attestor`. The
+script reads the lookup by agent on the base (never the act's own `record`), the Charter text door when the act names a
+Guardian Wallet, and, once the agent's statement verifies, the lookup by address of the counterparty's legal body when
+the act names one, whatever the grant's counterparties line reads, with no redirect; verifies the agent's statement
+against the attestor for the chain that statement names, and the counterparty's against the same attestor for that
+same chain (compare it with the chain on the first line of the output); runs `checkAgentAct`; and prints the result.
+Exit codes: 0 passes; 1 fails, `statement_not_verified` included
 (a statement that does not verify against the attestor given: the output stops after its sentence); 2 cannot tell; 3
 the record or the node could not be read, or the command is not well formed, with why on standard error. Exit 3 covers
 a lookup that answers 503, a lookup that could not read the chain (`statement: null` beside `legalBody: true`, the

@@ -19,7 +19,8 @@ import { NO_STORE } from "./legalBodies";
  *
  * Any other number after `/act-form/` is the record's 404, no-store. The path has two segments
  * after `/legal-bodies/` on purpose: the lookup by address has one, so the two cannot meet, and
- * `/legal-bodies/act-form` alone is the lookup's own 400 for a value that is not an address.
+ * `/legal-bodies/act-form` alone is the lookup's own 400 for a value that is not an address where
+ * that lookup is mounted, and a 404 where it is not.
  *
  * MOUNTED wherever the Charter record is wired: the deployments whose lookups carry a `charter`
  * key, the ones on the October texts included, where no legal body has a Charter. Elsewhere the
