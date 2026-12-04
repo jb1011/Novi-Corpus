@@ -671,7 +671,8 @@ const EnvSchema = z.object({
   ),
   /** The `trm` wallet screener's key: required with that provider. A secret: masked by redact(). */
   TRM_API_KEY: z.preprocess(blankAsUnset, z.string().optional()),
-  /** Days between two checks of a company's or a person's name. */
+  /** Days between two checks of a company's name. The Guardian's name is checked at the identity
+   *  check and its renewals, not by the re-check. */
   SCREENING_NAME_RECHECK_DAYS: z.preprocess(
     blankAsUnset,
     z.coerce.number().int().min(1).max(90).default(30),

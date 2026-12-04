@@ -40,7 +40,11 @@ export function subjectKey(s: Subject): string {
   }
 }
 
-/** Which re-check period governs a kind: names (a company's and the Guardian's), or wallets. */
+/**
+ * Which re-check period governs a kind: names (a company's), or wallets. A person's row maps to
+ * names, but the re-check takes no person: the Guardian's name is checked at the identity check
+ * and its renewals.
+ */
 export function periodOf(kind: SubjectKind): "name" | "wallet" {
   return kind === "wallet" ? "wallet" : "name";
 }
