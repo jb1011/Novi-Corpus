@@ -248,7 +248,8 @@ export function tenantHoldOf(
 /**
  * The gate. Throws the account's hold, or `ScreeningPending` with the subjects that have no
  * verdict young enough; returns when the door may go on. A person is never a subject here: the
- * Guardian's name is checked at the identity check, and holds through the account.
+ * Guardian's name is checked at the identity check and its renewals, and a hit there is decided on
+ * the identity record.
  */
 export function assertScreeningClear(
   deps: ScreeningDeps | undefined,

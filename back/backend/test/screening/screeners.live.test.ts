@@ -66,7 +66,7 @@ const INVENTED_NAME = `${randomLetters(12)} Holdings DAO LLC`;
 /** The address of a key made for this run: on no list. Checksummed. */
 const FRESH_ADDRESS = privateKeyToAccount(generatePrivateKey()).address;
 
-/** Common first and last names, sent name only, as the daily re-check sends a Guardian's. */
+/** Common first and last names, sent name only: how often a name alone matches. */
 const COMMON_PERSON_NAMES = [
   "John Smith",
   "Maria Garcia",
@@ -399,7 +399,7 @@ run("two measurements, counts only", () => {
   const measured = () =>
     screenersWith(requireKey(openSanctionsKey, "OPENSANCTIONS_API_KEY"), measuringFetch(answers));
 
-  test("common person names, name only, as the re-check sends them: every query answers", async () => {
+  test("common person names, name only: every query answers", async () => {
     const { names } = measured();
     const unanswered = await measureGroup(
       "person_names",
