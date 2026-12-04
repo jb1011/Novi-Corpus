@@ -32,6 +32,12 @@ import type Database from "better-sqlite3";
  * `partial` hit (the provider matched an entry the client could not pass on, or more than
  * `MAX_ENTRIES`):
  * an entry nobody has seen may be among those left out, so it holds like a new hit.
+ *
+ * A COMPANY NAME'S HIT MAY KEEP THE NAME IT CHECKED, sealed, in `screening_names`: written in the
+ * hit's own transaction, never for a carried hit. The decided row of the hit erases it, in the
+ * database itself, whoever writes that row; `eraseSealedNamesBefore` erases the copies past their
+ * limit. The repository never sees a key: the name is sealed before the append and opened after
+ * a read (`src/screening/sealedName.ts`).
  */
 
 export type SubjectKind = "person" | "company_name" | "wallet";
@@ -77,6 +83,20 @@ export interface ScreeningRow {
   at: number;
 }
 
+/** A company name's sealed copy: the three values `encryptText` gives. */
+export interface SealedName {
+  ciphertext: Buffer;
+  iv: Buffer;
+  keyId: string;
+}
+
+/** 300 characters of at most 4 bytes each, and the 16-byte tag. */
+export const SEALED_NAME_MAX_BYTES = 1216;
+/** One byte of name, and the 16-byte tag. */
+const SEALED_NAME_MIN_BYTES = 17;
+const SEALED_NAME_IV_BYTES = 12;
+const SEALED_NAME_MAX_KEY_ID = 64;
+
 /** A verdict to append. */
 export type NewScreened = SubjectRef & {
   moment: ScreeningMoment;
@@ -88,6 +108,11 @@ export type NewScreened = SubjectRef & {
   partial: boolean;
   environment: ScreeningEnvironment;
   at: number;
+  /**
+   * A company name's hit only: the name it checked, sealed. Kept until the hit is decided; a
+   * carried hit keeps none.
+   */
+  sealedName?: SealedName;
 };
 
 /** An operator's decision to append, on the hit it `decides`. */
@@ -148,6 +173,10 @@ export interface ScreeningRepository {
   list(filter: { tenantId?: string; limit: number }): ScreeningRow[];
   /** The accounts with a row of this deployment, in lower case, once each. */
   tenants(environment: ScreeningEnvironment): string[];
+  /** The sealed copy kept for a hit, with the moment it was sealed; undefined when there is none. */
+  sealedNameOf(screeningId: number): { sealed: SealedName; sealedAt: number } | undefined;
+  /** Erases the copies sealed before `cutoffMs` (strictly), and answers how many. */
+  eraseSealedNamesBefore(cutoffMs: number): number;
 }
 
 interface Row {
@@ -261,6 +290,29 @@ function subjectOf(ref: SubjectRef): {
     subject_kind: oneOf("kind", ref.kind, KINDS),
     subject_key: text("key", key, MAX_KEY_CODE_POINTS),
   };
+}
+
+/**
+ * A sealed copy's shape, checked before anything is written: the message names the part and the
+ * rule, never the bytes.
+ */
+function sealedCopyOf(value: unknown): SealedName {
+  const copy = (value ?? {}) as { ciphertext?: unknown; iv?: unknown; keyId?: unknown };
+  const { ciphertext, iv, keyId } = copy;
+  if (
+    !Buffer.isBuffer(ciphertext) ||
+    ciphertext.length < SEALED_NAME_MIN_BYTES ||
+    ciphertext.length > SEALED_NAME_MAX_BYTES
+  )
+    bad(
+      "sealedName",
+      `ciphertext must be ${SEALED_NAME_MIN_BYTES} to ${SEALED_NAME_MAX_BYTES} bytes`,
+    );
+  if (!Buffer.isBuffer(iv) || iv.length !== SEALED_NAME_IV_BYTES)
+    bad("sealedName", `iv must be ${SEALED_NAME_IV_BYTES} bytes`);
+  if (typeof keyId !== "string" || keyId.length === 0 || [...keyId].length > SEALED_NAME_MAX_KEY_ID)
+    bad("sealedName", `keyId must be text of 1 to ${SEALED_NAME_MAX_KEY_ID} characters`);
+  return { ciphertext, iv, keyId };
 }
 
 /** Only the id and the score of each entry, nothing else the provider said. */
@@ -379,6 +431,14 @@ export class SqliteScreeningRepository implements ScreeningRepository {
       tenants: db.prepare(
         "SELECT DISTINCT tenant_id FROM screenings WHERE environment = ? ORDER BY tenant_id",
       ),
+      insertName: db.prepare(
+        `INSERT INTO screening_names (screening_id, ciphertext, iv, key_id, sealed_at)
+         VALUES (@screening_id, @ciphertext, @iv, @key_id, @sealed_at)`,
+      ),
+      sealedName: db.prepare(
+        "SELECT ciphertext, iv, key_id, sealed_at FROM screening_names WHERE screening_id = ?",
+      ),
+      eraseNamesBefore: db.prepare("DELETE FROM screening_names WHERE sealed_at < ?"),
     };
   }
 
@@ -389,6 +449,12 @@ export class SqliteScreeningRepository implements ScreeningRepository {
     if (typeof row.partial !== "boolean") bad("partial", "must be true or false");
     if (row.partial && result !== "hit") bad("partial", "is set on a hit only");
     const partial = row.partial;
+    let sealedName: SealedName | undefined;
+    if (row.sealedName !== undefined) {
+      if (result !== "hit" || subject.subject_kind !== "company_name")
+        bad("sealedName", "is kept on a company name's hit only");
+      sealedName = sealedCopyOf(row.sealedName);
+    }
     const values = {
       act: "screened",
       ...subject,
@@ -414,7 +480,19 @@ export class SqliteScreeningRepository implements ScreeningRepository {
         // A partial hit is never carried: what it left out may be an entry nobody cleared.
         const carried =
           result === "hit" && !partial ? this.clearanceCovering(subject, matches) : null;
-        return toScreening(this.stmts.insert.get({ ...values, carried_from: carried }) as Row);
+        const stored = toScreening(
+          this.stmts.insert.get({ ...values, carried_from: carried }) as Row,
+        );
+        // A carried hit asks no decision of anybody: it keeps no copy, and refuses none.
+        if (sealedName !== undefined && carried === null)
+          this.stmts.insertName.run({
+            screening_id: stored.screeningId,
+            ciphertext: sealedName.ciphertext,
+            iv: sealedName.iv,
+            key_id: sealedName.keyId,
+            sealed_at: values.at,
+          });
+        return stored;
       })
       .immediate();
   }
@@ -422,7 +500,8 @@ export class SqliteScreeningRepository implements ScreeningRepository {
   appendDecision(row: NewDecision): ScreeningRow {
     const values = decisionValuesOf(row);
     // IMMEDIATE: the hit's latest decision is read under the write lock, so two operators typing
-    // the same decision at once write it once.
+    // the same decision at once write it once. The insert erases the hit's sealed name, in the
+    // database (`trg_screenings_decided_erases_name`).
     return this.db
       .transaction((): ScreeningRow => {
         const hit = this.decidableHit(values.decides, values.result);
@@ -541,6 +620,23 @@ export class SqliteScreeningRepository implements ScreeningRepository {
     return this.stmts.tenants
       .pluck()
       .all(oneOf("environment", environment, ENVIRONMENTS)) as string[];
+  }
+
+  sealedNameOf(screeningId: number): { sealed: SealedName; sealedAt: number } | undefined {
+    const r = this.stmts.sealedName.get(screeningId) as
+      | { ciphertext: Buffer; iv: Buffer; key_id: string; sealed_at: number }
+      | undefined;
+    if (r === undefined) return undefined;
+    return {
+      sealed: { ciphertext: r.ciphertext, iv: r.iv, keyId: r.key_id },
+      sealedAt: r.sealed_at,
+    };
+  }
+
+  eraseSealedNamesBefore(cutoffMs: number): number {
+    if (typeof cutoffMs !== "number" || !Number.isSafeInteger(cutoffMs))
+      bad("cutoff", "must be a whole number of unix milliseconds");
+    return this.stmts.eraseNamesBefore.run(cutoffMs).changes;
   }
 
   /**

@@ -2158,7 +2158,7 @@ const SCREENINGS_DDL = `
     provider         TEXT CHECK (provider IN ('opensanctions','trm','sandbox')),
     provider_scope   TEXT,
     result           TEXT NOT NULL CHECK (result IN ('clear','hit','cleared','confirmed')),
-    matches          TEXT,                                   -- JSON array, a hit only, at most 5 entries
+    matches          TEXT,                                   -- JSON array, a hit only, at most 20 entries
     partial          INTEGER NOT NULL DEFAULT 0 CHECK (partial IN (0, 1)),  -- 1: a hit missing some entries
     carried_from     INTEGER REFERENCES screenings(screening_id),
     decides          INTEGER REFERENCES screenings(screening_id),
@@ -2197,6 +2197,55 @@ const SCREENINGS_DDL = `
   WHEN NEW.screening_id > (SELECT IFNULL(MAX(screening_id), 0) FROM screenings) + 1
   BEGIN
     SELECT RAISE(ABORT, 'screenings: ids are assigned in order');
+  END;
+`;
+
+/**
+ * THE SEALED NAMES (see `src/screening/sealedName.ts`): for a company name's hit, the name the
+ * check sent, sealed under the PII key (`ciphertext` holds the GCM tag at its end, `iv`, `key_id`),
+ * one row per hit, keyed by the hit's `screening_id`, with `sealed_at` the hit's `at` (unix
+ * MILLISECONDS). The `screenings` table itself still holds no name.
+ *
+ * A copy is written once (no UPDATE, no INSERT over an existing copy, a REPLACE included), and only
+ * for a company name's hit that is neither carried nor decided. The decided row of a hit deletes
+ * its copy in the same statement (`trg_screenings_decided_erases_name`), whoever writes that row;
+ * the hourly re-check deletes the copies older than their limit.
+ *
+ * A delete is allowed on purpose: it is the erasure.
+ */
+const SCREENING_NAMES_DDL = `
+  CREATE TABLE IF NOT EXISTS screening_names (
+    screening_id INTEGER PRIMARY KEY REFERENCES screenings(screening_id),
+    ciphertext   BLOB NOT NULL CHECK (typeof(ciphertext) = 'blob' AND length(ciphertext) BETWEEN 17 AND 1216),
+    iv           BLOB NOT NULL CHECK (typeof(iv) = 'blob' AND length(iv) = 12),
+    key_id       TEXT NOT NULL CHECK (typeof(key_id) = 'text' AND length(key_id) BETWEEN 1 AND 64),
+    sealed_at    INTEGER NOT NULL CHECK (typeof(sealed_at) = 'integer' AND sealed_at >= 0)  -- unix milliseconds
+  );
+  CREATE TRIGGER IF NOT EXISTS trg_screening_names_no_update
+  BEFORE UPDATE ON screening_names
+  BEGIN
+    SELECT RAISE(ABORT, 'screening_names: a sealed name is written once');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_screening_names_no_replace
+  BEFORE INSERT ON screening_names FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM screening_names WHERE screening_id = NEW.screening_id)
+  BEGIN
+    SELECT RAISE(ABORT, 'screening_names: a sealed name is written once');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_screening_names_open_hit_only
+  BEFORE INSERT ON screening_names FOR EACH ROW
+  WHEN NOT EXISTS (SELECT 1 FROM screenings s
+                    WHERE s.screening_id = NEW.screening_id AND s.act = 'screened' AND s.result = 'hit'
+                      AND s.subject_kind = 'company_name' AND s.carried_from IS NULL)
+    OR EXISTS (SELECT 1 FROM screenings d WHERE d.decides = NEW.screening_id)
+  BEGIN
+    SELECT RAISE(ABORT, 'screening_names: kept for an undecided company name hit only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_screenings_decided_erases_name
+  AFTER INSERT ON screenings FOR EACH ROW
+  WHEN NEW.act = 'decided'
+  BEGIN
+    DELETE FROM screening_names WHERE screening_id = NEW.decides;
   END;
 `;
 
@@ -3101,6 +3150,8 @@ export function migrate(db: Database.Database): void {
   db.exec(POT_DECLARATIONS_DDL);
   // The screenings reference only their own rows.
   db.exec(SCREENINGS_DDL);
+  // The sealed names reference the screenings, and a decided row erases its hit's.
+  db.exec(SCREENING_NAMES_DDL);
 
   // Founding 5 applications. Additive and independent of formation: a row is a person who asked
   // to be considered, not a company. Nothing here mints an invite or waives a filing fee. It lives

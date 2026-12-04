@@ -18,7 +18,8 @@ import {
 
 /** A time, in unix milliseconds. */
 const NOW = 1_795_000_000_000;
-const WEEK = 7 * 24 * 60 * 60 * 1000;
+const DAY = 24 * 60 * 60 * 1000;
+const WEEK = 7 * DAY;
 
 const ref = {
   tenantId: "0xAbC0000000000000000000000000000000000001",
@@ -559,5 +560,208 @@ describe("the record and the reads", () => {
     screened({ tenantId: "0x00000000000000000000000000000000000000C4", environment: "sandbox" });
     expect(repo.tenants("production")).toEqual([OTHER_TENANT, ref.tenantId.toLowerCase()]);
     expect(repo.tenants("sandbox")).toEqual(["0x00000000000000000000000000000000000000c4"]);
+  });
+});
+
+describe("a company name's sealed copy", () => {
+  /** Made-up bytes of the shape `encryptText` gives: no key sealed them. */
+  const SEALED = {
+    ciphertext: Buffer.alloc(40, 1),
+    iv: Buffer.alloc(12, 2),
+    keyId: "fpk1:0123456789abcdef",
+  };
+  const nameRef = { tenantId: ref.tenantId, kind: "company_name" as const, key: "a".repeat(64) };
+  const nameHit = (over: Partial<NewScreened> = {}) =>
+    screened({
+      ...nameRef,
+      result: "hit",
+      matches: [{ id: "e1", score: 0.9 }],
+      sealedName: SEALED,
+      ...over,
+    });
+  const names = () =>
+    (db.prepare("SELECT COUNT(*) AS n FROM screening_names").get() as { n: number }).n;
+  const screenings = () =>
+    (db.prepare("SELECT COUNT(*) AS n FROM screenings").get() as { n: number }).n;
+  const decision = (decides: number, over: Record<string, unknown> = {}) => ({
+    decides,
+    result: "cleared" as const,
+    reasonCode: "not_the_listed_party",
+    reason: "r",
+    operator: "op",
+    operatorOsUser: "u",
+    at: NOW,
+    ...over,
+  });
+  /** A copy written straight into the names table, as any writer could. */
+  const insertCopy = (verb: string, id: number) =>
+    db
+      .prepare(
+        `${verb} INTO screening_names (screening_id, ciphertext, iv, key_id, sealed_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(id, SEALED.ciphertext, SEALED.iv, SEALED.keyId, NOW);
+
+  test("a company name's hit keeps its sealed copy, and no other row takes one", () => {
+    const hit = nameHit();
+    expect(repo.sealedNameOf(hit.screeningId)).toEqual({ sealed: SEALED, sealedAt: NOW });
+    const onlyHit = "screening: sealedName is kept on a company name's hit only";
+    expect(() => nameHit({ result: "clear", matches: [] })).toThrow(onlyHit);
+    expect(() =>
+      screened({ result: "hit", matches: [{ id: "e1", score: 0.9 }], sealedName: SEALED }),
+    ).toThrow(onlyHit);
+    expect(() =>
+      screened({
+        kind: "person",
+        key: "guardian",
+        moment: "recheck",
+        result: "hit",
+        matches: [{ id: "e1", score: 0.9 }],
+        sealedName: SEALED,
+      }),
+    ).toThrow(onlyHit);
+    expect(screenings()).toBe(1);
+  });
+
+  test("a sealed copy of a bad shape is refused before anything is written", () => {
+    const bad = [
+      { ...SEALED, iv: Buffer.alloc(11, 2) },
+      { ...SEALED, ciphertext: Buffer.alloc(16, 1) },
+      { ...SEALED, ciphertext: Buffer.alloc(1217, 1) },
+      { ...SEALED, keyId: "" },
+      { ...SEALED, keyId: "k".repeat(65) },
+      { ...SEALED, ciphertext: "not bytes" as unknown as Buffer },
+    ];
+    bad.forEach((sealedName, i) =>
+      expect(() => nameHit({ sealedName }), String(i)).toThrow(/^screening: sealedName /),
+    );
+    expect(screenings()).toBe(0);
+    expect(names()).toBe(0);
+    // The bounds themselves are taken.
+    nameHit({ sealedName: { ...SEALED, ciphertext: Buffer.alloc(17, 1) } });
+    nameHit({ key: "b".repeat(64), sealedName: { ...SEALED, ciphertext: Buffer.alloc(1216, 1) } });
+    expect(names()).toBe(2);
+  });
+
+  test("a decision erases the sealed copy, cleared or confirmed, and leaves the hit's row as it was", () => {
+    const a = nameHit();
+    const b = nameHit({ key: "b".repeat(64) });
+    decide(a.screeningId, "cleared");
+    decide(b.screeningId, "confirmed");
+    expect(repo.sealedNameOf(a.screeningId)).toBeUndefined();
+    expect(repo.sealedNameOf(b.screeningId)).toBeUndefined();
+    expect(names()).toBe(0);
+    expect(repo.find(a.screeningId)).toEqual(a);
+    expect(repo.find(b.screeningId)).toEqual(b);
+  });
+
+  test("a decided row written by any writer erases the sealed copy", () => {
+    const hit = nameHit();
+    db.prepare(
+      `INSERT INTO screenings
+         (act, decides, result, tenant_id, subject_kind, subject_key, environment, reason_code,
+          reason, operator, operator_os_user, at)
+       VALUES ('decided', ?, 'cleared', ?, ?, ?, ?, 'test_subject', 'r', 'op', 'u', ?)`,
+    ).run(hit.screeningId, hit.tenantId, hit.kind, hit.key, hit.environment, NOW);
+    expect(names()).toBe(0);
+    expect(repo.sealedNameOf(hit.screeningId)).toBeUndefined();
+  });
+
+  test("a preview and a refused decision erase nothing", () => {
+    const hit = nameHit();
+    expect(repo.previewDecision(decision(hit.screeningId))).toEqual(hit);
+    expect(() => repo.appendDecision(decision(hit.screeningId, { operator: "X" }))).toThrow();
+    expect(repo.sealedNameOf(hit.screeningId)).toBeDefined();
+    expect(screenings()).toBe(1);
+  });
+
+  test("a carried hit keeps no sealed copy and needs none", () => {
+    const first = nameHit();
+    const d = decide(first.screeningId, "cleared");
+    const second = nameHit({ at: NOW + WEEK });
+    expect(second.carriedFrom).toBe(d.screeningId);
+    expect(repo.sealedNameOf(second.screeningId)).toBeUndefined();
+    expect(names()).toBe(0);
+    expect(repo.tenantHold(nameRef.tenantId)).toBe("none");
+  });
+
+  test("the names table refuses an update, a second copy, a REPLACE, and a copy for a row that is not an undecided company name hit", () => {
+    const hit = nameHit();
+    expect(() => db.prepare("UPDATE screening_names SET sealed_at = 0").run()).toThrow(
+      /written once/,
+    );
+    for (const verb of ["INSERT", "INSERT OR REPLACE", "REPLACE"])
+      expect(() => insertCopy(verb, hit.screeningId), verb).toThrow(/written once/);
+
+    const clear = screened({ ...nameRef, key: "c".repeat(64), at: NOW + 1 });
+    const walletHit = screened({ result: "hit", matches: [{ id: "e1", score: 0.9 }], at: NOW + 2 });
+    const decided = nameHit({ key: "d".repeat(64), sealedName: undefined, at: NOW + 3 });
+    decide(decided.screeningId, "cleared");
+    const carried = nameHit({ key: "d".repeat(64), sealedName: undefined, at: NOW + 4 });
+    expect(carried.carriedFrom).not.toBeNull();
+    for (const row of [clear, walletHit, decided, carried])
+      expect(() => insertCopy("INSERT", row.screeningId), String(row.screeningId)).toThrow(
+        /undecided company name hit/,
+      );
+    expect(() => insertCopy("INSERT", 999)).toThrow();
+    expect(repo.sealedNameOf(hit.screeningId)).toEqual({ sealed: SEALED, sealedAt: NOW });
+    expect(names()).toBe(1);
+  });
+
+  test("eraseSealedNamesBefore erases the copies sealed before the cutoff, and only those", () => {
+    const old = nameHit({ at: NOW - 31 * DAY });
+    const edge = nameHit({ key: "b".repeat(64), at: NOW - 30 * DAY });
+    const young = nameHit({ key: "c".repeat(64), at: NOW - DAY });
+    expect(repo.eraseSealedNamesBefore(NOW - 30 * DAY)).toBe(1);
+    expect(repo.sealedNameOf(old.screeningId)).toBeUndefined();
+    expect(repo.sealedNameOf(edge.screeningId)).toEqual({
+      sealed: SEALED,
+      sealedAt: NOW - 30 * DAY,
+    });
+    expect(repo.sealedNameOf(young.screeningId)).toBeDefined();
+    expect(repo.eraseSealedNamesBefore(NOW - 30 * DAY)).toBe(0);
+    for (const bad of [Number.NaN, 1.5, Number.POSITIVE_INFINITY, "1" as unknown as number])
+      expect(() => repo.eraseSealedNamesBefore(bad), String(bad)).toThrow(/^screening: cutoff /);
+    expect(names()).toBe(2);
+  });
+
+  test("the screenings table has no new column, and migrating twice is harmless", () => {
+    const columns = (db.prepare("PRAGMA table_info(screenings)").all() as { name: string }[]).map(
+      (c) => c.name,
+    );
+    expect(columns).toEqual([
+      "screening_id",
+      "act",
+      "tenant_id",
+      "subject_kind",
+      "subject_key",
+      "moment",
+      "provider",
+      "provider_scope",
+      "result",
+      "matches",
+      "partial",
+      "carried_from",
+      "decides",
+      "reason_code",
+      "reason",
+      "operator",
+      "operator_os_user",
+      "environment",
+      "at",
+      "created_at",
+    ]);
+    expect(() => migrate(db)).not.toThrow();
+    expect(
+      db
+        .prepare(
+          `SELECT type, name FROM sqlite_master
+            WHERE name IN ('screening_names', 'trg_screenings_decided_erases_name') ORDER BY name`,
+        )
+        .all(),
+    ).toEqual([
+      { type: "table", name: "screening_names" },
+      { type: "trigger", name: "trg_screenings_decided_erases_name" },
+    ]);
   });
 });
