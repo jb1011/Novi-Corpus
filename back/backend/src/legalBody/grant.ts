@@ -462,8 +462,8 @@ export function grantLastDayStartsAt(choices: GrantChoices): number | null {
 const DAY_SECONDS = 86_400;
 
 /** Whether the grant's last day (UTC) is over at `atSec` (unix seconds): from the first second of
- *  the next day on. Never for a grant with no end. The one spelling of "ended", for the record and
- *  for the doors that change a grant. */
+ *  the next day on. Never for a grant with no end. The one spelling of "ended", for the record, the
+ *  pot, the order's grant door and the doors that change a grant. */
 export function grantEndedAt(choices: GrantChoices, atSec: number): boolean {
   const lastDayStartsAt = grantLastDayStartsAt(choices);
   return lastDayStartsAt !== null && atSec >= lastDayStartsAt + DAY_SECONDS;

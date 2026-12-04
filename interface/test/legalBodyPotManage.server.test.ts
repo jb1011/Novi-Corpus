@@ -249,6 +249,26 @@ const GRANT: OrderGrantView = {
       endsOn: null,
     },
   },
+  revokedAt: null,
+  ended: false,
+};
+/** The same grant, revoked by the Guardian; then with a last day that has passed; then narrowed
+ *  to no spending: each holds the pot (design 3.5). */
+const REVOKED: OrderGrantView = { ...GRANT, revokedAt: NOW_S - 60 };
+const ENDED: OrderGrantView = {
+  grant: { choices: { ...(GRANT.grant as NonNullable<OrderGrantView["grant"]>).choices, endsOn: "2026-11-19" } },
+  revokedAt: null,
+  ended: true,
+};
+const NO_SPENDING: OrderGrantView = {
+  grant: {
+    choices: {
+      acts: { buy: { allowed: false }, pay: { allowed: false }, engageContractor: { allowed: false } },
+      endsOn: null,
+    },
+  },
+  revokedAt: null,
+  ended: false,
 };
 
 /** The proof's healthy pot right after its first take. */
@@ -502,6 +522,97 @@ describe("the pot's card, as the chain shows the pot", () => {
   });
 });
 
+describe("under a grant that holds the pot (design 3.5, decision 2 (a)): what the chain reads, and only the ways out", () => {
+  const HOLD_LINES: [string, OrderGrantView, string][] = [
+    ["revoked", REVOKED, POT.grantOver.revoked],
+    ["ended", ENDED, fillCopy(POT.grantOver.ended, { date: formatDate(Date.parse("2026-11-19T12:00:00Z")) })],
+    ["no spending", NO_SPENDING, POT.grantOver.no_spending],
+  ];
+  /** What a hold never shows: a new ceiling, a restart, a new key, money in, the agent's commands. */
+  const NEVER = [
+    POT.changeTitle,
+    POT.startAgainTitle,
+    POT.newKeyTitle,
+    POT.addMoneyTitle,
+    POT.feeMoneyTitle,
+    POT.agentTitle,
+    POT.agentMcp,
+    POT.agentCommandIntro,
+    POT.agentReadIntro,
+  ];
+
+  test("under a revoked grant the card shows the two lines and Stop the allowance, and neither Change the allowance nor the For your agent panel", () => {
+    calls.grant = REVOKED;
+    const m = manage(HEALTHY);
+    const t = text(m);
+    expect(t).toContain(POT.grantOver.revoked);
+    expect(t).toContain(POT.grantOver.stopToo);
+    // The two lines first, then what the chain reads: the ceiling, what is left and the balance.
+    expect(t.indexOf(POT.grantOver.stopToo)).toBeLessThan(t.indexOf(fillCopy(POT.shownCeiling, { amount: "50" })));
+    expect(t).toContain(fillCopy(POT.shownSpent, { spent: "10", left: "40", date: formatDate(HEALTHY_ENDS * 1000) }));
+    expect(t).toContain(fillCopy(POT.shownBalance, { balance: "190" }));
+    expect(t).toContain(POT.stopTitle);
+    expect(button(m, POT.stopSend)).not.toBeNull();
+    expect(isDisabled(button(m, POT.stopSend))).toBe(false);
+    for (const s of NEVER) expect(t, s).not.toContain(s);
+    expect(button(m, POT.changeSend)).toBeNull();
+    expect(m).not.toContain('id="legal-body-pot-ceiling-change"');
+    // The agent's take command is not shown.
+    expect(t).not.toContain("executeAllowanceTransfer");
+    // The record's action stays.
+    expect(button(m, POT.offRecordSend)).not.toBeNull();
+    nothingSent();
+  });
+
+  test("an ended grant, and one that allows no spending: the same card, each with its own first line", () => {
+    for (const [label, grant, line] of HOLD_LINES) {
+      calls.grant = grant;
+      const m = manage(HEALTHY);
+      const t = text(m);
+      expect(t, label).toContain(line);
+      expect(t, label).toContain(POT.grantOver.stopToo);
+      expect(button(m, POT.stopSend), label).not.toBeNull();
+      for (const s of NEVER) expect(t, `${label}: ${s}`).not.toContain(s);
+    }
+  });
+
+  test("stopped with money: Take the money back and the record's action, with exitsOnly; no Start again and no onePot", () => {
+    for (const [label, grant, line] of HOLD_LINES) {
+      calls.grant = grant;
+      const m = manage(STOPPED);
+      const t = text(m);
+      expect(t, label).toContain(line);
+      expect(t, label).toContain(POT.grantOver.exitsOnly);
+      expect(t, label).not.toContain(POT.grantOver.stopToo);
+      expect(t, label).toContain(POT.stoppedLine);
+      expect(button(m, fillCopy(POT.withdrawSend, { balance: "190" })), label).not.toBeNull();
+      expect(button(m, POT.startAgainSend), label).toBeNull();
+      expect(t, label).not.toContain(POT.onePot);
+      for (const s of NEVER) expect(t, `${label}: ${s}`).not.toContain(s);
+    }
+  });
+
+  test("the done page under a revoked grant, for a pot that exists: the same card, never the offer", () => {
+    calls.grant = REVOKED;
+    const m = renderToString(createElement(DoneStep, { kit: kit() }));
+    const t = text(m);
+    expect(t).toContain(POT.grantOver.revoked);
+    expect(t).toContain(POT.grantOver.stopToo);
+    expect(button(m, POT.stopSend)).not.toBeNull();
+    expect(button(m, POT.cardTitle)).toBeNull();
+    for (const s of NEVER) expect(t, s).not.toContain(s);
+    nothingSent();
+  });
+
+  test("with no hold, a ceiling above the grant as it stands says so, and Change the allowance is the way down", () => {
+    const above: PotRaw = { ...HEALTHY, allowance: [USDC(400), USDC(10), BigInt(43200), BigInt(29_919_864), BigInt(2)] };
+    const t = text(manage(above));
+    expect(t).toContain(fillCopy(POT.ceilingAboveGrantNow, { cap: "350" }));
+    expect(t).toContain(POT.changeTitle);
+    expect(text(manage(HEALTHY))).not.toContain(fillCopy(POT.ceilingAboveGrantNow, { cap: "350" }));
+  });
+});
+
 describe("the done page", () => {
   test("a noted pot with code: the manage card is the pot's card with its actions", () => {
     const m = renderToString(createElement(DoneStep, { kit: kit() }));
@@ -628,6 +739,21 @@ describe("the card's source", () => {
     readFileSync(fileURLToPath(new URL(`../src/components/legalBody/${name}`, import.meta.url)), "utf8");
   const code = source("PotManage.tsx");
   const panels = source("PotPanels.tsx");
+
+  test("under a grant that holds the pot, a stop's result does not point to Start again (onePot): the card no longer offers it", () => {
+    expect(code).toContain('after={hold.kind === "none" ? potActionAfter(stage) : []}');
+  });
+
+  test("the done page reads the grant's hold into the card, and keeps a setup step already open where only the hold hides the card (rule 2; potOfferHeld's own rule is pinned with safePotStep)", () => {
+    // A server render cannot open the step (its state is a click's): the wiring is pinned here.
+    const done = source("DoneStep.tsx");
+    expect(done).toContain("hold: potGrantHold(grantQuery.data),");
+    expect(done).toContain("const card = potCard(cardFacts);");
+    expect(done).toContain("const heldStep = open && potOfferHeld(cardFacts);");
+    expect(done).toContain(
+      'if ((card === "hidden" && !heldStep) || (read !== undefined && wallet === null)) return takeOff;',
+    );
+  });
 
   test("no write of its own and no wallet client: the one way to the wallet is the allowlist", () => {
     for (const [name, file] of [

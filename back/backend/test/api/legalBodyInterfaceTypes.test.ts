@@ -27,6 +27,7 @@ import { ADOPTION_FIELDS } from "../../src/legalBody/adoption";
 import type { VerificationState } from "../../src/legalBody/attestation";
 import type { BindingView } from "../../src/legalBody/binding";
 import type { FilingStatus } from "../../src/legalBody/filings";
+import type { OrderGrantView } from "../../src/legalBody/grantDoors";
 import { LINK_FIELDS } from "../../src/legalBody/link";
 import type { LinkMessageResult } from "../../src/legalBody/linkDoor";
 import type { LegalBodyOrderView } from "../../src/legalBody/orders";
@@ -222,6 +223,13 @@ const ORDER_POT_VIEW_KEYS: Record<keyof OrderPotView, true> = {
   birth: true,
 };
 
+/** `GET /legal-body-orders/:id/grant`, written in the order the door answers its keys. */
+const ORDER_GRANT_VIEW_KEYS: Record<keyof OrderGrantView, true> = {
+  grant: true,
+  revokedAt: true,
+  ended: true,
+};
+
 const POT_BIRTH_KEYS: Record<keyof PotBirth, true> = {
   guardian: true,
   agentWallet: true,
@@ -336,6 +344,11 @@ test("the interface's adoption fields are this backend's, by name and type, in o
   expect(interfaceFields("ADOPTION_FIELDS")).toEqual(
     ADOPTION_FIELDS.map(({ name, type }) => ({ name, type })),
   );
+});
+
+test("the website's ORDER_GRANT_VIEW_KEYS are the keys of the order's grant door's answer, in order", () => {
+  // The door's own test pins its answer's keys in this order (legalBodyGrant.routes.test.ts).
+  expect(interfaceList("ORDER_GRANT_VIEW_KEYS")).toEqual(Object.keys(ORDER_GRANT_VIEW_KEYS));
 });
 
 /**

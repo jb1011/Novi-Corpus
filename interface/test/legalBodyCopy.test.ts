@@ -363,7 +363,7 @@ describe("the company's pot", () => {
     // The pot counts fixed periods: "in each thirty-day period". A grant's amounts are counted
     // back from each act, so they keep "per thirty days".
     const saying = ALL.filter((s) => /per thirty days/i.test(s));
-    expect(saying).toEqual([POT.ceilingProblems.above_grant]);
+    expect(saying).toEqual([POT.ceilingProblems.above_grant, POT.ceilingAboveGrantNow]);
     expect(section.filter((s) => /in each thirty-day period/.test(s)).length).toBeGreaterThan(4);
   });
 
@@ -382,6 +382,40 @@ describe("the company's pot", () => {
     expect(POT.recordStopped).toBe(
       "The guardian declared this pot for the company: {address}. The agent's key cannot take from it: its allowance is switched off. It holds {balance} USDC. Read from the chain on {date}.",
     );
+  });
+
+  test("the grant that holds the pot (design 3.5): the card's words, word for word, ASCII only, and none says the agent's key is stopped", () => {
+    const words: [string, string, string][] = [
+      ["grantOver.revoked", POT.grantOver.revoked, "Your agent's grant is revoked."],
+      ["grantOver.ended", POT.grantOver.ended, "Your agent's grant ended on {date}."],
+      ["grantOver.endedNoDay", POT.grantOver.endedNoDay, "Your agent's grant has ended."],
+      [
+        "grantOver.no_spending",
+        POT.grantOver.no_spending,
+        "Your agent's grant now allows no buying, no paying and no engaging of contractors.",
+      ],
+      ["grantOver.stopToo", POT.grantOver.stopToo, "That does not stop the pot's allowance. Stop the allowance too."],
+      ["grantOver.exitsOnly", POT.grantOver.exitsOnly, "This page now offers only the ways out of the pot."],
+      ["grantRevokedNoPot", POT.grantRevokedNoPot, "Your agent's grant is revoked, so no pot is set up under it."],
+      ["grantEndedNoPot", POT.grantEndedNoPot, "Your agent's grant ended on {date}, so no pot is set up under it."],
+      ["grantEndedNoPotNoDay", POT.grantEndedNoPotNoDay, "Your agent's grant has ended, so no pot is set up under it."],
+      [
+        "ceilingAboveGrantNow",
+        POT.ceilingAboveGrantNow,
+        "The pot's ceiling is above the {cap} USDC your agent's grant now allows per thirty days. Use Change the allowance to lower it.",
+      ],
+    ];
+    for (const [key, actual, expected] of words) {
+      expect(actual, key).toBe(expected);
+      expect(actual, key).toMatch(/^[\x20-\x7e]+$/);
+      // Walked with the rest of the section, under the same rules.
+      expect(section, key).toContain(actual);
+      // A limit is only declared: no sentence says the agent's key is stopped from taking.
+      expect(actual, key).not.toMatch(/cannot take|can take nothing|is stopped/i);
+    }
+    // The grant's amounts keep "per thirty days"; nothing here speaks of the ceiling's period.
+    expect(POT.ceilingAboveGrantNow).toContain("per thirty days");
+    expect(Object.keys(POT.grantOver)).toEqual(["revoked", "ended", "endedNoDay", "no_spending", "stopToo", "exitsOnly"]);
   });
 
   test("the two codes of the fee money rule read the same sentence (Ruling R10)", () => {
