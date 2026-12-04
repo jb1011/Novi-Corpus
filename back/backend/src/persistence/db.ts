@@ -2129,12 +2129,12 @@ const POT_DECLARATIONS_DDL = `
  * name, a wallet) and every operator's decision on a possible match, one row each, append-only. A
  * `screened` row is a verdict: the account, the kind and key of the subject (the address in lower
  * case, the SHA-256 of the canonical name, `guardian` for the person), the moment, the provider
- * and its scope, `clear` or `hit`, and for a hit the ids and scores of at most five list entries,
- * never a name and never the provider's answer. A hit with no entry stores `[]`, never NULL, so
- * every hit reads one shape; a clear row stores NULL. A hit is `partial` (1) when the provider
- * matched more than the client could pass on (an entry it could not read, or more than five, which
- * the name and wallet screeners see by asking for six results): such a hit is never carried, and
- * only a hit can be partial. A `decided` row is an operator's `cleared` or `confirmed` on the hit
+ * and its scope, `clear` or `hit`, and for a hit the ids and scores of at most twenty list
+ * entries, never a name and never the provider's answer. A hit with no entry stores `[]`, never
+ * NULL, so every hit reads one shape; a clear row stores NULL. A hit is `partial` (1) when the
+ * provider matched more than the client could pass on (an entry it could not read, or more than
+ * twenty, which the name and wallet screeners see by asking for twenty-one results): such a hit is
+ * never carried, and only a hit can be partial. A `decided` row is an operator's `cleared` or `confirmed` on the hit
  * it `decides`, with a reason code, a reason, the operator and the OS user, and the hit's account,
  * kind and key copied. A subject's state is derived from its rows by
  * the repository, never stored. `at` is unix MILLISECONDS.

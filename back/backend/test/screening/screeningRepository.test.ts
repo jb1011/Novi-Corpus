@@ -309,6 +309,35 @@ describe("what a subject's rows add up to", () => {
     expect(repo.listOpen()).toHaveLength(2);
   });
 
+  test("a sandbox clearance does not carry on production", () => {
+    const sandboxHit = screened({
+      result: "hit",
+      matches: [{ id: "e1", score: 0.9 }],
+      environment: "sandbox",
+    });
+    decide(sandboxHit.screeningId, "cleared");
+    const production = screened({
+      result: "hit",
+      matches: [{ id: "e1", score: 0.9 }],
+      at: NOW + 1,
+    });
+    expect(production.carriedFrom).toBeNull();
+    expect(repo.subjectState(ref, "production", NOW + 1, WEEK)).toBe("under_review");
+    // The sandbox's own clearance still carries there, and a production clearance not on it.
+    const cleared = decide(production.screeningId, "cleared", NOW + 2);
+    const sandboxAgain = screened({
+      result: "hit",
+      matches: [{ id: "e1", score: 0.9 }],
+      environment: "sandbox",
+      at: NOW + 3,
+    });
+    expect(sandboxAgain.carriedFrom).not.toBe(cleared.screeningId);
+    expect(sandboxAgain.carriedFrom).not.toBeNull();
+    expect(
+      screened({ result: "hit", matches: [{ id: "e1", score: 0.9 }], at: NOW + 4 }).carriedFrom,
+    ).toBe(cleared.screeningId);
+  });
+
   test("another subject's clearance carries nothing", () => {
     const hit = screened({ result: "hit", matches: [{ id: "e1", score: 0.9 }] });
     decide(hit.screeningId, "cleared");

@@ -14,7 +14,7 @@ import type Database from "better-sqlite3";
 import { type Address, getAddress, zeroAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type Config, loadConfig } from "../../src/config/env";
-import { toSecret } from "../../src/formation/pii";
+import { parsePiiKey, toSecret } from "../../src/formation/pii";
 import { CUSTOMER_PROVIDER } from "../../src/legalBody/provider";
 import type { CompanyStatus } from "../../src/persistence/companyRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
@@ -557,6 +557,9 @@ describe("recheckScreenings", () => {
         nameCount: 0,
         walletCount: 4,
         unreadCount: 0,
+        unreadWallets: 0,
+        unreadNames: 0,
+        unreadAccounts: 0,
       },
     ]);
 
@@ -628,6 +631,9 @@ describe("recheckScreenings", () => {
         nameCount: 0,
         walletCount: 0,
         unreadCount: 1,
+        unreadWallets: 1,
+        unreadNames: 0,
+        unreadAccounts: 0,
       },
     ]);
   });
@@ -650,9 +656,40 @@ describe("recheckScreenings", () => {
     expect(run).toMatchObject({ subjects: 2, errors: 1, unread: 1 });
     expect(latestOf(T2, wallet(T2))).toMatchObject({ moment: "recheck", at: NOW });
     expect(opsLines("screening_stale")).toEqual([
-      expect.objectContaining({ severity: "CRITICAL", unreadCount: 1 }),
+      expect.objectContaining({
+        severity: "CRITICAL",
+        unreadCount: 1,
+        unreadWallets: 0,
+        unreadNames: 0,
+        unreadAccounts: 1,
+      }),
     ]);
     expect(JSON.stringify(written())).not.toContain("busy");
+  });
+
+  test("a Guardian's name of record that cannot be read is counted as an unread name, and the rest is checked", async () => {
+    const identityRepo = new SqliteIdentityRepository(db);
+    // The names were sealed under another key than the one this box holds.
+    deps.identity = {
+      ...identityOver(identityRepo, () => NOW),
+      pii: { current: parsePiiKey(Buffer.alloc(32, 9).toString("base64"), "FORMATION_PII_KEY") },
+    };
+    company(T, COMPANY_NAME);
+    recordIdentity(identityRepo, T, { at: NOW - 10 * DAY, expiresAt: NOW + 365 * DAY });
+    for (const subject of [wallet(T), companyName(COMPANY_NAME)])
+      verdict(T, subject, NOW - 2 * HOUR);
+
+    const run = await recheckScreenings(deps, NOW);
+
+    expect(run).toMatchObject({ subjects: 2, errors: 1, unread: 1, stale: 0 });
+    expect(opsLines("screening_stale")).toEqual([
+      expect.objectContaining({
+        unreadCount: 1,
+        unreadWallets: 0,
+        unreadNames: 1,
+        unreadAccounts: 0,
+      }),
+    ]);
   });
 
   test("at most 500 subjects a run, the oldest first", async () => {

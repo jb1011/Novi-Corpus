@@ -1552,9 +1552,9 @@ export function screeningEnvironmentOf(
 
 /**
  * The door checks' start rule. A production deployment (`screeningEnvironmentOf`) holds the names'
- * key and a wallet provider, and never the sandbox switch; `trm` comes with its key on any
- * deployment, and is refused on every deployment while this build has no adapter for it. A
- * sandbox needs nothing: without the switch it checks nobody.
+ * key and a wallet provider, and never the sandbox switch; `trm` is refused on every deployment,
+ * with or without its key, while this build has no adapter for it, so every sentence here leads
+ * to `opensanctions`. A sandbox needs nothing: without the switch it checks nobody.
  */
 export function assertScreeningConfig(
   cfg: Pick<Config, "arcNetwork" | "doola" | "screening" | "doorScreening">,
@@ -1567,12 +1567,11 @@ export function assertScreeningConfig(
     );
   if (production && door?.walletProvider === undefined)
     throw new Error(
-      "Invalid config: SCREENING_WALLET_PROVIDER (trm or opensanctions) is required on a production deployment (ARC_NETWORK=mainnet or DOOLA_ENVIRONMENT=production): wallets are checked at the doors",
+      "Invalid config: SCREENING_WALLET_PROVIDER=opensanctions is required on a production deployment (ARC_NETWORK=mainnet or DOOLA_ENVIRONMENT=production): wallets are checked at the doors",
     );
-  if (door?.walletProvider === "trm" && !door.trm)
-    throw new Error("Invalid config: SCREENING_WALLET_PROVIDER=trm requires TRM_API_KEY");
-  // No trm adapter is built yet: refused here rather than at the wiring, where the box would
-  // restart in a loop. The change that adds the adapter removes this refusal.
+  // No trm adapter is built yet: refused here, before its key is asked for, rather than at the
+  // wiring, where the box would restart in a loop. The change that adds the adapter replaces this
+  // refusal with the rule that trm comes with TRM_API_KEY.
   if (door?.walletProvider === "trm")
     throw new Error(
       "Invalid config: the trm wallet provider is not available in this build: set SCREENING_WALLET_PROVIDER=opensanctions",

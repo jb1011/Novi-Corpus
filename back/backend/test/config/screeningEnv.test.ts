@@ -127,17 +127,25 @@ test("a sandbox boots with none of the door checks' settings", () => {
   expect(loadConfig(BASE).doorScreening?.walletProvider).toBeUndefined();
 });
 
-test("trm without its key is refused on any deployment", () => {
-  expect(thrownBy(() => loadConfig({ ...BASE, SCREENING_WALLET_PROVIDER: "trm" }))).toMatch(
-    /^Invalid config: .*TRM_API_KEY/,
+test("trm without its key is refused on any deployment, and the sentence leads to opensanctions only", () => {
+  const NOT_AVAILABLE =
+    "Invalid config: the trm wallet provider is not available in this build: set SCREENING_WALLET_PROVIDER=opensanctions";
+  expect(thrownBy(() => loadConfig({ ...BASE, SCREENING_WALLET_PROVIDER: "trm" }))).toBe(
+    NOT_AVAILABLE,
   );
-  expect(thrownBy(() => loadConfig({ ...MAINNET, SCREENING_WALLET_PROVIDER: "trm" }))).toMatch(
-    /^Invalid config: .*TRM_API_KEY/,
+  expect(thrownBy(() => loadConfig({ ...MAINNET, SCREENING_WALLET_PROVIDER: "trm" }))).toBe(
+    NOT_AVAILABLE,
   );
   // A blank key is no key.
   expect(
     thrownBy(() => loadConfig({ ...BASE, SCREENING_WALLET_PROVIDER: "trm", TRM_API_KEY: " " })),
-  ).toMatch(/^Invalid config: .*TRM_API_KEY/);
+  ).toBe(NOT_AVAILABLE);
+});
+
+test("a production deployment without a wallet provider is sent to opensanctions", () => {
+  const message = thrownBy(() => loadConfig(without(MAINNET, "SCREENING_WALLET_PROVIDER")));
+  expect(message).toMatch(/^Invalid config: SCREENING_WALLET_PROVIDER=opensanctions is required/);
+  expect(message).not.toMatch(/trm/i);
 });
 
 test("a wallet provider that is not one of the two is refused", () => {

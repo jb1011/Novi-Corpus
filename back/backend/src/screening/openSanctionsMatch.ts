@@ -75,7 +75,11 @@ export interface MatchOutcome {
 /** The matching algorithm, pinned. */
 const ALGORITHM = "logic-v2";
 
-/** A few results with their properties stay well under this; it only stops a runaway answer. */
+/**
+ * The answer's size cap. Twenty-one results with their properties, what the name and wallet
+ * screeners ask for, are expected to stay under it; it stops a runaway answer. An answer over it
+ * is `unreadable`: an error, never clear.
+ */
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 
 /** The statuses that refuse the key or its credits: an outage no retry ends. */

@@ -27,8 +27,9 @@ import type Database from "better-sqlite3";
  *   `pending` when there is none or it is older than the max age, else `clear`.
  *
  * THE CLEARANCE CARRIES. A new hit whose every entry id is among the entries of this subject's
- * hits whose latest decision is `cleared` is written with `carried_from`, the latest of those
- * decisions, and holds nobody. A hit with no entry id is never carried, and neither is a
+ * hits of its own environment whose latest decision is `cleared` is written with `carried_from`,
+ * the latest of those decisions, and holds nobody: a sandbox clearance never carries on
+ * production. A hit with no entry id is never carried, and neither is a
  * `partial` hit (the provider matched an entry the client could not pass on, or more than
  * `MAX_ENTRIES`):
  * an entry nobody has seen may be among those left out, so it holds like a new hit.
@@ -411,14 +412,15 @@ export class SqliteScreeningRepository implements ScreeningRepository {
         "SELECT * FROM screenings WHERE decides = ? ORDER BY screening_id DESC LIMIT 1",
       ),
       decisionsOf: db.prepare("SELECT * FROM screenings WHERE decides = ? ORDER BY screening_id"),
-      // The subject's hits whose latest decision is `cleared`, with that decision's id.
+      // The subject's hits of one environment whose latest decision is `cleared`, with that
+      // decision's id.
       clearedHits: db.prepare(
         `SELECT h.matches AS matches, d.screening_id AS decision_id
            FROM screenings h
            JOIN screenings d
              ON d.screening_id = (SELECT MAX(x.screening_id) FROM screenings x
                                    WHERE x.decides = h.screening_id)
-          WHERE ${subjectWhere("h")}
+          WHERE ${subjectWhere("h")} AND h.environment = @environment
             AND h.act = 'screened' AND h.result = 'hit' AND d.result = 'cleared'`,
       ),
       holdingOfSubject: db.prepare(holdingHitsSql(subjectWhere("h"))),
@@ -479,7 +481,9 @@ export class SqliteScreeningRepository implements ScreeningRepository {
       .transaction((): ScreeningRow => {
         // A partial hit is never carried: what it left out may be an entry nobody cleared.
         const carried =
-          result === "hit" && !partial ? this.clearanceCovering(subject, matches) : null;
+          result === "hit" && !partial
+            ? this.clearanceCovering(subject, values.environment, matches)
+            : null;
         const stored = toScreening(
           this.stmts.insert.get({ ...values, carried_from: carried }) as Row,
         );
@@ -640,16 +644,17 @@ export class SqliteScreeningRepository implements ScreeningRepository {
   }
 
   /**
-   * Under the write lock: the latest `cleared` decision of the subject when every entry id of the
-   * new hit is among the entries of the subject's hits whose latest decision is `cleared`; else
-   * null. A hit with no entry id is never covered.
+   * Under the write lock: the latest `cleared` decision of the subject on `environment` when every
+   * entry id of the new hit is among the entries of the subject's hits of that environment whose
+   * latest decision is `cleared`; else null. A hit with no entry id is never covered.
    */
   private clearanceCovering(
     subject: ReturnType<typeof subjectOf>,
+    environment: ScreeningEnvironment,
     matches: readonly ListEntry[],
   ): number | null {
     if (matches.length === 0) return null;
-    const cleared = this.stmts.clearedHits.all(subject) as {
+    const cleared = this.stmts.clearedHits.all({ ...subject, environment }) as {
       matches: string | null;
       decision_id: number;
     }[];

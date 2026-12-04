@@ -157,9 +157,20 @@ describe("alertOf: which lines, and which fields leave", () => {
         count: 3,
         nameCount: 1,
         walletCount: 2,
-        unreadCount: 1,
+        unreadCount: 3,
+        unreadWallets: 1,
+        unreadNames: 1,
+        unreadAccounts: 1,
       })?.detail,
-    ).toEqual({ count: 3, nameCount: 1, walletCount: 2, unreadCount: 1 });
+    ).toEqual({
+      count: 3,
+      nameCount: 1,
+      walletCount: 2,
+      unreadCount: 3,
+      unreadWallets: 1,
+      unreadNames: 1,
+      unreadAccounts: 1,
+    });
   });
 });
 

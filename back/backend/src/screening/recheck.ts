@@ -40,7 +40,8 @@ import type { ScreeningDeps } from "./wiring";
  * - Then it counts the subjects in use, not held, whose latest verdict is absent or older than
  *   their period plus a day (`stale`), by kind. With a subject stale or a read that failed
  *   (`unread`), one CRITICAL line, `screening_stale`, with the counts only: a subject the run
- *   could not read is a subject nobody checks. A run the stop signal ended counts nothing stale
+ *   could not read is a subject nobody checks. The failed reads are counted by what failed: an
+ *   agent's wallet from the registry, a Guardian's name of record, an account. A run the stop signal ended counts nothing stale
  *   and writes no such line: what it did not send is not late.
  * - First of all, a run erases the sealed names of company-name hits older than
  *   `SEALED_NAME_MAX_DAYS` (a hit nobody decided in that time), with one count-only line,
@@ -155,16 +156,23 @@ function personOf(
 
 /**
  * The subjects in use of the account `tenantId` (any case), each once, and the number of reads
- * that failed: the registry's, and the names of record's.
+ * that failed (`readErrors`): the registry's (`unreadWallets`), and the names of record's
+ * (`unreadNames`).
  */
 export async function subjectsInUse(
   deps: RecheckDeps,
   tenantId: string,
   nowMs: number,
-): Promise<{ subjects: Subject[]; readErrors: number }> {
+): Promise<{
+  subjects: Subject[];
+  readErrors: number;
+  unreadWallets: number;
+  unreadNames: number;
+}> {
   const tenant = sourceTenant(tenantId);
   const subjects: Subject[] = [];
-  let readErrors = 0;
+  let unreadWallets = 0;
+  let unreadNames = 0;
 
   const companies = deps.companies
     .listByTenant(tenant)
@@ -199,7 +207,7 @@ export async function subjectsInUse(
         if (!sameAddress(agentWallet, zeroAddress))
           subjects.push({ kind: "wallet", address: agentWallet });
       } catch {
-        readErrors += 1;
+        unreadWallets += 1;
       }
     }
     const pot = deps.pots.latest(b.legalBodyId);
@@ -209,10 +217,15 @@ export async function subjectsInUse(
   if (companies.length > 0 || bodies.length > 0) {
     subjects.push({ kind: "wallet", address: tenant });
     const person = personOf(deps.identity, tenant, nowMs);
-    if (person === "unreadable") readErrors += 1;
+    if (person === "unreadable") unreadNames += 1;
     else if (person !== undefined) subjects.push(person);
   }
-  return { subjects: distinct(subjects), readErrors };
+  return {
+    subjects: distinct(subjects),
+    readErrors: unreadWallets + unreadNames,
+    unreadWallets,
+    unreadNames,
+  };
 }
 
 interface InUse {
@@ -281,12 +294,16 @@ export async function recheckScreenings(
   }
 
   const inUse: InUse[] = [];
+  // The failed reads by what failed, for the stale line; their sum is `counts.unread`.
+  const unread = { wallets: 0, names: 0, accounts: 0 };
   for (const tenantId of repo.tenants(screening.environment)) {
     if (signal?.aborted) break;
     try {
       const read = await subjectsInUse(deps, tenantId, nowMs);
       counts.errors += read.readErrors;
       counts.unread += read.readErrors;
+      unread.wallets += read.unreadWallets;
+      unread.names += read.unreadNames;
       for (const subject of read.subjects)
         inUse.push({
           tenantId,
@@ -297,6 +314,7 @@ export async function recheckScreenings(
       // The account could not be read: none of its subjects is checked this run.
       counts.errors += 1;
       counts.unread += 1;
+      unread.accounts += 1;
     }
   }
   counts.subjects = inUse.length;
@@ -347,6 +365,9 @@ export async function recheckScreenings(
       nameCount: counts.staleNames,
       walletCount: counts.staleWallets,
       unreadCount: counts.unread,
+      unreadWallets: unread.wallets,
+      unreadNames: unread.names,
+      unreadAccounts: unread.accounts,
     });
   return counts;
 }

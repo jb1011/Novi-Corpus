@@ -122,8 +122,10 @@ with a line starting `refusing:`. None migrates: on a database the API of this b
 started on, each says "the screenings table is not here yet". The writing commands
 (`screening:clear`, `screening:confirm`, `screening:run`) take `--operator <name>` (2 to 40 of
 `a-z 0-9 . _ -`) and record the OS user beside it: a decision on its row, a run on its
-`screening_run` ops line (section 6). Without `--yes` they print what they would write, refuse
-what the write would refuse, and write nothing: no row, no ops line.
+`screening_run` ops line (section 6). Each command is its own process, so its ops lines land on
+your terminal, not in the server's journal: a run's only record is that line. Without `--yes`
+they print what they would write, refuse what the write would refuse, and write nothing: no row,
+no ops line.
 
 **`screening:list`**: the newest 200 rows, or with `--open` every hit that holds, oldest first;
 `--tenant <tenantId>` keeps one account. Each row: `screeningId`, `act` (`screened` or
@@ -203,7 +205,8 @@ subject on hold is not sent: it prints its state. It prints the counts (`screene
 `errors`) and `state` (`clear`, `pending`, `under_review`, `not_served`; for a company, the worst
 of its names), never the address or a name. It refuses on a deployment that checks nothing. With
 `--yes` it writes one `screening_run` ops line: the kind, the counts, your operator name and the
-OS user.
+OS user. That line, and a `screening_hit` the run raises, land on your terminal, not in the
+server's journal, and do not reach the alert channel.
 
 **A wrong `--tenant` holds the wrong account.** The verdicts are written under `--tenant`, and
 `--wallet` is recorded under it whatever the address: a hit on that wallet holds the account you
@@ -314,15 +317,20 @@ needs a new order; the Guardian checks their identity again).
 
 ## 6. The ops lines
 
+The API writes these lines to the server's journal, and its CRITICAL ones to the alert channel.
+The operator's commands are their own processes: the lines they write (`screening_decided`,
+`screening_run`, and the `screening_hit` or `screening_name_not_kept` of a run) land on the
+operator's terminal only.
+
 | Line | Level | Fields | What it means, and what to do |
 | ---- | ----- | ------ | ----------------------------- |
 | `screening_hit` | CRITICAL | `screeningId`, `kind`, `moment` | A new possible match holds an account. Run `screening:show <screeningId>` and decide it (sections 3 and 4) within two working days. |
 | `name_screen_error` | CRITICAL on `status` 401, 402 or 403; warn otherwise | `status` | The names' provider gave no verdict, for a company name or for the Guardian's name on the re-check (the identity check's own search writes `person_screen_error`, `guardian-identity.md`). 401 or 403: the key is refused; 402: the credits are spent. Nothing is checked while it lasts: a name never checked gets 503 at its door, one cleared within its period plus six days still passes. Renew the key or the credits, then `screening:run` the subjects a customer is waiting on. Another status (a timeout, a 5xx): the door answered as above and the customer retries; many in a row mean the provider is down. |
 | `wallet_screen_error` | as above | `status` | The same for the wallet provider. |
-| `screening_stale` | CRITICAL | `count`, `nameCount`, `walletCount`, `unreadCount` | Written after an hourly run with a subject stale or a read that failed (a run the API's stop ended writes none). `count`: the subjects in use, not on hold, with no verdict or one older than their period plus a day; `nameCount` of them names (company names and the Guardian's), `walletCount` wallets. Above zero, the re-check is not getting verdicts, and the line comes back every hour while it lasts: look for the error lines above, fix the key or wait for the provider; the next hourly runs catch up, 500 subjects a run, the oldest first. `unreadCount`: the reads that failed in that run, an agent's wallet the registry did not give, a Guardian's name of record that could not be read, an account that could not be read. What sits behind them was not checked at all, and the line does not say which account. Above zero: check the registry's RPC (the box's chain settings and its node: the journal around the run shows its errors); for a name of record, the identity record's keys (`guardian-identity.md`, section 6, and `identity:show <tenantId>`); for an account, the database errors in the journal around the run. The `job_ran` line of `screening_recheck` repeats the count as `unread`. |
+| `screening_stale` | CRITICAL | `count`, `nameCount`, `walletCount`, `unreadCount`, `unreadWallets`, `unreadNames`, `unreadAccounts` | Written after an hourly run with a subject stale or a read that failed (a run the API's stop ended writes none). `count`: the subjects in use, not on hold, with no verdict or one older than their period plus a day; `nameCount` of them names (company names and the Guardian's), `walletCount` wallets. Above zero, the re-check is not getting verdicts, and the line comes back every hour while it lasts: look for the error lines above, fix the key or wait for the provider; the next hourly runs catch up, 500 subjects a run, the oldest first. `unreadCount`: the reads that failed in that run, the sum of three counts. What sits behind them was not checked at all, the line does not say which account, and the run writes no other line about them. `unreadWallets`: an agent's wallet the registry did not give; check the box's chain settings (its RPC URL) and that its node answers. `unreadNames`: a Guardian's name of record that could not be read; check that the box holds the key the names were sealed under (`FORMATION_PII_KEY`, and `FORMATION_PII_KEY_PREVIOUS` after a rotation: `guardian-identity.md`, section 6). `unreadAccounts`: an account whose rows could not be read at all; check that the database answers (`screening:list` reads it) and that its disk is not full (`df -h "$DATA_DIR"`). The `job_ran` line of `screening_recheck` repeats the sum as `unread`. |
 | `screening_not_wired` | CRITICAL | none | A production door found no checks wired, and answered 503: it answers 503 to everyone until this is fixed. Read the boot line `screening_configured` (below) and the box's settings, fix them, restart. |
 | `screening_decided` | info | `screeningId`, `decision`, `reasonCode`, `operator` | An operator's decision was written. The record; nothing to do. |
-| `screening_run` | info | `kind`, `screened`, `hits`, `errors`, `operator`, `operatorOsUser`; or `kind`, `failed: true`, `operator`, `operatorOsUser` | An operator ran `screening:run --yes`: who checked by hand, and what came of it. Nothing to do. `failed: true`: a write failed during the run and some verdicts may be written: find the cause in the journal and run it again. |
+| `screening_run` | info | `kind`, `screened`, `hits`, `errors`, `operator`, `operatorOsUser`; or `kind`, `failed: true`, `operator`, `operatorOsUser` | An operator ran `screening:run --yes`: who checked by hand, and what came of it. Written by the command on the operator's terminal, not in the server's journal. Nothing to do. `failed: true`: a write failed during the run and some verdicts may be written: the command's error, printed after the line, says why; fix it and run it again. |
 | `identity_screen_not_recorded` | warn | `sessionId` | An identity check completed, but the row recording its screen was not written (the database refused the write). The check stands, and the identity record holds the screen's result. Nothing to do; several in a row mean the database is in trouble. |
 | `screening_name_not_kept` | warn | `screeningId`, `kind`, `moment` | A company name's hit was written and holds, but its name could not be sealed. `screening:show` prints `sealedName: "none"`: follow section 4, step 2, second case. Several in a row: check the PII key's settings (section 7). |
 | `screening_names_expired` | info | `count` | The hourly run erased that many sealed names older than 30 days. Each belonged to a hit nobody decided in that time: run `screening:list --open` and decide what is there. |
