@@ -688,6 +688,10 @@ export const LEGAL_BODY_COPY = {
       "Your agent's key pays a small network fee each time it takes from the pot, so it needs a little USDC of its own first. This amount goes straight to the key and is outside the ceiling.",
     gasContract:
       "Your agent's wallet is a contract wallet. It pays its fees its own way, so nothing is sent to it here. It must be able to call a contract itself to take from the pot.",
+    /** A key that holds code because it is set up as a smart account (a delegated key): the page
+     *  sends it no fee money, as for a contract wallet, and it pays its own fees. */
+    gasDelegated:
+      "Your agent's key is set up as a smart account, so this page sends it no fee money. It still pays its own network fees: send it a little USDC from any wallet.",
     amountProblems: {
       not_amount: "Write an amount in USDC, such as 25 or 0.5.",
       too_precise: "USDC has six decimals at most.",
@@ -1252,6 +1256,9 @@ export const LEGAL_BODY_COPY = {
     treasuryUnreadable: "Your agents with a treasury could not be read.",
     /** Beside a linked row's standing, when its record still names the guardian's wallet or none. */
     walletOwed: "Agent's wallet not set",
+    /** Under the title of a replaced or superseded body's row, when a pot was ever noted for it. */
+    formerWithPot:
+      "An earlier legal body of this agent, for which a pot was noted. Its page shows what can still be done with the pot.",
   },
 
   transparency: {

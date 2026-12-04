@@ -44,6 +44,11 @@ Healthy start looks like:
 
 ### ⚠ DEPLOY ORDER: the API first, then the monitor
 
+**Before restarting `legalbody-api` after a long uptime, run `npm run ledger:prefill` in the
+backend directory, as the service user, while the old API still serves.** The boot then reads only
+the blocks since. Without it, a boot after 13 days read about 2.1 million blocks and kept the API
+down for about 7 minutes (27 November 2026).
+
 **On any release that adds a column to `entities`, restart `legalbody-api` BEFORE
 `legalbody-monitor`.** The API migrates the schema at boot; the monitor only reads it.
 
@@ -118,7 +123,8 @@ Two rules once the webhook is on:
 #### The API's CRITICAL lines
 
 The API posts its own CRITICAL ops lines to the same `ALERT_WEBHOOK_URL`: the identity check, the
-person search, the scheduler's `job_failed`, the email system, formation. Each post is in the
+person search, the scheduler's `job_failed`, the email system, formation, the company's pot's
+check (`legal_body_pot_off`, in `legal-body-check.md`). Each post is in the
 monitor's shape, marked `api testnet` or `api mainnet` as its subject.
 
 - **What it carries:** the event name and, from the line, only ids, codes and counts

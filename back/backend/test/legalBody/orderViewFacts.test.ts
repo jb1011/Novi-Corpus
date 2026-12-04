@@ -1,7 +1,8 @@
 /**
  * The facts an order's view and its binding's view carry beside the row: why a reservation lapsed,
- * why a linked body broke, which order superseded or replaced it, whether it was revoked, and the
- * company name the declaration states. Each is read from the event log or the declaration, by the
+ * why a linked body broke, which order superseded or replaced it, whether it was revoked, the
+ * company name the declaration states, and (the order's view only) whether the Guardian ever noted
+ * a pot for the body. Each is read from the event log, the declaration or the pot's notes, by the
  * repository's own moves, and every door that answers a view carries them.
  *
  * The database is real (in memory); the chain is a fake whose answers each test steers. Every
@@ -25,6 +26,7 @@ import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
+import { SqliteLegalBodyPotRepository } from "../../src/persistence/legalBodyPotRepository";
 import type {
   BindingState,
   LapseReason,
@@ -57,13 +59,14 @@ import {
   sessionOf,
   signedLink,
 } from "../helpers/legalBodyFixtures";
+import { notePot, potOf } from "../helpers/potFixtures";
 import { startMcpTestClient } from "../mcp/helpers";
 
 const tenant = ANVIL_ACCOUNT_2;
 const OPERATOR = "operator:ops.example" as const;
 const HEAD_NUMBER = 9_000n;
 
-/** The seventeen fields of the order view as they were, then the six facts, in order. */
+/** The seventeen fields of the order view as they were, then the eight facts, in order. */
 const ORDER_VIEW_KEYS = [
   "id",
   "publicId",
@@ -89,6 +92,7 @@ const ORDER_VIEW_KEYS = [
   "replacedBy",
   "companyName",
   "adoptedAt",
+  "potNoted",
 ];
 
 let db: Database.Database;
@@ -219,6 +223,7 @@ const NO_FACTS = {
   supersededBy: null,
   replacedBy: null,
   adoptedAt: null,
+  potNoted: false,
 };
 
 // ── The facts, read from the event log ──────────────────────────────────────────────────────
@@ -353,17 +358,76 @@ describe("orderViewFacts reads why from the event log", () => {
   });
 });
 
+// ── Whether a pot was ever noted ────────────────────────────────────────────────────────────
+
+describe("potNoted: whether the Guardian ever noted a pot for this body, on the record or off it", () => {
+  /** The pot's notes, over this test's database. */
+  const pots = () => new SqliteLegalBodyPotRepository(db);
+  /** The facts of the row as stored now, read with the pot's notes, as the order deps hold them. */
+  const withPots = (row: LegalBodyRecord) =>
+    orderViewFacts({ ...s, pots: pots() }, rowOf(row.legalBodyId));
+
+  test("a linked body: false before its pot is noted, true once it is, and its view says so", () => {
+    const row = linked();
+    expect(withPots(row).potNoted).toBe(false);
+    notePot(pots(), row, { at: nowSeconds() });
+    expect(withPots(row).potNoted).toBe(true);
+    expect(orderViewOf({ ...s, pots: pots() }, row).potNoted).toBe(true);
+  });
+
+  test("a superseded body whose pot was taken off the record: true, as it was while it stood replaced", () => {
+    const { first } = replacedPair();
+    const { address, birth } = potOf(70n);
+    notePot(pots(), first, { at: nowSeconds() - 10, address, birth });
+    notePot(pots(), first, { at: nowSeconds() - 5, act: "removed", address });
+    expect(pots().latest(first.legalBodyId)?.act).toBe("removed");
+    // Broken, by the second body linked for its agent.
+    expect(withPots(first)).toMatchObject({ brokenReason: "replaced", potNoted: true });
+    const newer = draft();
+    expect(s.repo.supersede(first.legalBodyId, newer.legalBodyId)).toBe(true);
+    expect(rowOf(first.legalBodyId).bindingState).toBe("superseded");
+    expect(withPots(first)).toMatchObject({ supersededBy: newer.legalBodyId, potNoted: true });
+  });
+
+  test("a body broken for another reason with a noted pot: true", () => {
+    const row = broken("winding_down");
+    notePot(pots(), row, { at: nowSeconds() });
+    expect(withPots(row).potNoted).toBe(true);
+  });
+
+  test("a lapsed order: false, and no note is read for it", () => {
+    const row = lapsed("deadline_passed");
+    // Written straight into the table: no door notes a pot for a lapsed order, and its state alone
+    // decides.
+    notePot(pots(), row, { at: nowSeconds() });
+    const reads: Counts = {};
+    const facts = orderViewFacts(
+      { ...s, pots: counting(pots(), ["latest"], reads) },
+      rowOf(row.legalBodyId),
+    );
+    expect(facts.potNoted).toBe(false);
+    expect(reads).toEqual({});
+  });
+
+  test("a deployment with no pot notes: false, whatever the table holds", () => {
+    const row = linked();
+    notePot(pots(), row, { at: nowSeconds() });
+    expect(factsOf(rowOf(row.legalBodyId)).potNoted).toBe(false);
+    expect(orderViewOf(s, row).potNoted).toBe(false);
+  });
+});
+
 // ── The view ────────────────────────────────────────────────────────────────────────────────
 
 describe("the order view", () => {
-  test("holds exactly the seventeen fields it had and the six facts after them, in order, and serialises as it is", () => {
+  test("holds exactly the seventeen fields it had and the eight facts after them, in order, and serialises as it is", () => {
     const newer = draft();
     const row = broken("winding_down");
     s.repo.supersede(row.legalBodyId, newer.legalBodyId);
     revoke(row.legalBodyId);
     const view = orderViewOf(s, rowOf(row.legalBodyId));
     expect(Object.keys(view)).toEqual(ORDER_VIEW_KEYS);
-    expect(ORDER_VIEW_KEYS).toHaveLength(24);
+    expect(ORDER_VIEW_KEYS).toHaveLength(25);
     expect(JSON.parse(JSON.stringify(view))).toEqual(view);
     expect(view).toMatchObject({
       state: "superseded",
@@ -373,6 +437,7 @@ describe("the order view", () => {
       supersededBy: newer.legalBodyId,
       replacedBy: null,
       companyName: companyNameOf(made),
+      potNoted: false,
     });
   });
 
@@ -380,6 +445,8 @@ describe("the order view", () => {
     const row = draft();
     const facts = { ...NO_FACTS, lapseReason: "foreign_body" as const, companyName: "Given" };
     expect(toOrderView(row, facts)).toMatchObject(facts);
+    // A draft never reads its pot's notes; a fact given is served as given.
+    expect(toOrderView(row, { ...facts, potNoted: true }).potNoted).toBe(true);
     expect(toBindingView(row, { ...facts, revoked: true })).toMatchObject({ revoked: true });
   });
 });
@@ -510,6 +577,33 @@ describe("every door that answers a view carries the facts", () => {
     ]);
   });
 
+  test("the list door and the read door carry potNoted from the order deps' pot notes", async () => {
+    const rows = oneRowPerState();
+    const pots = new SqliteLegalBodyPotRepository(db);
+    notePot(pots, rows.linked, { at: nowSeconds() });
+    const { address, birth } = potOf(70n);
+    notePot(pots, rows.superseded, { at: nowSeconds() - 10, address, birth });
+    notePot(pots, rows.superseded, { at: nowSeconds() - 5, act: "removed", address });
+    const app = makeApp(orderDeps({ pots }));
+    const res = await get(app, "/legal-body-orders");
+    expect(res.status).toBe(200);
+    for (const order of res.body.orders)
+      expect(order, order.id).toEqual(orderViewOf({ ...s, pots }, rowOf(order.id)));
+    expect(
+      res.body.orders
+        .filter((o: Json) => o.potNoted)
+        .map((o: Json) => o.id)
+        .sort(),
+    ).toEqual([rows.linked.legalBodyId, rows.superseded.legalBodyId].sort());
+    const one = await get(app, `/legal-body-orders/${rows.superseded.legalBodyId}`);
+    expect(one).toMatchObject({ status: 200, body: { state: "superseded", potNoted: true } });
+    // The same database through order deps that hold no pot notes: false everywhere.
+    const without = await get(makeApp(orderDeps()), "/legal-body-orders");
+    expect(without.body.orders.map((o: Json) => o.potNoted)).toEqual(
+      without.body.orders.map(() => false),
+    );
+  });
+
   test("the read door carries them too", async () => {
     const row = lapsed("owner_changed");
     revoke(row.legalBodyId);
@@ -589,24 +683,29 @@ describe("the reads a view makes per row", () => {
     superseded: { brokenDetail: 1, supersededBy: 1, isRevoked: 1 },
     abandoned: { isRevoked: 1 },
   };
+  /** The states a pot can have been noted for: one read of the pot's latest note each. */
+  const POT_READ_STATES: readonly BindingState[] = ["linked", "broken", "superseded"];
 
-  test("at most three event reads and one declaration read per row, by state, and no company read for a declared company", () => {
+  test("at most three event reads, one declaration read and one read of the pot's notes per row, by state, and no company read for a declared company", () => {
     const rows = oneRowPerState();
     for (const [state, row] of Object.entries(rows) as [BindingState, LegalBodyRecord][]) {
       const events: Counts = {};
       const finds: Counts = {};
       const companyFinds: Counts = {};
+      const potReads: Counts = {};
       orderViewFacts(
         {
           repo: counting(s.repo, EVENT_READS, events),
           adoptions: s.adoptions,
           declarations: counting(s.declarations, ["find"], finds),
           companies: counting(s.companies, ["find"], companyFinds),
+          pots: counting(new SqliteLegalBodyPotRepository(db), ["latest", "list"], potReads),
         },
         row,
       );
       expect(events, state).toEqual(EXPECTED[state]);
       expect(finds, state).toEqual({ find: 1 });
+      expect(potReads, state).toEqual(POT_READ_STATES.includes(state) ? { latest: 1 } : {});
       // The declaration names a declared company: its company row is not read.
       expect(companyFinds, state).toEqual({});
       const total = Object.values(events).reduce((a, b) => a + b, 0);
@@ -618,9 +717,11 @@ describe("the reads a view makes per row", () => {
     oneRowPerState();
     const events: Counts = {};
     const finds: Counts = {};
+    const potReads: Counts = {};
     const repo = counting(s.repo, EVENT_READS, events) as SqliteLegalBodyRepository;
     const declarations = counting(s.declarations, ["find"], finds);
-    const res = await get(makeApp(orderDeps({ repo, declarations })), "/legal-body-orders");
+    const pots = counting(new SqliteLegalBodyPotRepository(db), ["latest", "list"], potReads);
+    const res = await get(makeApp(orderDeps({ repo, declarations, pots })), "/legal-body-orders");
     expect(res.status).toBe(200);
     expect(res.body.orders).toHaveLength(8);
     const sum: Counts = {};
@@ -628,5 +729,6 @@ describe("the reads a view makes per row", () => {
       for (const [name, n] of Object.entries(counts)) sum[name] = (sum[name] ?? 0) + n;
     expect(events).toEqual(sum);
     expect(finds).toEqual({ find: 8 });
+    expect(potReads).toEqual({ latest: POT_READ_STATES.length });
   });
 });

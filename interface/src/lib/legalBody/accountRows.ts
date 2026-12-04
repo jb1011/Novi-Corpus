@@ -35,6 +35,9 @@ export type AccountRow = {
   action: "continue" | "open";
   /** The public standing may be read for this row. */
   standing: boolean;
+  /** One line under the title: `former_with_pot` for a replaced or superseded body for which a
+   *  pot was ever noted (`isFormerWithPot`), whose page holds the pot's exit card. */
+  note: "former_with_pot" | null;
 };
 
 /** The public standing is read for this many linked rows at most: the public read is rate
@@ -54,6 +57,18 @@ function orderRowKey(orderId: string): string {
   return `order:${orderId}`;
 }
 
+/**
+ * A body that no longer stands behind its identity (superseded, or broken because another body was
+ * linked in its place) and for which the Guardian ever noted a pot, on the record or off it. Its
+ * page is where the pot's exit card stands. The server reads the notes, never the chain, so a pot
+ * noted and never created counts too; a backend that does not say counts as no pot.
+ */
+function isFormerWithPot(order: LegalBodyOrderView): boolean {
+  const former =
+    order.state === "superseded" || (order.state === "broken" && order.brokenReason === "replaced");
+  return former && order.potNoted === true;
+}
+
 /** For ordering only: a time that cannot be read sorts oldest. */
 function sortTime(ms: number): number {
   return Number.isFinite(ms) ? ms : Number.NEGATIVE_INFINITY;
@@ -64,8 +79,10 @@ function sortTime(ms: number): number {
  *  - an order whose company is not among the account's is ignored;
  *  - a live order is in progress, or needs attention when its pointer was cleared, and is
  *    continued; a linked order is linked and opened; another finished one needs attention and is
- *    opened; every other order (an expired or revoked draft, a lapse, a supersession, a
- *    replacement, an abandonment) has no row;
+ *    opened; a replaced or superseded body for which a pot was ever noted (`isFormerWithPot`)
+ *    needs attention and is opened, with its note, since its page holds the pot's exit card; every
+ *    other order (an expired or revoked draft, a lapse, a supersession or a replacement with no pot
+ *    noted, an abandonment) has no row;
  *  - a live order of another deployment (another chain or factory than `where`) needs attention
  *    and is opened, never continued: the flow opens it as closed, readable here and nothing else,
  *    with a new order on its company as the way out. With `where` null (the deployment's config
@@ -94,6 +111,7 @@ export function accountLegalBodyRows(p: {
   for (const order of orders) {
     let state: AccountRow["state"];
     let action: AccountRow["action"];
+    let note: AccountRow["note"] = null;
     if (live(order) && !here(order)) {
       state = "attention";
       action = "open";
@@ -106,6 +124,10 @@ export function accountLegalBodyRows(p: {
     } else if (isFinished(order)) {
       state = "attention";
       action = "open";
+    } else if (isFormerWithPot(order)) {
+      state = "attention";
+      action = "open";
+      note = "former_with_pot";
     } else {
       continue;
     }
@@ -118,6 +140,7 @@ export function accountLegalBodyRows(p: {
         state,
         action,
         standing: false,
+        note,
       },
       time: sortTime(Date.parse(order.createdAt)),
     });
@@ -138,6 +161,7 @@ export function accountLegalBodyRows(p: {
         state: companyNeedsAttention(company) ? "attention" : "in_progress",
         action: "continue",
         standing: false,
+        note: null,
       },
       time: sortTime(company.createdAt),
     });

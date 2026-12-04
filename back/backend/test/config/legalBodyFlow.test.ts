@@ -3,7 +3,7 @@
  * a tenant's open orders, its orders per day, its creates per day and the deployment's creates per
  * day, and the greatest age of a signed adoption of an order's agreement. Each is checked at every
  * load, the feature on or off: blank is unset, and any other value outside its range refuses boot,
- * naming the setting.
+ * naming the setting. The pot's switch (`LEGAL_BODY_POT`) follows the same rule.
  */
 import { expect, test } from "vitest";
 import { LEGAL_BODY_FLOW_DEFAULTS, loadConfig } from "../../src/config/env";
@@ -106,5 +106,17 @@ test("a blank setting is unset: its default", () => {
       ...Object.fromEntries(Object.keys(CAPS).map((name) => [name, blank])),
     });
     expect(cfg.legalBodyFlow, JSON.stringify(blank)).toEqual(LEGAL_BODY_FLOW_DEFAULTS);
+  }
+});
+
+test("the pot's switch, LEGAL_BODY_POT: unset or blank is on, off is off, and any other value refuses boot, naming the setting, the feature on or off", () => {
+  for (const env of [BASE, FEATURE_ON]) {
+    expect(loadConfig(env).legalBodyPot).toBe("on");
+    for (const blank of ["", "  "])
+      expect(loadConfig({ ...env, LEGAL_BODY_POT: blank }).legalBodyPot).toBe("on");
+    expect(loadConfig({ ...env, LEGAL_BODY_POT: "on" }).legalBodyPot).toBe("on");
+    expect(loadConfig({ ...env, LEGAL_BODY_POT: "off" }).legalBodyPot).toBe("off");
+    for (const bad of ["OFF", "On", "false", "0", "no", " off"])
+      expect(() => loadConfig({ ...env, LEGAL_BODY_POT: bad }), bad).toThrow(/LEGAL_BODY_POT/);
   }
 });

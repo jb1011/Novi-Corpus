@@ -149,6 +149,7 @@ const ORDER_VIEW_KEYS: Record<keyof LegalBodyOrderView, true> = {
   replacedBy: true,
   companyName: true,
   adoptedAt: true,
+  potNoted: true,
 };
 
 const BINDING_VIEW_KEYS: Record<keyof BindingView, true> = {

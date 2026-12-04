@@ -223,28 +223,66 @@ cast call 0xAA46724893dedD72658219405185Fb0Fc91e091C "getTokenAllowance(address,
 built from (SafeL2, the proxy factory, the fallback handler, MultiSendCallOnly v1.5.0, the AllowanceModule,
 Multicall3, and USDC's proxy) and compares keccak256 of each with the pinned hash. It never stops the server: it is
 started and not awaited, so legal bodies, formation and everything else run whatever it finds, and only the pot is
-switched on or off. The boot log says which:
+switched on or off. Every failed check is tried again, and the pot is offered only once one check verifies all seven
+hashes. The boot log says which, at every check:
 
 - `[boot] pot contracts verified on-chain: 7 code hashes on chain <id>`: the pot is offered,
   `/config.legalBodies.pot` is `true`.
 - `[boot] pot contracts NOT verified: unreadable: ...`: a node could not be read. The pot is off, and the check is
-  tried again once a minute; it turns on by itself once the seven hashes verify (the verified line follows).
+  tried again a minute later.
 - `[boot] pot contracts NOT verified: mismatch: ...`: a contract holds no code or other code (the line names it, its
-  address and both hashes). The pot stays off until a restart. Investigate first: a restart only checks again.
+  address and both hashes). The pot is off, and the check is tried again ten minutes later.
+  Investigate a mismatch first: a restart only checks again.
 - `[boot] pot contracts NOT verified: unexpected <Name>: ...`: the check threw an error of another kind (its name
-  and the first line of its message follow; a line ending in "not an error" means it threw something else). The
-  pot stays off until a restart, with no retry: it is a bug or an environment fault, never a verdict on the
-  contracts. Investigate first.
+  and the first line of its message follow; a line ending in "not an error" means it threw something else). It is
+  a bug or an environment fault, never a verdict on the contracts. The pot is off, and the check is tried again ten
+  minutes later. Investigate first.
+- `[boot] pot kept off by LEGAL_BODY_POT=off: its seven contracts are not checked`: the setting below.
 
-In short: a node that cannot be read is tried again once a minute and the pot comes back by itself; a contract that
-does not match keeps the pot off until a restart. Nothing alerts: the boot log line is the only sign (a node that
-cannot be read writes one at each try).
+Each check also writes one ops line (and the setting one, at boot), with a level, a code and counts, never a
+contract, an address or a hash. The API's forwarder, when it is on, posts the CRITICAL ones to the alert channel
+(`controller-monitoring.md`, "The API's CRITICAL lines"):
 
-While the pot is off: `/config.legalBodies.pot` is `false` and the website offers no pot and no action on one, apart
-from the exit card below; the note door
-and the agent's two MCP tools answer 409 `pot_not_offered`; the guardian's read of the body's notes
-(`GET /legal-body-orders/:id/pot`) and the take-off door still answer, so a pot on the record can always be taken
-off it; and the record still names a pot that holds a pot's code, with "Its limits were not read." and no amount.
+- `legal_body_pot_off` `{"level":"error","severity":"CRITICAL","code":"mismatch"}`, or `"code":"unexpected"`: at
+  every such check, so every ten minutes while it lasts. CRITICAL from the first.
+- `legal_body_pot_off` `{"level":"warn","code":"unreadable","consecutive":<n>}`: at every check that could not read
+  the node, `n` counting them in a row. A warning for the first four; from the fifth in a row, four minutes or more
+  after the first (a read that fails can take the node's timeout before the minute's wait starts),
+  `"level":"error","severity":"CRITICAL"`. Any other outcome, a mismatch or another error included, starts the count
+  again.
+- `legal_body_pot_off` `{"level":"warn","code":"setting"}`: once at boot, with `LEGAL_BODY_POT=off`. An operator's
+  choice, not CRITICAL, so never posted.
+- `legal_body_pot_on` `{"level":"info","afterFailures":<n>}`: a check verified and the pot is offered; `n` is the
+  failed checks of every kind since the boot (0 when the first check verified). Not posted.
+
+The channel posts each key (`legal_body_pot_off|code=mismatch`, `|code=unexpected`, `|code=unreadable`; the count is
+not part of it) once, then at most once an hour with `repeats`: a mismatch that lasts is one post an hour, and six
+`legal_body_pot_off` lines an hour in the journal.
+
+In short: the pot comes back by itself. Whatever failed (a node that cannot be read, tried again once a minute; a
+mismatch or another error, every ten minutes), the first check that verifies the seven hashes offers the pot with no
+restart and writes `legal_body_pot_on`. Nothing posts that it came back: read `/config.legalBodies.pot`, or the last
+pot line of the journal, `journalctl -u legalbody-api | grep -E 'legal_body_pot_(on|off)' | tail -1`, which also
+says why the pot is off.
+
+**Keeping the pot off.** Set `LEGAL_BODY_POT=off` in the backend's `.env` and restart `legalbody-api` (after a long
+uptime, run `npm run ledger:prefill` first: `controller-monitoring.md`, the deploy order). The setting makes the note
+door and the agent's two MCP tools answer `pot_not_offered`, and stops no take on the chain (next paragraph). No
+check is run and the pot is off for the life of the process, whatever the contracts say; the boot writes its line and
+one `setting` warning. `on`, blank or unset is the default; any other value (`OFF`, `false`, `0`) refuses the boot
+with a line that holds `Invalid config: LEGAL_BODY_POT`. The setting is read at boot only: to offer the pot again,
+set it to `on` (or remove it) and restart. Nothing reminds an operator that the setting is `off`: its warning is
+written once, at boot, and never posted, and `/config.legalBodies.pot` reads `false` as it does after a failed check.
+
+While the pot is off, after a failed check or by the setting: `/config.legalBodies.pot` is `false` and the website
+offers no pot and no action on one, apart from the exit card below; the note door and the agent's two MCP tools
+answer 409 `pot_not_offered`; the Guardian's read of the body's notes (`GET /legal-body-orders/:id/pot`) and the
+take-off door still answer, so a pot on the record can always be taken off it; and the record still names a pot
+that holds a pot's code, with "Its limits were not read." and no amount. This holds for every pot on the record, one
+the Guardian stopped included: while the pot is off the record gives no ceiling, no amount taken and no balance. Off
+changes nothing on the chain: a pot that exists keeps its allowance, and the agent's key can still take from it by
+calling the allowance contract itself. Only the Guardian stops an allowance, with "Stop the allowance" on the exit
+card, which works while the pot is off.
 
 **The doors and their refusal codes.** The sentences are in `back/backend/src/legalBody/sentences.ts`.
 
@@ -306,7 +344,8 @@ hold:
   stop the pot's allowance. Stop the allowance too." while Stop the allowance is offered, or "This page now offers
   only the ways out of the pot." once it is not. No new ceiling, no Start again, no new key, no money in, no
   fee money, no commands for the agent. A note refused for a hold sends the page back to read the grant, so it does
-  not loop on "try again".
+  not loop on "try again". While the pot is off (a failed check or `LEGAL_BODY_POT=off`), the page shows the exit
+  card in place of the card: the same ways out, without the two lines that say why the grant holds the pot.
 
 An agreement or a grant that no longer reads back is never read as "no grant", which would lift the hold: the take
 and the note answer 500 (`agreement_unreadable`, `grant_unreadable`), for any address. On the October texts this is
@@ -328,8 +367,10 @@ a direct USDC approval to the agent's key keeps that reading after the stop). Bo
 Everywhere else the page shows the exit card:
 on the done page in place of the full card, and under the closed notice (another deployment on the same chain,
 replaced, superseded) or under the pointer step (its pointer cleared) that a fallen body lands on, where no public
-record is read and the pot is read against the note's first key. "My agents" lists no row for a replaced or
-superseded body yet: support gives the guardian the old body's own address, `/legal-body?order=<its id>`. The exit card offers "Stop the allowance" while a
+record is read and the pot is read against the note's first key. "My agents" gives a replaced or superseded body
+for which a pot was ever noted (on the record or taken off it) a row that needs attention and opens its page,
+`/legal-body?order=<its id>`, where the exit card stands; the list reads the notes and no chain, so a pot noted and
+never created gives the row too, and its page then offers nothing. The exit card offers "Stop the allowance" while a
 key or the pot's module is listed, "Take the money back" while no module is on and the pot holds money, and "Take the
 pot off the public record" while it is on the record. What it needs: a noted pot (on the record or taken off it)
 whose address the browser recomputes itself from the note's birth details and the guardian, an order on the
@@ -369,7 +410,14 @@ the pot's money.
 address, never served: worth an alarm; `legal_body_chain_unavailable` with a `stage` of `pot_code`,
 `pot_agent_wallet` or `pot_read`, the 503 of a door or a tool; `legal_body_pot_take_refused` (level info,
 `{"legalBodyId","grant"}`, `grant` one of `revoked`, `ended`, `no_spending`), one per take refused for the grant: an
-agent still asking for takes under a grant that holds the pot, worth telling its Guardian to stop the allowance.
+agent still asking for takes under a grant that holds the pot, worth telling its Guardian to stop the allowance. The
+switch's lines (above): `legal_body_pot_off` (`{"level","code"}`, with `"severity":"CRITICAL"` for `mismatch` and
+`unexpected` and for `unreadable` from the fifth in a row, and `consecutive` on `unreadable`), the pot is off and the
+check is tried again; with `"code":"setting"`, the operator keeps it off; `legal_body_pot_on`
+(`{"level","afterFailures"}`), the pot is offered. After a deploy with the pot on, the last of these lines in the
+journal is `legal_body_pot_on` (the `tail -1` command above). A `legal_body_pot_off` warning with
+`"code":"unreadable"` just before it is a node that could not be read at boot and was tried again. The lines of
+earlier boots stay in the journal.
 
 ## An agent's signed act
 
