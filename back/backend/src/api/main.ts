@@ -70,7 +70,7 @@ import { expireStaleCustomerCompanies } from "../legalBody/customerCompany";
 import { expireEvidenceBytes } from "../legalBody/evidence";
 import type { GasSeedDeps } from "../legalBody/gasSeed";
 import type { LegalBodyPotDeps } from "../legalBody/pot";
-import { startPotContractsGate } from "../legalBody/potOffer";
+import { potGateOff, startPotContractsGate } from "../legalBody/potOffer";
 import { potAddresses } from "../legalBody/safePot";
 import type { LegalBodyStatementDeps } from "../legalBody/statements";
 import {
@@ -847,8 +847,11 @@ async function main() {
    * verified the code of the seven contracts the pot is built from: the start-up check is STARTED
    * here and never awaited (Rulings R1 and R11), so the server boots and runs in every outcome of
    * it. Its flag (`potGate.offered`) decides both `/config.legalBodies.pot` and whether the doors
-   * answer. A check that could not read the node is tried again once a minute; a mismatch leaves
-   * the pot off until a restart; the reason is in the boot log only.
+   * answer. A check that could not read the node is tried again once a minute; a mismatch, and any
+   * other error, every ten minutes; the reason is in the boot log only, and an ops line says the
+   * pot is off (CRITICAL, so on the alert channel, for a mismatch, another error, and the fifth
+   * failed read in a row). With LEGAL_BODY_POT=off no check is started and the flag stays false;
+   * the deps are built all the same, so what works while the pot is off still works.
    *
    * The notes are written over the db handle the legal-body store writes through (a note and its
    * event are one transaction of that store); the agent's key is read from the registry through
@@ -859,10 +862,12 @@ async function main() {
   const potTable = potAddresses(cfg.chainId);
   const potGate =
     legalBodyOrders && potTable
-      ? startPotContractsGate({
-          check: () => assertPotContracts(publicClient, potTable),
-          chainId: cfg.chainId,
-        })
+      ? cfg.legalBodyPot === "off"
+        ? potGateOff()
+        : startPotContractsGate({
+            check: () => assertPotContracts(publicClient, potTable),
+            chainId: cfg.chainId,
+          })
       : undefined;
   const legalBodyPot: LegalBodyPotDeps | undefined =
     legalBodyOrders && potTable && potGate

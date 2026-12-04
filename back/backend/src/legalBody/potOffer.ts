@@ -1,28 +1,44 @@
 import { PotContractsNotVerifiedError } from "../adapters/arc/safePotChain";
+import { opsLog } from "../observability/opsLog";
 
 /**
  * WHETHER THIS PROCESS OFFERS THE COMPANY'S POT (Rulings R1 and R11): one live flag, set only when
- * the start-up check of the seven contracts the pot is built from resolves
- * (`assertPotContracts`). The flag decides both `/config.legalBodies.pot` and whether the pot's
- * note door and the agent's two pot tools answer: they are mounted at boot and answer
- * `pot_not_offered` while it is off. The guardian's read of the body's notes and the off-record
- * door take no flag (Rulings R27 and R15 a): neither reads a chain, and a pot on the record can
- * always be taken off it.
+ * a check of the seven contracts the pot is built from resolves (`assertPotContracts`). The flag
+ * decides both `/config.legalBodies.pot` and whether the pot's note door and the agent's two pot
+ * tools answer: they are mounted at boot and answer `pot_not_offered` while it is off. The
+ * guardian's read of the body's notes and the off-record door take no flag (Rulings R27 and R15 a):
+ * neither reads a chain, and a pot on the record can always be taken off it.
  *
  * The check never stops the server: it is started, never awaited, so legal bodies, formation and
  * everything else boot and run in every outcome, and the pot alone stays off. ANY error turns the
- * pot off. The error's class and reason choose only the log line and whether the check is tried
- * again:
+ * pot off, and EVERY failed check is tried again; the flag turns on only through a check in which
+ * all seven hashes verify. The error's class and reason choose the log lines and when the next
+ * check starts:
  *  - `PotContractsNotVerifiedError` with reason `unreadable` (a node that could not be read):
- *    tried again once a minute, until the check resolves, when the flag turns on;
+ *    tried again once a minute;
  *  - with reason `mismatch` (a contract holds no code or other code, or the check was handed a
- *    table it cannot use), and any other error (a bug): off until a restart.
- * The error's message, which names contracts, addresses and hashes, goes to the boot log only,
- * never into an answer: a door answers the fixed sentence of `pot_not_offered`.
+ *    table it cannot use), and any other error (a bug included): every ten minutes.
+ *
+ * Two kinds of line. The console boot line is the error's message, which names contracts,
+ * addresses and hashes; it goes to the boot log only, never into an answer (a door answers the
+ * fixed sentence of `pot_not_offered`). The ops line (`opsLog`) holds a level, a code and counts,
+ * nothing else; a CRITICAL one is what the API's forwarder posts to the alert channel:
+ *  - `legal_body_pot_off`, `code: "mismatch"` or `"unexpected"`: CRITICAL at each such check;
+ *  - `legal_body_pot_off`, `code: "unreadable"`, `consecutive: n` (the failed reads in a row): a
+ *    warning, CRITICAL from the `POT_UNREADABLE_CRITICAL_FROM`th; a check that reaches the node,
+ *    whatever it finds, starts the count again;
+ *  - `legal_body_pot_on`, `afterFailures: n` (the failed checks before it): the check resolved.
+ *
+ * A process told to keep the pot off (`LEGAL_BODY_POT=off`) takes `potGateOff`: no check, never
+ * offered, one boot line and one warning (`code: "setting"`), and nothing alerts.
  */
 
-/** How long after a check that could not read the chain the next one starts. */
+/** How long after a check that could not read the node the next one starts. */
 export const POT_CONTRACTS_RETRY_MS = 60_000;
+/** How long after a mismatch, or any other error, the next check starts. */
+export const POT_CONTRACTS_SLOW_RETRY_MS = 600_000;
+/** How many checks in a row that could not read the node before their line is CRITICAL. */
+export const POT_UNREADABLE_CRITICAL_FROM = 5;
 
 /** The pot's flag, and its retry. */
 export interface PotContractsGate {
@@ -35,11 +51,20 @@ export interface PotContractsGate {
 }
 
 type Log = (level: "info" | "error", line: string) => void;
+/** Where the gate's ops lines go: the process's `opsLog` unless a test gives its own. */
+type OpsWrite = (event: string, fields: Record<string, unknown>) => void;
 
 const consoleLog: Log = (level, line) => {
   if (level === "error") console.error(line);
   else console.log(line);
 };
+
+/** What a failed check found, as the ops line's `code` says it. */
+type Failure = "unreadable" | "mismatch" | "unexpected";
+
+function failureOf(err: unknown): Failure {
+  return err instanceof PotContractsNotVerifiedError ? err.reason : "unexpected";
+}
 
 /** The boot line of a check that did not resolve: the named error's own message (it begins with its
  *  reason), or the name and first line of any other. */
@@ -53,40 +78,66 @@ function notVerifiedLine(err: unknown): string {
   return `[boot] pot contracts NOT verified: ${why}`;
 }
 
+/** The fields of a failed check's ops line: a code and a count, never the error. */
+function offFields(failure: Failure, unreadableInARow: number): Record<string, unknown> {
+  if (failure !== "unreadable") return { level: "error", severity: "CRITICAL", code: failure };
+  return unreadableInARow >= POT_UNREADABLE_CRITICAL_FROM
+    ? { level: "error", severity: "CRITICAL", code: failure, consecutive: unreadableInARow }
+    : { level: "warn", code: failure, consecutive: unreadableInARow };
+}
+
 /**
  * Starts the check at once and answers the flag. `check` is the start-up check of the seven
- * contracts on `chainId`'s table; `log` writes the boot lines (the console unless given); the retry
- * is `retryMs` (once a minute unless given). The retry's timer never keeps the process alive.
+ * contracts on `chainId`'s table; `log` writes the boot lines (the console unless given), `ops` the
+ * ops lines (`opsLog` unless given); the retries are `retryMs` after a node that could not be read
+ * (once a minute unless given) and `slowRetryMs` after anything else (ten minutes unless given).
+ * The retry's timer never keeps the process alive.
  */
 export function startPotContractsGate(p: {
   check: () => Promise<void>;
   chainId: number;
   log?: Log;
+  ops?: OpsWrite;
   retryMs?: number;
+  slowRetryMs?: number;
 }): PotContractsGate {
   const log = p.log ?? consoleLog;
+  const ops = p.ops ?? opsLog;
   const retryMs = p.retryMs ?? POT_CONTRACTS_RETRY_MS;
+  const slowRetryMs = p.slowRetryMs ?? POT_CONTRACTS_SLOW_RETRY_MS;
   let verified = false;
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  /** The failed checks since the process started, of every kind. */
+  let failures = 0;
+  /** The checks in a row that could not read the node. */
+  let unreadableInARow = 0;
 
   const attempt = async (): Promise<void> => {
     try {
       await p.check();
     } catch (err) {
+      const failure = failureOf(err);
+      failures += 1;
+      unreadableInARow = failure === "unreadable" ? unreadableInARow + 1 : 0;
       log("error", notVerifiedLine(err));
-      const retry = err instanceof PotContractsNotVerifiedError && err.reason === "unreadable";
-      if (retry && !stopped) {
-        timer = setTimeout(() => {
-          timer = undefined;
-          void attempt();
-        }, retryMs);
+      ops("legal_body_pot_off", offFields(failure, unreadableInARow));
+      if (!stopped) {
+        timer = setTimeout(
+          () => {
+            timer = undefined;
+            void attempt();
+          },
+          failure === "unreadable" ? retryMs : slowRetryMs,
+        );
         timer.unref?.();
       }
       return;
     }
     verified = true;
+    unreadableInARow = 0;
     log("info", `[boot] pot contracts verified on-chain: 7 code hashes on chain ${p.chainId}`);
+    ops("legal_body_pot_on", { level: "info", afterFailures: failures });
   };
 
   return {
@@ -97,5 +148,23 @@ export function startPotContractsGate(p: {
       if (timer !== undefined) clearTimeout(timer);
       timer = undefined;
     },
+  };
+}
+
+/**
+ * The gate of a process told to keep the pot off (`LEGAL_BODY_POT=off`): never checks, never
+ * offers. It writes one boot line and one warning (`code: "setting"`, not CRITICAL: an operator's
+ * choice is no alert). The pot's deps are still built over it, so the notes' read, the take off the
+ * record and the website's exit card work as they do while the pot is off.
+ */
+export function potGateOff(p: { log?: Log; ops?: OpsWrite } = {}): PotContractsGate {
+  const log = p.log ?? consoleLog;
+  const ops = p.ops ?? opsLog;
+  log("info", "[boot] pot kept off by LEGAL_BODY_POT=off: its seven contracts are not checked");
+  ops("legal_body_pot_off", { level: "warn", code: "setting" });
+  return {
+    offered: () => false,
+    firstCheck: Promise.resolve(),
+    stop() {},
   };
 }

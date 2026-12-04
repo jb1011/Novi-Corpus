@@ -692,9 +692,9 @@ describe("POST /legal-body-orders/:id/pot/off-record", () => {
 /**
  * The composition root boots against a chain and has no injectable seam, so this reads the file,
  * as the treasury's composition guard does: the pot's start-up check is started, never awaited, so
- * the server boots in every outcome; its flag is what the pot's deps answer; the deps exist only
- * where the order doors' do and the chain has a pot table; and they are handed to the API after the
- * treasury's, the check's retry stopped at shutdown.
+ * the server boots in every outcome, and not started at all under LEGAL_BODY_POT=off; its flag is
+ * what the pot's deps answer; the deps exist only where the order doors' do and the chain has a pot
+ * table; and they are handed to the API after the treasury's, the check's retry stopped at shutdown.
  */
 test("the composition root starts the pot's check without waiting for it, and wires the pot's deps over its flag", () => {
   const main = readFileSync(join(import.meta.dirname, "..", "..", "src", "api", "main.ts"), "utf8");
@@ -704,6 +704,10 @@ test("the composition root starts the pot's check without waiting for it, and wi
   expect(gateAt, "the pot's gate was not found").toBeGreaterThan(0);
   const gate = main.slice(gateAt, main.indexOf(": undefined;", gateAt));
   expect(gate).toMatch(/legalBodyOrders && potTable/);
+  // LEGAL_BODY_POT=off: the gate that never checks, never offers; the check is not started.
+  expect(gate).toMatch(
+    /legalBodyOrders && potTable\s*\?\s*cfg\.legalBodyPot === "off"\s*\?\s*potGateOff\(\)\s*:\s*startPotContractsGate\(\{/,
+  );
   expect(gate).toMatch(/startPotContractsGate\(\{/);
   expect(gate).toMatch(/check: \(\) => assertPotContracts\(publicClient, potTable\)/);
   const potAt = main.indexOf("const legalBodyPot");
