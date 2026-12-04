@@ -4,8 +4,9 @@
  * switched off.", when "its limits were not read", and when nothing at all.
  *
  * Here: the reading rules (`potReading`), each pure; the browser's read of a pot's raw facts from
- * the chain, all at one block (`readPotRaw`), through a client handed in; and the most the ceiling
- * field takes, from the agent's grant (`potCeilingCapFromGrant`).
+ * the chain, all at one block (`readPotRaw`), through a client handed in; the most the ceiling
+ * field takes, from the agent's grant (`potCeilingCapFromGrant`); and whether the grant as it
+ * stands holds the pot (`potGrantHold`).
  *
  * The rules fail closed: a fact that is not exactly the expected one never reads as a pass, and
  * "stopped" or a ceiling is said only once every add-on that could move the pot's money has been
@@ -17,7 +18,7 @@
  * and hex in lower case.
  */
 import { getAddress, keccak256, zeroAddress, type PublicClient } from "viem";
-import type { Address, Hex } from "@/lib/api/types";
+import type { Address, Hex, OrderGrantView } from "@/lib/api/types";
 import { sameAddress } from "./flow";
 import {
   allowanceModuleAbi,
@@ -470,4 +471,42 @@ export function potCeilingCapFromGrant(
     per30DaysOf(acts.buy) + per30DaysOf(acts.pay) + per30DaysOf(acts.engageContractor);
   if (maxUsdc === 0) return { kind: "no_spending" };
   return { kind: "capped", maxUsdc, endsOn };
+}
+
+// ---------------------------------------------------------------------------------------------
+// The grant that holds the pot
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Why the grant as it stands holds the pot (design 3.1 and 3.5), or `none`: the Guardian revoked
+ * it, its last day (UTC) has passed at the server's clock, or [decision 1 (a)] it allows none of
+ * buying, paying and engaging a contractor. Under a hold the server sets up no pot and prepares no
+ * take; nothing on the chain changes, so the card keeps what the chain reads and offers only the
+ * ways out. `endsOn` is the grant's last day as served, null when it is not a string.
+ */
+export type PotGrantHold =
+  | { kind: "none" }
+  | { kind: "revoked" }
+  | { kind: "ended"; endsOn: string | null }
+  | { kind: "no_spending" };
+
+/**
+ * The hold, from the order's grant door's answer, the first that applies: `revoked` when
+ * `revokedAt` is a number (whatever `ended` says); else `ended` when `ended` is exactly true, with
+ * the grant's last day; else `no_spending` when the grant's cap is (`potCeilingCapFromGrant`); else
+ * `none`, for no grant and for a grant in force. The end is the server's (`ended`): the browser
+ * works out no end of its own, so a wrong clock here neither offers a setup the server refuses nor
+ * hides one it takes. Never a throw: a broken answer, or none, reads as it can.
+ */
+export function potGrantHold(view: OrderGrantView | null | undefined): PotGrantHold {
+  if (!isObject(view)) return { kind: "none" };
+  if (typeof view.revokedAt === "number") return { kind: "revoked" };
+  const grant: unknown = view.grant;
+  if (view.ended === true) {
+    const choices: unknown = isObject(grant) ? (grant as { choices?: unknown }).choices : null;
+    const endsOn: unknown = isObject(choices) ? (choices as { endsOn?: unknown }).endsOn : null;
+    return { kind: "ended", endsOn: typeof endsOn === "string" ? endsOn : null };
+  }
+  const cap = potCeilingCapFromGrant(isObject(grant) ? (grant as OrderGrantView["grant"]) : null);
+  return cap.kind === "no_spending" ? { kind: "no_spending" } : { kind: "none" };
 }

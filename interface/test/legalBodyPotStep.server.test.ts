@@ -157,6 +157,7 @@ import {
 import { PotStep } from "@/components/legalBody/PotStep";
 import { LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
 import type { LegalBodyNotice } from "@/lib/legalBody/flow";
+import { formatDate } from "@/lib/format";
 import { potAddresses, SAFE_PROXY_RUNTIME_CODE_HASH, SAFE_SENTINEL, type PotAddresses } from "@/lib/legalBody/safePot";
 import type { PotRaw } from "@/lib/legalBody/safePotRules";
 import { potFormMoney } from "@/lib/legalBody/safePotRun";
@@ -339,6 +340,15 @@ const GRANT: OrderGrantView = {
   revokedAt: null,
   ended: false,
 };
+/** The same grant, revoked by the Guardian. */
+const REVOKED: OrderGrantView = { ...GRANT, revokedAt: NOW_S - 60 };
+/** The same grant with a last day, 19 Nov 2026, that has passed at the server's clock. */
+const ENDED: OrderGrantView = {
+  grant: { choices: { ...(GRANT.grant as NonNullable<OrderGrantView["grant"]>).choices, endsOn: "2026-11-19" } },
+  revokedAt: null,
+  ended: true,
+};
+const ENDED_DAY = formatDate(Date.parse("2026-11-19T12:00:00Z"));
 
 /** The proof's healthy pot right after its first take. */
 const HEALTHY: PotRaw = {
@@ -682,6 +692,28 @@ describe("the done page's pot card", () => {
     expect(text(done(kit()))).not.toContain(POT.cardTitle);
   });
 
+  test("a grant the Guardian revoked, or whose last day has passed: no offer, with no note and with a noted pot never set up; a pot that exists keeps its card", () => {
+    for (const grant of [REVOKED, ENDED]) {
+      calls.grant = grant;
+      calls.pot = { pot: null };
+      calls.raw = undefined;
+      const none = done(kit());
+      expect(text(none)).not.toContain(POT.cardTitle);
+      expect(button(none, POT.cardTitle)).toBeNull();
+      calls.pot = { pot: NOTED };
+      calls.raw = ABSENT;
+      const never = text(done(kit()));
+      expect(never).not.toContain(POT.cardTitle);
+      // A pot the chain shows was never created gets no take off either (the record never shows it).
+      expect(never).not.toContain(POT.offRecordTitle);
+      calls.raw = HEALTHY;
+      const exists = done(kit());
+      expect(text(exists)).toContain(POT.stopTitle);
+      expect(text(exists)).not.toContain(POT.changeTitle);
+      nothingSent();
+    }
+  });
+
   test("a noted pot with code: the pot's card with the reading's lines and the guardian's actions, read for the record's agent wallet", () => {
     calls.pot = { pot: NOTED };
     calls.raw = HEALTHY;
@@ -696,6 +728,8 @@ describe("the done page's pot card", () => {
       onRecord: true,
       onThisDeployment: true,
       nowSeconds: NOW_S,
+      hold: { kind: "none" },
+      cap: { kind: "capped", maxUsdc: 350, endsOn: null },
     });
     for (const line of reading.lines) expect(text(m)).toContain(line);
     // No offer: the card is the pot's, with its actions (Task 12), each a click's.
@@ -784,6 +818,20 @@ describe("the step, opened", () => {
     expect(ceiling).toContain('value=""');
     expect(text(m)).toContain(fillCopy(POT.ceilingMax, { cap: "350" }));
     expect(/<input[^>]*id="legal-body-pot-gas"[^>]*>/.exec(m)?.[0]).toContain('value="0.1"');
+  });
+
+  test("the step open under a revoked grant: the sentence that no pot is set up under it, and no form; the same for an ended grant, with its last day", () => {
+    calls.grant = REVOKED;
+    const revoked = step();
+    expect(text(revoked)).toContain(POT.grantRevokedNoPot);
+    expect(text(revoked)).not.toContain(POT.ceilingLabel);
+    expect(button(revoked, POT.review)).toBeNull();
+    calls.grant = ENDED;
+    const ended = step();
+    expect(text(ended)).toContain(fillCopy(POT.grantEndedNoPot, { date: ENDED_DAY }));
+    expect(text(ended)).not.toContain(POT.ceilingLabel);
+    expect(button(ended, POT.review)).toBeNull();
+    nothingSent();
   });
 
   test("a grant that allows no spending: grantNoSpending, and no form", () => {
