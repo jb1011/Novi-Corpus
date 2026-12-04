@@ -2500,12 +2500,61 @@ describe("the agent's pot: what is left (potForAgent) and a take to send (prepar
       ]);
     });
 
+    test("the order of the holds: a grant past its last day that allows no spending is not_in_force (ended), never allows_no_spending", async () => {
+      const row = grantPot({ ...NO_SPENDING, endsOn: "2026-11-30" }, "G");
+      answer(HEALTHY);
+      // Before its last day is over, the grant holds the pot for its spending alone.
+      expect(await refusalOf(() => takeOf(row))).toMatchObject(
+        refused("pot_take_grant_allows_no_spending", 409),
+      );
+      clock = Date.parse("2026-12-01T00:00:00.000Z");
+      expect(await refusalOf(() => takeOf(row))).toMatchObject(
+        refused("pot_take_grant_not_in_force", 409),
+      );
+      expectNoChainRead();
+      expect(refusedLines()).toEqual([
+        { level: "info", legalBodyId: row.legalBodyId, grant: "no_spending" },
+        { level: "info", legalBodyId: row.legalBodyId, grant: "ended" },
+      ]);
+    });
+
+    test("the order of the holds: a revoked grant that allows no spending is not_in_force (revoked), never allows_no_spending", async () => {
+      const row = grantPot(NO_SPENDING);
+      await change(row, NO_SPENDING, null);
+      answer(KEYED_HEALTHY);
+      expect(await refusalOf(() => takeOf(row))).toMatchObject(
+        refused("pot_take_grant_not_in_force", 409),
+      );
+      expectNoChainRead();
+      expect(refusedLines()).toEqual([
+        { level: "info", legalBodyId: row.legalBodyId, grant: "revoked" },
+      ]);
+    });
+
     test("an agreement with no grant (the October texts): the take is prepared as before, and no grant row is read", async () => {
       const row = withPot();
       answer(HEALTHY);
       const grantsRead = vi.spyOn(s.grants, "list");
       expect(await takeOf(row)).toMatchObject({ data: V3_TAKE, leftAfterUnits: "39000000" });
       expect(grantsRead).not.toHaveBeenCalled();
+      expect(refusedLines()).toEqual([]);
+    });
+
+    test("an agreement with no grant (the October texts) that no longer reads back: the take is 500 agreement_unreadable after its error line, with no registry or chain read and nothing written; the agreement is read on every take", async () => {
+      const row = withPot();
+      answer(HEALTHY);
+      const before = written(row);
+      vi.spyOn(s.docStore, "getBytes").mockImplementation(() => {
+        throw new Error("no such file");
+      });
+      expect(await refusalOf(() => takeOf(row))).toMatchObject(
+        refused("agreement_unreadable", 500),
+      );
+      expect(linesOf("legal_body_agreement_unverifiable")).toEqual([
+        { level: "error", legalBodyId: row.legalBodyId, reason: "unreadable" },
+      ]);
+      expectNoChainRead();
+      expect(written(row)).toEqual(before);
       expect(refusedLines()).toEqual([]);
     });
 
