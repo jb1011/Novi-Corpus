@@ -410,6 +410,37 @@ describe("npm run act:check", () => {
     expect(ran.asked.join(" ")).not.toContain(OTHER_HOST);
   });
 
+  test("a document whose record names another host, and that names the Guardian Wallet and a counterparty's legal body: record_mismatch, and all three reads stay on the pinned base", async () => {
+    const { row } = linkedCharterBody();
+    const app = makeApp();
+    const counterparty = bodyAddressOf(999);
+    const act = await actFrom(await lookup(app), {
+      amountUsd: "200.01",
+      withGuardian: true,
+      counterpartyLegalBody: counterparty,
+      record: `https://${OTHER_HOST}/legal-bodies/by-agent/42`,
+    });
+
+    const ran = await run(app, ["--act", ACT_FILE, ...PINS, "--content", CONTENT_FILE], {
+      [ACT_FILE]: act.text,
+      [CONTENT_FILE]: CONTENT,
+    });
+    expect(ran.code).toBe(1);
+    expect(ran.out.slice(0, 5)).toEqual([
+      ...head(row.bodyAddress as Address, act.digest, "buy", "200.01 US dollars"),
+      "Result: FAILS (record_mismatch)",
+      "The document does not name the place where this record is read.",
+    ]);
+    // The lookup by agent, the Charter's text door beside it and the counterparty's lookup by
+    // address: each built from the pinned base, none from the document's own record.
+    expect(ran.asked).toEqual([
+      RECORD,
+      `${RECORD}/charter`,
+      `${BASE}/legal-bodies/${counterparty}`,
+    ]);
+    expect(ran.asked.join(" ")).not.toContain(OTHER_HOST);
+  });
+
   test("a wrong --attestor: Result: FAILS (statement_not_verified), its sentence, exit 1, and nothing more is read or told", async () => {
     const { row } = linkedCharterBody();
     const app = makeApp();
