@@ -70,6 +70,8 @@ const FORM = `${ORDERS}/grant-form`;
 const PREVIEW = `${ORDERS}/grant-preview`;
 const grantPath = (id: string) => `${ORDERS}/${id}/grant`;
 const agreementPath = (id: string) => `${ORDERS}/${id}/agreement`;
+/** The keys of the order's grant door's answer, in their order. */
+const ANSWER_KEYS = ["grant", "revokedAt", "ended"];
 
 /** The fingerprint of fixture `A` as grant 1, version 1. */
 const DIGEST_A = "0xb88cefedad48bffc885596dc29fb3c8f935774498147ed74e48395e110eb4dc1";
@@ -307,7 +309,9 @@ describe("an order's grant", () => {
     expect(preview.status).toBe(200);
     const read = await answerOf(await call(app, "GET", grantPath(id), token));
     expect(read.status).toBe(200);
-    expect(read.body).toEqual({ grant: preview.body.grant, revokedAt: null });
+    expect(read.body).toEqual({ grant: preview.body.grant, revokedAt: null, ended: false });
+    // In the order the website's `ORDER_GRANT_VIEW_KEYS` lists them (legalBodyInterfaceTypes).
+    expect(Object.keys(read.body)).toEqual(ANSWER_KEYS);
     expect(read.body.grant.digest).toBe(DIGEST_A);
     expect(sha256(read.body.grant.scheduleA)).toBe(SCHEDULE_A_SHA256);
 
@@ -350,7 +354,14 @@ describe("an order's grant", () => {
 
     const read = await answerOf(await call(app, "GET", grantPath(id), token));
     expect(read.status).toBe(200);
-    expect(read.body).toEqual({ grant: null, revokedAt: null });
+    expect(read.body).toEqual({ grant: null, revokedAt: null, ended: false });
+    expect(Object.keys(read.body)).toEqual(ANSWER_KEYS);
+    // Never ended, whatever the server's clock: there is no grant to end.
+    const later = octoberApp({ now: () => Date.parse("2099-12-31T23:59:59.000Z") });
+    expect(await answerOf(await call(later, "GET", grantPath(id), token))).toMatchObject({
+      status: 200,
+      body: { grant: null, revokedAt: null, ended: false },
+    });
 
     const res = await answerOf(
       await call(app, "POST", ORDERS, token, { companyId: company(guardian), grant: A }),
@@ -392,7 +403,7 @@ describe("an order's grant", () => {
       await call(charterApp(), "GET", grantPath(own.legalBodyId), await sessionOf(guardian)),
     );
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ grant: null, revokedAt: null });
+    expect(res.body).toEqual({ grant: null, revokedAt: null, ended: false });
   });
 
   test("an order whose stored agreement does not read back shows no grant", async () => {
@@ -414,16 +425,29 @@ describe("an order's grant as it stands, after the Guardian narrowed or revoked 
   /** The Guardian of a legal body created here, whose key this run makes, so its changes are
    *  signed for real. */
   const keyed = privateKeyToAccount(generatePrivateKey());
+  /** 2026-12-01T12:00:00Z: when the order of every legal body here is placed. */
+  const PLACED_MS = Date.parse("2026-12-01T12:00:00.000Z");
   /** 2026-12-02T00:00:00Z, in unix seconds: when every change here is issued. */
   const AT = Date.parse("2026-12-02T00:00:00.000Z") / 1000;
   const v1 = buildGrant(A, { number: 1, version: 1 });
   const v2 = buildGrant({ ...A, counterparties: "active_legal_body" }, { number: 1, version: 2 });
+  /** Grant A with a last day of 31 December 2026: ended from 1 January 2027, 00:00:00 UTC. */
+  const ENDING: GrantChoices = { ...A, endsOn: "2026-12-31" };
 
-  /** A legal body of `keyed`, created under the Charter with grant A, and the Guardian's session. */
-  async function created() {
-    const row = potBody(s, { tenant: keyed.address, grant: structuredClone(A) });
+  /** A legal body of `keyed`, created under the Charter with `grant` (grant A unless told
+   *  otherwise), and the Guardian's session. */
+  async function created(grant: GrantChoices = A) {
+    const row = potBody(s, {
+      tenant: keyed.address,
+      grant: structuredClone(grant),
+      nowMs: PLACED_MS,
+    });
     return { row, token: await sessionOf(keyed) };
   }
+
+  /** The order's grant as the door answers it when the server's clock reads `iso`. */
+  const readAt = async (id: string, token: string, iso: string) =>
+    answerOf(await call(charterApp({ now: () => Date.parse(iso) }), "GET", grantPath(id), token));
 
   test("the current version is served as the grant, and the revocation's time as revokedAt", async () => {
     const { row, token } = await created();
@@ -432,7 +456,7 @@ describe("an order's grant as it stands, after the Guardian narrowed or revoked 
 
     expect(await read()).toMatchObject({
       status: 200,
-      body: { grant: toGrantView(v1), revokedAt: null },
+      body: { grant: toGrantView(v1), revokedAt: null, ended: false },
     });
     await signedChange(s.grantChanges, row, v1, v2, {
       signer: keyed,
@@ -441,7 +465,7 @@ describe("an order's grant as it stands, after the Guardian narrowed or revoked 
     });
     const narrowed = await read();
     expect(narrowed.status).toBe(200);
-    expect(narrowed.body).toEqual({ grant: toGrantView(v2), revokedAt: null });
+    expect(narrowed.body).toEqual({ grant: toGrantView(v2), revokedAt: null, ended: false });
     await signedChange(s.grantChanges, row, v2, null, {
       signer: keyed,
       issuedAt: AT,
@@ -450,7 +474,65 @@ describe("an order's grant as it stands, after the Guardian narrowed or revoked 
     const revoked = await read();
     expect(revoked.status).toBe(200);
     // The grant as it stood when it was revoked, and when.
-    expect(revoked.body).toEqual({ grant: toGrantView(v2), revokedAt: AT + 2 });
+    expect(revoked.body).toEqual({ grant: toGrantView(v2), revokedAt: AT + 2, ended: false });
+  });
+
+  test("a grant with no end is never ended, whatever the server's clock", async () => {
+    const { row, token } = await created();
+
+    const res = await readAt(row.legalBodyId, token, "2099-12-31T23:59:59.000Z");
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ grant: toGrantView(v1), revokedAt: null, ended: false });
+  });
+
+  test("ended is false through the last second of the grant's last day (23:59:59 UTC), and true from the next second", async () => {
+    const { row, token } = await created(ENDING);
+    const grant = toGrantView(buildGrant(ENDING, { number: 1, version: 1 }));
+
+    for (const [at, ended] of [
+      ["2026-12-31T00:00:00.000Z", false],
+      ["2026-12-31T23:59:59.000Z", false],
+      // The clock is read in whole seconds, as the record and the pot's take tool read it.
+      ["2026-12-31T23:59:59.999Z", false],
+      ["2027-01-01T00:00:00.000Z", true],
+      ["2027-06-01T12:00:00.000Z", true],
+    ] as const) {
+      const res = await readAt(row.legalBodyId, token, at);
+      expect(res.status, at).toBe(200);
+      expect(res.body, at).toEqual({ grant, revokedAt: null, ended });
+    }
+  });
+
+  test("ended reads the current version: a grant with no end, narrowed to a last day, is ended after that day", async () => {
+    const { row, token } = await created();
+    const v2Ending = buildGrant(ENDING, { number: 1, version: 2 });
+    await signedChange(s.grantChanges, row, v1, v2Ending, {
+      signer: keyed,
+      issuedAt: AT,
+      changedAt: AT + 1,
+    });
+
+    const res = await readAt(row.legalBodyId, token, "2027-01-01T00:00:00.000Z");
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ grant: toGrantView(v2Ending), revokedAt: null, ended: true });
+  });
+
+  test("a revoked grant past its last day answers both its revocation's time and ended", async () => {
+    const { row, token } = await created(ENDING);
+    const v1Ending = buildGrant(ENDING, { number: 1, version: 1 });
+    await signedChange(s.grantChanges, row, v1Ending, null, {
+      signer: keyed,
+      issuedAt: AT,
+      changedAt: AT + 2,
+    });
+
+    // On its last day the revocation alone: ended is never read from the revocation.
+    const lastDay = await readAt(row.legalBodyId, token, "2026-12-31T23:59:59.000Z");
+    expect(lastDay.status).toBe(200);
+    expect(lastDay.body).toEqual({ grant: toGrantView(v1Ending), revokedAt: AT + 2, ended: false });
+    const after = await readAt(row.legalBodyId, token, "2027-01-01T00:00:00.000Z");
+    expect(after.status).toBe(200);
+    expect(after.body).toEqual({ grant: toGrantView(v1Ending), revokedAt: AT + 2, ended: true });
   });
 
   test("a change the Guardian did not sign is never served: 500 grant_unreadable, after one error line", async () => {

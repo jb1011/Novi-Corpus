@@ -122,6 +122,7 @@ const NAMED_CODES = [
   "pot_chain_unsupported",
   "ceiling_above_grant",
   "grant_allows_no_spending",
+  "pot_grant_ended",
   "pot_address_mismatch",
   "pot_exists",
   "pot_taken",
@@ -136,6 +137,8 @@ const NAMED_CODES = [
   "pot_take_low_fee_money",
   "pot_take_body_not_in_force",
   "pot_take_bad_payee",
+  "pot_take_grant_not_in_force",
+  "pot_take_grant_allows_no_spending",
 ];
 
 const CODE = "([a-z][a-z0-9_]*)";
@@ -290,10 +293,24 @@ describe("what the sentences say", () => {
     expect(LEGAL_BODY_SENTENCES.pot_take_bad_payee).toBe(
       "A take cannot pay the pot itself, the token's own contract or the allowance feature's contract. Nothing was prepared.",
     );
-    // Answered by the pot's note door for a NEW pot only (a pot the body declared before is
-    // answered as before), and by the four doors that narrow or revoke a grant: true at each.
+    // The take tool, once the grant as it stands holds the pot: revoked by the Guardian, or past
+    // its last day; or allowing no buying, paying or engaging of contractors.
+    expect(LEGAL_BODY_SENTENCES.pot_take_grant_not_in_force).toBe(
+      "The Guardian revoked this legal body's grant, or the grant's last day has passed, so no take is prepared for its agent.",
+    );
+    expect(LEGAL_BODY_SENTENCES.pot_take_grant_allows_no_spending).toBe(
+      "This legal body's grant allows no buying, no paying and no engaging of contractors, so no take is prepared for its agent.",
+    );
+    // Answered by the pot's note door for a NEW pot only: an address the body has not declared,
+    // or one it declared that is not on the chain yet (a pot on the chain is answered as before);
+    // and by the four doors that narrow or revoke a grant: true at each.
     expect(LEGAL_BODY_SENTENCES.grant_revoked).toBe(
       "The Guardian revoked this legal body's grant: a revoked grant takes no further change, and no new pot is noted under it. Nothing was written.",
+    );
+    // The pot's note door, for a NEW pot under a grant whose last day has passed: `grant_ended`
+    // speaks of narrowing.
+    expect(LEGAL_BODY_SENTENCES.pot_grant_ended).toBe(
+      "The last day of your agent's grant has passed, so no pot is set up under it. Nothing was noted.",
     );
     const pot = [
       "pot_not_offered",
@@ -303,6 +320,7 @@ describe("what the sentences say", () => {
       "ceiling_above_grant",
       "grant_allows_no_spending",
       "grant_revoked",
+      "pot_grant_ended",
       "pot_address_mismatch",
       "pot_exists",
       "pot_taken",
@@ -317,6 +335,8 @@ describe("what the sentences say", () => {
       "pot_take_low_fee_money",
       "pot_take_body_not_in_force",
       "pot_take_bad_payee",
+      "pot_take_grant_not_in_force",
+      "pot_take_grant_allows_no_spending",
     ];
     for (const code of pot) {
       const sentence = LEGAL_BODY_SENTENCES[code] as string;

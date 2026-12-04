@@ -17,7 +17,7 @@ import { LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
 import { isFormedCompany, sameAddress } from "@/lib/legalBody/flow";
 import { noticeSentence } from "@/lib/legalBody/notice";
 import { potAddresses } from "@/lib/legalBody/safePot";
-import { potCeilingCapFromGrant, potReading } from "@/lib/legalBody/safePotRules";
+import { potCeilingCapFromGrant, potGrantHold, potReading } from "@/lib/legalBody/safePotRules";
 import {
   potExitAt,
   potExitOffers,
@@ -25,7 +25,7 @@ import {
   potRecordWallet,
   type PotCardShown,
 } from "@/lib/legalBody/safePotRun";
-import { notedPotChecked, potCard } from "@/lib/legalBody/safePotStep";
+import { notedPotChecked, potCard, potOfferHeld } from "@/lib/legalBody/safePotStep";
 import { publicReadAllowed, publicRecordOf } from "@/lib/legalBody/standing";
 import { AgentWalletStep } from "./AgentWalletStep";
 import { LegalBodyRecord } from "./LegalBodyRecord";
@@ -197,6 +197,11 @@ function WalletCard({ card, onOpen }: { card: DoneWalletCard; onOpen: () => void
  * that failed says so with Try again, never a spinner for ever. A record read that names no agent
  * wallet of its own shows nothing of the card (the wallet card speaks then), only the take off of a
  * pot on the record.
+ *
+ * The grant as it stands (`potGrantHold`, design 3.5): under a grant the Guardian revoked, whose
+ * last day has passed, or that allows no spending, the offer is not shown; a setup step already
+ * open stays and says why no pot is set up (`potOfferHeld`); and the card of a pot that exists
+ * offers only the ways out (`PotManage` reads the same grant).
  */
 function DonePot({
   kit,
@@ -268,7 +273,7 @@ function DonePot({
       : grantQuery.isError
         ? "unreadable"
         : null;
-  const card = potCard({
+  const cardFacts: Parameters<typeof potCard>[0] = {
     potOffered,
     chainId: config.chainId,
     order,
@@ -277,7 +282,12 @@ function DonePot({
     noted,
     reading,
     cap,
-  });
+    hold: potGrantHold(grantQuery.data),
+  };
+  const card = potCard(cardFacts);
+  // Rule 2 of the grant that holds the pot: a setup step already open stays, and says why no pot
+  // is set up, where the card is hidden only by the grant.
+  const heldStep = open && potOfferHeld(cardFacts);
   const reread = (block?: bigint) => {
     void potQuery.refetch();
     // A transaction's block above the last one: the read's key moves to it, and the pot is read
@@ -342,7 +352,7 @@ function DonePot({
   if (!allowed) return takeOff;
   // The record has been read and names no wallet of the agent's own, or the order is not one for
   // the pot: nothing of it here but the take off.
-  if (card === "hidden" || (read !== undefined && wallet === null)) return takeOff;
+  if ((card === "hidden" && !heldStep) || (read !== undefined && wallet === null)) return takeOff;
 
   const failed = (noted === undefined && potQuery.isError) || (rawPot !== null && rawQuery.isError);
 

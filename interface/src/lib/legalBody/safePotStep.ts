@@ -6,8 +6,8 @@
  * `safePotRules.ts` what a reading of it lets a page say, and `chain.ts` the allowlist every
  * transaction passes. Here, what the screens decide from those:
  *
- *  - which card the done page shows (`potCard`), and what the grant lets the form offer
- *    (`potGrantView`, `potCeilingHint`);
+ *  - which card the done page shows (`potCard`, `potOfferHeld`), and what the grant lets the form
+ *    offer (`potGrantView`, `potCeilingHint`);
  *  - the form, its start and its check (`potFormStart`, `potFormCheck`);
  *  - the setup's plan from one click's reads (`potSaltNonce`, `potPlan`, `potSetupContext`), its
  *    review (`potReviewLines`), and the checks before and at the wallet (`potSendPreflight`,
@@ -15,8 +15,16 @@
  *  - the sentence of every problem a click can meet: its own (`potProblemSentence`), the
  *    allowlist's (`potRefusalSentence`), and the next step after a refusal of the server's pot
  *    doors, whose own sentence the screen shows as served (`potServerNext`);
- *  - what a reading says and offers (`potReadingView`, `potCreatedView`), the public record's
- *    sentence (`potRecordSentence`), and the agent's two commands (`potAgentCommands`).
+ *  - what a reading says and offers (`potReadingView`, `potCreatedView`), under the grant as it
+ *    stands too, the public record's sentence (`potRecordSentence`), and the agent's two commands
+ *    (`potAgentCommands`).
+ *
+ * THE GRANT THAT HOLDS THE POT (design 3.5). Once the Guardian revoked the grant, its last day has
+ * passed, or it allows no spending (`potGrantHold`), the server sets up no pot and prepares no
+ * take, and nothing on the chain changes: the allowance runs until the Guardian stops it. So the
+ * card offers no setup, the open step shows no form, and the card of a pot that exists keeps what
+ * the chain reads and offers only the ways out (stop, take the money back, the record's take off or
+ * put back), saying first that the grant does not stop the allowance.
  *
  * ONE POT FOR LIFE. Once the noted address holds code, nothing here offers a setup again; a noted
  * address that never got code is set up again only at THAT address, from its own birth details,
@@ -62,7 +70,7 @@ import {
   USDC_UNIT,
   type PotAddresses,
 } from "./safePot";
-import type { PotCeilingCap, PotRaw, PotReading } from "./safePotRules";
+import type { PotCeilingCap, PotGrantHold, PotRaw, PotReading } from "./safePotRules";
 
 const POT = LEGAL_BODY_COPY.pot;
 
@@ -107,6 +115,8 @@ export type PotCard = "hidden" | "checking" | "offer" | "manage";
  *    offers no form until it reads);
  *  - hidden, in place of offer, for a grant that allows none of buying, paying and engaging a
  *    contractor: a pot would have nothing to release, and the server refuses it;
+ *  - hidden, in place of offer, under a grant that holds the pot (`hold`: revoked, ended or no
+ *    spending): the server notes no pot that is not on the chain yet (design 3.5, rule 1);
  *  - manage: any other reading, on the record or off it, whatever the grant.
  * One pot for life: once the noted address holds code, `offer` never comes back.
  */
@@ -123,6 +133,8 @@ export function potCard(p: {
   /** The order's grant as a cap (`potCeilingCapFromGrant`): null while it is read, "unreadable"
    *  when the read failed. */
   cap: PotCeilingCap | "unreadable" | null;
+  /** The order's grant as it stands (`potGrantHold`): `none` while it is read or could not be. */
+  hold: PotGrantHold;
 }): PotCard {
   if (p.potOffered !== true) return "hidden";
   if (potAddresses(p.chainId) === null) return "hidden";
@@ -144,25 +156,61 @@ export function potCard(p: {
   )
     return "hidden";
   if (p.noted === undefined || p.cap === null) return "checking";
-  const offer: PotCard =
-    p.cap !== "unreadable" && p.cap.kind === "no_spending" ? "hidden" : "offer";
+  const held =
+    p.hold.kind !== "none" || (p.cap !== "unreadable" && p.cap.kind === "no_spending");
+  const offer: PotCard = held ? "hidden" : "offer";
   if (p.noted === null) return offer;
   if (p.reading === null) return "checking";
   return p.reading.state === "absent" ? offer : "manage";
 }
 
 /**
- * What the grant lets the setup offer: no form for a grant that allows none of buying, paying and
- * engaging a contractor (a pot would have nothing to release, and the server refuses it); for a
- * grant with a last day, the line that the pot does not stop by itself on it. The day is a UTC
- * calendar day, formatted at its noon so every time zone but the farthest reads the same day.
+ * Rule 2 of the grant that holds the pot (design 3.5): the card is hidden only because of the
+ * grant, where it would otherwise offer the setup. A setup step already open then stays on the
+ * done page and says why no pot is set up (`potGrantView`), with no form: its Create was refused
+ * and the grant read again, or the grant was read again while it stood open. Anything else that
+ * hides the card (no pot here, a notice, a revoked body, the record's wallet) hides the step too,
+ * as before.
  */
-export function potGrantView(cap: PotCeilingCap): { form: boolean; lines: string[] } {
-  if (cap.kind === "no_spending") return { form: false, lines: [POT.grantNoSpending] };
-  if (cap.kind === "capped" && typeof cap.endsOn === "string" && CALENDAR_DAY.test(cap.endsOn)) {
-    const noon = Date.parse(`${cap.endsOn}T12:00:00Z`);
-    if (Number.isFinite(noon))
-      return { form: true, lines: [fillCopy(POT.grantEnds, { date: formatDate(noon) })] };
+export function potOfferHeld(p: Parameters<typeof potCard>[0]): boolean {
+  if (p.hold.kind === "none") return false;
+  return potCard({ ...p, cap: { kind: "none" }, hold: { kind: "none" } }) === "offer";
+}
+
+/** A grant's last day as a person reads it: the UTC calendar day, formatted at its noon so every
+ *  time zone but the farthest reads the same day; null for a day that does not read. */
+function grantDay(endsOn: unknown): string | null {
+  if (typeof endsOn !== "string" || !CALENDAR_DAY.test(endsOn)) return null;
+  const noon = Date.parse(`${endsOn}T12:00:00Z`);
+  return Number.isFinite(noon) ? formatDate(noon) : null;
+}
+
+/**
+ * What the grant lets the setup offer: under a grant the Guardian revoked, or whose last day has
+ * passed (`hold`), no form and the sentence that no pot is set up under it (design 3.5, rule 2:
+ * the step may be open when the hold appears); no form for a grant that allows none of buying,
+ * paying and engaging a contractor (a pot would have nothing to release, and the server refuses
+ * it); for a grant with a last day, the line that the pot does not stop by itself on it. The day is
+ * a UTC calendar day, formatted at its noon so every time zone but the farthest reads the same day;
+ * one that does not read is not said.
+ */
+export function potGrantView(
+  cap: PotCeilingCap,
+  hold: PotGrantHold,
+): { form: boolean; lines: string[] } {
+  if (hold.kind === "revoked") return { form: false, lines: [POT.grantRevokedNoPot] };
+  if (hold.kind === "ended") {
+    const date = grantDay(hold.endsOn);
+    return {
+      form: false,
+      lines: [date === null ? POT.grantEndedNoPotNoDay : fillCopy(POT.grantEndedNoPot, { date })],
+    };
+  }
+  if (hold.kind === "no_spending" || cap.kind === "no_spending")
+    return { form: false, lines: [POT.grantNoSpending] };
+  if (cap.kind === "capped") {
+    const date = grantDay(cap.endsOn);
+    if (date !== null) return { form: true, lines: [fillCopy(POT.grantEnds, { date })] };
   }
   return { form: true, lines: [] };
 }
@@ -702,16 +750,24 @@ export const POT_SERVER_CODES = [
   "not_found",
   "pot_declaration_required",
   "pot_invalid",
+  // The grant that holds the pot (design 3.5, rule 4): the note door's two codes of its own for it
+  // (a grant that allows no spending is `grant_allows_no_spending` above), and a grant or an
+  // agreement that no longer reads back.
+  "grant_revoked",
+  "pot_grant_ended",
+  "grant_unreadable",
+  "agreement_unreadable",
 ] as const;
 export type PotServerCode = (typeof POT_SERVER_CODES)[number];
 
 /** What the screen does after a refusal of the server: read the noted pot again (a body that
  *  already has its pot, one whose noted pot is still being set up, or a retry of a removal whose
- *  answer was lost), the grant again, or the
+ *  answer was lost), the grant again (a ceiling above it, or a grant that holds the pot: once read,
+ *  the card's rules show no offer and no form, so the page never loops on a try again), or the
  *  record again (the agent's wallet changed); go back to the form (an address the server will not
  *  note); try again; or stop, where no retry can ever work (the pot is not offered here, the body
- *  is revoked, closed, of another deployment or not this tenant's, or this page sent what the door
- *  does not take). */
+ *  is revoked, closed, of another deployment or not this tenant's, this page sent what the door
+ *  does not take, or the body's grant or agreement no longer reads back until an operator acts). */
 export type PotServerNext =
   | "reread_pot"
   | "reread_grant"
@@ -739,6 +795,10 @@ const SERVER_NEXT: Readonly<Record<PotServerCode, PotServerNext>> = {
   not_found: "stop",
   pot_declaration_required: "stop",
   pot_invalid: "stop",
+  grant_revoked: "reread_grant",
+  pot_grant_ended: "reread_grant",
+  grant_unreadable: "stop",
+  agreement_unreadable: "stop",
 };
 
 /** The next step after a refusal of the server's pot doors, by its code; any other code, or none
@@ -788,6 +848,17 @@ export function potFeeLines(raw: PotRaw): string[] {
   return lines;
 }
 
+/** `ceilingAboveGrantNow` for a ceiling read above a `capped` cap of the grant as it stands (a grant
+ *  narrowed since), with the cap's thirty-day total; nothing for any other cap, or one that is not
+ *  a whole number of USDC. */
+function ceilingAboveGrant(r: CeilingRead, cap: PotCeilingCap | "unreadable" | null): string[] {
+  if (cap === null || cap === "unreadable" || cap.kind !== "capped") return [];
+  const max = capUnits(cap);
+  return max !== null && r.ceilingUnits > max
+    ? [fillCopy(POT.ceilingAboveGrantNow, { cap: String(cap.maxUsdc) })]
+    : [];
+}
+
 /** Whether the stop has something to stop in this raw read: `potStopArgs` is not null for it. */
 function stoppable(a: PotAddresses | null, guardian: Address, raw: PotRaw): boolean {
   if (a === null) return false;
@@ -824,6 +895,16 @@ function stoppable(a: PotAddresses | null, guardian: Address, raw: PotRaw): bool
  * reason and the balance; for not_the_guardians `notYours` and the address; for ceiling_read and
  * stopped, a plain key's fee money, with `feeMoneyLow` under POT_FEE_LOW_WEI (nothing for a wallet
  * with code); and `offRecord` when not `onRecord`.
+ *
+ * With no hold, a ceiling read above a `capped` cap of the grant as it stands (a grant narrowed
+ * since) adds `ceilingAboveGrantNow` after the ceiling's line; no action is removed: Change the
+ * allowance is the way down.
+ *
+ * Under a grant that holds the pot (`hold`, design 3.5, decision 2 (a)): the hold's two lines
+ * first (why, then `stopToo` while the stop is offered for a pot not read as stopped, else
+ * `exitsOnly`), then what the chain reads as above, without `feeMoneyLow` (it points to Send fee
+ * money, no longer offered); of the actions above, only the ways out: stop, withdraw,
+ * take_off_record and put_back.
  */
 export function potReadingView(
   reading: PotReading,
@@ -838,6 +919,10 @@ export function potReadingView(
     /** The order is of this deployment's chain and factory. */
     onThisDeployment: boolean;
     nowSeconds: number;
+    /** The order's grant as it stands (`potGrantHold`). */
+    hold: PotGrantHold;
+    /** The order's grant as a cap: null while it is read, "unreadable" when the read failed. */
+    cap: PotCeilingCap | "unreadable" | null;
   },
 ): { lines: string[]; actions: PotAction[] } {
   if (reading.state === "absent") return { lines: [], actions: [] };
@@ -855,6 +940,7 @@ export function potReadingView(
         fillCopy(POT.shownAgent, { address: p.agentWallet }),
         fillCopy(POT.shownCeiling, { amount: usdc(reading.ceilingUnits) }),
       );
+      if (p.hold.kind === "none") lines.push(...ceilingAboveGrant(reading, p.cap));
       if (p.nowSeconds < reading.periodEndsAt) lines.push(spentLine(reading));
       lines.push(fillCopy(POT.shownBalance, { balance: usdc(reading.balanceUnits) }));
       lines.push(...potFeeLines(raw));
@@ -904,7 +990,36 @@ export function potReadingView(
   if (p.onRecord) actions.push("take_off_record");
   else if (p.onThisDeployment && reading.state !== "not_the_guardians") actions.push("put_back");
   if (!p.onRecord) lines.push(POT.offRecord);
-  return { lines, actions };
+  if (p.hold.kind === "none") return { lines, actions };
+  const exits = actions.filter((action) => POT_EXITS.includes(action));
+  return {
+    lines: [
+      ...grantOverLines(p.hold, exits.includes("stop") && reading.state !== "stopped"),
+      ...lines.filter((line) => line !== POT.feeMoneyLow),
+    ],
+    actions: exits,
+  };
+}
+
+/** The ways out of a pot, the only actions offered under a grant that holds it. */
+const POT_EXITS: readonly PotAction[] = ["stop", "withdraw", "take_off_record", "put_back"];
+
+/** The hold's two lines on the card of a pot that exists: why the grant holds the pot, then that
+ *  the grant does not stop the allowance (`stopToo`: while the stop is offered for a pot not read
+ *  as stopped, whose own line already says its allowance is switched off), or that only the ways
+ *  out are offered. */
+function grantOverLines(
+  hold: Exclude<PotGrantHold, { kind: "none" }>,
+  stopToo: boolean,
+): string[] {
+  let why: string;
+  if (hold.kind === "revoked") why = POT.grantOver.revoked;
+  else if (hold.kind === "no_spending") why = POT.grantOver.no_spending;
+  else {
+    const date = grantDay(hold.endsOn);
+    why = date === null ? POT.grantOver.endedNoDay : fillCopy(POT.grantOver.ended, { date });
+  }
+  return [why, stopToo ? POT.grantOver.stopToo : POT.grantOver.exitsOnly];
 }
 
 /**

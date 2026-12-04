@@ -32,6 +32,7 @@ import {
 } from "@/lib/legalBody/safePot";
 import {
   potCeilingCapFromGrant,
+  potGrantHold,
   potReading,
   readPotRaw,
   readPotRawAfter,
@@ -124,6 +125,12 @@ const TITLES: Readonly<Record<PotSafeAction, string>> = {
  * ceiling fields. The ceilings typed live in this card's state only, never in a browser store. A
  * click's continuation stops after its next await once the card is gone.
  *
+ * Under a grant that holds the pot (`potGrantHold`: revoked, ended or allowing no spending; design
+ * 3.5, decision 2 (a)), the card keeps what the chain reads, says first that the grant does not
+ * stop the allowance, and offers only the ways out (`potReadingView`): Stop the allowance, Take the
+ * money back, and the record's action. No new ceiling, no restart, no new key, no money, no "For
+ * your agent" panel, and a stop's result does not point to Start again.
+ *
  * THE EXIT CARD (`exit`, Ruling R33): where the full card is not shown, the same card offers only
  * what `potExitOffers` gives (Stop the allowance, Take the money back, and Take the pot off the
  * public record), with the same lock, the same fresh reads in the click, and the same result and
@@ -203,6 +210,7 @@ export function PotManage({
       : grantQuery.isError
         ? "unreadable"
         : null;
+  const hold = potGrantHold(grantQuery.data);
 
   function editCeiling(action: CeilingAction, value: string) {
     setCeilings((c) => ({ ...c, [action]: value }));
@@ -438,6 +446,8 @@ export function PotManage({
     onRecord: noted.onRecord,
     onThisDeployment: order.chainId === config.chainId && sameAddress(order.factory, config.factory),
     nowSeconds,
+    hold,
+    cap,
   });
   // The exit card offers its own few; the full card what the reading offers.
   const offered: readonly PotAction[] = exit ?? view.actions;
@@ -457,8 +467,12 @@ export function PotManage({
           ...(noted.onRecord ? [] : [POT.offRecord]),
         ];
   const hint = cap === null || cap === "unreadable" ? null : potCeilingHint(cap);
+  // The agent's commands: never under a grant that holds the pot.
   const commands =
-    exit === undefined && shownReading.state === "ceiling_read" && a !== null
+    exit === undefined &&
+    hold.kind === "none" &&
+    shownReading.state === "ceiling_read" &&
+    a !== null
       ? potAgentCommands({
           addresses: a,
           pot: noted.address,
@@ -561,7 +575,7 @@ export function PotManage({
         <PotActionResultPanel
           title={TITLES[stage.action]}
           stage={stage}
-          after={potActionAfter(stage)}
+          after={hold.kind === "none" ? potActionAfter(stage) : []}
           busy={busy}
           disabled={lock.busy}
           onCheckAgain={() => void onCheckAgain()}

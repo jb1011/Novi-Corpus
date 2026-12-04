@@ -221,6 +221,8 @@ const GRANT: OrderGrantView = {
       endsOn: null,
     },
   },
+  revokedAt: null,
+  ended: false,
 };
 
 type Calls = Awaited<ReturnType<typeof load>>["calls"];
