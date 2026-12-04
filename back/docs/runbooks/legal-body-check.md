@@ -370,7 +370,8 @@ the record or the node could not be read, or the command is not well formed, wit
 a lookup that answers 503, a lookup that could not read the chain (`statement: null` beside `legalBody: true`, the
 counterparty's included: ask again later), and a contract account whose signature check fails at the node without a
 revert, an invalid opcode for example (how a node words running out of gas varies, and some wordings read as a revert,
-which refuses; neither is ever read as an acceptance). `--rpc` is never printed: a node's address may hold a key. Each
+which refuses; neither is ever read as an acceptance). `--rpc` is https too (plain http only for localhost), since the
+check believes the node about an account that holds code, and it is never printed: a node's address may hold a key. Each
 read is an ordinary public request, counted against the lookups' rate limits like any other.
 
 ## The seller policy

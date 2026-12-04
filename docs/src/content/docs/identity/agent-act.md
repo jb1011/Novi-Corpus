@@ -268,8 +268,10 @@ A document that names the Guardian Wallet needs both signatures, also where the 
 
 Two values are yours to pin, from where you trust them, never from the act:
 
-* **The record's base address**: the address the API of the Novi deployment is served at. Every address you read is built on it, starting with the lookup by agent, `<base>/legal-bodies/by-agent/<agentId>`, for the `agentId` the document names. Never follow the document's own `record`: anyone can write it, and the check holds it to the address you read (`record_mismatch`).
+* **The record's base address**: the address the API of the Novi deployment is served at, read over https (plain http only on your own machine, localhost). Every address you read is built on it, starting with the lookup by agent, `<base>/legal-bodies/by-agent/<agentId>`, for the `agentId` the document names. Never follow the document's own `record`: anyone can write it, and the check holds it to the address you read (`record_mismatch`).
 * **The attestor**: the key that signs the record's statements. Take it as [How to verify](/identity/legal-body-statement/#how-to-verify) says, and verify every statement you read against it.
+
+When you give a node of the chain, it is a third thing you trust, since it answers whether an Agent Key that is an account holding code accepts a signature: reach it over https, or over plain http only on your own machine (localhost).
 
 See [Attestors and pinned addresses](/check/attestors/).
 
@@ -588,4 +590,4 @@ A check tells what the record showed at the moment it was made. A check made lat
 
 ## Contract accounts
 
-The Agent Key may be a contract account: the statement's `agentWalletIsContract` is then `true`. An account whose only code is an EIP-7702 delegation keeps the flag `false`, and its own key still signs with a plain signature. Its signature is checked as the identity registry and the legal-body factory check one: a signature wrapped under ERC-6492 is refused; 65 bytes that recover, by plain ECDSA, to the Agent Key are accepted, which covers a key that delegated its account under EIP-7702; any other signature is taken to a node, which reads at one block whether the account holds code and asks its `isValidSignature(digest, signature)`, and only the answer `0x1626ba7e` accepts. A check with no node cannot tell (`node_needed`), and never answers yes or no. The answer holds for the block read, which the result names, and who controls such an account can change. The Guardian Wallet is always a key: its signature is a plain one.
+The Agent Key may be a contract account: the statement's `agentWalletIsContract` is then `true`. An account whose only code is an EIP-7702 delegation keeps the flag `false`, and its own key still signs with a plain signature. The Agent Key's signature is checked as the identity registry and the legal-body factory check one: a signature wrapped under ERC-6492 is refused; 65 bytes that recover, by plain ECDSA, to the Agent Key are accepted, which covers a key that delegated its account under EIP-7702; any other signature is taken to a node, which reads at one block whether the account holds code and asks its `isValidSignature(digest, signature)`, and only the answer `0x1626ba7e` accepts. A check with no node cannot tell (`node_needed`), and never answers yes or no. The answer holds for the block read, which the result names, and who controls such an account can change. The Guardian Wallet is always a key: its signature is a plain one.

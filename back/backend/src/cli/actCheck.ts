@@ -61,8 +61,10 @@ import { verifyPublicStatement } from "../legalBody/publicStatement";
  *     Wallet (its manifest; a 404 is no manifest, and the check says the wallet was not held to
  *     it), and the lookup by address of the counterparty's legal body when the document names one,
  *     its statement verified against the same attestor and chain (`statement_not_verified` if not);
- *  7. the check, with the node of `--rpc` as its reader when given (`agentActNode.ts`). A node that
- *     could not be read is exit 3; its address, which may hold a key, is never printed.
+ *  7. the check, with the node of `--rpc` as its reader when given (`agentActNode.ts`). The check
+ *     believes the node about an account that holds code, so the node too is https, or http on
+ *     this machine only. A node that could not be read is exit 3; its address, which may hold a
+ *     key, is never printed.
  *
  * WHAT IT PRINTS, on standard output, in this order: the agent, the legal body and the chain the
  * document names; its kind, its amount and its times in UTC; its digest; `Result: PASSES`,
@@ -114,7 +116,7 @@ const UNIX_SECONDS = /^(?:0|[1-9][0-9]{0,14})$/;
 const CANONICAL_CHAIN_ID = /^[1-9][0-9]{0,15}$/;
 /** The latest instant a `Date` holds, in milliseconds. */
 const MAX_DATE_MS = 8.64e15;
-/** The hosts of this machine, the only ones a plain http base is taken for. */
+/** The hosts of this machine, the only ones a plain http base or node is taken for. */
 const THIS_MACHINE: readonly string[] = ["localhost", "127.0.0.1", "[::1]"];
 
 const OPTIONS = {
@@ -276,12 +278,19 @@ function parseCommand(argv: readonly string[]): Command {
     throw notWellFormed(
       "--record-base must be the http or https address the record is served at, with no query",
     );
-  if (base.protocol === "http:" && !THIS_MACHINE.includes(base.hostname))
+  if (!isHttpsOrThisMachine(base))
     throw notWellFormed(
       "--record-base must be an https address; plain http is taken only for a record on this machine (localhost)",
     );
-  if (v.rpc !== undefined && webAddress(v.rpc) === null)
+  const rpc = v.rpc === undefined ? undefined : webAddress(v.rpc);
+  if (rpc === null)
     throw notWellFormed("--rpc must be the http or https address of a node of the chain");
+  // The check believes the node about an account that holds code, so the node is held to the
+  // base's rule. The sentence names no value: a node's address may hold a key.
+  if (rpc !== undefined && !isHttpsOrThisMachine(rpc))
+    throw notWellFormed(
+      "--rpc must be an https address; plain http is taken only for a node on this machine (localhost)",
+    );
   if (v.now !== undefined && !UNIX_SECONDS.test(v.now))
     throw notWellFormed("--now must be unix seconds: a whole number, at most 15 digits");
   return {
@@ -292,6 +301,11 @@ function parseCommand(argv: readonly string[]): Command {
     content: v.content,
     now: v.now === undefined ? undefined : Number(v.now),
   };
+}
+
+/** `url`, an http or https address, is https, or plain http to a host of this machine. */
+function isHttpsOrThisMachine(url: URL): boolean {
+  return url.protocol === "https:" || THIS_MACHINE.includes(url.hostname);
 }
 
 /** `value` as an http or https address, or null. */

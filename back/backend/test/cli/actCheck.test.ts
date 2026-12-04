@@ -810,6 +810,11 @@ describe("npm run act:check", () => {
         "--rpc must be the http or https address of a node of the chain",
       ],
       [
+        "a plain http node off this machine",
+        ["--act", ACT_FILE, ...PINS, "--rpc", "http://node.example.test/v2/key-in-path"],
+        "--rpc must be an https address; plain http is taken only for a node on this machine (localhost)",
+      ],
+      [
         "a clock that is not whole seconds",
         ["--act", ACT_FILE, ...PINS, "--now", "1791000000.5"],
         "--now must be unix seconds: a whole number, at most 15 digits",
@@ -836,6 +841,7 @@ describe("npm run act:check", () => {
       expect(ran.out, name).toEqual([]);
       expect(ran.err, name).toEqual([`act:check: ${problem}`, USAGE]);
       expect(ran.asked, name).toEqual([]);
+      expect(ran.nodes, name).toEqual([]);
     }
 
     // An option the command does not take, and a value with no option: node's own words.
@@ -924,6 +930,24 @@ describe("npm run act:check", () => {
         to: OWNER,
         data: isValidSignatureCall(act.digest, JSON.parse(act.text).signatures.agentKey),
       });
+    });
+
+    test("a node on this machine over plain http (localhost): taken, and asked", async () => {
+      linkedCharterBody({ wallet: OWNER });
+      const app = makeApp();
+      const act = await actFrom(await lookup(app));
+      const node = stubNode();
+      const local = "http://localhost:8545";
+
+      const ran = await run(
+        app,
+        ["--act", ACT_FILE, ...PINS, "--rpc", local],
+        { [ACT_FILE]: act.text },
+        () => agentActNodeReader(node.transport),
+      );
+      expect(ran.code).toBe(0);
+      expect(ran.err).toEqual([]);
+      expect(ran.nodes).toEqual([local]);
     });
 
     test("a node on another chain: Result: CANNOT TELL (node_other_chain), exit 2", async () => {
