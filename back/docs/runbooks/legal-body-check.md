@@ -291,8 +291,9 @@ hold:
 - The note door notes no pot that is not on the chain yet. A new address is refused (`grant_revoked`,
   `pot_grant_ended`, `grant_allows_no_spending`). An address the body declared before, re-posted or put back, is
   answered as before only when it holds code (one more read of its code, stage `pot_code`), and gets the same
-  refusal when it holds none, with nothing written. So a pot noted before the revocation and never set up cannot be
-  set up after it, whether it was taken off the record and put back or never left it. A grant narrowed and still
+  refusal when it holds none, with nothing written. So the note of a pot noted before the revocation and never set
+  up is refused after it, and the web app does not set it up, whether it was taken off the record and put back or
+  never left it; its setup on the chain was never this door's to stop. A grant narrowed and still
   allowing spending caps the ceiling of a new address only, as before. Not closed: a revocation written in the few
   hundred milliseconds between a note's grant read and its write does not stop that one note; the next is refused.
 - Nothing on the chain changes. The pot's allowance runs until the Guardian changes or stops it, and the agent's key
@@ -300,9 +301,10 @@ hold:
 - The website reads the grant from `GET /legal-body-orders/:id/grant`, which answers `ended` beside `revokedAt`, at
   the server's clock. It offers no setup, a setup step left open says why no pot is set up and shows no form, and the
   card of a pot that exists keeps what the chain reads and offers only the ways out: Stop the allowance, Take the
-  money back, and the record's take off or put back. Its first two lines say why the grant holds the pot, then "That
-  does not stop the pot's allowance. Stop the allowance too." while Stop the allowance is offered, or "This page now
-  offers only the ways out of the pot." once it is not. No new ceiling, no Start again, no new key, no money in, no
+  money back, and the record's take off or put back. Its first line says why the grant holds the pot (revoked,
+  ended with its last day, or allowing no buying, paying or engaging of contractors); its second is "That does not
+  stop the pot's allowance. Stop the allowance too." while Stop the allowance is offered, or "This page now offers
+  only the ways out of the pot." once it is not. No new ceiling, no Start again, no new key, no money in, no
   fee money, no commands for the agent. A note refused for a hold sends the page back to read the grant, so it does
   not loop on "try again".
 
@@ -344,7 +346,9 @@ created: nothing of it is on the record.
 **A guardian who declined the setup in the wallet.** The note is written before the wallet opens, so a guardian who
 declined (or whose setup was dropped) keeps the noted pot, its address and its first ceiling: the page then asks for
 that same ceiling, because another would make a second pot. The way out, said on the page: create the pot with that
-ceiling and no money, then use "Change the allowance" to set the ceiling wanted, then add money. No operator can clear
+ceiling and no money, then use "Change the allowance" to set the ceiling wanted, then add money. Under a grant that
+holds the pot this way out is not offered: the note door refuses that note again and the page offers no setup (see
+"The pot and the grant" above). No operator can clear
 or change a note: the notes are append-only on purpose (one pot for life), and the database refuses a note of an
 address another legal body declared.
 
