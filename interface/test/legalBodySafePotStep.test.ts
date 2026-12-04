@@ -1793,11 +1793,14 @@ describe("the form's money fields", () => {
     }
   });
 
-  test("a delegated key or a contract wallet: gasContract in place of the fee field, and no fee money", () => {
-    for (const kind of ["delegated", "contract"] as const) {
-      expect(potFormMoney({ kind, noted: null, registryWallet: A })).toEqual({ fields: "no_fee", lines: [P_.gasContract] });
-      expect(potFormBegin({ kind, noted: null, registryWallet: A })).toEqual({ ceiling: "", fund: "", agentGas: "" });
-    }
+  test("a delegated key: gasDelegated in place of the fee field, and no fee money", () => {
+    expect(potFormMoney({ kind: "delegated", noted: null, registryWallet: A })).toEqual({ fields: "no_fee", lines: [P_.gasDelegated] });
+    expect(potFormBegin({ kind: "delegated", noted: null, registryWallet: A })).toEqual({ ceiling: "", fund: "", agentGas: "" });
+  });
+
+  test("a contract wallet: gasContract in place of the fee field, and no fee money", () => {
+    expect(potFormMoney({ kind: "contract", noted: null, registryWallet: A })).toEqual({ fields: "no_fee", lines: [P_.gasContract] });
+    expect(potFormBegin({ kind: "contract", noted: null, registryWallet: A })).toEqual({ ceiling: "", fund: "", agentGas: "" });
   });
 
   test("the noted pot that never got code starts with its own ceiling; made for another key than the record's, it has no money fields and says why", () => {
@@ -1813,10 +1816,13 @@ describe("the form's money fields", () => {
 });
 
 describe("the review's note, and the record's wallet", () => {
-  test("potReviewNote: gasContract for a delegated key or a contract wallet, read in the click; nothing for a plain key or a kind not read", () => {
+  test("potReviewNote: gasDelegated for a delegated key, read in the click", () => {
+    expect(potReviewNote(planOf(plan({ agentCode: DELEGATED_CODE })))).toBe(P_.gasDelegated);
+  });
+
+  test("potReviewNote: gasContract for a contract wallet, read in the click; nothing for a plain key or a kind not read", () => {
     expect(potReviewNote(planOf(plan()))).toBeNull();
     expect(potReviewNote(planOf(plan({ agentCode: SOME_CODE })))).toBe(P_.gasContract);
-    expect(potReviewNote(planOf(plan({ agentCode: DELEGATED_CODE })))).toBe(P_.gasContract);
     // A changed key's plan read no kind: nothing said of it.
     expect(potReviewNote(planOf(plan({ noted: NOTED, agentWallet: P })))).toBeNull();
   });

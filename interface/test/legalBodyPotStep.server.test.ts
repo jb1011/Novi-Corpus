@@ -845,12 +845,26 @@ describe("the form", () => {
     expect(button(m, POT.review)).not.toBeNull();
   });
 
+  test("a delegated key: gasDelegated in place of the fee field, and no fee field", () => {
+    const m = form({
+      form: { ceiling: "", fund: "", agentGas: "" },
+      money: potFormMoney({ kind: "delegated", noted: null, registryWallet: A }),
+    });
+    expect(text(m)).toContain(POT.gasDelegated);
+    expect(text(m)).not.toContain(POT.gasContract);
+    expect(text(m)).not.toContain(POT.gasLabel);
+    expect(text(m)).not.toContain(POT.gasLine);
+    expect(inputs(m)).toHaveLength(2);
+    expect(m).not.toContain('id="legal-body-pot-gas"');
+  });
+
   test("a contract wallet: gasContract in place of the fee field, and no fee field", () => {
     const m = form({
       form: { ceiling: "", fund: "", agentGas: "" },
       money: potFormMoney({ kind: "contract", noted: null, registryWallet: A }),
     });
     expect(text(m)).toContain(POT.gasContract);
+    expect(text(m)).not.toContain(POT.gasDelegated);
     expect(text(m)).not.toContain(POT.gasLabel);
     expect(text(m)).not.toContain(POT.gasLine);
     expect(inputs(m)).toHaveLength(2);
