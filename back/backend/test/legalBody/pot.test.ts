@@ -18,9 +18,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Address, decodeFunctionData, getAddress, keccak256, size, zeroAddress } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ApiError } from "../../src/errors";
-import type { GrantChoices } from "../../src/legalBody/grant";
+import { type GrantChoices, buildGrant } from "../../src/legalBody/grant";
 import {
   type LegalBodyPotDeps,
   POT_DECLARATION,
@@ -49,6 +50,7 @@ import {
 } from "../../src/persistence/legalBodyPotRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { CHAIN_ID, FACTORY } from "../helpers/customerCompanyFixtures";
+import { signedChange } from "../helpers/grantChangeFixtures";
 import { A as GRANT_A } from "../helpers/grantFixtures";
 import { customerCompany } from "../helpers/legalBodyFixtures";
 import {
@@ -2313,6 +2315,267 @@ describe("the agent's pot: what is left (potForAgent) and a take to send (prepar
     expect(text).not.toMatch(
       /sendTransaction|sendRawTransaction|signTransaction|signMessage|signTypedData|writeContract|privateKeyToAccount|WalletClient|mnemonic/,
     );
+  });
+
+  /**
+   * Once the Guardian revoked the grant, its last day has passed, or it allows no buying, paying or
+   * engaging of contractors, the take tool prepares no take. The chain is untouched: only the
+   * Guardian's "Stop the allowance" stops a take. The clock is the file's, 2026-11-24T12:00:00Z,
+   * unless a test moves it.
+   */
+  describe("the grant as it stands holds the pot: no take is prepared", () => {
+    /** A Guardian whose key this run makes, so its changes of a grant are signed for real. */
+    const keyed = privateKeyToAccount(generatePrivateKey());
+    /** The pot of `keyed` with V3's birth details: agent A, a ceiling of 50 USDC, salt 1. */
+    const KEYED_POT = potAddressOf({ guardian: keyed.address, ceilingUnits: 50_000_000n });
+    /** The proof's HEALTHY answers, for the pot of `keyed`. */
+    const KEYED_HEALTHY: PotRaw = { ...HEALTHY, owners: [keyed.address] };
+    /** The take of 1 USDC to P from the pot of `keyed`, for the agent A. */
+    const KEYED_TAKE = takeCalldata({
+      pot: KEYED_POT,
+      token: T.usdc,
+      to: P,
+      amountUnits: 1_000_000n,
+      agentWallet: A,
+    });
+    /** Grant A with a last day of 30 November 2026: ended from 1 December, 00:00:00 UTC. */
+    const ENDING: GrantChoices = { ...GRANT_A, endsOn: "2026-11-30" };
+    /** Grant A narrowed: buying capped at 400 USDC in each thirty-day period. Still in force. */
+    const NARROWED: GrantChoices = {
+      ...GRANT_A,
+      acts: {
+        ...GRANT_A.acts,
+        buy: { allowed: true, perAct: 200, per30Days: 400, above: "guardian_signature" },
+      },
+    };
+    /** Grant A narrowed until it allows no buying, no paying and no engaging of contractors. */
+    const NARROWED_TO_NO_SPENDING: GrantChoices = {
+      ...GRANT_A,
+      acts: {
+        ...GRANT_A.acts,
+        buy: { allowed: false },
+        pay: { allowed: false },
+        engageContractor: { allowed: false },
+      },
+    };
+    const ONE_USDC = { to: P, amountUnits: "1000000" };
+
+    /** A linked body under `grant` whose registry names A, with its pot noted an hour ago: a body
+     *  of `keyed` with its own pot, or with `of` "G", a body of G with V3. */
+    function grantPot(grant: GrantChoices, of: "keyed" | "G" = "keyed"): LegalBodyRecord {
+      const row = linked({
+        grant: structuredClone(grant),
+        tenant: of === "keyed" ? keyed.address : G,
+      });
+      notePot(pots, row, {
+        at: NOW_S - 3_600,
+        address: of === "keyed" ? KEYED_POT : V3_ADDRESS,
+        birth: BIRTH_V3,
+      });
+      return row;
+    }
+    /** The Guardian's signed change of the body's grant, as adopted from `from`, into `to` (null:
+     *  a revocation), written a minute before the file's clock. */
+    const change = (row: LegalBodyRecord, from: GrantChoices, to: GrantChoices | null) =>
+      signedChange(
+        s.grantChanges,
+        row,
+        buildGrant(from, { number: 1, version: 1 }),
+        to === null ? null : buildGrant(to, { number: 1, version: 2 }),
+        { signer: keyed, issuedAt: NOW_S - 90, changedAt: NOW_S - 60 },
+      );
+    /** A take for the body's own tenant. */
+    const takeOf = (
+      row: LegalBodyRecord,
+      input: { to: unknown; amountUnits: unknown } = ONE_USDC,
+    ) => prepareTake(deps(), row.tenantId, row.legalBodyId, input);
+    /** Forget the registry's and the chain's reads so far. */
+    const forgetReads = () => {
+      registry.getAgentWallet.mockClear();
+      chain.port.codeHash.mockClear();
+      chain.port.readPot.mockClear();
+    };
+    const refusedLines = () => linesOf("legal_body_pot_take_refused");
+
+    test("a body under grant A, in force: the take is prepared, byte for byte as the test of V7 pins it, and the grant is read", async () => {
+      const row = grantPot(GRANT_A, "G");
+      answer(HEALTHY);
+      const grantsRead = vi.spyOn(s.grants, "list");
+      const before = written(row);
+      expect(await takeOf(row)).toEqual({
+        chainId: 5_042_002,
+        from: A,
+        to: MODULE,
+        value: "0",
+        data: V3_TAKE,
+        gas: "200000",
+        leftAfterUnits: "39000000",
+        how: LEGAL_BODY_SENTENCES.pot_take_how,
+        warning: null,
+      });
+      expect(grantsRead).toHaveBeenCalledTimes(1);
+      expect(written(row)).toEqual(before);
+      expect(refusedLines()).toEqual([]);
+    });
+
+    test("the Guardian revoked the grant: 409 pot_take_grant_not_in_force, before the registry and the chain are read; nothing is written, and one line names the hold", async () => {
+      const row = grantPot(GRANT_A);
+      answer(KEYED_HEALTHY);
+      // Before the revocation, the same pot gives a take.
+      expect(await takeOf(row)).toMatchObject({ data: KEYED_TAKE, leftAfterUnits: "39000000" });
+      await change(row, GRANT_A, null);
+      forgetReads();
+      const before = written(row);
+      expect(await refusalOf(() => takeOf(row))).toMatchObject(
+        refused("pot_take_grant_not_in_force", 409),
+      );
+      expectNoChainRead();
+      expect(written(row)).toEqual(before);
+      expect(refusedLines()).toEqual([
+        { level: "info", legalBodyId: row.legalBodyId, grant: "revoked" },
+      ]);
+    });
+
+    test("a grant whose last day is 30 November: prepared at 23:59:59 UTC that day, refused from 00:00:00 UTC on 1 December as ended", async () => {
+      const row = grantPot(ENDING, "G");
+      answer(HEALTHY);
+      for (const at of ["2026-11-30T23:59:59.000Z", "2026-11-30T23:59:59.999Z"]) {
+        clock = Date.parse(at);
+        expect(await takeOf(row), at).toMatchObject({ data: V3_TAKE });
+      }
+      forgetReads();
+      clock = Date.parse("2026-12-01T00:00:00.000Z");
+      expect(await refusalOf(() => takeOf(row))).toMatchObject(
+        refused("pot_take_grant_not_in_force", 409),
+      );
+      expectNoChainRead();
+      expect(refusedLines()).toEqual([
+        { level: "info", legalBodyId: row.legalBodyId, grant: "ended" },
+      ]);
+    });
+
+    test("a grant narrowed and still in force: the take is prepared", async () => {
+      const row = grantPot(GRANT_A);
+      answer(KEYED_HEALTHY);
+      await change(row, GRANT_A, NARROWED);
+      expect(await takeOf(row)).toMatchObject({
+        from: A,
+        to: MODULE,
+        data: KEYED_TAKE,
+        leftAfterUnits: "39000000",
+      });
+      expect(refusedLines()).toEqual([]);
+    });
+
+    test("a grant revoked and ended at once: refused, and the line names revoked", async () => {
+      const row = grantPot(ENDING);
+      answer(KEYED_HEALTHY);
+      await change(row, ENDING, null);
+      clock = Date.parse("2026-12-01T00:00:00.000Z");
+      expect(await refusalOf(() => takeOf(row))).toMatchObject(
+        refused("pot_take_grant_not_in_force", 409),
+      );
+      expectNoChainRead();
+      expect(refusedLines()).toEqual([
+        { level: "info", legalBodyId: row.legalBodyId, grant: "revoked" },
+      ]);
+    });
+
+    test("a grant narrowed to no buying, paying or engaging, and a body ordered with none of them: 409 pot_take_grant_allows_no_spending, before any chain read", async () => {
+      const narrowed = grantPot(GRANT_A);
+      await change(narrowed, GRANT_A, NARROWED_TO_NO_SPENDING);
+      const ordered = grantPot(NO_SPENDING, "G");
+      answer(HEALTHY);
+      for (const row of [narrowed, ordered]) {
+        const before = written(row);
+        expect(await refusalOf(() => takeOf(row)), row.legalBodyId).toMatchObject(
+          refused("pot_take_grant_allows_no_spending", 409),
+        );
+        expect(written(row)).toEqual(before);
+      }
+      expectNoChainRead();
+      expect(refusedLines()).toEqual([
+        { level: "info", legalBodyId: narrowed.legalBodyId, grant: "no_spending" },
+        { level: "info", legalBodyId: ordered.legalBodyId, grant: "no_spending" },
+      ]);
+    });
+
+    test("an agreement with no grant (the October texts): the take is prepared as before, and no grant row is read", async () => {
+      const row = withPot();
+      answer(HEALTHY);
+      const grantsRead = vi.spyOn(s.grants, "list");
+      expect(await takeOf(row)).toMatchObject({ data: V3_TAKE, leftAfterUnits: "39000000" });
+      expect(grantsRead).not.toHaveBeenCalled();
+      expect(refusedLines()).toEqual([]);
+    });
+
+    test("an agreement that no longer reads back is 500 agreement_unreadable, and a grant row that no longer checks 500 grant_unreadable, each after its error line and before any chain read", async () => {
+      answer(HEALTHY);
+      const lost = grantPot(GRANT_A, "G");
+      const store = vi.spyOn(s.docStore, "getBytes").mockImplementation(() => {
+        throw new Error("no such file");
+      });
+      expect(await refusalOf(() => takeOf(lost))).toMatchObject(
+        refused("agreement_unreadable", 500),
+      );
+      expect(linesOf("legal_body_agreement_unverifiable")).toEqual([
+        { level: "error", legalBodyId: lost.legalBodyId, reason: "unreadable" },
+      ]);
+      store.mockRestore();
+
+      const broken = grantPot(NARROWED);
+      const real = s.grants.list(broken.legalBodyId);
+      vi.spyOn(s.grants, "list").mockImplementation(() =>
+        real.map((r) => ({ ...r, digest: `0x${"00".repeat(32)}` as typeof r.digest })),
+      );
+      expect(await refusalOf(() => takeOf(broken))).toMatchObject(refused("grant_unreadable", 500));
+      expect(linesOf("legal_body_grant_unverifiable")).toEqual([
+        { level: "error", legalBodyId: broken.legalBodyId, reason: "digest_mismatch" },
+      ]);
+      expectNoChainRead();
+      expect(refusedLines()).toEqual([]);
+    });
+
+    test("the order: under a revoked grant, a bad amount is still pot_take_invalid, the pot as payee pot_take_bad_payee, and a body the operator revoked pot_take_body_not_in_force, each before the agreement is read", async () => {
+      const row = grantPot(GRANT_A);
+      answer(KEYED_HEALTHY);
+      await change(row, GRANT_A, null);
+      const store = vi.spyOn(s.docStore, "getBytes");
+      expect(await refusalOf(() => takeOf(row, { to: P, amountUnits: "0" }))).toMatchObject(
+        refused("pot_take_invalid", 400),
+      );
+      expect(await refusalOf(() => takeOf(row, { to: KEYED_POT, amountUnits: "1" }))).toMatchObject(
+        refused("pot_take_bad_payee", 409),
+      );
+      s.repo.recordEvent(row.legalBodyId, "revoked", "operator:ops.example", null, {
+        reason: "Recorded for a test.",
+      });
+      expect(await refusalOf(() => takeOf(row))).toMatchObject(
+        refused("pot_take_body_not_in_force", 409),
+      );
+      expect(store).not.toHaveBeenCalled();
+      expectNoChainRead();
+      expect(refusedLines()).toEqual([]);
+    });
+
+    test("potForAgent under a revoked grant answers as before, and reads neither the document store nor the grant rows", async () => {
+      const row = grantPot(GRANT_A);
+      answer(KEYED_HEALTHY);
+      await change(row, GRANT_A, null);
+      const reads = [
+        vi.spyOn(s.docStore, "getBytes"),
+        vi.spyOn(s.grants, "list"),
+        vi.spyOn(s.grantChanges, "list"),
+      ];
+      expect(await potForAgent(deps(), keyed.address, row.legalBodyId)).toMatchObject({
+        pot: KEYED_POT,
+        agentWallet: A,
+        state: "ceiling_read",
+        leftUnits: "40000000",
+      });
+      for (const read of reads) expect(read).not.toHaveBeenCalled();
+      expect(refusedLines()).toEqual([]);
+    });
   });
 });
 

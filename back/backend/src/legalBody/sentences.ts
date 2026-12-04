@@ -257,6 +257,14 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // …a body that is not linked, or that the operator revoked (Ruling R17).
   pot_take_body_not_in_force:
     "This legal body is not in force, so no take is prepared for its agent.",
+  // …a body whose grant, as it stands, the Guardian revoked or whose last day has passed
+  // (`grantStanding`, pot.ts). The tool's refusal only: the chain is untouched, and the pot's
+  // allowance stays the Guardian's to change or stop.
+  pot_take_grant_not_in_force:
+    "The Guardian revoked this legal body's grant, or the grant's last day has passed, so no take is prepared for its agent.",
+  // …a body whose grant, as it stands, allows none of buying, paying and engaging contractors.
+  pot_take_grant_allows_no_spending:
+    "This legal body's grant allows no buying, no paying and no engaging of contractors, so no take is prepared for its agent.",
   // …a payee that is the pot itself, the token's contract or the AllowanceModule.
   pot_take_bad_payee:
     "A take cannot pay the pot itself, the token's own contract or the allowance feature's contract. Nothing was prepared.",

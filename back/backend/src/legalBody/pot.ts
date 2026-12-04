@@ -13,7 +13,7 @@ import type {
 import type { LegalBodyRecord, LegalBodyRepository } from "../persistence/legalBodyRepository";
 import { ownAgentWallet } from "./agentWalletRule";
 import { readVerifiedAgreement } from "./agreement";
-import type { Grant } from "./grant";
+import { type Grant, grantEndedAt } from "./grant";
 import { readOrderGrant } from "./orderGrant";
 import { chainCall } from "./orders";
 import {
@@ -107,10 +107,15 @@ export type {
  * chain; it holds no key, signs nothing and sends nothing. The pot read is the address of the
  * body's latest note, on or off the record, and only once the server has recomputed it again from
  * the note's birth details and the body's guardian (Ruling R18), as the public record does. A take
- * is prepared only for a body in force, linked and not revoked (Ruling R17); the read answers for
- * a body in any state.
+ * is prepared only for a body in force, linked and not revoked (Ruling R17), whose grant, if its
+ * agreement states one, does not hold the pot (`grantStanding`): no take is prepared under a grant
+ * the Guardian revoked, one whose last day has passed, or one that allows no buying, paying or
+ * engaging of contractors. That is this server's tool refusing to prepare, and nothing more: the
+ * pot's allowance on the chain runs until the Guardian changes or stops it, and the agent's key
+ * can still call the AllowanceModule itself. The read answers for a body in any state and under
+ * any grant, and reads no grant.
  *
- * Ops lines carry the body's id only.
+ * Ops lines carry the body's id and, for a take refused for its grant, the word that says why.
  */
 
 /** The declaration the guardian ticks on the review screen. The website's copy holds the same words. */
@@ -122,8 +127,8 @@ export const POT_DECLARATION = {
 /** What the pot's doors need: the notes, the registry the agent's key is read from, the legal
  *  bodies and their event log, the chain the code of a noted address is read from, the chain id
  *  whose pot table the address is recomputed with, the clock, the orders' grants, their changes
- *  and the store of their agreements (the grant as it stands caps the ceiling), and whether the pot
- *  is offered now. */
+ *  and the store of their agreements (the grant as it stands caps the ceiling, and a grant that
+ *  holds the pot gets the agent no take), and whether the pot is offered now. */
 export interface LegalBodyPotDeps {
   repo: LegalBodyPotRepository;
   registry: { getAgentWallet(agentId: bigint): Promise<Address> };
@@ -135,7 +140,7 @@ export interface LegalBodyPotDeps {
   /** The grants of orders placed on the Charter: the order's grant caps the ceiling (Ruling R12). */
   grants: CharterGrantRepository;
   /** The Guardian's narrowings and revocations of those grants: the current version caps the
-   *  ceiling, and a revoked grant takes no pot. */
+   *  ceiling, a revoked grant takes no new pot, and a grant that holds the pot gets no take. */
   grantChanges: CharterGrantChangeRepository;
   /** The agreements, in the store every other document is in: the grant is read back against its
    *  frozen agreement, as every door that acts on it reads it. */
@@ -319,19 +324,44 @@ export function assertPotOffered(deps: Pick<LegalBodyPotDeps, "offered">): void 
   if (!deps.offered()) throw refusal("pot_not_offered", 409);
 }
 
+/** Why the grant as it stands holds the pot, or null when it does not. */
+export type GrantHold = "revoked" | "ended" | "no_spending";
+
+/** Why `read`, the grant as it stands, holds the pot at `nowSec`: the first that applies, in this
+ *  order. */
+function holdOf(
+  read: { grant: Grant; revokedAt: number | null },
+  nowSec: number,
+): GrantHold | null {
+  if (read.revokedAt !== null) return "revoked";
+  if (grantEndedAt(read.grant.value.choices, nowSec)) return "ended";
+  if (potCeilingCapFromGrant(read.grant.value).kind === "no_spending") return "no_spending";
+  return null;
+}
+
 /**
- * The grant the body's frozen agreement states as it stands, read back and checked as every door
- * that acts on a grant reads it, every change and its signature included (`readOrderGrant`): its
- * current version, the Guardian's last narrowing or the grant as adopted; null for an agreement
- * that takes none. A grant the Guardian revoked is the refusal `grant_revoked` (409). The note door
- * reads it for a new pot only, so a pot the body declared before is answered as before. An
- * agreement or a grant that does not read back is refused (500 `agreement_unreadable`, or
- * `grant_unreadable`), after one error line: never read as "no grant", which would lift the cap.
+ * The grant the body's frozen agreement states as it stands, read back and checked in full as
+ * every door that acts on a grant reads it, every change and its signature included
+ * (`readOrderGrant`), and why it holds the pot at `nowSec` (unix seconds), if it does. `grant` is
+ * its current version, the Guardian's last narrowing or the grant as adopted, and null for an
+ * agreement that takes none (`hold` is then null).
+ *
+ * THE GRANT HOLDS THE POT when the Guardian revoked it, or its last day has passed (`grantEndedAt`,
+ * the one spelling of "ended"), or it allows none of buying, paying and engaging contractors
+ * (`potCeilingCapFromGrant`). Checked in that order, the first that applies names it: `revoked`,
+ * `ended`, `no_spending`. A body whose agreement states no grant is never held.
+ *
+ * An agreement or a grant that does not read back is the refusal it is (500
+ * `agreement_unreadable`, or `grant_unreadable`), after its error line: never read as "no grant",
+ * which would lift the cap and the hold. It refuses nothing else: each caller decides. Nothing is
+ * remembered between reads: a remembered "in force" after a revocation is the one answer this read
+ * must never give.
  */
-async function grantOfBody(
+async function grantStanding(
   deps: Pick<LegalBodyPotDeps, "docStore" | "grants" | "grantChanges">,
   row: LegalBodyRecord,
-): Promise<Grant | null> {
+  nowSec: number,
+): Promise<{ grant: Grant | null; hold: GrantHold | null }> {
   const hash = row.oaManifestHash;
   if (hash === null) {
     // A linked body is created from its frozen agreement: a row without one was not made here.
@@ -346,9 +376,8 @@ async function grantOfBody(
   const verified = readVerifiedAgreement(deps.docStore, row.legalBodyId, hash);
   if (verified === undefined) throw refusal("agreement_unreadable", 500);
   const read = await readOrderGrant(deps, row, verified);
-  if (read === null) return null;
-  if (read.revokedAt !== null) throw refusal("grant_revoked", 409);
-  return read.grant;
+  if (read === null) return { grant: null, hold: null };
+  return { grant: read.grant, hold: holdOf(read, nowSec) };
 }
 
 /** The latest declared note of the address of `latest`, with its birth details. */
@@ -413,16 +442,16 @@ function linkedBodyOf(
  *  3. the deployment's chain has a pot table: else 409 `pot_chain_unsupported`;
  *  4. Ruling R12, for a NEW POT only: an address the body has not declared before, in any letter
  *     case, read from its notes (a database read). Where the body's agreement states a grant, the
- *     grant as it stands is read (its current version, the Guardian's last narrowing or the grant as
- *     adopted): a grant the Guardian revoked takes no new pot (409 `grant_revoked`); a grant that
- *     allows none of buying, paying and engaging contractors takes no pot (409
- *     `grant_allows_no_spending`), and the ceiling is at most the sum of their thirty-day amounts
- *     (409 `ceiling_above_grant`). An address the body declared before (a re-post of the note on
- *     the record, or a put-back) reads no grant and is answered as it was before any narrowing or
- *     revocation: its ceiling is fixed in its address and was held to the grant when it was first
- *     noted, and nothing is done to a pot that exists (a narrowing or a revocation changes nothing
- *     on the chain). Step 5 still recomputes the address from the details sent, so no other
- *     ceiling passes under an address declared before;
+ *     grant as it stands is read (`grantStanding`: its current version, the Guardian's last
+ *     narrowing or the grant as adopted): a grant the Guardian revoked takes no new pot (409
+ *     `grant_revoked`); a grant that allows none of buying, paying and engaging contractors takes
+ *     no pot (409 `grant_allows_no_spending`), and the ceiling is at most the sum of their
+ *     thirty-day amounts (409 `ceiling_above_grant`). An address the body declared before (a
+ *     re-post of the note on the record, or a put-back) reads no grant and is answered as it was
+ *     before any narrowing or revocation: its ceiling is fixed in its address and was held to the
+ *     grant when it was first noted, and nothing is done to a pot that exists (a narrowing or a
+ *     revocation changes nothing on the chain). Step 5 still recomputes the address from the
+ *     details sent, so no other ceiling passes under an address declared before;
  *  5. the address is the one the server recomputes from the guardian (the body's), the first key,
  *     USDC, the ceiling, the thirty-day period and the salt number, in any letter case: else 409
  *     `pot_address_mismatch`. No chain read before this;
@@ -489,7 +518,11 @@ export async function declarePot(
     .list(id)
     .some((n) => n.act === "declared" && sameAddress(n.address, taken.address));
   if (!declaredEarlier) {
-    const cap = potCeilingCapFromGrant((await grantOfBody(deps, row))?.value ?? null);
+    // Of the grant's holds, this door refuses a revocation only; a grant that allows no spending
+    // is refused by its cap, below. A grant past its last day is capped as any other.
+    const { grant, hold } = await grantStanding(deps, row, Math.floor(deps.now() / 1000));
+    if (hold === "revoked") throw refusal("grant_revoked", 409);
+    const cap = potCeilingCapFromGrant(grant?.value ?? null);
     if (cap.kind === "no_spending") throw refusal("grant_allows_no_spending", 409);
     if (cap.kind === "capped" && taken.ceilingUnits > BigInt(cap.maxUsdc) * USDC_UNIT)
       throw refusal("ceiling_above_grant", 409);
@@ -1162,12 +1195,20 @@ export async function potForAgent(
  *  4. the pot's table and its address recomputed, as `potForAgent` does;
  *  5. a payee that is the pot itself, the token's contract or the AllowanceModule (the money would
  *     go back to the pot, or to a contract that cannot spend it): 409 `pot_take_bad_payee`;
- *  6. the registry's wallet and one read of the pot, as `potForAgent` reads them;
- *  7. a reading that is not `ceiling_read`: 409 `pot_not_readable`;
- *  8. an amount above the ceiling less what was taken in the current period: 409
+ *  6. the grant as it stands (`grantStanding`), after every check that reads nothing and before
+ *     the first read of the registry or the chain: a grant the Guardian revoked, or whose last day
+ *     has passed, is 409 `pot_take_grant_not_in_force`; a grant that allows none of buying, paying
+ *     and engaging contractors is 409 `pot_take_grant_allows_no_spending`; each after one info
+ *     line that names the body and the hold (`revoked`, `ended` or `no_spending`). An agreement or
+ *     a grant that does not read back is its own 500 (`agreement_unreadable`, `grant_unreadable`).
+ *     A body whose agreement states no grant is never held here. Only this tool refuses: nothing
+ *     on the chain changes, and the pot's allowance stays the Guardian's to change or stop;
+ *  7. the registry's wallet and one read of the pot, as `potForAgent` reads them;
+ *  8. a reading that is not `ceiling_read`: 409 `pot_not_readable`;
+ *  9. an amount above the ceiling less what was taken in the current period: 409
  *     `pot_take_over_ceiling`;
- *  9. an amount above what the pot holds: 409 `pot_take_over_balance`;
- * 10. the transaction: from the agent's wallet, to the AllowanceModule, value 0, the take's bytes
+ * 10. an amount above what the pot holds: 409 `pot_take_over_balance`;
+ * 11. the transaction: from the agent's wallet, to the AllowanceModule, value 0, the take's bytes
  *     (`takeCalldata`, an empty signature), the fixed gas limit, what is left after it, how to
  *     send it, and the low fee-money warning when the agent's key holds under `POT_FEE_LOW_WEI`.
  * It writes nothing and sends nothing: the agent's key sends it, or nobody does. The record does
@@ -1199,20 +1240,32 @@ export async function prepareTake(
   if ([noted.view.address, table.usdc, table.allowanceModule].some((a) => sameAddress(a, to)))
     throw refusal("pot_take_bad_payee", 409);
 
-  // 6.
-  const { view, reading, raw } = await readNotedPot(deps, noted, table);
+  // 6. Read in full on every call, never remembered: a revocation holds the very next take.
+  const { hold } = await grantStanding(deps, noted.row, Math.floor(deps.now() / 1000));
+  if (hold !== null) {
+    opsLog("legal_body_pot_take_refused", {
+      level: "info",
+      legalBodyId: noted.row.legalBodyId,
+      grant: hold,
+    });
+    if (hold === "no_spending") throw refusal("pot_take_grant_allows_no_spending", 409);
+    throw refusal("pot_take_grant_not_in_force", 409);
+  }
 
   // 7.
-  if (reading.state !== "ceiling_read") throw refusal("pot_not_readable", 409);
+  const { view, reading, raw } = await readNotedPot(deps, noted, table);
 
   // 8.
+  if (reading.state !== "ceiling_read") throw refusal("pot_not_readable", 409);
+
+  // 9.
   const left = leftOf(reading);
   if (amount > left) throw refusal("pot_take_over_ceiling", 409);
 
-  // 9.
+  // 10.
   if (amount > reading.balanceUnits) throw refusal("pot_take_over_balance", 409);
 
-  // 10.
+  // 11.
   return {
     chainId: view.chainId,
     from: view.agentWallet,
