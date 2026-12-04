@@ -685,7 +685,7 @@ export const LEGAL_BODY_COPY = {
     /** A key that holds code because it is set up as a smart account (a delegated key): the page
      *  sends it no fee money, as for a contract wallet, and it pays its own fees. */
     gasDelegated:
-      "Your agent's key holds code (it is set up as a smart account), so this page sends it no fee money. It still pays its own network fees: send it a little USDC from any wallet.",
+      "Your agent's key is set up as a smart account, so this page sends it no fee money. It still pays its own network fees: send it a little USDC from any wallet.",
     amountProblems: {
       not_amount: "Write an amount in USDC, such as 25 or 0.5.",
       too_precise: "USDC has six decimals at most.",
@@ -1233,7 +1233,7 @@ export const LEGAL_BODY_COPY = {
     walletOwed: "Agent's wallet not set",
     /** Under the title of a replaced or superseded body's row, when a pot was ever noted for it. */
     formerWithPot:
-      "An earlier legal body of this agent. Its pot can still be stopped and emptied from its page.",
+      "An earlier legal body of this agent, for which a pot was noted. Its page shows what can still be done with the pot.",
   },
 
   transparency: {

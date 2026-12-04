@@ -477,7 +477,7 @@ describe("the company's pot", () => {
     [
       "gasDelegated",
       POT.gasDelegated,
-      "Your agent's key holds code (it is set up as a smart account), so this page sends it no fee money. It still pays its own network fees: send it a little USDC from any wallet.",
+      "Your agent's key is set up as a smart account, so this page sends it no fee money. It still pays its own network fees: send it a little USDC from any wallet.",
     ],
     [
       "amountProblems.not_amount",

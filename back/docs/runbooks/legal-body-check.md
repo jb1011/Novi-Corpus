@@ -266,13 +266,13 @@ pot line of the journal, `journalctl -u legalbody-api | grep -E 'legal_body_pot_
 says why the pot is off.
 
 **Keeping the pot off.** Set `LEGAL_BODY_POT=off` in the backend's `.env` and restart `legalbody-api` (after a long
-uptime, run `npm run ledger:prefill` first: `controller-monitoring.md`, the deploy order). The setting closes the
-server's own doors to the pot and stops no take on the chain (next paragraph). No check is run and the pot is off for
-the life of the process, whatever the contracts say; the boot writes its line and one `setting` warning. `on`, blank
-or unset is the default; any other value (`OFF`, `false`, `0`) refuses the boot with a line that holds
-`Invalid config: LEGAL_BODY_POT`. The setting is read at boot only: to offer the pot again, set it to `on` (or remove
-it) and restart. Nothing reminds an operator that the setting is `off`: its warning is written once, at boot, and
-never posted, and `/config.legalBodies.pot` reads `false` as it does after a failed check.
+uptime, run `npm run ledger:prefill` first: `controller-monitoring.md`, the deploy order). The setting makes the note
+door and the agent's two MCP tools answer `pot_not_offered`, and stops no take on the chain (next paragraph). No
+check is run and the pot is off for the life of the process, whatever the contracts say; the boot writes its line and
+one `setting` warning. `on`, blank or unset is the default; any other value (`OFF`, `false`, `0`) refuses the boot
+with a line that holds `Invalid config: LEGAL_BODY_POT`. The setting is read at boot only: to offer the pot again,
+set it to `on` (or remove it) and restart. Nothing reminds an operator that the setting is `off`: its warning is
+written once, at boot, and never posted, and `/config.legalBodies.pot` reads `false` as it does after a failed check.
 
 While the pot is off, after a failed check or by the setting: `/config.legalBodies.pot` is `false` and the website
 offers no pot and no action on one, apart from the exit card below; the note door and the agent's two MCP tools

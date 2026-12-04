@@ -200,7 +200,7 @@ describe("the exact values", () => {
       treasuryUnreadable: "Your agents with a treasury could not be read.",
       walletOwed: "Agent's wallet not set",
       formerWithPot:
-        "An earlier legal body of this agent. Its pot can still be stopped and emptied from its page.",
+        "An earlier legal body of this agent, for which a pot was noted. Its page shows what can still be done with the pot.",
     });
   });
 });
