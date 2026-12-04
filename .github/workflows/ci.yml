@@ -21,15 +21,13 @@ env:
   # Foundry deps are gitignored and installed pinned (see back/README.md).
   FORGE_STD_VERSION: v1.16.1
   OZ_VERSION: v5.1.0
+  # Pinned: unpinned is nightly, which exposed the mint race in fund.int.test.ts.
+  FOUNDRY_VERSION: v1.5.1
 
 jobs:
   contracts:
     name: Contracts (forge)
     runs-on: ubuntu-latest
-    env:
-      # Fast cold compile. The backend chain job builds `default` instead:
-      # that is the bytecode that ships, and the proxy check requires it.
-      FOUNDRY_PROFILE: ci
     defaults:
       run:
         working-directory: back
@@ -40,7 +38,7 @@ jobs:
 
       - uses: foundry-rs/foundry-toolchain@v1
         with:
-          version: v1.5.1 # pinned: unpinned = nightly, which exposed the mint race in fund.int.test.ts
+          version: ${{ env.FOUNDRY_VERSION }}
 
       - name: Detect contract changes
         id: changes
@@ -58,10 +56,8 @@ jobs:
           path: back/lib
           key: foundry-lib-${{ env.FORGE_STD_VERSION }}-${{ env.OZ_VERSION }}
 
-      # A cold via_ir build is most of this job. The compiler cache turns a repeat
-      # of an unchanged tree into a no op, and a one file change into an incremental compile.
-      # This key is the fast profile only. The chain job keeps its own cache of the
-      # bytecode that ships.
+      # Compiler cache of the default profile, the bytecode that ships.
+      # An unchanged tree compiles nothing. A contract change pays the full build.
       - name: Cache Foundry build
         uses: actions/cache@v4
         with:
@@ -69,9 +65,9 @@ jobs:
             back/cache
             back/out
             ~/.svm
-          key: foundry-ci-${{ runner.os }}-v1.5.1-${{ env.FORGE_STD_VERSION }}-${{ env.OZ_VERSION }}-${{ hashFiles('back/foundry.toml', 'back/src/**/*.sol', 'back/test/**/*.sol', 'back/script/**/*.sol') }}
+          key: foundry-contracts-${{ runner.os }}-${{ env.FOUNDRY_VERSION }}-${{ env.FORGE_STD_VERSION }}-${{ env.OZ_VERSION }}-${{ hashFiles('back/foundry.toml', 'back/src/**/*.sol', 'back/test/**/*.sol', 'back/script/**/*.sol') }}
           restore-keys: |
-            foundry-ci-${{ runner.os }}-v1.5.1-${{ env.FORGE_STD_VERSION }}-${{ env.OZ_VERSION }}-
+            foundry-contracts-${{ runner.os }}-${{ env.FOUNDRY_VERSION }}-${{ env.FORGE_STD_VERSION }}-${{ env.OZ_VERSION }}-
 
       - name: Install pinned deps (mirrors back/README.md; lib/ is gitignored)
         run: |
@@ -83,9 +79,7 @@ jobs:
         run: forge build
 
       - name: Test
-        # The gas guard measures shipped bytecode (the default profile). This profile
-        # leaves the optimizer off, so that one number is not meaningful here.
-        run: forge test --no-match-test test_create_gasRegressionGuard -vv
+        run: forge test -vv
         env:
           # Reduced depth on routine PRs for fast feedback; full depth only when contracts change.
           FOUNDRY_FUZZ_RUNS: ${{ steps.changes.outputs.contracts == 'true' && '256' || '64' }}
@@ -147,12 +141,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Chain tests deploy the contracts and read their artifacts. No
-      # FOUNDRY_PROFILE here: `default` is the bytecode that ships, and the
-      # proxy check rejects the fast profile.
+      # Chain tests deploy the contracts and read their artifacts. This is the
+      # default profile, the bytecode that ships.
       - uses: foundry-rs/foundry-toolchain@v1
         with:
-          version: v1.5.1 # pinned: unpinned = nightly, which exposed the mint race in fund.int.test.ts
+          version: ${{ env.FOUNDRY_VERSION }}
 
       - name: Cache foundry deps
         uses: actions/cache@v4
@@ -168,9 +161,7 @@ jobs:
             back/cache
             back/out
             ~/.svm
-          key: foundry-default-${{ runner.os }}-v1.5.1-${{ env.FORGE_STD_VERSION }}-${{ env.OZ_VERSION }}-${{ hashFiles('back/foundry.toml', 'back/src/**/*.sol', 'back/test/**/*.sol', 'back/script/**/*.sol') }}
-          restore-keys: |
-            foundry-default-${{ runner.os }}-v1.5.1-${{ env.FORGE_STD_VERSION }}-${{ env.OZ_VERSION }}-
+          key: foundry-default-${{ runner.os }}-${{ env.FOUNDRY_VERSION }}-${{ env.FORGE_STD_VERSION }}-${{ env.OZ_VERSION }}-${{ hashFiles('back/foundry.toml', 'back/src/**/*.sol', 'back/test/**/*.sol', 'back/script/**/*.sol') }}
 
       - name: Install pinned deps + build artifacts
         working-directory: back
@@ -194,7 +185,7 @@ jobs:
             back/cache
             back/out
             ~/.svm
-          key: foundry-default-${{ runner.os }}-v1.5.1-${{ env.FORGE_STD_VERSION }}-${{ env.OZ_VERSION }}-${{ hashFiles('back/foundry.toml', 'back/src/**/*.sol', 'back/test/**/*.sol', 'back/script/**/*.sol') }}
+          key: foundry-default-${{ runner.os }}-${{ env.FOUNDRY_VERSION }}-${{ env.FORGE_STD_VERSION }}-${{ env.OZ_VERSION }}-${{ hashFiles('back/foundry.toml', 'back/src/**/*.sol', 'back/test/**/*.sol', 'back/script/**/*.sol') }}
 
       - uses: actions/setup-node@v4
         with:
@@ -208,7 +199,7 @@ jobs:
 
       - name: Test
         working-directory: back/backend
-        run: npx vitest run --project chain
+        run: npx vitest run --project chain --no-file-parallelism
 
   hedera-client:
     name: Hedera client (vitest)

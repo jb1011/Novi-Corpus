@@ -90,10 +90,7 @@ export async function startAnvil(
   port = 8545,
   opts: { forkUrl?: string } = {},
 ): Promise<AnvilHandle> {
-  // The CI profile compiles with the optimizer off. LegalBodyFactory then returns
-  // about 28KB of runtime, past anvil's 24KB limit, and eth_estimateGas answers
-  // with an internal error. These tests do not check that limit.
-  const args = ["--port", String(port), "--silent", "--disable-code-size-limit"];
+  const args = ["--port", String(port), "--silent"];
   if (opts.forkUrl !== undefined) args.push("--fork-url", opts.forkUrl);
   let lastError: Error | undefined;
   for (let attempt = 0; attempt < 3; attempt++) {

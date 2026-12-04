@@ -28,13 +28,5 @@ fs_permissions = [
 # version of the legal body's code with the version before it.
 extra_output = ["storageLayout"]
 
-# Cold CI compile. IR stays on so the factory still fits the stack. The Yul
-# optimizer is off: it is most of a cold compile (about 12 minutes with it,
-# about 4 without, on the same machine). Deploy and a local `forge test` use
-# `default`, which is the bytecode that ships.
-[profile.ci]
-optimizer = false
-via_ir = true
-
 [rpc_endpoints]
 arc_testnet = "${ARC_TESTNET_RPC_URL}"
