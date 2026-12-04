@@ -282,8 +282,10 @@ a direct USDC approval to the agent's key keeps that reading after the stop). Bo
 Everywhere else the page shows the exit card:
 on the done page in place of the full card, and under the closed notice (another deployment on the same chain,
 replaced, superseded) or under the pointer step (its pointer cleared) that a fallen body lands on, where no public
-record is read and the pot is read against the note's first key. "My agents" lists no row for a replaced or
-superseded body yet: support gives the guardian the old body's own address, `/legal-body?order=<its id>`. The exit card offers "Stop the allowance" while a
+record is read and the pot is read against the note's first key. "My agents" gives a replaced or superseded body
+for which a pot was ever noted (on the record or taken off it) a row that needs attention and opens its page,
+`/legal-body?order=<its id>`, where the exit card stands; the list reads the notes and no chain, so a pot noted and
+never created gives the row too, and its page then offers nothing. The exit card offers "Stop the allowance" while a
 key or the pot's module is listed, "Take the money back" while no module is on and the pot holds money, and "Take the
 pot off the public record" while it is on the record. What it needs: a noted pot (on the record or taken off it)
 whose address the browser recomputes itself from the note's birth details and the guardian, an order on the

@@ -587,6 +587,7 @@ describe("toOrderView", () => {
         "replacedBy",
         "companyName",
         "adoptedAt",
+        "potNoted",
       ].sort(),
     );
     expect(deployed).toMatchObject({

@@ -1348,8 +1348,9 @@ export const STATEMENT_MESSAGE_ANSWER_KEYS = [
 ] as const satisfies readonly (keyof StatementMessageAnswer)[];
 
 /** An order as the API shows it. Times: `linkDeadline`, `deployedAt` and `pointerSeenAt` are unix
- *  SECONDS; `createdAt` is ISO 8601 in UTC, marked with a `Z`. The six facts after `createdAt`
- *  say why the order is in its state and which company it is for. */
+ *  SECONDS; `createdAt` is ISO 8601 in UTC, marked with a `Z`. The facts after `createdAt` say why
+ *  the order is in its state, which company it is for, when its agreement was adopted and whether
+ *  a pot was ever noted for it. */
 export type LegalBodyOrderView = {
   id: string;
   publicId: string;
@@ -1386,6 +1387,10 @@ export type LegalBodyOrderView = {
   /** When the guardian adopted the order's agreement, in unix seconds; null until then. The link
    *  doors refuse `agreement_not_adopted` until it is set. Absent from a backend before F-A-3. */
   adoptedAt?: number | null;
+  /** Whether the Guardian ever noted a pot for this body, on the record or off it: false for an
+   *  order that was never linked. Read from the notes, not the chain, so a pot noted and never
+   *  created counts. Absent from a backend before it: read as no pot. */
+  potNoted?: boolean;
 };
 export const LEGAL_BODY_ORDER_VIEW_KEYS = [
   "id",
@@ -1412,6 +1417,7 @@ export const LEGAL_BODY_ORDER_VIEW_KEYS = [
   "replacedBy",
   "companyName",
   "adoptedAt",
+  "potNoted",
 ] as const satisfies readonly (keyof LegalBodyOrderView)[];
 
 /** What the identity's owner should do: point the identity at its body. It holds no calldata: the

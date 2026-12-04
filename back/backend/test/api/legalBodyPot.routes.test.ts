@@ -694,7 +694,9 @@ describe("POST /legal-body-orders/:id/pot/off-record", () => {
  * as the treasury's composition guard does: the pot's start-up check is started, never awaited, so
  * the server boots in every outcome, and not started at all under LEGAL_BODY_POT=off; its flag is
  * what the pot's deps answer; the deps exist only where the order doors' do and the chain has a pot
- * table; and they are handed to the API after the treasury's, the check's retry stopped at shutdown.
+ * table; the pot's notes are ONE repository, built with the order doors' deps (their view says
+ * whether a pot was ever noted, `potNoted`) and given from there to the pot's; and the deps are
+ * handed to the API after the treasury's, the check's retry stopped at shutdown.
  */
 test("the composition root starts the pot's check without waiting for it, and wires the pot's deps over its flag", () => {
   const main = readFileSync(join(import.meta.dirname, "..", "..", "src", "api", "main.ts"), "utf8");
@@ -714,7 +716,13 @@ test("the composition root starts the pot's check without waiting for it, and wi
   expect(potAt, "the pot's deps were not found").toBeGreaterThan(gateAt);
   const built = main.slice(potAt, main.indexOf(": undefined;", potAt));
   expect(built).toMatch(/legalBodyOrders && potTable && potGate/);
-  expect(built).toMatch(/repo: new SqliteLegalBodyPotRepository\(db\)/);
+  // One repository of the notes: the order doors' deps build it, the pot's deps take it from them.
+  expect(main.match(/new SqliteLegalBodyPotRepository\(/g)).toHaveLength(1);
+  const ordersAt = main.indexOf("const legalBodyOrders =");
+  expect(ordersAt, "the order doors' deps were not found").toBeGreaterThan(0);
+  const orders = main.slice(ordersAt, main.indexOf(": undefined;", ordersAt));
+  expect(orders).toMatch(/^ {10}pots: new SqliteLegalBodyPotRepository\(db\),$/m);
+  expect(built).toMatch(/repo: legalBodyOrders\.pots,/);
   expect(built).toMatch(/registry: arc,/);
   expect(built).toMatch(/bodies: legalBodyOrders\.repo,/);
   expect(built).toMatch(/chain: new SafePotChain\(\{ publicClient, addresses: potTable \}\)/);

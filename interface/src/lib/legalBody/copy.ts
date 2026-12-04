@@ -1227,6 +1227,9 @@ export const LEGAL_BODY_COPY = {
     treasuryUnreadable: "Your agents with a treasury could not be read.",
     /** Beside a linked row's standing, when its record still names the guardian's wallet or none. */
     walletOwed: "Agent's wallet not set",
+    /** Under the title of a replaced or superseded body's row, when a pot was ever noted for it. */
+    formerWithPot:
+      "An earlier legal body of this agent. Its pot can still be stopped and emptied from its page.",
   },
 
   transparency: {

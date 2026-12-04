@@ -20,6 +20,11 @@ import { legalBodyRecordView, publicRecordOf } from "@/lib/legalBody/standing";
 
 const A = LEGAL_BODY_COPY.account;
 
+/** The line under a row's title, by its note. */
+const NOTE: Record<NonNullable<AccountRow["note"]>, string> = {
+  former_with_pot: A.formerWithPot,
+};
+
 /** The state word's tone: amber only where something needs the person. */
 const STATE_CLASS: Record<AccountRow["state"], string> = {
   in_progress: "text-muted",
@@ -61,7 +66,9 @@ export function useAccountLegalBodies(): {
 /**
  * "Legal bodies" on "My agents". No section for an account the real-human check does not accept,
  * for a deployment with no legal bodies, and for an account with none; one line with a retry when
- * the lists could not be read; otherwise one link per legal body into the flow.
+ * the lists could not be read; otherwise one link per legal body into the flow, with the row's note
+ * as one line under its title (a replaced or superseded body with a pot: its page holds the pot's
+ * exit card).
  */
 export function LegalBodiesSection({
   view,
@@ -109,6 +116,7 @@ function LegalBodyRow({ row, guardian }: { row: AccountRow; guardian: Address | 
         <span className="text-[14px] text-ink">{row.title}</span>
         <span className="text-[12px] text-muted">{A.actions[row.action]}</span>
       </div>
+      {row.note !== null && <p className="mt-1 text-[12.5px] text-muted">{NOTE[row.note]}</p>}
       <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-muted-2">
         {row.agentId !== null && (
           <>

@@ -773,6 +773,10 @@ async function main() {
           // The Guardian's narrowings and revocations of those grants, over the same handle: every
           // reader of a created legal body's grant reads them with its versions.
           grantChanges: new SqliteCharterGrantChangeRepository(db),
+          // The notes of the company's pot, built once here, over the same handle, and given to the
+          // pot's deps below, which write them: the order's view says whether a pot was ever noted
+          // for a body (`potNoted`), and "My agents" gives a replaced or superseded one a row.
+          pots: new SqliteLegalBodyPotRepository(db),
           companies,
           declarations: companyDeclarations,
           checks: companyChecks,
@@ -854,7 +858,8 @@ async function main() {
    * the deps are built all the same, so what works while the pot is off still works.
    *
    * The notes are written over the db handle the legal-body store writes through (a note and its
-   * event are one transaction of that store); the agent's key is read from the registry through
+   * event are one transaction of that store), through the one repository the order doors' deps
+   * hold, so their view reads the same notes; the agent's key is read from the registry through
    * this process's `ArcAdapter` (`getAgentWallet` on `cfg.identityRegistry`, as the treasury of
    * record reads it); the code of a noted address through the public client; the grant that caps
    * the ceiling from the orders' grants, their changes and the agreements' store.
@@ -872,7 +877,7 @@ async function main() {
   const legalBodyPot: LegalBodyPotDeps | undefined =
     legalBodyOrders && potTable && potGate
       ? {
-          repo: new SqliteLegalBodyPotRepository(db),
+          repo: legalBodyOrders.pots,
           registry: arc,
           bodies: legalBodyOrders.repo,
           chain: new SafePotChain({ publicClient, addresses: potTable }),

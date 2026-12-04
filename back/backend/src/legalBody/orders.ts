@@ -14,6 +14,7 @@ import type { CompanyRepository } from "../persistence/companyRepository";
 import type { DocumentStore } from "../persistence/documentStore";
 import type { FormationRequestRecord } from "../persistence/formationRepository";
 import type { LegalBodyAdoptionRepository } from "../persistence/legalBodyAdoptionRepository";
+import type { LegalBodyPotRepository } from "../persistence/legalBodyPotRepository";
 import type {
   BindingState,
   BrokenReason,
@@ -62,6 +63,10 @@ export interface LegalBodyOrderDeps {
   /** The changes of those grants, the Guardian's narrowings and revocations: every reader of a
    *  created legal body's grant reads them with its versions. */
   grantChanges: CharterGrantChangeRepository;
+  /** The notes of the company's pot, the same repository the pot's doors write through: the
+   *  order's view says whether a pot was ever noted for a body (`potNoted`). Without it, no body's
+   *  view says one was. */
+  pots?: Pick<LegalBodyPotRepository, "latest">;
   companies: CompanyRepository;
   declarations: CompanyDeclarationRepository;
   checks: CompanyCheckRepository;
@@ -168,16 +173,28 @@ export interface OrderViewFacts {
   /** When the guardian adopted the order's agreement, in unix seconds; null until then. The link
    *  doors require it. */
   adoptedAt: number | null;
+  /**
+   * Whether the Guardian ever noted a pot for this body, on the record or off it: true when the
+   * pot's notes hold one for a `linked`, `broken` or `superseded` body; false for every other
+   * state, and where the deps hold no pot notes. Read from the notes alone, never from the chain:
+   * a pot noted and never created reads true.
+   */
+  potNoted: boolean;
 }
+
+/** The states a body can have had its pot noted in, or have fallen to since: a pot is noted only
+ *  for a body linked, and a linked body later breaks or is superseded. */
+const POT_STATES: ReadonlySet<BindingState> = new Set(["linked", "broken", "superseded"]);
 
 /**
  * The facts of `row`, read by state: the lapse only for `lapsed`, the latest break for `broken`
  * and `superseded` (a superseded body that never broke has no break to read), the superseding
- * order only for `superseded`; the revocation, the declaration and the adoption always, and the
- * company only when there is no declaration (only a customer's own company has one). So at most
- * three reads of the event log, one of the declarations, one of the adoptions and one of the
- * companies per row, and a declared company's row reads no company at all, which keeps a tenant's
- * list cheap.
+ * order only for `superseded`, the pot's latest note only for `linked`, `broken` and `superseded`
+ * (`POT_STATES`) and only where the deps hold the notes; the revocation, the declaration and the
+ * adoption always, and the company only when there is no declaration (only a customer's own
+ * company has one). So at most three reads of the event log, one of the pot's notes, one of the
+ * declarations, one of the adoptions and one of the companies per row, and a declared company's row
+ * reads no company at all, which keeps a tenant's list cheap.
  */
 export function orderViewFacts(
   deps: {
@@ -185,6 +202,7 @@ export function orderViewFacts(
     adoptions: LegalBodyAdoptionRepository;
     declarations: CompanyDeclarationRepository;
     companies: CompanyRepository;
+    pots?: Pick<LegalBodyPotRepository, "latest">;
   },
   row: LegalBodyRecord,
 ): OrderViewFacts {
@@ -202,6 +220,9 @@ export function orderViewFacts(
     replacedBy: lastBreak?.reason === "replaced" ? lastBreak.by : null,
     companyName: companyNameOf(deps, row.companyId),
     adoptedAt: deps.adoptions.find(id)?.adoptedAt ?? null,
+    // The latest note says only that there is one: a `removed` note was a pot noted before it.
+    potNoted:
+      POT_STATES.has(state) && deps.pots !== undefined && deps.pots.latest(id) !== undefined,
   };
 }
 
@@ -279,6 +300,7 @@ export function toOrderView(row: LegalBodyRecord, facts: OrderViewFacts): LegalB
     replacedBy: facts.replacedBy,
     companyName: facts.companyName,
     adoptedAt: facts.adoptedAt,
+    potNoted: facts.potNoted,
   };
 }
 
