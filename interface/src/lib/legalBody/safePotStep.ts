@@ -901,9 +901,10 @@ function stoppable(a: PotAddresses | null, guardian: Address, raw: PotRaw): bool
  * allowance is the way down.
  *
  * Under a grant that holds the pot (`hold`, design 3.5, decision 2 (a)): the hold's two lines
- * first (why, then `stopToo` while the stop is offered, else `exitsOnly`), then what the chain
- * reads as above, without `feeMoneyLow` (it points to Send fee money, no longer offered); of the
- * actions above, only the ways out: stop, withdraw, take_off_record and put_back.
+ * first (why, then `stopToo` while the stop is offered for a pot not read as stopped, else
+ * `exitsOnly`), then what the chain reads as above, without `feeMoneyLow` (it points to Send fee
+ * money, no longer offered); of the actions above, only the ways out: stop, withdraw,
+ * take_off_record and put_back.
  */
 export function potReadingView(
   reading: PotReading,
@@ -993,7 +994,7 @@ export function potReadingView(
   const exits = actions.filter((action) => POT_EXITS.includes(action));
   return {
     lines: [
-      ...grantOverLines(p.hold, exits.includes("stop")),
+      ...grantOverLines(p.hold, exits.includes("stop") && reading.state !== "stopped"),
       ...lines.filter((line) => line !== POT.feeMoneyLow),
     ],
     actions: exits,
@@ -1004,11 +1005,12 @@ export function potReadingView(
 const POT_EXITS: readonly PotAction[] = ["stop", "withdraw", "take_off_record", "put_back"];
 
 /** The hold's two lines on the card of a pot that exists: why the grant holds the pot, then that
- *  the grant does not stop the allowance (while the stop is offered), or that only the ways out
- *  are offered. */
+ *  the grant does not stop the allowance (`stopToo`: while the stop is offered for a pot not read
+ *  as stopped, whose own line already says its allowance is switched off), or that only the ways
+ *  out are offered. */
 function grantOverLines(
   hold: Exclude<PotGrantHold, { kind: "none" }>,
-  stopOffered: boolean,
+  stopToo: boolean,
 ): string[] {
   let why: string;
   if (hold.kind === "revoked") why = POT.grantOver.revoked;
@@ -1017,7 +1019,7 @@ function grantOverLines(
     const date = grantDay(hold.endsOn);
     why = date === null ? POT.grantOver.endedNoDay : fillCopy(POT.grantOver.ended, { date });
   }
-  return [why, stopOffered ? POT.grantOver.stopToo : POT.grantOver.exitsOnly];
+  return [why, stopToo ? POT.grantOver.stopToo : POT.grantOver.exitsOnly];
 }
 
 /**

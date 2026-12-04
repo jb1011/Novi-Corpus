@@ -862,7 +862,8 @@ export const LEGAL_BODY_COPY = {
      *  revoked the grant, its last day has passed, or it allows no spending. Nothing on the chain
      *  changes with it: the card keeps what the chain reads, says these two lines first, and offers
      *  only the ways out. The first says why, `{date}` as `grantEnds` says it (no day when it does
-     *  not read); the second is `stopToo` while Stop the allowance is offered, else `exitsOnly`. */
+     *  not read); the second is `stopToo` while Stop the allowance is offered for a pot not read as
+     *  stopped (`stoppedLine` already says its allowance is switched off), else `exitsOnly`. */
     grantOver: {
       revoked: "Your agent's grant is revoked.",
       ended: "Your agent's grant ended on {date}.",

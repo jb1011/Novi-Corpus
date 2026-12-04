@@ -1129,7 +1129,7 @@ describe("what the card says of a reading, and what it offers", () => {
       }
     });
 
-    test("stopped with money and no module: withdraw and the record's action, with exitsOnly; empty: the record's action only; the add-on still on: the stop, with stopToo", () => {
+    test("stopped with money and no module: withdraw and the record's action, with exitsOnly; empty: the record's action only; the add-on still on: the stop, with exitsOnly beside stoppedLine", () => {
       for (const hold of HOLDS) {
         const v = view(STOPPED, { hold });
         expect(v.actions, hold.kind).toEqual(["withdraw", "take_off_record"]);
@@ -1142,7 +1142,9 @@ describe("what the card says of a reading, and what it offers", () => {
         expect(view(STOPPED, { hold, onRecord: false }).actions, hold.kind).toEqual(["withdraw", "put_back"]);
         const noDelegate: PotRaw = { ...HEALTHY, delegates: { list: [], next: 0 } };
         expect(view(noDelegate, { hold }).actions, hold.kind).toEqual(["stop", "take_off_record"]);
-        expect(view(noDelegate, { hold }).lines[1], hold.kind).toBe(P_.grantOver.stopToo);
+        expect(view(noDelegate, { hold }).lines[1], hold.kind).toBe(P_.grantOver.exitsOnly);
+        expect(view(noDelegate, { hold }).lines, hold.kind).toContain(P_.stoppedLine);
+        expect(view(noDelegate, { hold }).lines, hold.kind).not.toContain(P_.grantOver.stopToo);
       }
     });
 
