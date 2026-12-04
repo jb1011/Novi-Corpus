@@ -704,6 +704,39 @@ describe("a company name's sealed copy", () => {
     expect(screenings()).toBe(1);
   });
 
+  test("two hits on one name: the later keeps the name, the earlier's is erased when the later is written; deciding the later leaves no copy", () => {
+    const earlier = nameHit();
+    const later = nameHit({ matches: [{ id: "e2", score: 0.9 }], at: NOW + 1 });
+    expect(repo.sealedNameOf(earlier.screeningId)).toBeUndefined();
+    expect(repo.sealedNameOf(later.screeningId)).toEqual({ sealed: SEALED, sealedAt: NOW + 1 });
+    // Only the later holds, and the queue shows only it.
+    expect(repo.listOpen().map((r) => r.screeningId)).toEqual([later.screeningId]);
+    decide(later.screeningId, "cleared", NOW + 2);
+    expect(names()).toBe(0);
+    expect(repo.tenantHold(nameRef.tenantId)).toBe("none");
+    // The rows themselves are as they were written.
+    expect(repo.find(earlier.screeningId)).toEqual(earlier);
+  });
+
+  test("a later clear of the same name also erases the earlier copy", () => {
+    const earlier = nameHit();
+    screened({ ...nameRef, at: NOW + 1 });
+    expect(repo.sealedNameOf(earlier.screeningId)).toBeUndefined();
+    expect(names()).toBe(0);
+  });
+
+  test("a later verdict of another name, account or deployment, or an identity check's row, erases nothing", () => {
+    const hit = nameHit();
+    screened({ ...nameRef, key: "b".repeat(64), at: NOW + 1 });
+    screened({ ...nameRef, tenantId: OTHER_TENANT, at: NOW + 2 });
+    screened({ ...nameRef, environment: "sandbox", at: NOW + 3 });
+    screened({ ...ref, at: NOW + 4 });
+    // A record only: it lifts no hold, so it erases no name.
+    screened({ ...nameRef, moment: "identity_check", at: NOW + 5 });
+    expect(repo.listOpen().map((r) => r.screeningId)).toEqual([hit.screeningId]);
+    expect(repo.sealedNameOf(hit.screeningId)).toEqual({ sealed: SEALED, sealedAt: NOW });
+  });
+
   test("a carried hit keeps no sealed copy and needs none", () => {
     const first = nameHit();
     const d = decide(first.screeningId, "cleared");
@@ -785,12 +818,14 @@ describe("a company name's sealed copy", () => {
       db
         .prepare(
           `SELECT type, name FROM sqlite_master
-            WHERE name IN ('screening_names', 'trg_screenings_decided_erases_name') ORDER BY name`,
+            WHERE name IN ('screening_names', 'trg_screenings_decided_erases_name',
+                           'trg_screenings_later_verdict_erases_name') ORDER BY name`,
         )
         .all(),
     ).toEqual([
       { type: "table", name: "screening_names" },
       { type: "trigger", name: "trg_screenings_decided_erases_name" },
+      { type: "trigger", name: "trg_screenings_later_verdict_erases_name" },
     ]);
   });
 });

@@ -45,8 +45,9 @@ import type { ScreeningDeps } from "./wiring";
  *   and writes no such line: what it did not send is not late.
  * - First of all, a run erases the sealed names of company-name hits older than
  *   `SEALED_NAME_MAX_DAYS` (a hit nobody decided in that time), with one count-only line,
- *   `screening_names_expired`. An erasure that fails is left to the next run: `screening:show`
- *   never prints a copy that old anyway.
+ *   `screening_names_expired`. An erasure that fails writes one warning with no detail of the
+ *   error (`screening_names_not_expired`) and is left to the next run: `screening:show` never
+ *   prints a copy that old anyway.
  *
  * One clock for a run: the scheduler's, which the subjects are selected by and their verdicts
  * written at. An ops line here carries counts only, never a name, an address or the account.
@@ -290,7 +291,8 @@ export async function recheckScreenings(
     const erased = repo.eraseSealedNamesBefore(nowMs - SEALED_NAME_MAX_MS);
     if (erased > 0) opsLog("screening_names_expired", { count: erased });
   } catch {
-    // Left to the next run; nothing of the error is kept.
+    // Left to the next run. Nothing of the error is kept: its text could carry a name.
+    opsLog("screening_names_not_expired", { level: "warn" });
   }
 
   const inUse: InUse[] = [];

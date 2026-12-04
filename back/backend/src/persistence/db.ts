@@ -2143,7 +2143,8 @@ const POT_DECLARATIONS_DDL = `
  * existing id, and an id written out by hand is at most the next one. The no-replace guard relies
  * on `CHECK (screening_id > 0)`: for an automatic id SQLite shows a BEFORE INSERT trigger a
  * placeholder (-1), which must never match a stored row. `screening_id` is the rowid, so the guard
- * covers the rowid too, and no other index is unique.
+ * covers the rowid too, and no other index is unique. Two more triggers on this table, in
+ * `SCREENING_NAMES_DDL`, delete sealed names from that table; none changes a row of this one.
  *
  * The two foreign keys point into the table itself, at rows that can never go away.
  */
@@ -2207,9 +2208,13 @@ const SCREENINGS_DDL = `
  * MILLISECONDS). The `screenings` table itself still holds no name.
  *
  * A copy is written once (no UPDATE, no INSERT over an existing copy, a REPLACE included), and only
- * for a company name's hit that is neither carried nor decided. The decided row of a hit deletes
- * its copy in the same statement (`trg_screenings_decided_erases_name`), whoever writes that row;
- * the hourly re-check deletes the copies older than their limit.
+ * for a company name's hit that is neither carried nor decided. So a copy exists only for a hit
+ * that still holds, two triggers on `screenings` delete it in the statement that ends the hold,
+ * whoever writes the row: the decided row of the hit (`trg_screenings_decided_erases_name`), and a
+ * later verdict of the same account, name and deployment, hit or clear, an identity check's row
+ * excepted as in the holding rule (`trg_screenings_later_verdict_erases_name`). The later
+ * verdict's insert runs before its own copy is written, and deletes only lower ids. The hourly re-check deletes the copies older than
+ * their limit.
  *
  * A delete is allowed on purpose: it is the erasure.
  */
@@ -2246,6 +2251,18 @@ const SCREENING_NAMES_DDL = `
   WHEN NEW.act = 'decided'
   BEGIN
     DELETE FROM screening_names WHERE screening_id = NEW.decides;
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_screenings_later_verdict_erases_name
+  AFTER INSERT ON screenings FOR EACH ROW
+  WHEN NEW.act = 'screened' AND NEW.subject_kind = 'company_name' AND NEW.moment <> 'identity_check'
+  BEGIN
+    DELETE FROM screening_names
+     WHERE screening_id IN (SELECT s.screening_id FROM screenings s
+                             WHERE s.tenant_id = NEW.tenant_id
+                               AND s.subject_kind = NEW.subject_kind
+                               AND s.subject_key = NEW.subject_key
+                               AND s.environment = NEW.environment
+                               AND s.screening_id < NEW.screening_id);
   END;
 `;
 

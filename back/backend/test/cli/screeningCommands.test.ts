@@ -911,6 +911,27 @@ describe("the sealed name on screening:show, clear and confirm", () => {
     expect(showScreening(db, withKey(), young.screeningId).sealedName).toBe("shown");
   });
 
+  test("two hits on one name: show of the earlier reads none, the later prints the name, and deciding the later leaves none", () => {
+    const earlier = sealedHit(UNHELD);
+    const later = sealedHit(UNHELD, { matches: [{ id: "NK-example-2", score: 0.9 }] });
+
+    const earlierOut = showScreening(db, withKey(), earlier.screeningId);
+    expect(earlierOut.sealedName).toBe("none");
+    expect(earlierOut.subject).toBeNull();
+    expect(showScreening(db, withKey(), later.screeningId)).toMatchObject({
+      sealedName: "shown",
+      subject: { companyId: null, name: UNHELD },
+    });
+
+    const out = decideScreening(db, withKey(), "cleared", later.screeningId, {
+      ...CLEAR_OPTS,
+      yes: true,
+    });
+    expect(out).toMatchObject({ nameErased: true, hold: "none" });
+    for (const id of [earlier.screeningId, later.screeningId])
+      expect(showScreening(db, withKey(), id).sealedName).toBe("none");
+  });
+
   test("a sealed copy moved under another hit is not printed", () => {
     const a = sealedHit(UNHELD);
     const b = screened({ kind: "company_name", key: nameKey("Southwind Example Trading LLC") });

@@ -301,9 +301,11 @@ names the key it was written with, so the previous key is *selected* for the row
    one. In practice the window is short: an SSN's whole life is from the create-company request to
    the moment doola returns a company id, and any that outlive 7 days without a filing are erased
    by the sweeper;
-4. once `SELECT COUNT(*) FROM formation_parties WHERE ssn_key_id = '<old id>'` is zero, and the
+4. once `SELECT COUNT(*) FROM formation_parties WHERE ssn_key_id = '<old id>'` is zero, the
    identity records sealed under the old key no longer need it (`guardian-identity.md`, section 6),
-   drop `FORMATION_PII_KEY_PREVIOUS` and restart again. Two distinct key ids in the ops trail is how
+   and `SELECT COUNT(*) FROM screening_names WHERE key_id = '<old id>'` is zero (the company names
+   of possible matches sealed under the old key, each erased when it is decided, and at most 30
+   days later: `screening.md`, section 7), drop `FORMATION_PII_KEY_PREVIOUS` and restart again. Two distinct key ids in the ops trail is how
    you can see the rotation actually happening.
 
 ### If the key is LOST

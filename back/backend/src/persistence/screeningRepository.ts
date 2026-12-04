@@ -35,9 +35,10 @@ import type Database from "better-sqlite3";
  * an entry nobody has seen may be among those left out, so it holds like a new hit.
  *
  * A COMPANY NAME'S HIT MAY KEEP THE NAME IT CHECKED, sealed, in `screening_names`: written in the
- * hit's own transaction, never for a carried hit. The decided row of the hit erases it, in the
- * database itself, whoever writes that row; `eraseSealedNamesBefore` erases the copies past their
- * limit. The repository never sees a key: the name is sealed before the append and opened after
+ * hit's own transaction, never for a carried hit. The decided row of the hit erases it, and so
+ * does a later verdict of the same name on the same account and deployment (that later hit holds
+ * and keeps the name), in the database itself, whoever writes that row; `eraseSealedNamesBefore`
+ * erases the copies past their limit. The repository never sees a key: the name is sealed before the append and opened after
  * a read (`src/screening/sealedName.ts`).
  */
 
@@ -110,8 +111,8 @@ export type NewScreened = SubjectRef & {
   environment: ScreeningEnvironment;
   at: number;
   /**
-   * A company name's hit only: the name it checked, sealed. Kept until the hit is decided; a
-   * carried hit keeps none.
+   * A company name's hit only: the name it checked, sealed. Kept until the hit is decided or a
+   * later verdict of the same name is written; a carried hit keeps none.
    */
   sealedName?: SealedName;
 };

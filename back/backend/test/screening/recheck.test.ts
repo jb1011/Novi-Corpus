@@ -845,6 +845,35 @@ describe("the sealed names", () => {
     await recheckScreenings(deps, NOW + HOUR);
     expect(deps.screening.repo.sealedNameOf(old.screeningId)).toBeUndefined();
   });
+
+  test("an erasure that fails writes one warning with no detail of the error, and the run goes on", async () => {
+    sealedHit(COMPANY_NAME, NOW - 31 * DAY);
+    const failing = Object.create(deps.screening.repo, {
+      eraseSealedNamesBefore: {
+        value: () => {
+          // An error whose text carries a name, to show none of it reaches a line.
+          throw new Error(`database is locked near ${COMPANY_NAME}`);
+        },
+      },
+    }) as SqliteScreeningRepository;
+    company(T, COMPANY_NAME_B);
+    const run = await recheckScreenings(
+      { ...deps, screening: { ...deps.screening, repo: failing } },
+      NOW,
+    );
+    expect(run).toMatchObject({ subjects: 2, screened: 2 });
+    expect(opsLines("screening_names_not_expired")).toEqual([
+      { opslog: "screening_names_not_expired", at: expect.any(String), level: "warn" },
+    ]);
+    expect(opsLines("screening_names_expired")).toEqual([]);
+    const all = JSON.stringify(written());
+    expect(all).not.toContain("locked");
+    expect(all).not.toContain(COMPANY_NAME);
+
+    // An erasure that works writes no warning.
+    await recheckScreenings(deps, NOW + HOUR);
+    expect(opsLines("screening_names_not_expired")).toHaveLength(1);
+  });
 });
 
 // ── The job ──────────────────────────────────────────────────────────────────────────────────

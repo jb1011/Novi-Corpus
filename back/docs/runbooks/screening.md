@@ -7,7 +7,9 @@ with a provider before the act, and again on a schedule. Each answer is one row 
 
 For a company name's hit, the name that was checked is kept beside the rows, sealed under the
 box's PII key (`FORMATION_PII_KEY`), in `screening_names`. It is erased when the hit is decided,
-cleared or confirmed, and after 30 days if nobody decided it. `screening:show` is the only reader.
+cleared or confirmed; when a later check of the same name on the same account is written (that
+later hit holds and keeps the name, or the later clear lifts the hold); and after 30 days if
+nobody decided it. `screening:show` is the only reader.
 
 A **hit** is a possible match: the provider found an entry close to the subject. A hit that no
 operator has decided **holds the account**: the doors refuse its next act until an operator
@@ -91,9 +93,12 @@ first re-check, and the account is then held until you decide that hit with `scr
 (section 4). The comparison is the one you made for the identity review.
 
 **Two hits on one subject are two rows.** Two requests at the same moment can write two hits on
-one subject, and deciding one may leave the other holding. After each decision, read the `hold`
-it prints: while it is not `none`, `screening:list --open --tenant <tenantId>` lists what still
-holds, and each needs its own decision.
+one subject. Only the later one holds and is listed by `screening:list --open`: decide that one.
+For a company name, the later hit keeps the name and the earlier one's copy is erased when the
+later is written, so `screening:show` of the earlier reads `sealedName: "none"`. Hits on other
+subjects of the account hold on their own. After each decision, read the `hold` it prints: while
+it is not `none`, `screening:list --open --tenant <tenantId>` lists what still holds, and each
+needs its own decision.
 
 ## 2. What a held customer sees
 
@@ -157,9 +162,10 @@ before anything was stored); for the Guardian's name, only "the Guardian's name 
 name is printed by `identity:show <tenantId>`). A company name's row also prints `sealedName`:
 
 - `shown`: `subject.name` is the name the check sent;
-- `none`: no sealed copy (the hit is decided, or carried, or was written before names were kept,
-  or on a box with no PII key, or its name could not be sealed); `subject` is then the company's
-  own row, or null;
+- `none`: no sealed copy (the hit is decided, or carried, or a later check of the same name was
+  written: that later hit holds and keeps the name; or the hit was written before names were
+  kept, or on a box with no PII key, or its name could not be sealed); `subject` is then the
+  company's own row, or null;
 - `expired`: the copy is older than 30 days, and is not printed; `subject` as for `none`;
 - `unreadable`: this box does not hold the key that sealed it (section 7); `subject` as for
   `none`.
@@ -343,6 +349,7 @@ operator's terminal only.
 | `identity_screen_not_recorded` | warn | `sessionId` | An identity check completed, but the row recording its screen was not written (the database refused the write). The check stands, and the identity record holds the screen's result. Nothing to do; several in a row mean the database is in trouble. |
 | `screening_name_not_kept` | warn | `screeningId`, `kind`, `moment` | A company name's hit was written and holds, but its name could not be sealed. `screening:show` prints `sealedName: "none"`: follow section 4, step 2, second case. Several in a row: check the PII key's settings (section 7). |
 | `screening_names_expired` | info | `count` | The hourly run erased that many sealed names older than 30 days. Each belonged to a hit nobody decided in that time: run `screening:list --open` and decide what is there. |
+| `screening_names_not_expired` | warn | (none) | The hourly run could not erase the sealed names older than 30 days; it tries again at the next run, and `screening:show` never prints a copy that old. Several in a row: check that the database answers (`screening:list` reads it) and that its disk is not full (`df -h "$DATA_DIR"`). |
 | `formation_waits_review` | warn | `companyId` | A paid formed company's filing waits because its account has an open hold. Nothing was sent to the formation provider. Decide the account's hit (`screening:list --open`): once it is cleared, the filing goes on by itself. After a confirmation it keeps waiting (section 5 says what to do with the payment). |
 
 The boot line `screening_configured` says what the box checks: `enforce`, `names` and `wallets`
@@ -393,3 +400,6 @@ On a sandbox box, `SCREENING_ON_SANDBOX=true` turns on the test screeners. They 
 
 A local box usually has no PII key: the hit holds all the same, and `screening:show` prints
 `sealedName: "none"`.
+
+Decide the open hits before you turn the test switch off: the 30-day erasure of the sealed names
+runs only on a box whose checks are on.
