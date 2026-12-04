@@ -7,8 +7,8 @@ the act, and again on a schedule. The Guardian's name is checked at the identity
 `confirmed`). Rows are never changed or deleted.
 
 For a company name's hit, the name that was checked is kept beside the rows, sealed under the
-box's PII key (`FORMATION_PII_KEY`), in `screening_names`. It is erased when the hit is decided,
-cleared or confirmed, and after 30 days if nobody decided it. A later check of the same name
+box's PII key (`FORMATION_PII_KEY`), in `screening_names`. It is erased when the hit is cleared,
+and after 30 days if nobody decided it. A confirmed hit keeps it. A later check of the same name
 erases nothing. `screening:show` is the only reader.
 
 A **hit** is a possible match: the provider found an entry close to the subject. A hit that no
@@ -170,11 +170,12 @@ before anything was stored); for the Guardian's name, only "the Guardian's name 
 name is printed by `identity:show <tenantId>`). A company name's row also prints `sealedName`:
 
 - `shown`: `subject.name` is the name the check sent;
-- `none`: no sealed copy (the hit is decided, or carried; or the hourly run erased the copy
+- `none`: no sealed copy (the hit is cleared, or carried; or the hourly run erased the copy
   after 30 days; or it was written before names were kept, or on a box with no PII key, or its
   name could not be sealed); `subject` is then the company's own row, or null;
 - `expired`: the copy is older than 30 days and the hourly run has not erased it yet: it is not
-  printed; `subject` as for `none`;
+  printed; `subject` as for `none`. Only an undecided hit's copy expires; a confirmed hit's name
+  is printed whatever its age;
 - `unreadable`: this box does not hold the key that sealed it (section 7); `subject` as for
   `none`.
 
@@ -212,14 +213,15 @@ npm run cli -- screening:confirm 12 --reason-code listed_party \
   --reason "same entry: country, dates and owners agree" --operator martin --yes
 ```
 
-**A decision erases the name kept for the hit**, cleared or confirmed: the dry run prints
-`wouldEraseName`, the written one `nameErased`. Look at the hit with `screening:show` before you
-decide it.
+**A clearance erases the name kept for the hit; a confirmation keeps it.** The dry run prints
+`wouldEraseName`, a written clearance `nameErased`, a written confirmation `nameKept`. Look at the
+hit with `screening:show` before you decide it.
 
 A decision names a hit by its id, so a command run twice, or replayed from the shell history, is
 refused by the row itself: `refusing: hit 12 is already cleared`. The opposite decision may follow
-to correct a mistake, with its own reason: the latest decision of a hit stands. By then the name
-is erased, so a correction of a company name's hit goes through section 4, step 2, second case. A carried hit, a
+to correct a mistake, with its own reason: the latest decision of a hit stands. A clearance that
+corrects a confirmation erases the name. A confirmation that corrects a clearance finds no name,
+since the clearance erased it: it goes through section 4, step 2, second case. A carried hit, a
 clear row and an identity check's row are refused (the last is decided with `identity:accept` or
 `identity:refuse`, `guardian-identity.md` section 3).
 
@@ -314,7 +316,9 @@ Ask a second operator to look, within the two working days.
 
 ## 5. After a confirmation: the revoke lines
 
-`screening:confirm` prints `next`, the lines to run for what the account already holds, ids only:
+`screening:confirm` prints `next`, the lines to run for what the account already holds, ids only.
+The name of a confirmed company name's hit stays readable with `screening:show <screeningId>`.
+`next` holds:
 
 - `company:revoke <companyId>` for each company not abandoned and not already revoked;
 - `legal-body:revoke <legalBodyId>` for each legal body reserved, deployed, linked, broken or
@@ -396,7 +400,9 @@ without review.
 **The key of the sealed names.** The names of section 3 are sealed under `FORMATION_PII_KEY`,
 which a production box always holds. After a rotation, keep `FORMATION_PII_KEY_PREVIOUS` set for
 30 days, or until every company name's hit written before the rotation is decided: without it
-those names read `unreadable`. A sandbox box with no PII key keeps no name.
+those names read `unreadable`. The name of a confirmed hit is kept with no end date: while one is
+sealed under the previous key, keep `FORMATION_PII_KEY_PREVIOUS` set and do not rotate a second
+time (`doola-deploy.md`, the rotation's step 4). A sandbox box with no PII key keeps no name.
 
 Production is `ARC_NETWORK=mainnet`, or `DOOLA_ENVIRONMENT=production` on any network with
 `DOOLA_API_KEY` and `DOOLA_WEBHOOK_SECRET` both set (without those two the doola pin does not

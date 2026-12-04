@@ -42,11 +42,12 @@ import type { ScreeningDeps } from "./wiring";
  *   could not read is a subject nobody checks. The failed reads are counted by what failed: an
  *   agent's wallet from the registry, an account. A run the stop signal ended counts nothing
  *   stale and writes no such line: what it did not send is not late.
- * - First of all, a run erases the sealed names of company-name hits older than
- *   `SEALED_NAME_MAX_DAYS` (a hit nobody decided in that time), with one count-only line,
- *   `screening_names_expired`. An erasure that fails writes one warning with no detail of the
- *   error (`screening_names_not_expired`) and is left to the next run: `screening:show` never
- *   prints a copy that old anyway.
+ * - First of all, a run erases the sealed names of undecided company-name hits older than
+ *   `SEALED_NAME_MAX_DAYS`, with one count-only line, `screening_names_expired`. A cleared hit's
+ *   name is already erased, by its clearance; a confirmed hit's is kept, whatever its age. An
+ *   erasure that fails writes one warning with no detail of the error
+ *   (`screening_names_not_expired`) and is left to the next run: `screening:show` never prints an
+ *   undecided hit's copy that old anyway.
  *
  * One clock for a run: the scheduler's, which the subjects are selected by and their verdicts
  * written at. An ops line here carries counts only, never a name, an address or the account.

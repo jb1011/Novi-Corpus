@@ -38,9 +38,10 @@ import type Database from "better-sqlite3";
  * an entry nobody has seen may be among those left out, so it holds like a new hit.
  *
  * A COMPANY NAME'S HIT MAY KEEP THE NAME IT CHECKED, sealed, in `screening_names`: written in the
- * hit's own transaction, never for a carried hit. The decided row of the hit erases it, in the
- * database itself, whoever writes that row; `eraseSealedNamesBefore` erases the copies past their
- * limit. Nothing else does: a later verdict of the same name erases no copy, as it lifts no hold.
+ * hit's own transaction, never for a carried hit. A clearance of the hit erases it, in the
+ * database itself, whoever writes that row; a confirmation keeps it, and a clearance written later
+ * still erases it. `eraseSealedNamesBefore` erases the copies of undecided hits past their limit.
+ * Nothing else does: a later verdict of the same name erases no copy, as it lifts no hold.
  * The repository never sees a key: the name is sealed before the append and opened after a read
  * (`src/screening/sealedName.ts`).
  */
@@ -114,8 +115,8 @@ export type NewScreened = SubjectRef & {
   environment: ScreeningEnvironment;
   at: number;
   /**
-   * A company name's hit only: the name it checked, sealed. Kept until the hit is decided; a
-   * carried hit keeps none.
+   * A company name's hit only: the name it checked, sealed. Erased when the hit is cleared, or
+   * past its limit while nobody decided it; kept when it is confirmed. A carried hit keeps none.
    */
   sealedName?: SealedName;
 };
@@ -185,9 +186,17 @@ export interface ScreeningRepository {
     environment: ScreeningEnvironment,
     sinceMs: number,
   ): number;
-  /** The sealed copy kept for a hit, with the moment it was sealed; undefined when there is none. */
+  /**
+   * The sealed copy kept for a hit, with the moment it was sealed; undefined when there is none:
+   * never written, or erased (the hit cleared, or undecided past its limit). A confirmed hit keeps
+   * its copy.
+   */
   sealedNameOf(screeningId: number): { sealed: SealedName; sealedAt: number } | undefined;
-  /** Erases the copies sealed before `cutoffMs` (strictly), and answers how many. */
+  /**
+   * Erases the copies of undecided hits sealed before `cutoffMs` (strictly), and answers how
+   * many. A decided hit's copy is left: only a confirmed hit has one, since a clearance erases its
+   * hit's copy and none is written for a decided hit.
+   */
   eraseSealedNamesBefore(cutoffMs: number): number;
 }
 
@@ -450,7 +459,13 @@ export class SqliteScreeningRepository implements ScreeningRepository {
       sealedName: db.prepare(
         "SELECT ciphertext, iv, key_id, sealed_at FROM screening_names WHERE screening_id = ?",
       ),
-      eraseNamesBefore: db.prepare("DELETE FROM screening_names WHERE sealed_at < ?"),
+      // A copy whose hit has a decision is a confirmed hit's: it is kept.
+      eraseNamesBefore: db.prepare(
+        `DELETE FROM screening_names
+          WHERE sealed_at < ?
+            AND NOT EXISTS (SELECT 1 FROM screenings d
+                             WHERE d.decides = screening_names.screening_id)`,
+      ),
     };
   }
 
@@ -514,8 +529,8 @@ export class SqliteScreeningRepository implements ScreeningRepository {
   appendDecision(row: NewDecision): ScreeningRow {
     const values = decisionValuesOf(row);
     // IMMEDIATE: the hit's latest decision is read under the write lock, so two operators typing
-    // the same decision at once write it once. The insert erases the hit's sealed name, in the
-    // database (`trg_screenings_decided_erases_name`).
+    // the same decision at once write it once. A clearance's insert erases the hit's sealed name,
+    // in the database (`trg_screenings_cleared_erases_name`); a confirmation's keeps it.
     return this.db
       .transaction((): ScreeningRow => {
         const hit = this.decidableHit(values.decides, values.result);

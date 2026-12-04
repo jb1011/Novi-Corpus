@@ -2209,14 +2209,19 @@ const SCREENINGS_DDL = `
  *
  * A copy is written once (no UPDATE, no INSERT over an existing copy, a REPLACE included), and only
  * for a company name's hit that is neither carried nor decided: a hit that holds and waits for its
- * decision. One trigger on `screenings` deletes it in the statement that ends the wait, whoever
- * writes the row: the decided row of the hit (`trg_screenings_decided_erases_name`). No later
- * verdict of the same name deletes a copy, since none lifts the hold (`screeningRepository.ts`).
- * The hourly re-check deletes the copies older than their limit.
+ * decision. The clearance of the hit deletes it, in the statement that writes the decided row,
+ * whoever writes that row (`trg_screenings_cleared_erases_name`). A confirmation keeps it, sealed,
+ * with no end date: a later clearance of the same hit still deletes it. No later verdict of the
+ * same name deletes a copy, since none lifts the hold (`screeningRepository.ts`). The hourly
+ * re-check deletes the copies of undecided hits older than their limit.
  *
  * `trg_screenings_later_verdict_erases_name` belonged to an earlier rule, under which a later
  * verdict of the same name ended the hold. It is dropped where a database still has it: it would
  * erase the copy of a hit that still holds.
+ *
+ * `trg_screenings_decided_erases_name` belonged to an earlier rule, under which a confirmation
+ * deleted the copy too. It is dropped where a database still has it: it would erase the name of a
+ * confirmed hit.
  *
  * A delete is allowed on purpose: it is the erasure.
  */
@@ -2248,9 +2253,10 @@ const SCREENING_NAMES_DDL = `
   BEGIN
     SELECT RAISE(ABORT, 'screening_names: kept for an undecided company name hit only');
   END;
-  CREATE TRIGGER IF NOT EXISTS trg_screenings_decided_erases_name
+  DROP TRIGGER IF EXISTS trg_screenings_decided_erases_name;
+  CREATE TRIGGER IF NOT EXISTS trg_screenings_cleared_erases_name
   AFTER INSERT ON screenings FOR EACH ROW
-  WHEN NEW.act = 'decided'
+  WHEN NEW.act = 'decided' AND NEW.result = 'cleared'
   BEGIN
     DELETE FROM screening_names WHERE screening_id = NEW.decides;
   END;
@@ -3158,7 +3164,7 @@ export function migrate(db: Database.Database): void {
   db.exec(POT_DECLARATIONS_DDL);
   // The screenings reference only their own rows.
   db.exec(SCREENINGS_DDL);
-  // The sealed names reference the screenings, and a decided row erases its hit's.
+  // The sealed names reference the screenings, and a clearance erases its hit's.
   db.exec(SCREENING_NAMES_DDL);
 
   // Founding 5 applications. Additive and independent of formation: a row is a person who asked

@@ -759,28 +759,55 @@ describe("a company name's sealed copy", () => {
     expect(names()).toBe(2);
   });
 
-  test("a decision erases the sealed copy, cleared or confirmed, and leaves the hit's row as it was", () => {
-    const a = nameHit();
-    const b = nameHit({ key: "b".repeat(64) });
-    decide(a.screeningId, "cleared");
-    decide(b.screeningId, "confirmed");
-    expect(repo.sealedNameOf(a.screeningId)).toBeUndefined();
-    expect(repo.sealedNameOf(b.screeningId)).toBeUndefined();
-    expect(names()).toBe(0);
-    expect(repo.find(a.screeningId)).toEqual(a);
-    expect(repo.find(b.screeningId)).toEqual(b);
+  test("a clearance erases the sealed copy; a confirmation keeps it", () => {
+    const first = nameHit();
+    const second = nameHit({ key: "b".repeat(64) });
+    decide(first.screeningId, "cleared");
+    decide(second.screeningId, "confirmed");
+    expect(repo.sealedNameOf(first.screeningId)).toBeUndefined();
+    expect(repo.sealedNameOf(second.screeningId)).toMatchObject({ sealedAt: expect.any(Number) });
+    expect(repo.sealedNameOf(second.screeningId)).toEqual({ sealed: SEALED, sealedAt: NOW });
+    expect(names()).toBe(1);
+    // The hits' rows are as they were written.
+    expect(repo.find(first.screeningId)).toEqual(first);
+    expect(repo.find(second.screeningId)).toEqual(second);
   });
 
-  test("a decided row written by any writer erases the sealed copy", () => {
-    const hit = nameHit();
-    db.prepare(
-      `INSERT INTO screenings
-         (act, decides, result, tenant_id, subject_kind, subject_key, environment, reason_code,
-          reason, operator, operator_os_user, at)
-       VALUES ('decided', ?, 'cleared', ?, ?, ?, ?, 'test_subject', 'r', 'op', 'u', ?)`,
-    ).run(hit.screeningId, hit.tenantId, hit.kind, hit.key, hit.environment, NOW);
+  test("a decided row written by any writer erases the copy when it clears and keeps it when it confirms", () => {
+    const first = nameHit();
+    const second = nameHit({ key: "b".repeat(64) });
+    const insertDecided = (hit: typeof first, result: "cleared" | "confirmed") =>
+      db
+        .prepare(
+          `INSERT INTO screenings
+             (act, decides, result, tenant_id, subject_kind, subject_key, environment, reason_code,
+              reason, operator, operator_os_user, at)
+           VALUES ('decided', ?, ?, ?, ?, ?, ?, 'test_subject', 'r', 'op', 'u', ?)`,
+        )
+        .run(hit.screeningId, result, hit.tenantId, hit.kind, hit.key, hit.environment, NOW);
+    insertDecided(first, "cleared");
+    insertDecided(second, "confirmed");
+    expect(repo.sealedNameOf(first.screeningId)).toBeUndefined();
+    expect(repo.sealedNameOf(second.screeningId)).toEqual({ sealed: SEALED, sealedAt: NOW });
+    expect(names()).toBe(1);
+  });
+
+  test("a clearance written after a confirmation erases the kept copy; a confirmation after a clearance finds none", () => {
+    const a = nameHit();
+    const b = nameHit({ key: "b".repeat(64) });
+    decide(a.screeningId, "confirmed");
+    expect(repo.sealedNameOf(a.screeningId)).toEqual({ sealed: SEALED, sealedAt: NOW });
+    decide(a.screeningId, "cleared", NOW + 1);
+    expect(repo.sealedNameOf(a.screeningId)).toBeUndefined();
+
+    decide(b.screeningId, "cleared");
+    expect(repo.sealedNameOf(b.screeningId)).toBeUndefined();
+    decide(b.screeningId, "confirmed", NOW + 1);
+    expect(repo.sealedNameOf(b.screeningId)).toBeUndefined();
     expect(names()).toBe(0);
-    expect(repo.sealedNameOf(hit.screeningId)).toBeUndefined();
+    // The latest decision of each stands.
+    expect(repo.latestDecision(a.screeningId)?.result).toBe("cleared");
+    expect(repo.latestDecision(b.screeningId)?.result).toBe("confirmed");
   });
 
   test("a preview and a refused decision erase nothing", () => {
@@ -892,6 +919,21 @@ describe("a company name's sealed copy", () => {
     expect(names()).toBe(2);
   });
 
+  test("the thirty-day erasure takes the copy of an undecided hit and leaves a confirmed hit's", () => {
+    const undecided = nameHit({ at: NOW - 31 * DAY });
+    const confirmed = nameHit({ key: "b".repeat(64), at: NOW - 31 * DAY });
+    decide(confirmed.screeningId, "confirmed", NOW - 20 * DAY);
+    expect(repo.eraseSealedNamesBefore(NOW - 30 * DAY)).toBe(1);
+    expect(repo.sealedNameOf(undecided.screeningId)).toBeUndefined();
+    expect(repo.sealedNameOf(confirmed.screeningId)).toBeDefined();
+    // However late the next erasure runs.
+    expect(repo.eraseSealedNamesBefore(NOW + 365 * DAY)).toBe(0);
+    expect(repo.sealedNameOf(confirmed.screeningId)).toEqual({
+      sealed: SEALED,
+      sealedAt: NOW - 31 * DAY,
+    });
+  });
+
   test("the screenings table has no new column, and migrating twice is harmless", () => {
     const columns = (db.prepare("PRAGMA table_info(screenings)").all() as { name: string }[]).map(
       (c) => c.name,
@@ -923,14 +965,45 @@ describe("a company name's sealed copy", () => {
       db
         .prepare(
           `SELECT type, name FROM sqlite_master
-            WHERE name IN ('screening_names', 'trg_screenings_decided_erases_name',
+            WHERE name IN ('screening_names', 'trg_screenings_cleared_erases_name',
+                           'trg_screenings_decided_erases_name',
                            'trg_screenings_later_verdict_erases_name') ORDER BY name`,
         )
         .all(),
     ).toEqual([
       { type: "table", name: "screening_names" },
-      { type: "trigger", name: "trg_screenings_decided_erases_name" },
+      { type: "trigger", name: "trg_screenings_cleared_erases_name" },
     ]);
+  });
+
+  test("a database that still holds the earlier erasing trigger loses it at migrate, and gains the clearance's", () => {
+    // The earlier build's database: the erasing trigger of every decision, and not the clearance's.
+    db.exec("DROP TRIGGER IF EXISTS trg_screenings_decided_erases_name");
+    db.exec("DROP TRIGGER IF EXISTS trg_screenings_cleared_erases_name");
+    db.exec(
+      `CREATE TRIGGER trg_screenings_decided_erases_name
+       AFTER INSERT ON screenings FOR EACH ROW
+       WHEN NEW.act = 'decided'
+       BEGIN
+         DELETE FROM screening_names WHERE screening_id = NEW.decides;
+       END`,
+    );
+    migrate(db);
+    expect(
+      db
+        .prepare(
+          `SELECT name FROM sqlite_master
+            WHERE name IN ('trg_screenings_cleared_erases_name',
+                           'trg_screenings_decided_erases_name') ORDER BY name`,
+        )
+        .all(),
+    ).toEqual([{ name: "trg_screenings_cleared_erases_name" }]);
+    const confirmed = nameHit();
+    const cleared = nameHit({ key: "b".repeat(64) });
+    decide(confirmed.screeningId, "confirmed");
+    decide(cleared.screeningId, "cleared");
+    expect(repo.sealedNameOf(confirmed.screeningId)).toEqual({ sealed: SEALED, sealedAt: NOW });
+    expect(repo.sealedNameOf(cleared.screeningId)).toBeUndefined();
   });
 
   test("a database that still holds the earlier rule's trigger loses it at migrate", () => {

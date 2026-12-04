@@ -861,7 +861,7 @@ describe("the sealed name on screening:show, clear and confirm", () => {
     }
   });
 
-  test("a decision erases the name: show prints it no more, and --name still answers", () => {
+  test("a clearance erases the name: show prints it no more, and --name still answers; a confirmation keeps it", () => {
     const hit = sealedHit(UNHELD);
     const out = decideScreening(db, withKey(), "cleared", hit.screeningId, {
       ...CLEAR_OPTS,
@@ -878,9 +878,8 @@ describe("the sealed name on screening:show, clear and confirm", () => {
       ...CONFIRM_OPTS,
       yes: true,
     });
-    expect(confirmed.nameErased).toBe(true);
-    expect(showScreening(db, withKey(), second.screeningId).subject).toBeNull();
-    expect(repo.sealedNameOf(second.screeningId)).toBeUndefined();
+    expect(confirmed).toMatchObject({ nameErased: false, nameKept: true });
+    expect(repo.sealedNameOf(second.screeningId)).toBeDefined();
 
     const walletHit = screened();
     expect(
@@ -893,7 +892,7 @@ describe("the sealed name on screening:show, clear and confirm", () => {
     expect(printed.join("\n").toLowerCase()).not.toContain("eastwind");
   });
 
-  test("clear without --yes erases nothing and says it would", () => {
+  test("clear without --yes erases nothing and says it would; a confirmation's dry run says it would not", () => {
     const hit = sealedHit(UNHELD);
     const dry = decideScreening(db, withKey(), "cleared", hit.screeningId, { ...CLEAR_OPTS });
     expect(dry).toMatchObject({ recorded: false, wouldEraseName: true });
@@ -903,8 +902,59 @@ describe("the sealed name on screening:show, clear and confirm", () => {
     expect(
       decideScreening(db, withKey(), "confirmed", hit.screeningId, { ...CONFIRM_OPTS })
         .wouldEraseName,
-    ).toBe(true);
+    ).toBe(false);
     expect(repo.sealedNameOf(hit.screeningId)).toBeDefined();
+  });
+
+  test("a confirmation keeps the name: its dry run would erase nothing, the written one prints nameKept, and show prints a confirmed hit's name whatever its age", () => {
+    // The file keeps the real clock: the hit is written forty days back instead.
+    const hit = sealedHit(UNHELD, { at: Date.now() - 40 * DAY });
+    // Undecided, a copy that old is not printed.
+    expect(showScreening(db, withKey(), hit.screeningId).sealedName).toBe("expired");
+    const from = printed.length;
+
+    expect(
+      decideScreening(db, withKey(), "confirmed", hit.screeningId, { ...CONFIRM_OPTS }),
+    ).toMatchObject({ recorded: false, wouldEraseName: false });
+    const written = decideScreening(db, withKey(), "confirmed", hit.screeningId, {
+      ...CONFIRM_OPTS,
+      yes: true,
+    });
+    expect(written).toMatchObject({
+      recorded: true,
+      nameErased: false,
+      nameKept: true,
+      hold: "not_served",
+    });
+    expect(showScreening(db, withKey(), hit.screeningId)).toMatchObject({
+      sealedName: "shown",
+      subject: { companyId: null, name: UNHELD },
+    });
+    // Neither the decision's output nor its line holds the name.
+    expect(JSON.stringify(written).toLowerCase()).not.toContain("northwind");
+    expect(JSON.stringify(opsSince(from)).toLowerCase()).not.toContain("northwind");
+  });
+
+  test("a clearance that corrects a confirmation erases the name", () => {
+    const hit = sealedHit(UNHELD);
+    decideScreening(db, withKey(), "confirmed", hit.screeningId, { ...CONFIRM_OPTS, yes: true });
+    expect(
+      decideScreening(db, withKey(), "cleared", hit.screeningId, { ...CLEAR_OPTS }),
+    ).toMatchObject({ recorded: false, wouldEraseName: true });
+
+    const out = decideScreening(db, withKey(), "cleared", hit.screeningId, {
+      ...CLEAR_OPTS,
+      yes: true,
+    });
+
+    expect(out).toMatchObject({ recorded: true, nameErased: true, hold: "none" });
+    // A clearance prints what it printed before: no nameKept.
+    expect(out).not.toHaveProperty("nameKept");
+    expect(repo.sealedNameOf(hit.screeningId)).toBeUndefined();
+    expect(showScreening(db, withKey(), hit.screeningId)).toMatchObject({
+      sealedName: "none",
+      subject: null,
+    });
   });
 
   test("on a box without the key show says unreadable, falls back, and does not throw", () => {
@@ -928,11 +978,24 @@ describe("the sealed name on screening:show, clear and confirm", () => {
     expect(heldOut.subject).toEqual({ companyId, name: COMPANY_NAME });
   });
 
-  test("a sealed copy older than thirty days is not printed", () => {
+  test("an undecided hit's copy older than thirty days is still not printed", () => {
     const hit = sealedHit(UNHELD, { at: Date.now() - 31 * DAY });
     const out = showScreening(db, withKey(), hit.screeningId);
     expect(out.sealedName).toBe("expired");
     expect(out.subject).toBeNull();
+    // Another hit of the same name, confirmed, changes nothing for this one: its own decision does.
+    const sibling = sealedHit(UNHELD, {
+      matches: [{ id: "NK-example-2", score: 0.9 }],
+      at: Date.now() - 31 * DAY,
+    });
+    decideScreening(db, withKey(), "confirmed", sibling.screeningId, {
+      ...CONFIRM_OPTS,
+      yes: true,
+    });
+    expect(showScreening(db, withKey(), hit.screeningId)).toMatchObject({
+      sealedName: "expired",
+      subject: null,
+    });
     // Younger than the limit, it is.
     const young = sealedHit("Eastwind Example Trading LLC", { at: Date.now() - 29 * DAY });
     expect(showScreening(db, withKey(), young.screeningId).sealedName).toBe("shown");

@@ -772,10 +772,10 @@ describe("recheckScreenings", () => {
 // ── The sealed names ─────────────────────────────────────────────────────────────────────────
 
 describe("the sealed names", () => {
-  /** A company name's hit of the account T at `at`, with its name sealed. */
-  const sealedHit = (name: string, at: number) =>
+  /** A company name's hit of the account (T unless told) at `at`, with its name sealed. */
+  const sealedHit = (name: string, at: number, tenant: Address = T) =>
     deps.screening.repo.appendScreened({
-      tenantId: T,
+      tenantId: tenant,
       kind: "company_name",
       key: subjectKey(companyName(name)),
       moment: "door",
@@ -786,24 +786,38 @@ describe("the sealed names", () => {
       partial: false,
       environment: "production",
       at,
-      sealedName: sealCheckedName(TEST_PII_RING, T, companyName(name)),
+      sealedName: sealCheckedName(TEST_PII_RING, tenant, companyName(name)),
     });
 
   test("a run erases the sealed names older than thirty days and says how many", async () => {
     const old = sealedHit(COMPANY_NAME, NOW - 31 * DAY);
     const young = sealedHit(COMPANY_NAME_B, NOW - DAY);
+    // A confirmed hit of the same age, of another account: its name is kept.
+    const confirmed = sealedHit(COMPANY_NAME, NOW - 31 * DAY, T2);
+    deps.screening.repo.appendDecision({
+      decides: confirmed.screeningId,
+      result: "confirmed",
+      reasonCode: "listed_party",
+      reason: "r",
+      operator: "op",
+      operatorOsUser: "u",
+      at: NOW - 20 * DAY,
+    });
     expect(deps.screening.repo.sealedNameOf(old.screeningId)).toBeDefined();
+    expect(deps.screening.repo.sealedNameOf(confirmed.screeningId)).toBeDefined();
 
     await recheckScreenings(deps, NOW);
 
     expect(deps.screening.repo.sealedNameOf(old.screeningId)).toBeUndefined();
     expect(deps.screening.repo.sealedNameOf(young.screeningId)).toBeDefined();
+    expect(deps.screening.repo.sealedNameOf(confirmed.screeningId)).toBeDefined();
     expect(opsLines("screening_names_expired")).toEqual([
       { opslog: "screening_names_expired", at: expect.any(String), count: 1 },
     ]);
     // The hit itself is left as it was, and still holds.
     expect(deps.screening.repo.find(old.screeningId)).toEqual(old);
     expect(deps.screening.repo.tenantHold(T)).toBe("under_review");
+    expect(deps.screening.repo.tenantHold(T2)).toBe("not_served");
   });
 
   test("a run with nothing to erase writes no such line", async () => {
