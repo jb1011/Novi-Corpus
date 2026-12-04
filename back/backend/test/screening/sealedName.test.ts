@@ -1,7 +1,8 @@
 /**
- * The name a company-name hit checked, sealed under the PII key until the hit is decided
- * (`src/screening/sealedName.ts`): sealed exactly as it was sent, bound to the account and the
- * row's key, and opened only for the row it was sealed for. Neither function ever throws.
+ * The name a company-name hit checked, sealed under the PII key (`src/screening/sealedName.ts`):
+ * erased when the hit is cleared, kept when it is confirmed, and erased after 30 days while
+ * nobody decided it. Sealed exactly as it was sent, bound to the account and the row's key, and
+ * opened only for the row it was sealed for. Neither function ever throws.
  *
  * The keys are constant test keys, every account a placeholder and every name an invention.
  */

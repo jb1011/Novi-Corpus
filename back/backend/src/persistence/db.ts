@@ -3164,8 +3164,10 @@ export function migrate(db: Database.Database): void {
   db.exec(POT_DECLARATIONS_DDL);
   // The screenings reference only their own rows.
   db.exec(SCREENINGS_DDL);
-  // The sealed names reference the screenings, and a clearance erases its hit's.
-  db.exec(SCREENING_NAMES_DDL);
+  // The sealed names reference the screenings, and a clearance erases its hit's. One transaction:
+  // the drop of an earlier erasing trigger and the create of the clearance's commit together, so no
+  // moment is left without the clearance's trigger.
+  db.transaction(() => db.exec(SCREENING_NAMES_DDL)).immediate();
 
   // Founding 5 applications. Additive and independent of formation: a row is a person who asked
   // to be considered, not a company. Nothing here mints an invite or waives a filing fee. It lives

@@ -988,16 +988,19 @@ describe("a company name's sealed copy", () => {
          DELETE FROM screening_names WHERE screening_id = NEW.decides;
        END`,
     );
-    migrate(db);
-    expect(
+    const erasingTriggers = () =>
       db
         .prepare(
           `SELECT name FROM sqlite_master
             WHERE name IN ('trg_screenings_cleared_erases_name',
                            'trg_screenings_decided_erases_name') ORDER BY name`,
         )
-        .all(),
-    ).toEqual([{ name: "trg_screenings_cleared_erases_name" }]);
+        .all();
+    migrate(db);
+    expect(erasingTriggers()).toEqual([{ name: "trg_screenings_cleared_erases_name" }]);
+    // A second start changes nothing.
+    migrate(db);
+    expect(erasingTriggers()).toEqual([{ name: "trg_screenings_cleared_erases_name" }]);
     const confirmed = nameHit();
     const cleared = nameHit({ key: "b".repeat(64) });
     decide(confirmed.screeningId, "confirmed");

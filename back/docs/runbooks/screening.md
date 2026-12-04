@@ -373,7 +373,7 @@ operator's terminal only.
 | `identity_screen_not_recorded` | warn | `sessionId` | An identity check completed, but the row recording its screen was not written (the database refused the write). The check stands, and the identity record holds the screen's result. Nothing to do; several in a row mean the database is in trouble. |
 | `screening_name_not_kept` | warn | `screeningId`, `kind`, `moment` | A company name's hit was written and holds, but its name could not be sealed. `screening:show` prints `sealedName: "none"`: follow section 4, step 2, second case. Several in a row: check the PII key's settings (section 7). |
 | `screening_names_expired` | info | `count` | The hourly run erased that many sealed names older than 30 days. Each belonged to a hit nobody decided in that time: run `screening:list --open` and decide what is there. |
-| `screening_names_not_expired` | warn | (none) | The hourly run could not erase the sealed names older than 30 days; it tries again at the next run, and `screening:show` never prints a copy that old. Several in a row: check that the database answers (`screening:list` reads it) and that its disk is not full (`df -h "$DATA_DIR"`). |
+| `screening_names_not_expired` | warn | (none) | The hourly run could not erase the sealed names older than 30 days; it tries again at the next run, and `screening:show` never prints an undecided hit's copy that old. Several in a row: check that the database answers (`screening:list` reads it) and that its disk is not full (`df -h "$DATA_DIR"`). |
 | `formation_waits_review` | warn | `companyId` | A paid formed company's filing waits because its account has an open hold. Nothing was sent to the formation provider. Decide the account's open hits (`screening:list --open`): once every one is cleared, the filing goes on by itself. After a confirmation it keeps waiting (section 5 says what to do with the payment). |
 
 The boot line `screening_configured` says what the box checks: `enforce`, `names` and `wallets`
@@ -398,11 +398,12 @@ doors on production (section 2), and the document countries the identity check n
 without review.
 
 **The key of the sealed names.** The names of section 3 are sealed under `FORMATION_PII_KEY`,
-which a production box always holds. After a rotation, keep `FORMATION_PII_KEY_PREVIOUS` set for
-30 days, or until every company name's hit written before the rotation is decided: without it
-those names read `unreadable`. The name of a confirmed hit is kept with no end date: while one is
-sealed under the previous key, keep `FORMATION_PII_KEY_PREVIOUS` set and do not rotate a second
-time (`doola-deploy.md`, the rotation's step 4). A sandbox box with no PII key keeps no name.
+which a production box always holds. After a rotation, keep `FORMATION_PII_KEY_PREVIOUS` set until
+every company name's hit written before the rotation is cleared, or 30 days old and undecided:
+without it those names read `unreadable`. The name of a confirmed hit is kept with no end date:
+while one is sealed under the previous key, keep `FORMATION_PII_KEY_PREVIOUS` set and do not
+rotate a second time (`doola-deploy.md`, the rotation's step 4). A sandbox box with no PII key
+keeps no name.
 
 Production is `ARC_NETWORK=mainnet`, or `DOOLA_ENVIRONMENT=production` on any network with
 `DOOLA_API_KEY` and `DOOLA_WEBHOOK_SECRET` both set (without those two the doola pin does not
