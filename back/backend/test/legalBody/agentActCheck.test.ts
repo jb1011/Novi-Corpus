@@ -1060,8 +1060,13 @@ const CASES: Case[] = [
     reason: "standing_not_active",
     name: "the statement's standing reads inactive",
     make: answerChanged((a) => {
-      a.standing = "inactive";
       a.statement.message.standing = "inactive";
+    }),
+  },
+  {
+    reason: "standing_not_active",
+    name: "the grant's state reads standing_not_active beside a statement that reads active",
+    make: answerChanged((a) => {
       a.charter.grants[0].state = "standing_not_active";
       a.charter.grants[0].stateNote = CHARTER_RECORD_NOTES.standingNotActive;
     }),
@@ -1194,6 +1199,20 @@ const CASES: Case[] = [
         counterparty: edited(counterparty, (c) => {
           c.standing = "inactive";
           c.statement.message.standing = "inactive";
+        }),
+      };
+    },
+  },
+  {
+    reason: "counterparty_not_active",
+    name: "under fixture B, the counterparty's statement is for another chain than the agent's",
+    make: async () => {
+      const { b, counterparty, act: theAct } = await underB();
+      return {
+        answer: b.answer,
+        act: theAct,
+        counterparty: edited(counterparty, (c) => {
+          c.statement.message.chainId = "1";
         }),
       };
     },

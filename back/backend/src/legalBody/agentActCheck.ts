@@ -74,12 +74,15 @@ import { AGENT_ACT_STATEMENTS_ACCEPTED } from "./texts/agentActStatement";
  * reads active, the grant it recites is the grant as it stands and reads in force, and what the
  * document states of itself is within that grant's declared limits per act. Every limit is
  * declared: the check never says the agent was stopped, and `notTold` says what it cannot tell.
+ * A grant whose state reads `standing_not_active` is refused as the standing is, whatever the
+ * statement says.
  *
  * THE COUNTERPARTY, under a grant that covers only a party whose own legal body reads active: the
  * document names that legal body by its address, and the caller gives the lookup by address for it.
- * A document that names none, or names the agent's own legal body, names no legal body of the
- * counterparty. The check tells whether the legal body named reads active in the record, never
- * whether it is the legal body of the party in front of the agent: `notTold` says so.
+ * Its statement must be for the same chain as the agent's. A document that names none, or names
+ * the agent's own legal body, names no legal body of the counterparty. The check tells whether the
+ * legal body named reads active in the record, never whether it is the legal body of the party in
+ * front of the agent: `notTold` says so.
  *
  * It throws only for a clock that is not a finite number, the caller's mistake, and passes on what
  * the reader throws: a node that could not be read is not an answer about the act.
@@ -480,6 +483,7 @@ export async function checkAgentAct(input: ActCheckInput): Promise<ActCheckResul
       if (grant.state === "revoked") found.add("grant_revoked");
       else if (grant.state === "ended" || !KNOWN_GRANT_STATES.includes(grant.state))
         found.add("grant_ended");
+      else if (grant.state === "standing_not_active") found.add("standing_not_active");
       if (recitesIt) {
         // 34. to 36.
         const says = actUnderGrant(grant.choices, kind, m.amountUsd);
@@ -500,7 +504,9 @@ export async function checkAgentAct(input: ActCheckInput): Promise<ActCheckResul
           else {
             counterpartyNamed = true;
             if (input.counterparty === undefined) found.add("counterparty_not_read");
-            else if (!readsActive(input.counterparty, m.counterpartyLegalBody))
+            else if (
+              !readsActive(input.counterparty, m.counterpartyLegalBody, stated?.chainId ?? null)
+            )
               found.add("counterparty_not_active");
           }
         }
@@ -742,8 +748,14 @@ function grantAsItStands(charter: Fields): GrantAsItStands | null {
   };
 }
 
-/** The counterparty's answer carries a statement about `legalBody` whose standing reads active. */
-function readsActive(counterparty: unknown, legalBody: Address): boolean {
+/** The counterparty's answer carries a statement about `legalBody`, for the chain of the agent's
+ *  statement, whose standing reads active. */
+function readsActive(counterparty: unknown, legalBody: Address, chainId: bigint | null): boolean {
   const m = field(field(counterparty, "statement"), "message");
-  return sameAddress(field(m, "legalBody"), legalBody) && field(m, "standing") === "active";
+  return (
+    chainId !== null &&
+    field(m, "chainId") === chainId.toString() &&
+    sameAddress(field(m, "legalBody"), legalBody) &&
+    field(m, "standing") === "active"
+  );
 }
