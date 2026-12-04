@@ -12,7 +12,7 @@
   "scripts": {
     "gen:abis": "tsx scripts/gen-abis.mts",
     "cli": "tsx src/cli/index.ts",
-    "test": "vitest run",
+    "test": "vitest run --project unit && vitest run --project chain --no-file-parallelism",
     "test:watch": "vitest",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
