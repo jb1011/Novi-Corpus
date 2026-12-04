@@ -5,6 +5,10 @@ with a provider before the act, and again on a schedule. Each answer is one row 
 `screenings` table: a verdict (`clear` or `hit`) or an operator's decision on a hit (`cleared` or
 `confirmed`). Rows are never changed or deleted.
 
+For a company name's hit, the name that was checked is kept beside the rows, sealed under the
+box's PII key (`FORMATION_PII_KEY`), in `screening_names`. It is erased when the hit is decided,
+cleared or confirmed, and after 30 days if nobody decided it. `screening:show` is the only reader.
+
 A **hit** is a possible match: the provider found an entry close to the subject. A hit that no
 operator has decided **holds the account**: the doors refuse its next act until an operator
 clears or confirms it. The hits that hold are **the hold queue**.
@@ -105,8 +109,8 @@ minute before trying again.
 `under_review` or `not_served`.
 
 A held customer reads that there is nothing they need to do for now, so **you write first**:
-when you need something from them (the company name they tried, section 4, step 2), write to them
-the same day the hit appears. When a customer writes to `support@novicorpus.com` about one of
+when you need something from them (the company name they tried, when `screening:show` cannot print
+it: section 4, step 2, second case), write to them the same day the hit appears. When a customer writes to `support@novicorpus.com` about one of
 these answers: look the account up (`screening:list --tenant <tenantId>`), answer in the words of
 the answer they got, and never name the provider, an entry or a list. A new fact they send
 (another country of incorporation, a date) is a reason to look at the hit again (section 4).
@@ -137,12 +141,21 @@ npm run cli -- screening:list --open
 **`screening:show <screeningId>`**: one row with the account (`tenantId`), the `subject`, the
 provider and its scope (dataset, algorithm, threshold), `matches` (each entry id and its score),
 `partial`, and every decision on it. The subject is the address for a wallet; for a company name,
-`{ companyId, name }` of the account's company that holds the name now, or null when none does
-(usually the door refused the act before the name was stored, less often the names were changed
-since: section 4, step 2); for the Guardian's name, only "the Guardian's name of record" (the name
-is printed by `identity:show <tenantId>`). On a company name's row, `--name "<name>"` adds
-`nameMatches`: `true` when the name typed is the name the row checked, in any case and spacing,
-else `false`. The name typed is never printed back. No ops line.
+`{ companyId, name }`, where `name` is the name the check sent, opened from its sealed copy, and
+`companyId` the account's company that holds that name now, or null (the door refused the act
+before anything was stored); for the Guardian's name, only "the Guardian's name of record" (the
+name is printed by `identity:show <tenantId>`). A company name's row also prints `sealedName`:
+
+- `shown`: `subject.name` is the name the check sent;
+- `none`: no sealed copy (the hit is decided, or carried, or was written before names were kept,
+  or on a box with no PII key); `subject` is then the company's own row, or null;
+- `expired`: the copy is older than 30 days, and is not printed; `subject` as for `none`;
+- `unreadable`: this box does not hold the key that sealed it (section 7); `subject` as for
+  `none`.
+
+`--name "<name>"` is for a company name's row with no readable copy: it adds `nameMatches`, `true`
+when the name typed is the name the row checked, in any case and spacing, else `false`. The name
+typed is never printed back. No ops line.
 
 **A name typed with `--name` stays in the shell's history.** Start the line with a space where the
 shell leaves such lines out of it (`echo $HISTCONTROL` prints `ignorespace` or `ignoreboth`), or
@@ -172,9 +185,14 @@ npm run cli -- screening:confirm 12 --reason-code listed_party \
   --reason "same entry: country, dates and owners agree" --operator martin --yes
 ```
 
+**A decision erases the name kept for the hit**, cleared or confirmed: the dry run prints
+`wouldEraseName`, the written one `nameErased`. Look at the hit with `screening:show` before you
+decide it.
+
 A decision names a hit by its id, so a command run twice, or replayed from the shell history, is
 refused by the row itself: `refusing: hit 12 is already cleared`. The opposite decision may follow
-to correct a mistake, with its own reason: the latest decision of a hit stands. A carried hit, a
+to correct a mistake, with its own reason: the latest decision of a hit stands. By then the name
+is erased, so a correction of a company name's hit goes through section 4, step 2, second case. A carried hit, a
 clear row and an identity check's row are refused (the last is decided with `identity:accept` or
 `identity:refuse`, `guardian-identity.md` section 3).
 
@@ -201,11 +219,13 @@ re-check, or after the customer sent a new fact.
 ## 4. Looking at a possible match
 
 1. Run `screening:show <screeningId>`. Note the kind, the subject and the entries.
-2. **A company name's hit with `subject: null`**: no company of the account holds the name.
-   Usually the door refused the act before the name was stored (every door checks the names
-   before it writes anything); less often the names were changed since. You cannot compare it
-   without the name, and the customer was told there is nothing they need to do, so **write to
-   them first, the same day**:
+2. **A company name's hit**, the usual case: `subject.name` is the name the check sent. Compare it
+   with the entries (steps 3 to 5) and decide: you do not need the customer.
+
+   **A company name's hit with `subject: null`** (`sealedName` is `none`, `expired` or
+   `unreadable`, and no company of the account holds the name): then, and only then, the customer
+   is the source. You cannot compare it without the name, and the customer was told there is
+   nothing they need to do, so **write to them first, the same day**:
    - find a contact from the account (`tenantId`, as `screening:show` prints it). A formed
      company's party holds an email and a phone:
 
@@ -304,11 +324,14 @@ needs a new order; the Guardian checks their identity again).
 | `screening_decided` | info | `screeningId`, `decision`, `reasonCode`, `operator` | An operator's decision was written. The record; nothing to do. |
 | `screening_run` | info | `kind`, `screened`, `hits`, `errors`, `operator`, `operatorOsUser`; or `kind`, `failed: true`, `operator`, `operatorOsUser` | An operator ran `screening:run --yes`: who checked by hand, and what came of it. Nothing to do. `failed: true`: a write failed during the run and some verdicts may be written: find the cause in the journal and run it again. |
 | `identity_screen_not_recorded` | warn | `sessionId` | An identity check completed, but the row recording its screen was not written (the database refused the write). The check stands, and the identity record holds the screen's result. Nothing to do; several in a row mean the database is in trouble. |
+| `screening_name_not_kept` | warn | `screeningId`, `kind`, `moment` | A company name's hit was written and holds, but its name could not be sealed. `screening:show` prints `sealedName: "none"`: follow section 4, step 2, second case. Several in a row: check the PII key's settings (section 7). |
+| `screening_names_expired` | info | `count` | The hourly run erased that many sealed names older than 30 days. Each belonged to a hit nobody decided in that time: run `screening:list --open` and decide what is there. |
 | `formation_waits_review` | warn | `companyId` | A paid formed company's filing waits because its account has an open hold. Nothing was sent to the formation provider. Decide the account's hit (`screening:list --open`): once it is cleared, the filing goes on by itself. After a confirmation it keeps waiting (section 5 says what to do with the payment). |
 
 The boot line `screening_configured` says what the box checks: `enforce`, `names` and `wallets`
-(the providers, or null), `nameRecheckDays`, `walletRecheckDays`, `graceDays` (6). On production
-`enforce` is `true`.
+(the providers, or null), `nameRecheckDays`, `walletRecheckDays`, `graceDays` (6), and
+`keepsNames`: `true` when the box checks and holds a PII key. On production `enforce` and
+`keepsNames` are `true`.
 
 ## 7. The settings
 
@@ -325,6 +348,11 @@ production, with `OPENSANCTIONS_DATASET` and `OPENSANCTIONS_THRESHOLD` (`guardia
 `SCREENING_BLOCKED_COUNTRIES` (default `CUB,IRN,PRK`) is the country rule of the formation party
 doors on production (section 2), and the document countries the identity check never passes
 without review.
+
+**The key of the sealed names.** The names of section 3 are sealed under `FORMATION_PII_KEY`,
+which a production box always holds. After a rotation, keep `FORMATION_PII_KEY_PREVIOUS` set for
+30 days, or until every company name's hit written before the rotation is decided: without it
+those names read `unreadable`. A sandbox box with no PII key keeps no name.
 
 Production is `ARC_NETWORK=mainnet`, or `DOOLA_ENVIRONMENT=production` on any network with
 `DOOLA_API_KEY` and `DOOLA_WEBHOOK_SECRET` both set (without those two the doola pin does not
@@ -345,3 +373,6 @@ On a sandbox box, `SCREENING_ON_SANDBOX=true` turns on the test screeners. They 
 - an address ending in `0000dead` is a hit with no entry id: the account is held.
 
 `screening:clear <screeningId> --reason-code test_subject` lifts the hold, as on production.
+
+A local box usually has no PII key: the hit holds all the same, and `screening:show` prints
+`sealedName: "none"`.

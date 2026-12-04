@@ -8,7 +8,8 @@
  *     production here too;
  *  3. the ages: each kind's re-check period, and its max age (the period plus six days), finite
  *     and positive whatever the provider;
- *  4. the boot line: who screens, the periods in force, never a key.
+ *  4. the boot line: who screens, the periods in force, whether a name is kept, never a key;
+ *  5. the PII keyring the deps carry, which seals the name a company-name hit checked.
  *
  * The database is real (in memory). Nothing here calls a provider: a fetch that answers is faked.
  * Every key is a placeholder, never one a provider issued.
@@ -29,6 +30,7 @@ import {
   screeningBootLine,
   screeningWiringOf,
 } from "../../src/screening/wiring";
+import { TEST_PII_RING } from "../helpers/customerCompanyFixtures";
 import { SCREENING_PRODUCTION_ENV } from "../helpers/prodEnv";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -295,6 +297,7 @@ describe("the boot line", () => {
       nameRecheckDays: 30,
       walletRecheckDays: 30,
       graceDays: 6,
+      keepsNames: true,
     });
     expect(JSON.stringify(line)).not.toContain(TRM_KEY);
     expect(JSON.stringify(line)).not.toContain(SCREENING_PRODUCTION_ENV.OPENSANCTIONS_API_KEY);
@@ -309,6 +312,7 @@ describe("the boot line", () => {
       nameRecheckDays: 30,
       walletRecheckDays: 1,
       graceDays: 6,
+      keepsNames: true,
     });
   });
 
@@ -320,11 +324,36 @@ describe("the boot line", () => {
       nameRecheckDays: 30,
       walletRecheckDays: 1,
       graceDays: 6,
+      keepsNames: false,
     });
     expect(screeningBootLine(loadConfig({ ...BASE, SCREENING_ON_SANDBOX: "true" }))).toMatchObject({
       enforce: true,
       names: "sandbox",
       wallets: "sandbox",
     });
+  });
+
+  test("the deps carry the config's keyring, and the boot line says whether names are kept", () => {
+    const mainnet = loadConfig(MAINNET);
+    expect(mainnet.pii).toBeDefined();
+    expect(screeningWiringOf(mainnet, db).pii).toBe(mainnet.pii);
+    expect(screeningBootLine(mainnet).keepsNames).toBe(true);
+
+    const base = loadConfig(BASE);
+    expect(screeningWiringOf(base, db).pii).toBeUndefined();
+    expect(screeningBootLine(base).keepsNames).toBe(false);
+
+    const switchedOn = {
+      ...loadConfig({ ...BASE, SCREENING_ON_SANDBOX: "true" }),
+      pii: TEST_PII_RING,
+    };
+    expect(screeningWiringOf(switchedOn, db).pii).toBe(TEST_PII_RING);
+    expect(screeningBootLine(switchedOn).keepsNames).toBe(true);
+    // A key on a box that checks nothing keeps nothing: no hit is written there.
+    expect(screeningBootLine({ ...base, pii: TEST_PII_RING }).keepsNames).toBe(false);
+    // The switch on with no key: the hits hold, and no name is kept.
+    expect(
+      screeningBootLine(loadConfig({ ...BASE, SCREENING_ON_SANDBOX: "true" })).keepsNames,
+    ).toBe(false);
   });
 });

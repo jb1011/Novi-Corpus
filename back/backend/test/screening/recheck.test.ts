@@ -43,6 +43,7 @@ import {
   SCREENER_RESULT_LIMIT,
   type WalletScreener,
 } from "../../src/screening/screeners";
+import { sealCheckedName } from "../../src/screening/sealedName";
 import { type Subject, subjectKey } from "../../src/screening/subjects";
 import type { ScreeningDeps } from "../../src/screening/wiring";
 import {
@@ -50,6 +51,7 @@ import {
   ANVIL_ACCOUNT_3,
   CHAIN_ID,
   FACTORY,
+  TEST_PII_RING,
   identityOver,
   recordIdentity,
 } from "../helpers/customerCompanyFixtures";
@@ -734,6 +736,77 @@ describe("recheckScreenings", () => {
       result: "clear",
     });
     expect(JSON.stringify(written())).not.toContain("Ada");
+  });
+});
+
+// ── The sealed names ─────────────────────────────────────────────────────────────────────────
+
+describe("the sealed names", () => {
+  /** A company name's hit of the account T at `at`, with its name sealed. */
+  const sealedHit = (name: string, at: number) =>
+    deps.screening.repo.appendScreened({
+      tenantId: T,
+      kind: "company_name",
+      key: subjectKey(companyName(name)),
+      moment: "door",
+      provider: "opensanctions",
+      providerScope: SCOPE,
+      result: "hit",
+      matches: [{ id: "NK-1", score: 0.9 }],
+      partial: false,
+      environment: "production",
+      at,
+      sealedName: sealCheckedName(TEST_PII_RING, T, companyName(name)),
+    });
+
+  test("a run erases the sealed names older than thirty days and says how many", async () => {
+    const old = sealedHit(COMPANY_NAME, NOW - 31 * DAY);
+    const young = sealedHit(COMPANY_NAME_B, NOW - DAY);
+    expect(deps.screening.repo.sealedNameOf(old.screeningId)).toBeDefined();
+
+    await recheckScreenings(deps, NOW);
+
+    expect(deps.screening.repo.sealedNameOf(old.screeningId)).toBeUndefined();
+    expect(deps.screening.repo.sealedNameOf(young.screeningId)).toBeDefined();
+    expect(opsLines("screening_names_expired")).toEqual([
+      { opslog: "screening_names_expired", at: expect.any(String), count: 1 },
+    ]);
+    // The hit itself is left as it was, and still holds.
+    expect(deps.screening.repo.find(old.screeningId)).toEqual(old);
+    expect(deps.screening.repo.tenantHold(T)).toBe("under_review");
+  });
+
+  test("a run with nothing to erase writes no such line", async () => {
+    sealedHit(COMPANY_NAME, NOW - DAY);
+    await recheckScreenings(deps, NOW);
+    expect(opsLines("screening_names_expired")).toEqual([]);
+  });
+
+  test("checks that enforce nothing erase nothing; an erasure that fails is left to the next run", async () => {
+    const old = sealedHit(COMPANY_NAME, NOW - 31 * DAY);
+    await recheckScreenings({ ...deps, screening: { ...deps.screening, enforce: false } }, NOW);
+    expect(deps.screening.repo.sealedNameOf(old.screeningId)).toBeDefined();
+
+    const failing = Object.create(deps.screening.repo, {
+      eraseSealedNamesBefore: {
+        value: () => {
+          throw new Error("database is locked");
+        },
+      },
+    }) as SqliteScreeningRepository;
+    company(T, COMPANY_NAME_B);
+    const run = await recheckScreenings(
+      { ...deps, screening: { ...deps.screening, repo: failing } },
+      NOW,
+    );
+    // The run went on: the subjects in use were checked.
+    expect(run).toMatchObject({ subjects: 2, screened: 2 });
+    expect(deps.screening.repo.sealedNameOf(old.screeningId)).toBeDefined();
+    expect(opsLines("screening_names_expired")).toEqual([]);
+    expect(JSON.stringify(written())).not.toContain("locked");
+
+    await recheckScreenings(deps, NOW + HOUR);
+    expect(deps.screening.repo.sealedNameOf(old.screeningId)).toBeUndefined();
   });
 });
 

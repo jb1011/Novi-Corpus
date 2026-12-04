@@ -13,6 +13,7 @@ import type {
 } from "../persistence/legalBodyRepository";
 import type { SubjectRef } from "../persistence/screeningRepository";
 import { ensureScreened } from "./screen";
+import { SEALED_NAME_MAX_MS } from "./sealedName";
 import { type Subject, namesOfCompany, periodOf, subjectKey } from "./subjects";
 import type { ScreeningDeps } from "./wiring";
 
@@ -41,6 +42,10 @@ import type { ScreeningDeps } from "./wiring";
  *   (`unread`), one CRITICAL line, `screening_stale`, with the counts only: a subject the run
  *   could not read is a subject nobody checks. A run the stop signal ended counts nothing stale
  *   and writes no such line: what it did not send is not late.
+ * - First of all, a run erases the sealed names of company-name hits older than
+ *   `SEALED_NAME_MAX_DAYS` (a hit nobody decided in that time), with one count-only line,
+ *   `screening_names_expired`. An erasure that fails is left to the next run: `screening:show`
+ *   never prints a copy that old anyway.
  *
  * One clock for a run: the scheduler's, which the subjects are selected by and their verdicts
  * written at. An ops line here carries counts only, never a name, an address or the account.
@@ -267,6 +272,13 @@ export async function recheckScreenings(
   // The run's one clock: the checks write their verdicts at it.
   const screening: ScreeningDeps = { ...deps.screening, now: () => nowMs };
   const { repo } = screening;
+
+  try {
+    const erased = repo.eraseSealedNamesBefore(nowMs - SEALED_NAME_MAX_MS);
+    if (erased > 0) opsLog("screening_names_expired", { count: erased });
+  } catch {
+    // Left to the next run; nothing of the error is kept.
+  }
 
   const inUse: InUse[] = [];
   for (const tenantId of repo.tenants(screening.environment)) {

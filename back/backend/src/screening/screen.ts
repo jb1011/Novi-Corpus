@@ -10,6 +10,7 @@ import type {
   TenantHold,
 } from "../persistence/screeningRepository";
 import type { MatchOutcome } from "./openSanctionsMatch";
+import { sealCheckedName } from "./sealedName";
 import { type Subject, periodOf, subjectKey } from "./subjects";
 import type { ScreeningDeps } from "./wiring";
 
@@ -21,7 +22,10 @@ import type { ScreeningDeps } from "./wiring";
  *   moment; nor while its latest verdict is younger than the moment's freshness: a day at a door
  *   (`DOOR_FRESH_MS`), the kind's re-check period at a re-check, never at an operator's check. An
  *   answer that is not a verdict (the provider down, a key refused, a screener missing or one that
- *   throws) is counted as an error and writes no row: it is never read as clear.
+ *   throws) is counted as an error and writes no row: it is never read as clear. A company name's
+ *   hit keeps the name it checked, sealed under the deps' PII keyring (`sealedName.ts`); a name
+ *   that cannot be sealed never stops the hit from being written, and with a keyring set one
+ *   `screening_name_not_kept` warning says so.
  * - `assertScreeningClear` is the synchronous gate a door calls before it writes anything. On a
  *   sandbox that does not enforce it returns at once. Otherwise: an account with a confirmed match
  *   is not served (403), one with an undecided match is under review (409), and a subject with no
@@ -165,6 +169,9 @@ async function checkOne(
   const { verdict, matches } = answer.outcome;
   if (verdict !== "clear" && verdict !== "hit") return "error";
   const hit = verdict === "hit";
+  // Sealed before the append, so the repository never sees a key: undefined, never a throw, for
+  // any subject but a company name, without a keyring, or for a name that cannot be sealed.
+  const sealedName = hit ? sealCheckedName(deps.pii, tenantId, subject) : undefined;
   const row = deps.repo.appendScreened({
     tenantId,
     kind: subject.kind,
@@ -178,6 +185,7 @@ async function checkOne(
     partial: hit && answer.outcome.partial !== false,
     environment: deps.environment,
     at: nowOf(deps),
+    ...(sealedName === undefined ? {} : { sealedName }),
   });
   if (!hit) return "clear";
   if (row.carriedFrom !== null) return "carried";
@@ -188,6 +196,14 @@ async function checkOne(
     kind: row.kind,
     moment,
   });
+  // The hit holds all the same; only the name `screening:show` would print is missing.
+  if (deps.pii !== undefined && subject.kind === "company_name" && sealedName === undefined)
+    opsLog("screening_name_not_kept", {
+      level: "warn",
+      screeningId: row.screeningId,
+      kind: row.kind,
+      moment,
+    });
   return "hit";
 }
 

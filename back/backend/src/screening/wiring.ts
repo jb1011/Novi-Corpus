@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { type Config, screeningEnvironmentOf } from "../config/env";
+import type { PiiKeyring } from "../formation/pii";
 import {
   type ScreeningProvider,
   type ScreeningRepository,
@@ -29,8 +30,11 @@ import {
  * - The ages come from the validated whole-day periods only: each kind's re-check period, and its
  *   max age, the period plus `SCREENING_GRACE_DAYS`. A clear verdict older than its max age reads
  *   pending, so an age that is not a positive number would hold every door: refused here.
+ * - The deps carry the config's PII keyring (`cfg.pii`), which seals the name a company-name hit
+ *   checked (`sealedName.ts`). Without one, a hit holds all the same and no name is kept.
  *
- * Nothing here reveals a key: the clients hold the config's wrappers.
+ * Nothing here reveals a key: the clients hold the config's wrappers, and the boot line says only
+ * whether names are kept.
  */
 
 /** Days a clear verdict stays good after its re-check period. A constant, not a setting. */
@@ -53,9 +57,11 @@ export interface ScreeningDeps {
   /** Each kind's max age of a clear verdict, in ms: its period plus `SCREENING_GRACE_DAYS`. */
   maxAgeMs: { name: number; wallet: number };
   now?: () => number;
+  /** The keyring a company-name hit's name is sealed under. Absent: no name is kept. */
+  pii?: PiiKeyring;
 }
 
-type ScreeningConfig = Pick<Config, "arcNetwork" | "doola" | "screening" | "doorScreening">;
+type ScreeningConfig = Pick<Config, "arcNetwork" | "doola" | "screening" | "doorScreening" | "pii">;
 
 /** What a config asks for, before anything is built: shared by the wiring and its boot line. */
 interface ScreeningPlan {
@@ -126,6 +132,7 @@ export function screeningWiringOf(cfg: ScreeningConfig, db: Database.Database): 
       name: (plan.nameRecheckDays + SCREENING_GRACE_DAYS) * DAY_MS,
       wallet: (plan.walletRecheckDays + SCREENING_GRACE_DAYS) * DAY_MS,
     },
+    pii: cfg.pii,
   };
   if (plan.names === "sandbox") return { ...deps, ...sandboxScreeners() };
   const openSanctions = plan.openSanctions;
@@ -151,7 +158,9 @@ export function screeningWiringOf(cfg: ScreeningConfig, db: Database.Database): 
 
 /**
  * The boot line, `screening_configured`: whether the doors enforce, who checks the names and the
- * wallets (null: nobody), the periods in force and the grace. Never a key.
+ * wallets (null: nobody), the periods in force, the grace, and `keepsNames`: whether a company-name
+ * hit keeps the name it checked, sealed (the checks enforce and the box holds a PII key). Never a
+ * key.
  */
 export function screeningBootLine(cfg: ScreeningConfig): Record<string, unknown> {
   const plan = planOf(cfg);
@@ -162,5 +171,6 @@ export function screeningBootLine(cfg: ScreeningConfig): Record<string, unknown>
     nameRecheckDays: plan.nameRecheckDays,
     walletRecheckDays: plan.walletRecheckDays,
     graceDays: SCREENING_GRACE_DAYS,
+    keepsNames: plan.enforce && cfg.pii !== undefined,
   };
 }

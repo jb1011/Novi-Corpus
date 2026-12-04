@@ -28,6 +28,7 @@ import {
   showScreening,
 } from "../../src/cli/screening";
 import { type Config, loadConfig } from "../../src/config/env";
+import { parsePiiKey } from "../../src/formation/pii";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
 import {
@@ -35,11 +36,13 @@ import {
   SqliteScreeningRepository,
 } from "../../src/persistence/screeningRepository";
 import type { MatchOutcome } from "../../src/screening/openSanctionsMatch";
+import { sealCheckedName } from "../../src/screening/sealedName";
 import { subjectKey } from "../../src/screening/subjects";
 import type { ScreeningDeps } from "../../src/screening/wiring";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
+  TEST_PII_RING,
   recordIdentity,
 } from "../helpers/customerCompanyFixtures";
 import {
@@ -82,6 +85,9 @@ beforeEach(() => {
     "TRM_API_KEY",
     "SCREENING_NAME_RECHECK_DAYS",
     "SCREENING_WALLET_RECHECK_DAYS",
+    // No PII key unless a test hands one: the box of `config()` cannot open a sealed name.
+    "FORMATION_PII_KEY",
+    "FORMATION_PII_KEY_PREVIOUS",
   ])
     Reflect.deleteProperty(process.env, name);
   // The test screeners, which call nobody: the sandbox's switch.
@@ -105,6 +111,8 @@ afterEach(() => {
 // ── Fixtures ──────────────────────────────────────────────────────────────────────────────────
 
 const config = (): Config => loadConfig();
+/** The same box, holding the PII key the names are sealed under. */
+const withKey = (): Config => ({ ...config(), pii: TEST_PII_RING });
 
 const isOpsLine = (line: string): boolean => {
   try {
@@ -141,6 +149,18 @@ function screened(over: Partial<NewScreened> = {}) {
     ...over,
   });
 }
+
+/** A company name no company of the account holds: the door refused the act before storing it. */
+const UNHELD = "Northwind Example Trading LLC";
+
+/** A possible match on a company name, with the name it checked sealed as a door seals it. */
+const sealedHit = (name: string, over: Partial<NewScreened> = {}) =>
+  screened({
+    kind: "company_name",
+    key: nameKey(name),
+    sealedName: sealCheckedName(TEST_PII_RING, T, { kind: "company_name", name }),
+    ...over,
+  });
 
 const CLEAR_OPTS = {
   reasonCode: "not_the_listed_party",
@@ -319,6 +339,7 @@ describe("screening:show", () => {
         { id: "NK-example-2", score: 0.84 },
       ],
       decisions: [],
+      sealedName: "none",
     });
     expect(opsSince(from)).toEqual([]);
   });
@@ -452,6 +473,7 @@ describe("screening:clear and screening:confirm", () => {
         reason: CLEAR_OPTS.reason,
         operator: "martin",
       },
+      wouldEraseName: false,
     });
     expect(repo.latestDecision(hit.screeningId)).toBeUndefined();
     expect(repo.tenantHold(T)).toBe("under_review");
@@ -490,6 +512,7 @@ describe("screening:clear and screening:confirm", () => {
       recorded: true,
       decision: { decides: id, result: "cleared", operator: "martin" },
       hold: "none",
+      nameErased: false,
     });
     expect(out).not.toHaveProperty("next");
   });
@@ -771,6 +794,176 @@ describe("screening:run", () => {
       runScreening(db, config(), { tenant: T, wallet: WALLET, operator: "martin", yes: true }),
     ).rejects.toThrow(/^refusing: this deployment checks nothing$/);
     expect(repo.list({ limit: 10 })).toEqual([]);
+  });
+});
+
+// ── The name a company-name hit checked, sealed ───────────────────────────────────────────────
+
+describe("the sealed name on screening:show, clear and confirm", () => {
+  test("show prints the name a door checked when no company holds it, and writes no ops line", () => {
+    const hit = sealedHit(UNHELD);
+    const from = printed.length;
+
+    const out = showScreening(db, withKey(), hit.screeningId);
+
+    expect(out.subject).toEqual({ companyId: null, name: UNHELD });
+    expect(out.sealedName).toBe("shown");
+    expect(opsSince(from)).toEqual([]);
+    expect(printed.slice(from).join("\n").toLowerCase()).not.toContain("northwind");
+  });
+
+  test("show names the company too when one holds the name", () => {
+    const companyId = customerCompany(s, T, { companyName: COMPANY_NAME });
+    const hit = sealedHit(COMPANY_NAME);
+    const out = showScreening(db, withKey(), hit.screeningId);
+    expect(out.subject).toEqual({ companyId, name: COMPANY_NAME });
+    expect(out.sealedName).toBe("shown");
+  });
+
+  test("with no sealed copy show reads as before, and says none", () => {
+    const companyId = customerCompany(s, T, { companyName: COMPANY_NAME });
+    const held = screened({ kind: "company_name", key: nameKey(COMPANY_NAME) });
+    const unheld = screened({ kind: "company_name", key: nameKey(UNHELD) });
+    for (const cfg of [withKey(), config()]) {
+      const heldOut = showScreening(db, cfg, held.screeningId);
+      expect(heldOut.subject).toEqual({ companyId, name: COMPANY_NAME });
+      expect(heldOut.sealedName).toBe("none");
+      const unheldOut = showScreening(db, cfg, unheld.screeningId);
+      expect(unheldOut.subject).toBeNull();
+      expect(unheldOut.sealedName).toBe("none");
+    }
+  });
+
+  test("a decision erases the name: show prints it no more, and --name still answers", () => {
+    const hit = sealedHit(UNHELD);
+    const out = decideScreening(db, withKey(), "cleared", hit.screeningId, {
+      ...CLEAR_OPTS,
+      yes: true,
+    });
+    expect(out.nameErased).toBe(true);
+    const shown = showScreening(db, withKey(), hit.screeningId);
+    expect(shown.subject).toBeNull();
+    expect(shown.sealedName).toBe("none");
+    expect(showScreening(db, withKey(), hit.screeningId, { name: UNHELD }).nameMatches).toBe(true);
+
+    const second = sealedHit("Eastwind Example Trading LLC");
+    const confirmed = decideScreening(db, withKey(), "confirmed", second.screeningId, {
+      ...CONFIRM_OPTS,
+      yes: true,
+    });
+    expect(confirmed.nameErased).toBe(true);
+    expect(showScreening(db, withKey(), second.screeningId).subject).toBeNull();
+    expect(repo.sealedNameOf(second.screeningId)).toBeUndefined();
+
+    const walletHit = screened();
+    expect(
+      decideScreening(db, withKey(), "cleared", walletHit.screeningId, {
+        ...CLEAR_OPTS,
+        yes: true,
+      }).nameErased,
+    ).toBe(false);
+    // The decision's line names no name.
+    expect(printed.join("\n").toLowerCase()).not.toContain("eastwind");
+  });
+
+  test("clear without --yes erases nothing and says it would", () => {
+    const hit = sealedHit(UNHELD);
+    const dry = decideScreening(db, withKey(), "cleared", hit.screeningId, { ...CLEAR_OPTS });
+    expect(dry).toMatchObject({ recorded: false, wouldEraseName: true });
+    const out = showScreening(db, withKey(), hit.screeningId);
+    expect(out.subject).toEqual({ companyId: null, name: UNHELD });
+    expect(out.sealedName).toBe("shown");
+    expect(
+      decideScreening(db, withKey(), "confirmed", hit.screeningId, { ...CONFIRM_OPTS })
+        .wouldEraseName,
+    ).toBe(true);
+    expect(repo.sealedNameOf(hit.screeningId)).toBeDefined();
+  });
+
+  test("on a box without the key show says unreadable, falls back, and does not throw", () => {
+    const hit = sealedHit(UNHELD);
+    const out = showScreening(db, config(), hit.screeningId);
+    expect(out.sealedName).toBe("unreadable");
+    expect(out.subject).toBeNull();
+    const otherKey: Config = {
+      ...config(),
+      pii: { current: parsePiiKey(Buffer.alloc(32, 9).toString("base64"), "FORMATION_PII_KEY") },
+    };
+    expect(showScreening(db, otherKey, hit.screeningId)).toMatchObject({
+      sealedName: "unreadable",
+      subject: null,
+    });
+
+    const companyId = customerCompany(s, T, { companyName: COMPANY_NAME });
+    const held = sealedHit(COMPANY_NAME);
+    const heldOut = showScreening(db, config(), held.screeningId);
+    expect(heldOut.sealedName).toBe("unreadable");
+    expect(heldOut.subject).toEqual({ companyId, name: COMPANY_NAME });
+  });
+
+  test("a sealed copy older than thirty days is not printed", () => {
+    const hit = sealedHit(UNHELD, { at: Date.now() - 31 * DAY });
+    const out = showScreening(db, withKey(), hit.screeningId);
+    expect(out.sealedName).toBe("expired");
+    expect(out.subject).toBeNull();
+    // Younger than the limit, it is.
+    const young = sealedHit("Eastwind Example Trading LLC", { at: Date.now() - 29 * DAY });
+    expect(showScreening(db, withKey(), young.screeningId).sealedName).toBe("shown");
+  });
+
+  test("a sealed copy moved under another hit is not printed", () => {
+    const a = sealedHit(UNHELD);
+    const b = screened({ kind: "company_name", key: nameKey("Southwind Example Trading LLC") });
+    const copy = repo.sealedNameOf(a.screeningId);
+    if (copy === undefined) throw new Error("no sealed copy");
+    db.prepare(
+      `INSERT INTO screening_names (screening_id, ciphertext, iv, key_id, sealed_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    ).run(b.screeningId, copy.sealed.ciphertext, copy.sealed.iv, copy.sealed.keyId, copy.sealedAt);
+
+    const out = showScreening(db, withKey(), b.screeningId);
+
+    expect(out.sealedName).toBe("unreadable");
+    expect(out.subject).toBeNull();
+  });
+
+  test("the list never holds the name, and a wallet's or a person's row has no sealedName", () => {
+    sealedHit(UNHELD);
+    expect(JSON.stringify(listScreenings(db, withKey(), {})).toLowerCase()).not.toContain(
+      "northwind",
+    );
+    expect(
+      JSON.stringify(listScreenings(db, withKey(), { open: true })).toLowerCase(),
+    ).not.toContain("northwind");
+    const wallet = screened();
+    const person = screened({ kind: "person", key: "guardian", moment: "recheck", matches: [] });
+    expect(showScreening(db, withKey(), wallet.screeningId)).not.toHaveProperty("sealedName");
+    expect(showScreening(db, withKey(), person.screeningId)).not.toHaveProperty("sealedName");
+  });
+
+  test("a check run by hand that hits keeps the name", async () => {
+    const companyName = "Reviewtest Holdings LLC";
+    const companyId = customerCompany(s, T, { companyName });
+    const from = printed.length;
+
+    await runScreening(db, withKey(), {
+      tenant: T,
+      company: companyId,
+      operator: "martin",
+      yes: true,
+    });
+
+    const open = repo.listOpen();
+    expect(open).toHaveLength(1);
+    const hit = open[0] as (typeof open)[number];
+    expect(repo.sealedNameOf(hit.screeningId)).toBeDefined();
+    const run = opsSince(from).filter((l) => l.opslog === "screening_run");
+    expect(run).toHaveLength(1);
+    expect(JSON.stringify(opsSince(from)).toLowerCase()).not.toContain("reviewtest");
+    expect(showScreening(db, withKey(), hit.screeningId)).toMatchObject({
+      sealedName: "shown",
+      subject: { companyId, name: companyName },
+    });
   });
 });
 

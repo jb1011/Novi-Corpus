@@ -18,6 +18,7 @@ import {
   type SubjectState,
 } from "../persistence/screeningRepository";
 import { ensureScreened } from "../screening/screen";
+import { SEALED_NAME_MAX_MS, openCheckedName } from "../screening/sealedName";
 import {
   type Subject,
   canonicalName,
@@ -51,23 +52,27 @@ import {
  *
  * - `screening:list` prints ids, kinds, moments, results, dates and decisions: never a name, an
  *   address, a key or the account. `screening:show` is the only command that prints a subject (a
- *   wallet's address, or a company's name as the company's row holds it; for the Guardian's name,
- *   only where to read it), and neither writes an ops line. On a company name's row whose name no
- *   company holds (the door refused the act before storing it), `--name` says whether the name the
+ *   wallet's address; for a company name, the name the check sent, opened from the copy sealed
+ *   for an undecided hit, else the name as the company's row holds it; for the Guardian's name,
+ *   only where to read it), and neither writes an ops line. On a company name's row, `sealedName`
+ *   says where the name came from: `shown`, `none`, `expired` or `unreadable`. On a company name's
+ *   row with no readable copy whose name no company holds, `--name` says whether the name the
  *   customer tried is the one checked, without printing it.
  * - `screening:clear` and `screening:confirm` name a hit by its id, so a stale view or a line
  *   replayed from the shell history is refused by the row itself. Without `--yes` they print what
  *   they would write, refused where the write would be, and write nothing. With it: one decided
  *   row and one `screening_decided` line, which carries ids, the decision, the reason code and the
- *   operator, never a reason's text. A confirmation prints the lines to run for what the account
- *   already holds: nothing is revoked by this command.
+ *   operator, never a reason's text. A decision erases the name kept for its hit: the dry run
+ *   prints `wouldEraseName`, the written one `nameErased`. A confirmation prints the lines to run
+ *   for what the account already holds: nothing is revoked by this command.
  * - `screening:run` checks one wallet or one company's names at the moment `operator`, with the
  *   deployment's screeners: never skipped for age, and never sent while the subject is held.
  *   With `--yes` it writes one `screening_run` line (the kind, the counts, the operator and the
  *   OS user, never the subject or the account), even when a write fails: a hold it raises is
  *   attributed. Without `--yes` it sends nothing and writes nothing.
  *
- * Rows are kept for ever: a reason holds no personal data.
+ * Rows are kept for ever: a reason holds no personal data. A sealed name is not a row: its
+ * hit's decision erases it, and the hourly re-check erases one older than 30 days.
  */
 
 export const CLEAR_REASON_CODES = [
@@ -103,7 +108,7 @@ const BODY_ON_CHAIN: ReadonlySet<BindingState> = new Set([
 const STATE_ORDER: readonly SubjectState[] = ["not_served", "under_review", "pending", "clear"];
 
 function assertTable(db: Database.Database): void {
-  if (!hasTables(db, ["screenings"]))
+  if (!hasTables(db, ["screenings", "screening_names"]))
     refuse(
       "the screenings table is not here yet: start the API of this build once, then check again",
     );
@@ -221,21 +226,55 @@ function companyHolding(
   return null;
 }
 
-function subjectOf(db: Database.Database, row: ScreeningRow, tenantId: string): unknown {
+/** Where a company name's subject came from: its sealed copy, or not, and why. */
+type SealedNameState = "shown" | "none" | "expired" | "unreadable";
+
+/**
+ * A company name's subject. With a sealed copy that opens on this box for this row, within
+ * `SEALED_NAME_MAX_DAYS`: the name the check sent, and the account's company that holds it now, or
+ * null. Otherwise what the company's row holds (`companyHolding`), and the reason in `sealedName`.
+ */
+function companyNameSubjectOf(
+  db: Database.Database,
+  cfg: Pick<Config, "pii">,
+  repo: SqliteScreeningRepository,
+  row: ScreeningRow,
+  tenantId: string,
+): { subject: { companyId: string | null; name: string } | null; sealedName: SealedNameState } {
+  const holding = companyHolding(db, tenantId, row.key);
+  const kept = repo.sealedNameOf(row.screeningId);
+  if (kept === undefined) return { subject: holding, sealedName: "none" };
+  // Written the closed way round: printed only when the age is a finite number within the limit.
+  const age = Date.now() - kept.sealedAt;
+  if (!(Number.isFinite(age) && age <= SEALED_NAME_MAX_MS))
+    return { subject: holding, sealedName: "expired" };
+  const name = openCheckedName(cfg.pii, row, kept.sealed);
+  if (name === undefined) return { subject: holding, sealedName: "unreadable" };
+  return { subject: { companyId: holding?.companyId ?? null, name }, sealedName: "shown" };
+}
+
+/** A row's subject; a company name's with `sealedName`, no other kind's. */
+function subjectOf(
+  db: Database.Database,
+  cfg: Pick<Config, "pii">,
+  repo: SqliteScreeningRepository,
+  row: ScreeningRow,
+  tenantId: string,
+): { subject: unknown; sealedName?: SealedNameState } {
   switch (row.kind) {
     case "wallet":
-      return sourceTenant(row.key);
+      return { subject: sourceTenant(row.key) };
     case "company_name":
-      return companyHolding(db, tenantId, row.key);
+      return companyNameSubjectOf(db, cfg, repo, row, tenantId);
     case "person":
-      return PERSON_SUBJECT;
+      return { subject: PERSON_SUBJECT };
   }
 }
 
 /**
  * Whether a name the operator types is the name a company-name row checked: its key, as the doors
- * write it (canonical form, any case). For a hit no company holds, since the door refused the act
- * before the name was stored: the customer says which name they tried. The name is never echoed.
+ * write it (canonical form, any case). For a hit with no readable sealed copy whose name no
+ * company holds: the customer says which name they tried. The name is never echoed.
  */
 function nameMatchesOf(row: ScreeningRow, name: string): boolean {
   if (row.kind !== "company_name") refuse("--name is taken on a company name's row only");
@@ -245,7 +284,7 @@ function nameMatchesOf(row: ScreeningRow, name: string): boolean {
 
 export function showScreening(
   db: Database.Database,
-  _cfg: Config,
+  cfg: Config,
   id: number,
   opts: { name?: string } = {},
 ): Record<string, unknown> {
@@ -256,10 +295,12 @@ export function showScreening(
   if (row === undefined) refuse(`there is no screening ${screeningId}`);
   const nameMatches = opts.name === undefined ? undefined : nameMatchesOf(row, opts.name);
   const tenantId = sourceTenant(row.tenantId);
+  const { subject, sealedName } = subjectOf(db, cfg, repo, row, tenantId);
   return {
     ...rowOf(repo, row),
     tenantId,
-    subject: subjectOf(db, row, tenantId),
+    subject,
+    ...(sealedName === undefined ? {} : { sealedName }),
     provider: row.provider,
     providerScope: row.providerScope,
     matches: row.matches,
@@ -320,12 +361,14 @@ export function decideScreening(
     at: Date.now(),
   };
   const repo = new SqliteScreeningRepository(db);
+  // Read before the write: the decided row erases the hit's sealed name, in the database.
+  const keepsName = repo.sealedNameOf(screeningId) !== undefined;
 
   if (opts.yes !== true) {
     // Refused wherever the write would be, and nothing written.
     asRefusal(() => repo.previewDecision(row));
     const { at: _at, ...wouldWrite } = row;
-    return { recorded: false, wouldWrite, next: NOTHING_WRITTEN };
+    return { recorded: false, wouldWrite, wouldEraseName: keepsName, next: NOTHING_WRITTEN };
   }
 
   const written = asRefusal(() => repo.appendDecision(row));
@@ -333,6 +376,8 @@ export function decideScreening(
   return {
     recorded: true,
     decision: decisionOf(written),
+    // There was a name, and there is none now.
+    nameErased: keepsName && repo.sealedNameOf(screeningId) === undefined,
     hold: repo.tenantHold(written.tenantId),
     ...(decision === "confirmed" ? { next: revokeLines(db, sourceTenant(written.tenantId)) } : {}),
   };
@@ -464,7 +509,7 @@ export function registerScreeningCommands(program: Command): void {
     .command("screening:show")
     .argument("<screeningId>", "the row, as screening:list prints it")
     .description(
-      "show one row with its subject (the only command that prints a wallet's address or a company's name), the provider, the entries matched and their scores, and the decisions. Writes no ops line",
+      "show one row with its subject (the only command that prints a wallet's address or a company's name; for a company name, the name the check sent, kept sealed until the hit is decided), the provider, the entries matched and their scores, and the decisions. sealedName says where a company name came from: shown, none, expired or unreadable. Writes no ops line",
     )
     .option(
       "--name <text>",
@@ -500,13 +545,13 @@ export function registerScreeningCommands(program: Command): void {
   decision(
     "screening:clear",
     "cleared",
-    "clear a possible match: it is not the listed party, and the hold it puts on the account lifts",
+    "clear a possible match: it is not the listed party, the hold it puts on the account lifts, and the name kept for it is erased",
     CLEAR_REASON_CODES,
   );
   decision(
     "screening:confirm",
     "confirmed",
-    "confirm a possible match: the account is not served from then on, and the lines to revoke what it holds are printed (nothing is revoked by this command)",
+    "confirm a possible match: the account is not served from then on, the name kept for it is erased, and the lines to revoke what it holds are printed (nothing is revoked by this command)",
     CONFIRM_REASON_CODES,
   );
 

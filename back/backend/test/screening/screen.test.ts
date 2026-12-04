@@ -30,6 +30,7 @@ import {
   withScreening,
 } from "../../src/screening/screen";
 import type { NameScreener, WalletScreener } from "../../src/screening/screeners";
+import { openCheckedName } from "../../src/screening/sealedName";
 import {
   type Subject,
   canonicalName,
@@ -39,6 +40,7 @@ import {
   subjectKey,
 } from "../../src/screening/subjects";
 import type { ScreeningDeps } from "../../src/screening/wiring";
+import { TEST_PII_RING } from "../helpers/customerCompanyFixtures";
 
 /** A time, in unix milliseconds. */
 const NOW = 1_795_000_000_000;
@@ -817,5 +819,106 @@ describe("the four sentences", () => {
       status: 409,
       message: FOUR.request_under_review,
     });
+  });
+});
+
+describe("the name a hit checked", () => {
+  const HIT: Answer = { verdict: "hit", matches: [{ id: "NK-1", score: 0.9 }] };
+  /** 301 characters: one more than a sealed name may hold. */
+  const LONG_NAME = `Acme ${"x".repeat(288)} DAO LLC`;
+  const sealedCount = () =>
+    (db.prepare("SELECT COUNT(*) AS n FROM screening_names").get() as { n: number }).n;
+  const notKept = () => opsLines().filter((l) => l.opslog === "screening_name_not_kept");
+  const openHit = (i = 0) => {
+    const hit = deps.repo.listOpen()[i];
+    if (hit === undefined) throw new Error("no open hit");
+    return hit;
+  };
+
+  beforeEach(() => {
+    deps = { ...deps, pii: TEST_PII_RING };
+    fake.names.next = HIT;
+  });
+
+  test("a company name's hit at a door keeps the name sealed, and neither its row nor its ops line holds it", async () => {
+    await ensureScreened(deps, T, [name], "door");
+    const hit = openHit();
+    const kept = deps.repo.sealedNameOf(hit.screeningId);
+    expect(kept?.sealedAt).toBe(NOW);
+    expect(openCheckedName(TEST_PII_RING, hit, kept!.sealed)).toBe(COMPANY_NAME);
+    expect(kept!.sealed.ciphertext.includes(Buffer.from("Acme"))).toBe(false);
+    expect(JSON.stringify(opsLines())).not.toContain("Acme");
+    expect(JSON.stringify(db.prepare("SELECT * FROM screenings").all())).not.toContain("Acme");
+    expect(notKept()).toEqual([]);
+  });
+
+  test("a hit at a re-check and a hit at an operator's check keep the name too", async () => {
+    await ensureScreened(deps, T, [{ kind: "company_name", name: "Acme Two DAO LLC" }], "recheck");
+    await ensureScreened(
+      deps,
+      T,
+      [{ kind: "company_name", name: "Acme Three DAO LLC" }],
+      "operator",
+    );
+    expect([openHit(0).moment, openHit(1).moment]).toEqual(["recheck", "operator"]);
+    expect(deps.repo.sealedNameOf(openHit(0).screeningId)).toBeDefined();
+    expect(deps.repo.sealedNameOf(openHit(1).screeningId)).toBeDefined();
+  });
+
+  test("with no keyring the hit holds all the same, and no name is kept", async () => {
+    const { pii: _pii, ...withoutKey } = deps;
+    deps = withoutKey;
+    await ensureScreened(deps, T, [name], "door");
+    expect(deps.repo.tenantHold(T)).toBe("under_review");
+    expect(sealedCount()).toBe(0);
+    expect(notKept()).toEqual([]);
+  });
+
+  test("a name that cannot be sealed still holds, and one warning line says so with ids only", async () => {
+    expect(LONG_NAME).toHaveLength(301);
+    await ensureScreened(deps, T, [{ kind: "company_name", name: LONG_NAME }], "door");
+    expect(deps.repo.tenantHold(T)).toBe("under_review");
+    expect(sealedCount()).toBe(0);
+    expect(notKept()).toEqual([
+      {
+        opslog: "screening_name_not_kept",
+        at: expect.any(String),
+        level: "warn",
+        screeningId: openHit().screeningId,
+        kind: "company_name",
+        moment: "door",
+      },
+    ]);
+    expect(JSON.stringify(notKept())).not.toContain(LONG_NAME.slice(0, 20));
+  });
+
+  test("a wallet's hit and the Guardian's hit keep nothing", async () => {
+    fake.wallets.next = { verdict: "hit", matches: [{ id: "NK-2", score: 0.9 }] };
+    await ensureScreened(deps, T, [wallet], "door");
+    await ensureScreened(deps, T, [{ kind: "person", name: "Ada Example" }], "recheck");
+    expect(deps.repo.listOpen().map((h) => h.kind)).toEqual(["wallet", "person"]);
+    expect(sealedCount()).toBe(0);
+    expect(notKept()).toEqual([]);
+  });
+
+  test("a cleared name that comes back with the same entries is carried, and no name is kept or needed", async () => {
+    await ensureScreened(deps, T, [name], "door");
+    const hit = openHit();
+    clearHit(hit.screeningId);
+    expect(sealedCount()).toBe(0);
+    clock.now += 31 * DAY;
+    expect(await ensureScreened(deps, T, [name], "recheck")).toEqual({
+      screened: 1,
+      hits: 0,
+      errors: 0,
+    });
+    expect(deps.repo.tenantHold(T)).toBe("none");
+    expect(sealedCount()).toBe(0);
+    expect(
+      opsLines()
+        .filter((l) => l.opslog === "screening_hit")
+        .map((l) => l.screeningId),
+    ).toEqual([hit.screeningId]);
+    expect(notKept()).toEqual([]);
   });
 });
