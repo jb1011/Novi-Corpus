@@ -47,8 +47,8 @@ Code: `back/backend/src/screening/` (the checks, the gate, the wiring),
 
 **The gas seed checks nothing new.** Before it sends, it reads the account's hold, once before its
 chain reads and once as it records the request. A held account is refused with the answers of
-section 2, nothing is recorded, and its one seed is not spent: it can ask again once the hit is
-cleared.
+section 2, nothing is recorded, and its one seed is not spent: it can ask again once every open
+hit of the account is cleared.
 
 **At a door, a verdict more than a day old is asked again.** So every new act is checked that
 day, whatever the re-check period. If the provider does not answer at a door, a subject whose
@@ -164,10 +164,11 @@ before anything was stored); for the Guardian's name, only "the Guardian's name 
 name is printed by `identity:show <tenantId>`). A company name's row also prints `sealedName`:
 
 - `shown`: `subject.name` is the name the check sent;
-- `none`: no sealed copy (the hit is decided, or carried; or it was written before names were
-  kept, or on a box with no PII key, or its name could not be sealed); `subject` is then the
-  company's own row, or null;
-- `expired`: the copy is older than 30 days, and is not printed; `subject` as for `none`;
+- `none`: no sealed copy (the hit is decided, or carried; or the hourly run erased the copy
+  after 30 days; or it was written before names were kept, or on a box with no PII key, or its
+  name could not be sealed); `subject` is then the company's own row, or null;
+- `expired`: the copy is older than 30 days and the hourly run has not erased it yet: it is not
+  printed; `subject` as for `none`;
 - `unreadable`: this box does not hold the key that sealed it (section 7); `subject` as for
   `none`.
 
@@ -187,7 +188,9 @@ npm run cli -- screening:show 12
 ```
 
 **`screening:clear <screeningId>`**: the hit is not the listed party. The hold it puts on the
-account lifts. Reason codes: `not_the_listed_party`, `list_entry_removed`, `test_subject`.
+account lifts. The account is free when the `hold` it prints is `none`: until then another hit of
+the account still holds (section 1). Reason codes: `not_the_listed_party`, `list_entry_removed`,
+`test_subject`.
 
 ```bash
 npm run cli -- screening:clear 12 --reason-code not_the_listed_party \
@@ -233,7 +236,8 @@ npm run cli -- screening:run --tenant 0x<the account> --company <companyId> --op
 ```
 
 Use it after a provider was down, to check one subject at once instead of waiting for the
-re-check, or after the customer sent a new fact.
+re-check. It sends nothing for a subject on hold: a fact the customer sends about a hit goes
+through section 4.
 
 ## 4. Looking at a possible match
 
@@ -291,7 +295,10 @@ re-check, or after the customer sent a new fact.
 
 **Clear** when the entries are someone else: another country, other dates, other people
 (`not_the_listed_party`); when the provider's page shows the entry removed (`list_entry_removed`);
-or when the subject is one of our own test accounts or test names (`test_subject`).
+or when the subject is one of our own test accounts or test names (`test_subject`). A `clear` row
+of the same subject written after the hit is no reason to clear it: at a door, a re-check or a
+check by hand it answers a request sent before the hit, and an identity check's row is a record
+of another search. Decide on the entries.
 
 **Confirm** when the subject is the entry: the name, the country, the dates and the people agree
 (`listed_party`); or when the subject is not itself on the entry but a person or company the
@@ -328,8 +335,9 @@ An empty `next` means the account holds nothing yet: the hold alone stops it.
 do not abandon its filing, on your own: raise it with Martin, with the hit's id only.
 
 A confirmation made by mistake is corrected with `screening:clear` on the same hit. That lifts the
-hold; it does not undo a revocation already run (`company:reinstate` for a company; a legal body
-needs a new order; the Guardian checks their identity again).
+hold, unless another hit of the account is still open (below); it does not undo a revocation
+already run (`company:reinstate` for a company; a legal body needs a new order; the Guardian
+checks their identity again).
 
 **Other open hits of a confirmed account stay on the queue.** The account answers
 `request_not_served` from the confirmation on, and `screening:list --open --tenant <tenantId>`
@@ -356,7 +364,7 @@ operator's terminal only.
 | `screening_name_not_kept` | warn | `screeningId`, `kind`, `moment` | A company name's hit was written and holds, but its name could not be sealed. `screening:show` prints `sealedName: "none"`: follow section 4, step 2, second case. Several in a row: check the PII key's settings (section 7). |
 | `screening_names_expired` | info | `count` | The hourly run erased that many sealed names older than 30 days. Each belonged to a hit nobody decided in that time: run `screening:list --open` and decide what is there. |
 | `screening_names_not_expired` | warn | (none) | The hourly run could not erase the sealed names older than 30 days; it tries again at the next run, and `screening:show` never prints a copy that old. Several in a row: check that the database answers (`screening:list` reads it) and that its disk is not full (`df -h "$DATA_DIR"`). |
-| `formation_waits_review` | warn | `companyId` | A paid formed company's filing waits because its account has an open hold. Nothing was sent to the formation provider. Decide the account's hit (`screening:list --open`): once it is cleared, the filing goes on by itself. After a confirmation it keeps waiting (section 5 says what to do with the payment). |
+| `formation_waits_review` | warn | `companyId` | A paid formed company's filing waits because its account has an open hold. Nothing was sent to the formation provider. Decide the account's open hits (`screening:list --open`): once every one is cleared, the filing goes on by itself. After a confirmation it keeps waiting (section 5 says what to do with the payment). |
 
 The boot line `screening_configured` says what the box checks: `enforce`, `names` and `wallets`
 (the providers, or null), `nameRecheckDays`, `walletRecheckDays`, `graceDays` (6), and
