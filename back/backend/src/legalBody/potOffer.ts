@@ -6,7 +6,7 @@ import { opsLog } from "../observability/opsLog";
  * a check of the seven contracts the pot is built from resolves (`assertPotContracts`). The flag
  * decides both `/config.legalBodies.pot` and whether the pot's note door and the agent's two pot
  * tools answer: they are mounted at boot and answer `pot_not_offered` while it is off. The
- * guardian's read of the body's notes and the off-record door take no flag (Rulings R27 and R15 a):
+ * Guardian's read of the body's notes and the off-record door take no flag (Rulings R27 and R15 a):
  * neither reads a chain, and a pot on the record can always be taken off it.
  *
  * The check never stops the server: it is started, never awaited, so legal bodies, formation and
@@ -25,8 +25,8 @@ import { opsLog } from "../observability/opsLog";
  * nothing else; a CRITICAL one is what the API's forwarder posts to the alert channel:
  *  - `legal_body_pot_off`, `code: "mismatch"` or `"unexpected"`: CRITICAL at each such check;
  *  - `legal_body_pot_off`, `code: "unreadable"`, `consecutive: n` (the failed reads in a row): a
- *    warning, CRITICAL from the `POT_UNREADABLE_CRITICAL_FROM`th; a check that reaches the node,
- *    whatever it finds, starts the count again;
+ *    warning, CRITICAL from the `POT_UNREADABLE_CRITICAL_FROM`th; any other outcome (a mismatch,
+ *    another error, a check that verifies) starts the count again;
  *  - `legal_body_pot_on`, `afterFailures: n` (the failed checks before it): the check resolved.
  *
  * A process told to keep the pot off (`LEGAL_BODY_POT=off`) takes `potGateOff`: no check, never

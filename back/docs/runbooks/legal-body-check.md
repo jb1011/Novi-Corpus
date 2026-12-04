@@ -246,9 +246,10 @@ contract, an address or a hash. The API's forwarder, when it is on, posts the CR
 - `legal_body_pot_off` `{"level":"error","severity":"CRITICAL","code":"mismatch"}`, or `"code":"unexpected"`: at
   every such check, so every ten minutes while it lasts. CRITICAL from the first.
 - `legal_body_pot_off` `{"level":"warn","code":"unreadable","consecutive":<n>}`: at every check that could not read
-  the node, `n` counting them in a row. A warning for the first four; from the fifth in a row, some four minutes
-  after the first, `"level":"error","severity":"CRITICAL"`. Any other outcome, a mismatch or another error
-  included, starts the count again.
+  the node, `n` counting them in a row. A warning for the first four; from the fifth in a row, four minutes or more
+  after the first (a read that fails can take the node's timeout before the minute's wait starts),
+  `"level":"error","severity":"CRITICAL"`. Any other outcome, a mismatch or another error included, starts the count
+  again.
 - `legal_body_pot_off` `{"level":"warn","code":"setting"}`: once at boot, with `LEGAL_BODY_POT=off`. An operator's
   choice, not CRITICAL, so never posted.
 - `legal_body_pot_on` `{"level":"info","afterFailures":<n>}`: a check verified and the pot is offered; `n` is the
@@ -265,18 +266,23 @@ pot line of the journal, `journalctl -u legalbody-api | grep -E 'legal_body_pot_
 says why the pot is off.
 
 **Keeping the pot off.** Set `LEGAL_BODY_POT=off` in the backend's `.env` and restart `legalbody-api` (after a long
-uptime, run `npm run ledger:prefill` first: `controller-monitoring.md`, the deploy order). No check is run and the
-pot is off for the life of the process, whatever the contracts say; the boot writes its line and one `setting`
-warning. `on`, blank or unset is the default; any other value (`OFF`, `false`, `0`) refuses the boot with a line
-that holds `Invalid config: LEGAL_BODY_POT`. The setting is read at boot only: to offer the pot again, set it to
-`on` (or remove it) and restart. Nothing reminds an operator that the setting is `off`: its warning is written once,
-at boot, and never posted, and `/config.legalBodies.pot` reads `false` as it does after a failed check.
+uptime, run `npm run ledger:prefill` first: `controller-monitoring.md`, the deploy order). The setting closes the
+server's own doors to the pot and stops no take on the chain (next paragraph). No check is run and the pot is off for
+the life of the process, whatever the contracts say; the boot writes its line and one `setting` warning. `on`, blank
+or unset is the default; any other value (`OFF`, `false`, `0`) refuses the boot with a line that holds
+`Invalid config: LEGAL_BODY_POT`. The setting is read at boot only: to offer the pot again, set it to `on` (or remove
+it) and restart. Nothing reminds an operator that the setting is `off`: its warning is written once, at boot, and
+never posted, and `/config.legalBodies.pot` reads `false` as it does after a failed check.
 
 While the pot is off, after a failed check or by the setting: `/config.legalBodies.pot` is `false` and the website
 offers no pot and no action on one, apart from the exit card below; the note door and the agent's two MCP tools
 answer 409 `pot_not_offered`; the Guardian's read of the body's notes (`GET /legal-body-orders/:id/pot`) and the
 take-off door still answer, so a pot on the record can always be taken off it; and the record still names a pot
-that holds a pot's code, with "Its limits were not read." and no amount.
+that holds a pot's code, with "Its limits were not read." and no amount. This holds for every pot on the record, one
+the Guardian stopped included: while the pot is off the record gives no ceiling, no amount taken and no balance. Off
+changes nothing on the chain: a pot that exists keeps its allowance, and the agent's key can still take from it by
+calling the allowance contract itself. Only the Guardian stops an allowance, with "Stop the allowance" on the exit
+card, which works while the pot is off.
 
 **The doors and their refusal codes.** The sentences are in `back/backend/src/legalBody/sentences.ts`.
 
@@ -357,7 +363,9 @@ address, never served: worth an alarm; `legal_body_chain_unavailable` with a `st
 (`{"level","code"}`, with `"severity":"CRITICAL"` for `mismatch` and `unexpected` and for `unreadable` from the
 fifth in a row, and `consecutive` on `unreadable`), the pot is off and the check is tried again; with
 `"code":"setting"`, the operator keeps it off; `legal_body_pot_on` (`{"level","afterFailures"}`), the pot is offered.
-After a deploy with the pot on, the journal holds `legal_body_pot_on` and no `legal_body_pot_off`.
+After a deploy with the pot on, the last of these lines in the journal is `legal_body_pot_on` (the `tail -1` command
+above). A `legal_body_pot_off` warning with `"code":"unreadable"` just before it is a node that could not be read at
+boot and was tried again. The lines of earlier boots stay in the journal.
 
 ## An agent's signed act
 
