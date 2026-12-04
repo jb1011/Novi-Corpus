@@ -365,7 +365,7 @@ npm run act:check -- --act <file> --record-base <url> --attestor <address> [--rp
 | Flag | What it gives |
 | --- | --- |
 | `--act <file>` | The signed act, in the wire form. |
-| `--record-base <url>` | The record's base address you pin: the http or https address the API is served at, with no query. |
+| `--record-base <url>` | The record's base address you pin: the https address the API is served at, with no query. Plain http is taken only for a record on your own machine (localhost): the Charter block is not signed, so the connection is what keeps it whole. |
 | `--attestor <address>` | The attestor you pin. |
 | `--rpc <url>` | A node of the chain, for an Agent Key that is an account holding code. Never printed: its address may hold a key. |
 | `--content <file>` | The bytes of what the act is about. |

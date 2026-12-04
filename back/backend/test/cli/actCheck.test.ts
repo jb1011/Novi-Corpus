@@ -769,6 +769,11 @@ describe("npm run act:check", () => {
         "--record-base must be the http or https address the record is served at, with no query",
       ],
       [
+        "a plain http base off this machine",
+        ["--act", ACT_FILE, "--record-base", "http://api.example.test", "--attestor", OWNER],
+        "--record-base must be an https address; plain http is taken only for a record on this machine (localhost)",
+      ],
+      [
         "a node that is no http address",
         ["--act", ACT_FILE, ...PINS, "--rpc", "file:///node"],
         "--rpc must be the http or https address of a node of the chain",
@@ -814,6 +819,22 @@ describe("npm run act:check", () => {
       expect(ran.err[1]).toBe(USAGE);
       expect(ran.asked).toEqual([]);
     }
+  });
+
+  test("a plain http base on this machine (localhost): taken, and the lookup by agent is read on it", async () => {
+    linkedCharterBody();
+    const app = makeApp();
+    const act = await actFrom(await lookup(app));
+    const local = "http://localhost:8787";
+
+    const ran = await run(
+      app,
+      ["--act", ACT_FILE, "--record-base", local, "--attestor", TEST_ATTESTOR.address],
+      { [ACT_FILE]: act.text },
+    );
+    expect(ran.code).not.toBe(3);
+    expect(ran.err).toEqual([]);
+    expect(ran.asked[0]).toBe(`${local}/legal-bodies/by-agent/42`);
   });
 
   test("--now: the checker's clock for the statement and the act alike", async () => {

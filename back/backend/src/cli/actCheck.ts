@@ -36,11 +36,12 @@ import { verifyPublicStatement } from "../legalBody/publicStatement";
  *
  * THE TWO PINS ARE THE CALLER'S. `--record-base` is the address the record is served at, and
  * `--attestor` the key that signs its statements, both taken from where the caller trusts them,
- * never from the act. Every address read is built from the base: the lookup by agent
- * (`<base>/legal-bodies/by-agent/<agentId>`), the Charter's text door beside it, the lookup by
- * address of a counterparty's legal body. The act's own `record`, which anyone can write, is never
- * followed: the check holds it to the address read (`record_mismatch`). A redirect is not followed
- * either.
+ * never from the act. The base is https, or http on this machine only: the Charter block is not
+ * signed, so the connection is what keeps it whole. Every address read is built from the base: the
+ * lookup by agent (`<base>/legal-bodies/by-agent/<agentId>`), the Charter's text door beside it,
+ * the lookup by address of a counterparty's legal body. The act's own `record`, which anyone can
+ * write, is never followed: the check holds it to the address read (`record_mismatch`). A redirect
+ * is not followed either.
  *
  * IN THIS ORDER:
  *  1. the command: the three pins and flags, each once; else exit 3 and the usage;
@@ -113,6 +114,8 @@ const UNIX_SECONDS = /^(?:0|[1-9][0-9]{0,14})$/;
 const CANONICAL_CHAIN_ID = /^[1-9][0-9]{0,15}$/;
 /** The latest instant a `Date` holds, in milliseconds. */
 const MAX_DATE_MS = 8.64e15;
+/** The hosts of this machine, the only ones a plain http base is taken for. */
+const THIS_MACHINE: readonly string[] = ["localhost", "127.0.0.1", "[::1]"];
 
 const OPTIONS = {
   act: { type: "string" },
@@ -272,6 +275,10 @@ function parseCommand(argv: readonly string[]): Command {
   )
     throw notWellFormed(
       "--record-base must be the http or https address the record is served at, with no query",
+    );
+  if (base.protocol === "http:" && !THIS_MACHINE.includes(base.hostname))
+    throw notWellFormed(
+      "--record-base must be an https address; plain http is taken only for a record on this machine (localhost)",
     );
   if (v.rpc !== undefined && webAddress(v.rpc) === null)
     throw notWellFormed("--rpc must be the http or https address of a node of the chain");
