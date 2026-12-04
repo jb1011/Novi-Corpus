@@ -393,6 +393,27 @@ describe("the formed door on production, gate by gate", () => {
   });
 });
 
+// ── a deployment without the full product ────────────────────────────────────────────────────
+
+describe("a deployment without the full product", () => {
+  test("a deployment without the full product still takes a company for a legal body", () => {
+    everyGateMet();
+    const partyId = newParty();
+    const result = createCompany(
+      prodDeps({ invites: { required: true }, fullProductAvailable: false }),
+      TENANT,
+      intake(partyId),
+    );
+    const company = companies.find(idOf(result))!;
+    expect(company).toMatchObject({
+      purposeKind: "legal_body",
+      environment: "production",
+      status: "draft",
+    });
+    expect(parties.findOwned(TENANT, partyId)!.companyId).toBe(company.companyId);
+  });
+});
+
 // ── the gates on a sandbox ───────────────────────────────────────────────────────────────────
 
 describe("the formed door on a sandbox", () => {

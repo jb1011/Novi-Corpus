@@ -1290,10 +1290,12 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
         try {
           const result = createCompany(
             // The composition root's ONE dependency set; this door supplies only its transaction,
-            // the entity repository's IMMEDIATE one, as `POST /companies` does.
+            // the entity repository's IMMEDIATE one, and the full-product flag, as
+            // `POST /companies` does.
             {
               ...deps.formation!.companyDeps,
               transaction: (fn) => deps.repo.transaction(fn),
+              fullProductAvailable: deps.fullProductAvailable,
             },
             tenantId,
             {

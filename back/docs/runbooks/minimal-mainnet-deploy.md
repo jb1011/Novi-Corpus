@@ -318,6 +318,12 @@ curl -s -o /dev/null -w "%{http_code}\n" "$EXPLORER/api/v2/smart-contracts/<lega
    full-product factory on mainnet, and the backend's Minimal-only mode is the one that boots
    without it.
 
+   With `FACTORY_ADDRESS` unset the box creates no agent and no company for agents:
+   `POST /onboard`, `POST /companies` with no `for`, and the tool `create_company` are refused
+   before anything is created. A company for a legal body (`for: "legal_body"`) is the only company
+   this box forms. After the start, check it once: `POST /companies` with no `for`, from a
+   signed-in session, answers 400 and names the legal-body product.
+
    ```bash
    ARC_NETWORK=mainnet
    ARC_CHAIN_ID=5042

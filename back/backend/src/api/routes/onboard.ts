@@ -164,8 +164,13 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
         // The composition root's ONE dependency set; this door supplies only its transaction, the
         // entity repository's, an IMMEDIATE one: the mint reads (the total cap's re-check) before
         // it writes, and a deferred transaction that reads first cannot wait for another
-        // connection's write lock.
-        { ...companyDeps, transaction: (fn) => deps.repo.transaction(fn) },
+        // connection's write lock. And the flag `/onboard` reads, so a box without the full
+        // product refuses a company for agents here too.
+        {
+          ...companyDeps,
+          transaction: (fn) => deps.repo.transaction(fn),
+          fullProductAvailable: deps.fullProductAvailable,
+        },
         tenantId,
         {
           partyId: body.data.partyId,

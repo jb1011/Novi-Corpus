@@ -4,6 +4,7 @@ import {
   assertHumanCompanyCap,
   assertRealHuman,
 } from "../api/routes/worldId";
+import { companyForAgentsUnavailableMessage } from "../custody";
 import {
   businessPurposeRequiredMessage,
   businessPurposeTooLongMessage,
@@ -174,6 +175,9 @@ export interface CreateCompanyDeps {
    * Absent: a sandbox door checks nothing, and a production one answers 503 rather than going on.
    */
   screening?: ScreeningDeps;
+  /** False on a deployment without the full product (no FACTORY_ADDRESS): a company for agents is
+   *  refused there, since no agent can ever be attached to it. Absent reads as true. */
+  fullProductAvailable?: boolean;
   now?: () => number;
 }
 
@@ -273,7 +277,9 @@ export function createCompany(
   //        (production only: a sandbox serves a draft).
   //     e. The invite gate, last, so every gate above runs and is tested in its final order.
   //    A company for agents keeps step 1, the agent door's own gate, unchanged. The formed door's
-  //    total cap is step 4b, after the per-tenant quota.
+  //    total cap is step 4b, after the per-tenant quota. Where the full product is off
+  //    (`deps.fullProductAvailable === false`), a company for agents is refused first, before
+  //    step 1 and before anything is written.
   const formed = intake.for === "legal_body";
   const door = formedDoorEnvironmentOf(deps);
   if (formed) {
@@ -289,6 +295,7 @@ export function createCompany(
     if (door === "production" && deps.invites?.required !== true)
       throw refusal("formed_door_not_offered", 403);
   } else {
+    if (deps.fullProductAvailable === false) return { error: companyForAgentsUnavailableMessage() };
     // 1. PERSONHOOD, first, and on this door specifically (§6.7): `POST /companies` is where the
     //    money is spent, and an anonymous caller with a wallet must not be able to buy real
     //    Wyoming LLCs. Throws (403) rather than returning a message — it is the same refusal

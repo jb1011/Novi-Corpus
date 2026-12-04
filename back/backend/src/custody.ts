@@ -14,3 +14,8 @@ export function custodyUnavailableMessage(provider: WalletProvider): string {
 export function fullProductUnavailableMessage(): string {
   return "full-product onboarding is not available on this deployment: it has no full-product factory; use the legal-body routes";
 }
+
+/** The company doors' refusal of a company for agents on a deployment without the full product. */
+export function companyForAgentsUnavailableMessage(): string {
+  return 'a company for agents is not available on this deployment: it serves the legal-body product only; a company for a legal body is asked for with for: "legal_body"';
+}
