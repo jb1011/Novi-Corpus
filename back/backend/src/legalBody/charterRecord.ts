@@ -9,6 +9,7 @@ import type { CharterGrantRepository } from "../persistence/charterGrantReposito
 import type { CharterPublicationRepository } from "../persistence/charterPublicationRepository";
 import type { DocumentStore } from "../persistence/documentStore";
 import type { LegalBodyRepository } from "../persistence/legalBodyRepository";
+import { AGENT_ACT_FORM } from "./agentAct";
 import { agreementNotice, readVerifiedAgreement } from "./agreement";
 import {
   GRANT_LINES,
@@ -53,6 +54,19 @@ import { agreementTextOfVersion } from "./texts/sets";
  * THE AGENT KEY follows the identity registry at the statement's block: nothing stores the key a
  * body was linked with. An address is served only for a wallet that is neither the zero address
  * nor the Guardian Wallet, in any letter case.
+ *
+ * THE GUARDIAN WALLET is the row's, checksummed: the wallet section 2 of the Charter's text names,
+ * and the manifest's `guardian`, which the statement commits to through its manifest hash. It is a
+ * key of the block so that every value a counterparty checks an agent's act against is in the
+ * public answer.
+ *
+ * THE FORM OF AN AGENT'S SIGNED ACT (`novi.agent-act/1`, sections 5.4 and 5.6 of the Charter) is
+ * published wherever the block reads `published`: the block names the form, the address it is
+ * published at, and the address an act of this agent states as its `record`, the agent's lookup by
+ * agent, whichever lookup serves the block. It does not look at the Agent Key or the grant's state:
+ * whether an act can be made is read in `agentKey` and in the grant's `state`. This record keeps no
+ * act and checks none: a counterparty checks an act against this record itself
+ * (`agentActCheck.ts`).
  *
  * A text or a grant that no longer checks reads `unavailable`, and the statement beside it is
  * served as before. A failed database read or write throws.
@@ -165,8 +179,33 @@ export type CharterBlock =
       };
       grants: PublishedGrant[];
       agentKey: AgentKeyView;
-      actForm: { status: "not_published"; url: null; note: string };
+      /** The Guardian Wallet of the legal body: its row's, checksummed. The wallet section 2 of the
+       *  Charter's text names, and the manifest's `guardian`. */
+      guardianWallet: Address;
+      actForm: ActFormView;
     };
+
+/** The form of an agent's signed act, as the block publishes it. */
+export interface ActFormView {
+  status: "published";
+  /** The form's name. */
+  form: typeof AGENT_ACT_FORM;
+  /** Where the form is published: the form's address on this deployment. */
+  url: string;
+  /** What an act of this agent states as `record`: the address of this agent's lookup by agent. */
+  record: string;
+  note: string;
+}
+
+/** The addresses each caller gives the block, all on the deployment's public base. */
+export interface CharterRecordLinks {
+  /** The Charter's text door of this agent. */
+  textUrl: string;
+  /** The form's address. */
+  actFormUrl: string;
+  /** This agent's lookup by agent, whichever lookup serves the block. */
+  recordUrl: string;
+}
 
 /** What the text door serves, held only beside a block that reads `published`. */
 export interface PublishedCharterText {
@@ -219,8 +258,8 @@ export const CHARTER_RECORD_NOTES = Object.freeze({
   agentKeyIsGuardian:
     "The wallet the identity registry names for this agent is the Guardian Wallet. Section 4 of the Charter: while no Agent Key distinct from the Guardian Wallet is recorded, the agent can make no act under this Charter, whatever Schedule A says.",
   /** `actForm.note`. */
-  actFormNotPublished:
-    "The form of an agent's signed act (section 5.4 of the Charter) is not published in this record yet. Until it is, no act can be made in that form.",
+  actFormPublished:
+    "The form of an agent's signed act (sections 5.4 and 5.6 of the Charter) is published at the address in this block. This record keeps no list of the acts an agent signs and checks none of them: a counterparty checks an act against this record itself.",
   /** `stateNote` of `revoked`. */
   revoked:
     "The Guardian revoked this grant. It gives the agent no authority from the time shown (section 5.8 of the Charter).",
@@ -376,13 +415,14 @@ function agentKeyOf(wallet: Address, guardian: Address, readAtBlock: string): Ag
  *  6. not shown: `not_published`, with the first time the record showed it, or null. Nothing is
  *     written, and nothing of the grant is shown, changed or not;
  *  7. shown: the first publication is written if there is none (one ops line when it is), and the
- *     block is `published` with that first time and the grant as it stands.
+ *     block is `published` with that first time, the grant as it stands, the Guardian Wallet and
+ *     the form at the addresses of `links`.
  * Each `unavailable` of steps 1, 3 and 4 writes one error line with the body's id and the reason.
  */
 export async function charterOfStatement(
   deps: CharterRecordDeps,
   stated: { legalBodyId: string; statement: SignedStatementJson },
-  links: { textUrl: string },
+  links: CharterRecordLinks,
 ): Promise<{ block: CharterBlock; text: PublishedCharterText | null }> {
   const { legalBodyId } = stated;
   const m = stated.statement.message;
@@ -467,10 +507,13 @@ export async function charterOfStatement(
       },
       grants: [publishedGrant(stored, state, publishedAt)],
       agentKey: agentKeyOf(m.agentWallet, row.guardian, m.observedAtBlock),
+      guardianWallet: getAddress(row.guardian),
       actForm: {
-        status: "not_published",
-        url: null,
-        note: CHARTER_RECORD_NOTES.actFormNotPublished,
+        status: "published",
+        form: AGENT_ACT_FORM,
+        url: links.actFormUrl,
+        record: links.recordUrl,
+        note: CHARTER_RECORD_NOTES.actFormPublished,
       },
     },
     text: {

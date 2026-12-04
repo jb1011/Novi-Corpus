@@ -40,6 +40,8 @@ import {
 
 const TRANSPARENCY = "https://www.example.test/transparency";
 const STATEMENT_BASE = "https://api.example.test/legal-bodies/by-agent/";
+/** The form's address on the same base. */
+const ACT_FORM = "https://api.example.test/legal-bodies/act-form/1";
 /** The door of agent 42, and the link the lookup's block names for it. */
 const DOOR_42 = "/legal-bodies/by-agent/42/charter";
 const TEXT_URL = `${STATEMENT_BASE}42/charter`;
@@ -161,7 +163,7 @@ function makeApp(o: AppOptions = {}) {
         : statementDeps(s, chain, {
             readBudget,
             now: () => clock,
-            links: { transparency: TRANSPARENCY, statementBase: STATEMENT_BASE },
+            links: { transparency: TRANSPARENCY, statementBase: STATEMENT_BASE, actForm: ACT_FORM },
           }),
     legalBodyCharter: o.record === false ? undefined : (o.record ?? recordDeps(s)),
     statementReads: o.reads

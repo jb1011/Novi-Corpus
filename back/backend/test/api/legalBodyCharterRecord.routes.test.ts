@@ -63,8 +63,14 @@ import {
 
 const TRANSPARENCY = "https://www.example.test/transparency";
 const STATEMENT_BASE = "https://api.example.test/legal-bodies/by-agent/";
+/** The form's address on this deployment. */
+const ACT_FORM = "https://api.example.test/legal-bodies/act-form/1";
 /** The link the block names for the text of agent 42's legal body. */
 const TEXT_URL = `${STATEMENT_BASE}42/charter`;
+/** The lookup by agent of agent 42: what an act of this agent states as its record. */
+const RECORD_URL = `${STATEMENT_BASE}42`;
+/** The three addresses each lookup gives the record for agent 42. */
+const LINKS_42 = { textUrl: TEXT_URL, actFormUrl: ACT_FORM, recordUrl: RECORD_URL };
 const CHECKED_AT = new Date(CLOCK_MS).toISOString();
 const FRESH = "public, max-age=15";
 const NO_STORE = "no-store";
@@ -154,7 +160,7 @@ function makeApp(o: AppOptions = {}) {
     legalBodyStatements: statementDeps(s, chain, {
       readBudget,
       now: () => clock,
-      links: { transparency: TRANSPARENCY, statementBase: STATEMENT_BASE },
+      links: { transparency: TRANSPARENCY, statementBase: STATEMENT_BASE, actForm: ACT_FORM },
     }),
     legalBodyCharter: o.record === false ? undefined : (o.record ?? recordDeps(s)),
     legalBodyPot: o.pot,
@@ -209,9 +215,7 @@ describe("by agent", () => {
     // The block the record gives for the statement the service signs at the same instant.
     const direct = await statementForAgent(statementDeps(s, chain), "42");
     if (direct.kind !== "statement") throw new Error(`expected a statement, got ${direct.kind}`);
-    expect(body.charter).toEqual(
-      (await charterOfStatement(recordDeps(s), direct, { textUrl: TEXT_URL })).block,
-    );
+    expect(body.charter).toEqual((await charterOfStatement(recordDeps(s), direct, LINKS_42)).block);
 
     // Within the memo's window the answer is replayed as it was, the block with it: the record
     // is not read again.
@@ -327,6 +331,40 @@ describe("by address", () => {
     expect(body).toMatchObject({ address: POCKET, legalBody: true, standing: "active" });
     expect(body).not.toHaveProperty("charter");
   });
+});
+
+describe("the form in the block: the lookup by agent's own address as its record, at an address that answers", () => {
+  const lookups: [string, (app: App) => Promise<Response>][] = [
+    ["by agent", (app) => byAgent(app)],
+    ["by the agent's wallet", (app) => byAddress(app, OWNER)],
+  ];
+  for (const [name, lookup] of lookups)
+    test(`${name}: actForm names the form, its address and the lookup by agent of agent 42, beside the row's Guardian Wallet; the form's address answers 200`, async () => {
+      const { row } = linkedCharterBody();
+      const app = makeApp();
+      const res = await lookup(app);
+      expect(res.status).toBe(200);
+      const { charter } = await res.json();
+      expect(Object.keys(charter).slice(-3)).toEqual(["agentKey", "guardianWallet", "actForm"]);
+      expect(charter.actForm).toEqual({
+        status: "published",
+        form: "novi.agent-act/1",
+        url: ACT_FORM,
+        record: RECORD_URL,
+        note: CHARTER_RECORD_NOTES.actFormPublished,
+      });
+      // The record is the lookup by agent's own address, the one its answer links its statement
+      // at, on both lookups: an agent has one address its acts name.
+      const agent = await (await byAgent(app)).json();
+      expect(charter.actForm.record).toBe(agent.links.statement);
+      expect(charter.guardianWallet).toBe(getAddress(row.guardian));
+      expect(charter.guardianWallet).toBe(TENANT);
+
+      // The form's address, asked of the same app.
+      const form = await app.request(new URL(charter.actForm.url).pathname);
+      expect(form.status).toBe(200);
+      expect((await form.json()).form).toBe("novi.agent-act/1");
+    });
 });
 
 test("the signed statement with the record wired is the one an app without it signs at the same clock, before and after the Guardian narrows the grant", async () => {

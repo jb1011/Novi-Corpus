@@ -135,6 +135,8 @@ const secondWallet = keyAt(1_001);
 const TRANSPARENCY = "https://www.example.test/transparency";
 const METADATA_BASE = "https://api.example.test";
 const STATEMENT_BASE = "https://api.example.test/legal-bodies/by-agent/";
+/** The form's address on the same base. */
+const ACT_FORM = "https://api.example.test/legal-bodies/act-form/1";
 
 const FRESH = "public, max-age=15";
 const NO_STORE = "no-store";
@@ -374,7 +376,7 @@ function deploy(opts: DeployOptions = {}): Deployment {
     signer: attestor,
     readBudget: publicReadBudget,
     network: "testnet",
-    links: { transparency: TRANSPARENCY, statementBase: STATEMENT_BASE },
+    links: { transparency: TRANSPARENCY, statementBase: STATEMENT_BASE, actForm: ACT_FORM },
     now,
   };
   /** The full product's two chain reads: never made, since no entity of the full product exists. */

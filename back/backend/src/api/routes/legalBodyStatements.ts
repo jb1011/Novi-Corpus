@@ -434,6 +434,8 @@ export function mountLegalBodyStatementRoutes(
         charter = (
           await charterOfStatement(deps.legalBodyCharter, outcome, {
             textUrl: `${st.links.statementBase}${agentId}/charter`,
+            actFormUrl: st.links.actForm,
+            recordUrl: `${st.links.statementBase}${agentId}`,
           })
         ).block;
     } catch (e) {

@@ -6,7 +6,11 @@ import { type CharterBlock, charterOfStatement } from "../../legalBody/charterRe
 import { type PotBlock, potOfStatement, statementForPotAddress } from "../../legalBody/pot";
 import type { SignedStatementJson } from "../../legalBody/publicStatement";
 import type { Standing } from "../../legalBody/standing";
-import { type StatementOutcome, statementForAddress } from "../../legalBody/statements";
+import {
+  type StatementOutcome,
+  statementForAddress,
+  statementForBodyAddress,
+} from "../../legalBody/statements";
 import { type TreasuryBlock, treasuryOfStatement } from "../../legalBody/treasury";
 import { opsLog } from "../../observability/opsLog";
 import type {
@@ -51,16 +55,18 @@ import { TokenBucket } from "./agentBook";
  * treasury of record its guardian declared (`legalBody/treasury.ts`), only while its address is the
  * agent's wallet the statement signs, so always the address asked about, and only while that
  * statement is in force (`active` or `pending`); null otherwise, null whenever there is no
- * statement, and null on an answer found by a pot's address (Ruling R30).
+ * statement, and null on an answer found by a pot's address (Ruling R30) or by a legal body's own
+ * address.
  *
  * After `treasury`, a Minimal answer carries `pot`, outside the statement and NOT SIGNED: the
  * company's pot its guardian declared (`legalBody/pot.ts`, `PotBlock`), as read from the chain at
  * the statement's own block, with the birth details anyone recomputes its address from. The
  * agent's key may take up to the ceiling in each thirty-day period; the periods are fixed, each
  * starting where the last one ended. On an answer by the agent's
- * wallet it is the pot on the record, or null (no pot's deps, a statement not in force, no pot on
- * the record, no pot's code at its address, a Safe not the guardian's alone); null whenever there
- * is no statement. While the pot is not offered it is still named, its limits not read.
+ * wallet, or by the legal body's own address, it is the pot on the record, or null (no pot's deps,
+ * a statement not in force, no pot on the record, no pot's code at its address, a Safe not the
+ * guardian's alone); null whenever there is no statement. While the pot is not offered it is still
+ * named, its limits not read.
  *
  * A POT'S ADDRESS LEADS TO THE COMPANY THAT DECLARED IT. When neither the full product nor an
  * agent's wallet answers the address, and the pot is wired, the address is looked up among the
@@ -72,6 +78,16 @@ import { TokenBucket } from "./agentBook";
  * nowhere by its address) or the pot, still on the record, no longer reads as the guardian's
  * alone. The server reads only addresses it recomputed itself from its notes, never one a request
  * named; an address nobody noted costs no chain read.
+ *
+ * A LEGAL BODY'S OWN ADDRESS LEADS TO ITS STATEMENT. It is asked last, only when neither the full
+ * product, nor an agent's wallet, nor a pot (where the pot is wired) answers the address, so every
+ * answer of those stays as it was. The row this chain records for the body proposes its agent, and
+ * the agent's own statement, made fresh (`statementForBodyAddress`), confirms it: the answer is that
+ * statement, with `address` the address asked and the statement's `legalBody` that same address.
+ * A legal body the agent has replaced leads nowhere by its address, since the agent's statement now
+ * names the newer one. Such an answer carries `treasury` null, the treasury block being always
+ * about the address asked, and `pot` the pot on the record, as by the agent's wallet. An address no
+ * row records as a legal body costs no chain read.
  *
  * An answer whose `pot` is `{ state: "unavailable" }` (the chain could not be read for it) is sent
  * `no-store` and never memoised, like `unknown`.
@@ -653,6 +669,8 @@ export function mountLegalBodyRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     let pot: PotBlock | null = null;
     /** The address is a pot a body declared, not an agent's wallet. */
     let byPot = false;
+    /** The address is a legal body's own, neither an agent's wallet nor a pot. */
+    let byBody = false;
     /** The Charter block: set beside a statement, where the record is wired. */
     let charter: CharterBlock | undefined;
     if (resolved.kind === "none" && statements) {
@@ -668,11 +686,18 @@ export function mountLegalBodyRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
           pot = found.pot;
           byPot = minimal.kind !== "none";
         }
+        if (minimal.kind === "none") {
+          // Last, a legal body's own address: the statement of the agent its row records, kept
+          // while it names this address. Beside it, the pot on the record, as by the wallet.
+          minimal = await statementForBodyAddress(statements, address);
+          byBody = minimal.kind !== "none";
+          if (minimal.kind === "statement") pot = await potOfStatement(deps.legalBodyPot, minimal);
+        }
         // The record, read only beside a statement, against the wallet that statement signs: no
         // chain read of its own. A failed read is the database's, so this route's 503. Never on
-        // an answer found by a pot's address (Ruling R30): the treasury block is always about the
-        // address asked, and a pot is not the agent's wallet.
-        if (minimal.kind === "statement" && !byPot)
+        // an answer found by a pot's address (Ruling R30) or by a legal body's own address: the
+        // treasury block is always about the address asked, and neither is the agent's wallet.
+        if (minimal.kind === "statement" && !byPot && !byBody)
           treasury = treasuryOfStatement(deps.legalBodyTreasury?.repo, minimal);
         // The Charter block, where the record is wired: read only beside a statement, for the
         // agent it names, from that statement's own facts, with no chain read of its own. A failed
@@ -681,6 +706,9 @@ export function mountLegalBodyRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
           charter = (
             await charterOfStatement(deps.legalBodyCharter, minimal, {
               textUrl: `${statements.links.statementBase}${minimal.agentId}/charter`,
+              actFormUrl: statements.links.actForm,
+              // The lookup by agent, also here: an agent has one address its acts name.
+              recordUrl: `${statements.links.statementBase}${minimal.agentId}`,
             })
           ).block;
       } catch (e) {
@@ -744,7 +772,7 @@ export function mountLegalBodyRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     // One line per MISS (a hit costs nothing and says nothing new). No address: this is a
     // high-volume public route and the two fields that matter for ops — which index matched and
     // what the chain said — keep the line short and greppable. A Minimal body is matched by its
-    // statement, or by a pot it declared.
+    // statement, by a pot it declared, or by its own address.
     opsLog("legal_body_lookup", {
       matchedBy:
         resolved.kind === "body"
@@ -753,7 +781,9 @@ export function mountLegalBodyRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
             ? "none"
             : byPot
               ? "pot"
-              : "statement",
+              : byBody
+                ? "body"
+                : "statement",
       standing: answer.standing,
     });
     // `unknown` is not an answer anything may reuse — it is the absence of one (D8).

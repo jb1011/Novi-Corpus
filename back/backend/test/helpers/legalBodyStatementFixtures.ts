@@ -363,6 +363,7 @@ export function statementDeps(
     links: {
       transparency: "https://www.example.test/transparency",
       statementBase: "https://api.example.test/legal-bodies/by-agent/",
+      actForm: "https://api.example.test/legal-bodies/act-form/1",
     },
     now: () => CLOCK_MS,
     ...over,

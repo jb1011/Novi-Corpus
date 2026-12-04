@@ -3,7 +3,7 @@ title: "Legal-body statements"
 description: "The signed statement about an agent's legal body: how to ask for it and how to verify it."
 section: "minimal-novi"
 register: "technical"
-reviewed: 2026-12-02
+reviewed: 2026-12-03
 network: arc-testnet
 ---
 
@@ -133,7 +133,7 @@ A recorded upgrade changes nothing in the body until it is carried out, so it do
 GET /legal-bodies/<address>
 ```
 
-`address` is all lower case or EIP-55. For a legal body on this page, the address must be the agent's wallet: the wallet the identity registry returns for the agent, read when you ask, and again at the block the statement is read at. The same route also answers for agents onboarded with a Novi treasury; those answers carry no statement. [The AgentKit integration guide](https://github.com/jb1011/Novi-Corpus/blob/main/back/docs/integrations/agentkit-legal-body-check.md), in Novi's public repository, describes them: it shows a seller on World's AgentKit how to ask, in one call, whether a verified human vouches for an address and whether a Novi legal body stands behind it, and gives every answer of this route.
+`address` is all lower case or EIP-55. For a legal body on this page, the address is the agent's wallet or the legal body's own address. The agent's wallet is the wallet the identity registry returns for the agent, read when you ask, and again at the block the statement is read at. The legal body's own address is the statement's `legalBody`: it leads to that statement while the agent's statement is about that legal body, so the address of a legal body the agent has replaced answers `legalBody: false`. An answer found by the legal body's own address carries `treasury: null`: the treasury block is always about the address asked. The same route also answers for agents onboarded with a Novi treasury; those answers carry no statement. [The AgentKit integration guide](https://github.com/jb1011/Novi-Corpus/blob/main/back/docs/integrations/agentkit-legal-body-check.md), in Novi's public repository, describes them: it shows a seller on World's AgentKit how to ask, in one call, whether a verified human vouches for an address and whether a Novi legal body stands behind it, and gives every answer of this route.
 
 No legal body Novi states for this address:
 
@@ -273,7 +273,8 @@ This record shows the Charter:
     }
   ],
   "agentKey": { "state": "separate", "address": "0x…", "readAtBlock": "…", "note": null },
-  "actForm": { "status": "not_published", "url": null, "note": "…" }
+  "guardianWallet": "0x…",
+  "actForm": { "status": "published", "form": "novi.agent-act/1", "url": "https://…/legal-bodies/act-form/1", "record": "https://…/legal-bodies/by-agent/…", "note": "…" }
 }
 ```
 
@@ -336,9 +337,25 @@ The last five are described in [When the Guardian narrows or revokes a grant](#w
 
 `note` is `null` for `separate`, and a sentence otherwise.
 
+`guardianWallet` is the Guardian Wallet of the legal body, in EIP-55 form: the wallet section 2 of the Charter's text names ("through the wallet 0x… (the "Guardian Wallet")"). To hold it to the chain, check the text (see [How to check the text](#how-to-check-the-text)): the `guardian` of a manifest that hashes to the statement's `oaManifestHash` is that wallet, compared in any letter case.
+
 ### The form of an agent's act
 
-`actForm` reads `{ "status": "not_published", "url": null, "note": "…" }`: the form of an agent's signed act is not published yet, and the block says so in its `note`.
+`actForm` names the form an agent signs an act in, under sections 5.4 and 5.6 of the Charter. Its five keys:
+
+| Key | What it holds |
+| --- | --- |
+| `status` | `published`: a block that shows a Charter always names the form. Whether an act can be made now is read in `agentKey` and in the grant's `state`. |
+| `form` | `novi.agent-act/1`, the form's name. |
+| `url` | Where the form is published: `GET /legal-bodies/act-form/1` on the same API. |
+| `record` | What an act of this agent states as its `record`: the address of this agent's lookup by agent, on both lookups. |
+| `note` | The sentence below. |
+
+`note` is served as:
+
+> The form of an agent's signed act (sections 5.4 and 5.6 of the Charter) is published at the address in this block. This record keeps no list of the acts an agent signs and checks none of them: a counterparty checks an act against this record itself.
+
+The form, how an agent makes an act in it and how to check one are on [An agent's signed act](/identity/agent-act/).
 
 ### How to check the text
 
@@ -746,7 +763,7 @@ On a sandbox deployment the operator's check is automatic and checks nothing: `c
 ## How to verify
 
 1. **Take the attestor from ENS, never from the answer.** Read the text record `com.novicorpus.attestor` of `novicorpus.eth` (on Ethereum Sepolia, see [ENS names](/testnet/ens/)). Its value is CAIP-10, `eip155:<chainId>:<address>`: check that the chain id is the chain you expect statements for. An empty record means the deployment publishes no attestor. The record is served by Novi's gateway and signed by its key, so it is a convenience and not a source independent of Novi's servers.
-2. **Check what the statement is about.** `primaryType` is `LegalBodyStatement`. The domain is exactly the one above, with your chain id and no `verifyingContract`. `message.chainId` is the same chain, `message.factory` is the legal-body factory you pin for that deployment, and `message.identityRegistry` is the registry you expect. Asked by agent, `message.agentId` is your agent; asked by address, `message.agentWallet` is your address.
+2. **Check what the statement is about.** `primaryType` is `LegalBodyStatement`. The domain is exactly the one above, with your chain id and no `verifyingContract`. `message.chainId` is the same chain, `message.factory` is the legal-body factory you pin for that deployment, and `message.identityRegistry` is the registry you expect. Asked by agent, `message.agentId` is your agent; asked by address, `message.agentWallet` is your address, or `message.legalBody` when you asked by the legal body's own address.
 3. **Check the time.** `issuedAt - 60 <= now <= expiresAt`, and `expiresAt - issuedAt` is 300. The 60 seconds absorb a clock that runs a little behind Novi's: without them, a verifier whose clock is one second slow refuses a statement it has just fetched. Never accept a statement after `expiresAt`.
 4. **Check the signature with plain ECDSA.** Recover the signer of the EIP-712 hash and compare it with the attestor from step 1. The attestor is a key, not a contract.
 
