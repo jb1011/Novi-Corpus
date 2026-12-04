@@ -105,6 +105,9 @@ export class ScreeningPending extends ApiError {
 
 type Moment = "door" | "recheck" | "operator";
 
+/** Who ran a check by hand: written on each verdict of the moment `operator`. */
+type CheckedBy = { operator: string; operatorOsUser: string };
+
 const nowOf = (deps: ScreeningDeps): number => (deps.now ?? Date.now)();
 
 const refOf = (tenantId: string, s: Subject): SubjectRef => ({
@@ -179,12 +182,13 @@ async function ask(
   }
 }
 
-/** One subject asked, and its verdict appended: what came of it. */
+/** One subject asked, and its verdict appended, with `by` when given: what came of it. */
 async function checkOne(
   deps: ScreeningDeps,
   tenantId: string,
   subject: Subject,
   moment: Moment,
+  by?: CheckedBy,
 ): Promise<"clear" | "hit" | "carried" | "error"> {
   const answer = await ask(deps, subject);
   if (answer === undefined) return "error";
@@ -208,6 +212,7 @@ async function checkOne(
     environment: deps.environment,
     at: nowOf(deps),
     ...(sealedName === undefined ? {} : { sealedName }),
+    ...(by === undefined ? {} : { operator: by.operator, operatorOsUser: by.operatorOsUser }),
   });
   if (!hit) return "clear";
   if (row.carriedFrom !== null) return "carried";
@@ -288,13 +293,15 @@ function reserveDoorAsks(
  * subjects that got no verdict. Never throws for a provider's failure. At the moment `door` it
  * throws 429 `request_too_many`, having asked nothing, when the subjects due do not all fit in the
  * account's day (`DOOR_ASKS_PER_ACCOUNT_PER_DAY`); the moments `recheck` and `operator` are not
- * counted.
+ * counted. At the moment `operator`, `by` (who ran the check by hand) is written on each verdict;
+ * at any other moment it is not read.
  */
 export async function ensureScreened(
   deps: ScreeningDeps | undefined,
   tenantId: string,
   subjects: readonly Subject[],
   moment: Moment,
+  by?: CheckedBy,
 ): Promise<{ screened: number; hits: number; errors: number }> {
   const tally = { screened: 0, hits: 0, errors: 0 };
   if (deps === undefined || !deps.enforce) return tally;
@@ -302,10 +309,11 @@ export async function ensureScreened(
   const due = distinct(subjects).filter((s) => isDue(deps, tenantId, s, moment, nowMs));
   // Nothing awaits between the count and the reservation, so two requests never read one count.
   const release = moment === "door" ? reserveDoorAsks(deps, tenantId, due.length, nowMs) : noop;
+  const checkedBy = moment === "operator" ? by : undefined;
   const results = await Promise.all(
     due.map(async (s) => {
       try {
-        return await checkOne(deps, tenantId, s, moment);
+        return await checkOne(deps, tenantId, s, moment, checkedBy);
       } finally {
         // Each place is given back when its own ask ends, its verdict written or none come.
         release();

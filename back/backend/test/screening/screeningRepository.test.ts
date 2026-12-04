@@ -679,6 +679,55 @@ describe("the record and the reads", () => {
   });
 });
 
+describe("who ran a check by hand", () => {
+  /** The file's clear verdict of a wallet, as `screened` writes it. */
+  const clearRow: NewScreened = {
+    ...ref,
+    moment: "door",
+    provider: "sandbox",
+    providerScope: null,
+    result: "clear",
+    matches: [],
+    partial: false,
+    environment: "production",
+    at: NOW,
+  };
+
+  test("a verdict of the moment operator may carry who ran it; any other moment refuses it, and one of the two alone is refused", () => {
+    const by = { operator: "ops.one", operatorOsUser: "deploy" };
+    expect(repo.appendScreened({ ...clearRow, moment: "operator", ...by })).toMatchObject(by);
+    expect(repo.appendScreened({ ...clearRow, moment: "operator" })).toMatchObject({
+      operator: null,
+      operatorOsUser: null,
+    });
+    for (const moment of ["door", "recheck", "identity_check"] as const)
+      expect(() => repo.appendScreened({ ...clearRow, moment, ...by })).toThrow(/operator/);
+    expect(() =>
+      repo.appendScreened({ ...clearRow, moment: "operator", operator: "ops.one" }),
+    ).toThrow(/operatorOsUser|operator/);
+    expect(() =>
+      repo.appendScreened({ ...clearRow, moment: "operator", ...by, operator: "Not A Name" }),
+    ).toThrow(/operator/);
+  });
+
+  test("the table itself refuses an operator on a verdict of another moment, and one of the two alone", () => {
+    const rawVerdict = (moment: string, operator: string | null, osUser: string | null) =>
+      db
+        .prepare(
+          `INSERT INTO screenings
+             (act, tenant_id, subject_kind, subject_key, moment, provider, result, operator,
+              operator_os_user, environment, at)
+           VALUES ('screened', '0xabc', 'wallet', '0xdef', ?, 'sandbox', 'clear', ?, ?,
+                   'production', ?)`,
+        )
+        .run(moment, operator, osUser, NOW);
+    expect(() => rawVerdict("door", "ops.one", "deploy")).toThrow(/CHECK constraint failed/);
+    expect(() => rawVerdict("operator", null, "deploy")).toThrow(/CHECK constraint failed/);
+    expect(() => rawVerdict("operator", "ops.one", null)).toThrow(/CHECK constraint failed/);
+    expect(rowsOf()).toEqual([]);
+  });
+});
+
 describe("a company name's sealed copy", () => {
   /** Made-up bytes of the shape `encryptText` gives: no key sealed them. */
   const SEALED = {

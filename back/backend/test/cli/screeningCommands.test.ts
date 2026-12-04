@@ -42,6 +42,7 @@ import type { ScreeningDeps } from "../../src/screening/wiring";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
+  FORMATION_PROVIDER,
   TEST_PII_RING,
   recordIdentity,
 } from "../helpers/customerCompanyFixtures";
@@ -745,6 +746,41 @@ describe("screening:run", () => {
     expect(line).not.toContain(WALLET.toLowerCase());
     expect(line).not.toContain(T.toLowerCase());
     expect(line).not.toContain(T.toLowerCase().slice(2, 10));
+  });
+
+  test("every verdict a run writes carries the operator and the OS user, and screening:show prints them", async () => {
+    // A formed company with two candidate names, both checked by the run.
+    const companyId = s.companies.create({
+      tenantId: T,
+      status: "ready",
+      provider: FORMATION_PROVIDER,
+      environment: "sandbox",
+      synthetic: true,
+      nameOptions: [
+        { name: "Example One", entityTypeEnding: "LLC", position: 1 },
+        { name: "Example Two", entityTypeEnding: "LLC", position: 2 },
+      ],
+      businessPurpose: "Operating software agents.",
+      industryLabel: "Software development",
+      intakeSynthesized: false,
+      purposeKind: "legal_body",
+    });
+    await runScreening(
+      db,
+      config(),
+      { tenant: T, company: companyId, operator: "martin", yes: true },
+      countingScreening(),
+    );
+
+    const rows = repo.list({ limit: 10 }).filter((r) => r.moment === "operator");
+    expect(rows).toHaveLength(2);
+    for (const r of rows)
+      expect(r).toMatchObject({ operator: "martin", operatorOsUser: expect.any(String) });
+    expect(rows[0]?.operatorOsUser).toBe(osUser());
+    expect(showScreening(db, config(), rows[0]!.screeningId)).toMatchObject({
+      operator: "martin",
+      operatorOsUser: rows[0]!.operatorOsUser,
+    });
   });
 
   test("a run whose write fails still writes its screening_run line, then throws", async () => {

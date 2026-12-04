@@ -69,9 +69,10 @@ import {
  *   already holds: nothing is revoked by this command.
  * - `screening:run` checks one wallet or one company's names at the moment `operator`, with the
  *   deployment's screeners: never skipped for age, and never sent while the subject is held.
- *   With `--yes` it writes one `screening_run` line (the kind, the counts, the operator and the
- *   OS user, never the subject or the account), even when a write fails: a hold it raises is
- *   attributed. Without `--yes` it sends nothing and writes nothing.
+ *   With `--yes` each verdict it writes carries the operator and the OS user, so a hold it raises
+ *   has an author on its row, and `screening:show` prints them. It also writes one `screening_run`
+ *   line (the kind, the counts, the operator and the OS user, never the subject or the account),
+ *   even when a write fails. Without `--yes` it sends nothing and writes nothing.
  *
  * Rows are kept for ever: a reason holds no personal data. A sealed name is not a row: its hit's
  * clearance erases it, its confirmation keeps it, and the hourly re-check erases an undecided
@@ -312,6 +313,10 @@ export function showScreening(
     provider: row.provider,
     providerScope: row.providerScope,
     matches: row.matches,
+    // Who ran a check by hand, on a verdict `screening:run` wrote; a decision's are in `decisions`.
+    ...(row.act === "screened" && row.operator !== null
+      ? { operator: row.operator, operatorOsUser: row.operatorOsUser }
+      : {}),
     decisions: repo.decisionsOf(row.screeningId).map(decisionOf),
     ...(nameMatches === undefined ? {} : { nameMatches }),
   };
@@ -444,8 +449,9 @@ function targetOf(
 /**
  * One check by hand. `screening` is the deployment's checks (`screeningWiringOf`) unless a caller
  * hands its own. Prints the counts and the state the subjects add up to (the worst of a company's
- * names), never the address or a name. With `--yes`, one `screening_run` line: the kind, the
- * counts, the operator and the OS user (`failed: true` instead of the counts when a write threw).
+ * names), never the address or a name. With `--yes`, each verdict it writes carries the operator
+ * and the OS user, and one `screening_run` line: the kind, the counts, the operator and the OS user
+ * (`failed: true` instead of the counts when a write threw).
  */
 export async function runScreening(
   db: Database.Database,
@@ -477,10 +483,14 @@ export async function runScreening(
 
   // The OS user is read before anything is sent: a run that cannot record it sends nothing.
   const operatorOsUser = osUser();
-  // At the moment `operator`: never skipped for age; a held subject is sent to nobody.
+  // At the moment `operator`: never skipped for age; a held subject is sent to nobody. Each
+  // verdict written carries the operator and the OS user.
   let tally: Awaited<ReturnType<typeof ensureScreened>>;
   try {
-    tally = await ensureScreened(deps, tenantId, target.subjects, "operator");
+    tally = await ensureScreened(deps, tenantId, target.subjects, "operator", {
+      operator,
+      operatorOsUser,
+    });
   } catch (err) {
     // Some verdicts may be written already: the run is attributed all the same.
     opsLog("screening_run", { kind: target.kind, failed: true, operator, operatorOsUser });

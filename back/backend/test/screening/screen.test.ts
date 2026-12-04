@@ -805,6 +805,24 @@ describe("the day a door trusts, and the periods", () => {
     await ensureScreened(deps, T, [wallet], "operator");
     expect(fake.wallets.calls).toBe(3);
   });
+
+  test("a check by hand writes who ran it on each verdict it writes, and no other moment does", async () => {
+    const by = { operator: "ops.one", operatorOsUser: "deploy" };
+    await ensureScreened(deps, T, [wallet, name], "operator", by);
+    expect(
+      deps.repo.list({ limit: 2 }).map((r) => [r.moment, r.operator, r.operatorOsUser]),
+    ).toEqual([
+      ["operator", "ops.one", "deploy"],
+      ["operator", "ops.one", "deploy"],
+    ]);
+    clock.now = NOW + 2 * DAY;
+    await ensureScreened(deps, T, [wallet], "door", by);
+    expect(deps.repo.list({ limit: 1 })[0]).toMatchObject({
+      moment: "door",
+      operator: null,
+      operatorOsUser: null,
+    });
+  });
 });
 
 describe("the subjects", () => {

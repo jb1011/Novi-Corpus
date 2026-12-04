@@ -2136,7 +2136,8 @@ const POT_DECLARATIONS_DDL = `
  * twenty, which the name and wallet screeners see by asking for twenty-one results): such a hit is
  * never carried, and only a hit can be partial. A `decided` row is an operator's `cleared` or `confirmed` on the hit
  * it `decides`, with a reason code, a reason, the operator and the OS user, and the hit's account,
- * kind and key copied. A subject's state is derived from its rows by
+ * kind and key copied. A verdict of the moment `operator` may carry the operator and the OS user
+ * who ran it, both or neither; no other verdict does. A subject's state is derived from its rows by
  * the repository, never stored. `at` is unix MILLISECONDS.
  *
  * The four triggers are those of `company_checks`: no UPDATE, no DELETE, no INSERT over an
@@ -2168,7 +2169,9 @@ const SCREENINGS_DDL = `
     at               INTEGER NOT NULL,                       -- unix milliseconds
     created_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CHECK ((act = 'screened' AND result IN ('clear','hit') AND moment IS NOT NULL AND provider IS NOT NULL
-              AND decides IS NULL AND operator IS NULL AND (result = 'hit' OR (matches IS NULL AND carried_from IS NULL)))
+              AND decides IS NULL AND (operator IS NULL OR moment = 'operator')
+              AND ((operator IS NULL) = (operator_os_user IS NULL))
+              AND (result = 'hit' OR (matches IS NULL AND carried_from IS NULL)))
         OR (act = 'decided' AND result IN ('cleared','confirmed') AND decides IS NOT NULL AND reason_code IS NOT NULL
               AND reason IS NOT NULL AND operator IS NOT NULL AND operator_os_user IS NOT NULL
               AND moment IS NULL AND provider IS NULL AND matches IS NULL AND carried_from IS NULL)),

@@ -119,6 +119,9 @@ export type NewScreened = SubjectRef & {
    * past its limit while nobody decided it; kept when it is confirmed. A carried hit keeps none.
    */
   sealedName?: SealedName;
+  /** A verdict of the moment `operator` only: who ran the check by hand. Both or neither. */
+  operator?: string;
+  operatorOsUser?: string;
 };
 
 /** An operator's decision to append, on the hit it `decides`. */
@@ -352,6 +355,34 @@ function entriesOf(result: "clear" | "hit", matches: unknown): ListEntry[] {
   });
 }
 
+/**
+ * Who ran a check by hand, as a verdict stores it: both or neither, on a verdict of the moment
+ * `operator` only. Neither given: nothing stored.
+ */
+function checkedByOf(
+  row: Pick<NewScreened, "operator" | "operatorOsUser">,
+  moment: ScreeningMoment,
+): { operator: string | null; operator_os_user: string | null } {
+  const { operator, operatorOsUser } = row;
+  if (operator === undefined && operatorOsUser === undefined)
+    return { operator: null, operator_os_user: null };
+  if (moment !== "operator")
+    bad(
+      operator === undefined ? "operatorOsUser" : "operator",
+      "is recorded on an operator's check only",
+    );
+  if (operator === undefined) bad("operator", "is recorded with operatorOsUser: both or neither");
+  if (operatorOsUser === undefined)
+    bad("operatorOsUser", "is recorded with operator: both or neither");
+  return {
+    operator:
+      typeof operator === "string" && OPERATOR_NAME.test(operator)
+        ? operator
+        : bad("operator", `must match ${OPERATOR_NAME.source}`),
+    operator_os_user: text("operatorOsUser", operatorOsUser),
+  };
+}
+
 /** A decision's fields, validated as they are written: the id of the hit it decides first. */
 function decisionValuesOf(row: NewDecision) {
   const id = row.decides;
@@ -482,10 +513,12 @@ export class SqliteScreeningRepository implements ScreeningRepository {
         bad("sealedName", "is kept on a company name's hit only");
       sealedName = sealedCopyOf(row.sealedName);
     }
+    const moment = oneOf("moment", row.moment, MOMENTS);
+    const checkedBy = checkedByOf(row, moment);
     const values = {
       act: "screened",
       ...subject,
-      moment: oneOf("moment", row.moment, MOMENTS),
+      moment,
       provider: oneOf("provider", row.provider, PROVIDERS),
       provider_scope: row.providerScope === null ? null : text("providerScope", row.providerScope),
       result,
@@ -495,8 +528,7 @@ export class SqliteScreeningRepository implements ScreeningRepository {
       decides: null,
       reason_code: null,
       reason: null,
-      operator: null,
-      operator_os_user: null,
+      ...checkedBy,
       environment: oneOf("environment", row.environment, ENVIRONMENTS),
       at: millis(row.at),
     };

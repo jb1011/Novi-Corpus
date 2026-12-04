@@ -142,11 +142,12 @@ Each opens the database through the box's configuration, prints one JSON object,
 with a line starting `refusing:`. None migrates: on a database the API of this build has not
 started on, each says "the screenings table is not here yet". The writing commands
 (`screening:clear`, `screening:confirm`, `screening:run`) take `--operator <name>` (2 to 40 of
-`a-z 0-9 . _ -`) and record the OS user beside it: a decision on its row, a run on its
-`screening_run` ops line (section 6). Each command is its own process, so its ops lines land on
-your terminal, not in the server's journal: a run's only record is that line. Without `--yes`
-they print what they would write, refuse what the write would refuse, and write nothing: no row,
-no ops line.
+`a-z 0-9 . _ -`) and record the OS user beside it: a decision on its row, a run on each verdict
+row it writes, and on its `screening_run` ops line (section 6). Each command is its own process,
+so its ops lines land on your terminal, not in the server's journal: the rows are the record that
+lasts. A run that writes no row (the subject is on hold, or no verdict came) leaves that line
+only. Without `--yes` they print what they would write, refuse what the write would refuse, and
+write nothing: no row, no ops line.
 
 **`screening:list`**: the newest 200 rows, or with `--open` every hit that holds, oldest first;
 `--tenant <tenantId>` keeps one account. Each row: `screeningId`, `act` (`screened` or
@@ -163,7 +164,8 @@ npm run cli -- screening:list --open
 
 **`screening:show <screeningId>`**: one row with the account (`tenantId`), the `subject`, the
 provider and its scope (dataset, algorithm, threshold), `matches` (each entry id and its score),
-`partial`, and every decision on it. The subject is the address for a wallet; for a company name,
+`partial`, and every decision on it. A verdict written by `screening:run` also prints `operator`
+and `operatorOsUser`. The subject is the address for a wallet; for a company name,
 `{ companyId, name }`, where `name` is the name the check sent, opened from its sealed copy, and
 `companyId` the account's company that holds that name now, or null (the door refused the act
 before anything was stored); for the Guardian's name, only "the Guardian's name of record" (the
@@ -237,7 +239,7 @@ server's journal, and do not reach the alert channel.
 
 **A wrong `--tenant` holds the wrong account.** The verdicts are written under `--tenant`, and
 `--wallet` is recorded under it whatever the address: a hit on that wallet holds the account you
-named. Copy the account from `screening:show`, never from memory.
+named. The row keeps who ran it. Copy the account from `screening:show`, never from memory.
 
 ```bash
 npm run cli -- screening:run --tenant 0x<the account> --company <companyId> --operator martin --yes
