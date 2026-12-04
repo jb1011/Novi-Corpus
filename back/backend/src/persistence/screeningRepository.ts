@@ -178,6 +178,13 @@ export interface ScreeningRepository {
   list(filter: { tenantId?: string; limit: number }): ScreeningRow[];
   /** The accounts with a row of this deployment, in lower case, once each. */
   tenants(environment: ScreeningEnvironment): string[];
+  /** The verdicts written for the account at `moment` on `environment` strictly after `sinceMs`. */
+  countScreenedSince(
+    tenantId: string,
+    moment: ScreeningMoment,
+    environment: ScreeningEnvironment,
+    sinceMs: number,
+  ): number;
   /** The sealed copy kept for a hit, with the moment it was sealed; undefined when there is none. */
   sealedNameOf(screeningId: number): { sealed: SealedName; sealedAt: number } | undefined;
   /** Erases the copies sealed before `cutoffMs` (strictly), and answers how many. */
@@ -430,6 +437,12 @@ export class SqliteScreeningRepository implements ScreeningRepository {
       tenants: db.prepare(
         "SELECT DISTINCT tenant_id FROM screenings WHERE environment = ? ORDER BY tenant_id",
       ),
+      // Through `idx_screenings_subject`, which starts with the account.
+      countScreenedSince: db.prepare(
+        `SELECT COUNT(*) AS n FROM screenings
+          WHERE tenant_id = @tenant_id AND act = 'screened' AND moment = @moment
+            AND environment = @environment AND at > @since`,
+      ),
       insertName: db.prepare(
         `INSERT INTO screening_names (screening_id, ciphertext, iv, key_id, sealed_at)
          VALUES (@screening_id, @ciphertext, @iv, @key_id, @sealed_at)`,
@@ -621,6 +634,23 @@ export class SqliteScreeningRepository implements ScreeningRepository {
     return this.stmts.tenants
       .pluck()
       .all(oneOf("environment", environment, ENVIRONMENTS)) as string[];
+  }
+
+  countScreenedSince(
+    tenantId: string,
+    moment: ScreeningMoment,
+    environment: ScreeningEnvironment,
+    sinceMs: number,
+  ): number {
+    if (typeof sinceMs !== "number" || !Number.isSafeInteger(sinceMs))
+      bad("since", "must be a whole number of unix milliseconds");
+    const row = this.stmts.countScreenedSince.get({
+      tenant_id: text("tenantId", tenantId).toLowerCase(),
+      moment: oneOf("moment", moment, MOMENTS),
+      environment: oneOf("environment", environment, ENVIRONMENTS),
+      since: sinceMs,
+    }) as { n: number };
+    return row.n;
   }
 
   sealedNameOf(screeningId: number): { sealed: SealedName; sealedAt: number } | undefined {

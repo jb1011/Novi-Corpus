@@ -470,6 +470,67 @@ describe("each tool answers what its door answers for the same input", () => {
     expect(snapshot(w)).toEqual(before);
   });
 
+  test("a link tool passes the day's count on with its sentence", async () => {
+    // A sandbox whose door checks are switched on, every answer clear and counted; the order is
+    // placed first.
+    const db = openDatabase(":memory:");
+    migrate(db);
+    const asked = { names: 0, wallets: 0 };
+    const clear = { verdict: "clear" as const, matches: [], partial: false };
+    const screening = {
+      ...clearScreening(db),
+      environment: "sandbox" as const,
+      names: {
+        provider: "sandbox" as const,
+        scope: null,
+        screenName: async () => {
+          asked.names += 1;
+          return clear;
+        },
+      },
+      wallets: {
+        provider: "sandbox" as const,
+        scope: null,
+        screenWallet: async () => {
+          asked.wallets += 1;
+          return clear;
+        },
+      },
+    };
+    const w = worldOver(db, undefined, { over: { screening } });
+    recordHuman(w.s.store, guardian.address, "3001", Date.now());
+    const row = await ordered(w);
+    expect(asked).toEqual({ names: 1, wallets: 1 });
+    // Then fifty names asked at the doors within the day, as the checks would have written them.
+    for (let i = 0; i < 50; i += 1)
+      screening.repo.appendScreened({
+        tenantId: guardian.address,
+        kind: "company_name",
+        key: `example asked ${i} holdings llc`,
+        moment: "door",
+        provider: "sandbox",
+        providerScope: null,
+        result: "clear",
+        matches: [],
+        partial: false,
+        environment: "sandbox",
+        at: Date.now(),
+      });
+    const before = snapshot(w);
+    const screenings = screening.repo.list({ limit: 100 }).length;
+
+    const viaTool = await callTool(w, keyOf(w, guardian.address), "get_link_message", {
+      orderId: row.legalBodyId,
+      agentId: "42",
+    });
+
+    const answer = { code: "request_too_many", message: S.request_too_many };
+    expect(viaTool).toEqual({ isError: true, text: JSON.stringify(answer), body: answer });
+    expect(asked).toEqual({ names: 1, wallets: 1 });
+    expect(screening.repo.list({ limit: 100 })).toHaveLength(screenings);
+    expect(snapshot(w)).toEqual(before);
+  });
+
   test("submit_link answers the door's order for the same order from the same state: reserved, or deployed once the create's receipt is read", async () => {
     const reserved = await linkedBothWays();
     expect(reserved.viaDoor.status).toBe(202);

@@ -8,6 +8,8 @@
  *   draft is written;
  * - each runs through its two passes (`withScreening`), so a verdict older than a day is asked
  *   again, and called without its wrapper fails closed;
+ * - an account past the day's count at the doors is refused at the statement door before anything
+ *   is asked;
  * - a sandbox that does not enforce the checks reads nothing.
  *
  * Each door on production, with a real World row, over a real in-memory database, with fake
@@ -461,6 +463,34 @@ describe("the routes", () => {
         message: LEGAL_BODY_SENTENCES.request_under_review,
       },
     });
+  });
+
+  test("the statement door answers 429 request_too_many once the account has had fifty subjects asked about that day, and asks nothing", async () => {
+    // Fifty names asked at the doors within the day, as the checks would have written them.
+    for (let i = 0; i < 50; i += 1)
+      screening.repo.appendScreened({
+        tenantId: T,
+        kind: "company_name",
+        key: `example asked ${i} holdings llc`,
+        moment: "door",
+        provider: "opensanctions",
+        providerScope: "default@logic-v2@0.8",
+        result: "clear",
+        matches: [],
+        partial: false,
+        environment: "production",
+        at: clock.now - (i + 1) * 60_000,
+      });
+    const refused = await post(app(), "/companies/customer/statement-message", {
+      ...TYPED,
+      companyName: "Example Never Asked Holdings LLC",
+    });
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toEqual({
+      error: { code: "request_too_many", message: LEGAL_BODY_SENTENCES.request_too_many },
+    });
+    expect([fake.wallets.calls, fake.names.calls]).toEqual([0, 0]);
+    expect(count("screenings")).toBe(50);
   });
 
   test("POST /legal-body-orders runs the order through its two passes", async () => {

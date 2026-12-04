@@ -240,12 +240,13 @@ describe("what the sentences say", () => {
       .filter((code) => NOTHING_CHANGED.test(LEGAL_BODY_SENTENCES[code] as string))
       .sort();
     // Each of these is answered only before any write, or by a pass that moved no state: the
-    // checks' two answers come from the gate, which runs before every write of its door (the
-    // link's, before the reserve).
+    // checks' three answers come before every write of their door (the link's, before the
+    // reserve), two from the gate and the day's count before anything is asked.
     expect(sayNothingChanged).toEqual([
       "chain_unavailable",
       "order_closed",
       "request_check_pending",
+      "request_too_many",
       "request_under_review",
     ]);
     // A refusal of the link can follow the reserve, with the order lapsed; so can an error the

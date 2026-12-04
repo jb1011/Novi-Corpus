@@ -2,7 +2,8 @@
  * The checks and the gate: `ensureScreened` asks the screeners and writes their verdicts; the
  * synchronous gate (`assertScreeningClear`) reads the table at a door and fails closed;
  * `withScreening` and `screenAtDoor` run a door with its checks, in two passes; the subjects'
- * keys and a company's names; the four fixed sentences a held customer reads.
+ * keys and a company's names; the four fixed sentences a held customer reads; the day's count of
+ * the subjects an account has asked about at the doors.
  *
  * Over a real in-memory database, with fake screeners that count their calls and answer what the
  * test sets (a clear by default). Every account, address, company name and entry id is made up.
@@ -21,6 +22,7 @@ import {
 } from "../../src/persistence/screeningRepository";
 import type { MatchOutcome } from "../../src/screening/openSanctionsMatch";
 import {
+  DOOR_CHECK_CODES,
   DOOR_FRESH_MS,
   ScreeningPending,
   assertScreeningClear,
@@ -990,5 +992,113 @@ describe("the name a hit checked", () => {
         .map((l) => l.screeningId),
     ).toEqual([hit.screeningId]);
     expect(notKept()).toEqual([]);
+  });
+});
+
+describe("the day's count at the doors", () => {
+  const nameN = (i: number): Subject => ({ kind: "company_name", name: `Count Test ${i} DAO LLC` });
+  const tooMany = {
+    code: "request_too_many",
+    status: 429,
+    message: LEGAL_BODY_SENTENCES.request_too_many,
+  };
+
+  test("the fiftieth new subject of a day is asked and the fifty-first is refused 429 request_too_many, with nothing asked and nothing written", async () => {
+    for (let i = 0; i < 50; i += 1) await ensureScreened(deps, T, [nameN(i)], "door");
+    expect(fake.names.calls).toBe(50);
+    await expect(ensureScreened(deps, T, [nameN(50)], "door")).rejects.toMatchObject(tooMany);
+    await expect(screenAtDoor(deps, "production", T, [nameN(50)])).rejects.toMatchObject(tooMany);
+    await expect(
+      withScreening(deps, T, () => assertScreeningClear(deps, "production", T, [nameN(50)])),
+    ).rejects.toMatchObject(tooMany);
+    expect(fake.names.calls).toBe(50);
+    expect(deps.repo.list({ limit: 200 })).toHaveLength(50);
+  });
+
+  test("a door whose subjects do not all fit asks none of them", async () => {
+    for (let i = 0; i < 48; i += 1) await ensureScreened(deps, T, [nameN(i)], "door");
+    await expect(
+      ensureScreened(deps, T, [wallet, nameN(48), nameN(49)], "door"),
+    ).rejects.toMatchObject(tooMany);
+    expect([fake.names.calls, fake.wallets.calls]).toEqual([48, 0]);
+    expect(await ensureScreened(deps, T, [nameN(48), nameN(49)], "door")).toEqual({
+      screened: 2,
+      hits: 0,
+      errors: 0,
+    });
+  });
+
+  test("the count is the account's own, of the last 24 hours, of the doors only", async () => {
+    const OTHER = "0x00000000000000000000000000000000000000B2";
+    for (let i = 0; i < 50; i += 1) await ensureScreened(deps, T, [nameN(i)], "door");
+    expect(await ensureScreened(deps, OTHER, [nameN(50)], "door")).toMatchObject({ screened: 1 });
+    expect(await ensureScreened(deps, T, [nameN(51)], "recheck")).toMatchObject({ screened: 1 });
+    expect(await ensureScreened(deps, T, [nameN(52)], "operator")).toMatchObject({ screened: 1 });
+    await expect(ensureScreened(deps, T, [nameN(53)], "door")).rejects.toMatchObject(tooMany);
+    clock.now = NOW + DAY + 1;
+    expect(await ensureScreened(deps, T, [nameN(53)], "door")).toMatchObject({ screened: 1 });
+  });
+
+  test("a subject with a verdict of today costs nothing: an account at its count still passes the names it asked today", async () => {
+    for (let i = 0; i < 50; i += 1) await ensureScreened(deps, T, [nameN(i)], "door");
+    await expect(
+      screenAtDoor(deps, "production", T, [nameN(0), nameN(49)]),
+    ).resolves.toBeUndefined();
+    expect(fake.names.calls).toBe(50);
+  });
+
+  test("sixty requests at once with sixty new names: fifty are asked, ten are refused", async () => {
+    const settled = await Promise.allSettled(
+      Array.from({ length: 60 }, (_, i) => ensureScreened(deps, T, [nameN(i)], "door")),
+    );
+    expect(settled.filter((s) => s.status === "fulfilled")).toHaveLength(50);
+    expect(settled.filter((s) => s.status === "rejected")).toHaveLength(10);
+    expect(fake.names.calls).toBe(50);
+  });
+
+  test("an answer that is no verdict is not counted, and gives its place back", async () => {
+    fake.names.next = "error";
+    for (let i = 0; i < 60; i += 1)
+      expect(await ensureScreened(deps, T, [nameN(i)], "door")).toEqual({
+        screened: 0,
+        hits: 0,
+        errors: 1,
+      });
+    expect(fake.names.calls).toBe(60);
+  });
+
+  test("the first refusal of an hour writes one CRITICAL line with the count and nothing of the account", async () => {
+    for (let i = 0; i < 50; i += 1) await ensureScreened(deps, T, [nameN(i)], "door");
+    for (let i = 0; i < 3; i += 1)
+      await expect(ensureScreened(deps, T, [nameN(60 + i)], "door")).rejects.toMatchObject(tooMany);
+    const said = () => opsLines().filter((l) => l.opslog === "screening_door_count_reached");
+    expect(said()).toEqual([
+      {
+        opslog: "screening_door_count_reached",
+        at: expect.any(String),
+        level: "error",
+        severity: "CRITICAL",
+        moment: "door",
+        count: 50,
+      },
+    ]);
+    expect(JSON.stringify(said()).toLowerCase()).not.toContain(T.toLowerCase().slice(2, 12));
+    clock.now = NOW + HOUR;
+    await expect(ensureScreened(deps, T, [nameN(70)], "door")).rejects.toMatchObject(tooMany);
+    expect(said()).toHaveLength(2);
+  });
+
+  test("the door codes are five, and the fifth sentence holds no word a customer must not read", () => {
+    expect(DOOR_CHECK_CODES.has("request_too_many")).toBe(true);
+    expect([...DOOR_CHECK_CODES].sort()).toEqual([
+      "country_not_served",
+      "request_check_pending",
+      "request_not_served",
+      "request_too_many",
+      "request_under_review",
+    ]);
+    expect(LEGAL_BODY_SENTENCES.request_too_many).not.toMatch(
+      /sanction|watchlist|screening|\blist|limit/i,
+    );
   });
 });

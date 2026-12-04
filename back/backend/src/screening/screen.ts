@@ -4,6 +4,7 @@ import { refusal, sentenceFor } from "../legalBody/sentences";
 import { opsLog } from "../observability/opsLog";
 import type {
   ScreeningProvider,
+  ScreeningRepository,
   ScreeningRow,
   SubjectRef,
   SubjectState,
@@ -27,7 +28,9 @@ import type { ScreeningDeps } from "./wiring";
  *   that cannot be sealed never stops the hit from being written, and with a keyring set one
  *   `screening_name_not_kept` warning says so. Two requests at once may both ask about one
  *   subject: each answer is written when it comes, and none lifts a hit the other wrote. Only an
- *   operator's decision does.
+ *   operator's decision does. At the moment `door`, an account that has had
+ *   `DOOR_ASKS_PER_ACCOUNT_PER_DAY` subjects asked about in 24 hours is refused (429
+ *   `request_too_many`) before anything is asked, with all the subjects of that door or none.
  * - `assertScreeningClear` is the synchronous gate a door calls before it writes anything. On a
  *   sandbox that does not enforce it returns at once. Otherwise: an account with a confirmed match
  *   is not served (403), one with an undecided match is under review (409), and a subject with no
@@ -43,12 +46,29 @@ import type { ScreeningDeps } from "./wiring";
  *   asked. Any other gate, a second gate of the same run included, keeps the one-day rule. A door
  *   called with no wrapper asked nothing, and fails closed on a verdict older than a day.
  *
- * An ops line here carries a screening id, a kind and a moment, never a name, an address, a key
- * or the account.
+ * An ops line here carries a screening id, a kind, a moment or a count, never a name, an address,
+ * a key or the account.
  */
 
 /** How old a verdict a door acts on without asking again. */
 export const DOOR_FRESH_MS = 24 * 60 * 60 * 1000;
+
+/** How many subjects one account may have asked about at the doors in 24 hours. A constant. */
+export const DOOR_ASKS_PER_ACCOUNT_PER_DAY = 50;
+
+/** The window of the day's count at the doors. */
+const DOOR_COUNT_WINDOW_MS = 24 * 60 * 60 * 1000;
+/** At most one `screening_door_count_reached` line in this time, per repository. */
+const DOOR_COUNT_LINE_EVERY_MS = 60 * 60 * 1000;
+
+/**
+ * The subjects being asked at the doors now, per account in lower case: a verdict not written yet
+ * is not in the table, so requests sent together would all read the same count. Held per
+ * repository: a process builds one for its checks, and two test databases never share it.
+ */
+const inFlightAtDoor = new WeakMap<ScreeningRepository, Map<string, number>>();
+/** When each repository last wrote `screening_door_count_reached`. */
+const countLineAt = new WeakMap<ScreeningRepository, number>();
 
 /**
  * The subjects the running door has just asked the provider about, each as `askedId` writes it:
@@ -209,11 +229,66 @@ async function checkOne(
   return "hit";
 }
 
+const noop = (): void => undefined;
+
+/** The repository's subjects in flight at the doors, per account. */
+function inFlightOf(repo: ScreeningRepository): Map<string, number> {
+  let inFlight = inFlightAtDoor.get(repo);
+  if (inFlight === undefined) {
+    inFlight = new Map();
+    inFlightAtDoor.set(repo, inFlight);
+  }
+  return inFlight;
+}
+
+/**
+ * The day's count at the doors: the account's verdicts of the moment `door` on the checks' own
+ * deployment in the last 24 hours, and its subjects being asked now. When `asks` more do not fit,
+ * nothing is reserved and the door is refused 429 `request_too_many`, after at most one CRITICAL
+ * line an hour (the count, never the account). Otherwise the `asks` places are taken, and the
+ * function returned gives one back each time it is called. No ask, no count.
+ */
+function reserveDoorAsks(
+  deps: ScreeningDeps,
+  tenantId: string,
+  asks: number,
+  nowMs: number,
+): () => void {
+  if (asks === 0) return noop;
+  const account = tenantId.toLowerCase();
+  const inFlight = inFlightOf(deps.repo);
+  const used =
+    deps.repo.countScreenedSince(tenantId, "door", deps.environment, nowMs - DOOR_COUNT_WINDOW_MS) +
+    (inFlight.get(account) ?? 0);
+  if (used + asks > DOOR_ASKS_PER_ACCOUNT_PER_DAY) {
+    const last = countLineAt.get(deps.repo);
+    if (last === undefined || nowMs - last >= DOOR_COUNT_LINE_EVERY_MS) {
+      countLineAt.set(deps.repo, nowMs);
+      opsLog("screening_door_count_reached", {
+        level: "error",
+        severity: "CRITICAL",
+        moment: "door",
+        count: used,
+      });
+    }
+    throw refusal("request_too_many", 429);
+  }
+  inFlight.set(account, (inFlight.get(account) ?? 0) + asks);
+  return () => {
+    const left = (inFlight.get(account) ?? 0) - 1;
+    if (left > 0) inFlight.set(account, left);
+    else inFlight.delete(account);
+  };
+}
+
 /**
  * Ask the screeners about the subjects that need it, together, and append each verdict. Zeros
  * when nothing is wired or nothing is enforced. `screened` counts the verdicts written, `hits`
  * the new hits that hold (a hit carried by an earlier clearance holds nobody), `errors` the
- * subjects that got no verdict. Never throws for a provider's failure.
+ * subjects that got no verdict. Never throws for a provider's failure. At the moment `door` it
+ * throws 429 `request_too_many`, having asked nothing, when the subjects due do not all fit in the
+ * account's day (`DOOR_ASKS_PER_ACCOUNT_PER_DAY`); the moments `recheck` and `operator` are not
+ * counted.
  */
 export async function ensureScreened(
   deps: ScreeningDeps | undefined,
@@ -225,7 +300,18 @@ export async function ensureScreened(
   if (deps === undefined || !deps.enforce) return tally;
   const nowMs = nowOf(deps);
   const due = distinct(subjects).filter((s) => isDue(deps, tenantId, s, moment, nowMs));
-  const results = await Promise.all(due.map((s) => checkOne(deps, tenantId, s, moment)));
+  // Nothing awaits between the count and the reservation, so two requests never read one count.
+  const release = moment === "door" ? reserveDoorAsks(deps, tenantId, due.length, nowMs) : noop;
+  const results = await Promise.all(
+    due.map(async (s) => {
+      try {
+        return await checkOne(deps, tenantId, s, moment);
+      } finally {
+        // Each place is given back when its own ask ends, its verdict written or none come.
+        release();
+      }
+    }),
+  );
   for (const result of results) {
     if (result === "error") tally.errors += 1;
     else tally.screened += 1;
@@ -289,7 +375,7 @@ export function assertScreeningClear(
 }
 
 /**
- * The four codes a door's checks answer, each with its fixed sentence: a tool that passes a door's
+ * The five codes a door's checks answer, each with its fixed sentence: a tool that passes a door's
  * refusal on answers the sentence of these, as it is.
  */
 export const DOOR_CHECK_CODES: ReadonlySet<string> = new Set([
@@ -297,6 +383,7 @@ export const DOOR_CHECK_CODES: ReadonlySet<string> = new Set([
   "request_not_served",
   "country_not_served",
   "request_check_pending",
+  "request_too_many",
 ]);
 
 /**

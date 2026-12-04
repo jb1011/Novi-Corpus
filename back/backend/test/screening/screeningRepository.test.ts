@@ -655,6 +655,28 @@ describe("the record and the reads", () => {
     expect(repo.tenants("production")).toEqual([OTHER_TENANT, ref.tenantId.toLowerCase()]);
     expect(repo.tenants("sandbox")).toEqual(["0x00000000000000000000000000000000000000c4"]);
   });
+
+  test("countScreenedSince counts the account's verdicts of one moment on one deployment after an instant, whatever the account's letter case, and no decision", () => {
+    const T = ref.tenantId;
+    const HOUR = 60 * 60 * 1000;
+    const at = (key: string, over: Partial<NewScreened> = {}) => screened({ key, ...over });
+    at("0xc1", { at: NOW - 2 * HOUR });
+    const hit = at("0xc2", { result: "hit", matches: [E1], at: NOW - HOUR });
+    decide(hit.screeningId, "cleared");
+    at("0xc3", { at: NOW });
+    at("0xc4", { moment: "recheck", at: NOW });
+    at("0xc5", { moment: "operator", at: NOW });
+    at("0xc6", { at: NOW - 25 * HOUR });
+    at("0xc7", { environment: "sandbox", at: NOW });
+    at("0xc8", { tenantId: OTHER_TENANT, at: NOW });
+
+    expect(repo.countScreenedSince(T, "door", "production", NOW - 24 * HOUR)).toBe(3);
+    expect(repo.countScreenedSince(T.toLowerCase(), "door", "production", NOW - 24 * HOUR)).toBe(3);
+    expect(repo.countScreenedSince(T, "door", "production", NOW - HOUR)).toBe(1); // strictly after
+    expect(repo.countScreenedSince(T, "recheck", "production", 0)).toBe(1);
+    expect(repo.countScreenedSince(T, "door", "sandbox", 0)).toBe(1);
+    expect(() => repo.countScreenedSince(T, "door", "production", Number.NaN)).toThrow(/since/);
+  });
 });
 
 describe("a company name's sealed copy", () => {

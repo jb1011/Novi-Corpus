@@ -56,6 +56,12 @@ day, whatever the re-check period. If the provider does not answer at a door, a 
 clear verdict is younger than its re-check period plus six days still passes; an older one, or
 one never checked, gets the 503 below.
 
+**An account has 50 subjects asked about at the doors in 24 hours.** A subject is a name or a
+wallet with no verdict of that day. Past 50, the door asks nothing, writes nothing and answers
+`request_too_many` (section 2), with all the subjects of that act or none. A name or a wallet the
+account already had checked that day costs nothing, so an act on them still passes. The re-check
+and `screening:run` are not counted.
+
 **The re-check** (`screening_recheck`, in the API, every hour) checks again each subject in use
 whose latest verdict is older than its kind's period: names every `SCREENING_NAME_RECHECK_DAYS`,
 wallets every `SCREENING_WALLET_RECHECK_DAYS`. At most 500 subjects a run, the oldest first: the
@@ -101,7 +107,7 @@ still holds, and each needs its own decision.
 
 ## 2. What a held customer sees
 
-Four fixed answers, the same through the website and the agent tools:
+Five fixed answers, the same through the website and the agent tools:
 
 | Code | Status | When |
 | ---- | ------ | ---- |
@@ -109,6 +115,7 @@ Four fixed answers, the same through the website and the agent tools:
 | `request_not_served` | 403 | An operator confirmed a hit of the account. It ends with "write to us": the website gives `support@novicorpus.com`. |
 | `country_not_served` | 403 | A formation party's address is in a country of `SCREENING_BLOCKED_COUNTRIES`. A rule, not a match: no row, no hold. |
 | `request_check_pending` | 503 | A subject has no verdict young enough and the provider did not answer. "Try again in a few minutes." |
+| `request_too_many` | 429 | The account had 50 subjects asked about at the doors in the last 24 hours. "Try again later": the count frees itself as the day passes. Nothing was asked. |
 
 The gas seed's door (`POST /legal-body-orders/:id/gas-seed`) gives the first, the second and the
 fourth of these answers too.
@@ -125,7 +132,9 @@ when you need something from them (the company name they tried, when `screening:
 it: section 4, step 2, second case), write to them the same day the hit appears. When a customer writes to `support@novicorpus.com` about one of
 these answers: look the account up (`screening:list --tenant <tenantId>`), answer in the words of
 the answer they got, and never name the provider, an entry or a list. A new fact they send
-(another country of incorporation, a date) is a reason to look at the hit again (section 4).
+(another country of incorporation, a date) is a reason to look at the hit again (section 4). For
+`request_too_many`, look at what the account sent (`screening:list --tenant <tenantId>`) before
+you answer: an honest customer reaches it only on an unusual day, and can go on the next day.
 
 ## 3. The five commands
 
@@ -350,6 +359,7 @@ operator's terminal only.
 | Line | Level | Fields | What it means, and what to do |
 | ---- | ----- | ------ | ----------------------------- |
 | `screening_hit` | CRITICAL | `screeningId`, `kind`, `moment` | A new possible match holds an account. Run `screening:show <screeningId>` and decide it (sections 3 and 4) within two working days. |
+| `screening_door_count_reached` | CRITICAL | `moment`, `count` | An account reached the day's count at the doors and was refused. At most one line an hour. Run `screening:list`: the newest rows of the moment `door` are that account's; `screening:show` one of them prints the account. A client in a loop: write to the customer. Somebody trying names to spend the checks: the account's identity record is the lever (`identity:revoke`, `guardian-identity.md`). |
 | `name_screen_error` | CRITICAL on `status` 401, 402 or 403; warn otherwise | `status` | The names' provider gave no verdict, for a company name (the identity check's own search writes `person_screen_error`, `guardian-identity.md`). 401 or 403: the key is refused; 402: the credits are spent. Nothing is checked while it lasts: a name never checked gets 503 at its door, one cleared within its period plus six days still passes. Renew the key or the credits, then `screening:run` the subjects a customer is waiting on. Another status (a timeout, a 5xx): the door answered as above and the customer retries; many in a row mean the provider is down. |
 | `wallet_screen_error` | as above | `status` | The same for the wallet provider. |
 | `screening_stale` | CRITICAL | `count`, `nameCount`, `walletCount`, `unreadCount`, `unreadWallets`, `unreadAccounts` | Written after an hourly run with a subject stale or a read that failed (a run the API's stop ended writes none). `count`: the subjects in use, not on hold, with no verdict or one older than their period plus a day; `nameCount` of them company names, `walletCount` wallets. Above zero, the re-check is not getting verdicts, and the line comes back every hour while it lasts: look for the error lines above, fix the key or wait for the provider; the next hourly runs catch up, 500 subjects a run, the oldest first. `unreadCount`: the reads that failed in that run, the sum of two counts. What sits behind them was not checked at all, the line does not say which account, and the run writes no other line about them. `unreadWallets`: an agent's wallet the registry did not give; check the box's chain settings (its RPC URL) and that its node answers. `unreadAccounts`: an account whose rows could not be read at all; check that the database answers (`screening:list` reads it) and that its disk is not full (`df -h "$DATA_DIR"`). The `job_ran` line of `screening_recheck` repeats the sum as `unread`. |

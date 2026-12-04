@@ -171,6 +171,17 @@ describe("alertOf: which lines, and which fields leave", () => {
       unreadAccounts: 1,
     });
   });
+
+  test("the day's count at the doors: its moment and its count leave", () => {
+    expect(
+      alertOf("screening_door_count_reached", {
+        severity: "CRITICAL",
+        level: "error",
+        moment: "door",
+        count: 50,
+      })?.detail,
+    ).toEqual({ moment: "door", count: 50 });
+  });
 });
 
 describe("buildCriticalAlerts: posting", () => {
