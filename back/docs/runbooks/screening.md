@@ -44,6 +44,11 @@ Code: `back/backend/src/screening/` (the checks, the gate, the wiring),
 | The pot | The address | At the pot door, before the note is written; and on the re-check while the note stands |
 | The Guardian's name | Name and birth date at the identity check; name only on the re-check | At the identity check (a record only, decided on the identity record); and on the re-check |
 
+**The gas seed checks nothing new.** Before it sends, it reads the account's hold, once before its
+chain reads and once as it records the request. A held account is refused with the answers of
+section 2, nothing is recorded, and its one seed is not spent: it can ask again once the hit is
+cleared.
+
 **At a door, a verdict more than a day old is asked again.** So every new act is checked that
 day, whatever the re-check period. If the provider does not answer at a door, a subject whose
 clear verdict is younger than its re-check period plus six days still passes; an older one, or
@@ -100,6 +105,9 @@ Four fixed answers, the same through the website and the agent tools:
 | `request_not_served` | 403 | An operator confirmed a hit of the account. It ends with "write to us": the website gives `support@novicorpus.com`. |
 | `country_not_served` | 403 | A formation party's address is in a country of `SCREENING_BLOCKED_COUNTRIES`. A rule, not a match: no row, no hold. |
 | `request_check_pending` | 503 | A subject has no verdict young enough and the provider did not answer. "Try again in a few minutes." |
+
+The gas seed's door (`POST /legal-body-orders/:id/gas-seed`) gives the first, the second and the
+fourth of these answers too.
 
 At the link door, a 503 comes after the door spent one token of the identity's bucket: **a retry
 within 20 seconds may be refused as `rate_limited`**. Tell a customer who writes in to wait a
