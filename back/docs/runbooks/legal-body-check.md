@@ -250,12 +250,15 @@ off it; and the record still names a pot that holds a pot's code, with "Its limi
 
 - `POST /legal-body-orders/:id/pot`, the note, before the setup transaction (after the real-human check and the
   doors' throttle): 409 `pot_not_offered`; 404 `not_found`; 409 `order_closed`, `legal_body_revoked`,
-  `other_deployment`; 400 `pot_invalid`, `pot_declaration_required`; 409 `pot_chain_unsupported`,
-  `grant_revoked` (the Guardian revoked the grant: no new pot; an address the body declared before is answered as
-  before), `grant_allows_no_spending`, `ceiling_above_grant` (both against the grant as it stands: version 1, or
-  its last narrowing), `pot_address_mismatch` (also a first key that is not the registry's), `pot_taken` (another
-  legal body noted this address), `pot_exists` (one pot for life: another noted pot of this body holds code),
-  `pot_pending` (a pot noted earlier is still being set up: it is finished at its own address),
+  `other_deployment`; 400 `pot_invalid`, `pot_declaration_required`; 409 `pot_chain_unsupported`; 500
+  `agreement_unreadable`, `grant_unreadable` (the body's stored agreement, or its grant, no longer reads back: for
+  any address, a re-post and a put-back included; on the October texts only the first can occur); 409
+  `grant_revoked`, `pot_grant_ended`, `grant_allows_no_spending` (the grant holds the pot, see "The pot and the
+  grant" below: no new pot, where new is an address the body has not declared, or one it declared that holds no
+  code yet), `ceiling_above_grant` (an address the body has not declared, against the grant as it stands: version
+  1, or its last narrowing), `pot_address_mismatch` (also a first key that is not the registry's), `pot_taken`
+  (another legal body noted this address), `pot_exists` (one pot for life: another noted pot of this body holds
+  code), `pot_pending` (a pot noted earlier is still being set up: it is finished at its own address),
   `agent_wallet_required`; 503 `chain_unavailable`; 429 `rate_limited`.
 - `GET /legal-body-orders/:id/pot`: 404 `not_found`; otherwise `{ "pot": null }` or the latest note.
 - `POST /legal-body-orders/:id/pot/off-record`: 404 `not_found`; 409 `pot_not_on_record`. Any state, any deployment,
@@ -264,12 +267,53 @@ off it; and the record still names a pot that holds a pot's code, with "Its limi
 - MCP `get_pot` and `prepare_pot_take`: 409 `pot_not_offered`; 404 `not_found`; 409 `pot_not_declared`; 400
   `pot_take_invalid`; 409 `pot_take_body_not_in_force`, `pot_chain_unsupported`, `pot_take_bad_payee`,
   `pot_not_readable` (the reading is not `ceiling_read`), `pot_take_over_ceiling`, `pot_take_over_balance`; 500
-  `internal_error` (a note whose birth details do not give its address); 503 `chain_unavailable`. Before any of
-  these, an argument of the wrong type or a missing one (an amount sent as a number, no payee) is refused by the
-  tool's schema: an input error that names the field, with no code. `pot_take_invalid` is for a text the door's rule
-  refuses ("1.5", "0", the zero address). `get_pot` is a
-  read and answers for a body in any state; a take is prepared only for a body in force. The prepared take is sent by
-  the agent's key itself, to the AllowanceModule, with an empty signature and a gas limit of 200,000.
+  `internal_error` (a note whose birth details do not give its address); 503 `chain_unavailable`.
+  `prepare_pot_take` also reads the grant as it stands, after the payee and before any read of the registry or the
+  chain: 409 `pot_take_grant_not_in_force` (the Guardian revoked the grant, or its last day has passed),
+  `pot_take_grant_allows_no_spending`; 500 `agreement_unreadable`, `grant_unreadable` (as at the note door: the
+  agreement is read for every body, the October texts included). Before any of these, an argument of the wrong type
+  or a missing one (an amount sent as a number, no payee) is refused by the tool's schema: an input error that names
+  the field, with no code. `pot_take_invalid` is for a text the door's rule refuses ("1.5", "0", the zero
+  address). `get_pot` is a read and answers for a body in any state and under any grant, and reads no grant; a take
+  is prepared only for a body in force whose grant, if it has one, does not hold the pot. The prepared take is sent
+  by the agent's key itself, to the AllowanceModule, with an empty signature and a gas limit of 200,000.
+
+**The pot and the grant.** The grant holds the pot when the Guardian revoked it, or its last day (UTC) has passed, or
+it allows none of buying, paying and engaging contractors: checked in that order, the first that applies names it
+(`revoked`, `ended`, `no_spending`). A body whose agreement states no grant, every body on the October texts, is
+never held. The server reads the grant as it stands in full, every change's signature included, on every take and
+every note, and remembers nothing between reads (`grantStanding` in `back/backend/src/legalBody/pot.ts`). Under a
+hold:
+
+- `prepare_pot_take` prepares no take (409 `pot_take_grant_not_in_force` or `pot_take_grant_allows_no_spending`,
+  one info line `legal_body_pot_take_refused`) and reads neither the registry nor the chain. `get_pot` still reads
+  the pot.
+- The note door notes no pot that is not on the chain yet. A new address is refused (`grant_revoked`,
+  `pot_grant_ended`, `grant_allows_no_spending`). An address the body declared before, re-posted or put back, is
+  answered as before only when it holds code (one more read of its code, stage `pot_code`), and gets the same
+  refusal when it holds none, with nothing written. So a pot noted before the revocation and never set up cannot be
+  set up after it, whether it was taken off the record and put back or never left it. A grant narrowed and still
+  allowing spending caps the ceiling of a new address only, as before. Not closed: a revocation written in the few
+  hundred milliseconds between a note's grant read and its write does not stop that one note; the next is refused.
+- Nothing on the chain changes. The pot's allowance runs until the Guardian changes or stops it, and the agent's key
+  can still call the AllowanceModule itself, with any tool: no refusal of this server reaches that call.
+- The website reads the grant from `GET /legal-body-orders/:id/grant`, which answers `ended` beside `revokedAt`, at
+  the server's clock. It offers no setup, a setup step left open says why no pot is set up and shows no form, and the
+  card of a pot that exists keeps what the chain reads and offers only the ways out: Stop the allowance, Take the
+  money back, and the record's take off or put back. Its first two lines say why the grant holds the pot, then "That
+  does not stop the pot's allowance. Stop the allowance too." while Stop the allowance is offered, or "This page now
+  offers only the ways out of the pot." once it is not. No new ceiling, no Start again, no new key, no money in, no
+  fee money, no commands for the agent. A note refused for a hold sends the page back to read the grant, so it does
+  not loop on "try again".
+
+An agreement or a grant that no longer reads back is never read as "no grant", which would lift the hold: the take
+and the note answer 500 (`agreement_unreadable`, `grant_unreadable`), for any address. On the October texts this is
+new for the take and for a re-post or put-back of a declared address: a body whose stored agreement is lost answers
+them 500 until the agreement is restored. The Guardian's take off the record reads no grant and still answers.
+
+What support tells a Guardian whose grant is revoked, over, or allows no spending, and whose pot still runs: "Stop
+the allowance, then Take the money back", on the legal body's page, with the Guardian's wallet. No operator can stop
+the allowance.
 
 **The exit card: Stop the allowance and Take the money back are always reachable.** They only remove rights or
 pay the guardian's own wallet, so the legal body's page keeps them whatever happens to the legal body (revoked,
@@ -319,7 +363,9 @@ the pot's money.
 `legal_body_pot_unavailable` (`{"legalBodyId","errorName"}`), a chain read of the record failed;
 `legal_body_pot_note_unrecomputable` (level error, `{"legalBodyId"}`), a note whose birth details do not give its
 address, never served: worth an alarm; `legal_body_chain_unavailable` with a `stage` of `pot_code`,
-`pot_agent_wallet` or `pot_read`, the 503 of a door or a tool.
+`pot_agent_wallet` or `pot_read`, the 503 of a door or a tool; `legal_body_pot_take_refused` (level info,
+`{"legalBodyId","grant"}`, `grant` one of `revoked`, `ended`, `no_spending`), one per take refused for the grant: an
+agent still asking for takes under a grant that holds the pot, worth telling its Guardian to stop the allowance.
 
 ## An agent's signed act
 
@@ -544,7 +590,8 @@ curl -s https://api.novicorpus.com/transparency | jq -r '.legalBodies[0].links.s
 - `legal_body_grant_unverifiable`: `{"level":"error","legalBodyId","reason"}`, a grant whose versions or changes do
   not check, so it is neither served nor acted on: in a lookup the `charter` block reads `unavailable`; at the
   order's grant door, the doors that act on a draft (adoption, link), the four doors that narrow or revoke a grant
-  and the pot's note door (a new pot), 500 `grant_unreadable`, with nothing written. No door writes a grant like
+  and the pot's note door (any address), 500 `grant_unreadable`, with nothing written, and the pot's take tool,
+  `grant_unreadable` with nothing prepared. No door writes a grant like
   this, and the database's triggers refuse much of it, so a word means rows written or changed past the doors, a
   database put back from copies of different times, or (`change_not_signed`) a build that reads the stored changes
   otherwise. The rows are append-only: read them (the grant's versions in `charter_grants`, its changes with the

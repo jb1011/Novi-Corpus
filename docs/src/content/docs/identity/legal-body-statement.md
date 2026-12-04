@@ -3,7 +3,7 @@ title: "Legal-body statements"
 description: "The signed statement about an agent's legal body: how to ask for it and how to verify it."
 section: "minimal-novi"
 register: "technical"
-reviewed: 2026-12-03
+reviewed: 2026-12-04
 network: arc-testnet
 ---
 
@@ -651,6 +651,34 @@ async function changesCheck(
   }
 }
 ```
+
+## The company's pot
+
+The Guardian of a legal body may keep the company's money in a pot: a Safe wallet whose only owner is the Guardian Wallet, from which the agent's own key can take USDC up to a ceiling in each thirty-day period. The Guardian Wallet creates it and signs every change to it. Novi holds no key to it and none of its money: Novi notes the pot's address when the Guardian declares it, and reads the pot from the chain.
+
+The `pot` key of the two lookups is what that read found, at the statement's own block. It sits beside the signed statement, outside it, and is not signed. It is `null` when no pot is on the record, when the noted address holds no code yet, when what is there is not a Safe of the Guardian's alone, and beside a statement that is not in force.
+
+| `state` | What it says |
+| --- | --- |
+| `ceiling_read` | The ceiling was read from the chain: `ceilingUnits`, what was taken in the current period (`spentUnits`), when that period ends (`periodEndsAt`, unix seconds) and what the pot holds (`balanceUnits`). Amounts are in millionths of a USDC, as decimal strings. |
+| `stopped` | The agent's key cannot take from it: its allowance is switched off. `balanceUnits` says what it holds. |
+| `limits_not_read` | The pot is the Guardian's alone and holds something this reading does not read past, or this deployment has not verified the pot's contracts just now. No amount is given. |
+| `former` | A pot this legal body declared that is no longer the one on its record. Served only when you ask by that pot's own address. |
+| `unavailable` | The chain could not be read just now. Nothing is claimed. |
+
+Every state but `unavailable` carries the pot's `address`, `declaredAt` (when the Guardian declared it) and `birth` (the details its address is computed from).
+
+The periods are fixed, one after the other, from the minute the ceiling was first set. What is not taken in a period is not carried over, so around the end of a period the key can take the ceiling just before it ends and the ceiling again just after.
+
+The ceiling is one amount for each period. It does not look at who is paid, at the size of one payment or at the kind of act. It is not the grant: see [Every limit is declared](#every-limit-is-declared).
+
+### The pot and the grant
+
+The grant and the pot are two things. The grant is what the Guardian declares the agent may do. The pot is a wallet on the chain with an allowance for the agent's key.
+
+* A narrowing or a revocation of the grant, and a grant's last day, change nothing on the chain. The pot's allowance runs until the Guardian changes or stops it, from the web app, with the Guardian Wallet. Novi holds no key to the pot and cannot stop it.
+* So a lookup can show a grant that reads `revoked` or `ended` beside a pot that reads `ceiling_read`. Read the grant for what the agent may do, and the pot for what its key can still take.
+* Once a grant is revoked, its last day has passed, or it allows no buying, paying or engaging of contractors, Novi's own tool prepares no take from the pot for the agent, and the web app sets up no pot for that legal body. The agent's key can still call the allowance contract itself until the Guardian stops the allowance.
 
 ## The signed statement
 
