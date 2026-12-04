@@ -451,6 +451,28 @@ describe("recheckScreenings", () => {
     expect(opsLines("screening_stale")).toEqual([]);
   });
 
+  test("a name whose hit nobody decided is not sent again though a clear was written after it, and is not counted stale", async () => {
+    const subjects = accountInUse();
+    for (const subject of subjects)
+      if (subject.kind !== "company_name") verdict(T, subject, NOW - 2 * HOUR);
+    const hit = verdict(T, companyName(COMPANY_NAME), NOW - 40 * DAY, {
+      result: "hit",
+      matches: [{ id: "NK-invented-1", score: 0.91 }],
+    });
+    // An answer asked before that hit and written after it.
+    verdict(T, companyName(COMPANY_NAME), NOW - 40 * DAY + 1);
+
+    expect(await recheckScreenings(deps, NOW)).toMatchObject({
+      subjects: subjects.length,
+      screened: 0,
+      hits: 0,
+      stale: 0,
+    });
+    expect(fake.names.calls).toBe(0);
+    expect(opsLines("screening_stale")).toEqual([]);
+    expect(deps.screening.repo.listOpen().map((r) => r.screeningId)).toEqual([hit.screeningId]);
+  });
+
   test("a cleared name that comes back with the same entry after its period holds nobody", async () => {
     const subjects = accountInUse();
     for (const subject of subjects) verdict(T, subject, NOW);

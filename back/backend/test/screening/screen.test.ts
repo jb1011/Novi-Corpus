@@ -165,6 +165,13 @@ function refusalOf(run: () => unknown): ApiError {
   throw new Error("no refusal");
 }
 
+/** The names' screener answers when the test says so: `answer[i]` settles the i-th request. */
+function heldAnswers(): ((outcome: MatchOutcome) => void)[] {
+  const answer: ((outcome: MatchOutcome) => void)[] = [];
+  fake.names.screenName = () => new Promise<MatchOutcome>((resolve) => answer.push(resolve));
+  return answer;
+}
+
 describe("the gate and the checks", () => {
   test("a subject never checked is pending at the gate, and nothing is written", () => {
     expect(() => assertScreeningClear(deps, "production", T, [wallet])).toThrow(
@@ -317,6 +324,69 @@ describe("the gate and the checks", () => {
     ).resolves.toEqual([undefined, undefined]);
     const rows = deps.repo.list({ limit: 10 });
     expect(rows.map((r) => r.result)).toEqual(["clear", "clear"]);
+  });
+
+  test("two requests at once, a clear asked first and written after a hit: the hit holds, and only its decision lets the door by", async () => {
+    const answer = heldAnswers();
+    const first = ensureScreened(deps, T, [name], "door");
+    const second = ensureScreened(deps, T, [name], "door");
+    expect(answer).toHaveLength(2);
+    answer[1]?.({ verdict: "hit", matches: [{ id: "e1", score: 0.9 }], partial: false });
+    expect(await second).toEqual({ screened: 1, hits: 1, errors: 0 });
+    answer[0]?.({ verdict: "clear", matches: [], partial: false });
+    expect(await first).toEqual({ screened: 1, hits: 0, errors: 0 });
+    // Newest first: the clear was written after the hit.
+    expect(deps.repo.list({ limit: 10 }).map((r) => r.result)).toEqual(["clear", "hit"]);
+    expect(deps.repo.tenantHold(T)).toBe("under_review");
+    expect(deps.repo.listOpen().map((r) => r.screeningId)).toEqual([1]);
+    const refused = refusalOf(() => assertScreeningClear(deps, "production", T, [name]));
+    expect([refused.code, refused.status]).toEqual(["request_under_review", 409]);
+    clearHit(1);
+    expect(() => assertScreeningClear(deps, "production", T, [name])).not.toThrow();
+  });
+
+  test("two requests at once on a cleared name, the cleared entry asked first and written after a hit with a new entry: the new hit holds", async () => {
+    fake.names.next = { verdict: "hit", matches: [{ id: "e1", score: 0.9 }] };
+    await expect(screenAtDoor(deps, "production", T, [name])).rejects.toMatchObject({
+      code: "request_under_review",
+    });
+    const clearance = clearHit(1);
+    clock.now = NOW + 2 * DAY;
+    // A door and an operator's check at once.
+    const answer = heldAnswers();
+    const first = ensureScreened(deps, T, [name], "door");
+    const second = ensureScreened(deps, T, [name], "operator");
+    expect(answer).toHaveLength(2);
+    answer[1]?.({
+      verdict: "hit",
+      matches: [
+        { id: "e1", score: 0.9 },
+        { id: "e2", score: 0.9 },
+      ],
+      partial: false,
+    });
+    expect(await second).toEqual({ screened: 1, hits: 1, errors: 0 });
+    answer[0]?.({ verdict: "hit", matches: [{ id: "e1", score: 0.9 }], partial: false });
+    expect(await first).toEqual({ screened: 1, hits: 0, errors: 0 });
+    const latest = deps.repo.latestScreened(
+      { tenantId: T, kind: "company_name", key: subjectKey(name) },
+      "production",
+    );
+    expect([latest?.screeningId, latest?.carriedFrom]).toEqual([4, clearance.screeningId]);
+    expect(deps.repo.tenantHold(T)).toBe("under_review");
+    expect(deps.repo.listOpen().map((r) => r.screeningId)).toEqual([3]);
+    expect(refusalOf(() => assertScreeningClear(deps, "production", T, [name])).code).toBe(
+      "request_under_review",
+    );
+    expect(
+      opsLines()
+        .filter((l) => l.opslog === "screening_hit")
+        .map((l) => l.screeningId),
+    ).toEqual([1, 3]);
+    // Held: neither a door nor an operator's check sends it again.
+    await ensureScreened(deps, T, [name], "door");
+    await ensureScreened(deps, T, [name], "operator");
+    expect(answer).toHaveLength(2);
   });
 
   test("a sandbox reads nothing; a production door with no deps fails closed", () => {

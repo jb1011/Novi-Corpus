@@ -20,8 +20,11 @@ import type Database from "better-sqlite3";
  * are read across every environment: a stray hold fails closed.
  *
  * - A hit HOLDS while its latest decision is `confirmed` (whatever came after it), or while it is
- *   undecided, not carried, and the latest verdict of its subject on its own environment (a
- *   verdict of another environment never lifts it).
+ *   undecided and not carried. Only its own decision lifts an undecided hit: no verdict written
+ *   after it does, clear or hit, carried or not, of any environment. A subject on hold is sent to
+ *   nobody (`src/screening/screen.ts`), so a verdict written after an undecided hit answers a
+ *   request that left before the hit was written: it is no later look at the subject. Two
+ *   undecided hits of one subject both hold, and each takes its own decision.
  * - `not_served`: a hit of the subject holds, confirmed. `under_review`: a hit of the subject
  *   holds, undecided. Otherwise the latest verdict of the deployment's environment counts:
  *   `pending` when there is none or it is older than the max age, else `clear`.
@@ -35,11 +38,11 @@ import type Database from "better-sqlite3";
  * an entry nobody has seen may be among those left out, so it holds like a new hit.
  *
  * A COMPANY NAME'S HIT MAY KEEP THE NAME IT CHECKED, sealed, in `screening_names`: written in the
- * hit's own transaction, never for a carried hit. The decided row of the hit erases it, and so
- * does a later verdict of the same name on the same account and deployment (that later hit holds
- * and keeps the name), in the database itself, whoever writes that row; `eraseSealedNamesBefore`
- * erases the copies past their limit. The repository never sees a key: the name is sealed before the append and opened after
- * a read (`src/screening/sealedName.ts`).
+ * hit's own transaction, never for a carried hit. The decided row of the hit erases it, in the
+ * database itself, whoever writes that row; `eraseSealedNamesBefore` erases the copies past their
+ * limit. Nothing else does: a later verdict of the same name erases no copy, as it lifts no hold.
+ * The repository never sees a key: the name is sealed before the append and opened after a read
+ * (`src/screening/sealedName.ts`).
  */
 
 export type SubjectKind = "person" | "company_name" | "wallet";
@@ -111,8 +114,8 @@ export type NewScreened = SubjectRef & {
   environment: ScreeningEnvironment;
   at: number;
   /**
-   * A company name's hit only: the name it checked, sealed. Kept until the hit is decided or a
-   * later verdict of the same name is written; a carried hit keeps none.
+   * A company name's hit only: the name it checked, sealed. Kept until the hit is decided; a
+   * carried hit keeps none.
    */
   sealedName?: SealedName;
 };
@@ -357,8 +360,8 @@ function decisionValuesOf(row: NewDecision) {
 
 /**
  * The hits that hold, among the hits `where` selects (`h` is the hit), of every environment:
- * confirmed, or undecided, not carried and the latest verdict of their subject on their own
- * environment. Identity checks are left out.
+ * confirmed, or undecided and not carried. Nothing written after a hit lifts it. Identity checks
+ * are left out.
  */
 function holdingHitsSql(where: string): string {
   return `
@@ -371,14 +374,7 @@ function holdingHitsSql(where: string): string {
     )
     SELECT * FROM hits
      WHERE decision = 'confirmed'
-        OR (decision IS NULL AND carried_from IS NULL
-            AND screening_id = (SELECT s.screening_id FROM screenings s
-                                 WHERE s.tenant_id = hits.tenant_id
-                                   AND s.subject_kind = hits.subject_kind
-                                   AND s.subject_key = hits.subject_key
-                                   AND s.environment = hits.environment
-                                   AND s.act = 'screened' AND s.moment <> 'identity_check'
-                                 ORDER BY s.screening_id DESC LIMIT 1))
+        OR (decision IS NULL AND carried_from IS NULL)
      ORDER BY screening_id`;
 }
 

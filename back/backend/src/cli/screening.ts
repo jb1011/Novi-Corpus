@@ -71,9 +71,8 @@ import {
  *   OS user, never the subject or the account), even when a write fails: a hold it raises is
  *   attributed. Without `--yes` it sends nothing and writes nothing.
  *
- * Rows are kept for ever: a reason holds no personal data. A sealed name is not a row: its
- * hit's decision erases it, so does a later check of the same name, and the hourly re-check
- * erases one older than 30 days.
+ * Rows are kept for ever: a reason holds no personal data. A sealed name is not a row: its hit's
+ * decision erases it, and the hourly re-check erases one older than 30 days.
  */
 
 export const CLEAR_REASON_CODES = [
@@ -510,7 +509,7 @@ export function registerScreeningCommands(program: Command): void {
     .command("screening:show")
     .argument("<screeningId>", "the row, as screening:list prints it")
     .description(
-      "show one row with its subject (the only command that prints a wallet's address or a company's name; for a company name, the name the check sent, kept sealed until the hit is decided or the same name is checked again), the provider, the entries matched and their scores, and the decisions. sealedName says where a company name came from: shown, none, expired or unreadable. Writes no ops line",
+      "show one row with its subject (the only command that prints a wallet's address or a company's name; for a company name, the name the check sent, kept sealed until the hit is decided), the provider, the entries matched and their scores, and the decisions. sealedName says where a company name came from: shown, none, expired or unreadable. Writes no ops line",
     )
     .option(
       "--name <text>",

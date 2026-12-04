@@ -599,6 +599,33 @@ describe("screening:clear and screening:confirm", () => {
     });
     expect(out.next).toEqual([]);
   });
+
+  test("confirm on one of two hits of one subject: the account is not served, and the other stays open until it is decided", () => {
+    const earlier = screened();
+    const later = screened();
+    const open = () =>
+      listScreenings(db, config(), { open: true }).screenings.map((r) => [
+        r.screeningId,
+        r.decision,
+      ]);
+
+    const out = decideScreening(db, config(), "confirmed", later.screeningId, {
+      ...CONFIRM_OPTS,
+      yes: true,
+    });
+    expect(out).toMatchObject({ recorded: true, hold: "not_served" });
+    expect(open()).toEqual([
+      [earlier.screeningId, null],
+      [later.screeningId, "confirmed"],
+    ]);
+
+    const cleared = decideScreening(db, config(), "cleared", earlier.screeningId, {
+      ...CLEAR_OPTS,
+      yes: true,
+    });
+    expect(cleared).toMatchObject({ recorded: true, hold: "not_served" });
+    expect(open()).toEqual([[later.screeningId, "confirmed"]]);
+  });
 });
 
 // ── screening:run ─────────────────────────────────────────────────────────────────────────────
@@ -911,25 +938,33 @@ describe("the sealed name on screening:show, clear and confirm", () => {
     expect(showScreening(db, withKey(), young.screeningId).sealedName).toBe("shown");
   });
 
-  test("two hits on one name: show of the earlier reads none, the later prints the name, and deciding the later leaves none", () => {
+  test("two hits on one name: both are open, show prints the name for each, and each takes its own decision", () => {
     const earlier = sealedHit(UNHELD);
     const later = sealedHit(UNHELD, { matches: [{ id: "NK-example-2", score: 0.9 }] });
+    const ids = [earlier.screeningId, later.screeningId];
+    expect(
+      listScreenings(db, withKey(), { open: true }).screenings.map((r) => r.screeningId),
+    ).toEqual(ids);
+    for (const id of ids)
+      expect(showScreening(db, withKey(), id)).toMatchObject({
+        sealedName: "shown",
+        subject: { companyId: null, name: UNHELD },
+      });
 
-    const earlierOut = showScreening(db, withKey(), earlier.screeningId);
-    expect(earlierOut.sealedName).toBe("none");
-    expect(earlierOut.subject).toBeNull();
-    expect(showScreening(db, withKey(), later.screeningId)).toMatchObject({
-      sealedName: "shown",
-      subject: { companyId: null, name: UNHELD },
-    });
-
-    const out = decideScreening(db, withKey(), "cleared", later.screeningId, {
+    const first = decideScreening(db, withKey(), "cleared", later.screeningId, {
       ...CLEAR_OPTS,
       yes: true,
     });
-    expect(out).toMatchObject({ nameErased: true, hold: "none" });
-    for (const id of [earlier.screeningId, later.screeningId])
-      expect(showScreening(db, withKey(), id).sealedName).toBe("none");
+    expect(first).toMatchObject({ nameErased: true, hold: "under_review" });
+    expect(showScreening(db, withKey(), earlier.screeningId).sealedName).toBe("shown");
+    expect(showScreening(db, withKey(), later.screeningId).sealedName).toBe("none");
+
+    const second = decideScreening(db, withKey(), "cleared", earlier.screeningId, {
+      ...CLEAR_OPTS,
+      yes: true,
+    });
+    expect(second).toMatchObject({ nameErased: true, hold: "none" });
+    for (const id of ids) expect(showScreening(db, withKey(), id).sealedName).toBe("none");
   });
 
   test("a sealed copy moved under another hit is not printed", () => {

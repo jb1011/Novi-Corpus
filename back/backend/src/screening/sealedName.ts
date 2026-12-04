@@ -6,8 +6,8 @@ import { type Subject, subjectKey } from "./subjects";
  * THE NAME A COMPANY-NAME HIT CHECKED, SEALED. Every door checks a company name before it stores
  * it, so a hit's own row holds only the name's digest. The name the check sent is sealed under the
  * box's PII keyring (AES-256-GCM, `encryptText`), kept beside the hit in `screening_names`, and
- * erased when the hit is decided, when a later check of the same name is written, or after
- * `SEALED_NAME_MAX_DAYS`. `screening:show` is its only reader.
+ * erased when the hit is decided, or after `SEALED_NAME_MAX_DAYS`. `screening:show` is its only
+ * reader.
  *
  * - The AAD binds the kind, the account in lower case and the row's key, so a copy moved to a row
  *   of another account or of another name does not open. Both are known before the row has an id,

@@ -75,6 +75,9 @@ const identityHit = (tenantId = ref.tenantId) =>
     environment: "production",
     at: NOW,
   });
+const E1 = { id: "e1", score: 0.9 };
+const E2 = { id: "e2", score: 0.9 };
+const openIds = () => repo.listOpen().map((r) => r.screeningId);
 
 const rowsOf = () => db.prepare("SELECT * FROM screenings ORDER BY screening_id").all();
 const rawInsert = (verb: string, id: number) =>
@@ -205,6 +208,67 @@ describe("what a subject's rows add up to", () => {
     screened({ result: "hit", matches: [{ id: "e1", score: 0.9 }] });
     expect(repo.subjectState(ref, "production", NOW + 10 * WEEK, WEEK)).toBe("under_review");
     expect(repo.tenantHold(OTHER_TENANT)).toBe("none");
+  });
+
+  test("a hit nobody decided holds whatever is written after it: a carried hit, then a clear", () => {
+    const first = screened({ result: "hit", matches: [E1] });
+    const clearance = decide(first.screeningId, "cleared");
+    const held = screened({ result: "hit", matches: [E1, E2], at: NOW + 1 });
+    expect(held.carriedFrom).toBeNull();
+    // An answer asked before `held` and written after it: the entry cleared before, so carried.
+    const carried = screened({ result: "hit", matches: [E1], at: NOW + 2 });
+    expect(carried.carriedFrom).toBe(clearance.screeningId);
+    expect(repo.subjectState(ref, "production", NOW + 2, WEEK)).toBe("under_review");
+    expect(repo.tenantHold(ref.tenantId)).toBe("under_review");
+    expect(openIds()).toEqual([held.screeningId]);
+    // The same with a clear.
+    const clear = screened({ at: NOW + 3 });
+    expect(repo.subjectState(ref, "production", NOW + 3, WEEK)).toBe("under_review");
+    expect(repo.tenantHold(ref.tenantId)).toBe("under_review");
+    expect(openIds()).toEqual([held.screeningId]);
+    expect(repo.latestScreened(ref, "production")).toEqual(clear);
+    // Its own decision lifts it; the latest verdict then counts.
+    decide(held.screeningId, "cleared", NOW + 4);
+    expect(repo.tenantHold(ref.tenantId)).toBe("none");
+    expect(repo.subjectState(ref, "production", NOW + 4, WEEK)).toBe("clear");
+    expect(openIds()).toEqual([]);
+  });
+
+  test("a later hit that leaves out an entry does not stand for the earlier one: both hold, and each takes its own decision", () => {
+    const wide = screened({ result: "hit", matches: [E1, E2] });
+    const narrow = screened({ result: "hit", matches: [E1], at: NOW + 1 });
+    expect(narrow.carriedFrom).toBeNull();
+    expect(openIds()).toEqual([wide.screeningId, narrow.screeningId]);
+    decide(narrow.screeningId, "cleared", NOW + 2);
+    expect(repo.tenantHold(ref.tenantId)).toBe("under_review");
+    expect(openIds()).toEqual([wide.screeningId]);
+    decide(wide.screeningId, "cleared", NOW + 3);
+    expect(repo.tenantHold(ref.tenantId)).toBe("none");
+    expect(repo.subjectState(ref, "production", NOW + 3, WEEK)).toBe("clear");
+  });
+
+  test("a clearance carries to the hits written after it, never to one written before", () => {
+    const wide = screened({ result: "hit", matches: [E1, E2] });
+    const narrow = screened({ result: "hit", matches: [E1], at: NOW + 1 });
+    const clearance = decide(wide.screeningId, "cleared", NOW + 2);
+    expect(openIds()).toEqual([narrow.screeningId]);
+    expect(repo.tenantHold(ref.tenantId)).toBe("under_review");
+    // A hit written after the clearance is carried, and lifts nothing.
+    const after = screened({ result: "hit", matches: [E1], at: NOW + 3 });
+    expect(after.carriedFrom).toBe(clearance.screeningId);
+    expect(openIds()).toEqual([narrow.screeningId]);
+    expect(repo.subjectState(ref, "production", NOW + 3, WEEK)).toBe("under_review");
+  });
+
+  test("two hits of one subject, the later confirmed: the account is not served, and the earlier stays open until it is decided", () => {
+    const earlier = screened({ result: "hit", matches: [E1] });
+    const later = screened({ result: "hit", matches: [E1], at: NOW + 1 });
+    decide(later.screeningId, "confirmed", NOW + 2);
+    expect(repo.tenantHold(ref.tenantId)).toBe("not_served");
+    expect(openIds()).toEqual([earlier.screeningId, later.screeningId]);
+    decide(earlier.screeningId, "cleared", NOW + 3);
+    expect(openIds()).toEqual([later.screeningId]);
+    expect(repo.tenantHold(ref.tenantId)).toBe("not_served");
   });
 
   test("a cleared hit that comes back with the same entries is carried; one new entry holds again", () => {
@@ -560,14 +624,15 @@ describe("the record and the reads", () => {
     const cleared = screened({ ...at("0xa3"), result: "hit", matches: [{ id: "e1", score: 1 }] });
     decide(cleared.screeningId, "cleared");
     screened({ ...at("0xa3"), result: "hit", matches: [{ id: "e1", score: 1 }] }); // carried
-    screened({ ...at("0xa4"), result: "hit", matches: [] });
-    screened({ ...at("0xa4"), at: NOW + 1 }); // a later clear verdict: the hit holds no more
+    const stillOpen = screened({ ...at("0xa4"), result: "hit", matches: [] });
+    screened({ ...at("0xa4"), at: NOW + 1 }); // a later clear verdict lifts nothing
     identityHit(OTHER_TENANT);
     expect(repo.listOpen().map((r) => r.screeningId)).toEqual([
       confirmed.screeningId,
       open.screeningId,
+      stillOpen.screeningId,
     ]);
-    expect(repo.subjectState(at("0xa4"), "production", NOW + 1, WEEK)).toBe("clear");
+    expect(repo.subjectState(at("0xa4"), "production", NOW + 1, WEEK)).toBe("under_review");
     expect(repo.tenantHold(OTHER_TENANT)).toBe("none");
   });
 
@@ -704,25 +769,43 @@ describe("a company name's sealed copy", () => {
     expect(screenings()).toBe(1);
   });
 
-  test("two hits on one name: the later keeps the name, the earlier's is erased when the later is written; deciding the later leaves no copy", () => {
+  test("two hits on one name both hold, and each keeps its copy until its own decision", () => {
     const earlier = nameHit();
     const later = nameHit({ matches: [{ id: "e2", score: 0.9 }], at: NOW + 1 });
-    expect(repo.sealedNameOf(earlier.screeningId)).toBeUndefined();
+    expect(repo.sealedNameOf(earlier.screeningId)).toEqual({ sealed: SEALED, sealedAt: NOW });
     expect(repo.sealedNameOf(later.screeningId)).toEqual({ sealed: SEALED, sealedAt: NOW + 1 });
-    // Only the later holds, and the queue shows only it.
-    expect(repo.listOpen().map((r) => r.screeningId)).toEqual([later.screeningId]);
+    expect(repo.listOpen().map((r) => r.screeningId)).toEqual([
+      earlier.screeningId,
+      later.screeningId,
+    ]);
     decide(later.screeningId, "cleared", NOW + 2);
+    expect(names()).toBe(1);
+    expect(repo.sealedNameOf(earlier.screeningId)).toEqual({ sealed: SEALED, sealedAt: NOW });
+    expect(repo.tenantHold(nameRef.tenantId)).toBe("under_review");
+    decide(earlier.screeningId, "cleared", NOW + 3);
     expect(names()).toBe(0);
     expect(repo.tenantHold(nameRef.tenantId)).toBe("none");
     // The rows themselves are as they were written.
     expect(repo.find(earlier.screeningId)).toEqual(earlier);
+    expect(repo.find(later.screeningId)).toEqual(later);
   });
 
-  test("a later clear of the same name also erases the earlier copy", () => {
-    const earlier = nameHit();
-    screened({ ...nameRef, at: NOW + 1 });
-    expect(repo.sealedNameOf(earlier.screeningId)).toBeUndefined();
-    expect(names()).toBe(0);
+  test("a later carried hit and a later clear of the same name erase nothing: the hit holds and keeps its name", () => {
+    const first = nameHit();
+    const clearance = decide(first.screeningId, "cleared");
+    const held = nameHit({
+      matches: [
+        { id: "e1", score: 0.9 },
+        { id: "e2", score: 0.9 },
+      ],
+      at: NOW + 1,
+    });
+    const carried = nameHit({ at: NOW + 2 });
+    expect(carried.carriedFrom).toBe(clearance.screeningId);
+    screened({ ...nameRef, at: NOW + 3 });
+    expect(repo.sealedNameOf(held.screeningId)).toEqual({ sealed: SEALED, sealedAt: NOW + 1 });
+    expect(names()).toBe(1);
+    expect(repo.listOpen().map((r) => r.screeningId)).toEqual([held.screeningId]);
   });
 
   test("a later verdict of another name, account or deployment, or an identity check's row, erases nothing", () => {
@@ -825,7 +908,31 @@ describe("a company name's sealed copy", () => {
     ).toEqual([
       { type: "table", name: "screening_names" },
       { type: "trigger", name: "trg_screenings_decided_erases_name" },
-      { type: "trigger", name: "trg_screenings_later_verdict_erases_name" },
     ]);
+  });
+
+  test("a database that still holds the earlier rule's trigger loses it at migrate", () => {
+    // Dropped first, so the test reads the same on a database with or without it.
+    db.exec("DROP TRIGGER IF EXISTS trg_screenings_later_verdict_erases_name");
+    db.exec(
+      `CREATE TRIGGER trg_screenings_later_verdict_erases_name
+       AFTER INSERT ON screenings FOR EACH ROW
+       WHEN NEW.act = 'screened' AND NEW.subject_kind = 'company_name'
+       BEGIN
+         DELETE FROM screening_names WHERE screening_id < NEW.screening_id;
+       END`,
+    );
+    migrate(db);
+    expect(
+      db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM sqlite_master
+            WHERE name = 'trg_screenings_later_verdict_erases_name'`,
+        )
+        .get(),
+    ).toEqual({ n: 0 });
+    const hit = nameHit();
+    screened({ ...nameRef, at: NOW + 1 });
+    expect(repo.sealedNameOf(hit.screeningId)).toEqual({ sealed: SEALED, sealedAt: NOW });
   });
 });

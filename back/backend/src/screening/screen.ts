@@ -25,7 +25,9 @@ import type { ScreeningDeps } from "./wiring";
  *   throws) is counted as an error and writes no row: it is never read as clear. A company name's
  *   hit keeps the name it checked, sealed under the deps' PII keyring (`sealedName.ts`); a name
  *   that cannot be sealed never stops the hit from being written, and with a keyring set one
- *   `screening_name_not_kept` warning says so.
+ *   `screening_name_not_kept` warning says so. Two requests at once may both ask about one
+ *   subject: each answer is written when it comes, and none lifts a hit the other wrote. Only an
+ *   operator's decision does.
  * - `assertScreeningClear` is the synchronous gate a door calls before it writes anything. On a
  *   sandbox that does not enforce it returns at once. Otherwise: an account with a confirmed match
  *   is not served (403), one with an undecided match is under review (409), and a subject with no

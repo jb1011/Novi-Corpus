@@ -7,9 +7,8 @@ with a provider before the act, and again on a schedule. Each answer is one row 
 
 For a company name's hit, the name that was checked is kept beside the rows, sealed under the
 box's PII key (`FORMATION_PII_KEY`), in `screening_names`. It is erased when the hit is decided,
-cleared or confirmed; when a later check of the same name on the same account is written (that
-later hit holds and keeps the name, or the later clear lifts the hold); and after 30 days if
-nobody decided it. `screening:show` is the only reader.
+cleared or confirmed, and after 30 days if nobody decided it. A later check of the same name
+erases nothing. `screening:show` is the only reader.
 
 A **hit** is a possible match: the provider found an entry close to the subject. A hit that no
 operator has decided **holds the account**: the doors refuse its next act until an operator
@@ -77,7 +76,9 @@ agent's wallet the registry did not give, a Guardian's name of record that could
 account that could not be read), `unread` (those failed reads alone), `stale`, `staleNames` and
 `staleWallets` (section 6).
 
-**A subject on hold is never sent again** until an operator decides its hit. **Nothing is revoked
+**A subject on hold is never sent again** until an operator decides its hit. **Only a decision
+lifts a hold.** A check that was already on its way when the hit was written can still be written
+after it, clear or not: it lifts nothing, and the hit stays on the queue. **Nothing is revoked
 automatically**: a hold stops new acts; what already stands on the public record stays until you
 revoke it (section 5).
 
@@ -92,13 +93,14 @@ review you accepted with `identity:accept` after a name match will very likely b
 first re-check, and the account is then held until you decide that hit with `screening:clear`
 (section 4). The comparison is the one you made for the identity review.
 
-**Two hits on one subject are two rows.** Two requests at the same moment can write two hits on
-one subject. Only the later one holds and is listed by `screening:list --open`: decide that one.
-For a company name, the later hit keeps the name and the earlier one's copy is erased when the
-later is written, so `screening:show` of the earlier reads `sealedName: "none"`. Hits on other
-subjects of the account hold on their own. After each decision, read the `hold` it prints: while
-it is not `none`, `screening:list --open --tenant <tenantId>` lists what still holds, and each
-needs its own decision.
+**Two hits on one subject are two rows, and each holds until you decide it.** Two requests at the
+same moment can write two hits on one subject, and their entries can differ.
+`screening:list --open` lists both. Look at each with `screening:show` (each keeps its own copy of
+a company name) and decide each on the entries it shows, even when you have just cleared the same
+entries on the other: a clearance carries to the hits written after it, never to one written
+before. Hits on other subjects of the account hold on their own. After each decision, read the
+`hold` it prints: while it is not `none`, `screening:list --open --tenant <tenantId>` lists what
+still holds, and each needs its own decision.
 
 ## 2. What a held customer sees
 
@@ -162,8 +164,7 @@ before anything was stored); for the Guardian's name, only "the Guardian's name 
 name is printed by `identity:show <tenantId>`). A company name's row also prints `sealedName`:
 
 - `shown`: `subject.name` is the name the check sent;
-- `none`: no sealed copy (the hit is decided, or carried, or a later check of the same name was
-  written: that later hit holds and keeps the name; or the hit was written before names were
+- `none`: no sealed copy (the hit is decided, or carried; or it was written before names were
   kept, or on a box with no PII key, or its name could not be sealed); `subject` is then the
   company's own row, or null;
 - `expired`: the copy is older than 30 days, and is not printed; `subject` as for `none`;
@@ -329,6 +330,11 @@ do not abandon its filing, on your own: raise it with Martin, with the hit's id 
 A confirmation made by mistake is corrected with `screening:clear` on the same hit. That lifts the
 hold; it does not undo a revocation already run (`company:reinstate` for a company; a legal body
 needs a new order; the Guardian checks their identity again).
+
+**Other open hits of a confirmed account stay on the queue.** The account answers
+`request_not_served` from the confirmation on, and `screening:list --open --tenant <tenantId>`
+still lists its hits whose `decision` is null. Decide each on what it shows (section 4), confirmed
+or cleared: an open hit keeps the name it checked until then.
 
 ## 6. The ops lines
 
