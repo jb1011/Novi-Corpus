@@ -78,9 +78,10 @@ const ALGORITHM = "logic-v2";
 /**
  * The answer's size cap. Twenty-one results with their properties, what the name and wallet
  * screeners ask for, are expected to stay under it; it stops a runaway answer. An answer over it
- * is `unreadable`: an error, never clear.
+ * is `unreadable`: an error, never clear. Exported for the live check, which measures the largest
+ * answer against it.
  */
-const MAX_RESPONSE_BYTES = 1024 * 1024;
+export const OPENSANCTIONS_MAX_RESPONSE_BYTES = 1024 * 1024;
 
 /** The statuses that refuse the key or its credits: an outage no retry ends. */
 const KEY_REFUSED: readonly number[] = [401, 402, 403];
@@ -222,7 +223,7 @@ export class OpenSanctionsMatch {
               contentLength: res.headers.get("content-length"),
               readAll: async () => Buffer.from(await res.text(), "utf8"),
             },
-            MAX_RESPONSE_BYTES,
+            OPENSANCTIONS_MAX_RESPONSE_BYTES,
             {
               declared: () => new MatchFailed("unreadable"),
               streamed: () => new MatchFailed("unreadable"),
