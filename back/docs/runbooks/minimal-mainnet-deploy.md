@@ -321,8 +321,20 @@ curl -s -o /dev/null -w "%{http_code}\n" "$EXPLORER/api/v2/smart-contracts/<lega
    With `FACTORY_ADDRESS` unset the box creates no agent and no company for agents:
    `POST /onboard`, `POST /companies` with no `for`, and the tool `create_company` are refused
    before anything is created. A company for a legal body (`for: "legal_body"`) is the only company
-   this box forms. After the start, check it once: `POST /companies` with no `for`, from a
-   signed-in session, answers 400 and names the legal-body product.
+   this box forms. After the start, check it once, signed in with any account (`TOKEN` is the
+   `token` of the `auth/verify` answer, `back/backend/README.md`, "Auth"). The body has a `partyId`
+   and no `for`. Any value will do: the refusal comes before the party is looked up.
+
+   ```bash
+   API=<the box's API origin>
+   curl -s -w "\n%{http_code}\n" -X POST "$API/companies" -H "Authorization: Bearer $TOKEN" \
+     -H 'Content-Type: application/json' -d '{"partyId":"check"}'
+   ```
+
+   It answers `400`, code `validation_error`, with the message that begins "a company for agents
+   is not available on this deployment: it serves the legal-body product only". Nothing is
+   created. Another 400, such as `partyId is required`, is the body's own check and not this one:
+   send the body as above.
 
    ```bash
    ARC_NETWORK=mainnet

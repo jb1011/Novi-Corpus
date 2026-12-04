@@ -258,6 +258,23 @@ describe("a deployment without the full product", () => {
     expect(companies.find(companyId)).toMatchObject({ purposeKind: "legal_body", status: "draft" });
     expect(parties.findOwned(TENANT, partyId)!.companyId).toBe(companyId);
   });
+
+  test('the check after the start, a body of {"partyId":"check"} and nothing else, answers 400 with the sentence and creates nothing', async () => {
+    const application = app(10, { fullProductAvailable: false });
+    // No party has this id: the refusal comes before the party is looked up, so the answer is the
+    // sentence and not the refusal of an unknown party.
+    const res = await post(application, "/companies", { partyId: "check" });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      error: { code: "validation_error", message: companyForAgentsUnavailableMessage() },
+    });
+    expect(companyForAgentsUnavailableMessage()).toMatch(
+      /^a company for agents is not available on this deployment: it serves the legal-body product only/,
+    );
+    expect(companies.listByTenant(TENANT)).toHaveLength(0);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM companies").get()).toEqual({ n: 0 });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM formation_requests").get()).toEqual({ n: 0 });
+  });
 });
 
 // ── the re-quote doors ───────────────────────────────────────────────────────────────────────
