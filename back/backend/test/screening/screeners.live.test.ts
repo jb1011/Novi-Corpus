@@ -48,7 +48,8 @@ import {
 
 // ---------------------------------------------------------------------------------------------
 // The subjects. Public list entries, taken on 4 December 2026 from public pages read without a
-// key; the pages are named in the task's report. No test name carries one.
+// key: OpenSanctions' public entity search and entity pages, and the US Treasury's published
+// update of its sanctions list of 14 April 2022. No test name carries one.
 // ---------------------------------------------------------------------------------------------
 
 /** An organisation on sanctions lists: on OpenSanctions' public search a Company, sanctioned,
@@ -117,17 +118,27 @@ const PAUSE_MS = 250;
 
 const SWITCH = process.env.LIVE_SCREENING === "1";
 
-/** The keys, read from their own file into this object only, and only with the switch on. */
-const keys: Record<string, string> = {};
-if (SWITCH)
+/**
+ * The keys, read from their own file only with the switch on, each wrapped in a `Secret` at once.
+ * The file's plain values live only in this block's own object, which nothing else holds: no
+ * module-level variable keeps a plain key. A key absent or blank in the file is `undefined`.
+ */
+const { openSanctionsKey, trmKey } = ((): { openSanctionsKey?: Secret; trmKey?: Secret } => {
+  if (!SWITCH) return {};
+  const fromFile: Record<string, string> = {};
   loadDotenv({
     path: fileURLToPath(new URL("../../.env.screening-live", import.meta.url)),
-    processEnv: keys,
+    processEnv: fromFile,
     quiet: true,
   });
-const openSanctionsKey = (keys.OPENSANCTIONS_API_KEY ?? "").trim();
+  const secretOf = (name: string): Secret | undefined => {
+    const value = (fromFile[name] ?? "").trim();
+    return value === "" ? undefined : toSecret(value);
+  };
+  return { openSanctionsKey: secretOf("OPENSANCTIONS_API_KEY"), trmKey: secretOf("TRM_API_KEY") };
+})();
 
-const LIVE = SWITCH && openSanctionsKey !== "";
+const LIVE = SWITCH && openSanctionsKey !== undefined;
 if (SWITCH && !LIVE)
   console.log(
     "LIVE_SCREENING=1, but back/backend/.env.screening-live holds no OPENSANCTIONS_API_KEY: every test is skipped",
@@ -175,9 +186,15 @@ function screenersWith(apiKey: Secret, fetchImpl?: typeof fetch) {
   };
 }
 
+/** A key from the key file. Only called inside a test, which the gate runs only with the key. */
+function requireKey(key: Secret | undefined, name: string): Secret {
+  if (key === undefined) throw new Error(`${name} is not in the key file`);
+  return key;
+}
+
 /** The screeners with the key from the key file. Built in each test, never at collection. */
 function live() {
-  return screenersWith(toSecret(openSanctionsKey));
+  return screenersWith(requireKey(openSanctionsKey, "OPENSANCTIONS_API_KEY"));
 }
 
 type OpsLine = { event: string } & Readonly<Record<string, unknown>>;
@@ -198,8 +215,8 @@ async function opsLinesOf(fn: () => Promise<void>): Promise<OpsLine[]> {
 
 /**
  * The TRM wallet screener with `apiKey`. The TRM adapter is not built yet (Task 11): Task 11
- * builds it here, reads `TRM_API_KEY` from the same key file into `keys`, and turns the two TRM
- * tests on when that key is present.
+ * builds it here and turns the two TRM tests on when `trmKey` (`TRM_API_KEY` in the same key file,
+ * already a `Secret`) is present.
  */
 function trmWalletScreener(_apiKey: Secret): WalletScreener {
   throw new Error("the TRM adapter is not built yet");
@@ -327,7 +344,7 @@ run("the screeners against the live providers", () => {
 
   // The TRM adapter is not built yet (Task 11): skipped until it is.
   test.skip("a listed address is a hit and a fresh one is clear through TRM", async () => {
-    const wallets = trmWalletScreener(toSecret(keys.TRM_API_KEY ?? ""));
+    const wallets = trmWalletScreener(requireKey(trmKey, "TRM_API_KEY"));
     expect((await wallets.screenWallet(LISTED_ADDRESS)).verdict).toBe("hit");
     expect((await wallets.screenWallet(FRESH_ADDRESS)).verdict).toBe("clear");
   });
@@ -379,7 +396,8 @@ run("the screeners against the live providers", () => {
 run("two measurements, counts only", () => {
   /** Every answer the measurements got, in order: the third test reads the first two's. */
   const answers: Answer[] = [];
-  const measured = () => screenersWith(toSecret(openSanctionsKey), measuringFetch(answers));
+  const measured = () =>
+    screenersWith(requireKey(openSanctionsKey, "OPENSANCTIONS_API_KEY"), measuringFetch(answers));
 
   test("common person names, name only, as the re-check sends them: every query answers", async () => {
     const { names } = measured();
