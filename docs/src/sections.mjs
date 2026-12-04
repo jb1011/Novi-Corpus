@@ -122,6 +122,7 @@ const TREE = {
 				{ label: 'Attestors and pinned addresses', slug: 'check/attestors' },
 				// Kept at its old address until T1 (design 3.4), then split into the pages above.
 				{ label: 'Legal-body statements', slug: 'identity/legal-body-statement' },
+				{ label: "An agent's signed act", slug: 'identity/agent-act' },
 			],
 		},
 	],

@@ -119,6 +119,12 @@ function opsLines(event: string): OpsLine[] {
 
 /** The link the block names for the text. */
 const TEXT_URL = "https://api.example.test/legal-bodies/by-agent/42/charter";
+/** The form's address on the same deployment. */
+const FORM_URL = "https://api.example.test/legal-bodies/act-form/1";
+/** The address of agent 42's lookup by agent: what an act of this agent states as its record. */
+const RECORD_URL = "https://api.example.test/legal-bodies/by-agent/42";
+/** The three addresses each caller gives the block. */
+const LINKS = { textUrl: TEXT_URL, actFormUrl: FORM_URL, recordUrl: RECORD_URL };
 /** One hour, in milliseconds. */
 const HOUR_MS = 3_600_000;
 
@@ -150,12 +156,21 @@ function expectPlainWords(block: CharterBlock): void {
   expect(json).not.toContain(EM_DASH);
 }
 
+/** Section `n` of a stored text: the lines after its heading, up to the next heading. */
+function sectionOf(termsDoc: string, n: string): string {
+  const lines = termsDoc.split("\n");
+  const heading = lines.findIndex((line) => line.startsWith(`## ${n}. `));
+  expect(heading, `the heading of section ${n}`).toBeGreaterThanOrEqual(0);
+  const next = lines.findIndex((line, i) => i > heading && line.startsWith("#"));
+  return lines.slice(heading + 1, next === -1 ? undefined : next).join("\n");
+}
+
 /** The block beside `out`, read over the stores unless `deps` are given, held to the words rule. */
 async function charterOf(
   out: Signed,
   deps: CharterRecordDeps = recordDeps(s),
 ): Promise<{ block: CharterBlock; text: PublishedCharterText | null }> {
-  const read = await charterOfStatement(deps, out, { textUrl: TEXT_URL });
+  const read = await charterOfStatement(deps, out, LINKS);
   expectPlainWords(read.block);
   return read;
 }
@@ -286,6 +301,7 @@ describe("where the Charter stands", () => {
       "text",
       "grants",
       "agentKey",
+      "guardianWallet",
       "actForm",
     ]);
     expect(block.asOf).toBe(CLOCK_S);
@@ -341,12 +357,26 @@ describe("where the Charter stands", () => {
     });
     expect(Object.keys(block.agentKey)).toEqual(["state", "address", "readAtBlock", "note"]);
     expect(m.agentWallet).toBe(OWNER);
+
+    // The Guardian Wallet: the row's, checksummed; the manifest's `guardian`, which the statement
+    // commits to through its manifest hash; and the wallet section 2 of the stored text names.
+    expect(block.guardianWallet).toBe(getAddress(row.guardian));
+    expect(block.guardianWallet).toBe(TENANT);
+    expect(JSON.parse(built.manifest).guardian).toBe(block.guardianWallet);
+    expect(keccak256(stringToBytes(built.manifest))).toBe(m.oaManifestHash);
+    expect(sectionOf(built.termsDoc, "2")).toContain(
+      `the wallet ${block.guardianWallet} (the "Guardian Wallet")`,
+    );
+
+    // The form, published at its address, naming this agent's lookup by agent as its record.
     expect(block.actForm).toEqual({
-      status: "not_published",
-      url: null,
-      note: CHARTER_RECORD_NOTES.actFormNotPublished,
+      status: "published",
+      form: "novi.agent-act/1",
+      url: FORM_URL,
+      record: RECORD_URL,
+      note: CHARTER_RECORD_NOTES.actFormPublished,
     });
-    expect(Object.keys(block.actForm)).toEqual(["status", "url", "note"]);
+    expect(Object.keys(block.actForm)).toEqual(["status", "form", "url", "record", "note"]);
 
     expect(publications()).toEqual([
       { legal_body_id: row.legalBodyId, manifest_hash: row.oaManifestHash, published_at: CLOCK_S },
@@ -503,12 +533,18 @@ describe("where the Charter stands", () => {
 
     chain.link(row, { wallet: zeroAddress });
     const none = await stated();
-    expect(published((await charterOf(none)).block).agentKey).toEqual({
+    const noKey = published((await charterOf(none)).block);
+    expect(noKey.agentKey).toEqual({
       state: "none",
       address: null,
       readAtBlock: none.statement.message.observedAtBlock,
       note: CHARTER_RECORD_NOTES.noAgentKey,
     });
+    // The form is published whatever the Agent Key reads: whether an act can be made is read in
+    // `agentKey`, and the Guardian Wallet is shown all the same.
+    expect(noKey.actForm.status).toBe("published");
+    expect(noKey.actForm).toMatchObject({ url: FORM_URL, record: RECORD_URL });
+    expect(noKey.guardianWallet).toBe(TENANT);
 
     chain.link(row, { wallet: TENANT.toLowerCase() as Address });
     const guardian = await stated();
@@ -518,7 +554,10 @@ describe("where the Charter stands", () => {
       readAtBlock: guardian.statement.message.observedAtBlock,
       note: CHARTER_RECORD_NOTES.agentKeyIsGuardian,
     };
-    expect(published((await charterOf(guardian)).block).agentKey).toEqual(sameAsGuardian);
+    const keyIsGuardian = published((await charterOf(guardian)).block);
+    expect(keyIsGuardian.agentKey).toEqual(sameAsGuardian);
+    expect(keyIsGuardian.actForm.status).toBe("published");
+    expect(keyIsGuardian.guardianWallet).toBe(TENANT);
     // The comparison ignores letter case, whatever case the statement writes the wallet in.
     for (const spelling of [TENANT.toLowerCase(), `0x${TENANT.slice(2).toUpperCase()}`]) {
       const respelled: Signed = {
@@ -540,6 +579,26 @@ describe("where the Charter stands", () => {
       readAtBlock: own.statement.message.observedAtBlock,
       note: null,
     });
+  });
+
+  test("8b. the Guardian Wallet is served checksummed, whatever letter case the row holds it in", async () => {
+    const { row } = linkedCharterBody();
+    const out = await stated();
+    for (const spelling of [TENANT.toLowerCase(), `0x${TENANT.slice(2).toUpperCase()}`]) {
+      const deps: CharterRecordDeps = {
+        ...recordDeps(s),
+        bodies: {
+          findById: (id) => {
+            const found = s.repo.findById(id);
+            return found === undefined ? undefined : { ...found, guardian: spelling as Address };
+          },
+        },
+      };
+      const block = published((await charterOf(out, deps)).block);
+      expect(block.guardianWallet).toBe(getAddress(row.guardian));
+      expect(block.guardianWallet).toBe(TENANT);
+      expect(block.guardianWallet).not.toBe(spelling);
+    }
   });
 });
 
@@ -756,9 +815,7 @@ describe("10. a write that fails", () => {
         },
       },
     };
-    await expect(charterOfStatement(failing, out, { textUrl: TEXT_URL })).rejects.toThrow(
-      "database is locked",
-    );
+    await expect(charterOfStatement(failing, out, LINKS)).rejects.toThrow("database is locked");
     expect(publications()).toEqual([]);
     expect(opsLines("legal_body_charter_published")).toEqual([]);
   });
@@ -778,9 +835,7 @@ describe("10. a write that fails", () => {
         },
       },
     };
-    await expect(charterOfStatement(failing, out, { textUrl: TEXT_URL })).rejects.toThrow(
-      "database is locked",
-    );
+    await expect(charterOfStatement(failing, out, LINKS)).rejects.toThrow("database is locked");
   });
 });
 
@@ -789,9 +844,11 @@ test("11. the words no block holds: every status and every sentence served, each
   /** The text door's grant notes served beside the blocks. */
   const grantNotes: string[] = [];
   const read = async (over: Partial<LegalBodyStatementDeps> = {}, agentId = "42") => {
-    const { block, text } = await charterOfStatement(recordDeps(s), await stated(over, agentId), {
-      textUrl: TEXT_URL,
-    });
+    const { block, text } = await charterOfStatement(
+      recordDeps(s),
+      await stated(over, agentId),
+      LINKS,
+    );
     blocks.push(block);
     if (text?.grantNote) grantNotes.push(text.grantNote);
     return block;
@@ -855,6 +912,11 @@ test("11. the words no block holds: every status and every sentence served, each
   // Every sentence the record serves was served here: in a block, or as the text's grant note.
   const served = JSON.stringify([blocks, grantNotes]);
   for (const note of Object.values(CHARTER_RECORD_NOTES)) expect(served).toContain(note);
+  // The form's sentence is the published one; the sentence of a form not published is gone.
+  expect(served).toContain(CHARTER_RECORD_NOTES.actFormPublished);
+  expect(served).not.toContain("is not published in this record yet");
+  expect(served).not.toContain("no act can be made in that form");
+  expect(served).not.toContain('"not_published","url":null');
   for (const block of blocks) expectPlainWords(block);
   expect(grantNotes.length).toBeGreaterThan(0);
   for (const note of grantNotes) {
@@ -929,8 +991,8 @@ describe("13. the values", () => {
         "The identity registry names no wallet for this agent. Section 4 of the Charter: while no Agent Key distinct from the Guardian Wallet is recorded, the agent can make no act under this Charter, whatever Schedule A says.",
       agentKeyIsGuardian:
         "The wallet the identity registry names for this agent is the Guardian Wallet. Section 4 of the Charter: while no Agent Key distinct from the Guardian Wallet is recorded, the agent can make no act under this Charter, whatever Schedule A says.",
-      actFormNotPublished:
-        "The form of an agent's signed act (section 5.4 of the Charter) is not published in this record yet. Until it is, no act can be made in that form.",
+      actFormPublished:
+        "The form of an agent's signed act (sections 5.4 and 5.6 of the Charter) is published at the address in this block. This record keeps no list of the acts an agent signs and checks none of them: a counterparty checks an act against this record itself.",
       revoked:
         "The Guardian revoked this grant. It gives the agent no authority from the time shown (section 5.8 of the Charter).",
       narrowed:

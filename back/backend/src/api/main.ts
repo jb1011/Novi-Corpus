@@ -1388,6 +1388,9 @@ async function main() {
           links: {
             transparency: transparencyLink,
             statementBase: `${(cfg.publicApiUrl ?? cfg.metadataBaseUrl).replace(/\/+$/, "")}/legal-bodies/by-agent/`,
+            // The form of an agent's signed act, on the same base: the address the Charter block
+            // names, served by `legalBodyActForm.ts` wherever the Charter record is wired.
+            actForm: `${(cfg.publicApiUrl ?? cfg.metadataBaseUrl).replace(/\/+$/, "")}/legal-bodies/act-form/1`,
           },
         }
       : undefined;

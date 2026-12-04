@@ -145,6 +145,8 @@ export function mountLegalBodyCharterRoutes(
       if (outcome.kind === "statement")
         read = await charterOfStatement(record, outcome, {
           textUrl: `${st.links.statementBase}${agentId}/charter`,
+          actFormUrl: st.links.actForm,
+          recordUrl: `${st.links.statementBase}${agentId}`,
         });
     } catch (e) {
       opsLog("legal_body_charter_text_db_failed", { errorName: errorNameOf(e) });

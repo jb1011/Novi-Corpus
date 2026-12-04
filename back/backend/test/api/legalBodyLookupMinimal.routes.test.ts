@@ -1,8 +1,10 @@
 /**
  * GET /legal-bodies/:address for a Minimal legal body. Only when the full-product resolver knows
  * nothing of the address, and the statement is wired, is the address answered from a statement
- * whose agent wallet, read fresh, is that address. Every full-product answer stays exactly as it
- * is, and so does the lookup on a deployment without the statement.
+ * whose agent wallet, read fresh, is that address; failing that, from a pot a body declared; and,
+ * asked last, from the statement of the agent whose row records the address as its legal body's
+ * own. Every full-product answer stays exactly as it is, and so does the lookup on a deployment
+ * without the statement.
  *
  * The statement service over a real in-memory database and a fake chain, on a fixed clock; the
  * full-product resolver is a fake. Every key is one of anvil's published test accounts, every
@@ -11,6 +13,8 @@
 import { type Address, getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { buildApiApp } from "../../src/api/app";
+import { CHARTER_RECORD_NOTES, type CharterRecordDeps } from "../../src/legalBody/charterRecord";
+import { type Grant, buildGrant } from "../../src/legalBody/grant";
 import type { LegalBodyPotDeps } from "../../src/legalBody/pot";
 import { verifyPublicStatement } from "../../src/legalBody/publicStatement";
 import { SAFE_PROXY_RUNTIME_CODE_HASH } from "../../src/legalBody/safePot";
@@ -19,7 +23,9 @@ import { SqliteLegalBodyPotRepository } from "../../src/persistence/legalBodyPot
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqliteLegalBodyTreasuryRepository } from "../../src/persistence/legalBodyTreasuryRepository";
 import type { EntityRecord } from "../../src/types";
-import { CHAIN_ID } from "../helpers/customerCompanyFixtures";
+import { charterBody, octoberBody, recordDeps } from "../helpers/charterRecordFixtures";
+import { ANVIL_ACCOUNT_2, CHAIN_ID } from "../helpers/customerCompanyFixtures";
+import { signedChange } from "../helpers/grantChangeFixtures";
 import {
   CLOCK_MS,
   CLOCK_S,
@@ -50,6 +56,8 @@ const TRANSPARENCY = "https://www.example.test/transparency";
 const METADATA_BASE = "https://api.example.test";
 const STATEMENT_TRANSPARENCY = "https://statements.example.test/transparency";
 const STATEMENT_BASE = "https://statements.example.test/legal-bodies/by-agent/";
+/** The form's address on the same base. */
+const ACT_FORM = "https://statements.example.test/legal-bodies/act-form/1";
 const CHECKED_AT = new Date(CLOCK_MS).toISOString();
 const FRESH = "public, max-age=15";
 const NO_STORE = "no-store";
@@ -141,6 +149,8 @@ interface AppOptions {
   pot?: LegalBodyPotDeps;
   /** The treasury of record: none unless given. */
   treasury?: SqliteLegalBodyTreasuryRepository;
+  /** The Charter record: none unless given. */
+  charter?: CharterRecordDeps;
 }
 
 function makeApp(o: AppOptions = {}) {
@@ -150,6 +160,7 @@ function makeApp(o: AppOptions = {}) {
     jwtSecret: "s",
     now: () => clock,
     legalBodyPot: o.pot,
+    legalBodyCharter: o.charter,
     legalBodyTreasury:
       o.treasury === undefined
         ? undefined
@@ -166,7 +177,11 @@ function makeApp(o: AppOptions = {}) {
         : statementDeps(s, chain, {
             readBudget,
             now: () => clock,
-            links: { transparency: STATEMENT_TRANSPARENCY, statementBase: STATEMENT_BASE },
+            links: {
+              transparency: STATEMENT_TRANSPARENCY,
+              statementBase: STATEMENT_BASE,
+              actForm: ACT_FORM,
+            },
           }),
   } as never);
 }
@@ -644,6 +659,310 @@ describe("the company's pot", () => {
     expect(next.headers.get("cache-control")).toBe(FRESH);
     expect((await next.json()).pot).toMatchObject({ state: "ceiling_read", address: V3_ADDRESS });
     expect(potChain.port.readPot).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("by a legal body's own address", () => {
+  /** When the pot and the treasury of record were declared: an hour before the clock. */
+  const DECLARED_AT = CLOCK_S - 3_600;
+  let potChain: ReturnType<typeof fakePotChain>;
+  beforeEach(() => {
+    potChain = fakePotChain();
+    potChain.port.readPot.mockResolvedValue(HEALTHY);
+  });
+  const pot = (): LegalBodyPotDeps =>
+    potDeps(s, {
+      registry: { getAgentWallet: fakeRegistry().getAgentWallet },
+      chain: potChain.port,
+      now: () => clock,
+    });
+  /** A body of G for agent 42, its wallet A, with V3 noted for it as its pot. */
+  function withPot(): LegalBodyRecord {
+    const row = statedPotBody(s, chain);
+    notePot(new SqliteLegalBodyPotRepository(s.db), row, { at: DECLARED_AT });
+    return row;
+  }
+  /** A ready company of the tenant whose check passed: its statement shows its name. */
+  function checkedCompany(): string {
+    const companyId = readyCompany(s);
+    s.checks.append(passedCheck(companyId));
+    return companyId;
+  }
+  /** A Charter body of a checked company, for agent 42, linked on chain: its wallet is OWNER. */
+  function linkedCharterBody() {
+    const made = charterBody(s, checkedCompany());
+    chain.link(made.row);
+    return made;
+  }
+  /** The Guardian's change of `from` into `to` (a revocation for null), signed with the Guardian's
+   *  key (anvil's account 2, the tenant here) and written at `changedAt`, as the doors write one. */
+  const changeOf = (row: LegalBodyRecord, from: Grant, to: Grant | null, changedAt: number) =>
+    signedChange(s.grantChanges, row, from, to, {
+      signer: ANVIL_ACCOUNT_2,
+      issuedAt: changedAt - 10,
+      changedAt,
+    });
+
+  test("the agent's signed statement about that legal body, the address asked, treasury null, the pot of the answer by the agent's wallet; memoised", async () => {
+    const row = withPot();
+    const body = row.bodyAddress as Address;
+    const treasuries = new SqliteLegalBodyTreasuryRepository(s.db);
+    // The Guardian declared the agent's wallet A as the treasury of record.
+    treasuries.append({
+      legalBodyId: row.legalBodyId,
+      address: A,
+      provider: "own_key",
+      providerName: null,
+      limitsReadableAt: null,
+      registryTxHash: null,
+      at: DECLARED_AT,
+    });
+    const budget = countingBudget();
+    const app = makeApp({ pot: pot(), treasury: treasuries, readBudget: budget });
+
+    // The same legal body by its agent's wallet, at the same clock.
+    const byWallet = await (await get(app, A)).json();
+    expect(byWallet.treasury).toMatchObject({ address: A, provider: "own_key" });
+    expect(byWallet.pot).toMatchObject({ state: "ceiling_read", address: V3_ADDRESS });
+    printed = [];
+
+    const res = await get(app, body.toLowerCase());
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe(FRESH);
+    const answer = await res.json();
+    expect(Object.keys(answer)).toEqual(MINIMAL_KEYS);
+    expect(answer).toEqual({
+      address: body,
+      legalBody: true,
+      standing: "active",
+      agentId: "42",
+      publicId: row.publicId,
+      name: "Example Holdings LLC",
+      network: "testnet",
+      links: { transparency: TRANSPARENCY, metadata: null, statement: `${STATEMENT_BASE}42` },
+      formation: null,
+      checkedAt: CHECKED_AT,
+      // The agent's statement, as the agent's wallet answers it.
+      statement: byWallet.statement,
+      // The treasury block is always about the address asked: a legal body's own address is not
+      // the agent's wallet.
+      treasury: null,
+      pot: byWallet.pot,
+    });
+    expect(answer.statement.message).toMatchObject({
+      legalBody: body,
+      agentId: "42",
+      agentWallet: A,
+      standing: "active",
+    });
+    await expect(
+      verifyPublicStatement(answer.statement, {
+        attestor: TEST_ATTESTOR.address,
+        expectedChainId: CHAIN_ID,
+        nowSeconds: CLOCK_S,
+      }),
+    ).resolves.toBe(true);
+    expect(opsLines("legal_body_lookup")).toEqual([{ matchedBy: "body", standing: "active" }]);
+
+    // Memoised: within the window no read and no token.
+    const reads = chain.snapshots.length;
+    clock += 14_000;
+    const hit = await get(app, body);
+    expect(hit.headers.get("cache-control")).toBe(FRESH);
+    expect(await hit.json()).toEqual(answer);
+    expect(chain.snapshots).toHaveLength(reads);
+    expect(potChain.port.readPot).toHaveBeenCalledTimes(2);
+    expect(budget.calls).toBe(2);
+  });
+
+  test("asked last: an answer by the agent's wallet, by a pot's address, or an unknown by the agent's wallet never asks it", async () => {
+    withPot();
+    const found = vi.spyOn(s.repo, "findByBodyAddress");
+    const app = makeApp({ pot: pot() });
+    expect(await (await get(app, A)).json()).toMatchObject({ legalBody: true, standing: "active" });
+    expect(await (await get(app, V3_ADDRESS)).json()).toMatchObject({
+      legalBody: true,
+      standing: "active",
+    });
+    // The wallets' snapshot fails: the agent's wallet answers unknown, and that is the answer.
+    chain.beforeSnapshot = () => {
+      throw new TypeError("fetch failed");
+    };
+    expect(await (await get(makeApp({ pot: pot() }), A)).json()).toMatchObject({
+      legalBody: true,
+      standing: "unknown",
+      statement: null,
+    });
+    expect(found).not.toHaveBeenCalled();
+    expect(opsLines("legal_body_lookup")).toEqual([
+      { matchedBy: "statement", standing: "active" },
+      { matchedBy: "pot", standing: "active" },
+      { matchedBy: "statement", standing: "unknown" },
+    ]);
+  });
+
+  test("with the Charter record, a published block: no-store, the block names the lookup by agent; a narrowing within the memo's 15 seconds is read again and shows version 2", async () => {
+    const { row, grant } = linkedCharterBody();
+    const body = row.bodyAddress as Address;
+    const app = makeApp({ charter: recordDeps(s) });
+    const first = await get(app, body);
+    expect(first.status).toBe(200);
+    expect(first.headers.get("cache-control")).toBe(NO_STORE);
+    const answer = await first.json();
+    expect(Object.keys(answer)).toEqual([...MINIMAL_KEYS, "charter"]);
+    expect(answer).toMatchObject({
+      address: body,
+      legalBody: true,
+      standing: "active",
+      agentId: "42",
+      treasury: null,
+    });
+    expect(answer.statement.message.legalBody).toBe(body);
+    expect(answer.charter.status).toBe("published");
+    expect(answer.charter.text.url).toBe(`${STATEMENT_BASE}42/charter`);
+    expect(answer.charter.actForm).toMatchObject({
+      status: "published",
+      url: ACT_FORM,
+      record: `${STATEMENT_BASE}42`,
+    });
+    expect(answer.charter.grants[0]).toMatchObject({ version: 1, history: [] });
+    expect(opsLines("legal_body_lookup")).toEqual([{ matchedBy: "body", standing: "active" }]);
+    // One chain read per answer: the agent's statement. An address no agent's wallet is costs none.
+    expect(chain.snapshots).toHaveLength(1);
+
+    // The Guardian narrows the grant a second later.
+    clock += 1_000;
+    const narrowed = buildGrant(
+      { ...grant.value.choices, counterparties: "active_legal_body" },
+      { number: 1, version: 2 },
+    );
+    await changeOf(row, grant, narrowed, CLOCK_S + 1);
+    // Two seconds after the first answer: inside the memo's window, and the answer is made again.
+    clock += 1_000;
+    const next = await get(app, body);
+    expect(next.status).toBe(200);
+    expect(next.headers.get("cache-control")).toBe(NO_STORE);
+    const again = await next.json();
+    expect(again.charter.grants[0]).toMatchObject({
+      version: 2,
+      publishedAt: CLOCK_S + 1,
+      history: [{ version: 1, until: CLOCK_S + 1 }],
+      change: { kind: "narrowed", at: CLOCK_S + 1 },
+      versionNote: CHARTER_RECORD_NOTES.narrowed,
+    });
+    expect(chain.snapshots).toHaveLength(2);
+
+    // That answer was made in a later second than the change: it is replayed, no-store.
+    clock += 1_000;
+    const replay = await get(app, body);
+    expect(replay.headers.get("cache-control")).toBe(NO_STORE);
+    expect(await replay.json()).toEqual(again);
+    expect(chain.snapshots).toHaveLength(2);
+  });
+
+  test("with the Charter record, a revocation written in the second the answer was memoised: the next read, half a second later, is made again and reads revoked", async () => {
+    const { row, grant } = linkedCharterBody();
+    const body = row.bodyAddress as Address;
+    const app = makeApp({ charter: recordDeps(s) });
+    expect((await (await get(app, body)).json()).charter.grants[0].state).toBe("in_force");
+
+    await changeOf(row, grant, null, CLOCK_S);
+    clock += 500;
+    const next = await get(app, body);
+    expect(next.headers.get("cache-control")).toBe(NO_STORE);
+    expect((await next.json()).charter.grants[0]).toMatchObject({
+      state: "revoked",
+      stateNote: CHARTER_RECORD_NOTES.revoked,
+      revokedAt: CLOCK_S,
+    });
+    expect(chain.snapshots).toHaveLength(2);
+  });
+
+  test("with the Charter record, a body under the October agreement (no_charter): public for 15 seconds, and a second read within them is the memo's, with no chain read", async () => {
+    const { row } = octoberBody(s, checkedCompany());
+    chain.link(row);
+    const body = row.bodyAddress as Address;
+    const budget = countingBudget();
+    const app = makeApp({ charter: recordDeps(s), readBudget: budget });
+    const res = await get(app, body);
+    expect(res.headers.get("cache-control")).toBe(FRESH);
+    const answer = await res.json();
+    expect(answer).toMatchObject({ address: body, legalBody: true, standing: "active" });
+    expect(answer.charter.status).toBe("no_charter");
+
+    const reads = chain.snapshots.length;
+    clock += 14_999;
+    const hit = await get(app, body);
+    expect(hit.headers.get("cache-control")).toBe(FRESH);
+    expect(await hit.json()).toEqual(answer);
+    expect(chain.snapshots).toHaveLength(reads);
+    expect(budget.calls).toBe(1);
+  });
+
+  test("a chain that cannot be read: legalBody true, no statement, no agent named, no-store, never memoised", async () => {
+    const row = linkedBody();
+    const body = row.bodyAddress as Address;
+    const app = makeApp();
+    chain.beforeSnapshot = () => {
+      throw Object.assign(new Error("HTTP request failed. URL: https://rpc.example/v2/key"), {
+        name: "HttpRequestError",
+      });
+    };
+    const res = await get(app, body);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe(NO_STORE);
+    const text = await res.text();
+    expect(JSON.parse(text)).toEqual({
+      address: body,
+      legalBody: true,
+      standing: "unknown",
+      agentId: null,
+      publicId: null,
+      name: "",
+      network: "testnet",
+      links: { transparency: TRANSPARENCY, metadata: null },
+      formation: null,
+      checkedAt: CHECKED_AT,
+      statement: null,
+      treasury: null,
+      pot: null,
+    });
+    expect(text).not.toContain("rpc.example");
+    expect(opsLines("legal_body_lookup")).toEqual([{ matchedBy: "body", standing: "unknown" }]);
+
+    // The node recovers; same instant, and no memo entry stands in the way.
+    chain.beforeSnapshot = () => {};
+    const next = await get(app, body);
+    expect(next.headers.get("cache-control")).toBe(FRESH);
+    expect(await next.json()).toMatchObject({ legalBody: true, standing: "active", agentId: "42" });
+  });
+
+  test("a legal body the agent has replaced: its address answers legalBody false; the newer body's address answers its statement", async () => {
+    const companyId = checkedCompany();
+    const older = bodyIn("linked", s, companyId);
+    const newer = bodyIn("linked", s, companyId);
+    chain.addBody(older);
+    chain.link(newer);
+    const app = makeApp();
+
+    const res = await get(app, older.bodyAddress as Address);
+    expect(res.headers.get("cache-control")).toBe(FRESH);
+    expect(await res.json()).toEqual({
+      address: older.bodyAddress,
+      legalBody: false,
+      standing: null,
+      checkedAt: CHECKED_AT,
+    });
+    expect(opsLines("legal_body_lookup")).toEqual([{ matchedBy: "none", standing: null }]);
+
+    const current = await (await get(app, newer.bodyAddress as Address)).json();
+    expect(current).toMatchObject({
+      address: newer.bodyAddress,
+      legalBody: true,
+      standing: "active",
+      agentId: "42",
+    });
+    expect(current.statement.message.legalBody).toBe(newer.bodyAddress);
   });
 });
 
