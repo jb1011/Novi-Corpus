@@ -336,6 +336,8 @@ const GRANT: OrderGrantView = {
       endsOn: null,
     },
   },
+  revokedAt: null,
+  ended: false,
 };
 
 /** The proof's healthy pot right after its first take. */
@@ -649,6 +651,8 @@ describe("the done page's pot card", () => {
             endsOn: null,
           },
         },
+        revokedAt: null,
+        ended: false,
       } satisfies OrderGrantView;
       const hidden = text(done(kit()));
       expect(hidden).not.toContain(POT.cardTitle);
@@ -672,6 +676,8 @@ describe("the done page's pot card", () => {
           endsOn: null,
         },
       },
+      revokedAt: null,
+      ended: false,
     } satisfies OrderGrantView;
     expect(text(done(kit()))).not.toContain(POT.cardTitle);
   });
@@ -788,6 +794,8 @@ describe("the step, opened", () => {
           endsOn: null,
         },
       },
+      revokedAt: null,
+      ended: false,
     } satisfies OrderGrantView;
     const m = step();
     expect(text(m)).toContain(POT.grantNoSpending);

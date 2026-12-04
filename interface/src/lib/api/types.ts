@@ -1786,8 +1786,10 @@ export const POT_BLOCK_STATES = [
   "unavailable",
 ] as const satisfies readonly PotBlock["state"][];
 
-/** `GET /legal-body-orders/:id/grant`, as far as the pot reads it: the three spending kinds and
- *  the grant's last day. Null for an order whose agreement takes no grant. */
+/** `GET /legal-body-orders/:id/grant`, as far as the pot reads it: the grant as it stands (its
+ *  three spending kinds and its last day; null for an order whose agreement takes no grant), when
+ *  the Guardian revoked it or null, and whether its last day (UTC) is over at the server's clock,
+ *  false where `grant` is null. A revoked grant past its last day answers both. */
 export type OrderGrantView = {
   grant: {
     choices: {
@@ -1795,7 +1797,14 @@ export type OrderGrantView = {
       endsOn: string | null;
     };
   } | null;
+  revokedAt: number | null;
+  ended: boolean;
 };
+export const ORDER_GRANT_VIEW_KEYS = [
+  "grant",
+  "revokedAt",
+  "ended",
+] as const satisfies readonly (keyof OrderGrantView)[];
 
 /** The public routes' flat refusal: `error` is a STRING here, not the house error envelope. */
 export type PublicRefusal = {
@@ -1848,6 +1857,7 @@ export type LegalBodyKeyListsAreExhaustive = [
   Exhaustive<Exclude<keyof TransparencyLegalBody, (typeof TRANSPARENCY_LEGAL_BODY_KEYS)[number]>>,
   Exhaustive<Exclude<keyof PotBirthNote, (typeof POT_BIRTH_NOTE_KEYS)[number]>>,
   Exhaustive<Exclude<keyof OrderPotView, (typeof ORDER_POT_VIEW_KEYS)[number]>>,
+  Exhaustive<Exclude<keyof OrderGrantView, (typeof ORDER_GRANT_VIEW_KEYS)[number]>>,
   Exhaustive<Exclude<keyof PotBirth, (typeof POT_BIRTH_KEYS)[number]>>,
   Exhaustive<Exclude<PotBlock["state"], (typeof POT_BLOCK_STATES)[number]>>,
 ];

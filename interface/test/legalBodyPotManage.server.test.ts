@@ -249,6 +249,8 @@ const GRANT: OrderGrantView = {
       endsOn: null,
     },
   },
+  revokedAt: null,
+  ended: false,
 };
 
 /** The proof's healthy pot right after its first take. */
