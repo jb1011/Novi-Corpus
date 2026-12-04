@@ -1,6 +1,5 @@
 import { type Address, getAddress, zeroAddress } from "viem";
 import { type Config, screeningEnvironmentOf } from "../config/env";
-import { type IdentityDeps, currentRecord, namesOfRecord } from "../identity/state";
 import { CUSTOMER_PROVIDER } from "../legalBody/provider";
 import { opsLog } from "../observability/opsLog";
 import type { CompanyDeclarationRepository } from "../persistence/companyDeclarationRepository";
@@ -26,9 +25,9 @@ import type { ScreeningDeps } from "./wiring";
  *   environment, not abandoned; for each of its legal bodies of this deployment (its chain and its
  *   factory) that is reserved, deployed or linked and not revoked, the identity's owner, the
  *   agent's wallet as the registry names it now, and the pot while a declared note of it is the
- *   body's latest; and, while the account has one such company or body, the Guardian's wallet and,
- *   with the identity record, the Guardian's name of record (name only). A registry read that
- *   fails, or names of record that cannot be read, is counted (`unread`) and the rest is still
+ *   body's latest; and, while the account has one such company or body, the Guardian's wallet. No
+ *   person is a subject here: the Guardian's name is checked at the identity check and at each
+ *   renewal of it. A registry read that fails is counted (`unread`) and the rest is still
  *   returned; so is an account whose read throws. The accounts are those with a row of this
  *   deployment in the table (`tenants`, in lower case); the source tables keep them checksummed,
  *   so every read goes through `getAddress`.
@@ -41,8 +40,8 @@ import type { ScreeningDeps } from "./wiring";
  *   their period plus a day (`stale`), by kind. With a subject stale or a read that failed
  *   (`unread`), one CRITICAL line, `screening_stale`, with the counts only: a subject the run
  *   could not read is a subject nobody checks. The failed reads are counted by what failed: an
- *   agent's wallet from the registry, a Guardian's name of record, an account. A run the stop signal ended counts nothing stale
- *   and writes no such line: what it did not send is not late.
+ *   agent's wallet from the registry, an account. A run the stop signal ended counts nothing
+ *   stale and writes no such line: what it did not send is not late.
  * - First of all, a run erases the sealed names of company-name hits older than
  *   `SEALED_NAME_MAX_DAYS` (a hit nobody decided in that time), with one count-only line,
  *   `screening_names_expired`. An erasure that fails writes one warning with no detail of the
@@ -71,8 +70,6 @@ export interface RecheckDeps {
   deployment: Deployment;
   /** The wallet the registry names as the agent's, read now: the zero address when it has none. */
   agentWallet: (agentId: bigint) => Promise<Address>;
-  /** The identity record. Absent: no person is checked again. */
-  identity?: IdentityDeps;
 }
 
 /** What a run did, for the `job_ran` line. */
@@ -85,7 +82,7 @@ export type RecheckCounts = {
   hits: number;
   /**
    * The subjects that got no verdict, and the reads that failed: an agent's wallet the registry
-   * did not give, a name of record that could not be read, an account that could not be read.
+   * did not give, an account that could not be read.
    */
   errors: number;
   /** The reads that failed, of those `errors` counts. Above zero, the `screening_stale` line. */
@@ -135,45 +132,22 @@ function distinct(subjects: readonly Subject[]): Subject[] {
 }
 
 /**
- * The Guardian's name of record as a subject: none without the identity record, without a record
- * that counts, or with its names erased; `unreadable` when the names cannot be read.
- */
-function personOf(
-  identity: IdentityDeps | undefined,
-  tenant: string,
-  nowMs: number,
-): Subject | "unreadable" | undefined {
-  if (identity === undefined) return undefined;
-  const record = currentRecord(identity.repo, tenant, nowMs, "production");
-  if (record === undefined || record.names === null || record.namesErasedAt !== null)
-    return undefined;
-  try {
-    const { first, last } = namesOfRecord(identity, record);
-    return { kind: "person", name: `${first} ${last}` };
-  } catch {
-    return "unreadable";
-  }
-}
-
-/**
  * The subjects in use of the account `tenantId` (any case), each once, and the number of reads
- * that failed (`readErrors`): the registry's (`unreadWallets`), and the names of record's
- * (`unreadNames`).
+ * that failed (`readErrors`): the registry's (`unreadWallets`), the only read here that can fail.
+ * The run's clock (`_nowMs`) is not read: what is in use does not depend on the hour.
  */
 export async function subjectsInUse(
   deps: RecheckDeps,
   tenantId: string,
-  nowMs: number,
+  _nowMs: number,
 ): Promise<{
   subjects: Subject[];
   readErrors: number;
   unreadWallets: number;
-  unreadNames: number;
 }> {
   const tenant = sourceTenant(tenantId);
   const subjects: Subject[] = [];
   let unreadWallets = 0;
-  let unreadNames = 0;
 
   const companies = deps.companies
     .listByTenant(tenant)
@@ -215,18 +189,8 @@ export async function subjectsInUse(
     if (pot?.act === "declared") subjects.push({ kind: "wallet", address: pot.address });
   }
 
-  if (companies.length > 0 || bodies.length > 0) {
-    subjects.push({ kind: "wallet", address: tenant });
-    const person = personOf(deps.identity, tenant, nowMs);
-    if (person === "unreadable") unreadNames += 1;
-    else if (person !== undefined) subjects.push(person);
-  }
-  return {
-    subjects: distinct(subjects),
-    readErrors: unreadWallets + unreadNames,
-    unreadWallets,
-    unreadNames,
-  };
+  if (companies.length > 0 || bodies.length > 0) subjects.push({ kind: "wallet", address: tenant });
+  return { subjects: distinct(subjects), readErrors: unreadWallets, unreadWallets };
 }
 
 interface InUse {
@@ -297,7 +261,7 @@ export async function recheckScreenings(
 
   const inUse: InUse[] = [];
   // The failed reads by what failed, for the stale line; their sum is `counts.unread`.
-  const unread = { wallets: 0, names: 0, accounts: 0 };
+  const unread = { wallets: 0, accounts: 0 };
   for (const tenantId of repo.tenants(screening.environment)) {
     if (signal?.aborted) break;
     try {
@@ -305,7 +269,6 @@ export async function recheckScreenings(
       counts.errors += read.readErrors;
       counts.unread += read.readErrors;
       unread.wallets += read.unreadWallets;
-      unread.names += read.unreadNames;
       for (const subject of read.subjects)
         inUse.push({
           tenantId,
@@ -368,7 +331,6 @@ export async function recheckScreenings(
       walletCount: counts.staleWallets,
       unreadCount: counts.unread,
       unreadWallets: unread.wallets,
-      unreadNames: unread.names,
       unreadAccounts: unread.accounts,
     });
   return counts;

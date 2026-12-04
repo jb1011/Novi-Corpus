@@ -48,7 +48,6 @@ export const FORWARDED_FIELDS = [
   "walletCount",
   "unreadCount",
   "unreadWallets",
-  "unreadNames",
   "unreadAccounts",
 ] as const;
 /** The lines whose `name` is the job's name, and so may leave. */

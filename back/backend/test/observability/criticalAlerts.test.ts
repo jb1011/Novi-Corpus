@@ -168,7 +168,6 @@ describe("alertOf: which lines, and which fields leave", () => {
       walletCount: 2,
       unreadCount: 3,
       unreadWallets: 1,
-      unreadNames: 1,
       unreadAccounts: 1,
     });
   });

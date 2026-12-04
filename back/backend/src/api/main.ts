@@ -1154,8 +1154,8 @@ async function main() {
   // The daily re-check of names and wallets (`screening/recheck.ts`), where it runs
   // (`screeningRecheckRuns`: the checks enforce and the legal-body feature is configured): the
   // door checks built above, the source tables the subjects in use are read from, this
-  // deployment, each agent's wallet read now through the legal-body chain, and the identity record
-  // for the Guardian's name. `scheduler:list` names the job by the same predicate.
+  // deployment, and each agent's wallet read now through the legal-body chain. `scheduler:list`
+  // names the job by the same predicate.
   const screeningRecheck: RecheckDeps | undefined =
     screeningRecheckRuns(cfg) && legalBodyOrders && legalBodyChain
       ? {
@@ -1166,7 +1166,6 @@ async function main() {
           pots: new SqliteLegalBodyPotRepository(db),
           deployment: legalBodyOrders.deployment,
           agentWallet: (agentId: bigint) => legalBodyChain.agentWallet(agentId),
-          identity,
         }
       : undefined;
   /**

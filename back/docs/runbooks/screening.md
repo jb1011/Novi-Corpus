@@ -1,7 +1,8 @@
 # Runbook: the checks of names and wallets (the hold queue, the operator's screening commands)
 
-Every company name, every wallet and the Guardian's name that the product acts on is checked
-with a provider before the act, and again on a schedule. Each answer is one row in the
+Every company name and every wallet that the product acts on is checked with a provider before
+the act, and again on a schedule. The Guardian's name is checked at the identity check
+(`guardian-identity.md`), and that check's verdict is recorded here. Each answer is one row in the
 `screenings` table: a verdict (`clear` or `hit`) or an operator's decision on a hit (`cleared` or
 `confirmed`). Rows are never changed or deleted.
 
@@ -43,7 +44,7 @@ Code: `back/backend/src/screening/` (the checks, the gate, the wiring),
 | A company's names | Each full name as it would be filed | At the create and at each edit of the names (formed), at the statement and the create (declared), at the payment and the order; and on the re-check |
 | The agent's own wallet (the treasury of record names it), the identity's owner | The address | At the link message and the link; the agent's wallet again at the treasury of record, and the first key at the pot; and on the re-check |
 | The pot | The address | At the pot door, before the note is written; and on the re-check while the note stands |
-| The Guardian's name | Name and birth date at the identity check; name only on the re-check | At the identity check (a record only, decided on the identity record); and on the re-check |
+| The Guardian's name | Name and birth date | At the identity check and at each renewal of it (a record only here, decided on the identity record). Not on the re-check |
 
 **The gas seed checks nothing new.** Before it sends, it reads the account's hold, once before its
 chain reads and once as it records the request. A held account is refused with the answers of
@@ -62,9 +63,7 @@ rest wait for the next hour. In use, for each account with a row in the table: t
 of its companies that stands behind a legal body, on this deployment, and is not abandoned; the
 identity's owner, the agent's wallet as the registry names it at that run, and the pot while its
 note stands, of each legal body of this deployment that is reserved, deployed or linked and not
-revoked; and the Guardian's wallet and name (name only) while the account has one of those. The
-identity check's own row does not count for the name's age: the first run checks the Guardian's
-name at once.
+revoked; and the Guardian's wallet while the account has one of those.
 
 The re-check runs where the doors check (production, or a sandbox with the test switch) and the
 legal-body feature is configured (`LEGAL_BODY_FACTORY_ADDRESS` and `CONTROLLER_ADDRESS`). It reads
@@ -72,9 +71,8 @@ each agent's wallet from the registry, so it runs in the API only: `scheduler:li
 `scheduler:run` refuses it, and you check one subject by hand with `screening:run` (section 3).
 Each run writes `job_ran` with its counts: `subjects` (in use), `screened` (verdicts written),
 `hits` (new holds), `errors` (a subject that got no verdict, and every read that failed: an
-agent's wallet the registry did not give, a Guardian's name of record that could not be read, an
-account that could not be read), `unread` (those failed reads alone), `stale`, `staleNames` and
-`staleWallets` (section 6).
+agent's wallet the registry did not give, an account that could not be read), `unread` (those
+failed reads alone), `stale`, `staleNames` and `staleWallets` (section 6).
 
 **A subject on hold is never sent again** until an operator decides its hit. **Only a decision
 lifts a hold.** A check that was already on its way when the hit was written can still be written
@@ -87,11 +85,10 @@ operator cleared holds nobody: it is written with `carried` set to that clearanc
 entry nobody cleared, a hit with no entry id (`trm` gives none) and a partial hit (section 4) hold
 again.
 
-**A Guardian accepted after a name match is likely held again.** The identity check searches the
-name with the birth date; the re-check searches the name alone, which finds more. A Guardian whose
-review you accepted with `identity:accept` after a name match will very likely be a hit at the
-first re-check, and the account is then held until you decide that hit with `screening:clear`
-(section 4). The comparison is the one you made for the identity review.
+**The Guardian's name is not checked again between two identity checks.** The identity check
+searches the name with the birth date, and each renewal searches again (`IDENTITY_REVERIFY_YEARS`,
+`guardian-identity.md`). The re-check sends no person's name: a name alone matches too many
+entries to be decided on. The Guardian's wallet is on the re-check, as every wallet in use is.
 
 **Two hits on one subject are two rows, and each holds until you decide it.** Two requests at the
 same moment can write two hits on one subject, and their entries can differ.
@@ -282,9 +279,8 @@ through section 4.
    `https://www.opensanctions.org/entities/<id>/`. A wallet hit with no entry id (`trm`, and the
    test screener): look the address up in the provider's own tool.
 4. Compare the entry with the subject:
-   - **the country**: of incorporation for a company, of the document for the Guardian
-     (`identity:show <tenantId>` prints it), the one the entry gives;
-   - **the dates**: of incorporation or of birth, and when the entry was listed;
+   - **the country**: of incorporation for a company, the one the entry gives;
+   - **the dates**: of incorporation, and when the entry was listed;
    - **the people named**: the owners, officers or holder the entry names, against the company's
      own record (`company:show <companyId>` for a declared company, the State's registry for a
      filed one) and the Guardian's name of record.
@@ -354,9 +350,9 @@ operator's terminal only.
 | Line | Level | Fields | What it means, and what to do |
 | ---- | ----- | ------ | ----------------------------- |
 | `screening_hit` | CRITICAL | `screeningId`, `kind`, `moment` | A new possible match holds an account. Run `screening:show <screeningId>` and decide it (sections 3 and 4) within two working days. |
-| `name_screen_error` | CRITICAL on `status` 401, 402 or 403; warn otherwise | `status` | The names' provider gave no verdict, for a company name or for the Guardian's name on the re-check (the identity check's own search writes `person_screen_error`, `guardian-identity.md`). 401 or 403: the key is refused; 402: the credits are spent. Nothing is checked while it lasts: a name never checked gets 503 at its door, one cleared within its period plus six days still passes. Renew the key or the credits, then `screening:run` the subjects a customer is waiting on. Another status (a timeout, a 5xx): the door answered as above and the customer retries; many in a row mean the provider is down. |
+| `name_screen_error` | CRITICAL on `status` 401, 402 or 403; warn otherwise | `status` | The names' provider gave no verdict, for a company name (the identity check's own search writes `person_screen_error`, `guardian-identity.md`). 401 or 403: the key is refused; 402: the credits are spent. Nothing is checked while it lasts: a name never checked gets 503 at its door, one cleared within its period plus six days still passes. Renew the key or the credits, then `screening:run` the subjects a customer is waiting on. Another status (a timeout, a 5xx): the door answered as above and the customer retries; many in a row mean the provider is down. |
 | `wallet_screen_error` | as above | `status` | The same for the wallet provider. |
-| `screening_stale` | CRITICAL | `count`, `nameCount`, `walletCount`, `unreadCount`, `unreadWallets`, `unreadNames`, `unreadAccounts` | Written after an hourly run with a subject stale or a read that failed (a run the API's stop ended writes none). `count`: the subjects in use, not on hold, with no verdict or one older than their period plus a day; `nameCount` of them names (company names and the Guardian's), `walletCount` wallets. Above zero, the re-check is not getting verdicts, and the line comes back every hour while it lasts: look for the error lines above, fix the key or wait for the provider; the next hourly runs catch up, 500 subjects a run, the oldest first. `unreadCount`: the reads that failed in that run, the sum of three counts. What sits behind them was not checked at all, the line does not say which account, and the run writes no other line about them. `unreadWallets`: an agent's wallet the registry did not give; check the box's chain settings (its RPC URL) and that its node answers. `unreadNames`: a Guardian's name of record that could not be read; check that the box holds the key the names were sealed under (`FORMATION_PII_KEY`, and `FORMATION_PII_KEY_PREVIOUS` after a rotation: `guardian-identity.md`, section 6). `unreadAccounts`: an account whose rows could not be read at all; check that the database answers (`screening:list` reads it) and that its disk is not full (`df -h "$DATA_DIR"`). The `job_ran` line of `screening_recheck` repeats the sum as `unread`. |
+| `screening_stale` | CRITICAL | `count`, `nameCount`, `walletCount`, `unreadCount`, `unreadWallets`, `unreadAccounts` | Written after an hourly run with a subject stale or a read that failed (a run the API's stop ended writes none). `count`: the subjects in use, not on hold, with no verdict or one older than their period plus a day; `nameCount` of them company names, `walletCount` wallets. Above zero, the re-check is not getting verdicts, and the line comes back every hour while it lasts: look for the error lines above, fix the key or wait for the provider; the next hourly runs catch up, 500 subjects a run, the oldest first. `unreadCount`: the reads that failed in that run, the sum of two counts. What sits behind them was not checked at all, the line does not say which account, and the run writes no other line about them. `unreadWallets`: an agent's wallet the registry did not give; check the box's chain settings (its RPC URL) and that its node answers. `unreadAccounts`: an account whose rows could not be read at all; check that the database answers (`screening:list` reads it) and that its disk is not full (`df -h "$DATA_DIR"`). The `job_ran` line of `screening_recheck` repeats the sum as `unread`. |
 | `screening_not_wired` | CRITICAL | none | A production door found no checks wired, and answered 503: it answers 503 to everyone until this is fixed. Read the boot line `screening_configured` (below) and the box's settings, fix them, restart. |
 | `screening_decided` | info | `screeningId`, `decision`, `reasonCode`, `operator` | An operator's decision was written. The record; nothing to do. |
 | `screening_run` | info | `kind`, `screened`, `hits`, `errors`, `operator`, `operatorOsUser`; or `kind`, `failed: true`, `operator`, `operatorOsUser` | An operator ran `screening:run --yes`: who checked by hand, and what came of it. Written by the command on the operator's terminal, not in the server's journal. Nothing to do. `failed: true`: a write failed during the run and some verdicts may be written: the command's error, printed after the line, says why; fix it and run it again. |
@@ -377,7 +373,7 @@ The boot line `screening_configured` says what the box checks: `enforce`, `names
 | ------- | ------- | ---------- |
 | `SCREENING_WALLET_PROVIDER` | none | `opensanctions`: who checks the wallets. Required on production. `trm` is not available in this build: a box with it refuses to start, saying "the trm wallet provider is not available in this build: set SCREENING_WALLET_PROVIDER=opensanctions". |
 | `TRM_API_KEY` | none | A secret: the `trm` wallet provider's key, for when `trm` is available. |
-| `SCREENING_NAME_RECHECK_DAYS` | 30 | Days between two checks of a name, a company's or the Guardian's (1 to 90). |
+| `SCREENING_NAME_RECHECK_DAYS` | 30 | Days between two checks of a company's name (1 to 90). |
 | `SCREENING_WALLET_RECHECK_DAYS` | the names' period with `opensanctions`; 1 without a provider | Days between two checks of a wallet (1 to 90). |
 | `SCREENING_ON_SANDBOX` | `false` | `true` turns the test screeners on, on a sandbox box only (section 8). Refused on production. |
 

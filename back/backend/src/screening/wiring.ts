@@ -52,7 +52,7 @@ export interface ScreeningDeps {
   environment: "sandbox" | "production";
   /** Production: true. A sandbox: the switch. False, the gate returns at once. */
   enforce: boolean;
-  /** Each kind's re-check period, in ms: `name` for company names and the person, `wallet`. */
+  /** Each kind's re-check period, in ms: `name` for company names, `wallet`. */
   recheckMs: { name: number; wallet: number };
   /** Each kind's max age of a clear verdict, in ms: its period plus `SCREENING_GRACE_DAYS`. */
   maxAgeMs: { name: number; wallet: number };

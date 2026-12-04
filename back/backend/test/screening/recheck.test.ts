@@ -14,7 +14,7 @@ import type Database from "better-sqlite3";
 import { type Address, getAddress, zeroAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type Config, loadConfig } from "../../src/config/env";
-import { parsePiiKey, toSecret } from "../../src/formation/pii";
+import { toSecret } from "../../src/formation/pii";
 import { CUSTOMER_PROVIDER } from "../../src/legalBody/provider";
 import type { CompanyStatus } from "../../src/persistence/companyRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
@@ -580,7 +580,6 @@ describe("recheckScreenings", () => {
         walletCount: 4,
         unreadCount: 0,
         unreadWallets: 0,
-        unreadNames: 0,
         unreadAccounts: 0,
       },
     ]);
@@ -654,7 +653,6 @@ describe("recheckScreenings", () => {
         walletCount: 0,
         unreadCount: 1,
         unreadWallets: 1,
-        unreadNames: 0,
         unreadAccounts: 0,
       },
     ]);
@@ -682,36 +680,10 @@ describe("recheckScreenings", () => {
         severity: "CRITICAL",
         unreadCount: 1,
         unreadWallets: 0,
-        unreadNames: 0,
         unreadAccounts: 1,
       }),
     ]);
     expect(JSON.stringify(written())).not.toContain("busy");
-  });
-
-  test("a Guardian's name of record that cannot be read is counted as an unread name, and the rest is checked", async () => {
-    const identityRepo = new SqliteIdentityRepository(db);
-    // The names were sealed under another key than the one this box holds.
-    deps.identity = {
-      ...identityOver(identityRepo, () => NOW),
-      pii: { current: parsePiiKey(Buffer.alloc(32, 9).toString("base64"), "FORMATION_PII_KEY") },
-    };
-    company(T, COMPANY_NAME);
-    recordIdentity(identityRepo, T, { at: NOW - 10 * DAY, expiresAt: NOW + 365 * DAY });
-    for (const subject of [wallet(T), companyName(COMPANY_NAME)])
-      verdict(T, subject, NOW - 2 * HOUR);
-
-    const run = await recheckScreenings(deps, NOW);
-
-    expect(run).toMatchObject({ subjects: 2, errors: 1, unread: 1, stale: 0 });
-    expect(opsLines("screening_stale")).toEqual([
-      expect.objectContaining({
-        unreadCount: 1,
-        unreadWallets: 0,
-        unreadNames: 1,
-        unreadAccounts: 0,
-      }),
-    ]);
   });
 
   test("at most 500 subjects a run, the oldest first", async () => {
@@ -752,7 +724,7 @@ describe("recheckScreenings", () => {
     expect(opsLines("screening_stale")).toEqual([]);
   });
 
-  test("the Guardian's name is checked again by name only, and no line carries it", async () => {
+  test("the Guardian's name is not on the re-check: handed an identity record all the same, a run asks about the wallet and the company's name, and about no person", async () => {
     // The match API itself, over a fake fetch: what is sent is pinned at the wire.
     const sent: unknown[] = [];
     const fetchFake = (async (_url: string | URL | Request, init?: RequestInit) => {
@@ -771,29 +743,28 @@ describe("recheckScreenings", () => {
       }),
     );
     const identityRepo = new SqliteIdentityRepository(db);
-    deps.identity = identityOver(identityRepo, () => NOW);
+    // The job takes no identity record: one handed to it all the same is not read.
+    (deps as RecheckDeps & { identity?: unknown }).identity = identityOver(identityRepo, () => NOW);
     company(T, COMPANY_NAME);
-    verdict(T, wallet(T), NOW - 2 * HOUR);
-    verdict(T, companyName(COMPANY_NAME), NOW - 2 * DAY);
-    // No record that counts: no person.
-    expect(keysOf((await subjectsInUse(deps, T, NOW)).subjects)).toEqual(
-      keysOf([wallet(T), companyName(COMPANY_NAME)]),
-    );
+    verdict(T, wallet(T), NOW - 2 * DAY);
+    verdict(T, companyName(COMPANY_NAME), NOW - 31 * DAY);
     recordIdentity(identityRepo, T, { at: NOW - 10 * DAY, expiresAt: NOW + 365 * DAY });
-    // The identity check's screen an hour ago is a record only: it does not count for age.
     verdict(T, { kind: "person", name: "" }, NOW - HOUR, { moment: "identity_check" });
+
+    const inUse = await subjectsInUse(deps, T, NOW);
+    expect(keysOf(inUse.subjects)).toEqual(keysOf([wallet(T), companyName(COMPANY_NAME)]));
+    expect(inUse).not.toHaveProperty("unreadNames");
 
     const run = await recheckScreenings(deps, NOW);
 
-    expect(run).toMatchObject({ subjects: 3, screened: 1, hits: 0, errors: 0 });
-    expect(sent).toEqual([
-      { queries: { q: { schema: "Person", properties: { name: ["Ada Example"] } } } },
-    ]);
-    expect(latestOf(T, { kind: "person", name: "" })).toMatchObject({
-      key: "guardian",
-      moment: "recheck",
-      result: "clear",
-    });
+    expect(run).toMatchObject({ subjects: 2, screened: 2, hits: 0, errors: 0, unread: 0 });
+    // One query left for the names' provider: the company's. No person's.
+    expect(
+      (sent as { queries: { q: { schema: string } } }[]).map((s) => s.queries.q.schema),
+    ).toEqual(["Company"]);
+    expect(
+      db.prepare("SELECT moment FROM screenings WHERE subject_kind = 'person'").pluck().all(),
+    ).toEqual(["identity_check"]);
     expect(JSON.stringify(written())).not.toContain("Ada");
   });
 });

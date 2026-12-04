@@ -2,9 +2,9 @@ import { MAX_ENTRIES, type ScreeningProvider } from "../persistence/screeningRep
 import type { MatchOutcome, OpenSanctionsMatch } from "./openSanctionsMatch";
 
 /**
- * THE SCREENERS the gate and the daily re-check call: one for names (a company's name, or a
- * person's name without a birth date), one for wallet addresses. Each says which provider it is
- * and the scope its verdicts were reached against, so a row of the screenings table records both.
+ * THE SCREENERS the gate and the daily re-check call: one for names (a company's name), one for
+ * wallet addresses. Each says which provider it is and the scope its verdicts were reached
+ * against, so a row of the screenings table records both.
  *
  * - The OpenSanctions screeners are thin callers of one `OpenSanctionsMatch` each: the request,
  *   the error rules and the ops line are the client's. Each refuses a client that does not ask
