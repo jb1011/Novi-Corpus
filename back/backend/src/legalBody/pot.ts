@@ -140,7 +140,8 @@ export interface LegalBodyPotDeps {
   /** The grants of orders placed on the Charter: the order's grant caps the ceiling (Ruling R12). */
   grants: CharterGrantRepository;
   /** The Guardian's narrowings and revocations of those grants: the current version caps the
-   *  ceiling, a revoked grant takes no new pot, and a grant that holds the pot gets no take. */
+   *  ceiling of a new pot, and a grant that holds the pot takes no pot that is not on the chain
+   *  yet and gets the agent no take. */
   grantChanges: CharterGrantChangeRepository;
   /** The agreements, in the store every other document is in: the grant is read back against its
    *  frozen agreement, as every door that acts on it reads it. */
@@ -380,6 +381,14 @@ async function grantStanding(
   return { grant: read.grant, hold: holdOf(read, nowSec) };
 }
 
+/** The note door's refusal of a NEW pot under a grant that holds the pot: one code for each hold,
+ *  the same for a NEW address and for an address declared before that is not on the chain yet. */
+function refuseHeldPot(hold: GrantHold): never {
+  if (hold === "revoked") throw refusal("grant_revoked", 409);
+  if (hold === "ended") throw refusal("pot_grant_ended", 409);
+  throw refusal("grant_allows_no_spending", 409);
+}
+
 /** The latest declared note of the address of `latest`, with its birth details. */
 function declaredNoteOf(
   notes: readonly PotNote[],
@@ -440,24 +449,37 @@ function linkedBodyOf(
  *     units: else 400 `pot_invalid`. A declaration of another version, or none: 400
  *     `pot_declaration_required`;
  *  3. the deployment's chain has a pot table: else 409 `pot_chain_unsupported`;
- *  4. Ruling R12, for a NEW POT only: an address the body has not declared before, in any letter
- *     case, read from its notes (a database read). Where the body's agreement states a grant, the
- *     grant as it stands is read (`grantStanding`: its current version, the Guardian's last
- *     narrowing or the grant as adopted): a grant the Guardian revoked takes no new pot (409
- *     `grant_revoked`); a grant that allows none of buying, paying and engaging contractors takes
- *     no pot (409 `grant_allows_no_spending`), and the ceiling is at most the sum of their
- *     thirty-day amounts (409 `ceiling_above_grant`). An address the body declared before (a
- *     re-post of the note on the record, or a put-back) reads no grant and is answered as it was
- *     before any narrowing or revocation: its ceiling is fixed in its address and was held to the
- *     grant when it was first noted, and nothing is done to a pot that exists (a narrowing or a
- *     revocation changes nothing on the chain). Step 5 still recomputes the address from the
- *     details sent, so no other ceiling passes under an address declared before;
+ *  4. the grant as it stands, for every post whose body's agreement states one (`grantStanding`:
+ *     its current version, the Guardian's last narrowing or the grant as adopted, and whether it
+ *     holds the pot: revoked, past its last day, or allowing none of buying, paying and engaging
+ *     contractors). An agreement or a grant that does not read back is its own 500
+ *     (`agreement_unreadable`, `grant_unreadable`), for any address: never read as "no grant",
+ *     which would lift the hold. Then, for an address the body has not declared before, in any
+ *     letter case, read from its notes (a database read): a grant that holds the pot takes no new
+ *     pot, 409 `grant_revoked`, `pot_grant_ended` or `grant_allows_no_spending`, in that order; and
+ *     the ceiling is at most the sum of the three kinds' thirty-day amounts (Ruling R12: 409
+ *     `ceiling_above_grant`). An address the body declared before (a re-post of the note on the
+ *     record, or a put-back) is refused nothing here, and its ceiling is not held to the grant as
+ *     it stands: its ceiling is fixed in its address and was held to the grant when it was first
+ *     noted, so a narrowing that still allows spending changes nothing for it. Step 5 still
+ *     recomputes the address from the details sent, so no other ceiling passes under an address
+ *     declared before;
  *  5. the address is the one the server recomputes from the guardian (the body's), the first key,
  *     USDC, the ceiling, the thirty-day period and the salt number, in any letter case: else 409
  *     `pot_address_mismatch`. No chain read before this;
  *  6. Ruling R13: another legal body, of any guardian, has noted this address: 409 `pot_taken`.
  *     A pot belongs to one legal body; moving it to another is not offered. Checked again inside
  *     the transaction of step 10 (Ruling R29);
+ * 6b. an address the body declared before, under a grant that holds the pot (step 4): the code of
+ *     this address is read, through `chainCall`. None: the pot is not on the chain yet, so for the
+ *     grant it is a new pot, and gets the refusal a NEW address gets for the same hold (409
+ *     `grant_revoked`, `pot_grant_ended` or `grant_allows_no_spending`), with nothing written.
+ *     Code: the pot exists, and is answered as before, from step 7 on: refusing its note would
+ *     hide a pot on the chain, and nothing is done to it (a revocation, a narrowing or a grant's
+ *     last day changes nothing on the chain). So, for the grant's holds, a new pot is an address
+ *     the body has not declared, or one it declared that is not on the chain yet. A grant that
+ *     does not hold the pot, or no grant, reads no chain here: the grant is read first, and the
+ *     chain only when it holds the pot;
  *  7. ONE POT FOR LIFE, before anything is answered: the code of every other address the body
  *     declared is read at once, through `chainCall`. When one holds code, a NEW POT is 409
  *     `pot_exists`; a note of an address the body declared before (the one on the record, or a
@@ -483,6 +505,11 @@ function linkedBodyOf(
  * 11. one ops line, with the body's id only.
  * A read of the chain or the registry that fails is 503 `chain_unavailable`, and nothing is noted.
  * The real-human check, the door's throttle and the deployment check are the door's, before this.
+ *
+ * Not closed: between the grant's read (step 4) and the write (step 10) there are waits, the code
+ * reads and the registry read, so a revocation written in those few hundred milliseconds does not
+ * stop that one note. The next post is refused, and the setup on the chain was never this door's
+ * to stop.
  */
 export async function declarePot(
   deps: LegalBodyPotDeps,
@@ -512,18 +539,17 @@ export async function declarePot(
   const table = potAddresses(deps.chainId);
   if (table === null) throw refusal("pot_chain_unsupported", 409);
 
-  // 4. A NEW POT only. The notes are read from the database, so no chain read comes before step 5.
-  //    Notes are written once, so an address declared now stays declared at every later read.
+  // 4. The notes are read from the database, so no chain read comes before step 5. Notes are
+  //    written once, so an address declared now stays declared at every later read. The grant is
+  //    read whatever the address: an address declared before needs its hold at step 6b.
   const declaredEarlier = deps.repo
     .list(id)
     .some((n) => n.act === "declared" && sameAddress(n.address, taken.address));
+  const { grant, hold } = await grantStanding(deps, row, Math.floor(deps.now() / 1000));
   if (!declaredEarlier) {
-    // Of the grant's holds, this door refuses a revocation only; a grant that allows no spending
-    // is refused by its cap, below. A grant past its last day is capped as any other.
-    const { grant, hold } = await grantStanding(deps, row, Math.floor(deps.now() / 1000));
-    if (hold === "revoked") throw refusal("grant_revoked", 409);
+    if (hold !== null) refuseHeldPot(hold);
+    // A grant that allows none of the three kinds holds the pot (`no_spending`), refused above.
     const cap = potCeilingCapFromGrant(grant?.value ?? null);
-    if (cap.kind === "no_spending") throw refusal("grant_allows_no_spending", 409);
     if (cap.kind === "capped" && taken.ceilingUnits > BigInt(cap.maxUsdc) * USDC_UNIT)
       throw refusal("ceiling_above_grant", 409);
   }
@@ -547,6 +573,12 @@ export async function declarePot(
   //    notes name every body that ever noted the address.
   if (deps.repo.legalBodyIdsByAddress(address, 2).some((holder) => holder !== id))
     throw refusal("pot_taken", 409);
+
+  // 6b. Under a grant that holds the pot, an address declared before stands only on the chain.
+  if (declaredEarlier && hold !== null) {
+    const own = await chainCall(id, "pot_code", () => deps.chain.codeHash(address));
+    if (own === null) refuseHeldPot(hold);
+  }
 
   for (let attempt = 1; ; attempt += 1) {
     const notes = deps.repo.list(id);
