@@ -449,9 +449,10 @@ function linkedBodyOf(
  *     units: else 400 `pot_invalid`. A declaration of another version, or none: 400
  *     `pot_declaration_required`;
  *  3. the deployment's chain has a pot table: else 409 `pot_chain_unsupported`;
- *  4. the grant as it stands, for every post whose body's agreement states one (`grantStanding`:
- *     its current version, the Guardian's last narrowing or the grant as adopted, and whether it
- *     holds the pot: revoked, past its last day, or allowing none of buying, paying and engaging
+ *  4. the body's frozen agreement, read on every post whatever its text (only it says whether the
+ *     body has a grant), and the grant as it stands where it states one (`grantStanding`: its
+ *     current version, the Guardian's last narrowing or the grant as adopted, and whether it holds
+ *     the pot: revoked, past its last day, or allowing none of buying, paying and engaging
  *     contractors). An agreement or a grant that does not read back is its own 500
  *     (`agreement_unreadable`, `grant_unreadable`), for any address: never read as "no grant",
  *     which would lift the hold. Then, for an address the body has not declared before, in any

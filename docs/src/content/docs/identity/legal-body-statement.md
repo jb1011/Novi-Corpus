@@ -668,7 +668,7 @@ The `pot` key of the two lookups is what that read found, at the statement's own
 
 Every state but `unavailable` carries the pot's `address`, `declaredAt` (when the Guardian declared it) and `birth` (the details its address is computed from).
 
-The periods are fixed, one after the other, from the minute the ceiling was first set. What is not taken in a period is not carried over, so around the end of a period the key can take the ceiling just before it ends and the ceiling again just after.
+The periods are fixed, one after the other, from the minute the allowance was last set up: when the pot was created, or when the Guardian set the allowance up again, after a stop or for a new key of the agent. Changing the ceiling starts no new period. What is not taken in a period is not carried over, so around the end of a period the key can take the ceiling just before it ends and the ceiling again just after.
 
 The ceiling is one amount for each period. It does not look at who is paid, at the size of one payment or at the kind of act. It is not the grant: see [Every limit is declared](#every-limit-is-declared).
 

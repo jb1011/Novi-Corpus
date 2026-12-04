@@ -163,6 +163,9 @@ test("the pot's section says the stopped sentence word for word, that the pot is
     "| `stopped` | The agent's key cannot take from it: its allowance is switched off. ",
   );
   expect(section).toContain("read from the chain");
+  expect(section).toContain(
+    "The periods are fixed, one after the other, from the minute the allowance was last set up: when the pot was created, or when the Guardian set the allowance up again, after a stop or for a new key of the agent. Changing the ceiling starts no new period.",
+  );
   const states = Object.keys(POT_BLOCK_STATES);
   expect(states).toHaveLength(5);
   // The table's first column: its heading, then one row for each state, in the block's order.
