@@ -6,6 +6,9 @@
  * Over a real in-memory database. Every account and address is a placeholder, every entry id an
  * invention.
  */
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { migrate, openDatabase } from "../../src/persistence/db";
@@ -1081,5 +1084,63 @@ describe("a company name's sealed copy", () => {
     const hit = nameHit();
     screened({ ...nameRef, at: NOW + 1 });
     expect(repo.sealedNameOf(hit.screeningId)).toEqual({ sealed: SEALED, sealedAt: NOW });
+  });
+
+  describe("migrating the names' table while another process writes", () => {
+    /** Two connections to one migrated database file; the second never waits for a lock. */
+    const withTwo = (fn: (first: Database.Database, second: Database.Database) => void) => {
+      const dir = mkdtempSync(join(tmpdir(), "screening-names-"));
+      const path = join(dir, "names.db");
+      const first = openDatabase(path);
+      let second: Database.Database | undefined;
+      try {
+        migrate(first);
+        second = openDatabase(path);
+        second.pragma("busy_timeout = 0");
+        fn(first, second);
+      } finally {
+        second?.close();
+        first.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    const erasingTriggersOf = (conn: Database.Database) =>
+      conn
+        .prepare(
+          `SELECT name FROM sqlite_master
+            WHERE name IN ('trg_screenings_cleared_erases_name',
+                           'trg_screenings_decided_erases_name') ORDER BY name`,
+        )
+        .all();
+    const EARLIER_TRIGGER = `
+      DROP TRIGGER trg_screenings_cleared_erases_name;
+      CREATE TRIGGER trg_screenings_decided_erases_name
+      AFTER INSERT ON screenings FOR EACH ROW
+      WHEN NEW.act = 'decided'
+      BEGIN
+        DELETE FROM screening_names WHERE screening_id = NEW.decides;
+      END;`;
+
+    test("a start that finds the names' table and its triggers in place takes no write lock", () =>
+      withTwo((first, second) => {
+        first.exec("BEGIN IMMEDIATE");
+        expect(() => second.exec("BEGIN IMMEDIATE")).toThrow(/database is locked/);
+        expect(() => migrate(second)).not.toThrow();
+        expect(second.inTransaction).toBe(false);
+        first.exec("COMMIT");
+        expect(erasingTriggersOf(second)).toEqual([{ name: "trg_screenings_cleared_erases_name" }]);
+      }));
+
+    test("a start that must swap the erasing trigger waits its turn for the write lock, and changes nothing before it has it", () =>
+      withTwo((first, second) => {
+        first.exec(EARLIER_TRIGGER);
+        first.exec("BEGIN IMMEDIATE");
+        // With no wait allowed, waiting its turn shows as a refusal.
+        expect(() => migrate(second)).toThrow(/database is locked/);
+        first.exec("COMMIT");
+        expect(erasingTriggersOf(second)).toEqual([{ name: "trg_screenings_decided_erases_name" }]);
+        migrate(second);
+        expect(erasingTriggersOf(second)).toEqual([{ name: "trg_screenings_cleared_erases_name" }]);
+      }));
   });
 });

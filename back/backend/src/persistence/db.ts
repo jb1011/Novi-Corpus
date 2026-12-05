@@ -3173,10 +3173,31 @@ export function migrate(db: Database.Database): void {
   db.exec(POT_DECLARATIONS_DDL);
   // The screenings reference only their own rows.
   db.exec(SCREENINGS_DDL);
-  // The sealed names reference the screenings, and a clearance erases its hit's. One transaction:
-  // the drop of an earlier erasing trigger and the create of the clearance's commit together, so no
-  // moment is left without the clearance's trigger.
-  db.transaction(() => db.exec(SCREENING_NAMES_DDL)).immediate();
+  // The sealed names reference the screenings, and a clearance erases its hit's. As the funnel
+  // step does it: a look first, which takes no write lock, so a start that finds the table and its
+  // triggers in their final state never waits for another process's write. When something is due
+  // (the table or one of its triggers missing, an earlier erasing trigger still there), one
+  // IMMEDIATE transaction: the drop of an earlier erasing trigger and the create of the
+  // clearance's commit together, so no moment is left without the clearance's trigger, and the
+  // DDL, every statement of it guarded, decides again under the write lock.
+  const screeningNamesInPlace = (
+    db
+      .prepare(
+        `SELECT
+           (SELECT COUNT(*) FROM sqlite_master
+             WHERE (type = 'table' AND name = 'screening_names')
+                OR (type = 'trigger' AND name IN ('trg_screening_names_no_update',
+                                                  'trg_screening_names_no_replace',
+                                                  'trg_screening_names_open_hit_only',
+                                                  'trg_screenings_cleared_erases_name'))) = 5
+           AND
+           (SELECT COUNT(*) FROM sqlite_master
+             WHERE name IN ('trg_screenings_decided_erases_name',
+                            'trg_screenings_later_verdict_erases_name')) = 0 AS in_place`,
+      )
+      .get() as { in_place: number }
+  ).in_place;
+  if (screeningNamesInPlace !== 1) db.transaction(() => db.exec(SCREENING_NAMES_DDL)).immediate();
 
   // Founding 5 applications. Additive and independent of formation: a row is a person who asked
   // to be considered, not a company. Nothing here mints an invite or waives a filing fee. It lives
