@@ -2180,6 +2180,65 @@ const POT_DECLARATIONS_DDL = `
   END;
 `;
 
+/**
+ * THE LINKS OF THE GUARDIAN'S NOTICES (see `grantNoticeLinkRepository.ts`): one row per link an
+ * email to the Guardian carries. The notice sent before a grant is served for the Guardian
+ * Wallet's signature carries a link of kind `signature`, which can cancel the request while its
+ * legal body is not created; the email on a narrowing or a revocation carries one of kind
+ * `narrowed` or `revoked`, which can only report. Each row names the legal body and the grant the
+ * notice is about (`grant_version`: the version asked for, or the version the change was made
+ * from), when the link was made and when it stops working (30 days later), and when it cancelled
+ * the request or reported it, if it did.
+ *
+ * The token itself is never stored: it lives in the email's body, which the outbox clears once
+ * sent, and after the `#` of the link. The table keeps its SHA-256 only, so a raw token (43
+ * characters of base64url) can never be stored by mistake: the key is 64 lower-case hex
+ * characters.
+ *
+ * Its own table, outside `LEGAL_BODIES_DDL`, for the reasons the statement log is (see
+ * `STATEMENT_LOG_DDL`): the legal-body schema step never sees it, `migrate` creates it once
+ * `legal_bodies` exists, and its foreign key holds in place every legal body it has a row for.
+ *
+ * The guards. The shapes: the hash; the kind; the grant's number and version, whole numbers from
+ * 1; the times, unix SECONDS, the end after the start; a cancel only on a link of kind
+ * `signature`. One trigger: a link keeps its facts, and its cancel and its report are each set
+ * once. No trigger refuses a deletion: how long a link's row is kept is decided with the erasure
+ * of a Guardian's records.
+ */
+const GRANT_NOTICE_LINKS_DDL = `
+  CREATE TABLE IF NOT EXISTS grant_notice_links (
+    token_hash    TEXT PRIMARY KEY,                    -- SHA-256 of the token, hex
+    legal_body_id TEXT NOT NULL REFERENCES legal_bodies(legal_body_id),
+    kind          TEXT NOT NULL CHECK (kind IN ('signature', 'narrowed', 'revoked')),
+    grant_number  INTEGER NOT NULL,
+    grant_version INTEGER NOT NULL,                    -- the version asked for, or the version the change was made from
+    created_at    INTEGER NOT NULL,                    -- unix seconds
+    expires_at    INTEGER NOT NULL,                    -- created_at + 30 days
+    cancelled_at  INTEGER,                             -- 'signature' only
+    reported_at   INTEGER,
+    CHECK (typeof(token_hash) = 'text' AND length(CAST(token_hash AS BLOB)) = 64
+      AND length(token_hash) = 64 AND token_hash NOT GLOB '*[^0-9a-f]*'),
+    CHECK (typeof(grant_number) = 'integer' AND grant_number >= 1),
+    CHECK (typeof(grant_version) = 'integer' AND grant_version >= 1),
+    CHECK (${sqlIsSeconds("created_at")}),
+    CHECK (${sqlIsSeconds("expires_at")} AND expires_at > created_at),
+    CHECK (cancelled_at IS NULL OR (kind = 'signature' AND ${sqlIsSeconds("cancelled_at")})),
+    CHECK (reported_at IS NULL OR (${sqlIsSeconds("reported_at")}))
+  ) WITHOUT ROWID;
+
+  CREATE TRIGGER IF NOT EXISTS trg_grant_notice_links_set_once
+  BEFORE UPDATE ON grant_notice_links FOR EACH ROW
+  WHEN NEW.token_hash IS NOT OLD.token_hash OR NEW.legal_body_id IS NOT OLD.legal_body_id
+    OR NEW.kind IS NOT OLD.kind OR NEW.grant_number IS NOT OLD.grant_number
+    OR NEW.grant_version IS NOT OLD.grant_version OR NEW.created_at IS NOT OLD.created_at
+    OR NEW.expires_at IS NOT OLD.expires_at
+    OR (OLD.cancelled_at IS NOT NULL AND NEW.cancelled_at IS NOT OLD.cancelled_at)
+    OR (OLD.reported_at IS NOT NULL AND NEW.reported_at IS NOT OLD.reported_at)
+  BEGIN
+    SELECT RAISE(ABORT, 'grant_notice_links: a link keeps its facts; its cancel and its report are each set once');
+  END;
+`;
+
 /** Create tables if absent. Idempotent. */
 export function migrate(db: Database.Database): void {
   db.exec(`
@@ -3081,6 +3140,8 @@ export function migrate(db: Database.Database): void {
   db.exec(TREASURY_DECLARATIONS_DDL);
   // …and so do the notes of the company's pot.
   db.exec(POT_DECLARATIONS_DDL);
+  // The links of the Guardian's notices reference `legal_bodies` too.
+  db.exec(GRANT_NOTICE_LINKS_DDL);
 
   // Founding 5 applications. Additive and independent of formation: a row is a person who asked
   // to be considered, not a company. Nothing here mints an invite or waives a filing fee. It lives

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
   type BuiltAgreement,
   LEGAL_BODY_MANIFEST_SCHEMA,
+  agreementCompanyName,
   agreementDocNames,
   agreementNotice,
   buildAgreement,
@@ -130,6 +131,23 @@ test("the notice of each version", () => {
   // A line after the first section is not the notice.
   expect(agreementNotice("## 1. x\nNotice: late\n")).toBeNull();
   expect(agreementNotice("")).toBeNull();
+});
+
+test("the company's name as each version prints it in its title", () => {
+  // Characters an email escapes, and quotes: the name is read whole, whatever it holds.
+  const name = 'Smith & "Sons" <Holdings> LLC';
+  for (const text of LEGAL_BODY_OPERATING_AGREEMENT_VERSIONS) {
+    const termsDoc = text.render({ ...FIELDS, companyName: name, scheduleA: "No grant." });
+    expect(agreementCompanyName(termsDoc), text.version).toBe(name);
+  }
+  expect(agreementCompanyName('# Legal Body Charter of "A"\nrest')).toBe("A");
+  expect(agreementCompanyName('# Operating Agreement of "B"')).toBe("B");
+  // Only the title, the first line: never a name further down.
+  expect(agreementCompanyName('Preface\n# Legal Body Charter of "A"\n')).toBeNull();
+  expect(agreementCompanyName('# Legal Body Charter of ""\n')).toBeNull();
+  expect(agreementCompanyName('# Legal Body Charter of "A\n')).toBeNull();
+  expect(agreementCompanyName('# Another Title of "A"\n')).toBeNull();
+  expect(agreementCompanyName("")).toBeNull();
 });
 
 test("a field that holds a placeholder is not substituted again", () => {
