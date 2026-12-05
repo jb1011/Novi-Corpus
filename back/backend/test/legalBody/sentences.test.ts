@@ -44,10 +44,12 @@ const ANSWERING_MODULES = [
   "legalBody/pot.ts",
   "legalBody/draftTextRefusal.ts",
   "legalBody/guardianEmail.ts",
+  "legalBody/grantNoticeLink.ts",
   "formation/company.ts",
   "workflow/formationPayment.ts",
   "api/routes/legalBodyOrders.ts",
   "api/routes/guardianEmail.ts",
+  "api/routes/legalBodyNotices.ts",
   "mcp/server.ts",
 ];
 
@@ -146,6 +148,8 @@ const NAMED_CODES = [
   "guardian_email_missing",
   "grant_notice_pending",
   "grant_notice_failed",
+  "notice_not_found",
+  "notice_cannot_cancel",
 ];
 
 const CODE = "([a-z][a-z0-9_]*)";

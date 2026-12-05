@@ -178,6 +178,60 @@ describe("mint", () => {
   });
 });
 
+describe("cancel and report", () => {
+  const mintFor = (kind: "signature" | "narrowed" | "revoked" = "signature") =>
+    links.mint({ legalBodyId: body().legalBodyId, kind, grantNumber: 1, grantVersion: 1, at: T });
+
+  test("a cancel is written once: the first answers true and sets the second, a second answers false and leaves the first", () => {
+    const { token, link } = mintFor();
+    expect(links.cancel(link.tokenHash, T + 10)).toBe(true);
+    expect(links.findByToken(token)).toEqual({ ...link, cancelledAt: T + 10 });
+    expect(links.cancel(link.tokenHash, T + 11)).toBe(false);
+    expect(links.findByToken(token)?.cancelledAt).toBe(T + 10);
+  });
+
+  test("a report is written once, beside a cancel or without one", () => {
+    const { token, link } = mintFor();
+    expect(links.report(link.tokenHash, T + 20)).toBe(true);
+    expect(links.report(link.tokenHash, T + 21)).toBe(false);
+    expect(links.cancel(link.tokenHash, T + 30)).toBe(true);
+    expect(links.findByToken(token)).toEqual({ ...link, cancelledAt: T + 30, reportedAt: T + 20 });
+  });
+
+  test("a change notice's link is reported, and its cancel is refused by the table", () => {
+    for (const kind of ["narrowed", "revoked"] as const) {
+      const { token, link } = mintFor(kind);
+      expect(() => links.cancel(link.tokenHash, T + 10)).toThrow(/CHECK constraint failed/);
+      expect(links.report(link.tokenHash, T + 10)).toBe(true);
+      expect(links.findByToken(token)).toEqual({ ...link, reportedAt: T + 10 });
+    }
+  });
+
+  test("a hash no link holds writes nothing and answers false", () => {
+    const { link } = mintFor();
+    expect(links.cancel(sha256("no such token"), T + 10)).toBe(false);
+    expect(links.report(sha256("no such token"), T + 10)).toBe(false);
+    expect(rows()).toEqual([
+      expect.objectContaining({
+        token_hash: link.tokenHash,
+        cancelled_at: null,
+        reported_at: null,
+      }),
+    ]);
+  });
+
+  test.each([
+    ["milliseconds", T * 1000],
+    ["a fraction", T + 0.5],
+    ["zero", 0],
+  ])("a time in %s is refused before anything is written", (_what, at) => {
+    const { link } = mintFor();
+    expect(() => links.cancel(link.tokenHash, at)).toThrow(LegalBodyInputError);
+    expect(() => links.report(link.tokenHash, at)).toThrow(LegalBodyInputError);
+    expect(rows()).toEqual([expect.objectContaining({ cancelled_at: null, reported_at: null })]);
+  });
+});
+
 describe("what the database itself refuses", () => {
   /** A row straight into the table, every column given. */
   const insert = (over: Record<string, unknown> = {}) =>

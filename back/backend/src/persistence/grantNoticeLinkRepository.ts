@@ -69,6 +69,15 @@ export interface GrantNoticeLinkRepository {
   /** The link a token names, whether it still works or not (its end is the reader's to compare);
    *  undefined for any other string, a hash included. */
   findByToken(token: string): GrantNoticeLink | undefined;
+  /**
+   * Writes that the link of `tokenHash` cancelled its request at `at` (unix seconds), once: true
+   * when this call wrote it, false when the link was cancelled before (its first time stays) or no
+   * link holds that hash. The table refuses a cancel on a change notice's link, which throws.
+   */
+  cancel(tokenHash: string, at: number): boolean;
+  /** Writes that the link of `tokenHash` was used to tell Novi Corpus at `at` (unix seconds),
+   *  once, on a link of any kind: true when this call wrote it, as `cancel`. */
+  report(tokenHash: string, at: number): boolean;
 }
 
 interface Row {
@@ -115,6 +124,14 @@ export class SqliteGrantNoticeLinkRepository implements GrantNoticeLinkRepositor
            @expires_at)`,
       ),
       find: db.prepare("SELECT * FROM grant_notice_links WHERE token_hash = ?"),
+      // Guarded on the column still being empty, so a second call writes nothing and the first
+      // time stays; the table's trigger refuses a second set all the same.
+      cancel: db.prepare(
+        "UPDATE grant_notice_links SET cancelled_at = ? WHERE token_hash = ? AND cancelled_at IS NULL",
+      ),
+      report: db.prepare(
+        "UPDATE grant_notice_links SET reported_at = ? WHERE token_hash = ? AND reported_at IS NULL",
+      ),
     };
   }
 
@@ -157,5 +174,13 @@ export class SqliteGrantNoticeLinkRepository implements GrantNoticeLinkRepositor
     if (typeof token !== "string" || token === "") return undefined;
     const r = this.stmts.find.get(grantNoticeTokenHash(token)) as Row | undefined;
     return r ? toLink(r) : undefined;
+  }
+
+  cancel(tokenHash: string, at: number): boolean {
+    return this.stmts.cancel.run(requireSeconds("at", at), tokenHash).changes === 1;
+  }
+
+  report(tokenHash: string, at: number): boolean {
+    return this.stmts.report.run(requireSeconds("at", at), tokenHash).changes === 1;
   }
 }

@@ -160,6 +160,7 @@ import { OnboardingRunner, type RunSaga } from "../workflow/runner";
 import { buildApiApp } from "./app";
 import { ApiError } from "./errors";
 import { TokenBucket } from "./routes/agentBook";
+import type { GrantNoticeDoorDeps } from "./routes/legalBodyNotices";
 import { bucketsByKey } from "./routes/legalBodyOrders";
 import { StatementReadLines } from "./routes/legalBodyStatements";
 import type { PilotCaseDeps } from "./routes/pilotCases";
@@ -758,6 +759,12 @@ async function main() {
    */
   const guardianEmails = new SqliteGuardianEmailRepository(db);
   /**
+   * THE LINKS OF THE GUARDIAN'S NOTICES, over the same db handle: one record, minted by the
+   * notice's queue (the order deps' `grantSafety` below) and read, cancelled and reported by the
+   * link's own three doors (`legalBodyNotices`), both wired only where the order doors are.
+   */
+  const grantNoticeLinks = new SqliteGrantNoticeLinkRepository(db);
+  /**
    * The ONE chain of the legal-body feature, for the order doors and the public statement alike.
    * Neither believes a head more than two minutes old: a create is not sent on a stale view, and
    * a statement never signs one. A statement's snapshot reads through the Multicall3 listed for
@@ -825,7 +832,7 @@ async function main() {
             // its link are written all or nothing. None without an email system.
             notice: grantNoticeDepsOf(email, {
               emails: guardianEmails,
-              links: new SqliteGrantNoticeLinkRepository(db),
+              links: grantNoticeLinks,
               transaction: <T>(fn: () => T) => legalBodies.transaction(fn),
             }),
           },
@@ -927,6 +934,17 @@ async function main() {
    */
   const legalBodyGuardianEmail: GuardianEmailDeps | undefined = legalBodyOrders
     ? { emails: guardianEmails, parties: formationParties }
+    : undefined;
+
+  /**
+   * THE LINK IN A NOTICE TO THE GUARDIAN'S RECORDED EMAIL ADDRESS, wherever the order doors are:
+   * its three public doors read, cancel and report over the order doors' deps and the links the
+   * queue mints (`grantNoticeLinks` above), all on this db handle, so a cancel and its abandon are
+   * one transaction. Their budget is their own, one bucket per caller address (10 in a burst, one
+   * more every 6 seconds), shared with nothing else.
+   */
+  const legalBodyNotices: GrantNoticeDoorDeps | undefined = legalBodyOrders
+    ? { orders: legalBodyOrders, links: grantNoticeLinks, callerBucket: bucketsByKey(10, 1 / 6) }
     : undefined;
 
   // Whether a company stands behind an open legal body created on this chain by `factory`, and by
@@ -1539,6 +1557,8 @@ async function main() {
     legalBodyPot,
     // The Guardian's recorded email address: its two doors beside the order doors.
     legalBodyGuardianEmail,
+    // The link in a notice to that address: its three public doors.
+    legalBodyNotices,
     // The Charter in the public record, where the statement is: read by the two lookups and the
     // Charter's text route.
     legalBodyCharter,

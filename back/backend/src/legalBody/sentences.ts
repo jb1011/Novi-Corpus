@@ -285,6 +285,12 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // …or the email to the recorded address failed for good.
   grant_notice_failed:
     "The notice could not be sent to your recorded email address: check the address, then try again.",
+  // The three doors of the link in that notice (`grantNoticeLink.ts`): a token no link holds, one
+  // not of a link's form, or one whose link is 30 days old or more, all one answer;
+  notice_not_found: "This link is not valid, or it is more than 30 days old.",
+  // and a cancel once the request is no longer a draft, or from a change notice's link (sent with
+  // the state).
+  notice_cannot_cancel: "This request can no longer be cancelled from this link.",
   // Not refusals: the two sentences a prepared take carries, how to send it and, when the agent's
   // key holds under the low fee-money mark, the warning.
   pot_take_how:

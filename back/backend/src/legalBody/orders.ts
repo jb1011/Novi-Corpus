@@ -20,6 +20,7 @@ import type {
   BrokenReason,
   Deployment,
   LapseReason,
+  LegalBodyActor,
   LegalBodyReasonReads,
   LegalBodyRecord,
   LegalBodyRepository,
@@ -515,7 +516,10 @@ export function requireOwnedOrder(
 }
 
 /** A row made under another factory or chain is read-only here: 409 `other_deployment`. */
-export function assertThisDeployment(deps: LegalBodyOrderDeps, row: LegalBodyRecord): void {
+export function assertThisDeployment(
+  deps: Pick<LegalBodyOrderDeps, "deployment">,
+  row: LegalBodyRecord,
+): void {
   if (
     row.chainId !== deps.deployment.chainId ||
     row.factory.toLowerCase() !== deps.deployment.factory.toLowerCase()
@@ -536,14 +540,37 @@ export async function abandonOrder(
   const owned = requireOwnedOrder(deps, tenantId, id);
   return withKeyedLock(orderLockKey(owned.legalBodyId), async () => {
     const row = requireOwnedOrder(deps, tenantId, owned.legalBodyId);
-    assertThisDeployment(deps, row);
-    if (
-      row.bindingState !== "draft" ||
-      !deps.repo.abandon(row.legalBodyId, "tenant_request", "tenant")
-    )
-      throw refusal("order_closed", 409);
-    const abandoned = deps.repo.findById(row.legalBodyId);
-    if (abandoned === undefined) throw new Error(`legal body ${row.legalBodyId} vanished`);
+    const abandoned = abandonDraft(deps, row, { reason: "tenant_request", actor: "tenant" });
+    if (abandoned === undefined) throw refusal("order_closed", 409);
     return toOrderView(abandoned, orderViewFacts(deps, abandoned));
   });
+}
+
+/**
+ * The one way a draft is abandoned at a door: the tenant's own abandon (`abandonOrder`), and the
+ * link of the notice to the Guardian's recorded email address (`grantNoticeLink.ts`), each with its
+ * reason and its actor. The caller holds the order's lock and read `row` under it. A row of another
+ * deployment is 409 `other_deployment`. A draft moves to `abandoned`, its event naming `by`, and
+ * `alsoWrite`, when given, runs in the same transaction, only when this call made the move, so the
+ * two are written all or nothing. Answers the row as abandoned, or undefined when `row` is not a
+ * draft or another writer moved it first: nothing was written, and each caller answers its own
+ * refusal.
+ */
+export function abandonDraft(
+  deps: Pick<LegalBodyOrderDeps, "repo" | "deployment" | "transaction">,
+  row: LegalBodyRecord,
+  by: { reason: string; actor: LegalBodyActor },
+  alsoWrite?: () => void,
+): LegalBodyRecord | undefined {
+  assertThisDeployment(deps, row);
+  if (row.bindingState !== "draft") return undefined;
+  const moved = deps.transaction(() => {
+    if (!deps.repo.abandon(row.legalBodyId, by.reason, by.actor)) return false;
+    alsoWrite?.();
+    return true;
+  });
+  if (!moved) return undefined;
+  const abandoned = deps.repo.findById(row.legalBodyId);
+  if (abandoned === undefined) throw new Error(`legal body ${row.legalBodyId} vanished`);
+  return abandoned;
 }

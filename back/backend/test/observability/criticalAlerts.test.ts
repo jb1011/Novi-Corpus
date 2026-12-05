@@ -368,6 +368,33 @@ describe("the audit's round", () => {
     for (const p of posts) expect(JSON.stringify(p.body)).not.toMatch(/co_A|co_B|ent:1|p1/);
   });
 
+  test("a Guardian's report from a notice's link leaves with its kind and state; the legal body's public id shapes the key and stays in the journal", async () => {
+    const line = (publicId: string) => ({
+      level: "error",
+      severity: "CRITICAL",
+      kind: "signature",
+      code: "adopted",
+      publicId,
+    });
+    const a = alertOf("grant_notice_disputed", line("lb_pub_A"));
+    const b = alertOf("grant_notice_disputed", line("lb_pub_B"));
+    expect(a?.detail).toEqual({ kind: "signature", code: "adopted" });
+    expect(a?.key).not.toBe(b?.key);
+    const alerts = build();
+    alerts.tap("grant_notice_disputed", line("lb_pub_A"));
+    clock.now += 5 * MINUTE;
+    alerts.tap("grant_notice_disputed", line("lb_pub_B"));
+    // The same legal body again inside the hour is held, as any repeat.
+    alerts.tap("grant_notice_disputed", line("lb_pub_A"));
+    await alerts.idle();
+    expect(posts).toHaveLength(2);
+    for (const p of posts) {
+      expect(p.body.rule).toBe("grant_notice_disputed");
+      expect(p.body.detail).toEqual({ kind: "signature", code: "adopted" });
+      expect(JSON.stringify(p.body)).not.toMatch(/lb_pub_/);
+    }
+  });
+
   test("a 5xx is tried once more, and a retry that succeeds writes no warning", async () => {
     answer = async (call) => (call === 1 ? { ok: false, status: 503 } : { ok: true, status: 204 });
     const alerts = build();

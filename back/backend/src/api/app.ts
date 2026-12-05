@@ -45,6 +45,7 @@ import { mountJobRoutes } from "./routes/jobs";
 import { mountLegalBodyRoutes } from "./routes/legalBodies";
 import { mountLegalBodyActFormRoutes } from "./routes/legalBodyActForm";
 import { mountLegalBodyCharterRoutes } from "./routes/legalBodyCharter";
+import { type GrantNoticeDoorDeps, mountLegalBodyNoticeRoutes } from "./routes/legalBodyNotices";
 import { mountLegalBodyOrderRoutes } from "./routes/legalBodyOrders";
 import { mountLegalBodyStatementRoutes } from "./routes/legalBodyStatements";
 import { mountMetadataRoutes } from "./routes/metadata";
@@ -153,6 +154,14 @@ export interface ApiDeps extends EntityViewDeps {
    * with them, under a session protection of their own. Absent, both are a 404.
    */
   legalBodyGuardianEmail?: GuardianEmailDeps;
+  /**
+   * The three doors of the link in a notice to the Guardian's recorded email address (read,
+   * cancel, report, `/legal-body-notices/*`): over the order doors' deps and the notices' links,
+   * with a budget of their own by caller address. Public, outside the session protection, as the
+   * token after the link's `#` is their one credential. Wired wherever the order doors are; absent,
+   * the three are a 404.
+   */
+  legalBodyNotices?: GrantNoticeDoorDeps;
   webOrigin: string;
   nonceStore: import("../auth/nonceStore").NonceStore;
   /**
@@ -747,6 +756,11 @@ export function buildApiApp(deps: ApiDeps) {
   // The PAID standing check, settled on Hedera (task 6). Public and unauthenticated for the same
   // reason the free lookup above is, and mounted beside it so both sit outside `protect()`.
   mountVerifyRoutes(app, deps);
+  // The link in a notice to the Guardian's recorded email address: public and unauthenticated, as
+  // the page that calls them holds no session, only the token after the link's `#`. Outside
+  // `protect()` for that reason, with a budget of their own by caller address, and mounted only
+  // where the deployment wires them.
+  mountLegalBodyNoticeRoutes(app, deps.legalBodyNotices);
   mountEnsGatewayRoutes(app, deps);
   if (deps.x402Demo) mountX402DemoRoutes(app, deps.x402Demo);
   // Public apply form. It stays outside protect(): a blanket guard would close the form.

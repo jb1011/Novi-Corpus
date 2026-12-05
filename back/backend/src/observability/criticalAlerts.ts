@@ -45,11 +45,13 @@ export const FORWARDED_FIELDS = [
 /** The lines whose `name` is the job's name, and so may leave. */
 const NAMED_JOB_LINES: ReadonlySet<string> = new Set(["job_failed", "job_skipped"]);
 /**
- * The subjects that shape the key without ever leaving: a second company, payment or entity is
- * its own alert inside the hour, while the channel still shows ids and codes only. Held in memory,
- * never posted, never logged.
+ * The subjects that shape the key without ever leaving: a second company, payment, entity or legal
+ * body is its own alert inside the hour, while the channel still shows ids and codes only. Held in
+ * memory, never posted, never logged. A legal body's public id is not public while it is a draft:
+ * a Guardian's report from a notice's link (`grant_notice_disputed`) carries it, so a second legal
+ * body's report is posted, not counted under the first's, and the id itself never leaves.
  */
-const KEY_ONLY_FIELDS = ["companyId", "paymentId", "entityKey"] as const;
+const KEY_ONLY_FIELDS = ["companyId", "paymentId", "entityKey", "publicId"] as const;
 
 export const REPEAT_AFTER_MS = 60 * 60 * 1000;
 export const MIN_GAP_MS = 2_000;

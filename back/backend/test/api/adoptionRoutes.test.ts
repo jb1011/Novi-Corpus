@@ -1018,7 +1018,10 @@ describe("the notice before a grant is served for signature", () => {
     expect(noticeAt).toBeGreaterThan(ordersAt);
     const notice = main.slice(noticeAt, main.indexOf("}),", noticeAt));
     expect(notice).toContain("emails: guardianEmails,");
-    expect(notice).toContain("links: new SqliteGrantNoticeLinkRepository(db),");
+    // The one record of links, built over the same handle and shared with the link's own doors.
+    expect(notice).toContain("links: grantNoticeLinks,");
+    expect(main).toContain("const grantNoticeLinks = new SqliteGrantNoticeLinkRepository(db);");
+    expect(main.match(/new SqliteGrantNoticeLinkRepository\(/g)).toHaveLength(1);
     expect(notice).toContain("transaction: <T>(fn: () => T) => legalBodies.transaction(fn),");
     expect(main).toContain("onSandbox: cfg.legalBodyGrantSafetyOnSandbox ?? false,");
     // The address's own doors write the record the doors read.
