@@ -2,9 +2,12 @@ import { agreementCompanyName } from "../legalBody/agreement";
 import type { Grant } from "../legalBody/grant";
 import { opsLog } from "../observability/opsLog";
 import type { GrantNoticeLinkRepository } from "../persistence/grantNoticeLinkRepository";
-import type { GuardianEmailRepository } from "../persistence/guardianEmailRepository";
+import type {
+  GuardianEmailRecipients,
+  GuardianEmailRepository,
+} from "../persistence/guardianEmailRepository";
 import type { LegalBodyRecord } from "../persistence/legalBodyRepository";
-import type { EmailDeps, EmailOutbox, OutboxRow } from "./outbox";
+import type { EmailDeps, EmailOutbox, OutboxKind, OutboxRow } from "./outbox";
 import {
   grantSignatureNoticeEmail,
   grantSignatureNoticeIdempotencyKey,
@@ -39,6 +42,9 @@ import {
  * `grant_notice_queued` (info), `grant_notice_skipped` with its reason (info: no email system on
  * this deployment, or no address recorded), `grant_notice_enqueue_failed` (error). A repeat writes
  * none.
+ *
+ * The notice of a narrowing or a revocation (`grantChangeNotice.ts`) shares these deps and the
+ * writer of a notice's emails and link (`writeNoticeEmails`).
  */
 
 export interface GrantNoticeDeps {
@@ -76,6 +82,53 @@ export const GRANT_NOTICE_PATH = "/legal-body/notice";
  *  inside an address. */
 export function grantNoticeUrl(publicAppUrl: string, token: string): string {
   return `${publicAppUrl}${GRANT_NOTICE_PATH}#t=${token}`;
+}
+
+/**
+ * Writes one notice, inside the caller's transaction, its key found free under that transaction's
+ * lock: mints its link (`input.link`), then writes the email to the current address under
+ * `keys.current` and, when there is one, the same email to the previous address under
+ * `keys.previous`, both with the words `input.words` gives for the link. One notice, one link,
+ * whatever the number of emails. Throws when the current key is taken: the row there is not this
+ * call's, and the link would be no one's, so the caller's transaction takes the link back. Answers
+ * the email to the current address as anyone may read it, and the other email's id.
+ */
+export function writeNoticeEmails(
+  deps: Pick<GrantNoticeDeps, "outbox" | "links" | "publicAppUrl">,
+  input: {
+    kind: Extract<OutboxKind, "grant_signature_notice" | "grant_change_notice">;
+    /** The legal body's public id. */
+    subjectRef: string;
+    link: Parameters<GrantNoticeLinkRepository["mint"]>[0];
+    to: Pick<GuardianEmailRecipients, "current" | "previous">;
+    keys: { current: string; previous: string };
+    /** The email's words, given the notice's link, token included. */
+    words: (link: string) => { subject: string; text: string; html: string };
+  },
+): { email: OutboxRow; previousEmailId: string | null } {
+  const { token } = deps.links.mint(input.link);
+  const notice = {
+    kind: input.kind,
+    subjectRef: input.subjectRef,
+    ...input.words(grantNoticeUrl(deps.publicAppUrl, token)),
+  };
+  const current = deps.outbox.enqueue({
+    ...notice,
+    idempotencyKey: input.keys.current,
+    to: input.to.current,
+  });
+  if (!current.inserted) throw new Error("notice: the key was taken under the lock");
+  const previous =
+    input.to.previous === null
+      ? null
+      : deps.outbox.enqueue({
+          ...notice,
+          idempotencyKey: input.keys.previous,
+          to: input.to.previous,
+        });
+  const email = deps.outbox.find(current.emailId);
+  if (email === undefined) throw new Error("notice: the row written is not found");
+  return { email, previousEmailId: previous?.emailId ?? null };
 }
 
 /** What a door holds of the order whose grant it is about to serve for signature. */
@@ -143,34 +196,30 @@ export function queueGrantSignatureNotice(
       // Asked again under the write lock: another process may have written it in between.
       const raced = deps.outbox.findByKey(key);
       if (raced !== undefined) return { email: raced, written: false, previousEmailId: null };
-      const { token } = deps.links.mint({
-        legalBodyId,
-        kind: "signature",
-        grantNumber: value.number,
-        grantVersion: value.version,
-        at: nowSec,
+      const notice = writeNoticeEmails(deps, {
+        kind: "grant_signature_notice",
+        subjectRef: publicId,
+        link: {
+          legalBodyId,
+          kind: "signature",
+          grantNumber: value.number,
+          grantVersion: value.version,
+          at: nowSec,
+        },
+        to,
+        keys: {
+          current: key,
+          previous: grantSignatureNoticeIdempotencyKey(publicId, to.version, "previous"),
+        },
+        words: (link) =>
+          grantSignatureNoticeEmail({
+            legalName,
+            scheduleA,
+            link,
+            postalAddress: deps.postalAddress,
+          }),
       });
-      const words = grantSignatureNoticeEmail({
-        legalName,
-        scheduleA,
-        link: grantNoticeUrl(deps.publicAppUrl, token),
-        postalAddress: deps.postalAddress,
-      });
-      const notice = { kind: "grant_signature_notice", subjectRef: publicId, ...words } as const;
-      const current = deps.outbox.enqueue({ ...notice, idempotencyKey: key, to: to.current });
-      // Absent above, under the lock: a row now is not this call's, and its link would be no one's.
-      if (!current.inserted) throw new Error("grant notice: the key was taken under the lock");
-      const previous =
-        to.previous === null
-          ? null
-          : deps.outbox.enqueue({
-              ...notice,
-              idempotencyKey: grantSignatureNoticeIdempotencyKey(publicId, to.version, "previous"),
-              to: to.previous,
-            });
-      const email = deps.outbox.find(current.emailId);
-      if (email === undefined) throw new Error("grant notice: the row written is not found");
-      return { email, written: true, previousEmailId: previous?.emailId ?? null };
+      return { ...notice, written: true };
     });
 
     if (written.written)

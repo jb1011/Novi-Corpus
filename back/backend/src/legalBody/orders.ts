@@ -101,7 +101,8 @@ export interface LegalBodyOrderDeps {
   /** The steps before a grant is served for signature, at the adoption doors: the Guardians'
    *  recorded addresses and the notice's queue (`grantSafetyDoors.ts`). Absent, no address can be
    *  read: where the notice is required, both doors refuse `guardian_email_missing`, and where it
-   *  is sent when possible, none is sent. */
+   *  is sent when possible, none is sent. The change doors tell of a narrowing or a revocation
+   *  through the same queue (`notice`); absent, none is told. */
   grantSafety?: GrantSafetyDeps;
   /** The legal-body doors' own budget, shared with nothing else. */
   doorBudget: { take(): boolean };
@@ -235,10 +236,25 @@ export function orderViewFacts(
     replacedBy: lastBreak?.reason === "replaced" ? lastBreak.by : null,
     companyName: companyNameOf(deps, row.companyId),
     adoptedAt: deps.adoptions.find(id)?.adoptedAt ?? null,
-    // The latest note says only that there is one: a `removed` note was a pot noted before it.
-    potNoted:
-      POT_STATES.has(state) && deps.pots !== undefined && deps.pots.latest(id) !== undefined,
+    potNoted: potNotedOf(deps, row),
   };
+}
+
+/**
+ * Whether the Guardian ever noted a pot for the body of `row` (`OrderViewFacts.potNoted`): the one
+ * rule, which the order's view and the notice of a change of the body's grant both read. A pot's
+ * latest note for a `linked`, `broken` or `superseded` body, where the deps hold the notes.
+ */
+export function potNotedOf(
+  deps: { pots?: Pick<LegalBodyPotRepository, "latest"> },
+  row: Pick<LegalBodyRecord, "legalBodyId" | "bindingState">,
+): boolean {
+  // The latest note says only that there is one: a `removed` note was a pot noted before it.
+  return (
+    POT_STATES.has(row.bindingState) &&
+    deps.pots !== undefined &&
+    deps.pots.latest(row.legalBodyId) !== undefined
+  );
 }
 
 /** The declaration's company name; failing a declaration, a formed company's filed name. */

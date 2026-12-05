@@ -26,7 +26,8 @@ export interface GrantSafetyDeps {
   /** The Guardians' recorded addresses, the one record the address's own doors write. */
   emails: Pick<GuardianEmailRepository, "find" | "recipientsAt">;
   /** The queue of the notice, over the database the outbox, the links and the addresses are in;
-   *  undefined where the deployment has no email system. */
+   *  undefined where the deployment has no email system. The change doors queue the notice of a
+   *  narrowing or a revocation through it too. */
   notice: GrantNoticeDeps | undefined;
 }
 
