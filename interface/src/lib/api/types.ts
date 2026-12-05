@@ -660,6 +660,9 @@ export type WorldIdMe = {
   /** The guardian identity record. Absent on a backend from before that record. Required on
    *  production; the names and times are present only when `state` is `verified`. */
   identity?: GuardianIdentityView;
+  /** Whether the account has an open hold. The state only. Absent on a backend from before this
+   *  block, and where the deployment mounts no legal-body door. */
+  review?: AccountReviewView;
 };
 
 /** The guardian identity record's state, as `GET /world-id/me` serves it. */
@@ -682,6 +685,12 @@ export interface GuardianIdentityView {
   verifiedAt?: number;
   /** Unix milliseconds. Present only when `verified`. */
   expiresAt?: number;
+}
+
+/** `GET /world-id/me`'s `review` block: whether the account has an open hold. */
+export type AccountReviewState = "none" | "under_review" | "not_served";
+export interface AccountReviewView {
+  state: AccountReviewState;
 }
 
 /** Params for the identity-attestation widget (the step-up uses its own World action). */

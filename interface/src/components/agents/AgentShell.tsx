@@ -3,10 +3,12 @@
 import Link from "next/link";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Wordmark } from "@/components/landing/Wordmark";
+import { ReviewBanner } from "@/components/legalBody/ReviewBanner";
 import { useAuth } from "@/components/onboarding/AuthProvider";
 import { cx } from "@/components/onboarding/primitives";
 import { useWorldIdMeQuery } from "@/lib/api/hooks";
 import { ApiError } from "@/lib/api/types";
+import { reviewBannerLines } from "@/lib/legalBody/gates";
 
 export function AgentShell({ children }: { children: ReactNode }) {
   return (
@@ -34,10 +36,19 @@ export function AgentShell({ children }: { children: ReactNode }) {
         </div>
       </header>
       <main className="mx-auto max-w-[1180px] px-5 pb-24 pt-8 lg:px-8">
+        <AccountReview />
         {children}
       </main>
     </div>
   );
+}
+
+/** The account's open hold, one line above every page here. It reads `/world-id/me` as the profile
+ *  menu does, under the same key, so the page makes one request for both. */
+function AccountReview() {
+  const { session } = useAuth();
+  const { data: me } = useWorldIdMeQuery({ enabled: !!session?.token });
+  return <ReviewBanner lines={reviewBannerLines(me?.review)} />;
 }
 
 function NavLink({ href, children }: { href: string; children: ReactNode }) {
