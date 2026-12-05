@@ -2,9 +2,10 @@
 
 Every company name and every wallet that the product acts on is checked with a provider before
 the act, and again on a schedule. The Guardian's name is checked at the identity check
-(`guardian-identity.md`), and that check's verdict is recorded here. Each answer is one row in the
-`screenings` table: a verdict (`clear` or `hit`) or an operator's decision on a hit (`cleared` or
-`confirmed`). Rows are never changed or deleted.
+(`guardian-identity.md`). The automatic check's verdict is recorded here too, as a row that holds
+nobody; a check recorded by hand (`identity:record`) keeps its result on the identity record. Each
+answer is one row in the `screenings` table: a verdict (`clear` or `hit`) or an operator's
+decision on a hit (`cleared` or `confirmed`). Rows are never changed or deleted.
 
 For a company name's hit, the name that was checked is kept beside the rows, sealed under the
 box's PII key (`FORMATION_PII_KEY`), in `screening_names`. It is erased when the hit is cleared,
@@ -376,7 +377,7 @@ operator's terminal only.
 | Line | Level | Fields | What it means, and what to do |
 | ---- | ----- | ------ | ----------------------------- |
 | `screening_hit` | CRITICAL | `screeningId`, `kind`, `moment` | A new possible match holds an account. Run `screening:show <screeningId>` and decide it (sections 3 and 4) within two working days. |
-| `screening_door_count_reached` | CRITICAL | `moment`, `count` | An account reached the day's count at the doors and was refused. At most one line an hour. Run `screening:list`: the newest rows of the moment `door` are that account's; `screening:show` one of them prints the account. A client in a loop: write to the customer. Somebody trying names to spend the checks: the account's identity record is the lever (`identity:revoke`, `guardian-identity.md`). |
+| `screening_door_count_reached` | CRITICAL | `moment`, `count` | An account was refused at a door because its new subjects would pass the day's count. `count` is what it had used when it was refused: 50, or less when one act brought several new subjects. At most one line an hour, whatever the number of accounts refused in that hour, and the line names no account: find it as the paragraph below the table says. A client in a loop: write to the customer. Somebody trying names to spend the checks: the account's identity record is the lever (`identity:revoke`, `guardian-identity.md`). |
 | `name_screen_error` | CRITICAL on `status` 401, 402 or 403; warn otherwise | `status` | The names' provider gave no verdict, for a company name (the identity check's own search writes `person_screen_error`, `guardian-identity.md`). 401 or 403: the key is refused; 402: the credits are spent. Nothing is checked while it lasts: a name never checked gets 503 at its door, one cleared within its period plus six days still passes. Renew the key or the credits, then `screening:run` the subjects a customer is waiting on. Another status (a timeout, a 5xx): the door answered as above and the customer retries; many in a row mean the provider is down. |
 | `wallet_screen_error` | as above | `status` | The same for the wallet provider. |
 | `screening_stale` | CRITICAL | `count`, `nameCount`, `walletCount`, `unreadCount`, `unreadWallets`, `unreadAccounts` | Written after an hourly run with a subject stale or a read that failed (a run the API's stop ended writes none). `count`: the subjects in use, not on hold, with no verdict or one older than their period plus a day; `nameCount` of them company names, `walletCount` wallets. Above zero, the re-check is not getting verdicts, and the line comes back every hour while it lasts: look for the error lines above, fix the key or wait for the provider; the next hourly runs catch up, 500 subjects a run, the oldest first. `unreadCount`: the reads that failed in that run, the sum of two counts. What sits behind them was not checked at all, the line does not say which account, and the run writes no other line about them. `unreadWallets`: an agent's wallet the registry did not give; check the box's chain settings (its RPC URL) and that its node answers. `unreadAccounts`: an account whose rows could not be read at all; check that the database answers (`screening:list` reads it) and that its disk is not full (`df -h "$DATA_DIR"`). The `job_ran` line of `screening_recheck` repeats the sum as `unread`. |
@@ -388,6 +389,18 @@ operator's terminal only.
 | `screening_names_expired` | info | `count` | The hourly run erased that many sealed names older than 30 days. Each belonged to a hit nobody decided in that time (a cleared hit's copy that was still there is counted too): run `screening:list --open` and decide what is there. |
 | `screening_names_not_expired` | warn | (none) | The hourly run could not erase the sealed names older than 30 days; it tries again at the next run, and `screening:show` never prints an undecided hit's copy that old. Several in a row: check that the database answers (`screening:list` reads it) and that its disk is not full (`df -h "$DATA_DIR"`). |
 | `formation_waits_review` | warn | `companyId` | A paid formed company's filing waits because its account has an open hold. Nothing was sent to the formation provider. Decide the account's open hits (`screening:list --open`): once every one is cleared, the filing goes on by itself. After a confirmation it keeps waiting (section 5 says what to do with the payment). |
+
+**The account behind `screening_door_count_reached`.** Count each account's door verdicts of the
+last 24 hours, on the box:
+
+```bash
+sqlite3 -readonly "$DATA_DIR/legalbody.db" "SELECT tenant_id, COUNT(*) AS asked FROM screenings
+  WHERE act = 'screened' AND moment = 'door' AND at > (strftime('%s','now') - 86400) * 1000
+  GROUP BY tenant_id ORDER BY asked DESC LIMIT 5;"
+```
+
+The accounts at or near 50 are the ones refused. `screening:list --tenant <tenantId>` then shows
+what each sent.
 
 The boot line `screening_configured` says what the box checks: `enforce`, `names` and `wallets`
 (the providers, or null), `nameRecheckDays`, `walletRecheckDays`, `graceDays` (6), and
