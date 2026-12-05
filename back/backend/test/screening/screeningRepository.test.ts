@@ -1127,10 +1127,14 @@ describe("a company name's sealed copy", () => {
         kept: [{ type: "table", name: "t" }],
         dropped: ["trg_retired"],
       });
+      // Nothing to drop is read as such.
+      expect(screeningNamesSchemaOf(create)).toEqual({
+        kept: [{ type: "table", name: "t" }],
+        dropped: [],
+      });
       const unreadable = [
-        // No object, or nothing dropped.
+        // No object.
         drop,
-        create,
         // A CREATE or a DROP without its guard.
         `${create}\nCREATE TABLE u (a INTEGER);\n${drop}`,
         `${create}\n${drop}\nDROP TRIGGER trg_older;`,
@@ -1147,6 +1151,20 @@ describe("a company name's sealed copy", () => {
           /^the sealed names' DDL cannot be read/,
         );
       }
+    });
+
+    test("a DDL with nothing to drop is read, and the step then checks only what it creates", () => {
+      const noDrops = SCREENING_NAMES_DDL.replace(/^\s*DROP TRIGGER IF EXISTS \w+;\s*$/gm, "");
+      expect(screeningNamesSchemaOf(noDrops)).toEqual({
+        kept: screeningNamesSchemaOf(SCREENING_NAMES_DDL).kept,
+        dropped: [],
+      });
+      // In place: nothing changes.
+      expect(() => applyScreeningNamesSchema(db, noDrops)).not.toThrow();
+      // A missing object is still due.
+      db.exec("DROP TRIGGER trg_screening_names_no_update");
+      applyScreeningNamesSchema(db, noDrops);
+      expect(countOf("trigger", "trg_screening_names_no_update")).toBe(1);
     });
 
     test("an object or a drop added to the DDL is not skipped on a database that has today's", () => {

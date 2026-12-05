@@ -2285,9 +2285,9 @@ export interface DdlObject {
 /**
  * What `ddl` leaves in place and what it drops, read from its own statements: every
  * `CREATE TABLE|TRIGGER|INDEX IF NOT EXISTS <name>`, and every `DROP TRIGGER IF EXISTS <name>`.
- * A start checks the database against these lists, so the DDL is their only source. Throws when
- * the text holds a CREATE or a DROP of another shape, when either list is empty, or when a name
- * comes twice: a DDL the start cannot read stops it, and is never skipped.
+ * A start checks the database against these lists, so the DDL is their only source. Nothing to
+ * drop is allowed. Throws when the text holds a CREATE or a DROP of another shape, when it creates
+ * nothing, or when a name comes twice: a DDL the start cannot read stops it, and is never skipped.
  */
 export function screeningNamesSchemaOf(ddl: string): { kept: DdlObject[]; dropped: string[] } {
   const kept = [
@@ -2300,13 +2300,12 @@ export function screeningNamesSchemaOf(ddl: string): { kept: DdlObject[]; droppe
   const names = [...kept.map((o) => o.name), ...dropped];
   if (
     kept.length === 0 ||
-    dropped.length === 0 ||
     words("CREATE") !== kept.length ||
     words("DROP") !== dropped.length ||
     new Set(names).size !== names.length
   )
     throw new Error(
-      "the sealed names' DDL cannot be read: each CREATE must be CREATE TABLE, TRIGGER or INDEX IF NOT EXISTS <name>, each DROP a DROP TRIGGER IF EXISTS <name>, with at least one of each and no name twice",
+      "the sealed names' DDL cannot be read: each CREATE must be CREATE TABLE, TRIGGER or INDEX IF NOT EXISTS <name>, each DROP a DROP TRIGGER IF EXISTS <name>, with at least one CREATE and no name twice",
     );
   return { kept, dropped };
 }
