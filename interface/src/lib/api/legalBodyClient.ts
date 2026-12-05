@@ -24,6 +24,9 @@ import type {
   AdoptionResult,
   CustomerCompanyInput,
   CustomerStatementInput,
+  GrantNoticeReported,
+  GrantNoticeView,
+  GrantRequestCancelled,
   Hex,
   LegalBodyAgreement,
   LegalBodyByAgent,
@@ -40,6 +43,46 @@ import type {
 import { ApiError } from "./types";
 
 const orderPath = (id: string) => `/legal-body-orders/${encodeURIComponent(id)}`;
+
+/**
+ * One of the three doors of the link in a notice to the Guardian's recorded email address, asked of
+ * the API's own origin (`PUBLIC_API_ORIGIN`), as the public reads are, so the browser is its own
+ * caller to the doors' budget by caller address. No session: the token is the one credential, and
+ * it travels in the JSON body only, never in the address. Fails like `request`: an `ApiError`
+ * carrying the house code and the server's sentence (`notice_not_found`, `notice_cannot_cancel`,
+ * `rate_limited`).
+ */
+async function noticeDoor<T>(door: "read" | "cancel" | "report", token: string): Promise<T> {
+  const path = `/legal-body-notices/${door}`;
+  const res = await fetchWithTimeout(
+    `${PUBLIC_API_ORIGIN}${path}`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token }),
+      cache: "no-store",
+    },
+    clientBudgetMs("POST", path),
+  );
+  await throwIfNotOk(res);
+  return (await readJsonBounded<T>(res)) as T;
+}
+
+/** `POST /legal-body-notices/read`: where the notice stands, and what its link can still do. */
+export function readGrantNotice(token: string): Promise<GrantNoticeView> {
+  return noticeDoor("read", token);
+}
+
+/** `POST /legal-body-notices/cancel`: the request cancelled, its draft abandoned. A second cancel
+ *  answers the first. */
+export function cancelGrantRequest(token: string): Promise<GrantRequestCancelled> {
+  return noticeDoor("cancel", token);
+}
+
+/** `POST /legal-body-notices/report`: Novi Corpus told, once. */
+export function reportGrantNotice(token: string): Promise<GrantNoticeReported> {
+  return noticeDoor("report", token);
+}
 
 /** `POST /companies/customer/statement-message`: the statement to sign. Writes nothing. */
 export function requestStatementMessage(

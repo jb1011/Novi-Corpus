@@ -1,0 +1,326 @@
+/**
+ * The page a notice to the Guardian's recorded email address links to (`/legal-body/notice`): its
+ * words, each state rendered as the server renders it with that state's words and only its
+ * buttons, the token read from the fragment only, and the three calls, which post the token in a
+ * JSON body to the API's own origin.
+ *
+ * Every value here is an invention: the company, the token, the grant's text and digest.
+ */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { createElement } from "react";
+import { renderToString } from "react-dom/server";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import {
+  type GrantNoticePageState,
+  GrantNoticePanel,
+  SIGNED_IN_HOME,
+} from "@/components/legalBody/GrantNoticePanel";
+import { GrantNoticePage } from "@/components/legalBody/GrantNoticePage";
+import type { GrantNoticeState, GrantNoticeView } from "@/lib/api/types";
+import { GRANT_NOTICE_STATES } from "@/lib/api/types";
+import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
+import { afterCancel, afterReport, noticeScreen, noticeTokenOf } from "@/lib/legalBody/grantNotice";
+
+const TOKEN = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE";
+const SCHEDULE_A = "Grant 1, version 1.\nThe agent may provide services up to 2000 USDC per act.";
+
+/** A notice as the read door answers it, in `state`, with room to cancel where it may. */
+function view(state: GrantNoticeState, over: Partial<GrantNoticeView> = {}): GrantNoticeView {
+  const kind = state === "narrowed" || state === "revoked" ? state : "signature";
+  return {
+    kind,
+    state,
+    company: "Example Holdings LLC",
+    grant: { number: 1, version: 1, digest: `0x${"b8".repeat(32)}`, scheduleA: SCHEDULE_A },
+    askedAt: 1_796_000_000,
+    changedAt: kind === "signature" ? null : 1_796_472_180,
+    can: { cancel: state === "waiting" || state === "adopted", report: true },
+    cancelledAt: state === "cancelled" ? 1_796_000_100 : null,
+    reportedAt: null,
+    expiresAt: 1_796_000_000 + 2_592_000,
+    ...over,
+  };
+}
+
+const read = (v: GrantNoticeView): GrantNoticePageState => ({
+  kind: "read",
+  view: v,
+  busy: null,
+  error: null,
+});
+
+const render = (page: GrantNoticePageState) =>
+  renderToString(createElement(GrantNoticePanel, { page, onCancel: () => {}, onReport: () => {} }));
+
+const decode = (html: string) =>
+  html
+    .replace(/<[^>]*>/g, "")
+    .replace(/&#x27;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+
+/** The paragraphs' text, in order. */
+const paragraphs = (html: string) => [...html.matchAll(/<p(?:\s[^>]*)?>([\s\S]*?)<\/p>/g)].map((m) => decode(m[1] ?? ""));
+/** The buttons' and the links' words, in order, with where a link leads. */
+const controls = (html: string) =>
+  [...html.matchAll(/<(button|a)\b([^>]*)>([\s\S]*?)<\/\1>/g)].map((m) => {
+    const href = /href="([^"]*)"/.exec(m[2] ?? "")?.[1];
+    return href === undefined ? decode(m[3] ?? "") : `${decode(m[3] ?? "")} -> ${href}`;
+  });
+const grantShown = (html: string) => html.includes("<pre");
+
+describe("the words, character for character", () => {
+  test("each state's sentence and each button, as the design sets them", () => {
+    const W = LEGAL_BODY_COPY.grantNotice;
+    expect(W).toEqual({
+      asked:
+        "A grant of authority to an agent was asked for with your Guardian Wallet, for {company}. Nothing is in force. If this was not you, cancel the request.",
+      cancel: "Cancel this request",
+      cancelled:
+        "The request is cancelled. Nothing was created. If this was not you, your Guardian Wallet's key may be in someone else's hands: move what the wallet holds, and tell Novi Corpus.",
+      tell: "Tell Novi Corpus",
+      creating: "The legal body is being created right now. Open this page again in a minute.",
+      created:
+        "The legal body was created with this grant. Only the Guardian Wallet's signature can revoke the grant.",
+      revoke: "Sign in and revoke the grant",
+      cannotSign: "I cannot sign: tell Novi Corpus",
+      closed: "This request was dropped. Nothing is in force.",
+      narrowed:
+        "This grant was narrowed with your Guardian Wallet's signature on {time}. If this was not you, tell Novi Corpus.",
+      revoked:
+        "This grant was revoked with your Guardian Wallet's signature on {time}. If this was not you, tell Novi Corpus.",
+      reported: "Novi Corpus has been told and will write to the address this email was sent to.",
+      notFound: "This link is not valid, or it is more than 30 days old.",
+      signIn: "Sign in to see your legal bodies.",
+    });
+    for (const s of Object.values(W)) expect(s).toMatch(/^[\x20-\x7e]+$/);
+  });
+});
+
+describe("each state, rendered: its words and only its buttons", () => {
+  const asked =
+    "A grant of authority to an agent was asked for with your Guardian Wallet, for Example Holdings LLC. Nothing is in force. If this was not you, cancel the request.";
+  const cases: [GrantNoticeState, string[], string[], boolean][] = [
+    ["waiting", [asked], ["Cancel this request"], true],
+    ["adopted", [asked], ["Cancel this request"], true],
+    [
+      "cancelled",
+      [
+        "The request is cancelled. Nothing was created. If this was not you, your Guardian Wallet's key may be in someone else's hands: move what the wallet holds, and tell Novi Corpus.",
+      ],
+      ["Tell Novi Corpus"],
+      false,
+    ],
+    [
+      "creating",
+      ["The legal body is being created right now. Open this page again in a minute."],
+      [],
+      false,
+    ],
+    [
+      "created",
+      [
+        "The legal body was created with this grant. Only the Guardian Wallet's signature can revoke the grant.",
+      ],
+      [`Sign in and revoke the grant -> ${SIGNED_IN_HOME}`, "I cannot sign: tell Novi Corpus"],
+      true,
+    ],
+    ["closed", ["This request was dropped. Nothing is in force."], [], false],
+    [
+      "narrowed",
+      [
+        "This grant was narrowed with your Guardian Wallet's signature on 2026-12-05 12:03 UTC. If this was not you, tell Novi Corpus.",
+      ],
+      ["Tell Novi Corpus"],
+      true,
+    ],
+    [
+      "revoked",
+      [
+        "This grant was revoked with your Guardian Wallet's signature on 2026-12-05 12:03 UTC. If this was not you, tell Novi Corpus.",
+      ],
+      ["Tell Novi Corpus"],
+      true,
+    ],
+  ];
+
+  test("every state the server names has a case here", () => {
+    expect(cases.map(([state]) => state).sort()).toEqual([...GRANT_NOTICE_STATES].sort());
+  });
+
+  test.each(cases)("%s", (state, words, buttons, withGrant) => {
+    const html = render(read(view(state)));
+    expect(paragraphs(html)).toEqual(words);
+    expect(controls(html)).toEqual(buttons);
+    expect(grantShown(html)).toBe(withGrant);
+    if (withGrant) expect(decode(html)).toContain(SCHEDULE_A);
+  });
+
+  test("after a report: its sentence follows the state's words, and no button tells Novi Corpus again", () => {
+    const reported = { reportedAt: 1_796_000_200, can: { cancel: false, report: false } };
+    const told = "Novi Corpus has been told and will write to the address this email was sent to.";
+    const cancelled = render(read(view("cancelled", reported)));
+    expect(paragraphs(cancelled)).toEqual([LEGAL_BODY_COPY.grantNotice.cancelled, told]);
+    expect(controls(cancelled)).toEqual([]);
+    const created = render(read(view("created", reported)));
+    expect(paragraphs(created)).toEqual([LEGAL_BODY_COPY.grantNotice.created, told]);
+    expect(controls(created)).toEqual([`Sign in and revoke the grant -> ${SIGNED_IN_HOME}`]);
+    for (const state of ["narrowed", "revoked"] as const)
+      expect(controls(render(read(view(state, reported))))).toEqual([]);
+  });
+
+  test("a draft the link can no longer cancel offers no cancel", () => {
+    expect(controls(render(read(view("waiting", { can: { cancel: false, report: true } }))))).toEqual(
+      [],
+    );
+  });
+
+  test("a click on its way: every button is held, and the one clicked shows it is busy", () => {
+    const html = render({ kind: "read", view: view("created"), busy: "cannotSign", error: null });
+    const buttons = [...html.matchAll(/<button\b[^>]*>/g)].map((m) => m[0]);
+    expect(buttons).toHaveLength(1);
+    for (const b of buttons) expect(b).toContain("disabled");
+  });
+
+  test("a refused click shows the server's sentence under the notice as it was", () => {
+    const sentence = "This request can no longer be cancelled from this link.";
+    const html = render({ kind: "read", view: view("waiting"), busy: null, error: sentence });
+    expect(paragraphs(html)).toEqual([asked, sentence]);
+  });
+
+  test("a link that names no working notice: the link doors' sentence, then the way to sign in", () => {
+    const html = render({ kind: "not_found" });
+    expect(decode(html)).toBe(
+      "This link is not valid, or it is more than 30 days old. Sign in to see your legal bodies.",
+    );
+    expect(controls(html)).toEqual([`Sign in to see your legal bodies. -> ${SIGNED_IN_HOME}`]);
+    expect(SIGNED_IN_HOME).toBe("/agents");
+  });
+
+  test("any other failure: the sentence as served, and nothing to click", () => {
+    const sentence = "Too many requests: wait a few seconds and try again.";
+    const html = render({ kind: "failed", message: sentence });
+    expect(paragraphs(html)).toEqual([sentence]);
+    expect(controls(html)).toEqual([]);
+  });
+
+  test("the server renders the page reading: it never sees the fragment", () => {
+    const html = renderToString(createElement(GrantNoticePage));
+    expect(paragraphs(html)).toEqual([]);
+    expect(controls(html).filter((c) => !c.endsWith("-> /"))).toEqual([]);
+  });
+});
+
+describe("the token, from the fragment only", () => {
+  test("`#t=<token>` of the server's form, and nothing else", () => {
+    expect(noticeTokenOf(`#t=${TOKEN}`)).toBe(TOKEN);
+    expect(noticeTokenOf(`t=${TOKEN}`)).toBe(TOKEN);
+    for (const hash of [
+      "",
+      "#",
+      `#${TOKEN}`,
+      `#token=${TOKEN}`,
+      `#t=${TOKEN}A`,
+      `#t=${TOKEN.slice(1)}`,
+      `#t=${TOKEN.slice(1)}+`,
+      `#t=${TOKEN.slice(1)}=`,
+    ])
+      expect(noticeTokenOf(hash), hash).toBeNull();
+  });
+
+  test("the page reads the address's fragment and never its path or query", () => {
+    const source = readFileSync(
+      join(import.meta.dirname, "..", "src", "components", "legalBody", "GrantNoticePage.tsx"),
+      "utf8",
+    );
+    expect(source).toContain("window.location.hash");
+    expect(source).not.toMatch(/location\.(search|href|pathname)|useSearchParams|searchParams/);
+  });
+});
+
+describe("the view after a click", () => {
+  test("a cancel: cancelled, at the server's time, nothing left to cancel", () => {
+    expect(afterCancel(view("adopted"), { state: "cancelled", cancelledAt: 1_796_000_300 })).toEqual(
+      view("adopted", {
+        state: "cancelled",
+        cancelledAt: 1_796_000_300,
+        can: { cancel: false, report: true },
+      }),
+    );
+  });
+
+  test("a report: reported, at the server's time, nothing left to report", () => {
+    const after = afterReport(view("created"), { reportedAt: 1_796_000_400 });
+    expect(after).toEqual(
+      view("created", { reportedAt: 1_796_000_400, can: { cancel: false, report: false } }),
+    );
+    expect(noticeScreen(after).actions).toEqual(["revoke"]);
+  });
+});
+
+describe("the three calls", () => {
+  const PUBLIC_ORIGIN = "https://api.example.test";
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  async function load() {
+    vi.resetModules();
+    vi.stubEnv("NEXT_PUBLIC_API_URL", undefined);
+    vi.stubEnv("NEXT_PUBLIC_PUBLIC_API_ORIGIN", `${PUBLIC_ORIGIN}/`);
+    const calls = await import("@/lib/api/legalBodyClient");
+    const { ApiError } = await import("@/lib/api/types");
+    return { calls, ApiError };
+  }
+
+  function stubFetch(status: number, body: unknown): { url: string; init: RequestInit }[] {
+    const seen: { url: string; init: RequestInit }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string | URL, init: RequestInit = {}) => {
+        seen.push({ url: String(url), init });
+        return new Response(JSON.stringify(body), {
+          status,
+          headers: { "content-type": "application/json" },
+        });
+      }),
+    );
+    return seen;
+  }
+
+  test.each([
+    ["readGrantNotice", "read", view("waiting")],
+    ["cancelGrantRequest", "cancel", { state: "cancelled", cancelledAt: 1_796_000_300 }],
+    ["reportGrantNotice", "report", { reportedAt: 1_796_000_400 }],
+  ] as const)("%s posts the token in a JSON body to the API's own origin, with no session", async (name, door, answer) => {
+    const { calls } = await load();
+    const seen = stubFetch(200, answer);
+    expect(await calls[name](TOKEN)).toEqual(answer);
+    expect(seen).toHaveLength(1);
+    const [{ url, init }] = seen as [{ url: string; init: RequestInit }];
+    expect(url).toBe(`${PUBLIC_ORIGIN}/legal-body-notices/${door}`);
+    expect(url).not.toContain(TOKEN);
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({ token: TOKEN });
+    expect(init.headers).toEqual({ "content-type": "application/json" });
+    expect(init.cache).toBe("no-store");
+  });
+
+  test("a refusal is the house error, its code and sentence as served", async () => {
+    const { calls, ApiError } = await load();
+    stubFetch(404, {
+      error: {
+        code: "notice_not_found",
+        message: "This link is not valid, or it is more than 30 days old.",
+      },
+    });
+    const err = await calls.readGrantNotice(TOKEN).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ code: "notice_not_found", status: 404 });
+  });
+});

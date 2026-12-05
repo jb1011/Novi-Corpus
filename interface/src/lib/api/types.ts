@@ -1812,6 +1812,66 @@ export const ORDER_GRANT_VIEW_KEYS = [
   "ended",
 ] as const satisfies readonly (keyof OrderGrantView)[];
 
+/**
+ * Where a notice to the Guardian's recorded email address stands, as its link's read door answers
+ * (`POST /legal-body-notices/read`). A notice sent before a grant is signed (kind `signature`):
+ * `waiting` (a draft, not adopted), `adopted` (a draft, adopted, not created), `creating` (the
+ * creation is on its way), `created` (the legal body exists), `cancelled` (by this link), `closed`
+ * (the order was dropped another way: nothing is in force). A change notice: its kind.
+ */
+export type GrantNoticeState =
+  | "waiting"
+  | "adopted"
+  | "creating"
+  | "created"
+  | "cancelled"
+  | "closed"
+  | "narrowed"
+  | "revoked";
+export const GRANT_NOTICE_STATES = [
+  "waiting",
+  "adopted",
+  "creating",
+  "created",
+  "cancelled",
+  "closed",
+  "narrowed",
+  "revoked",
+] as const satisfies readonly GrantNoticeState[];
+
+/** `POST /legal-body-notices/read` with `{ token }`. Times are unix seconds. `grant` is the grant as
+ *  asked for (as it stands, once the legal body is created), the version a narrowing made, or the
+ *  version revoked. */
+export type GrantNoticeView = {
+  kind: "signature" | "narrowed" | "revoked";
+  state: GrantNoticeState;
+  company: string;
+  grant: { number: number; version: number; digest: Hex; scheduleA: string };
+  askedAt: number;
+  changedAt: number | null;
+  can: { cancel: boolean; report: boolean };
+  cancelledAt: number | null;
+  reportedAt: number | null;
+  expiresAt: number;
+};
+export const GRANT_NOTICE_VIEW_KEYS = [
+  "kind",
+  "state",
+  "company",
+  "grant",
+  "askedAt",
+  "changedAt",
+  "can",
+  "cancelledAt",
+  "reportedAt",
+  "expiresAt",
+] as const satisfies readonly (keyof GrantNoticeView)[];
+
+/** `POST /legal-body-notices/cancel`: the first cancel's answer, every time. */
+export type GrantRequestCancelled = { state: "cancelled"; cancelledAt: number };
+/** `POST /legal-body-notices/report`: the first report's answer, every time. */
+export type GrantNoticeReported = { reportedAt: number };
+
 /** The public routes' flat refusal: `error` is a STRING here, not the house error envelope. */
 export type PublicRefusal = {
   error: "rate_limited" | "unavailable" | "validation_error";
@@ -1866,4 +1926,6 @@ export type LegalBodyKeyListsAreExhaustive = [
   Exhaustive<Exclude<keyof OrderGrantView, (typeof ORDER_GRANT_VIEW_KEYS)[number]>>,
   Exhaustive<Exclude<keyof PotBirth, (typeof POT_BIRTH_KEYS)[number]>>,
   Exhaustive<Exclude<PotBlock["state"], (typeof POT_BLOCK_STATES)[number]>>,
+  Exhaustive<Exclude<keyof GrantNoticeView, (typeof GRANT_NOTICE_VIEW_KEYS)[number]>>,
+  Exhaustive<Exclude<GrantNoticeState, (typeof GRANT_NOTICE_STATES)[number]>>,
 ];

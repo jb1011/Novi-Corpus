@@ -1261,6 +1261,35 @@ export const LEGAL_BODY_COPY = {
       "An earlier legal body of this agent, for which a pot was noted. Its page shows what can still be done with the pot.",
   },
 
+  /**
+   * The page a notice to the Guardian's recorded email address links to (`/legal-body/notice`): the
+   * words of each state, as the server's read door names it. `asked` is said in `waiting` and
+   * `adopted`, the grant as asked below it; `reported` follows the state's words once Novi Corpus
+   * was told. `notFound` is the link doors' own sentence for a token that names no working link,
+   * word for word (the backend's drift guard compares the two), followed by `signIn`.
+   */
+  grantNotice: {
+    asked:
+      "A grant of authority to an agent was asked for with your Guardian Wallet, for {company}. Nothing is in force. If this was not you, cancel the request.",
+    cancel: "Cancel this request",
+    cancelled:
+      "The request is cancelled. Nothing was created. If this was not you, your Guardian Wallet's key may be in someone else's hands: move what the wallet holds, and tell Novi Corpus.",
+    tell: "Tell Novi Corpus",
+    creating: "The legal body is being created right now. Open this page again in a minute.",
+    created:
+      "The legal body was created with this grant. Only the Guardian Wallet's signature can revoke the grant.",
+    revoke: "Sign in and revoke the grant",
+    cannotSign: "I cannot sign: tell Novi Corpus",
+    closed: "This request was dropped. Nothing is in force.",
+    narrowed:
+      "This grant was narrowed with your Guardian Wallet's signature on {time}. If this was not you, tell Novi Corpus.",
+    revoked:
+      "This grant was revoked with your Guardian Wallet's signature on {time}. If this was not you, tell Novi Corpus.",
+    reported: "Novi Corpus has been told and will write to the address this email was sent to.",
+    notFound: "This link is not valid, or it is more than 30 days old.",
+    signIn: "Sign in to see your legal bodies.",
+  },
+
   transparency: {
     heading: "Legal bodies",
     intro:
