@@ -602,10 +602,11 @@ export function potCreateFailureView(
 // ---------------------------------------------------------------------------------------------
 
 /** What the form offers for money, and the lines beside it: the pot's money and the fee money for
- *  a plain key (gasLine), or for a kind no click has read yet; the pot's money and `gasContract`
- *  in place of the fee field for a delegated key or a contract wallet; no money field at all for
- *  the noted pot made for another key than the one the record names now (Ruling R19: it is
- *  created with no money, and the new key comes after). */
+ *  a plain key (gasLine), or for a kind no click has read yet; the pot's money and, in place of
+ *  the fee field, `gasDelegated` for a delegated key or `gasContract` for a contract wallet (no
+ *  fee money is sent to either); no money field at all for the noted pot made for another key
+ *  than the one the record names now (Ruling R19: it is created with no money, and the new key
+ *  comes after). */
 export type PotFormMoney = { fields: "key" | "no_fee" | "none"; lines: string[] };
 
 /** The noted pot's first key, when it is not the one the record names now. */
@@ -632,8 +633,8 @@ export function potFormMoney(p: {
         POT.reviewKeyChanged,
       ],
     };
-  if (p.kind === "delegated" || p.kind === "contract")
-    return { fields: "no_fee", lines: [POT.gasContract] };
+  if (p.kind === "delegated") return { fields: "no_fee", lines: [POT.gasDelegated] };
+  if (p.kind === "contract") return { fields: "no_fee", lines: [POT.gasContract] };
   return { fields: "key", lines: [POT.gasLine] };
 }
 
@@ -770,12 +771,13 @@ export function potExitOffers(
   return offers.length === 0 ? null : offers;
 }
 
-/** The review's line for a wallet that takes no fee money, as this click read it: a delegated key
- *  or a contract wallet pays its fees its own way, so whatever the form held, none is sent. */
+/** The review's line for a wallet that takes no fee money, as this click read it: whatever the
+ *  form held, none is sent to a delegated key (`gasDelegated`: it pays its own fees, from USDC
+ *  sent to it outside this page) or to a contract wallet (`gasContract`). */
 export function potReviewNote(plan: PotPlan): string | null {
-  return plan.agentWalletKind === "delegated" || plan.agentWalletKind === "contract"
-    ? POT.gasContract
-    : null;
+  if (plan.agentWalletKind === "delegated") return POT.gasDelegated;
+  if (plan.agentWalletKind === "contract") return POT.gasContract;
+  return null;
 }
 
 /** What the done page's pot card shows before the pot is read; once it is, the card is the pot's

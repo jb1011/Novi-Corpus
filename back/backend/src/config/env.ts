@@ -890,6 +890,10 @@ const EnvSchema = z.object({
       message: "must be a decimal from 0 to 0.05 (USDC) with at most 6 decimals",
     }),
   ),
+  /** The company's pot's switch (`potOffer.ts`). "on" (also unset or blank): the pot is offered once
+   *  this process has verified the code of its seven contracts. "off": the pot is kept off and no
+   *  check is run. Any other value refuses boot. */
+  LEGAL_BODY_POT: z.preprocess(blankAsUnset, z.enum(["on", "off"]).default("on")),
 
   // --- THE FUNNEL (funnel:export, design 6.14). Both optional; parsed in loadConfig, whose
   // refusals never repeat a value. ---
@@ -1141,6 +1145,10 @@ export interface Config {
   legalBodyGasSeedUsdc?: string;
   /** LEGAL_BODY_AGREEMENT_VERSION, trimmed; absent when unset or blank. */
   legalBodyAgreementVersion?: string;
+  /** LEGAL_BODY_POT: "off" keeps the company's pot off with no check of its contracts (`potGateOff`);
+   *  "on" offers it once they verify. Optional in the TYPE only, like `legalBodyFlow`: loadConfig
+   *  always sets it, and absent reads as "on". */
+  legalBodyPot?: "on" | "off";
   /**
    * The funnel (`funnel:export`, design 6.14). `excludeTenants`: the accounts it never counts,
    * checksummed (FUNNEL_EXCLUDE_TENANTS). `salt`: the salt of a statement read's caller hash, 64
@@ -1971,6 +1979,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     legalBodySweepIntervalMs: e.LEGAL_BODY_SWEEP_INTERVAL_MS,
     legalBodyGasSeedUsdc: e.LEGAL_BODY_GAS_SEED_USDC,
     legalBodyAgreementVersion: e.LEGAL_BODY_AGREEMENT_VERSION,
+    legalBodyPot: e.LEGAL_BODY_POT,
     funnel: {
       excludeTenants: parseFunnelTenants(e.FUNNEL_EXCLUDE_TENANTS),
       salt: parseFunnelSalt(e.FUNNEL_SALT),

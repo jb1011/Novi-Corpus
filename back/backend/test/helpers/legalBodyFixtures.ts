@@ -179,9 +179,9 @@ export function legalTextsWithStatus(over: {
 }
 
 /** The order's view as a door answers it for the row as stored now, its facts read from the
- *  stores. */
+ *  stores (the pot's notes only when `deps` holds them, as the order deps may). */
 export function orderViewOf(
-  deps: Pick<LegalBodyOrderDeps, "repo" | "adoptions" | "declarations" | "companies">,
+  deps: Pick<LegalBodyOrderDeps, "repo" | "adoptions" | "declarations" | "companies" | "pots">,
   row: LegalBodyRecord,
 ): LegalBodyOrderView {
   return toOrderView(row, orderViewFacts(deps, row));

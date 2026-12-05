@@ -1348,8 +1348,9 @@ export const STATEMENT_MESSAGE_ANSWER_KEYS = [
 ] as const satisfies readonly (keyof StatementMessageAnswer)[];
 
 /** An order as the API shows it. Times: `linkDeadline`, `deployedAt` and `pointerSeenAt` are unix
- *  SECONDS; `createdAt` is ISO 8601 in UTC, marked with a `Z`. The six facts after `createdAt`
- *  say why the order is in its state and which company it is for. */
+ *  SECONDS; `createdAt` is ISO 8601 in UTC, marked with a `Z`. The facts after `createdAt` say why
+ *  the order is in its state, which company it is for, when its agreement was adopted and whether
+ *  a pot was ever noted for it. */
 export type LegalBodyOrderView = {
   id: string;
   publicId: string;
@@ -1386,6 +1387,10 @@ export type LegalBodyOrderView = {
   /** When the guardian adopted the order's agreement, in unix seconds; null until then. The link
    *  doors refuse `agreement_not_adopted` until it is set. Absent from a backend before F-A-3. */
   adoptedAt?: number | null;
+  /** Whether the Guardian ever noted a pot for this body, on the record or off it: false for an
+   *  order that was never linked. Read from the notes, not the chain, so a pot noted and never
+   *  created counts. Absent from a backend before it: read as no pot. */
+  potNoted?: boolean;
 };
 export const LEGAL_BODY_ORDER_VIEW_KEYS = [
   "id",
@@ -1412,6 +1417,7 @@ export const LEGAL_BODY_ORDER_VIEW_KEYS = [
   "replacedBy",
   "companyName",
   "adoptedAt",
+  "potNoted",
 ] as const satisfies readonly (keyof LegalBodyOrderView)[];
 
 /** What the identity's owner should do: point the identity at its body. It holds no calldata: the
@@ -1786,8 +1792,10 @@ export const POT_BLOCK_STATES = [
   "unavailable",
 ] as const satisfies readonly PotBlock["state"][];
 
-/** `GET /legal-body-orders/:id/grant`, as far as the pot reads it: the three spending kinds and
- *  the grant's last day. Null for an order whose agreement takes no grant. */
+/** `GET /legal-body-orders/:id/grant`, as far as the pot reads it: the grant as it stands (its
+ *  three spending kinds and its last day; null for an order whose agreement takes no grant), when
+ *  the Guardian revoked it or null, and whether its last day (UTC) is over at the server's clock,
+ *  false where `grant` is null. A revoked grant past its last day answers both. */
 export type OrderGrantView = {
   grant: {
     choices: {
@@ -1795,7 +1803,14 @@ export type OrderGrantView = {
       endsOn: string | null;
     };
   } | null;
+  revokedAt: number | null;
+  ended: boolean;
 };
+export const ORDER_GRANT_VIEW_KEYS = [
+  "grant",
+  "revokedAt",
+  "ended",
+] as const satisfies readonly (keyof OrderGrantView)[];
 
 /** The public routes' flat refusal: `error` is a STRING here, not the house error envelope. */
 export type PublicRefusal = {
@@ -1848,6 +1863,7 @@ export type LegalBodyKeyListsAreExhaustive = [
   Exhaustive<Exclude<keyof TransparencyLegalBody, (typeof TRANSPARENCY_LEGAL_BODY_KEYS)[number]>>,
   Exhaustive<Exclude<keyof PotBirthNote, (typeof POT_BIRTH_NOTE_KEYS)[number]>>,
   Exhaustive<Exclude<keyof OrderPotView, (typeof ORDER_POT_VIEW_KEYS)[number]>>,
+  Exhaustive<Exclude<keyof OrderGrantView, (typeof ORDER_GRANT_VIEW_KEYS)[number]>>,
   Exhaustive<Exclude<keyof PotBirth, (typeof POT_BIRTH_KEYS)[number]>>,
   Exhaustive<Exclude<PotBlock["state"], (typeof POT_BLOCK_STATES)[number]>>,
 ];

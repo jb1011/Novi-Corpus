@@ -64,8 +64,11 @@ import { assertRealHuman } from "./worldId";
  *  - `GET /legal-body-orders/:id` reads one, as stored (no chain read);
  *  - `GET /legal-body-orders/:id/grant` reads the order's grant as it stands, checked against its
  *    frozen agreement, every narrowing and revocation the Guardian signed included:
- *    `{ grant, revokedAt }`, `grant` the current version and `revokedAt` the revocation's time or
- *    null; both null where that agreement takes none;
+ *    `{ grant, revokedAt, ended }`, `grant` the current version, `revokedAt` the revocation's time
+ *    or null, and `ended` whether the current version's last day (UTC) is over at the server's
+ *    clock (`grantEndedAt`), so a page never works out an end on its own clock. A revoked grant
+ *    past its last day answers both. `grant` and `revokedAt` are null and `ended` false where that
+ *    agreement takes none;
  *  - `GET /legal-body-orders/:id/agreement` serves the agreement the link will anchor, from the
  *    stored bytes, re-verified: the caller can check keccak256 of `manifest` against the hash its
  *    link signs, and the manifest's `terms.hash` against keccak256 of `termsDoc`;

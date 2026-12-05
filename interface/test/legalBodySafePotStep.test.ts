@@ -60,6 +60,7 @@ import {
 } from "@/lib/legalBody/safePot";
 import {
   potReading,
+  type PotGrantHold,
   type PotLimitsProblem,
   type PotRaw,
   type PotReading,
@@ -78,6 +79,7 @@ import {
   potFormStart,
   potGasLimit,
   potGrantView,
+  potOfferHeld,
   potPlan,
   potProblemSentence,
   potReadingView,
@@ -197,6 +199,18 @@ const OFF_NOT_READ: [PotLimitsProblem, PotRaw][] = [
 ];
 const read = (raw: PotRaw, agentWallet: Address = A): PotReading =>
   potReading(raw, { addresses: T, guardian: G, agentWallet });
+
+/** The grant as it stands holds the pot (design 3.5): no hold, and each hold. */
+const NO_HOLD: PotGrantHold = { kind: "none" };
+const ENDS_ON = "2026-11-30";
+const HOLDS: PotGrantHold[] = [{ kind: "revoked" }, { kind: "ended", endsOn: ENDS_ON }, { kind: "no_spending" }];
+/** The first of the hold's two lines on the card of a pot that exists. */
+const holdLine = (hold: PotGrantHold): string =>
+  hold.kind === "revoked"
+    ? P_.grantOver.revoked
+    : hold.kind === "ended"
+      ? fillCopy(P_.grantOver.ended, { date: formatDate(Date.parse(`${ENDS_ON}T12:00:00Z`)) })
+      : P_.grantOver.no_spending;
 
 const order = (over: Partial<LegalBodyOrderView> = {}): LegalBodyOrderView => ({
   id: "lbo_1",
@@ -397,23 +411,50 @@ describe("the form", () => {
   });
 
   test("a grant that allows no spending offers no form", () => {
-    expect(potGrantView({ kind: "no_spending" })).toEqual({ form: false, lines: [P_.grantNoSpending] });
+    expect(potGrantView({ kind: "no_spending" }, NO_HOLD)).toEqual({ form: false, lines: [P_.grantNoSpending] });
     expect(potFormCheck({ ceiling: "1", fund: "", agentGas: "" }, { kind: "no_spending" }, "key")).toEqual({
       ok: false,
       ceiling: P_.grantNoSpending,
     });
-    expect(potGrantView({ kind: "none" })).toEqual({ form: true, lines: [] });
-    expect(potGrantView({ kind: "capped", maxUsdc: 5, endsOn: null })).toEqual({ form: true, lines: [] });
+    expect(potGrantView({ kind: "none" }, NO_HOLD)).toEqual({ form: true, lines: [] });
+    expect(potGrantView({ kind: "capped", maxUsdc: 5, endsOn: null }, NO_HOLD)).toEqual({ form: true, lines: [] });
   });
 
   test("a grant with a last day says the pot does not stop by itself on it, the day as a UTC calendar day", () => {
-    const view = potGrantView({ kind: "capped", maxUsdc: 5, endsOn: "2027-03-31" });
+    const view = potGrantView({ kind: "capped", maxUsdc: 5, endsOn: "2027-03-31" }, NO_HOLD);
     expect(view.form).toBe(true);
     expect(view.lines).toEqual([
       fillCopy(P_.grantEnds, { date: formatDate(Date.parse("2027-03-31T12:00:00Z")) }),
     ]);
     // A last day that is not a calendar day says nothing it cannot read.
-    expect(potGrantView({ kind: "capped", maxUsdc: 5, endsOn: "soon" }).lines).toEqual([]);
+    expect(potGrantView({ kind: "capped", maxUsdc: 5, endsOn: "soon" }, NO_HOLD).lines).toEqual([]);
+  });
+
+  test("a grant revoked, or whose last day has passed: no form, and the sentence that no pot is set up under it; otherwise unchanged", () => {
+    const capped = { kind: "capped", maxUsdc: 5, endsOn: ENDS_ON } as const;
+    const revoked = { form: false, lines: [P_.grantRevokedNoPot] };
+    expect(potGrantView(capped, { kind: "revoked" })).toEqual(revoked);
+    expect(potGrantView({ kind: "none" }, { kind: "revoked" })).toEqual(revoked);
+    expect(potGrantView({ kind: "no_spending" }, { kind: "revoked" })).toEqual(revoked);
+    const ended = potGrantView(capped, { kind: "ended", endsOn: ENDS_ON });
+    expect(ended).toEqual({
+      form: false,
+      lines: [fillCopy(P_.grantEndedNoPot, { date: formatDate(Date.parse(`${ENDS_ON}T12:00:00Z`)) })],
+    });
+    expect(ended.lines[0]).not.toMatch(/\{[a-zA-Z]+\}/);
+    // An ended grant whose last day does not read (a broken answer): no day is said, never a brace.
+    for (const endsOn of [null, "soon"])
+      expect(potGrantView(capped, { kind: "ended", endsOn })).toEqual({ form: false, lines: [P_.grantEndedNoPotNoDay] });
+    // [decision 1 (a)] A grant that allows no spending, as a hold: what the step says today.
+    expect(potGrantView({ kind: "no_spending" }, { kind: "no_spending" })).toEqual({
+      form: false,
+      lines: [P_.grantNoSpending],
+    });
+    // No hold: as today, to the letter.
+    expect(potGrantView(capped, NO_HOLD)).toEqual({
+      form: true,
+      lines: [fillCopy(P_.grantEnds, { date: formatDate(Date.parse(`${ENDS_ON}T12:00:00Z`)) })],
+    });
   });
 });
 
@@ -731,8 +772,18 @@ describe("the sentences of a click's problems", () => {
         "grant_allows_no_spending", "pot_not_on_record", "agent_wallet_required", "rate_limited",
         "other_deployment", "legal_body_revoked", "order_closed", "pot_chain_unsupported", "not_found",
         "pot_declaration_required", "pot_invalid",
+        // 17 to 21 (design 3.5, rule 4): the grant that holds the pot, and a grant or an agreement
+        // that does not read back.
+        "grant_revoked", "pot_grant_ended", "grant_unreadable", "agreement_unreadable",
       ].sort(),
     );
+    expect(POT_SERVER_CODES).toHaveLength(21);
+    // The grant holds the pot: read the grant again, and the card's rules hide the offer and the form.
+    expect(potServerNext("grant_revoked")).toBe("reread_grant");
+    expect(potServerNext("pot_grant_ended")).toBe("reread_grant");
+    // A retry cannot work until an operator has acted.
+    expect(potServerNext("grant_unreadable")).toBe("stop");
+    expect(potServerNext("agreement_unreadable")).toBe("stop");
     expect(potServerNext("pot_exists")).toBe("reread_pot");
     expect(potServerNext("pot_not_on_record")).toBe("reread_pot");
     // Ruling R22: a second address while the noted pot is being set up: read the note, plan THAT address.
@@ -772,6 +823,7 @@ describe("which card the done page shows", () => {
       noted: null,
       reading: null,
       cap: { kind: "none" },
+      hold: NO_HOLD,
       ...over,
     });
 
@@ -824,6 +876,64 @@ describe("which card the done page shows", () => {
     expect(card({ cap: { kind: "capped", maxUsdc: 350, endsOn: null } })).toBe("offer");
     expect(card({ cap: "unreadable" })).toBe("offer");
   });
+
+  test("potCard under a grant that holds the pot: hidden with no note and with a note whose address has no code; a pot that exists is still managed; with no hold the offer is unchanged", () => {
+    const capped = { kind: "capped", maxUsdc: 350, endsOn: ENDS_ON } as const;
+    const readings: PotReading[] = [
+      read(HEALTHY),
+      read(STOPPED),
+      read({ ...HEALTHY, guard: P }),
+      read({ ...HEALTHY, owners: [P] }),
+    ];
+    for (const hold of HOLDS) {
+      for (const cap of [capped, { kind: "none" } as const]) {
+        expect(card({ hold, cap }), hold.kind).toBe("hidden");
+        expect(card({ hold, cap, noted: NOTED, reading: { state: "absent" } }), hold.kind).toBe("hidden");
+        expect(card({ hold, cap, noted: { ...NOTED, onRecord: false }, reading: { state: "absent" } }), hold.kind).toBe("hidden");
+        for (const reading of readings) {
+          expect(card({ hold, cap, noted: NOTED, reading }), hold.kind).toBe("manage");
+          expect(card({ hold, cap, noted: { ...NOTED, onRecord: false }, reading }), hold.kind).toBe("manage");
+        }
+      }
+      // Still checking while a read is out.
+      expect(card({ hold, noted: undefined })).toBe("checking");
+      expect(card({ hold, noted: NOTED, reading: null })).toBe("checking");
+    }
+    expect(card({ hold: NO_HOLD, cap: capped })).toBe("offer");
+    expect(card({ hold: NO_HOLD, cap: capped, noted: NOTED, reading: { state: "absent" } })).toBe("offer");
+  });
+
+  test("potOfferHeld (rule 2): a setup step already open stays where the card is hidden only by the grant's hold, so it says why no pot is set up", () => {
+    const facts = (over: Partial<Parameters<typeof potCard>[0]> = {}): Parameters<typeof potCard>[0] => ({
+      potOffered: true,
+      chainId: CHAIN,
+      order: order(),
+      notice: undefined,
+      record: record(A),
+      noted: null,
+      reading: null,
+      cap: { kind: "capped", maxUsdc: 350, endsOn: null },
+      hold: NO_HOLD,
+      ...over,
+    });
+    for (const hold of HOLDS) {
+      expect(potOfferHeld(facts({ hold })), hold.kind).toBe(true);
+      expect(potOfferHeld(facts({ hold, noted: NOTED, reading: { state: "absent" } })), hold.kind).toBe(true);
+      // Hidden for another reason: the step goes, as today.
+      expect(potOfferHeld(facts({ hold, potOffered: false })), hold.kind).toBe(false);
+      expect(potOfferHeld(facts({ hold, notice: { kind: "order_revoked" } })), hold.kind).toBe(false);
+      expect(potOfferHeld(facts({ hold, order: order({ revoked: true }) })), hold.kind).toBe(false);
+      expect(potOfferHeld(facts({ hold, record: record(G) })), hold.kind).toBe(false);
+      // A pot that exists is managed, and a read still out is checking: no held offer.
+      expect(potOfferHeld(facts({ hold, noted: NOTED, reading: read(HEALTHY) })), hold.kind).toBe(false);
+      expect(potOfferHeld(facts({ hold, noted: undefined })), hold.kind).toBe(false);
+    }
+    // A grant that allows no spending, as a hold and as a cap: the same.
+    expect(potOfferHeld(facts({ hold: { kind: "no_spending" }, cap: { kind: "no_spending" } }))).toBe(true);
+    // No hold: the card says what it says, nothing is held.
+    expect(potOfferHeld(facts())).toBe(false);
+    expect(potOfferHeld(facts({ cap: { kind: "no_spending" } }))).toBe(false);
+  });
 });
 
 describe("what the card says of a reading, and what it offers", () => {
@@ -841,6 +951,8 @@ describe("what the card says of a reading, and what it offers", () => {
       onRecord: true,
       onThisDeployment: true,
       nowSeconds: NOW,
+      hold: NO_HOLD,
+      cap: null,
       ...over,
     });
 
@@ -996,7 +1108,119 @@ describe("what the card says of a reading, and what it offers", () => {
   test("every line is filled", () => {
     const raws = [HEALTHY, STOPPED, { ...HEALTHY, guard: P }, { ...HEALTHY, owners: [P] }];
     for (const raw of raws)
-      for (const line of view(raw, { onRecord: false }).lines) expect(line).not.toMatch(/\{[a-zA-Z]+\}/);
+      for (const hold of [NO_HOLD, ...HOLDS, { kind: "ended", endsOn: null } as const])
+        for (const line of view(raw, { onRecord: false, hold }).lines) expect(line).not.toMatch(/\{[a-zA-Z]+\}/);
+  });
+
+  describe("under a grant that holds the pot (design 3.5, decision 2 (a)): what the chain reads, and only the ways out", () => {
+    test("ceiling_read: the hold's two lines first (stopToo), then what the chain reads; the actions exactly stop and take_off_record, or put_back off the record", () => {
+      for (const hold of HOLDS) {
+        const v = view(HEALTHY, { hold });
+        expect(v.actions, hold.kind).toEqual(["stop", "take_off_record"]);
+        expect(v.lines.slice(0, 2), hold.kind).toEqual([holdLine(hold), P_.grantOver.stopToo]);
+        // The ceiling, what was taken, what is left and the balance, as read.
+        expect(v.lines.slice(2), hold.kind).toEqual(view(HEALTHY).lines);
+        const off = view(HEALTHY, { hold, onRecord: false });
+        expect(off.actions, hold.kind).toEqual(["stop", "put_back"]);
+        expect(off.lines.slice(0, 2), hold.kind).toEqual([holdLine(hold), P_.grantOver.stopToo]);
+        expect(off.lines.at(-1), hold.kind).toBe(P_.offRecord);
+        expect(view(HEALTHY, { hold, onRecord: false, onThisDeployment: false }).actions, hold.kind).toEqual(["stop"]);
+        expect(view({ ...HEALTHY, agentHasCode: true }, { hold }).actions, hold.kind).toEqual(["stop", "take_off_record"]);
+      }
+    });
+
+    test("stopped with money and no module: withdraw and the record's action, with exitsOnly; empty: the record's action only; the add-on still on: the stop, with exitsOnly beside stoppedLine", () => {
+      for (const hold of HOLDS) {
+        const v = view(STOPPED, { hold });
+        expect(v.actions, hold.kind).toEqual(["withdraw", "take_off_record"]);
+        expect(v.lines.slice(0, 2), hold.kind).toEqual([holdLine(hold), P_.grantOver.exitsOnly]);
+        expect(v.lines, hold.kind).toContain(P_.stoppedLine);
+        expect(v.lines, hold.kind).toContain(fillCopy(P_.shownBalance, { balance: "190" }));
+        const empty = view({ ...STOPPED, balanceUnits: ZERO, balanceWei: ZERO }, { hold });
+        expect(empty.actions, hold.kind).toEqual(["take_off_record"]);
+        expect(empty.lines[1], hold.kind).toBe(P_.grantOver.exitsOnly);
+        expect(view(STOPPED, { hold, onRecord: false }).actions, hold.kind).toEqual(["withdraw", "put_back"]);
+        const noDelegate: PotRaw = { ...HEALTHY, delegates: { list: [], next: 0 } };
+        expect(view(noDelegate, { hold }).actions, hold.kind).toEqual(["stop", "take_off_record"]);
+        expect(view(noDelegate, { hold }).lines[1], hold.kind).toBe(P_.grantOver.exitsOnly);
+        expect(view(noDelegate, { hold }).lines, hold.kind).toContain(P_.stoppedLine);
+        expect(view(noDelegate, { hold }).lines, hold.kind).not.toContain(P_.grantOver.stopToo);
+      }
+    });
+
+    test("limits_not_read with another key listed: stop and no new_key; Ruling R33's corner: withdraw; not_the_guardians: the record's action only", () => {
+      for (const hold of HOLDS) {
+        const moved = view(HEALTHY, { hold }, P);
+        expect(moved.actions, hold.kind).toEqual(["stop", "take_off_record"]);
+        expect(moved.actions, hold.kind).not.toContain("new_key");
+        expect(moved.lines.slice(0, 2), hold.kind).toEqual([holdLine(hold), P_.grantOver.stopToo]);
+        expect(moved.lines, hold.kind).toContain(fillCopy(P_.limitsNotRead, { reason: P_.limitReasons.other_delegate }));
+        for (const [problem, raw] of OFF_NOT_READ) {
+          const v = view(raw, { hold });
+          expect(v.actions, `${hold.kind}, ${problem}`).toEqual(["withdraw", "take_off_record"]);
+          expect(v.lines[1], `${hold.kind}, ${problem}`).toBe(P_.grantOver.exitsOnly);
+        }
+        const theirs = view({ ...HEALTHY, owners: [P] }, { hold });
+        expect(theirs.actions, hold.kind).toEqual(["take_off_record"]);
+        expect(theirs.lines, hold.kind).toContain(P_.notYours);
+      }
+    });
+
+    test("never change, start again, a new key, money in or fee money, whatever the reading", () => {
+      const raws: [PotRaw, Address][] = [
+        [HEALTHY, A],
+        [STOPPED, A],
+        [{ ...HEALTHY, delegates: { list: [], next: 0 } }, A],
+        [HEALTHY, P],
+        [{ ...HEALTHY, guard: P }, A],
+        ...OFF_NOT_READ.map(([, raw]) => [raw, A] as [PotRaw, Address]),
+      ];
+      for (const hold of HOLDS)
+        for (const [raw, wallet] of raws)
+          for (const onRecord of [true, false])
+            for (const action of view(raw, { hold, onRecord }, wallet).actions)
+              expect(["stop", "withdraw", "take_off_record", "put_back"], `${hold.kind}: ${action}`).toContain(action);
+    });
+
+    test("the fee money the agent's key holds is still said as read; the low mark's line, which points to Send fee money, is not", () => {
+      const low: PotRaw = { ...HEALTHY, agentBalanceWei: ZERO };
+      const read0 = potFeeLines(low)[0] ?? "";
+      expect(view(low).lines).toContain(P_.feeMoneyLow);
+      for (const hold of HOLDS) {
+        const lines = view(low, { hold }).lines;
+        expect(lines, hold.kind).toContain(read0);
+        expect(lines, hold.kind).not.toContain(P_.feeMoneyLow);
+      }
+    });
+
+    test("an ended grant whose last day does not read: no day said, never a brace", () => {
+      const v = view(HEALTHY, { hold: { kind: "ended", endsOn: null } });
+      expect(v.lines.slice(0, 2)).toEqual([P_.grantOver.endedNoDay, P_.grantOver.stopToo]);
+    });
+  });
+
+  test("a ceiling above the grant as it stands: 3,000 read under a cap of 2,400 adds the line with 2400, after the ceiling; at 2,400, or under no cap, nothing; no action is removed", () => {
+    const ceiling = (usdcAmount: number): PotRaw => ({
+      ...HEALTHY,
+      allowance: [USDC(usdcAmount), USDC(10), BigInt(43200), BigInt(29919864), BigInt(2)],
+    });
+    const capped = (maxUsdc: number) => ({ kind: "capped", maxUsdc, endsOn: null }) as const;
+    const line = fillCopy(P_.ceilingAboveGrantNow, { cap: "2400" });
+    expect(line).toContain("2400");
+    const above = view(ceiling(3000), { cap: capped(2400) });
+    expect(above.lines).toContain(line);
+    expect(above.lines.indexOf(line)).toBe(above.lines.indexOf(fillCopy(P_.shownCeiling, { amount: "3000" })) + 1);
+    expect(above.lines.filter((l) => l !== line)).toEqual(view(ceiling(3000)).lines);
+    expect(above.actions).toEqual(["change", "stop", "add_money", "fee_money", "take_off_record"]);
+    // At the cap, or below it: nothing more.
+    expect(view(ceiling(2400), { cap: capped(2400) }).lines).toEqual(view(ceiling(2400)).lines);
+    expect(view(ceiling(3000), { cap: capped(3000) }).lines).toEqual(view(ceiling(3000)).lines);
+    // Under no cap, a grant not read yet, or one that could not be read: nothing more.
+    for (const cap of [{ kind: "none" } as const, null, "unreadable" as const])
+      expect(view(ceiling(3000), { cap }).lines, String(cap)).toEqual(view(ceiling(3000)).lines);
+    // A stopped pot reads no ceiling; under a hold the hold's lines speak (Change the allowance is not offered).
+    expect(view(STOPPED, { cap: capped(1) }).lines).toEqual(view(STOPPED).lines);
+    for (const hold of HOLDS) expect(view(ceiling(3000), { cap: capped(2400), hold }).lines, hold.kind).not.toContain(line);
   });
 });
 
@@ -1484,6 +1708,35 @@ describe("runPotCreate: what Create the pot does before and at the wallet", () =
     }
   });
 
+  test("a note refused because the grant holds the pot (each of the note door's three codes): the setup stops at the note with the server's sentence, never reaches the wallet, and the grant is read again", async () => {
+    // The note door's sentences, as the server serves them (back/backend/src/legalBody/sentences.ts).
+    const served: [string, string][] = [
+      [
+        "grant_revoked",
+        "The Guardian revoked this legal body's grant: a revoked grant takes no further change, and no new pot is noted under it. Nothing was written.",
+      ],
+      ["pot_grant_ended", "The last day of your agent's grant has passed, so no pot is set up under it. Nothing was noted."],
+      [
+        "grant_allows_no_spending",
+        "Your agent's grant allows no buying, no paying and no engaging of contractors, so a pot would have nothing to release in each thirty-day period. Nothing was noted.",
+      ],
+    ];
+    const p = planOf(plan());
+    for (const [code, sentence] of served) {
+      const error = new ApiError(409, { code, message: sentence });
+      const { d, calls } = harness(p, { declare: async () => Promise.reject(error) });
+      const result = await runPotCreate(p, null, d);
+      expect(result, code).toEqual({ ok: false, problem: "record_failed", cause: error });
+      expect(calls, code).toEqual(UP_TO_NOTE);
+      if (result.ok) throw new Error("the setup went on");
+      expect(potCreateFailureView(result, { environment: "sandbox", guardian: G }), code).toEqual({
+        to: "form",
+        lines: [sentence],
+        reread: "grant",
+      });
+    }
+  });
+
   test("a refusal of the allowlist: refused; a rejection in the wallet: declined; a wallet that cannot pay the fee: no_gas, said as the fee", async () => {
     const p = planOf(plan());
     const refusal = harness(p, { send: async () => ({ ok: false, problem: "wallet_on_another_chain" }) });
@@ -1783,6 +2036,27 @@ describe("after a refusal of Create the pot: where the screen goes, and what it 
       potCreateFailureView({ ok: false, problem: "record_failed", cause: offlineError() }, ENV),
     ).toEqual({ to: "review", lines: [P_.problems.record_failed] });
   });
+
+  test("a note refused because the grant holds the pot: back to the form with the server's sentence, the grant read again (never a try again); a grant or an agreement that does not read back stops", () => {
+    const refusal = (code: string) =>
+      potCreateFailureView(
+        { ok: false, problem: "record_failed", cause: new ApiError(409, { code, message: `served ${code}` }) },
+        ENV,
+      );
+    expect(refusal("grant_revoked")).toEqual({ to: "form", lines: ["served grant_revoked"], reread: "grant" });
+    expect(refusal("pot_grant_ended")).toEqual({ to: "form", lines: ["served pot_grant_ended"], reread: "grant" });
+    expect(refusal("grant_allows_no_spending")).toEqual({
+      to: "form",
+      lines: ["served grant_allows_no_spending"],
+      reread: "grant",
+    });
+    expect(refusal("grant_unreadable")).toEqual({ to: "problem", then: "none", lines: ["served grant_unreadable"] });
+    expect(refusal("agreement_unreadable")).toEqual({
+      to: "problem",
+      then: "none",
+      lines: ["served agreement_unreadable"],
+    });
+  });
 });
 
 describe("the form's money fields", () => {
@@ -1793,11 +2067,14 @@ describe("the form's money fields", () => {
     }
   });
 
-  test("a delegated key or a contract wallet: gasContract in place of the fee field, and no fee money", () => {
-    for (const kind of ["delegated", "contract"] as const) {
-      expect(potFormMoney({ kind, noted: null, registryWallet: A })).toEqual({ fields: "no_fee", lines: [P_.gasContract] });
-      expect(potFormBegin({ kind, noted: null, registryWallet: A })).toEqual({ ceiling: "", fund: "", agentGas: "" });
-    }
+  test("a delegated key: gasDelegated in place of the fee field, and no fee money", () => {
+    expect(potFormMoney({ kind: "delegated", noted: null, registryWallet: A })).toEqual({ fields: "no_fee", lines: [P_.gasDelegated] });
+    expect(potFormBegin({ kind: "delegated", noted: null, registryWallet: A })).toEqual({ ceiling: "", fund: "", agentGas: "" });
+  });
+
+  test("a contract wallet: gasContract in place of the fee field, and no fee money", () => {
+    expect(potFormMoney({ kind: "contract", noted: null, registryWallet: A })).toEqual({ fields: "no_fee", lines: [P_.gasContract] });
+    expect(potFormBegin({ kind: "contract", noted: null, registryWallet: A })).toEqual({ ceiling: "", fund: "", agentGas: "" });
   });
 
   test("the noted pot that never got code starts with its own ceiling; made for another key than the record's, it has no money fields and says why", () => {
@@ -1813,10 +2090,13 @@ describe("the form's money fields", () => {
 });
 
 describe("the review's note, and the record's wallet", () => {
-  test("potReviewNote: gasContract for a delegated key or a contract wallet, read in the click; nothing for a plain key or a kind not read", () => {
+  test("potReviewNote: gasDelegated for a delegated key, read in the click", () => {
+    expect(potReviewNote(planOf(plan({ agentCode: DELEGATED_CODE })))).toBe(P_.gasDelegated);
+  });
+
+  test("potReviewNote: gasContract for a contract wallet, read in the click; nothing for a plain key or a kind not read", () => {
     expect(potReviewNote(planOf(plan()))).toBeNull();
     expect(potReviewNote(planOf(plan({ agentCode: SOME_CODE })))).toBe(P_.gasContract);
-    expect(potReviewNote(planOf(plan({ agentCode: DELEGATED_CODE })))).toBe(P_.gasContract);
     // A changed key's plan read no kind: nothing said of it.
     expect(potReviewNote(planOf(plan({ noted: NOTED, agentWallet: P })))).toBeNull();
   });

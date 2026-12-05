@@ -10,6 +10,7 @@ import {
   type GrantHeavyAct,
   type GrantHeavyMode,
   SCHEDULE_A_WORDING,
+  grantEndedAt,
 } from "./grant";
 import { GRANT_HEAVY_MODES_OFFERED, grantOfNewOrder, readOrderGrant } from "./orderGrant";
 import { type LegalBodyOrderDeps, requireOwnedOrder } from "./orders";
@@ -106,28 +107,52 @@ export function previewGrant(
   return { grant: toGrantView(grantOfNewOrder(input?.grant, nowMs)) };
 }
 
+/** An order's grant as it stands, as `orderGrant` answers it. */
+export interface OrderGrantView {
+  /** The current version: the Guardian's last narrowing, or the grant as adopted. Null for an
+   *  agreement that takes no grant, or a row with no frozen agreement. */
+  grant: GrantView | null;
+  /** When the Guardian revoked the grant, in unix seconds, or null. */
+  revokedAt: number | null;
+  /** Whether the current version's last day (UTC) is over at the server's clock (`grantEndedAt`):
+   *  never for a grant with no end, and false where `grant` is null. Read beside `revokedAt`, never
+   *  in its place: a revoked grant past its last day answers both. */
+  ended: boolean;
+}
+
+/** The answer for an order that has no grant. */
+const NO_GRANT: OrderGrantView = { grant: null, revokedAt: null, ended: false };
+
 /**
  * The grant the tenant's order states as it stands, read back from its rows and checked against
  * its frozen agreement, every change and its signature included (`readOrderGrant`): its current
- * version (the Guardian's last narrowing, or the grant as adopted), and when the Guardian revoked
- * it, or null. `grant` is null for an agreement that takes no grant, or a row with no frozen
- * agreement, and `revokedAt` is then null too. One 404 for unknown and not-yours. It reads an
- * order in any state, and one of another deployment: a read.
+ * version (the Guardian's last narrowing, or the grant as adopted), when the Guardian revoked it,
+ * or null, and whether its last day is over at the server's clock (`grantEndedAt` over the
+ * current version's choices, read in whole seconds as the record and the pot read it). `grant` is
+ * null for an agreement that takes no grant, or a row with no frozen agreement; `revokedAt` is
+ * then null and `ended` false. One 404 for unknown and not-yours. It reads an order in any state,
+ * and one of another deployment: a read. It says nothing of the grant's standing: it never says
+ * "in force".
  */
 export async function orderGrant(
   deps: LegalBodyOrderDeps,
   tenantId: Address,
   id: string,
-): Promise<{ grant: GrantView | null; revokedAt: number | null }> {
+): Promise<OrderGrantView> {
   assertRealHuman(deps.world, tenantId, deps.environment);
   const row = requireOwnedOrder(deps, tenantId, id);
   const hash = row.oaManifestHash;
-  if (hash === null) return { grant: null, revokedAt: null };
+  if (hash === null) return { ...NO_GRANT };
   // A failure has already written its error line, naming the order and a fixed reason.
   const verified = readVerifiedAgreement(deps.docStore, row.legalBodyId, hash);
   if (verified === undefined) throw refusal("agreement_unreadable", 500);
   // As above: a grant that does not check has written its error line.
   const read = await readOrderGrant(deps, row, verified);
-  if (read === null) return { grant: null, revokedAt: null };
-  return { grant: toGrantView(read.grant), revokedAt: read.revokedAt };
+  if (read === null) return { ...NO_GRANT };
+  const nowSec = Math.floor((deps.now ?? Date.now)() / 1000);
+  return {
+    grant: toGrantView(read.grant),
+    revokedAt: read.revokedAt,
+    ended: grantEndedAt(read.grant.value.choices, nowSec),
+  };
 }

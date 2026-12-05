@@ -182,6 +182,27 @@ describe("alertOf: which lines, and which fields leave", () => {
       })?.detail,
     ).toEqual({ moment: "door", count: 50 });
   });
+
+  test("the pot's off line (potOffer.ts): CRITICAL, one alert per code, the count leaving but not shaping the key; its warn form makes no alert", () => {
+    const a = alertOf("legal_body_pot_off", { severity: "CRITICAL", code: "mismatch" });
+    expect(a?.key).toBe("legal_body_pot_off|code=mismatch");
+    expect(a?.detail).toEqual({ code: "mismatch" });
+    const unreadable = (consecutive: number) =>
+      alertOf("legal_body_pot_off", {
+        level: "error",
+        severity: "CRITICAL",
+        code: "unreadable",
+        consecutive,
+      });
+    expect(unreadable(5)?.key).toBe("legal_body_pot_off|code=unreadable");
+    expect(unreadable(6)?.key).toBe(unreadable(5)?.key);
+    expect(unreadable(5)?.detail).toEqual({ code: "unreadable", consecutive: 5 });
+    expect(
+      alertOf("legal_body_pot_off", { level: "warn", code: "unreadable", consecutive: 4 }),
+    ).toBeUndefined();
+    expect(alertOf("legal_body_pot_off", { level: "warn", code: "setting" })).toBeUndefined();
+    expect(alertOf("legal_body_pot_on", { level: "info", afterFailures: 1 })).toBeUndefined();
+  });
 });
 
 describe("buildCriticalAlerts: posting", () => {

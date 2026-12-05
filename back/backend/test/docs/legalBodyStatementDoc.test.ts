@@ -40,6 +40,7 @@ import {
   GRANT_REVOCATION_FIELDS,
   GRANT_REVOCATION_PRIMARY_TYPE,
 } from "../../src/legalBody/grantChange";
+import type { PotBlock } from "../../src/legalBody/pot";
 import {
   LEGAL_BODY_STATEMENT_TYPE_STRING,
   PUBLIC_STATEMENT_CLOCK_SKEW_SECONDS,
@@ -132,6 +133,55 @@ test("the page prints the words the Guardian signs, and the record's sentences o
   expect(text).toContain(`> ${CHARTER_RECORD_NOTES.revoked}\n`);
   expect(text).toContain(`> ${CHARTER_RECORD_NOTES.narrowed}\n`);
   expect(text).toContain(`> ${CHARTER_RECORD_NOTES.textAsAdopted}\n`);
+});
+
+// ── The company's pot ──────────────────────────────────────────────────────────────────────
+
+/** The states of the record's pot block, written out once: the compiler stops here when the block
+ *  gains or loses one, and the page's table must then name it too. */
+const POT_BLOCK_STATES: Record<PotBlock["state"], true> = {
+  ceiling_read: true,
+  stopped: true,
+  limits_not_read: true,
+  former: true,
+  unavailable: true,
+};
+
+/** The page's section "The company's pot", from its heading to the next section of its level. */
+function potSection(): string {
+  const text = page();
+  const from = text.indexOf("\n## The company's pot\n");
+  expect(from).toBeGreaterThan(-1);
+  const to = text.indexOf("\n## ", from + 1);
+  expect(to).toBeGreaterThan(from);
+  return text.slice(from, to);
+}
+
+test("the pot's section says the stopped sentence word for word, that the pot is read from the chain, the block's five states in its table, and none of the words a pot's ceiling never takes", () => {
+  const section = potSection();
+  expect(section).toContain(
+    "| `stopped` | The agent's key cannot take from it: its allowance is switched off. ",
+  );
+  expect(section).toContain("read from the chain");
+  expect(section).toContain(
+    "The periods are fixed, one after the other, from the minute the allowance was last set up: when the pot was created, or when the Guardian set the allowance up again, after a stop or for a new key of the agent. Changing the ceiling starts no new period.",
+  );
+  const states = Object.keys(POT_BLOCK_STATES);
+  expect(states).toHaveLength(5);
+  // The table's first column: its heading, then one row for each state, in the block's order.
+  const column = [...section.matchAll(/^\| `([a-z_]+)` \|/gm)].map((m) => m[1]);
+  expect(column).toEqual(["state", ...states]);
+  for (const word of ["enforced", "guarantee", "per thirty days"])
+    expect(section.toLowerCase()).not.toContain(word);
+});
+
+test("the pot's section says the grant and the pot are two things, and that only the Guardian stops the allowance", () => {
+  const section = potSection();
+  expect(section).toContain("\n### The pot and the grant\n");
+  expect(section).toContain("The grant and the pot are two things.");
+  expect(section).toContain(
+    "Once a grant is revoked, its last day has passed, or it allows no buying, paying or engaging of contractors, Novi's own tool prepares no take from the pot for the agent, and the web app sets up no pot for that legal body. The agent's key can still call the allowance contract itself until the Guardian stops the allowance.",
+  );
 });
 
 // ── The page of an agent's signed act ──────────────────────────────────────────────────────

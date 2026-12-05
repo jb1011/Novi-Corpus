@@ -169,8 +169,9 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   grant_unreadable:
     "This order's stored grant no longer reads back as the grant its agreement was frozen with, so it is neither served nor acted on.",
   // A legal body whose grant the Guardian revoked (section 5.8 of the Charter): the pot's note door,
-  // for a NEW pot (a pot the body declared before is answered as before), and the four doors that
-  // narrow or revoke a grant. Answered before anything is written.
+  // for a NEW pot, an address the body has not declared or one it declared that is not on the
+  // chain yet (a pot on the chain is answered as before); and the four doors that narrow or revoke
+  // a grant. Answered before anything is written.
   grant_revoked:
     "The Guardian revoked this legal body's grant: a revoked grant takes no further change, and no new pot is noted under it. Nothing was written.",
   // The four doors that narrow or revoke a grant (section 5.8 of the Charter), in the order they
@@ -221,9 +222,13 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // contractors, where the order has a grant (Ruling R12).
   ceiling_above_grant:
     "The pot's ceiling in each thirty-day period cannot be above the total your agent's grant allows for buying, paying and engaging contractors. Nothing was noted.",
-  // …a grant that allows none of the three.
+  // …a grant that allows none of the three, for a NEW pot as `grant_revoked` says it.
   grant_allows_no_spending:
     "Your agent's grant allows no buying, no paying and no engaging of contractors, so a pot would have nothing to release in each thirty-day period. Nothing was noted.",
+  // …a grant whose last day has passed (`grantEndedAt`), for a NEW pot as `grant_revoked` says it.
+  // Not `grant_ended`, which speaks of narrowing.
+  pot_grant_ended:
+    "The last day of your agent's grant has passed, so no pot is set up under it. Nothing was noted.",
   // …an address that is not the one the server recomputes from the birth details, or a first key
   // that is not the wallet the registry names as the agent's.
   pot_address_mismatch:
@@ -257,6 +262,14 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // …a body that is not linked, or that the operator revoked (Ruling R17).
   pot_take_body_not_in_force:
     "This legal body is not in force, so no take is prepared for its agent.",
+  // …a body whose grant, as it stands, the Guardian revoked or whose last day has passed
+  // (`grantStanding`, pot.ts). The tool's refusal only: the chain is untouched, and the pot's
+  // allowance stays the Guardian's to change or stop.
+  pot_take_grant_not_in_force:
+    "The Guardian revoked this legal body's grant, or the grant's last day has passed, so no take is prepared for its agent.",
+  // …a body whose grant, as it stands, allows none of buying, paying and engaging contractors.
+  pot_take_grant_allows_no_spending:
+    "This legal body's grant allows no buying, no paying and no engaging of contractors, so no take is prepared for its agent.",
   // …a payee that is the pot itself, the token's contract or the AllowanceModule.
   pot_take_bad_payee:
     "A take cannot pay the pot itself, the token's own contract or the allowance feature's contract. Nothing was prepared.",

@@ -667,6 +667,12 @@ export const LEGAL_BODY_COPY = {
       "Your agent's grant ends on {date}. The pot does not stop by itself on that day: stop the allowance then.",
     grantUnreadable:
       "Your agent's grant could not be read just now, so the ceiling's limit cannot be shown.",
+    /** The setup under a grant that holds the pot (design 3.5): the Guardian revoked it, or its
+     *  last day has passed. `{date}` is that day, as `grantEnds` says it; an ended grant whose day
+     *  does not read (a broken answer) says no day. */
+    grantRevokedNoPot: "Your agent's grant is revoked, so no pot is set up under it.",
+    grantEndedNoPot: "Your agent's grant ended on {date}, so no pot is set up under it.",
+    grantEndedNoPotNoDay: "Your agent's grant has ended, so no pot is set up under it.",
     ceilingProblems: {
       empty: "Give a ceiling.",
       not_whole: "Write a whole number of USDC, with no decimals.",
@@ -682,6 +688,10 @@ export const LEGAL_BODY_COPY = {
       "Your agent's key pays a small network fee each time it takes from the pot, so it needs a little USDC of its own first. This amount goes straight to the key and is outside the ceiling.",
     gasContract:
       "Your agent's wallet is a contract wallet. It pays its fees its own way, so nothing is sent to it here. It must be able to call a contract itself to take from the pot.",
+    /** A key that holds code because it is set up as a smart account (a delegated key): the page
+     *  sends it no fee money, as for a contract wallet, and it pays its own fees. */
+    gasDelegated:
+      "Your agent's key is set up as a smart account, so this page sends it no fee money. It still pays its own network fees: send it a little USDC from any wallet.",
     amountProblems: {
       not_amount: "Write an amount in USDC, such as 25 or 0.5.",
       too_precise: "USDC has six decimals at most.",
@@ -852,6 +862,25 @@ export const LEGAL_BODY_COPY = {
     notYours: "The address noted for this legal body is not a pot that only your wallet owns.",
     onePot:
       "A legal body keeps one pot for its whole life. To give your agent an allowance again, use Start again on this pot.",
+    /** A pot that exists, under a grant that holds it (design 3.5, decision 2 (a)): the Guardian
+     *  revoked the grant, its last day has passed, or it allows no spending. Nothing on the chain
+     *  changes with it: the card keeps what the chain reads, says these two lines first, and offers
+     *  only the ways out. The first says why, `{date}` as `grantEnds` says it (no day when it does
+     *  not read); the second is `stopToo` while Stop the allowance is offered for a pot not read as
+     *  stopped (`stoppedLine` already says its allowance is switched off), else `exitsOnly`. */
+    grantOver: {
+      revoked: "Your agent's grant is revoked.",
+      ended: "Your agent's grant ended on {date}.",
+      endedNoDay: "Your agent's grant has ended.",
+      no_spending:
+        "Your agent's grant now allows no buying, no paying and no engaging of contractors.",
+      stopToo: "That does not stop the pot's allowance. Stop the allowance too.",
+      exitsOnly: "This page now offers only the ways out of the pot.",
+    },
+    /** A ceiling read from the chain above the grant as it stands (a grant narrowed since): said,
+     *  and Change the allowance is the way down. `{cap}` is the grant's thirty-day total. */
+    ceilingAboveGrantNow:
+      "The pot's ceiling is above the {cap} USDC your agent's grant now allows per thirty days. Use Change the allowance to lower it.",
 
     /* The guardian's actions on the pot. */
     changeTitle: "Change the allowance",
@@ -1227,6 +1256,9 @@ export const LEGAL_BODY_COPY = {
     treasuryUnreadable: "Your agents with a treasury could not be read.",
     /** Beside a linked row's standing, when its record still names the guardian's wallet or none. */
     walletOwed: "Agent's wallet not set",
+    /** Under the title of a replaced or superseded body's row, when a pot was ever noted for it. */
+    formerWithPot:
+      "An earlier legal body of this agent, for which a pot was noted. Its page shows what can still be done with the pot.",
   },
 
   transparency: {
