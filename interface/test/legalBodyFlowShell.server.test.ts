@@ -79,3 +79,15 @@ describe("the wallet phase", () => {
     expect(wallet).toContain("await refreshAgentWallet();");
   });
 });
+
+describe("the account's review line", () => {
+  test("the session hands the frame its review lines, from the one read of /world-id/me", () => {
+    expect(code.split("review={reviewBannerLines(me?.review)}")).toHaveLength(2);
+  });
+
+  test("the frame renders them under the sandbox banner", () => {
+    const layout = between("function FlowLayout({", "\n}\n");
+    expect(layout).toContain("<ReviewBanner lines={review ?? []} />");
+    expect(layout.indexOf("<ReviewBanner")).toBeGreaterThan(layout.indexOf("<SandboxBanner"));
+  });
+});

@@ -24,6 +24,7 @@ import {
   isSignInRequired,
   legalBodyDoor,
   legalBodyGate,
+  reviewBannerLines,
   signInStepState,
   type CodeRead,
   type SignInStepState,
@@ -313,3 +314,30 @@ describe("bannerLines", () => {
   });
 });
 
+describe("reviewBannerLines", () => {
+  const R = LEGAL_BODY_COPY.review;
+
+  test("no review, or none open: no line", () => {
+    expect(reviewBannerLines(undefined)).toEqual([]);
+    expect(reviewBannerLines(null)).toEqual([]);
+    expect(reviewBannerLines({ state: "none" })).toEqual([]);
+  });
+
+  test("under review: the one line that says so", () => {
+    expect(reviewBannerLines({ state: "under_review" })).toEqual([R.under_review]);
+  });
+
+  test("not served: the one line that says so", () => {
+    expect(reviewBannerLines({ state: "not_served" })).toEqual([R.not_served]);
+  });
+
+  test.each([
+    ["an inherited name", { state: "constructor" }],
+    ["another inherited name", { state: "toString" }],
+    ["no state", {}],
+    ["a state that is not a string", { state: 1 }],
+    ["the bare string", "under_review"],
+  ])("a state this build does not know (%s): no line", (_label, review) => {
+    expect(reviewBannerLines(review as never)).toEqual([]);
+  });
+});

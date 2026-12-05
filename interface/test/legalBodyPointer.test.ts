@@ -948,6 +948,7 @@ describe("gasSeedAnswer: routed by gasSeedOutcome, the door's sentence as served
       "owner_pays_own_gas",
       "not_needed",
       "gas_seed_unconfirmed",
+      "request_not_served",
     ]);
   });
 

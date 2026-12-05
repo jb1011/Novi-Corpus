@@ -1,5 +1,6 @@
 import {
   ApiError,
+  type AccountReviewView,
   type GuardianIdentityView,
   type Hex,
   type LegalBodyConfig,
@@ -199,4 +200,20 @@ export function bannerLines(config: AvailableConfig): string[] {
   if (config.environment !== "sandbox") return [];
   const S = LEGAL_BODY_COPY.sandbox;
   return config.paymentRequired ? [S.banner] : [S.banner, S.noPaymentStep];
+}
+
+/**
+ * The account's open hold said out loud: one line while it is under review or not served. No
+ * review, none open, or a state this build does not know: nothing.
+ */
+export function reviewBannerLines(review: AccountReviewView | null | undefined): string[] {
+  const R = LEGAL_BODY_COPY.review;
+  switch (review?.state) {
+    case "under_review":
+      return [R.under_review];
+    case "not_served":
+      return [R.not_served];
+    default:
+      return [];
+  }
 }

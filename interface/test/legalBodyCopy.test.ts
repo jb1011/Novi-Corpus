@@ -185,6 +185,32 @@ describe("the sentences carried verbatim", () => {
   });
 });
 
+describe("the account's review lines", () => {
+  const R = LEGAL_BODY_COPY.review;
+  const LINES = [R.under_review, R.not_served];
+
+  test("both are in the walk, so the claims ceiling covers them", () => {
+    for (const s of LINES) expect(ALL).toContain(s);
+  });
+
+  test("neither names how the account came to be held", () => {
+    for (const s of LINES) expect(s).not.toMatch(/sanction|flagged|blocked|suspicious|screening/i);
+  });
+
+  test("under review says so, and how long it can take", () => {
+    expect(R.under_review).toContain("under review");
+    expect(R.under_review).toContain("two working days");
+  });
+
+  test("not served gives the address to write to", () => {
+    expect(R.not_served).toContain("support@novicorpus.com");
+  });
+
+  test("neither carries an em dash", () => {
+    for (const s of LINES) expect(s).not.toContain("\u2014");
+  });
+});
+
 describe("the agent's wallet step", () => {
   const AW = LEGAL_BODY_COPY.agentWallet;
   const section = stringsOf(AW);

@@ -508,11 +508,15 @@ describe("linkErrorOutcome", () => {
     ["rate_limited", 429, { kind: "wait" }],
     ["legal_body_attempts", 429, { kind: "wait" }],
     ["busy", 503, { kind: "wait" }],
+    ["request_too_many", 429, { kind: "wait" }],
     ["chain_unavailable", 503, { kind: "retry" }],
     ["internal_error", 500, { kind: "retry" }],
     ["agreement_unreadable", 500, { kind: "retry" }],
+    ["request_check_pending", 503, { kind: "retry" }],
     ["link_already_used", 409, { kind: "new_message" }],
     ["invalid_agent_id", 400, { kind: "sentence" }],
+    ["request_under_review", 409, { kind: "sentence" }],
+    ["request_not_served", 403, { kind: "sentence" }],
   ] as [string, number, Partial<LinkStepOutcome>][])(
     "%s routes as the house table says, with the sentence as served",
     (code, status, expected) => {

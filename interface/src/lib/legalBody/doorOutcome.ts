@@ -5,7 +5,7 @@
  * sentence the door served. The codes are matched by a `switch` and a list, never by indexing an
  * object, so a name every object inherits (`constructor`, `__proto__`) is not mistaken for one.
  */
-import type { LegalBodyOrderView, LinkSubmitAnswer } from "@/lib/api/types";
+import { ApiError, type LegalBodyOrderView, type LinkSubmitAnswer } from "@/lib/api/types";
 import type { OwnerBranch } from "@/lib/legalBody/flow";
 
 /**
@@ -38,7 +38,9 @@ export type DoorRoute =
  * `agent_in_flight` and `deadline_out_of_window` are not here: the link door answers them as its
  * flat 422, which reaches `linkSubmitOutcome`, never this function. `agent_wallet_required` is
  * both: the link-message door's 409, and the submit's flat 422 (the step's view asks this table
- * for that one code).
+ * for that one code). The door's checks answer `request_too_many`, `request_check_pending`,
+ * `request_under_review` and `request_not_served`; `country_not_served` is not a link door's
+ * answer.
  */
 export function linkDoorRoute(code: string, branch: OwnerBranch): DoorRoute {
   switch (code) {
@@ -53,10 +55,12 @@ export function linkDoorRoute(code: string, branch: OwnerBranch): DoorRoute {
     case "legal_body_attempts":
     case "rate_limited":
     case "busy":
+    case "request_too_many":
       return "wait";
     case "chain_unavailable":
     case "internal_error":
     case "agreement_unreadable":
+    case "request_check_pending":
       return "retry";
     case "link_already_used":
       return "new_message";
@@ -69,6 +73,11 @@ export function linkDoorRoute(code: string, branch: OwnerBranch): DoorRoute {
       // In the browser both fields come from the wallet and the served message: a refusal is ours.
       // On the paste branch the signature is what a person pasted.
       return branch === "browser" ? "bug" : "pasted_not_hex";
+    case "request_under_review":
+    case "request_not_served":
+      // The account's hold: the door's sentence as served, and no "Try again", because asking
+      // again cannot change it.
+      return "sentence";
     default:
       return "sentence";
   }
@@ -102,16 +111,21 @@ export const GAS_SEED_CODES = [
   "busy",
   "order_closed",
   "rate_limited",
+  "request_under_review",
+  "request_not_served",
+  "request_check_pending",
 ] as const;
 
 /** The answers after which asking again cannot change anything: the seed is not offered here, was
- *  already had, cannot reach this owner, is not needed, or counts as had. */
+ *  already had, cannot reach this owner, is not needed, counts as had, or the account is not
+ *  served. */
 const FINAL_GAS_SEED_CODES: readonly string[] = [
   "gas_seed_disabled",
   "gas_seed_used",
   "owner_pays_own_gas",
   "not_needed",
   "gas_seed_unconfirmed",
+  "request_not_served",
 ];
 
 /** Whether the gas seed door answers with `code` at all, and whether the button is offered again
@@ -122,4 +136,14 @@ export function gasSeedOutcome(code: string): { known: boolean; final: boolean }
     known: (GAS_SEED_CODES as readonly string[]).includes(code),
     final: FINAL_GAS_SEED_CODES.includes(code),
   };
+}
+
+/** Whether a door answered with the account's hold: an `ApiError` whose code is
+ *  `request_under_review` or `request_not_served`. Anything else, an error of another kind or no
+ *  error, is not. */
+export function holdAnswered(e: unknown): boolean {
+  return (
+    e instanceof ApiError &&
+    (e.code === "request_under_review" || e.code === "request_not_served")
+  );
 }
