@@ -11,8 +11,24 @@
  * whose pair of texts names them. The setting that turns both steps on for a test deployment, and
  * its own start checks, are the config's (LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX).
  */
+import type { GrantNoticeDeps } from "../email/grantNotice";
+import type { GuardianEmailRepository } from "../persistence/guardianEmailRepository";
 import { type Grant, grantAllowsNothing } from "./grant";
 import type { LegalTextSet } from "./texts/sets";
+
+/**
+ * What the adoption doors hold of the steps, beside the order deps (`LegalBodyOrderDeps.grantSafety`,
+ * wired wherever the order doors are; the doors' check is `grantSafetyDoors.ts`).
+ */
+export interface GrantSafetyDeps {
+  /** LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX: a test deployment requires both steps (`grantSafetyMode`). */
+  onSandbox: boolean;
+  /** The Guardians' recorded addresses, the one record the address's own doors write. */
+  emails: Pick<GuardianEmailRepository, "find" | "recipientsAt">;
+  /** The queue of the notice, over the database the outbox, the links and the addresses are in;
+   *  undefined where the deployment has no email system. */
+  notice: GrantNoticeDeps | undefined;
+}
 
 /**
  * True when the adoption of this order serves a grant for signature: the order's agreement takes a

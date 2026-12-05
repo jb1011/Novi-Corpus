@@ -276,6 +276,15 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // `PUT /guardian-email`, for anything but one email address of at most 254 characters, by the
   // rule the formation party's email passes. Never echoes what was sent.
   guardian_email_not_valid: "This is not an email address.",
+  // The two adoption doors, where the notice to the Guardian's recorded email address is required
+  // before a grant is served for signature (`grantSafetyDoors.ts`): no address is recorded…
+  guardian_email_missing: "Record the email address for your notices before this step.",
+  // …the notice is queued and the provider has not taken it yet (sent with `Retry-After: 5`)…
+  grant_notice_pending:
+    "The notice to your recorded email address is being sent: try again in a few seconds.",
+  // …or the email to the recorded address failed for good.
+  grant_notice_failed:
+    "The notice could not be sent to your recorded email address: check the address, then try again.",
   // Not refusals: the two sentences a prepared take carries, how to send it and, when the agent's
   // key holds under the low fee-money mark, the warning.
   pot_take_how:

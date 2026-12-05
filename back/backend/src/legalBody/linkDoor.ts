@@ -129,14 +129,20 @@ const FACTORY_ERROR_NAMES: ReadonlySet<string> = new Set(
  * when its agreement takes one, reads back as the one that agreement states, with no change: a
  * change needs a created legal body (`readDraftGrant`). In that order, each its own refusal.
  * Answers the frozen hash, the text id and version the stored manifest states, the ones the
- * adoption signs (`adoption.ts`), so a draft the link would refuse is never adopted, and the grant
- * read back (null for an agreement that takes none).
+ * adoption signs (`adoption.ts`), so a draft the link would refuse is never adopted, the grant
+ * read back (null for an agreement that takes none), and the frozen text as it re-verified, which
+ * the notice before a grant is served for signature quotes (`grantSafetyDoors.ts`).
  */
 export function assertOpenDraft(
   deps: LegalBodyOrderDeps,
   row: LegalBodyRecord,
   nowMs: number,
-): { hash: Hex; frozen: { textId: string; textVersion: string }; grant: Grant | null } {
+): {
+  hash: Hex;
+  frozen: { textId: string; textVersion: string };
+  grant: Grant | null;
+  termsDoc: string;
+} {
   const hash = row.oaManifestHash;
   if (row.bindingState !== "draft" || hash === null) throw refusal("order_closed", 409);
   assertThisDeployment(deps, row);
@@ -159,6 +165,7 @@ export function assertOpenDraft(
     hash,
     frozen: { textId: verified.terms.textId, textVersion: verified.terms.textVersion },
     grant,
+    termsDoc: verified.termsDoc,
   };
 }
 

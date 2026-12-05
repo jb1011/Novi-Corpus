@@ -56,6 +56,7 @@ import {
   loadConfig,
 } from "../config/env";
 import { filingEmailDepsOf, queueFilingEmail } from "../email/filingEmail";
+import { grantNoticeDepsOf } from "../email/grantNotice";
 import { buildEmailDeps } from "../email/outbox";
 import { resolveFormationDeployment } from "../formation";
 import { createCompany } from "../formation/company";
@@ -120,6 +121,7 @@ import { SqliteEntityRepository } from "../persistence/entityRepository";
 import { SqliteFormationPartyRepository } from "../persistence/formationPartyRepository";
 import { SqliteFormationPaymentRepository } from "../persistence/formationPaymentRepository";
 import { SqliteFormationRepository } from "../persistence/formationRepository";
+import { SqliteGrantNoticeLinkRepository } from "../persistence/grantNoticeLinkRepository";
 import { SqliteGuardianEmailRepository } from "../persistence/guardianEmailRepository";
 import { SqliteLegalBodyAdoptionRepository } from "../persistence/legalBodyAdoptionRepository";
 import { SqliteLegalBodyPotRepository } from "../persistence/legalBodyPotRepository";
@@ -749,6 +751,13 @@ async function main() {
   else if (legalBodies) opsLog("legal_body_statements_off", { reason: "no_attestation_key" });
   const legalBodyFlow = cfg.legalBodyFlow ?? LEGAL_BODY_FLOW_DEFAULTS;
   /**
+   * THE GUARDIANS' RECORDED EMAIL ADDRESSES, over the same db handle, as the company stores the
+   * order doors read are: one record, read by the adoption doors' steps (the order deps'
+   * `grantSafety` below) and written by the address's own two doors (`legalBodyGuardianEmail`),
+   * both wired only where the order doors are.
+   */
+  const guardianEmails = new SqliteGuardianEmailRepository(db);
+  /**
    * The ONE chain of the legal-body feature, for the order doors and the public statement alike.
    * Neither believes a head more than two minutes old: a create is not sent on a stale view, and
    * a statement never signs one. A statement's snapshot reads through the Multicall3 listed for
@@ -806,6 +815,20 @@ async function main() {
           maxCreatesPerTenantPerDay: legalBodyFlow.maxCreatesPerTenantPerDay,
           maxCreatesPerDay: legalBodyFlow.maxCreatesPerDay,
           adoptionMaxAgeSeconds: legalBodyFlow.adoptionMaxAgeSeconds,
+          // The steps before a grant is served for signature, at the adoption doors: required on
+          // production, and on a test deployment with LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX.
+          grantSafety: {
+            onSandbox: cfg.legalBodyGrantSafetyOnSandbox ?? false,
+            emails: guardianEmails,
+            // The notice's queue over the one database: the outbox of `email` was built over `db`
+            // above, and the links and the transaction are this handle's, so a notice's emails and
+            // its link are written all or nothing. None without an email system.
+            notice: grantNoticeDepsOf(email, {
+              emails: guardianEmails,
+              links: new SqliteGrantNoticeLinkRepository(db),
+              transaction: <T>(fn: () => T) => legalBodies.transaction(fn),
+            }),
+          },
           doorBudget: new TokenBucket(20, 1),
           tenantBucket: bucketsByKey(5, 1 / 10),
           identityBucket: bucketsByKey(3, 1 / 20),
@@ -897,12 +920,13 @@ async function main() {
       : undefined;
 
   /**
-   * THE GUARDIAN'S RECORDED EMAIL ADDRESS, wherever the order doors are: the record, over the same
-   * db handle, and the formation parties, whose address a formed company's Guardian is offered to
-   * confirm. Its two doors are mounted beside the order doors, over their deps.
+   * THE GUARDIAN'S RECORDED EMAIL ADDRESS, wherever the order doors are: the record the adoption
+   * doors read (`guardianEmails` above), and the formation parties, whose address a formed
+   * company's Guardian is offered to confirm. Its two doors are mounted beside the order doors,
+   * over their deps.
    */
   const legalBodyGuardianEmail: GuardianEmailDeps | undefined = legalBodyOrders
-    ? { emails: new SqliteGuardianEmailRepository(db), parties: formationParties }
+    ? { emails: guardianEmails, parties: formationParties }
     : undefined;
 
   // Whether a company stands behind an open legal body created on this chain by `factory`, and by

@@ -10,6 +10,9 @@
 import Database from "better-sqlite3";
 import { type Address, type Hex, getAddress, hashTypedData } from "viem";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { type EmailOutbox, SqliteEmailOutbox } from "../../src/email/outbox";
+import { ConsoleEmailSender, EmailSendError, type EmailSender } from "../../src/email/sender";
+import { grantSignatureNoticeIdempotencyKey } from "../../src/email/templates/grantSignatureNotice";
 import { ApiError } from "../../src/errors";
 import {
   ADOPTION_DOMAIN_NAME,
@@ -28,6 +31,7 @@ import {
   verifyAdoption,
 } from "../../src/legalBody/adoption";
 import { readVerifiedAgreement } from "../../src/legalBody/agreement";
+import type { GrantSafetyDeps } from "../../src/legalBody/grantSafety";
 import { type LegalBodyOrderDeps, createOrder } from "../../src/legalBody/orders";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { STATEMENT_DOMAIN_NAME } from "../../src/legalBody/statement";
@@ -35,6 +39,7 @@ import { CHARTER_ADOPTION_STATEMENT_2026_11_DRAFT_1 } from "../../src/legalBody/
 import { LEGAL_BODY_OPERATING_AGREEMENT } from "../../src/legalBody/texts/operatingAgreement";
 import { CHARTER_LEGAL_TEXTS } from "../../src/legalBody/texts/sets";
 import { addAdoptionStatementColumn, migrate, openDatabase } from "../../src/persistence/db";
+import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEmailRepository";
 import {
   type AgreementAdoption,
   SqliteLegalBodyAdoptionRepository,
@@ -56,8 +61,11 @@ import {
   OTHER_FACTORY,
   PLACEHOLDER_ADOPTION_SIGNATURE,
   adoptFor,
+  approvedCharterTexts,
   customerCompany,
+  grantSafetyDepsOf,
   legalBodyOrderDeps,
+  legalTextsWithStatus,
   openLegalBodyStores,
 } from "../helpers/legalBodyFixtures";
 
@@ -857,5 +865,380 @@ describe("the adoption in words", () => {
     } finally {
       old.close();
     }
+  });
+});
+
+describe("the notice before a grant is served for signature", () => {
+  /** The Guardian's recorded address, the one it replaces, and the database's own clock. */
+  const ADDRESS = "guardian.one@example.test";
+  const OLD_ADDRESS = "guardian.old@example.test";
+
+  /** The server's clock in milliseconds, which the outbox writes with too: it starts at the real
+   *  time, the one a draft is stamped with, and each test moves it. */
+  let clock: number;
+  let outbox: SqliteEmailOutbox;
+  let emails: SqliteGuardianEmailRepository;
+  let safety: GrantSafetyDeps;
+
+  beforeEach(() => {
+    clock = Date.now();
+    outbox = new SqliteEmailOutbox(db, { now: () => clock });
+    emails = new SqliteGuardianEmailRepository(db);
+    safety = grantSafetyDepsOf(db, outbox);
+  });
+
+  const seconds = () => Math.floor(clock / 1000);
+
+  /** The order deps of a production deployment that serves the Charter pair (its agreement copied
+   *  as approved), with an email system, on this test's clock. */
+  const production = (over: Partial<LegalBodyOrderDeps> = {}) =>
+    legalBodyOrderDeps(s, {
+      environment: "production",
+      texts: approvedCharterTexts(),
+      grantSafety: safety,
+      now: () => clock,
+      ...over,
+    });
+
+  /** The same on a test deployment, which serves the Charter pair as a draft. */
+  const sandbox = (over: Partial<LegalBodyOrderDeps> = {}) =>
+    legalBodyOrderDeps(s, {
+      texts: CHARTER_LEGAL_TEXTS,
+      grantSafety: safety,
+      now: () => clock,
+      ...over,
+    });
+
+  /** A draft of the guardian on the Charter pair with grant `A`, placed through the order door of
+   *  a test deployment (the production door needs the identity record), for its own company, with
+   *  room for a few open orders. */
+  function charterDraft(): LegalBodyRecord {
+    const companyId = customerCompany(s, guardian.address, {
+      filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
+      wordingVersion: "2026-11-draft-3",
+    });
+    const orderDoor = legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS, maxOpenPerTenant: 10 });
+    return rowOf(
+      createOrder(orderDoor, guardian.address, { companyId, grant: structuredClone(A) }).id,
+    );
+  }
+
+  const record = (email = ADDRESS) => emails.record(guardian.address, email, seconds());
+  /** One run of the delivery job at this test's clock. */
+  const deliver = (sender: EmailSender = new ConsoleEmailSender()) =>
+    outbox.deliverDue(sender, clock);
+  /** A sender that refuses every email for good, as the provider refuses an address it will never
+   *  take. */
+  const refusing: EmailSender = {
+    kind: "console",
+    send: async () => {
+      throw new EmailSendError(422, "validation_error", false);
+    },
+    upsertContact: async () => ({ providerContactId: "unused" }),
+  };
+
+  /** The guardian's signature of the order's adoption issued at `issuedAt`. */
+  async function signedAt(row: LegalBodyRecord, issuedAt: number) {
+    const { signature } = await signed(row, BigInt(issuedAt));
+    return { issuedAt: String(issuedAt), signature };
+  }
+
+  async function refusedAs(run: () => unknown, code: string, status: number): Promise<void> {
+    let caught: unknown;
+    try {
+      await run();
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught, `expected the refusal ${code}`).toBeInstanceOf(ApiError);
+    const err = caught as ApiError;
+    expect({ code: err.code, status: err.status, message: err.message }).toEqual({
+      code,
+      status,
+      message: LEGAL_BODY_SENTENCES[code],
+    });
+  }
+
+  /** Both doors on `row` with `deps`, each refused with `code`; the acting door with a signature
+   *  of a message issued now. */
+  async function bothRefuse(
+    deps: LegalBodyOrderDeps,
+    row: LegalBodyRecord,
+    code: string,
+    status = 409,
+  ): Promise<void> {
+    await refusedAs(() => adoptionMessage(deps, guardian.address, row.legalBodyId), code, status);
+    const posted = await signedAt(row, seconds());
+    await refusedAs(
+      () => adoptAgreement(deps, guardian.address, row.legalBodyId, posted),
+      code,
+      status,
+    );
+    expect(s.adoptions.find(row.legalBodyId)).toBeUndefined();
+  }
+
+  const outboxRows = () =>
+    db.prepare("SELECT idempotency_key, status FROM email_outbox ORDER BY idempotency_key").all();
+  const linkCount = () =>
+    (db.prepare("SELECT COUNT(*) AS n FROM grant_notice_links").get() as { n: number }).n;
+  const safetyNotes = (id: string) =>
+    s.repo
+      .listEvents(id)
+      .filter((e) => e.kind === "note" && (e.detail as { act?: string })?.act === "grant_safety");
+
+  test("with no recorded address, both doors answer 409 guardian_email_missing, and nothing is queued or stored", async () => {
+    const row = charterDraft();
+    await bothRefuse(production(), row, "guardian_email_missing");
+    // A deployment that wires no record of the addresses reads none: refused, never served.
+    await bothRefuse(production({ grantSafety: undefined }), row, "guardian_email_missing");
+    expect(outboxRows()).toEqual([]);
+    expect(linkCount()).toBe(0);
+  });
+
+  test("a queued notice is 409 grant_notice_pending at both doors, the acting door queuing it too; once the provider took it, the message is served and the adoption stored with its note", async () => {
+    const row = charterDraft();
+    record();
+    // The acting door first: it queues the notice as the message door does.
+    const early = await signedAt(row, seconds());
+    await refusedAs(
+      () => adoptAgreement(production(), guardian.address, row.legalBodyId, early),
+      "grant_notice_pending",
+      409,
+    );
+    const key = grantSignatureNoticeIdempotencyKey(row.publicId, 1);
+    expect(outboxRows()).toEqual([{ idempotency_key: key, status: "pending" }]);
+    expect(linkCount()).toBe(1);
+    // Asked again, at either door: the same notice, nothing more written.
+    await bothRefuse(production(), row, "grant_notice_pending");
+    expect(outboxRows()).toEqual([{ idempotency_key: key, status: "pending" }]);
+    expect(linkCount()).toBe(1);
+
+    clock += 3_000;
+    expect(await deliver()).toMatchObject({ sent: 1 });
+    const sentRow = outbox.findByKey(key);
+    if (sentRow?.sentAt == null) throw new Error("the notice is not sent");
+    const sentAt = Math.floor(sentRow.sentAt / 1000);
+
+    clock += 2_000;
+    const served = adoptionMessage(production(), guardian.address, row.legalBodyId);
+    expect(served.issuedAt).toBe(String(seconds()));
+    const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
+    const answer = await adoptAgreement(production(), guardian.address, row.legalBodyId, {
+      issuedAt: served.issuedAt,
+      signature,
+    });
+    expect(answer).toEqual({ adoptedAt: seconds() });
+    expect(s.adoptions.find(row.legalBodyId)?.adoptedAt).toBe(seconds());
+
+    // The adoption's event keeps its one field; the note beside it names the notice's row and
+    // the second the provider took it.
+    const adopted = s.repo
+      .listEvents(row.legalBodyId)
+      .filter((e) => e.kind === "agreement_adopted");
+    expect(adopted).toHaveLength(1);
+    expect(Object.keys((adopted[0]?.detail ?? {}) as object)).toEqual(["digest"]);
+    const notes = safetyNotes(row.legalBodyId);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toMatchObject({ actor: "system", txHash: null });
+    expect(notes[0]?.detail).toStrictEqual({
+      act: "grant_safety",
+      noticeEmailId: sentRow.emailId,
+      noticeSentAt: sentAt,
+    });
+    expect(outboxRows()).toEqual([{ idempotency_key: key, status: "sent" }]);
+  });
+
+  test("a notice that failed for good is 409 grant_notice_failed at both doors; a new address is told under its own key, and the email to the replaced one is never waited for", async () => {
+    const row = charterDraft();
+    record(OLD_ADDRESS);
+    await bothRefuse(production(), row, "grant_notice_pending");
+    clock += 1_000;
+    expect(await deliver(refusing)).toMatchObject({ failed: 1 });
+    await bothRefuse(production(), row, "grant_notice_failed");
+
+    // The Guardian corrects the address: its next version, a notice of its own, to the new address
+    // and to the replaced one, which fails again and is not waited for.
+    clock += 1_000;
+    record();
+    await bothRefuse(production(), row, "grant_notice_pending");
+    const current = grantSignatureNoticeIdempotencyKey(row.publicId, 2);
+    const previous = grantSignatureNoticeIdempotencyKey(row.publicId, 2, "previous");
+    expect(outboxRows()).toEqual([
+      { idempotency_key: grantSignatureNoticeIdempotencyKey(row.publicId, 1), status: "failed" },
+      { idempotency_key: current, status: "pending" },
+      { idempotency_key: previous, status: "pending" },
+    ]);
+    const onlyTheNewAddress: EmailSender = {
+      kind: "console",
+      send: async (e) => {
+        if (e.to === OLD_ADDRESS) throw new EmailSendError(422, "validation_error", false);
+        return { providerMessageId: `console:${e.idempotencyKey}` };
+      },
+      upsertContact: async () => ({ providerContactId: "unused" }),
+    };
+    clock += 1_000;
+    expect(await deliver(onlyTheNewAddress)).toMatchObject({ sent: 1, failed: 1 });
+    expect(outbox.findByKey(previous)?.status).toBe("failed");
+    expect(adoptionMessage(production(), guardian.address, row.legalBodyId).issuedAt).toBe(
+      String(seconds()),
+    );
+  });
+
+  test("the acting door holds the times: an issuedAt one second before the notice was sent is a 400 adoption_stale, and the same second is taken", async () => {
+    const row = charterDraft();
+    record();
+    await bothRefuse(production(), row, "grant_notice_pending");
+    clock += 1_500;
+    await deliver();
+    const sentRow = outbox.findByKey(grantSignatureNoticeIdempotencyKey(row.publicId, 1));
+    if (sentRow?.sentAt == null) throw new Error("the notice is not sent");
+    const sentAt = Math.floor(sentRow.sentAt / 1000);
+    clock += 5_000;
+
+    // A message the client built itself, dated before the notice left: inside the adoption's
+    // window, signed by the guardian, and still refused.
+    await refused(
+      async () =>
+        adoptAgreement(
+          production(),
+          guardian.address,
+          row.legalBodyId,
+          await signedAt(row, sentAt - 1),
+        ),
+      "adoption_stale",
+    );
+    expect(s.adoptions.find(row.legalBodyId)).toBeUndefined();
+    expect(safetyNotes(row.legalBodyId)).toEqual([]);
+
+    const answer = await adoptAgreement(
+      production(),
+      guardian.address,
+      row.legalBodyId,
+      await signedAt(row, sentAt),
+    );
+    expect(answer).toEqual({ adoptedAt: seconds() });
+    expect(s.adoptions.find(row.legalBodyId)?.issuedAt).toBe(sentAt);
+    expect(safetyNotes(row.legalBodyId).map((e) => e.detail)).toEqual([
+      { act: "grant_safety", noticeEmailId: sentRow.emailId, noticeSentAt: sentAt },
+    ]);
+  });
+
+  test("an order that already holds its adoption is answered its stored time, with no check", async () => {
+    const row = charterDraft();
+    const adoptedAt = adoptFor(s, row, clock);
+    clock += 60_000;
+    // No address recorded, no notice: the stored time all the same, and nothing queued or written.
+    const posted = await signedAt(row, seconds());
+    await expect(
+      adoptAgreement(production(), guardian.address, row.legalBodyId, posted),
+    ).resolves.toEqual({ adoptedAt });
+    expect(outboxRows()).toEqual([]);
+    expect(safetyNotes(row.legalBodyId)).toEqual([]);
+  });
+
+  test("an order whose agreement takes no grant passes both doors with no step, on production too", async () => {
+    const row = draft();
+    const october = legalBodyOrderDeps(s, {
+      environment: "production",
+      texts: legalTextsWithStatus({ agreement: "approved" }),
+      grantSafety: safety,
+      now: () => clock,
+    });
+    const served = adoptionMessage(october, guardian.address, row.legalBodyId);
+    const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
+    await expect(
+      adoptAgreement(october, guardian.address, row.legalBodyId, {
+        issuedAt: served.issuedAt,
+        signature,
+      }),
+    ).resolves.toEqual({ adoptedAt: seconds() });
+    expect(outboxRows()).toEqual([]);
+    expect(safetyNotes(row.legalBodyId)).toEqual([]);
+  });
+
+  test("on a test deployment with an email system, the message door queues the notice and serves at once; the acting door does not look", async () => {
+    // With no address recorded: served, and nothing queued.
+    const unrecorded = charterDraft();
+    expect(adoptionMessage(sandbox(), guardian.address, unrecorded.legalBodyId).issuedAt).toBe(
+      String(seconds()),
+    );
+    expect(outboxRows()).toEqual([]);
+
+    record();
+    // The acting door alone queues nothing, and stores the adoption.
+    const direct = charterDraft();
+    await expect(
+      adoptAgreement(
+        sandbox(),
+        guardian.address,
+        direct.legalBodyId,
+        await signedAt(direct, seconds()),
+      ),
+    ).resolves.toEqual({ adoptedAt: seconds() });
+    expect(outboxRows()).toEqual([]);
+
+    // The message door queues the notice and serves the message without waiting for it; the
+    // adoption is stored while the notice still waits, with no note.
+    const row = charterDraft();
+    const served = adoptionMessage(sandbox(), guardian.address, row.legalBodyId);
+    const key = grantSignatureNoticeIdempotencyKey(row.publicId, 1);
+    expect(outboxRows()).toEqual([{ idempotency_key: key, status: "pending" }]);
+    const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
+    await expect(
+      adoptAgreement(sandbox(), guardian.address, row.legalBodyId, {
+        issuedAt: served.issuedAt,
+        signature,
+      }),
+    ).resolves.toEqual({ adoptedAt: seconds() });
+    expect(outboxRows()).toEqual([{ idempotency_key: key, status: "pending" }]);
+    expect(safetyNotes(row.legalBodyId)).toEqual([]);
+
+    // With no email system at all: served, nothing queued.
+    const quiet = charterDraft();
+    expect(
+      adoptionMessage(
+        sandbox({ grantSafety: grantSafetyDepsOf(db, undefined) }),
+        guardian.address,
+        quiet.legalBodyId,
+      ).issuedAt,
+    ).toBe(String(seconds()));
+    expect(outboxRows()).toHaveLength(1);
+  });
+
+  test("a test deployment with LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX requires the notice as production does", async () => {
+    const on = sandbox({ grantSafety: grantSafetyDepsOf(db, outbox, true) });
+    const row = charterDraft();
+    await bothRefuse(on, row, "guardian_email_missing");
+    record();
+    await bothRefuse(on, row, "grant_notice_pending");
+    clock += 1_000;
+    await deliver();
+    expect(adoptionMessage(on, guardian.address, row.legalBodyId).issuedAt).toBe(String(seconds()));
+  });
+
+  test("where the notice is required and it cannot be queued, both doors answer 500 internal_error, never the message", async () => {
+    const row = charterDraft();
+    record();
+    // No email system: a deployment the start refuses where the notice is required.
+    await bothRefuse(
+      production({ grantSafety: grantSafetyDepsOf(db, undefined) }),
+      row,
+      "internal_error",
+      500,
+    );
+    // An outbox that cannot write: the queue's own error line, and the door's refusal.
+    const broken: EmailOutbox = Object.assign(Object.create(outbox), {
+      enqueue: () => {
+        throw new Error("disk full");
+      },
+    });
+    await bothRefuse(
+      production({ grantSafety: grantSafetyDepsOf(db, broken) }),
+      row,
+      "internal_error",
+      500,
+    );
+    expect(outboxRows()).toEqual([]);
+    expect(linkCount()).toBe(0);
   });
 });

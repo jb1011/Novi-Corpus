@@ -31,6 +31,7 @@ const ANSWERING_MODULES = [
   "legalBody/orderGrant.ts",
   "legalBody/grantDoors.ts",
   "legalBody/adoption.ts",
+  "legalBody/grantSafetyDoors.ts",
   "legalBody/grantChange.ts",
   "legalBody/grantChangeDoors.ts",
   "legalBody/linkDoor.ts",
@@ -142,6 +143,9 @@ const NAMED_CODES = [
   "pot_take_grant_not_in_force",
   "pot_take_grant_allows_no_spending",
   "guardian_email_not_valid",
+  "guardian_email_missing",
+  "grant_notice_pending",
+  "grant_notice_failed",
 ];
 
 const CODE = "([a-z][a-z0-9_]*)";

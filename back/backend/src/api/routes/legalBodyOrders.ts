@@ -1,4 +1,4 @@
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { Hex } from "viem";
 import { ZodError } from "zod";
@@ -14,6 +14,10 @@ import {
   revokeGrant,
 } from "../../legalBody/grantChangeDoors";
 import { grantForm, orderGrant, previewGrant } from "../../legalBody/grantDoors";
+import {
+  GRANT_NOTICE_RETRY_AFTER_SECONDS,
+  grantSafetyView,
+} from "../../legalBody/grantSafetyDoors";
 import { linkMessage, submitLinkAndCreate } from "../../legalBody/linkDoor";
 import {
   type LegalBodyOrderDeps,
@@ -74,11 +78,18 @@ import { assertRealHuman } from "./worldId";
  *  - `POST /legal-body-orders/:id/abandon` closes a draft;
  *  - `POST /legal-body-orders/:id/adoption-message` serves `{ typedData, issuedAt }`: the EIP-712
  *    message by which the guardian adopts the draft's frozen agreement, issued on the server's
- *    clock. It writes nothing;
+ *    clock. It writes nothing but the notice to the Guardian's recorded email address, which it
+ *    queues where the order's grant needs one (`legalBody/grantSafetyDoors.ts`);
  *  - `POST /legal-body-orders/:id/adoption` with `{ issuedAt, signature }` stores the guardian's
  *    signed adoption, once: 200 with `{ adoptedAt }`. An order already adopted answers the stored
  *    time before any signature is checked, whatever is posted, as does one since reserved,
- *    deployed or linked. Both link doors refuse 409 `agreement_not_adopted` until it is stored;
+ *    deployed or linked. Both link doors refuse 409 `agreement_not_adopted` until it is stored.
+ *    Where the notice is required, both adoption doors answer 409 `guardian_email_missing` until an
+ *    address is recorded, 409 `grant_notice_pending` with `Retry-After: 5` until the provider took
+ *    the notice, and 409 `grant_notice_failed` when it failed for good;
+ *  - `GET /legal-body-orders/:id/grant-safety` reads the steps before the draft's grant is served
+ *    for signature, as they stand: `{ needed, presence, notice, ready }` (`grantSafetyView`). It
+ *    writes nothing, never names the address, and takes no token;
  *  - `POST /legal-body-orders/:id/grant/narrowing-message` with `{ grant }` serves
  *    `{ typedData, issuedAt, from, to, narrower }`: the EIP-712 message by which the Guardian of a
  *    created legal body narrows its grant into those choices (section 5.8 of the Charter), issued
@@ -132,14 +143,15 @@ import { assertRealHuman } from "./worldId";
  *    a: a guardian may always withdraw a claim).
  *
  * Every rule lives in the domain (`legalBody/orders.ts`, `legalBody/grantDoors.ts`,
- * `legalBody/adoption.ts`, `legalBody/grantChangeDoors.ts`, `legalBody/linkDoor.ts`,
- * `legalBody/resolver.ts`, `legalBody/binding.ts`, `legalBody/gasSeed.ts`, `legalBody/treasury.ts`,
- * `legalBody/pot.ts`); these handlers decide
- * only what is a well-formed request, and the refresh which of the domain's two passes to run.
- * Every door starts with the real-human check (a verified credential, never a waiver), the reads
- * included; the domain functions of the order door, the three grant doors, the two adoption doors,
- * the four doors of a grant's changes, the two link doors and the binding door (`readBinding`,
- * which the `get_binding` tool calls too) make that check first themselves.
+ * `legalBody/adoption.ts`, `legalBody/grantSafetyDoors.ts`, `legalBody/grantChangeDoors.ts`,
+ * `legalBody/linkDoor.ts`, `legalBody/resolver.ts`, `legalBody/binding.ts`, `legalBody/gasSeed.ts`,
+ * `legalBody/treasury.ts`, `legalBody/pot.ts`); these handlers decide only what is a well-formed
+ * request, the refresh which of the domain's two passes to run, and the adoption doors the
+ * `Retry-After` of a notice still on its way. Every door starts with the real-human check (a
+ * verified credential, never a waiver), the reads included; the domain functions of the order door,
+ * the three grant doors, the two adoption doors and the view of their steps, the four doors of a
+ * grant's changes, the two link doors and the binding door (`readBinding`, which the `get_binding`
+ * tool calls too) make that check first themselves.
  * The exceptions are the gas seed and the pot's note door: while either is off, it answers before
  * that check, reading nothing and spending no token; on, `requestGasSeed` makes the check first,
  * and the note door makes it right after the off check. The pot's read and its off-record door
@@ -218,6 +230,18 @@ export async function door<T>(name: string, run: () => T | Promise<T>): Promise<
       errorName: err instanceof Error ? err.name : "not_an_error",
     });
     throw refusal("internal_error", 500);
+  }
+}
+
+/** An adoption door's answer, as `door` gives it; a notice still on its way (409
+ *  `grant_notice_pending`) also says when to ask again, in `Retry-After`. */
+async function adoptionDoor<T>(c: Context, name: string, run: () => T | Promise<T>): Promise<T> {
+  try {
+    return await door(name, run);
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "grant_notice_pending")
+      c.header("Retry-After", String(GRANT_NOTICE_RETRY_AFTER_SECONDS));
+    throw err;
   }
 }
 
@@ -344,13 +368,13 @@ export function mountLegalBodyOrderRoutes(
   // Both adoption doors check the real human first themselves. The adoption reads anything but
   // the fields it defines as missing, and `verifyAdoption` refuses a missing field as not valid.
   app.post("/legal-body-orders/:id/adoption-message", limit, (c) =>
-    door("adoption_message", () =>
+    adoptionDoor(c, "adoption_message", () =>
       c.json(adoptionMessage(deps, c.get("tenantId"), c.req.param("id"))),
     ),
   );
 
   app.post("/legal-body-orders/:id/adoption", limit, (c) =>
-    door("adoption", async () => {
+    adoptionDoor(c, "adoption", async () => {
       const body = (await readJson(c)) as { issuedAt?: unknown; signature?: unknown } | null;
       return c.json(
         await adoptAgreement(deps, c.get("tenantId"), c.req.param("id"), {
@@ -359,6 +383,12 @@ export function mountLegalBodyOrderRoutes(
         }),
       );
     }),
+  );
+
+  // The view of the steps before the draft's grant is served for signature checks the real human
+  // first itself, writes nothing and takes no token, as the order's own read takes none.
+  app.get("/legal-body-orders/:id/grant-safety", (c) =>
+    door("grant_safety", () => c.json(grantSafetyView(deps, c.get("tenantId"), c.req.param("id")))),
   );
 
   // The four doors of the Guardian's changes of a grant check the real human first themselves; the

@@ -29,6 +29,7 @@ import { filedCompanyNames, publicCompanyNames } from "./attestation";
 import { filedNamesPrintable, isStandInFilingNumber } from "./companyFields";
 import { assertDraftsServable } from "./draftTextRefusal";
 import type { Grant } from "./grant";
+import type { GrantSafetyDeps } from "./grantSafety";
 import { grantOfNewOrder } from "./orderGrant";
 import { CUSTOMER_PROVIDER, companySourceOf } from "./provider";
 import { refusal } from "./sentences";
@@ -95,6 +96,11 @@ export interface LegalBodyOrderDeps {
   maxCreatesPerDay: number;
   /** Seconds: how long after it was issued a signed adoption is still accepted. */
   adoptionMaxAgeSeconds: number;
+  /** The steps before a grant is served for signature, at the adoption doors: the Guardians'
+   *  recorded addresses and the notice's queue (`grantSafetyDoors.ts`). Absent, no address can be
+   *  read: where the notice is required, both doors refuse `guardian_email_missing`, and where it
+   *  is sent when possible, none is sent. */
+  grantSafety?: GrantSafetyDeps;
   /** The legal-body doors' own budget, shared with nothing else. */
   doorBudget: { take(): boolean };
   tenantBucket: (tenantId: string) => { take(): boolean };
