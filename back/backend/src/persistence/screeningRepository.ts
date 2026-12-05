@@ -40,8 +40,11 @@ import type Database from "better-sqlite3";
  * A COMPANY NAME'S HIT MAY KEEP THE NAME IT CHECKED, sealed, in `screening_names`: written in the
  * hit's own transaction, never for a carried hit. A clearance of the hit erases it, in the
  * database itself, whoever writes that row; a confirmation keeps it, and a clearance written later
- * still erases it. `eraseSealedNamesBefore` erases the copies of undecided hits past their limit.
- * Nothing else does: a later verdict of the same name erases no copy, as it lifts no hold.
+ * still erases it. `eraseSealedNamesBefore` erases the copies of undecided hits past their limit,
+ * and any copy of a cleared hit that is still there: it reads each hit's latest decision, never
+ * assumes it, so a copy is kept only while that decision is `confirmed` or while the hit is
+ * undecided and within its limit. Nothing else erases a copy: a later verdict of the same name
+ * erases none, as it lifts no hold.
  * The repository never sees a key: the name is sealed before the append and opened after a read
  * (`src/screening/sealedName.ts`).
  */
@@ -196,9 +199,11 @@ export interface ScreeningRepository {
    */
   sealedNameOf(screeningId: number): { sealed: SealedName; sealedAt: number } | undefined;
   /**
-   * Erases the copies of undecided hits sealed before `cutoffMs` (strictly), and answers how
-   * many. A decided hit's copy is left: only a confirmed hit has one, since a clearance erases its
-   * hit's copy and none is written for a decided hit.
+   * Erases the copies of undecided hits sealed before `cutoffMs` (strictly), and any copy of a
+   * cleared hit that is still there whatever its age, and answers how many. A copy is kept while
+   * its hit's latest decision is `confirmed`, or while the hit is undecided and within its limit.
+   * The latest decision is read, never assumed: a clearance erases its hit's copy itself, and this
+   * erases one that outlived its clearance.
    */
   eraseSealedNamesBefore(cutoffMs: number): number;
 }
@@ -490,12 +495,18 @@ export class SqliteScreeningRepository implements ScreeningRepository {
       sealedName: db.prepare(
         "SELECT ciphertext, iv, key_id, sealed_at FROM screening_names WHERE screening_id = ?",
       ),
-      // A copy whose hit has a decision is a confirmed hit's: it is kept.
+      // A copy is kept while its hit's latest decision is `confirmed`, or while the hit is
+      // undecided and within its limit. The latest decision is read, never assumed: a cleared
+      // hit's copy that is still there is erased whatever its age.
       eraseNamesBefore: db.prepare(
         `DELETE FROM screening_names
-          WHERE sealed_at < ?
-            AND NOT EXISTS (SELECT 1 FROM screenings d
-                             WHERE d.decides = screening_names.screening_id)`,
+          WHERE CASE (SELECT d.result FROM screenings d
+                       WHERE d.decides = screening_names.screening_id
+                       ORDER BY d.screening_id DESC LIMIT 1)
+                  WHEN 'confirmed' THEN 0
+                  WHEN 'cleared' THEN 1
+                  ELSE sealed_at < ?
+                END`,
       ),
     };
   }

@@ -2222,7 +2222,8 @@ const SCREENINGS_DDL = `
  * whoever writes that row (`trg_screenings_cleared_erases_name`). A confirmation keeps it, sealed,
  * with no end date: a later clearance of the same hit still deletes it. No later verdict of the
  * same name deletes a copy, since none lifts the hold (`screeningRepository.ts`). The hourly
- * re-check deletes the copies of undecided hits older than their limit.
+ * re-check deletes the copies of undecided hits older than their limit, and any copy of a cleared
+ * hit that is still there.
  *
  * `trg_screenings_later_verdict_erases_name` belonged to an earlier rule, under which a later
  * verdict of the same name ended the hold. It is dropped where a database still has it: it would

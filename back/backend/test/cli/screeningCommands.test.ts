@@ -993,6 +993,22 @@ describe("the sealed name on screening:show, clear and confirm", () => {
     });
   });
 
+  test("show never prints the name of a cleared hit, even when a copy is still there", () => {
+    const hit = sealedHit(UNHELD);
+    // A clearance written while the clearance's trigger is missing leaves the copy in place.
+    db.exec("DROP TRIGGER trg_screenings_cleared_erases_name");
+    decideScreening(db, withKey(), "cleared", hit.screeningId, { ...CLEAR_OPTS, yes: true });
+    migrate(db);
+    expect(repo.sealedNameOf(hit.screeningId)).toBeDefined();
+    const from = printed.length;
+
+    const out = showScreening(db, withKey(), hit.screeningId);
+
+    expect(out).toMatchObject({ sealedName: "none", subject: null });
+    expect(JSON.stringify(out).toLowerCase()).not.toContain("northwind");
+    expect(printed.slice(from).join("\n").toLowerCase()).not.toContain("northwind");
+  });
+
   test("on a box without the key show says unreadable, falls back, and does not throw", () => {
     const hit = sealedHit(UNHELD);
     const out = showScreening(db, config(), hit.screeningId);

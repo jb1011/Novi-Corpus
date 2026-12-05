@@ -54,10 +54,11 @@ import {
  *   address, a key or the account. `screening:show` is the only command that prints a subject (a
  *   wallet's address; for a company name, the name the check sent, opened from the copy sealed
  *   for the hit, else the name as the company's row holds it; for the Guardian's name, only where
- *   to read it), and neither writes an ops line. An undecided hit's copy older than
- *   `SEALED_NAME_MAX_DAYS` is not opened; a confirmed hit's is, whatever its age. On a company
- *   name's row, `sealedName` says where the name came from: `shown`, `none`, `expired` or
- *   `unreadable`. On a company name's row with no readable copy whose name no company holds,
+ *   to read it), and neither writes an ops line. Which copy is opened is read from the hit's
+ *   latest decision: `confirmed`, whatever its age; none, within `SEALED_NAME_MAX_DAYS` only;
+ *   `cleared`, never, even when a copy is still there. On a company name's row, `sealedName` says
+ *   where the name came from: `shown`, `none`, `expired` or `unreadable`. On a company name's row
+ *   with no readable copy whose name no company holds,
  *   `--name` says whether the name the customer tried is the one checked, without printing it.
  * - `screening:clear` and `screening:confirm` name a hit by its id, so a stale view or a line
  *   replayed from the shell history is refused by the row itself. Without `--yes` they print what
@@ -234,11 +235,12 @@ function companyHolding(
 type SealedNameState = "shown" | "none" | "expired" | "unreadable";
 
 /**
- * A company name's subject. With a sealed copy that opens on this box for this row, of a decided
- * hit whatever its age or of an undecided one within `SEALED_NAME_MAX_DAYS`: the name the check
- * sent, and the account's company that holds it now, or null. Otherwise what the company's row
- * holds (`companyHolding`), and the reason in `sealedName`. A decided hit's copy is a confirmed
- * hit's: a clearance erases its hit's.
+ * A company name's subject. With a sealed copy that opens on this box for this row, of a hit whose
+ * latest decision is `confirmed` whatever its age, or of an undecided one within
+ * `SEALED_NAME_MAX_DAYS`: the name the check sent, and the account's company that holds it now,
+ * or null. Otherwise what the company's row holds (`companyHolding`), and the reason in
+ * `sealedName`. The latest decision is read, never assumed: a cleared hit keeps no name, so a copy
+ * of one that is still there is not opened (`none`).
  */
 function companyNameSubjectOf(
   db: Database.Database,
@@ -250,9 +252,11 @@ function companyNameSubjectOf(
   const holding = companyHolding(db, tenantId, row.key);
   const kept = repo.sealedNameOf(row.screeningId);
   if (kept === undefined) return { subject: holding, sealedName: "none" };
-  // An undecided hit's copy, written the closed way round: printed only when the age is a finite
-  // number within the limit.
-  if (repo.latestDecision(row.screeningId) === undefined) {
+  const decision = repo.latestDecision(row.screeningId)?.result;
+  if (decision === "cleared") return { subject: holding, sealedName: "none" };
+  // Any copy but a confirmed hit's, written the closed way round: printed only when the age is a
+  // finite number within the limit.
+  if (decision !== "confirmed") {
     const age = Date.now() - kept.sealedAt;
     if (!(Number.isFinite(age) && age <= SEALED_NAME_MAX_MS))
       return { subject: holding, sealedName: "expired" };

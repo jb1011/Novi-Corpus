@@ -43,11 +43,13 @@ import type { ScreeningDeps } from "./wiring";
  *   agent's wallet from the registry, an account. A run the stop signal ended counts nothing
  *   stale and writes no such line: what it did not send is not late.
  * - First of all, a run erases the sealed names of undecided company-name hits older than
- *   `SEALED_NAME_MAX_DAYS`, with one count-only line, `screening_names_expired`. A cleared hit's
- *   name is already erased, by its clearance; a confirmed hit's is kept, whatever its age. An
+ *   `SEALED_NAME_MAX_DAYS`, and any copy of a cleared hit that is still there, with one
+ *   count-only line, `screening_names_expired`. A cleared hit's name is erased by its clearance
+ *   already; the run reads each hit's latest decision, so a copy that outlived its clearance goes
+ *   too. A hit whose latest decision is `confirmed` keeps its name, whatever its age. An
  *   erasure that fails writes one warning with no detail of the error
  *   (`screening_names_not_expired`) and is left to the next run: `screening:show` never prints an
- *   undecided hit's copy that old anyway.
+ *   undecided hit's copy that old, nor a cleared hit's, anyway.
  *
  * One clock for a run: the scheduler's, which the subjects are selected by and their verdicts
  * written at. An ops line here carries counts only, never a name, an address or the account.

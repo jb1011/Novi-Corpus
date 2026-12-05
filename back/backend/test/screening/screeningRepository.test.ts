@@ -992,6 +992,33 @@ describe("a company name's sealed copy", () => {
     });
   });
 
+  test("a cleared hit's copy that outlived its clearance is erased by the next run whatever its age; a hit whose latest decision is confirmed keeps its copy", () => {
+    const cleared = nameHit({ at: NOW - DAY });
+    const confirmed = nameHit({ key: "b".repeat(64), at: NOW - DAY });
+    // Decisions written while the clearance's trigger is missing: no copy is erased by them.
+    db.exec("DROP TRIGGER trg_screenings_cleared_erases_name");
+    decide(cleared.screeningId, "cleared");
+    decide(confirmed.screeningId, "confirmed");
+    decide(confirmed.screeningId, "cleared", NOW + 1);
+    decide(confirmed.screeningId, "confirmed", NOW + 2);
+    // The next start brings the trigger back; it erases nothing already written.
+    migrate(db);
+    expect(repo.sealedNameOf(cleared.screeningId)).toBeDefined();
+    expect(repo.sealedNameOf(confirmed.screeningId)).toBeDefined();
+    expect(repo.latestDecision(cleared.screeningId)?.result).toBe("cleared");
+    expect(repo.latestDecision(confirmed.screeningId)?.result).toBe("confirmed");
+
+    // A copy a day old, far within its limit: the cleared hit's goes, the confirmed hit's stays.
+    expect(repo.eraseSealedNamesBefore(NOW - 30 * DAY)).toBe(1);
+    expect(repo.sealedNameOf(cleared.screeningId)).toBeUndefined();
+    expect(repo.sealedNameOf(confirmed.screeningId)).toEqual({
+      sealed: SEALED,
+      sealedAt: NOW - DAY,
+    });
+    expect(repo.eraseSealedNamesBefore(NOW + 365 * DAY)).toBe(0);
+    expect(names()).toBe(1);
+  });
+
   test("the screenings table has no new column, and migrating twice is harmless", () => {
     const columns = (db.prepare("PRAGMA table_info(screenings)").all() as { name: string }[]).map(
       (c) => c.name,
