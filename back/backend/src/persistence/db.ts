@@ -25,6 +25,12 @@ export function openDatabase(path: string): Database.Database {
   // repository's IMMEDIATE transaction relies on this wait to succeed instead of failing at once.
   // Do not lower it without re-reading those transactions.
   db.pragma("busy_timeout = 5000");
+  // A deleted row and a value set to NULL are overwritten with zeros in the file: what the product
+  // erases (a sealed name, the names of an identity record, an SSN) leaves no bytes in a free page.
+  // Per connection, so it is set here for every process that opens the file through this function.
+  // It writes more only when a page is freed whole. If a write path slows, `FAST` adds no write
+  // and still zeroes a value that fits in its row's page.
+  db.pragma("secure_delete = ON");
   return db;
 }
 

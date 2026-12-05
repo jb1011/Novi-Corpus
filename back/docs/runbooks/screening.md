@@ -11,6 +11,13 @@ box's PII key (`FORMATION_PII_KEY`), in `screening_names`. It is erased when the
 and after 30 days if nobody decided it. A confirmed hit keeps it. A later check of the same name
 erases nothing. `screening:show` is the only reader.
 
+**What erased means.** The sealed copy is deleted from its table, no command can read it, and its
+bytes are overwritten with zeros in the database file. Two copies made before the erasure can
+still hold the sealed bytes for a time: the database's write-ahead log, until it is written over,
+and the replica's history, until the retention set for the replica on the box ends. Those bytes
+are sealed: they open only with the PII key they were sealed under. The same holds for the names
+an identity record erases (`guardian-identity.md`, section 5).
+
 A **hit** is a possible match: the provider found an entry close to the subject. A hit that no
 operator has decided **holds the account**: the doors refuse its next act until an operator
 clears or confirms it. The hits that hold are **the hold queue**.

@@ -732,6 +732,9 @@ The names of a check are erased, the rest of the row kept, when:
   `IDENTITY_UNUSED_RETENTION_DAYS` (default 365). That guardian then reads `expired` and verifies
   again before using a door, even inside the three years.
 
+What erased means for the bytes, and which copies can still hold them, is in `screening.md` (its
+head, "What erased means").
+
 A guardian with a live company keeps the names on every row, and a review is never erased: it
 waits for your decision.
 
