@@ -288,8 +288,8 @@ through section 4.
    - write from `support@novicorpus.com`, in the words of the answer they got: their request is
      being checked by hand, and you need the company name they tried, exactly as they typed it.
      Name no provider, entry or list;
-   - no contact on record (a customer's own company has no party): raise it with Martin the same
-     day, with the hit's id only;
+   - no contact on record (a customer's own company has no party): raise it with the named person
+     (head of this runbook) the same day, with the hit's id only;
    - check the name they give, with a leading space (section 3, `screening:show`):
      ` npm run cli -- screening:show <screeningId> --name "<the name they gave>"`;
    - `nameMatches: true`: that is the name this row checked. Compare it with the entries (steps 3
@@ -353,7 +353,8 @@ npm run cli -- identity:revoke <tenantId> --reason-code watchlist_confirmed \
 An empty `next` means the account holds nothing yet: the hold alone stops it.
 
 **Money the account paid stays where it is.** Do not refund a payment of a confirmed account, and
-do not abandon its filing, on your own: raise it with Martin, with the hit's id only.
+do not abandon its filing, on your own: raise it with the named person (head of this runbook),
+with the hit's id only.
 
 A confirmation made by mistake is corrected with `screening:clear` on the same hit. That lifts the
 hold, unless another hit of the account is still open (below); it does not undo a revocation
