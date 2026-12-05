@@ -1128,7 +1128,8 @@ async function main() {
    * can delete, and the index the document routes read. A stale company is abandoned only when the
    * legal-body store says no body or order of its own is open, inside that store's IMMEDIATE
    * transaction: a write made meanwhile by another connection (an operator's command) is waited
-   * for, not turned into a skipped busy error.
+   * for, not turned into a skipped busy error. The same housekeeping clears the Guardians' previous
+   * email addresses whose seven days are over, on the sweeper's clock.
    */
   const legalBodySweepMs = cfg.legalBodySweepIntervalMs ?? DEFAULT_LEGAL_BODY_SWEEP_INTERVAL_MS;
   const legalBodySweeper = legalBodyOrders
@@ -1151,6 +1152,14 @@ async function main() {
               },
               HOUSEKEEPING_BATCH,
             ),
+          // The Guardians' previous email addresses are kept for their seven days only.
+          clearExpiredPreviousEmails: legalBodyGuardianEmail
+            ? (nowMs: number) =>
+                legalBodyGuardianEmail.emails.clearExpiredPrevious(
+                  Math.floor(nowMs / 1000),
+                  HOUSEKEEPING_BATCH,
+                )
+            : undefined,
         },
       })
     : undefined;

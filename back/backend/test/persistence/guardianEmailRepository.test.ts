@@ -246,6 +246,107 @@ describe("recipientsAt: who a notice at a given second goes to", () => {
   });
 });
 
+describe("clearExpiredPrevious: a previous address is kept for its seven days only", () => {
+  test("an expired pair is cleared and a live one (one second left) is not; the address, its version and its time stay", () => {
+    emails.record(guardian, FIRST, T);
+    emails.record(guardian, SECOND, T + 100);
+    emails.record(other, FIRST, T);
+    emails.record(other, THIRD, T + 101);
+    // At this second the guardian's pair has expired (its time is not after it); the other's has
+    // one second left.
+    const at = T + 100 + SEVEN_DAYS;
+    expect(emails.recipientsAt(guardian, at)?.previous).toBeNull();
+    expect(emails.recipientsAt(other, at)?.previous).toBe(FIRST);
+    expect(emails.clearExpiredPrevious(at, 50)).toBe(1);
+    expect(emails.find(guardian)).toEqual({
+      tenantId: guardian.toLowerCase(),
+      email: SECOND,
+      version: 2,
+      recordedAt: T + 100,
+      previousEmail: null,
+      previousUntil: null,
+    });
+    expect(emails.find(other)).toEqual({
+      tenantId: other.toLowerCase(),
+      email: THIRD,
+      version: 2,
+      recordedAt: T + 101,
+      previousEmail: FIRST,
+      previousUntil: T + 101 + SEVEN_DAYS,
+    });
+    // Nothing the recipients read changed: the guardian's previous address was told no more.
+    expect(emails.recipientsAt(guardian, at)).toEqual({
+      version: 2,
+      current: SECOND,
+      previous: null,
+    });
+    // Run again at the same second, it clears nothing; a second later, the other's pair.
+    expect(emails.clearExpiredPrevious(at, 50)).toBe(0);
+    expect(emails.clearExpiredPrevious(at + 1, 50)).toBe(1);
+    expect(emails.find(other)?.previousEmail).toBeNull();
+  });
+
+  test("a row never changed, or with no expired pair, is left as it is; at most `limit` pairs are cleared a run", () => {
+    emails.record(guardian, FIRST, T);
+    expect(emails.clearExpiredPrevious(T + 10 * SEVEN_DAYS, 50)).toBe(0);
+    expect(emails.find(guardian)?.version).toBe(1);
+    const wallets = [
+      "0x0000000000000000000000000000000000000001",
+      "0x0000000000000000000000000000000000000002",
+      "0x0000000000000000000000000000000000000003",
+    ];
+    for (const wallet of wallets) {
+      emails.record(wallet, FIRST, T);
+      emails.record(wallet, SECOND, T + 1);
+    }
+    const later = T + 1 + SEVEN_DAYS;
+    expect(emails.clearExpiredPrevious(later, 2)).toBe(2);
+    expect(emails.clearExpiredPrevious(later, 2)).toBe(1);
+    expect(emails.clearExpiredPrevious(later, 2)).toBe(0);
+    for (const wallet of wallets)
+      expect(emails.find(wallet)).toMatchObject({
+        email: SECOND,
+        version: 2,
+        recordedAt: T + 1,
+        previousEmail: null,
+        previousUntil: null,
+      });
+  });
+
+  test("a change after a clear moves the version by one, and the address it replaces is the previous one", () => {
+    emails.record(guardian, FIRST, T);
+    emails.record(guardian, SECOND, T + 100);
+    const at = T + 100 + SEVEN_DAYS + 50;
+    emails.clearExpiredPrevious(at, 50);
+    const { row, written } = emails.record(guardian, THIRD, at + 10);
+    expect(written).toBe(true);
+    expect(row).toEqual({
+      tenantId: guardian.toLowerCase(),
+      email: THIRD,
+      version: 3,
+      recordedAt: at + 10,
+      previousEmail: SECOND,
+      previousUntil: at + 10 + SEVEN_DAYS,
+    });
+    expect(emails.find(guardian)).toEqual(row);
+  });
+
+  test("a value no clear may take throws before anything is written", () => {
+    emails.record(guardian, FIRST, T);
+    emails.record(guardian, SECOND, T + 1);
+    for (const [at, limit] of [
+      [0, 50],
+      [T * 1000, 50],
+      [T + SEVEN_DAYS + 1, 0],
+      [T + SEVEN_DAYS + 1, 1.5],
+    ] as const)
+      expect(() => emails.clearExpiredPrevious(at, limit), `${at} ${limit}`).toThrow(
+        LegalBodyInputError,
+      );
+    expect(emails.find(guardian)?.previousEmail).toBe(FIRST);
+  });
+});
+
 describe("what the database itself refuses", () => {
   test("no deletion: the version would start again at 1, and a notice's key carries it", () => {
     emails.record(guardian, FIRST, T);
@@ -261,6 +362,38 @@ describe("what the database itself refuses", () => {
     expect(update("email = 'x@example.test', version = 0")).toThrow();
     expect(update(`tenant_id = '${other.toLowerCase()}', version = 2`)).toThrow(/version by one/);
     expect(emails.find(guardian)?.email).toBe(FIRST);
+  });
+
+  test("a clear only drops the previous address: dropping it while changing anything else, or with nothing to drop, is refused", () => {
+    emails.record(guardian, FIRST, T);
+    const update = (set: string) => () => db.prepare(`UPDATE guardian_emails SET ${set}`).run();
+    // A row with no previous address has nothing to drop.
+    expect(update("previous_email = NULL, previous_until = NULL")).toThrow(/version by one/);
+    emails.record(guardian, SECOND, T + 100);
+    const drop = "previous_email = NULL, previous_until = NULL";
+    expect(update(`${drop}, email = 'x@example.test'`)).toThrow(/version by one/);
+    expect(update(`${drop}, recorded_at = recorded_at + 1`)).toThrow(/version by one/);
+    expect(update(`${drop}, tenant_id = '${other.toLowerCase()}'`)).toThrow(/version by one/);
+    // Half a pair is the table's CHECK.
+    expect(update("previous_email = NULL")).toThrow();
+    // Keeping the pair while changing anything is still a change that must move the version.
+    expect(update("recorded_at = recorded_at + 1")).toThrow(/version by one/);
+    expect(update(`previous_email = '${THIRD}'`)).toThrow(/version by one/);
+    expect(emails.find(guardian)).toMatchObject({
+      email: SECOND,
+      version: 2,
+      recordedAt: T + 100,
+      previousEmail: FIRST,
+    });
+    // Dropping the pair alone, the database takes (the time is the repository's condition).
+    expect(update(drop)()).toMatchObject({ changes: 1 });
+    expect(emails.find(guardian)).toMatchObject({
+      email: SECOND,
+      version: 2,
+      recordedAt: T + 100,
+      previousEmail: null,
+      previousUntil: null,
+    });
   });
 
   test("no second row for a Guardian, a REPLACE included, and no first row past version 1 or with a previous address", () => {

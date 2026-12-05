@@ -1470,8 +1470,15 @@ const EMAIL_DELIVERY_ORPHANS_DDL = `
  * a notice carries it, and the outbox writes once per key, so a version used again could silence
  * the notice to a new address. Hence the three triggers: a first row of a Guardian is version 1
  * with no previous address, and a second row of the same Guardian (a REPLACE included, which never
- * reaches its conflict resolution) is refused; a change keeps the Guardian and moves the version by
- * exactly one; and a row is never deleted.
+ * reaches its conflict resolution) is refused; an update either is a change, which keeps the
+ * Guardian and moves the version by exactly one, or is a clear, which drops a previous address
+ * and its time and changes nothing else; and a row is never deleted.
+ *
+ * The previous address is kept for its seven days only: once its time has come, the legal-body
+ * sweeper's housekeeping clears it (`clearExpiredPrevious`). The clear keeps the version, so no
+ * notice's key moves. Which pairs have expired is the repository's condition (`previous_until` at
+ * or before the clear's second, the one the recipients stop at), not the trigger's: the trigger
+ * cannot read the server's clock, which tests and the app set themselves.
  */
 const GUARDIAN_EMAILS_DDL = `
   CREATE TABLE IF NOT EXISTS guardian_emails (
@@ -1493,9 +1500,13 @@ const GUARDIAN_EMAILS_DDL = `
   END;
   CREATE TRIGGER IF NOT EXISTS trg_guardian_emails_next_version
   BEFORE UPDATE ON guardian_emails FOR EACH ROW
-  WHEN NEW.tenant_id IS NOT OLD.tenant_id OR NEW.version IS NOT OLD.version + 1
+  WHEN NEW.tenant_id IS NOT OLD.tenant_id
+    OR NOT (NEW.version IS OLD.version + 1
+      OR (NEW.version IS OLD.version AND NEW.email IS OLD.email
+        AND NEW.recorded_at IS OLD.recorded_at AND OLD.previous_email IS NOT NULL
+        AND NEW.previous_email IS NULL AND NEW.previous_until IS NULL))
   BEGIN
-    SELECT RAISE(ABORT, 'guardian_emails: a change keeps the Guardian and moves the version by one');
+    SELECT RAISE(ABORT, 'guardian_emails: a change keeps the Guardian and moves the version by one; a clear drops the previous address and changes nothing else');
   END;
   CREATE TRIGGER IF NOT EXISTS trg_guardian_emails_no_delete
   BEFORE DELETE ON guardian_emails

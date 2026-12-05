@@ -5,13 +5,18 @@ import { LegalBodyInputError, checksummed, requireAddress, requireSeconds } from
  * THE GUARDIAN'S RECORDED EMAIL ADDRESS: one address per Guardian, the Guardian being the tenant's
  * wallet, stored in lower case. The notice sent before a grant is served for the Guardian Wallet's
  * signature goes to it. The table, and the guards the database itself holds (a first row is
- * version 1, a change moves the version by one, no row is deleted), are `guardian_emails` in db.ts.
+ * version 1, a change moves the version by one, a clear drops only the previous address, no row is
+ * deleted), are `guardian_emails` in db.ts.
  *
  * A change cannot silence the notice. When an address replaces another, the replaced one becomes
  * the previous address, told too until seven days after the change. A further change inside those
  * seven days keeps the oldest previous address and moves its time to seven days after that change:
  * so whoever changes the address first still cannot keep the earlier address from hearing of a
  * grant. The address is the Guardian's own entry; nothing here confirms it.
+ *
+ * The previous address is kept for those seven days only: once they are over, the legal-body
+ * sweeper's hourly housekeeping clears it (`clearExpiredPrevious`), keeping the address, its
+ * version and its time.
  *
  * Like the legal-body repositories, and by the same rules (`legalBodyInput.ts`), a value no row may
  * hold (a tenant that is not a wallet, a time that is not unix seconds, an address that is not a
@@ -80,6 +85,13 @@ export interface GuardianEmailRepository {
    *  previous address while it is still told (`previousAddressAt`); undefined when none is
    *  recorded. */
   recipientsAt(tenantId: string, at: number): GuardianEmailRecipients | undefined;
+  /**
+   * Clears, at most `limit` of them, the previous addresses whose seven days are over at `at` (unix
+   * seconds): `previous_until` at or before `at`, the second from which `previousAddressAt` no
+   * longer names them. Each row keeps its address, its version and its time, so no notice's key
+   * moves. Answers how many were cleared.
+   */
+  clearExpiredPrevious(at: number, limit: number): number;
 }
 
 interface Row {
@@ -122,7 +134,22 @@ export class SqliteGuardianEmailRepository implements GuardianEmailRepository {
                 previous_email = @previous_email, previous_until = @previous_until
           WHERE tenant_id = @tenant_id AND version = @version - 1`,
       ),
+      // One statement: the pairs it picks are the ones it clears. The trigger takes a clear that
+      // drops the pair and changes nothing else; the time is this statement's condition.
+      clearExpired: db.prepare(
+        `UPDATE guardian_emails SET previous_email = NULL, previous_until = NULL
+          WHERE tenant_id IN (SELECT tenant_id FROM guardian_emails
+                               WHERE previous_until IS NOT NULL AND previous_until <= @at
+                               ORDER BY previous_until LIMIT @limit)`,
+      ),
     };
+  }
+
+  clearExpiredPrevious(at: number, limit: number): number {
+    requireSeconds("at", at);
+    if (!Number.isSafeInteger(limit) || limit < 1)
+      throw new LegalBodyInputError(`limit must be a whole number from 1, got ${String(limit)}`);
+    return this.stmts.clearExpired.run({ at, limit }).changes;
   }
 
   find(tenantId: string): GuardianEmail | undefined {
