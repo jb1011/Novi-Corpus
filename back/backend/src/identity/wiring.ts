@@ -5,6 +5,7 @@ import type { WorldIdDeps } from "../api/routes/worldId";
 import { type Config, legalBodyEnvironment } from "../config/env";
 import { SqliteIdentityRepository } from "../persistence/identityRepository";
 import { SqliteIdentitySessionRepository } from "../persistence/identitySessionRepository";
+import { SqliteScreeningRepository } from "../persistence/screeningRepository";
 import { OpenSanctionsPersonScreener } from "../screening/personScreener";
 import type { TaskTracker } from "../util/taskTracker";
 import type { IdentitySessionDeps } from "./sessions";
@@ -23,7 +24,10 @@ import type { IdentityDeps } from "./state";
  * - The check and its webhook are built only where the Stripe block is set, both on this
  *   deployment's environment (`legalBodyEnvironment`): the app's build refuses two that differ.
  * - The screener is built only with the OpenSanctions key; the boot rule requires the key on a
- *   production deployment with the Stripe block, so only a sandbox goes without.
+ *   production deployment with the Stripe block, so only a sandbox goes without. With it, each
+ *   screen that gives a verdict is recorded in the screenings table (`recordScreen`): the
+ *   Guardian's name, at the moment `identity_check`, with no entry. A record only: it holds
+ *   nobody, and the hit is decided on the identity record.
  * - The record and the sessions table are read through `db`, the API process's one connection:
  *   the service's transactions span both.
  *
@@ -98,6 +102,13 @@ export function identityWiringOf(
           threshold: openSanctions.threshold,
         })
       : undefined,
+    recordScreen: openSanctions
+      ? recordScreenOf(
+          db,
+          environment,
+          `${openSanctions.dataset}/logic-v2/${openSanctions.threshold}`,
+        )
+      : undefined,
     environment,
     webOrigin: cfg.webOrigin,
     limits: {
@@ -114,6 +125,35 @@ export function identityWiringOf(
     environment,
   };
   return { identity, identityCheck, stripeIdentity };
+}
+
+/**
+ * The identity check's screen as a row of the screenings table: the Guardian's name (the key
+ * `guardian`, never the name), at the moment `identity_check`, by `opensanctions` against
+ * `scope`, with no entry, since the screen keeps none. A hit is recorded partial: what the
+ * provider matched is not on the row.
+ */
+function recordScreenOf(
+  db: Database.Database,
+  environment: "sandbox" | "production",
+  scope: string,
+): NonNullable<IdentitySessionDeps["recordScreen"]> {
+  const screenings = new SqliteScreeningRepository(db);
+  return ({ tenantId, verdict, at }) => {
+    screenings.appendScreened({
+      tenantId,
+      kind: "person",
+      key: "guardian",
+      moment: "identity_check",
+      provider: "opensanctions",
+      providerScope: scope,
+      result: verdict,
+      matches: [],
+      partial: verdict === "hit",
+      environment,
+      at,
+    });
+  };
 }
 
 /**

@@ -12,6 +12,7 @@ import {
 import { type AuthVars, requireAuth } from "../../auth/middleware";
 import { identityView } from "../../identity/state";
 import type { GuardianVerification, WorldStore } from "../../persistence/worldStore";
+import { tenantHoldOf } from "../../screening/screen";
 import type { ApiDeps } from "../app";
 import { ApiError } from "../errors";
 
@@ -425,6 +426,10 @@ export function mountWorldIdRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
     // state, whether it is required, whether it runs automatically here and, once verified, the
     // first and last names and the dates: never the full name, the provider or the country
     // (`identityView`).
+    // `review`: whether the account has an open hold of the door checks (`tenantHoldOf`), under the
+    // same condition, so a browser can say so before the customer spends a door. The state only,
+    // never why: no list entry, no name, no address. On a sandbox it reads `none` unless the test
+    // switch is on.
     const environment = deps.legalBodyOrders?.environment ?? deps.customerCompanies?.environment;
     const gate =
       environment === undefined
@@ -432,6 +437,7 @@ export function mountWorldIdRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
         : {
             realHuman: realHumanState(world, tenantId, environment).ok,
             identity: identityView(deps.identity, world, tenantId, environment),
+            review: { state: tenantHoldOf(deps.screening, environment, tenantId) },
           };
     const v = world.store.findByTenant(tenantId, world.cfg.action);
     if (!v)

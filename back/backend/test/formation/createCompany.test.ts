@@ -15,6 +15,7 @@ import { DOOLA_DESCRIPTION_MAX_LENGTH } from "../../src/adapters/doola/types";
 import { ApiError } from "../../src/api/errors";
 import { type WorldIdDeps, buildWorldIdDeps } from "../../src/api/routes/worldId";
 import { loadConfig } from "../../src/config/env";
+import { companyForAgentsUnavailableMessage } from "../../src/custody";
 import {
   businessPurposeRequiredMessage,
   businessPurposeTooLongMessage,
@@ -731,6 +732,40 @@ test("POST /companies is gated on PERSONHOOD — an unverified guardian cannot b
     /World ID verification/,
   );
   expect(companies.listByTenant(TENANT)).toHaveLength(0);
+});
+
+// ── a deployment without the full product ──────────────────────────────────────────────────
+
+test("on a deployment without the full product, a company for agents is refused first, before the personhood check, and nothing is created", () => {
+  // The World gate requires a Guardian this tenant is not: the personhood check would throw, so
+  // an answer at all says the refusal came before it.
+  const world = worldDeps();
+  const partyId = newParty();
+  expect(
+    createCompany(deps({ world, fullProductAvailable: false }), TENANT, intake(partyId)),
+  ).toEqual({ error: companyForAgentsUnavailableMessage() });
+  // No company row, the party still has no company, nothing counted against the quota, and no
+  // request to the provider.
+  expect(companies.listByTenant(TENANT)).toHaveLength(0);
+  expect(parties.findOwned(TENANT, partyId)!.companyId).toBeNull();
+  expect(companies.countChargeableByTenant(TENANT)).toBe(0);
+  expect(
+    (
+      db
+        .prepare("SELECT COUNT(*) AS n FROM formation_requests WHERE step = 'create_provider'")
+        .get() as { n: number }
+    ).n,
+  ).toBe(0);
+});
+
+test("with the full product, or with the field absent, a company for agents is created as before", () => {
+  const full = createCompany(deps({ fullProductAvailable: true }), TENANT, intake(newParty()));
+  expect("companyId" in full).toBe(true);
+  expect(companies.find((full as { companyId: string }).companyId)!.purposeKind).toBe("agent");
+
+  const absent = createCompany(deps(), TENANT, intake(newParty(), { names: SECOND_NAMES }));
+  expect("companyId" in absent).toBe(true);
+  expect(companies.find((absent as { companyId: string }).companyId)!.purposeKind).toBe("agent");
 });
 
 test("the per-human ceiling counts COMPANIES, not agents — filings are the thing bounded", () => {

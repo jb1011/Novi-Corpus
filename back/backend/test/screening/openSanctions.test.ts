@@ -14,6 +14,7 @@
 import { inspect } from "node:util";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { toSecret } from "../../src/formation/pii";
+import { OPENSANCTIONS_MAX_RESPONSE_BYTES } from "../../src/screening/openSanctionsMatch";
 import {
   OPENSANCTIONS_TIMEOUT_MS,
   OpenSanctionsPersonScreener,
@@ -358,7 +359,9 @@ describe("an error is never a verdict", () => {
   });
 
   test("a body over the size cap is an error", async () => {
-    const { s } = screener([{ status: 200, text: `{"pad":"${"x".repeat(2 * 1024 * 1024)}"}` }]);
+    const { s } = screener([
+      { status: 200, text: `{"pad":"${"x".repeat(2 * OPENSANCTIONS_MAX_RESPONSE_BYTES)}"}` },
+    ]);
     expect(await s.screenPerson({ name: NAME, birthDate: BIRTH_DATE })).toBe("error");
     expectOneErrorLine("unreadable");
   });

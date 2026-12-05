@@ -15,7 +15,6 @@ import type Database from "better-sqlite3";
 import type { Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { buildCli } from "../../src/cli/index";
-import { createCustomerCompany } from "../../src/legalBody/customerCompany";
 import { acceptEvidence } from "../../src/legalBody/evidence";
 import { dueDates } from "../../src/legalBody/filings";
 import { buildStatementMessage, statementTypedDataWire } from "../../src/legalBody/statement";
@@ -37,6 +36,7 @@ import {
   CHAIN_ID,
   DECLARANT_OF_RECORD,
   FACTORY,
+  createThroughChecks,
   customerCompanyDeps,
   recordHuman,
 } from "../helpers/customerCompanyFixtures";
@@ -127,7 +127,8 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-/** The owner's company, declared with a real signature, with one control upload. */
+/** The owner's company, declared with a real signature through the door checks (clear here), with
+ *  one control upload. */
 async function ownerCompany(): Promise<{ companyId: string; control: Hex }> {
   const nowMs = Date.now();
   recordHuman(store, owner.address, "1001", nowMs);
@@ -145,7 +146,7 @@ async function ownerCompany(): Promise<{ companyId: string; control: Hex }> {
   );
   const served = statementTypedDataWire(CHAIN_ID, FACTORY, message);
   const signature = await owner.signTypedData(JSON.parse(JSON.stringify(served)));
-  const { companyId } = await createCustomerCompany(
+  const { companyId } = await createThroughChecks(
     customerCompanyDeps({ db, companies, declarations, checks, store }, () => nowMs),
     owner.address,
     { ...typed, issuedAt: issuedAt.toString(), signature },

@@ -124,6 +124,7 @@ test("a valid link is accepted, with the signature, the block it was observed at
   expect(check).toStrictEqual({
     ok: true,
     identityOwner: owner.address,
+    agentWallet: AGENT_WALLET,
     linkDigest: DIGEST,
     bodyAddress: BODY,
     signature,
@@ -300,6 +301,7 @@ test("accepts the identity owner's own address as the wallet when the owner is n
   expect(check).toStrictEqual({
     ok: true,
     identityOwner: owner.address,
+    agentWallet: owner.address,
     linkDigest: DIGEST,
     bodyAddress: BODY,
     signature,
@@ -382,6 +384,7 @@ test("an owner reported with no code and a 100-byte signature the simulation acc
   expect(check).toStrictEqual({
     ok: true,
     identityOwner: WALLET,
+    agentWallet: AGENT_WALLET,
     linkDigest: DIGEST,
     bodyAddress: BODY,
     signature: WALLET_SIGNATURE,

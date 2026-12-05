@@ -303,6 +303,28 @@ test("files the company, claims all four steps, and confirms create_provider", a
   ]);
 });
 
+test("the onboarding's filing step parks while the account has an open hold, and sends nothing", async () => {
+  bindParty();
+  const { api, calls } = makeFakeDoola();
+  const asked: string[] = [];
+  const deps = baseDeps(makeFakeArc(), api);
+  await runOnboarding({
+    ...deps,
+    formation: {
+      ...deps.formation,
+      filingHeld: (tenantId: string) => {
+        asked.push(tenantId);
+        return true;
+      },
+    },
+  });
+  expect(asked).toEqual([TENANT]);
+  expect(calls).toEqual([]);
+  const row = requests.find(COMPANY_KEY, "create_provider")!;
+  expect(row).toMatchObject({ state: "failed", attempt: 0 });
+  expect(row.error).toBe("the filing waits for a manual review");
+});
+
 test("the company body: WY LLC, registered-agent addresses, one 100% member, name without its ending", async () => {
   bindParty();
   const { api, calls } = makeFakeDoola();

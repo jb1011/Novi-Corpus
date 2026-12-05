@@ -5,9 +5,12 @@ import { type WorldIdDeps, buildWorldIdDeps } from "../../src/api/routes/worldId
 import { type PiiKeyring, encryptText, parsePiiKey } from "../../src/formation/pii";
 import { IDENTITY_AAD } from "../../src/identity/names";
 import type { IdentityDeps } from "../../src/identity/state";
-import type {
-  CustomerCompanyDeps,
-  CustomerStatementInput,
+import {
+  type CustomerCompanyDeps,
+  type CustomerCompanyInput,
+  type CustomerStatementInput,
+  createCustomerCompany,
+  prepareCustomerStatement,
 } from "../../src/legalBody/customerCompany";
 import type { LegalText } from "../../src/legalBody/texts/index";
 import {
@@ -23,6 +26,8 @@ import type {
   NewGuardianIdentityCheck,
 } from "../../src/persistence/identityRepository";
 import type { SqliteWorldStore } from "../../src/persistence/worldStore";
+import { withScreening } from "../../src/screening/screen";
+import { clearScreening, runWithClearChecks } from "./screeningFixtures";
 
 /**
  * The fixtures every test of a customer's own company shares: the guardians' keys, the
@@ -242,7 +247,7 @@ export function worldFor(
 
 /** The doors of a production deployment that charges, serving the approved wording, on the
  *  test's clock (milliseconds), where every guardian's identity is verified with the names of
- *  record (`everyGuardianVerified`). */
+ *  record (`everyGuardianVerified`), and the door checks answer clear (`clearScreening`). */
 export function customerCompanyDeps(
   s: CustomerStores,
   now: () => number,
@@ -261,6 +266,7 @@ export function customerCompanyDeps(
     maxOpenPerTenant: 3,
     paymentRequired: true,
     hasOpenLegalBody: () => false,
+    screening: clearScreening(s.db, now),
     transaction: (fn) => s.db.transaction(fn)(),
     now,
     ...over,
@@ -268,7 +274,8 @@ export function customerCompanyDeps(
 }
 
 /** The doors of a sandbox deployment: the draft wording, a World configuration that is not
- *  production, and no identity record, as on the testnet box, which holds no PII key. */
+ *  production, no identity record, as on the testnet box, which holds no PII key, and no door
+ *  checks, as on a sandbox with the test switch off. */
 export function sandboxCustomerCompanyDeps(
   s: CustomerStores,
   now: () => number,
@@ -279,6 +286,37 @@ export function sandboxCustomerCompanyDeps(
     identity: undefined,
     text: STATEMENT_OF_AUTHORITY,
     world: worldFor(s.store, { environment: "staging" }),
+    screening: undefined,
     ...over,
   });
+}
+
+/**
+ * The declared create as its route runs it: through the door checks' two passes
+ * (`withScreening`), so a test that calls the door itself gets what a client of the route gets.
+ * With `customerCompanyDeps` the checks answer clear; the sandbox builder carries none.
+ */
+export function createThroughChecks(
+  deps: CustomerCompanyDeps,
+  tenantId: Address,
+  input: CustomerCompanyInput,
+): Promise<{ companyId: string; created: boolean }> {
+  return withScreening(deps.screening, tenantId, () =>
+    createCustomerCompany(deps, tenantId, input),
+  );
+}
+
+/**
+ * The statement door, synchronous as a test calls it, with the verdicts its route's checks would
+ * leave written first (`runWithClearChecks`): clear for the subjects its gate names. A hold still
+ * holds.
+ */
+export function prepareThroughChecks(
+  deps: CustomerCompanyDeps,
+  tenantId: Address,
+  input: CustomerStatementInput,
+): ReturnType<typeof prepareCustomerStatement> {
+  return runWithClearChecks(deps.screening, tenantId, () =>
+    prepareCustomerStatement(deps, tenantId, input),
+  );
 }

@@ -23,6 +23,7 @@ import { registerFunnelCommands } from "./funnel";
 import { registerIdentityCommands } from "./identity";
 import { registerPilotCommands } from "./pilot";
 import { registerSchedulerCommands } from "./scheduler";
+import { registerScreeningCommands } from "./screening";
 
 /** Deps that can be injected for testing — bypasses live Anthropic + chain calls. */
 export interface AgentDeps {
@@ -802,6 +803,10 @@ export function buildCli(
   // ── identity:* — the operator's record of the guardian's identity check ────────────────────────
   // DB-only, like the company commands: each opens the configured database itself.
   registerIdentityCommands(program);
+
+  // ── screening:*, the checks of names and wallets: the hold queue, one hit, its decision, a check
+  //    by hand. DB-only, like the identity commands: each opens the configured database itself.
+  registerScreeningCommands(program);
 
   // pilot:agent: the Kleros pilot test agents' commands; two of them (register, point) send transactions.
   registerPilotCommands(program);

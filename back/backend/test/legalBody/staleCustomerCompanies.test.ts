@@ -23,7 +23,6 @@ import {
   type CustomerStatementInput,
   STALE_CUSTOMER_SECONDS,
   abandonCustomerCompany,
-  createCustomerCompany,
   expireStaleCustomerCompanies,
 } from "../../src/legalBody/customerCompany";
 import { acceptEvidence } from "../../src/legalBody/evidence";
@@ -48,6 +47,7 @@ import {
   DECLARANT_OF_RECORD,
   FACTORY,
   FORMATION_PROVIDER,
+  createThroughChecks,
   customerCompanyDeps,
   recordHuman,
 } from "../helpers/customerCompanyFixtures";
@@ -131,8 +131,9 @@ function expireDeps(over: Partial<ExpireDeps> = {}): ExpireDeps {
 const expire = (over: Partial<ExpireDeps> = {}, limit = 50): number =>
   expireStaleCustomerCompanies(expireDeps(over), limit);
 
-/** Declares a company as the doors do: a statement of authority signed by the owner's key. On a
- *  deployment that charges it lands `draft`, otherwise `ready`. */
+/** Declares a company as the doors do: a statement of authority signed by the owner's key, through
+ *  the door checks, which answer clear here. On a deployment that charges it lands `draft`,
+ *  otherwise `ready`. */
 async function declare(
   opts: { filingNumber?: string; paymentRequired?: boolean } = {},
 ): Promise<string> {
@@ -152,7 +153,7 @@ async function declare(
     buildStatementMessage(fields, APPROVED, issuedAt),
   );
   const signature = await owner.signTypedData(JSON.parse(JSON.stringify(served)));
-  const { companyId } = await createCustomerCompany(
+  const { companyId } = await createThroughChecks(
     doorDeps({ paymentRequired: opts.paymentRequired ?? true }),
     owner.address,
     { ...typed, issuedAt: issuedAt.toString(), signature },

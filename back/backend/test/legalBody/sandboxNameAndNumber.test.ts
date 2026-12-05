@@ -22,8 +22,6 @@ import {
   type CustomerStatementInput,
   SYNTHETIC_DECLARANT,
   abandonCustomerCompany,
-  createCustomerCompany,
-  prepareCustomerStatement,
 } from "../../src/legalBody/customerCompany";
 import {
   buildStatementMessage,
@@ -38,7 +36,9 @@ import {
   ANVIL_ACCOUNT_3,
   SANDBOX_TYPED,
   type Signer,
+  createThroughChecks,
   customerCompanyDeps,
+  prepareThroughChecks,
   recordHuman,
   sandboxCustomerCompanyDeps,
 } from "../helpers/customerCompanyFixtures";
@@ -47,6 +47,14 @@ import {
   appendCheck,
   openLegalBodyStores,
 } from "../helpers/legalBodyFixtures";
+
+/**
+ * The two doors as their routes run them, through the door checks, which answer clear on the
+ * production deployment here (`customerCompanyDeps`) and are absent on the sandbox one. The
+ * checks themselves are tested in test/screening/doorsDeclaredOrder.test.ts.
+ */
+const createCustomerCompany = createThroughChecks;
+const prepareCustomerStatement = prepareThroughChecks;
 
 /** anvil's published accounts #2 and #3: test keys, never real wallets. */
 const owner = ANVIL_ACCOUNT_2;
