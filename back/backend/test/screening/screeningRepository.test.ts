@@ -11,7 +11,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { migrate, openDatabase } from "../../src/persistence/db";
+import {
+  SCREENING_NAMES_DDL,
+  applyScreeningNamesSchema,
+  migrate,
+  openDatabase,
+  screeningNamesSchemaOf,
+} from "../../src/persistence/db";
 import {
   MAX_ENTRIES,
   type NewScreened,
@@ -1084,6 +1090,119 @@ describe("a company name's sealed copy", () => {
     const hit = nameHit();
     screened({ ...nameRef, at: NOW + 1 });
     expect(repo.sealedNameOf(hit.screeningId)).toEqual({ sealed: SEALED, sealedAt: NOW });
+  });
+
+  describe("the names' schema, read from its DDL", () => {
+    const countOf = (type: string, name: string) =>
+      (
+        db
+          .prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = ? AND name = ?")
+          .get(type, name) as { n: number }
+      ).n;
+    const OLD_DECIDED_TRIGGER = `
+      CREATE TRIGGER trg_screenings_decided_erases_name
+      AFTER INSERT ON screenings FOR EACH ROW
+      WHEN NEW.act = 'decided'
+      BEGIN
+        DELETE FROM screening_names WHERE screening_id = NEW.decides;
+      END;`;
+
+    test("the DDL names the table, its three guard triggers and the clearance's, and the two earlier triggers it drops", () => {
+      expect(screeningNamesSchemaOf(SCREENING_NAMES_DDL)).toEqual({
+        kept: [
+          { type: "table", name: "screening_names" },
+          { type: "trigger", name: "trg_screening_names_no_update" },
+          { type: "trigger", name: "trg_screening_names_no_replace" },
+          { type: "trigger", name: "trg_screening_names_open_hit_only" },
+          { type: "trigger", name: "trg_screenings_cleared_erases_name" },
+        ],
+        dropped: ["trg_screenings_decided_erases_name", "trg_screenings_later_verdict_erases_name"],
+      });
+    });
+
+    test("a DDL the start cannot read stops it, and is never skipped", () => {
+      const create = "CREATE TABLE IF NOT EXISTS t (a INTEGER);";
+      const drop = "DROP TRIGGER IF EXISTS trg_retired;";
+      expect(screeningNamesSchemaOf(`${create}\n${drop}`)).toEqual({
+        kept: [{ type: "table", name: "t" }],
+        dropped: ["trg_retired"],
+      });
+      const unreadable = [
+        // No object, or nothing dropped.
+        drop,
+        create,
+        // A CREATE or a DROP without its guard.
+        `${create}\nCREATE TABLE u (a INTEGER);\n${drop}`,
+        `${create}\n${drop}\nDROP TRIGGER trg_older;`,
+        // A kind of object the start does not check.
+        `${create}\nCREATE VIEW IF NOT EXISTS v AS SELECT 1;\n${drop}`,
+        // A name twice.
+        `${create}\n${create}\n${drop}`,
+      ];
+      for (const ddl of unreadable) {
+        expect(() => screeningNamesSchemaOf(ddl), ddl).toThrow(
+          /^the sealed names' DDL cannot be read/,
+        );
+        expect(() => applyScreeningNamesSchema(db, ddl), ddl).toThrow(
+          /^the sealed names' DDL cannot be read/,
+        );
+      }
+    });
+
+    test("an object or a drop added to the DDL is not skipped on a database that has today's", () => {
+      // The database is migrated: every object of today's DDL is in place.
+      const index =
+        "CREATE INDEX IF NOT EXISTS idx_screening_names_key ON screening_names(key_id);";
+      applyScreeningNamesSchema(db, `${SCREENING_NAMES_DDL}\n${index}`);
+      expect(countOf("index", "idx_screening_names_key")).toBe(1);
+
+      db.exec(
+        "CREATE TRIGGER trg_screenings_retired AFTER INSERT ON screenings BEGIN SELECT 1; END;",
+      );
+      applyScreeningNamesSchema(
+        db,
+        `${SCREENING_NAMES_DDL}\nDROP TRIGGER IF EXISTS trg_screenings_retired;`,
+      );
+      expect(countOf("trigger", "trg_screenings_retired")).toBe(0);
+    });
+
+    test("a due change commits whole or not at all: a create that fails leaves the drop before it undone", () => {
+      db.exec(
+        "CREATE TRIGGER trg_screenings_retired AFTER INSERT ON screenings BEGIN SELECT 1; END;",
+      );
+      const failing = `
+        DROP TRIGGER IF EXISTS trg_screenings_retired;
+        CREATE TRIGGER IF NOT EXISTS trg_screenings_never
+        AFTER INSERT ON no_such_table FOR EACH ROW BEGIN SELECT 1; END;`;
+      expect(() => applyScreeningNamesSchema(db, failing)).toThrow(/no such table/);
+      expect(countOf("trigger", "trg_screenings_retired")).toBe(1);
+      expect(db.inTransaction).toBe(false);
+    });
+
+    test("a database missing one guard trigger, or the clearance's, regains it at migrate", () => {
+      for (const name of [
+        "trg_screening_names_no_update",
+        "trg_screening_names_no_replace",
+        "trg_screening_names_open_hit_only",
+        "trg_screenings_cleared_erases_name",
+      ]) {
+        db.exec(`DROP TRIGGER ${name}`);
+        expect(countOf("trigger", name), name).toBe(0);
+        migrate(db);
+        expect(countOf("trigger", name), name).toBe(1);
+      }
+    });
+
+    test("the earlier erasing trigger beside the clearance's is dropped at migrate", () => {
+      db.exec(OLD_DECIDED_TRIGGER);
+      expect(countOf("trigger", "trg_screenings_cleared_erases_name")).toBe(1);
+      migrate(db);
+      expect(countOf("trigger", "trg_screenings_decided_erases_name")).toBe(0);
+      expect(countOf("trigger", "trg_screenings_cleared_erases_name")).toBe(1);
+      const hit = nameHit();
+      decide(hit.screeningId, "confirmed");
+      expect(repo.sealedNameOf(hit.screeningId)).toEqual({ sealed: SEALED, sealedAt: NOW });
+    });
   });
 
   describe("migrating the names' table while another process writes", () => {

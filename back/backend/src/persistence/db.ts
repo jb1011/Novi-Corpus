@@ -2233,8 +2233,12 @@ const SCREENINGS_DDL = `
  * confirmed hit.
  *
  * A delete is allowed on purpose: it is the erasure.
+ *
+ * A start reads this text for what to check (`screeningNamesSchemaOf`): every object is created
+ * with `CREATE TABLE|TRIGGER|INDEX IF NOT EXISTS`, every earlier trigger dropped with
+ * `DROP TRIGGER IF EXISTS`. A statement of another shape stops the start.
  */
-const SCREENING_NAMES_DDL = `
+export const SCREENING_NAMES_DDL = `
   CREATE TABLE IF NOT EXISTS screening_names (
     screening_id INTEGER PRIMARY KEY REFERENCES screenings(screening_id),
     ciphertext   BLOB NOT NULL CHECK (typeof(ciphertext) = 'blob' AND length(ciphertext) BETWEEN 17 AND 1216),
@@ -2271,6 +2275,71 @@ const SCREENING_NAMES_DDL = `
   END;
   DROP TRIGGER IF EXISTS trg_screenings_later_verdict_erases_name;
 `;
+
+/** An object a DDL leaves in place, as `sqlite_master` names it. */
+export interface DdlObject {
+  type: "table" | "trigger" | "index";
+  name: string;
+}
+
+/**
+ * What `ddl` leaves in place and what it drops, read from its own statements: every
+ * `CREATE TABLE|TRIGGER|INDEX IF NOT EXISTS <name>`, and every `DROP TRIGGER IF EXISTS <name>`.
+ * A start checks the database against these lists, so the DDL is their only source. Throws when
+ * the text holds a CREATE or a DROP of another shape, when either list is empty, or when a name
+ * comes twice: a DDL the start cannot read stops it, and is never skipped.
+ */
+export function screeningNamesSchemaOf(ddl: string): { kept: DdlObject[]; dropped: string[] } {
+  const kept = [
+    ...ddl.matchAll(/\bCREATE\s+(TABLE|TRIGGER|INDEX)\s+IF\s+NOT\s+EXISTS\s+(\w+)/gi),
+  ].map((m) => ({ type: String(m[1]).toLowerCase() as DdlObject["type"], name: String(m[2]) }));
+  const dropped = [...ddl.matchAll(/\bDROP\s+TRIGGER\s+IF\s+EXISTS\s+(\w+)/gi)].map((m) =>
+    String(m[1]),
+  );
+  const words = (word: string) => (ddl.match(new RegExp(`\\b${word}\\b`, "gi")) ?? []).length;
+  const names = [...kept.map((o) => o.name), ...dropped];
+  if (
+    kept.length === 0 ||
+    dropped.length === 0 ||
+    words("CREATE") !== kept.length ||
+    words("DROP") !== dropped.length ||
+    new Set(names).size !== names.length
+  )
+    throw new Error(
+      "the sealed names' DDL cannot be read: each CREATE must be CREATE TABLE, TRIGGER or INDEX IF NOT EXISTS <name>, each DROP a DROP TRIGGER IF EXISTS <name>, with at least one of each and no name twice",
+    );
+  return { kept, dropped };
+}
+
+/**
+ * The sealed names' step of `migrate`, as the funnel step does it: a look first, which takes no
+ * write lock, so a start that finds every object of `ddl` in place and none of the triggers it
+ * drops never waits for another process's write. When something is due, one IMMEDIATE
+ * transaction runs the whole DDL: the drop of an earlier erasing trigger and the create of the
+ * clearance's commit together, so no moment is left without the clearance's trigger, and every
+ * statement, guarded, decides again under the write lock. `ddl` is the table's own unless a test
+ * hands an edited one.
+ */
+export function applyScreeningNamesSchema(
+  db: Database.Database,
+  ddl: string = SCREENING_NAMES_DDL,
+): void {
+  const { kept, dropped } = screeningNamesSchemaOf(ddl);
+  const look = db
+    .prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM sqlite_master
+           WHERE type || ' ' || name IN (SELECT value FROM json_each(@kept))) AS present,
+         (SELECT COUNT(*) FROM sqlite_master
+           WHERE type = 'trigger' AND name IN (SELECT value FROM json_each(@dropped))) AS stale`,
+    )
+    .get({
+      kept: JSON.stringify(kept.map((o) => `${o.type} ${o.name}`)),
+      dropped: JSON.stringify(dropped),
+    }) as { present: number; stale: number };
+  if (look.present === kept.length && look.stale === 0) return;
+  db.transaction(() => db.exec(ddl)).immediate();
+}
 
 /** Create tables if absent. Idempotent. */
 export function migrate(db: Database.Database): void {
@@ -3173,31 +3242,9 @@ export function migrate(db: Database.Database): void {
   db.exec(POT_DECLARATIONS_DDL);
   // The screenings reference only their own rows.
   db.exec(SCREENINGS_DDL);
-  // The sealed names reference the screenings, and a clearance erases its hit's. As the funnel
-  // step does it: a look first, which takes no write lock, so a start that finds the table and its
-  // triggers in their final state never waits for another process's write. When something is due
-  // (the table or one of its triggers missing, an earlier erasing trigger still there), one
-  // IMMEDIATE transaction: the drop of an earlier erasing trigger and the create of the
-  // clearance's commit together, so no moment is left without the clearance's trigger, and the
-  // DDL, every statement of it guarded, decides again under the write lock.
-  const screeningNamesInPlace = (
-    db
-      .prepare(
-        `SELECT
-           (SELECT COUNT(*) FROM sqlite_master
-             WHERE (type = 'table' AND name = 'screening_names')
-                OR (type = 'trigger' AND name IN ('trg_screening_names_no_update',
-                                                  'trg_screening_names_no_replace',
-                                                  'trg_screening_names_open_hit_only',
-                                                  'trg_screenings_cleared_erases_name'))) = 5
-           AND
-           (SELECT COUNT(*) FROM sqlite_master
-             WHERE name IN ('trg_screenings_decided_erases_name',
-                            'trg_screenings_later_verdict_erases_name')) = 0 AS in_place`,
-      )
-      .get() as { in_place: number }
-  ).in_place;
-  if (screeningNamesInPlace !== 1) db.transaction(() => db.exec(SCREENING_NAMES_DDL)).immediate();
+  // The sealed names reference the screenings, and a clearance erases its hit's. No write lock
+  // when every object of the DDL is in place (`applyScreeningNamesSchema`).
+  applyScreeningNamesSchema(db);
 
   // Founding 5 applications. Additive and independent of formation: a row is a person who asked
   // to be considered, not a company. Nothing here mints an invite or waives a filing fee. It lives
