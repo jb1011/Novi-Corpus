@@ -1169,6 +1169,11 @@ describe("a company name's sealed copy", () => {
         `${create}\nCREATE VIEW IF NOT EXISTS v AS SELECT 1;\n${drop}`,
         // A name twice.
         `${create}\n${create}\n${drop}`,
+        // Today's DDL with one statement whose name is qualified, not in lower case, or not plain.
+        `${SCREENING_NAMES_DDL}\nDROP TRIGGER IF EXISTS main.trg_x;`,
+        `${SCREENING_NAMES_DDL}\nCREATE INDEX IF NOT EXISTS main.idx_x ON screening_names(key_id);`,
+        `${SCREENING_NAMES_DDL}\nDROP TRIGGER IF EXISTS TRG_X;`,
+        `${SCREENING_NAMES_DDL}\nDROP TRIGGER IF EXISTS trg$x;`,
       ];
       for (const ddl of unreadable) {
         expect(() => screeningNamesSchemaOf(ddl), ddl).toThrow(

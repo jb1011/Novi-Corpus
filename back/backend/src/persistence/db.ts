@@ -2154,6 +2154,10 @@ const POT_DECLARATIONS_DDL = `
  * `SCREENING_NAMES_DDL`, deletes a sealed name from that table; it changes no row of this one.
  *
  * The two foreign keys point into the table itself, at rows that can never go away.
+ *
+ * Once a database holds this table, an edit of this text changes nothing there
+ * (`CREATE TABLE IF NOT EXISTS`): a change of a column or of a CHECK then needs a step of
+ * `migrate` that rebuilds the table.
  */
 const SCREENINGS_DDL = `
   CREATE TABLE IF NOT EXISTS screenings (
@@ -2237,7 +2241,10 @@ const SCREENINGS_DDL = `
  *
  * A start reads this text for what to check (`screeningNamesSchemaOf`): every object is created
  * with `CREATE TABLE|TRIGGER|INDEX IF NOT EXISTS`, every earlier trigger dropped with
- * `DROP TRIGGER IF EXISTS`. A statement of another shape stops the start.
+ * `DROP TRIGGER IF EXISTS`. A CREATE or a DROP of another shape, a qualified name or a name not in
+ * lower case stops the start. A statement of another kind (an ALTER, an INSERT) is not read here,
+ * and would run only when a CREATE or a DROP is due: it belongs in a step of `migrate`, not in
+ * this text.
  */
 export const SCREENING_NAMES_DDL = `
   CREATE TABLE IF NOT EXISTS screening_names (
@@ -2285,16 +2292,18 @@ export interface DdlObject {
 
 /**
  * What `ddl` leaves in place and what it drops, read from its own statements: every
- * `CREATE TABLE|TRIGGER|INDEX IF NOT EXISTS <name>`, and every `DROP TRIGGER IF EXISTS <name>`.
- * A start checks the database against these lists, so the DDL is their only source. Nothing to
- * drop is allowed. Throws when the text holds a CREATE or a DROP of another shape, when it creates
- * nothing, or when a name comes twice: a DDL the start cannot read stops it, and is never skipped.
+ * `CREATE TABLE|TRIGGER|INDEX IF NOT EXISTS <name>`, and every `DROP TRIGGER IF EXISTS <name>`,
+ * each name plain (letters, digits and `_`, not qualified by a schema) and in lower case, as
+ * `sqlite_master` is compared with it. A start checks the database against these lists, so the
+ * DDL is their only source. Nothing to drop is allowed. Throws when the text holds a CREATE or a
+ * DROP of another shape, a qualified name or a name not in lower case, when it creates nothing, or
+ * when a name comes twice: a DDL the start cannot read stops it, and is never skipped.
  */
 export function screeningNamesSchemaOf(ddl: string): { kept: DdlObject[]; dropped: string[] } {
   const kept = [
-    ...ddl.matchAll(/\bCREATE\s+(TABLE|TRIGGER|INDEX)\s+IF\s+NOT\s+EXISTS\s+(\w+)/gi),
+    ...ddl.matchAll(/\bCREATE\s+(TABLE|TRIGGER|INDEX)\s+IF\s+NOT\s+EXISTS\s+(\w+)(?![\w$.])/gi),
   ].map((m) => ({ type: String(m[1]).toLowerCase() as DdlObject["type"], name: String(m[2]) }));
-  const dropped = [...ddl.matchAll(/\bDROP\s+TRIGGER\s+IF\s+EXISTS\s+(\w+)/gi)].map((m) =>
+  const dropped = [...ddl.matchAll(/\bDROP\s+TRIGGER\s+IF\s+EXISTS\s+(\w+)(?![\w$.])/gi)].map((m) =>
     String(m[1]),
   );
   const words = (word: string) => (ddl.match(new RegExp(`\\b${word}\\b`, "gi")) ?? []).length;
@@ -2303,10 +2312,11 @@ export function screeningNamesSchemaOf(ddl: string): { kept: DdlObject[]; droppe
     kept.length === 0 ||
     words("CREATE") !== kept.length ||
     words("DROP") !== dropped.length ||
-    new Set(names).size !== names.length
+    new Set(names).size !== names.length ||
+    names.some((name) => name !== name.toLowerCase())
   )
     throw new Error(
-      "the sealed names' DDL cannot be read: each CREATE must be CREATE TABLE, TRIGGER or INDEX IF NOT EXISTS <name>, each DROP a DROP TRIGGER IF EXISTS <name>, with at least one CREATE and no name twice",
+      "the sealed names' DDL cannot be read: each CREATE must be CREATE TABLE, TRIGGER or INDEX IF NOT EXISTS <name>, each DROP a DROP TRIGGER IF EXISTS <name>, each name plain and in lower case, with at least one CREATE and no name twice",
     );
   return { kept, dropped };
 }
