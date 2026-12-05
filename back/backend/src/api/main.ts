@@ -1173,7 +1173,7 @@ async function main() {
           companies,
           declarations: companyDeclarations,
           bodies: legalBodyOrders.repo,
-          pots: new SqliteLegalBodyPotRepository(db),
+          pots: legalBodyOrders.pots,
           deployment: legalBodyOrders.deployment,
           agentWallet: (agentId: bigint) => legalBodyChain.agentWallet(agentId),
         }
