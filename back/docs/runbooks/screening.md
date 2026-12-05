@@ -12,19 +12,22 @@ and after 30 days if nobody decided it. A confirmed hit keeps it. A later check 
 erases nothing. `screening:show` is the only reader.
 
 **What erased means.** The sealed copy is deleted from its table, no command can read it, and its
-bytes are overwritten with zeros in the database file. Two copies made before the erasure can
-still hold the sealed bytes for a time: the database's write-ahead log, until it is written over,
-and the replica's history, until the retention set for the replica on the box ends. Those bytes
-are sealed: they open only with the PII key they were sealed under. The same holds for the names
-an identity record erases (`guardian-identity.md`, section 5).
+bytes are overwritten with zeros in the database file when the write-ahead log is next written
+into it (a checkpoint). Until then, and in copies made before the erasure, the sealed bytes can
+remain for a time: the database file, until that checkpoint; the database's write-ahead log, until
+it is written over; an older copy that SQLite may have left in the unused space of a page when it
+moved rows, until that space is written over; and the replica's history, until the retention set
+for the replica on the box ends. Those bytes are sealed: they open only with the PII key they were
+sealed under. The same holds for the names an identity record erases (`guardian-identity.md`,
+section 5).
 
 A **hit** is a possible match: the provider found an entry close to the subject. A hit that no
 operator has decided **holds the account**: the doors refuse its next act until an operator
 clears or confirms it. The hits that hold are **the hold queue**.
 
-**The queue is answered within two working days.** One named person is on the queue each week
-(Martin until he names another). The customer is told "up to two working days" by the doors
-(section 2), so a hit left longer breaks that promise.
+**The queue is answered within two working days.** One named person, chosen by the company, is on
+the queue each week. The customer is told "up to two working days" by the doors (section 2), so a
+hit left longer breaks that promise.
 
 Every command below runs on the box, from the backend directory:
 

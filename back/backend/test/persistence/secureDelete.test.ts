@@ -2,8 +2,9 @@
  * What the database deletes is overwritten in its file.
  *
  * A row deleted, or a value set to NULL, leaves its bytes in the page it sat in unless SQLite
- * zeroes them. Every connection `openDatabase` opens has `secure_delete` on, so a sealed name the
- * product erases is gone from the database file once the write-ahead log is checkpointed into it.
+ * zeroes them. Every connection `openDatabase` opens has `secure_delete` on, so the bytes of a
+ * sealed name the product erases are overwritten with zeros in the database file once the
+ * write-ahead log is checkpointed into it.
  *
  * Over a real WAL database file in a fresh directory of the OS's temp folder. The sealed bytes
  * are made up: no key sealed them.
