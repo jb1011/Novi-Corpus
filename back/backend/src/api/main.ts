@@ -69,6 +69,7 @@ import type { CharterRecordDeps } from "../legalBody/charterRecord";
 import { expireStaleCustomerCompanies } from "../legalBody/customerCompany";
 import { expireEvidenceBytes } from "../legalBody/evidence";
 import type { GasSeedDeps } from "../legalBody/gasSeed";
+import { assertGrantSafetyWiring } from "../legalBody/grantSafety";
 import type { LegalBodyPotDeps } from "../legalBody/pot";
 import { potGateOff, startPotContractsGate } from "../legalBody/potOffer";
 import { potAddresses } from "../legalBody/safePot";
@@ -184,12 +185,15 @@ async function main() {
    * LEGAL_BODY_AGREEMENT_VERSION: the order doors and the formed door read its agreement, the
    * customer company doors its declaration, and the config answer the status of both. A name that
    * is not a selectable version, a pair no order can be placed on, a pair a production deployment
-   * cannot serve yet, or a pair whose contract facts have no legal-body factory to be proved
-   * against stops the boot before the database is opened.
+   * cannot serve yet, a pair whose steps before a grant is served for signature this production
+   * deployment cannot take (World ID set for production, the email provider's sender), or a pair
+   * whose contract facts have no legal-body factory to be proved against stops the boot before
+   * the database is opened.
    */
   const legalTexts = legalTextsOf(cfg.legalBodyAgreementVersion);
   assertSetUsable(legalTexts);
   assertProductionNeedsBuilt(legalTexts, legalBodyEnvironment(cfg), PRODUCTION_NEEDS_BUILT);
+  assertGrantSafetyWiring(legalTexts, legalBodyEnvironment(cfg), cfg);
   assertContractFactsProvable(legalTexts, cfg.legalBodyFactory);
   console.log(
     `[boot] legal texts: agreement ${legalTexts.agreement.text.version} (${legalTexts.agreement.text.status}), declaration ${legalTexts.declaration.version} (${legalTexts.declaration.status})`,
