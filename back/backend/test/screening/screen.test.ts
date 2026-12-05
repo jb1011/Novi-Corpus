@@ -1085,6 +1085,31 @@ describe("the day's count at the doors", () => {
     expect(fake.names.calls).toBe(60);
   });
 
+  test("a held account is answered its hold, not the day's count, and nothing is asked", async () => {
+    for (let i = 0; i < 49; i += 1) await ensureScreened(deps, T, [nameN(i)], "door");
+    fake.names.next = { verdict: "hit", matches: [{ id: "e1", score: 0.9 }] };
+    expect(await ensureScreened(deps, T, [nameN(49)], "door")).toMatchObject({ hits: 1 });
+    fake.names.next = "clear";
+    expect(fake.names.calls).toBe(50);
+    expect(deps.repo.listOpen().map((r) => r.screeningId)).toEqual([50]);
+    // Two names never asked: either would pass the day's count.
+    const fresh = [nameN(60), nameN(61)];
+    const doors = [
+      () => screenAtDoor(deps, "production", T, fresh),
+      () => withScreening(deps, T, () => assertScreeningClear(deps, "production", T, fresh)),
+    ];
+
+    for (const door of doors)
+      await expect(door()).rejects.toMatchObject({ code: "request_under_review", status: 409 });
+    confirm(50);
+    for (const door of doors)
+      await expect(door()).rejects.toMatchObject({ code: "request_not_served", status: 403 });
+
+    expect(fake.names.calls).toBe(50);
+    expect(deps.repo.list({ limit: 200 })).toHaveLength(51);
+    expect(opsLines().filter((l) => l.opslog === "screening_door_count_reached")).toEqual([]);
+  });
+
   test("the first refusal of an hour writes one CRITICAL line with the count and nothing of the account", async () => {
     for (let i = 0; i < 50; i += 1) await ensureScreened(deps, T, [nameN(i)], "door");
     for (let i = 0; i < 3; i += 1)
