@@ -273,6 +273,9 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // …a payee that is the pot itself, the token's contract or the AllowanceModule.
   pot_take_bad_payee:
     "A take cannot pay the pot itself, the token's own contract or the allowance feature's contract. Nothing was prepared.",
+  // `PUT /guardian-email`, for anything but one email address of at most 254 characters, by the
+  // rule the formation party's email passes. Never echoes what was sent.
+  guardian_email_not_valid: "This is not an email address.",
   // Not refusals: the two sentences a prepared take carries, how to send it and, when the agent's
   // key holds under the low fee-money mark, the warning.
   pot_take_how:

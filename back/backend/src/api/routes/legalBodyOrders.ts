@@ -205,8 +205,9 @@ export function bucketsByKey(
   };
 }
 
-/** The door's answer, or the 500 `internal_error` for anything it did not choose. */
-async function door<T>(name: string, run: () => T | Promise<T>): Promise<T> {
+/** The door's answer, or the 500 `internal_error` for anything it did not choose. The address's
+ *  doors (`guardianEmail.ts`) answer through it too. */
+export async function door<T>(name: string, run: () => T | Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (err) {

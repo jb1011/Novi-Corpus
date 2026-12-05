@@ -1460,6 +1460,51 @@ const EMAIL_DELIVERY_ORPHANS_DDL = `
 `;
 
 /**
+ * THE GUARDIAN'S RECORDED EMAIL ADDRESS (see `guardianEmailRepository.ts`): one address per
+ * Guardian, the Guardian being the tenant's wallet in lower case, recorded by the Guardian before
+ * a grant is served for signature. The notice of a grant goes to it; when it replaced another
+ * address, that previous address is told too until `previous_until`, so a change cannot silence
+ * the notice. Times are unix SECONDS.
+ *
+ * The version is 1 at the first recording and moves by one at each change, never back: the key of
+ * a notice carries it, and the outbox writes once per key, so a version used again could silence
+ * the notice to a new address. Hence the three triggers: a first row of a Guardian is version 1
+ * with no previous address, and a second row of the same Guardian (a REPLACE included, which never
+ * reaches its conflict resolution) is refused; a change keeps the Guardian and moves the version by
+ * exactly one; and a row is never deleted.
+ */
+const GUARDIAN_EMAILS_DDL = `
+  CREATE TABLE IF NOT EXISTS guardian_emails (
+    tenant_id      TEXT PRIMARY KEY,                   -- the Guardian Wallet, lower case
+    email          TEXT NOT NULL CHECK (length(email) BETWEEN 3 AND 254),
+    version        INTEGER NOT NULL CHECK (version >= 1),   -- 1 at the first recording, plus one at each change
+    recorded_at    INTEGER NOT NULL,                   -- unix seconds
+    previous_email TEXT,
+    previous_until INTEGER,                            -- unix seconds
+    CHECK ((previous_email IS NULL) = (previous_until IS NULL))
+  ) WITHOUT ROWID;
+
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_emails_first_recording
+  BEFORE INSERT ON guardian_emails FOR EACH ROW
+  WHEN NEW.version IS NOT 1 OR NEW.previous_email IS NOT NULL
+    OR EXISTS (SELECT 1 FROM guardian_emails WHERE tenant_id = NEW.tenant_id)
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_emails: a row is the first recording of a Guardian, version 1 with no previous address');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_emails_next_version
+  BEFORE UPDATE ON guardian_emails FOR EACH ROW
+  WHEN NEW.tenant_id IS NOT OLD.tenant_id OR NEW.version IS NOT OLD.version + 1
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_emails: a change keeps the Guardian and moves the version by one');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_emails_no_delete
+  BEFORE DELETE ON guardian_emails
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_emails: a recorded address is replaced, never deleted');
+  END;
+`;
+
+/**
  * THE PROVIDER SESSIONS of the automatic identity check: one row per session opened at the
  * provider (Stripe Identity), updated as it moves. Operational state, not the record: a session
  * points at its `started` row and, once closed, at its completion row of
@@ -2551,6 +2596,8 @@ export function migrate(db: Database.Database): void {
     ${EMAIL_OUTBOX_DDL}
     -- The delivery events that arrived before their email's row was sent.
     ${EMAIL_DELIVERY_ORPHANS_DDL}
+    -- The Guardian's recorded email address, where the notice of a grant goes.
+    ${GUARDIAN_EMAILS_DDL}
 
     -- Anchor cycles: one row PER MANIFEST VERSION. Deliberately NOT keyed like bridge_legs
     -- (entity, step) — a bridge has exactly one of each leg, whereas an entity accumulates

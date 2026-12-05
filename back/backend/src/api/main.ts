@@ -70,6 +70,7 @@ import { expireStaleCustomerCompanies } from "../legalBody/customerCompany";
 import { expireEvidenceBytes } from "../legalBody/evidence";
 import type { GasSeedDeps } from "../legalBody/gasSeed";
 import { assertGrantSafetyWiring } from "../legalBody/grantSafety";
+import type { GuardianEmailDeps } from "../legalBody/guardianEmail";
 import type { LegalBodyPotDeps } from "../legalBody/pot";
 import { potGateOff, startPotContractsGate } from "../legalBody/potOffer";
 import { potAddresses } from "../legalBody/safePot";
@@ -119,6 +120,7 @@ import { SqliteEntityRepository } from "../persistence/entityRepository";
 import { SqliteFormationPartyRepository } from "../persistence/formationPartyRepository";
 import { SqliteFormationPaymentRepository } from "../persistence/formationPaymentRepository";
 import { SqliteFormationRepository } from "../persistence/formationRepository";
+import { SqliteGuardianEmailRepository } from "../persistence/guardianEmailRepository";
 import { SqliteLegalBodyAdoptionRepository } from "../persistence/legalBodyAdoptionRepository";
 import { SqliteLegalBodyPotRepository } from "../persistence/legalBodyPotRepository";
 import { SqliteLegalBodyRepository } from "../persistence/legalBodyRepository";
@@ -894,6 +896,15 @@ async function main() {
         }
       : undefined;
 
+  /**
+   * THE GUARDIAN'S RECORDED EMAIL ADDRESS, wherever the order doors are: the record, over the same
+   * db handle, and the formation parties, whose address a formed company's Guardian is offered to
+   * confirm. Its two doors are mounted beside the order doors, over their deps.
+   */
+  const legalBodyGuardianEmail: GuardianEmailDeps | undefined = legalBodyOrders
+    ? { emails: new SqliteGuardianEmailRepository(db), parties: formationParties }
+    : undefined;
+
   // Whether a company stands behind an open legal body created on this chain by `factory`, and by
   // no other: read for a sandbox company's abandon only. A missing store keeps every company, as
   // `hasOpenLegalBody` below does.
@@ -1493,6 +1504,8 @@ async function main() {
     // The company's pot: its two doors beside the order doors, answering once its contracts are
     // verified.
     legalBodyPot,
+    // The Guardian's recorded email address: its two doors beside the order doors.
+    legalBodyGuardianEmail,
     // The Charter in the public record, where the statement is: read by the two lookups and the
     // Charter's text route.
     legalBodyCharter,

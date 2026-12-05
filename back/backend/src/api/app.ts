@@ -14,6 +14,7 @@ import type { CharterRecordDeps } from "../legalBody/charterRecord";
 import type { CustomerCompanyDeps } from "../legalBody/customerCompany";
 import type { EvidenceDeps } from "../legalBody/evidence";
 import type { GasSeedDeps } from "../legalBody/gasSeed";
+import type { GuardianEmailDeps } from "../legalBody/guardianEmail";
 import { DEFAULT_LINK_TTL_SECONDS, MAX_SERVED_LINK_TTL_SECONDS } from "../legalBody/link";
 import { MIN_SERVED_LINK_TTL_SECONDS } from "../legalBody/linkDoor";
 import type { LegalBodyOrderDeps } from "../legalBody/orders";
@@ -38,6 +39,7 @@ import { mountEnsGatewayRoutes } from "./routes/ensGateway";
 import { type ExternalRecordDeps, mountExternalRecordRoutes } from "./routes/externalRecord";
 import { mountFormationRulesRoutes } from "./routes/formationRules";
 import { mountFoundingRoutes } from "./routes/founding";
+import { mountGuardianEmailRoutes } from "./routes/guardianEmail";
 import { mountIdentityCheckRoutes } from "./routes/identityCheck";
 import { mountJobRoutes } from "./routes/jobs";
 import { mountLegalBodyRoutes } from "./routes/legalBodies";
@@ -144,6 +146,13 @@ export interface ApiDeps extends EntityViewDeps {
    * `prepare_pot_take`) run over the same object, under the same flag.
    */
   legalBodyPot?: LegalBodyPotDeps;
+  /**
+   * The Guardian's recorded email address, where the notice sent before a grant is served for
+   * signature goes, and the parties a formed company's address is proposed from. Its two doors
+   * (`GET` and `PUT /guardian-email`) are mounted beside the order doors, over their deps, and only
+   * with them, under a session protection of their own. Absent, both are a 404.
+   */
+  legalBodyGuardianEmail?: GuardianEmailDeps;
   webOrigin: string;
   nonceStore: import("../auth/nonceStore").NonceStore;
   /**
@@ -809,6 +818,12 @@ export function buildApiApp(deps: ApiDeps) {
       deps.legalBodyTreasury,
       deps.legalBodyPot,
     );
+    // The Guardian's recorded email address: its protection and its two doors together, beside
+    // the order doors and over their deps.
+    if (deps.legalBodyGuardianEmail) {
+      protect("/guardian-email");
+      mountGuardianEmailRoutes(app, deps.legalBodyOrders, deps.legalBodyGuardianEmail);
+    }
   }
   // After the `/companies/*` requireAuth line above, so both document routes inherit auth.
   mountDocumentRoutes(app, deps);

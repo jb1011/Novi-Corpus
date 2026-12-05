@@ -42,9 +42,11 @@ const ANSWERING_MODULES = [
   "legalBody/treasury.ts",
   "legalBody/pot.ts",
   "legalBody/draftTextRefusal.ts",
+  "legalBody/guardianEmail.ts",
   "formation/company.ts",
   "workflow/formationPayment.ts",
   "api/routes/legalBodyOrders.ts",
+  "api/routes/guardianEmail.ts",
   "mcp/server.ts",
 ];
 
@@ -139,6 +141,7 @@ const NAMED_CODES = [
   "pot_take_bad_payee",
   "pot_take_grant_not_in_force",
   "pot_take_grant_allows_no_spending",
+  "guardian_email_not_valid",
 ];
 
 const CODE = "([a-z][a-z0-9_]*)";
