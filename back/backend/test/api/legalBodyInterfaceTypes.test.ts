@@ -44,6 +44,7 @@ import type { Standing } from "../../src/legalBody/standing";
 import type { TransparencyLegalBody } from "../../src/legalBody/statements";
 import type { CheckReasonCode } from "../../src/persistence/companyCheckRepository";
 import type {
+  AbandonReason,
   BindingState,
   BrokenReason,
   LapseReason,
@@ -90,6 +91,12 @@ const LAPSE_REASONS: Record<LapseReason, true> = {
   foreign_body: true,
   owner_changed: true,
   refused_before_send: true,
+};
+
+const ABANDON_REASONS: Record<AbandonReason, true> = {
+  tenant_request: true,
+  expired: true,
+  guardian_notice_link: true,
 };
 
 const BROKEN_REASONS: Record<BrokenReason, true> = {
@@ -144,6 +151,7 @@ const ORDER_VIEW_KEYS: Record<keyof LegalBodyOrderView, true> = {
   pointerSeenAt: true,
   createdAt: true,
   lapseReason: true,
+  abandonReason: true,
   brokenReason: true,
   revoked: true,
   supersededBy: true,
@@ -331,6 +339,7 @@ describe("each union the interface copies has exactly this backend's members", (
     ["CHECK_REASON_CODES", CHECK_REASON_CODES],
     ["BINDING_STATES", BINDING_STATES],
     ["LAPSE_REASONS", LAPSE_REASONS],
+    ["ABANDON_REASONS", ABANDON_REASONS],
     ["BROKEN_REASONS", BROKEN_REASONS],
     ["STANDINGS", STANDINGS],
     ["FILING_STATUSES", FILING_STATUSES],

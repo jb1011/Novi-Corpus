@@ -16,6 +16,7 @@ import type { FormationRequestRecord } from "../persistence/formationRepository"
 import type { LegalBodyAdoptionRepository } from "../persistence/legalBodyAdoptionRepository";
 import type { LegalBodyPotRepository } from "../persistence/legalBodyPotRepository";
 import type {
+  AbandonReason,
   BindingState,
   BrokenReason,
   Deployment,
@@ -162,6 +163,12 @@ export interface OrderViewFacts {
   /** Why the reservation was closed without a body, for a `lapsed` order; null otherwise. */
   lapseReason: LapseReason | null;
   /**
+   * Why the draft was abandoned, for an `abandoned` order: its tenant's own abandon, the
+   * housekeeping of a draft past its 24 hours, or the link in the notice to the Guardian's recorded
+   * email address. Null otherwise, and null for a stored reason this version does not know.
+   */
+  abandonReason: AbandonReason | null;
+  /**
    * The reason of the latest break, for a body that is broken, or that was superseded after a
    * break; null otherwise, and null for a stored reason this version does not know.
    */
@@ -194,14 +201,14 @@ export interface OrderViewFacts {
 const POT_STATES: ReadonlySet<BindingState> = new Set(["linked", "broken", "superseded"]);
 
 /**
- * The facts of `row`, read by state: the lapse only for `lapsed`, the latest break for `broken`
- * and `superseded` (a superseded body that never broke has no break to read), the superseding
- * order only for `superseded`, the pot's latest note only for `linked`, `broken` and `superseded`
- * (`POT_STATES`) and only where the deps hold the notes; the revocation, the declaration and the
- * adoption always, and the company only when there is no declaration (only a customer's own
- * company has one). So at most three reads of the event log, one of the pot's notes, one of the
- * declarations, one of the adoptions and one of the companies per row, and a declared company's row
- * reads no company at all, which keeps a tenant's list cheap.
+ * The facts of `row`, read by state: the lapse only for `lapsed`, the abandon only for
+ * `abandoned`, the latest break for `broken` and `superseded` (a superseded body that never broke
+ * has no break to read), the superseding order only for `superseded`, the pot's latest note only
+ * for `linked`, `broken` and `superseded` (`POT_STATES`) and only where the deps hold the notes;
+ * the revocation, the declaration and the adoption always, and the company only when there is no
+ * declaration (only a customer's own company has one). So at most three reads of the event log,
+ * one of the pot's notes, one of the declarations, one of the adoptions and one of the companies
+ * per row, and a declared company's row reads no company at all, which keeps a tenant's list cheap.
  */
 export function orderViewFacts(
   deps: {
@@ -221,6 +228,7 @@ export function orderViewFacts(
     state === "broken" || state === "superseded" ? deps.repo.brokenDetail(id) : null;
   return {
     lapseReason: state === "lapsed" ? deps.repo.lapseReason(id) : null,
+    abandonReason: state === "abandoned" ? deps.repo.abandonReason(id) : null,
     brokenReason: lastBreak?.reason ?? null,
     revoked: deps.repo.isRevoked(id),
     supersededBy: state === "superseded" ? deps.repo.supersededBy(id) : null,
@@ -301,6 +309,7 @@ export function toOrderView(row: LegalBodyRecord, facts: OrderViewFacts): LegalB
     // Named one by one, not spread, so the view holds exactly these fields whatever object the
     // facts come in.
     lapseReason: facts.lapseReason,
+    abandonReason: facts.abandonReason,
     brokenReason: facts.brokenReason,
     revoked: facts.revoked,
     supersededBy: facts.supersededBy,
@@ -559,7 +568,7 @@ export async function abandonOrder(
 export function abandonDraft(
   deps: Pick<LegalBodyOrderDeps, "repo" | "deployment" | "transaction">,
   row: LegalBodyRecord,
-  by: { reason: string; actor: LegalBodyActor },
+  by: { reason: AbandonReason; actor: LegalBodyActor },
   alsoWrite?: () => void,
 ): LegalBodyRecord | undefined {
   assertThisDeployment(deps, row);

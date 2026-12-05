@@ -6,7 +6,11 @@ import type {
   GrantNoticeLinkKind,
   GrantNoticeLinkRepository,
 } from "../persistence/grantNoticeLinkRepository";
-import { type LegalBodyRecord, isDraftExpired } from "../persistence/legalBodyRepository";
+import {
+  type AbandonReason,
+  type LegalBodyRecord,
+  isDraftExpired,
+} from "../persistence/legalBodyRepository";
 import { agreementCompanyName, readVerifiedAgreement } from "./agreement";
 import type { Grant } from "./grant";
 import { type StoredGrant, readOrderLineage } from "./orderGrant";
@@ -106,7 +110,7 @@ export interface GrantNoticeLinkDeps {
 }
 
 /** The reason a draft abandoned by the link's cancel is recorded with. */
-export const GRANT_NOTICE_CANCEL_REASON = "guardian_notice_link";
+export const GRANT_NOTICE_CANCEL_REASON = "guardian_notice_link" satisfies AbandonReason;
 
 /** A token as `mint` makes it: 32 bytes in base64url, no padding. */
 const TOKEN_FORM = /^[A-Za-z0-9_-]{43}$/;

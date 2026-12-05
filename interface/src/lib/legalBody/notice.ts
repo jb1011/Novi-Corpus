@@ -45,6 +45,8 @@ export function noticeSentence(
       return { title: N.replaced.title, body: N.replaced.body + newerOrder(n.by), wayOut: "new_order" };
     case "abandoned":
       return { ...N.abandoned, wayOut: "new_order" };
+    case "cancelled_from_link":
+      return { ...N.cancelled_from_link, wayOut: "new_order" };
     case "order_revoked":
       return { ...N.order_revoked, wayOut: "new_order" };
     case "other_deployment":

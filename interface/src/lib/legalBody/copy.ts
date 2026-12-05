@@ -239,6 +239,12 @@ export const LEGAL_BODY_COPY = {
       title: "This order was abandoned",
       body: "It can no longer move.",
     },
+    /** An order abandoned from the link in the notice to the Guardian's recorded email address. */
+    cancelled_from_link: {
+      title:
+        "This order was cancelled from the link in the notice sent to your email address. Nothing was created.",
+      body: "It can no longer move.",
+    },
     order_revoked: {
       title: "This order was revoked",
       body: "A Novi Corpus operator revoked it, and a revocation is never undone.",

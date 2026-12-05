@@ -1216,6 +1216,11 @@ export const LAPSE_REASONS = [
 ] as const;
 export type LapseReason = (typeof LAPSE_REASONS)[number];
 
+/** Why a draft was abandoned: its tenant's own abandon, the housekeeping of a draft past its 24
+ *  hours, or the link in the notice to the Guardian's recorded email address. */
+export const ABANDON_REASONS = ["tenant_request", "expired", "guardian_notice_link"] as const;
+export type AbandonReason = (typeof ABANDON_REASONS)[number];
+
 /** Why a linked body broke: the binding check records the first three, one per status of the
  *  body; `replaced` means a newer body of the same identity was linked, named by `replacedBy`. */
 export const BROKEN_REASONS = ["not_linked", "winding_down", "dissolved", "replaced"] as const;
@@ -1373,6 +1378,9 @@ export type LegalBodyOrderView = {
   createdAt: string;
   /** Why the reservation closed without a body, for a `lapsed` order; null otherwise. */
   lapseReason: LapseReason | null;
+  /** Why the draft was abandoned, for an `abandoned` order; null otherwise, and null for a reason
+   *  this backend does not know. Absent from a backend before it: read as none. */
+  abandonReason?: AbandonReason | null;
   /** The reason of the latest break, for a body that is broken or was superseded after a break;
    *  the state decides what a screen does. Null otherwise. */
   brokenReason: BrokenReason | null;
@@ -1411,6 +1419,7 @@ export const LEGAL_BODY_ORDER_VIEW_KEYS = [
   "pointerSeenAt",
   "createdAt",
   "lapseReason",
+  "abandonReason",
   "brokenReason",
   "revoked",
   "supersededBy",

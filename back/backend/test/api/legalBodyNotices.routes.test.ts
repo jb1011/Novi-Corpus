@@ -236,6 +236,8 @@ describe("the three doors, without a session", () => {
 
     const order = await answerOf(await call(app, "GET", orderPath(row.legalBodyId), session));
     expect(order.body.state).toBe("abandoned");
+    // The Guardian's own view says why: cancelled from the link, not by their own abandon.
+    expect(order.body.abandonReason).toBe("guardian_notice_link");
     for (const [path, body] of [
       [`${orderPath(row.legalBodyId)}/link-message`, { agentId: "42" }],
       [`${orderPath(row.legalBodyId)}/adoption-message`, undefined],
