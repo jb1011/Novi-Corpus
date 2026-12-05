@@ -386,17 +386,19 @@ operator's terminal only.
 | `screening_run` | info | `kind`, `screened`, `hits`, `errors`, `operator`, `operatorOsUser`; or `kind`, `failed: true`, `operator`, `operatorOsUser` | An operator ran `screening:run --yes`: who checked by hand, and what came of it. Written by the command on the operator's terminal, not in the server's journal. Nothing to do. `failed: true`: a write failed during the run and some verdicts may be written: the command's error, printed after the line, says why; fix it and run it again. |
 | `identity_screen_not_recorded` | warn | `sessionId` | An identity check completed, but the row recording its screen was not written (the database refused the write). The check stands, and the identity record holds the screen's result. Nothing to do; several in a row mean the database is in trouble. |
 | `screening_name_not_kept` | warn | `screeningId`, `kind`, `moment` | A company name's hit was written and holds, but its name could not be sealed. `screening:show` prints `sealedName: "none"`: follow section 4, step 2, second case. Several in a row: check the PII key's settings (section 7). |
-| `screening_names_expired` | info | `count` | The hourly run erased that many sealed names older than 30 days. Each belonged to a hit nobody decided in that time (a cleared hit's copy that was still there is counted too): run `screening:list --open` and decide what is there. |
+| `screening_names_expired` | info | `count` | The hourly run erased that many sealed names. Each was either the copy of a hit nobody decided in 30 days, or a cleared hit's copy, of any age, that its clearance did not erase. For the first kind: run `screening:list --open` and decide what is there. |
 | `screening_names_not_expired` | warn | (none) | The hourly run could not erase the sealed names older than 30 days; it tries again at the next run, and `screening:show` never prints an undecided hit's copy that old. Several in a row: check that the database answers (`screening:list` reads it) and that its disk is not full (`df -h "$DATA_DIR"`). |
 | `formation_waits_review` | warn | `companyId` | A paid formed company's filing waits because its account has an open hold. Nothing was sent to the formation provider. Decide the account's open hits (`screening:list --open`): once every one is cleared, the filing goes on by itself. After a confirmation it keeps waiting (section 5 says what to do with the payment). |
 
 **The account behind `screening_door_count_reached`.** Count each account's door verdicts of the
-last 24 hours, on the box:
+last 24 hours, on the box (a testnet box writes `'sandbox'`: put it in place of `'production'`):
 
 ```bash
-sqlite3 -readonly "$DATA_DIR/legalbody.db" "SELECT tenant_id, COUNT(*) AS asked FROM screenings
-  WHERE act = 'screened' AND moment = 'door' AND at > (strftime('%s','now') - 86400) * 1000
-  GROUP BY tenant_id ORDER BY asked DESC LIMIT 5;"
+sqlite3 -readonly -cmd ".timeout 5000" "$DATA_DIR/legalbody.db" \
+  "SELECT tenant_id, COUNT(*) AS asked FROM screenings
+    WHERE act = 'screened' AND moment = 'door' AND environment = 'production'
+      AND at > (strftime('%s','now') - 86400) * 1000
+    GROUP BY tenant_id ORDER BY asked DESC LIMIT 5;"
 ```
 
 The accounts at or near 50 are the ones refused. `screening:list --tenant <tenantId>` then shows
