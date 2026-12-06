@@ -621,7 +621,11 @@ export function buildApiApp(deps: ApiDeps) {
         // The pilot's cases, read by a page that may sit on another origin: test data that is
         // public on purpose, read only, with no credential.
         c.req.path === "/pilot/cases" ||
-        c.req.path.startsWith("/pilot/cases/")
+        c.req.path.startsWith("/pilot/cases/") ||
+        // The link in a notice to the Guardian's recorded email address: its three doors take no
+        // session and no cookie, only the token in the body, so any origin may ask, as for the
+        // lookups, and the page works from whatever host the website is served on.
+        c.req.path.startsWith("/legal-body-notices/")
           ? "*"
           : deps.webOrigin,
       allowHeaders: ["authorization", "content-type"],

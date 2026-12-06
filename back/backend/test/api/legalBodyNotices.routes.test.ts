@@ -375,6 +375,39 @@ describe("the budget, by caller address", () => {
   });
 });
 
+describe("any origin may ask", () => {
+  test("a preflight and a POST to the read door from another origin each answer access-control-allow-origin *; a signed-in door still answers the web origin", async () => {
+    const app = makeApp();
+    const t = token(draft());
+    const origin = "https://elsewhere.example";
+    const preflight = await app.request(READ, {
+      method: "OPTIONS",
+      headers: {
+        Origin: origin,
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "content-type",
+      },
+    });
+    expect(preflight.headers.get("access-control-allow-origin")).toBe("*");
+    const res = await app.request(READ, {
+      method: "POST",
+      headers: { Origin: origin, "content-type": "application/json" },
+      body: JSON.stringify({ token: t }),
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("access-control-allow-origin")).toBe("*");
+    for (const method of ["GET", "OPTIONS"]) {
+      const signedIn = await app.request("/legal-body-orders", {
+        method,
+        headers: { Origin: origin, "Access-Control-Request-Method": "GET" },
+      });
+      expect(signedIn.headers.get("access-control-allow-origin"), method).toBe(
+        "https://www.example.com",
+      );
+    }
+  });
+});
+
 describe("where the doors are not wired", () => {
   test("the three are a 404 of the app, and no link is read", async () => {
     const app = makeApp({ notices: false });
