@@ -1025,7 +1025,9 @@ describe("the notice before a grant is served for signature", () => {
     expect(notice).toContain("transaction: <T>(fn: () => T) => legalBodies.transaction(fn),");
     expect(main).toContain("onSandbox: cfg.legalBodyGrantSafetyOnSandbox ?? false,");
     // The address's own doors write the record the doors read.
-    expect(main).toContain("{ emails: guardianEmails, parties: formationParties }");
+    expect(main).toContain(
+      "    ? {\n        emails: guardianEmails,\n        parties: formationParties,\n",
+    );
     expect(main.match(/new SqliteGuardianEmailRepository\(/g)).toHaveLength(1);
   });
 });

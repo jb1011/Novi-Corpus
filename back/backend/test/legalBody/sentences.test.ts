@@ -145,6 +145,7 @@ const NAMED_CODES = [
   "pot_take_grant_not_in_force",
   "pot_take_grant_allows_no_spending",
   "guardian_email_not_valid",
+  "guardian_email_too_many_changes",
   "guardian_email_missing",
   "grant_notice_pending",
   "grant_notice_failed",

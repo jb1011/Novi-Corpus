@@ -930,10 +930,15 @@ async function main() {
    * THE GUARDIAN'S RECORDED EMAIL ADDRESS, wherever the order doors are: the record the adoption
    * doors read (`guardianEmails` above), and the formation parties, whose address a formed
    * company's Guardian is offered to confirm. Its two doors are mounted beside the order doors,
-   * over their deps.
+   * over their deps; a change of the address also spends a budget of its own.
    */
   const legalBodyGuardianEmail: GuardianEmailDeps | undefined = legalBodyOrders
-    ? { emails: guardianEmails, parties: formationParties }
+    ? {
+        emails: guardianEmails,
+        parties: formationParties,
+        // three changes in a burst, one more every hour, per Guardian
+        changeBucket: bucketsByKey(3, 1 / 3600),
+      }
     : undefined;
 
   /**

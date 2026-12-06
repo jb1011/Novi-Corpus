@@ -5,17 +5,22 @@
  * the recording takes the doors' tokens before the address is read. An address is held to the rule
  * the formation party's email passes, trimmed and at most 254 characters, else 400
  * `guardian_email_not_valid`. `proposed` offers a formed company's party address while none is
- * recorded, for the tenant's own order only; it is never recorded by the read. No ops line holds an
- * address.
+ * recorded, for the tenant's own order only; it is never recorded by the read. A change of the
+ * address spends a budget of its own, per Guardian, else 429 `guardian_email_too_many_changes`. No
+ * ops line holds an address.
  *
  * The database is real (in memory) and the chain is never called. Every name, company and address
  * is an invention, and every key is one of anvil's published test accounts.
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type Database from "better-sqlite3";
 import type { Address } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
+import { bucketsByKey } from "../../src/api/routes/legalBodyOrders";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
+import type { GuardianEmailDeps } from "../../src/legalBody/guardianEmail";
 import type { LegalBodyOrderDeps } from "../../src/legalBody/orders";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
@@ -108,11 +113,17 @@ function opsLines(event: string): OpsLine[] {
 
 /**
  * The API over this test's database: the order doors (with `orders` over their defaults, on the
- * test's clock) and, unless `guardianEmail` is false, the address's deps beside them. Without
- * `withOrders`, neither is wired.
+ * test's clock) and, unless `guardianEmail` is false, the address's deps beside them, their budget
+ * of changes the one main.ts wires unless `changeBucket` is given. Without `withOrders`, neither is
+ * wired.
  */
 function makeApp(
-  o: { orders?: Partial<LegalBodyOrderDeps>; guardianEmail?: boolean; withOrders?: boolean } = {},
+  o: {
+    orders?: Partial<LegalBodyOrderDeps>;
+    guardianEmail?: boolean;
+    withOrders?: boolean;
+    changeBucket?: GuardianEmailDeps["changeBucket"];
+  } = {},
 ) {
   const requests = new SqliteFormationRepository(db);
   const deps: Partial<ApiDeps> = {
@@ -130,7 +141,10 @@ function makeApp(
     },
     legalBodyOrders:
       o.withOrders === false ? undefined : legalBodyOrderDeps(s, { now: () => clock, ...o.orders }),
-    legalBodyGuardianEmail: o.guardianEmail === false ? undefined : { emails, parties },
+    legalBodyGuardianEmail:
+      o.guardianEmail === false
+        ? undefined
+        : { emails, parties, changeBucket: o.changeBucket ?? bucketsByKey(3, 1 / 3600) },
     apiKeys: new SqliteApiKeyStore(db),
     passkeys: new SqlitePasskeyStore(db),
     jobs: new SqliteJobRepository(db),
@@ -408,6 +422,106 @@ describe("PUT /guardian-email", () => {
     const noBudget = makeApp({ orders: { doorBudget: empty } });
     expect(await record(noBudget, { email: FIRST })).toMatchObject(refused(429, "rate_limited"));
     expect(rows()).toEqual([]);
+  });
+});
+
+describe("the budget of changes of the address", () => {
+  const address = (n: number) => `guardian.change${n}@example.test`;
+
+  test("three changes pass and the fourth is 429 guardian_email_too_many_changes, with its sentence, and nothing is written", async () => {
+    const app = makeApp();
+    expect((await record(app, { email: FIRST })).status).toBe(200);
+    for (const n of [1, 2, 3]) {
+      const changed = await record(app, { email: address(n) });
+      expect(changed.status, address(n)).toBe(200);
+      expect(changed.body.email).toBe(address(n));
+    }
+    const before = rows();
+    const refusedChange = await record(app, { email: address(4) });
+    expect(refusedChange).toEqual({
+      ...refused(429, "guardian_email_too_many_changes"),
+      text: refusedChange.text,
+    });
+    expect(refusedChange.body.error.message).toBe(
+      "The address for your notices was changed several times in a short while: try again in an hour.",
+    );
+    expect(refusedChange.text).not.toContain("example.test");
+    expect(rows()).toEqual(before);
+    expect(emails.find(owner.address)).toMatchObject({ email: address(3), version: 4 });
+    expect(opsLines("guardian_email_recorded")).toHaveLength(4);
+    // The same address again still answers as the record stands.
+    expect((await record(app, { email: address(3) })).status).toBe(200);
+  });
+
+  test("a first recording and the same address again spend nothing; a change spends one token, by the wallet in lower case", async () => {
+    const asked: string[] = [];
+    const app = makeApp({
+      changeBucket: (key) => {
+        asked.push(key);
+        return { take: () => true };
+      },
+    });
+    await record(app, { email: FIRST });
+    for (let i = 0; i < 5; i += 1) await record(app, { email: ` ${FIRST} ` });
+    expect(asked).toEqual([]);
+    await record(app, { email: SECOND });
+    expect(asked).toEqual([owner.address.toLowerCase()]);
+    // With the budget main.ts wires: the first recording and the same address again, as often as
+    // asked, leave the three changes whole.
+    const wired = makeApp();
+    await record(wired, { email: FIRST }, stranger);
+    for (let i = 0; i < 5; i += 1)
+      expect((await record(wired, { email: FIRST }, stranger)).status).toBe(200);
+    for (const n of [1, 2, 3])
+      expect((await record(wired, { email: address(n) }, stranger)).status).toBe(200);
+  });
+
+  test("an empty bucket of changes refuses only a change: a first recording, the same address again and an address not valid answer as without it", async () => {
+    let asked = 0;
+    const app = makeApp({
+      changeBucket: () => ({
+        take: () => {
+          asked += 1;
+          return false;
+        },
+      }),
+    });
+    expect(await record(app, { email: "not an address" })).toMatchObject(
+      refused(400, "guardian_email_not_valid"),
+    );
+    expect((await record(app, { email: FIRST })).status).toBe(200);
+    expect((await record(app, { email: FIRST })).status).toBe(200);
+    expect(asked).toBe(0);
+    expect(await record(app, { email: SECOND })).toMatchObject(
+      refused(429, "guardian_email_too_many_changes"),
+    );
+    expect(asked).toBe(1);
+    expect(emails.find(owner.address)).toMatchObject({ email: FIRST, version: 1 });
+  });
+
+  test("each Guardian has a bucket of its own", async () => {
+    const app = makeApp();
+    await record(app, { email: FIRST });
+    for (const n of [1, 2, 3]) await record(app, { email: address(n) });
+    expect(await record(app, { email: address(4) })).toMatchObject(
+      refused(429, "guardian_email_too_many_changes"),
+    );
+    await record(app, { email: SECOND }, stranger);
+    for (const n of [1, 2, 3])
+      expect((await record(app, { email: address(n) }, stranger)).status).toBe(200);
+    expect(await record(app, { email: address(4) }, stranger)).toMatchObject(
+      refused(429, "guardian_email_too_many_changes"),
+    );
+  });
+
+  test("main.ts wires the budget of changes beside the record: three in a burst, one more every hour", () => {
+    const main = readFileSync(
+      join(import.meta.dirname, "..", "..", "src", "api", "main.ts"),
+      "utf8",
+    );
+    expect(main).toContain(
+      "        // three changes in a burst, one more every hour, per Guardian\n        changeBucket: bucketsByKey(3, 1 / 3600),\n",
+    );
   });
 });
 

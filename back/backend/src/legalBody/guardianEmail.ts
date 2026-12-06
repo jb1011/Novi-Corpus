@@ -27,18 +27,23 @@ import { refusal } from "./sentences";
  *    another record. An order that is not the tenant's reads as an unknown one: nothing is proposed;
  *  - `recordGuardianEmail` (`PUT /guardian-email` with `{ email }`): a real human, the doors'
  *    tokens, then the address, else 400 `guardian_email_not_valid`. The same address again writes
- *    nothing and answers as the record stands.
+ *    nothing and answers as the record stands. A change of the address also spends a budget of its
+ *    own, per Guardian, else 429 `guardian_email_too_many_changes`: each change can send the next
+ *    notice to two addresses the caller chose.
  *
  * Both doors start with the real-human check. The address is the Guardian's own entry; it is shown
  * to the signed-in Guardian and is not confirmed by a code. No ops line holds an address: a write
  * is one line, `guardian_email_recorded`, with the version and the tenant's first ten characters.
  */
 
-/** The address's deps beside the order doors': the record, and the parties a formed company's
- *  address is proposed from. */
+/** The address's deps beside the order doors': the record, the parties a formed company's
+ *  address is proposed from, and the budget of changes. */
 export interface GuardianEmailDeps {
   emails: GuardianEmailRepository;
   parties: Pick<FormationPartyRepository, "findByCompanyId">;
+  /** The bucket of changes of the address of one Guardian, by the tenant's wallet in lower case:
+   *  a change takes one token; a first recording and the same address again take none. */
+  changeBucket: (tenantId: string) => { take(): boolean };
 }
 
 /** What `GET /guardian-email` answers. Times are unix seconds. */
@@ -138,8 +143,10 @@ export function readGuardianEmail(
 /**
  * `PUT /guardian-email` with `{ email }`, in this order: a real human (a verified credential, never
  * a waiver); the doors' tokens; the address by `guardianEmailOf`, else 400
- * `guardian_email_not_valid`. Then the record (`GuardianEmailRepository.record`): the same address
- * again writes nothing; any other is a change, and the address it replaces is told for seven days.
+ * `guardian_email_not_valid`; for a change of an address already recorded, a token of the
+ * Guardian's bucket of changes, else 429 `guardian_email_too_many_changes` with nothing written.
+ * Then the record (`GuardianEmailRepository.record`): the same address again writes nothing; any
+ * other is a change, and the address it replaces is told for seven days.
  */
 export function recordGuardianEmail(
   orders: LegalBodyOrderDeps,
@@ -155,6 +162,16 @@ export function recordGuardianEmail(
       : undefined;
   const email = guardianEmailOf(given);
   if (email === undefined) throw refusal("guardian_email_not_valid", 400);
+  // A change of the address (not a first recording, not the same address again) spends the
+  // Guardian's own budget: each one can send the next notice to two addresses of the caller's
+  // choosing.
+  const recorded = deps.emails.find(tenantId);
+  if (
+    recorded !== undefined &&
+    recorded.email !== email &&
+    !deps.changeBucket(tenantId.toLowerCase()).take()
+  )
+    throw refusal("guardian_email_too_many_changes", 429);
   const at = nowSeconds(orders);
   const { row, written } = deps.emails.record(tenantId, email, at);
   if (written)

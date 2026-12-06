@@ -276,6 +276,11 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // `PUT /guardian-email`, for anything but one email address of at most 254 characters, by the
   // rule the formation party's email passes. Never echoes what was sent.
   guardian_email_not_valid: "This is not an email address.",
+  // `PUT /guardian-email`, for a change of the address (not a first recording, not the same address
+  // again) once the Guardian's own budget of changes is spent: three in a burst, one more every
+  // hour. Nothing is written.
+  guardian_email_too_many_changes:
+    "The address for your notices was changed several times in a short while: try again in an hour.",
   // The two adoption doors, where the notice to the Guardian's recorded email address is required
   // before a grant is served for signature (`grantSafetyDoors.ts`): no address is recorded…
   guardian_email_missing: "Record the email address for your notices before this step.",
