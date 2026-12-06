@@ -386,9 +386,11 @@ function adoptableDraft(
  * end: from the first second of its last day on, now is a 409 `grant_ends_too_soon`
  * (`assertGrantOutlasts`), then the steps before a grant is served for signature
  * (`assertGrantSafety`): where the notice is required, it is served only once the notice to the
- * Guardian's recorded email address was sent. It takes no token, as the agreement's read takes
- * none, and writes nothing but the notice, which it queues when the order's grant needs one and it
- * is not queued yet.
+ * Guardian's recorded email address was sent. A draft already adopted (its stored adoption over its
+ * own frozen agreement) skips those steps: its grant was signed once the notice was sent, and a new
+ * notice, after a change of address, would tell of a grant already signed. It takes no token, as
+ * the agreement's read takes none, and writes nothing but the notice, which it queues when the
+ * order's grant needs one and it is not queued yet.
  */
 export function adoptionMessage(
   deps: LegalBodyOrderDeps,
@@ -400,7 +402,10 @@ export function adoptionMessage(
   const { row, frozen, grant, termsDoc } = adoptableDraft(deps, tenantId, id, nowMs);
   const issuedAt = BigInt(Math.floor(nowMs / 1000));
   assertGrantOutlasts(grant, issuedAt);
-  assertGrantSafety(deps, "message", { row, termsDoc, grant }, Number(issuedAt));
+  // A draft already adopted is served its message with no new notice: the acting door answers its
+  // stored adoption without reading a signature, so a signature of this message adopts nothing new.
+  if (storedAdoption(deps, row) === undefined)
+    assertGrantSafety(deps, "message", { row, termsDoc, grant }, Number(issuedAt));
   const message = buildAdoptionMessage(row, frozen, issuedAt);
   return {
     typedData: adoptionTypedDataWire(deps.deployment.chainId, deps.deployment.factory, message),

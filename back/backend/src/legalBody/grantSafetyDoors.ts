@@ -152,7 +152,8 @@ export interface GrantSafetyView {
     sentAt: number | null;
     delivery: DeliveryState | null;
   };
-  /** Whether the adoption message would be served now, as far as the steps go. */
+  /** Whether the adoption message would be served now, as far as the steps go: true too for a
+   *  draft already adopted, which the message door serves with no new notice. */
   ready: boolean;
 }
 
@@ -160,8 +161,8 @@ export interface GrantSafetyView {
  * The steps of the tenant's draft as they stand, read: a real human (never a waiver), the tenant's
  * order (the uniform 404), and the draft rule the adoption doors apply (`assertOpenDraft`, each
  * refusal as at the doors), then the notice to the recorded address as the outbox holds it under
- * its key, never queued from here. It writes nothing and takes no token. The address itself is
- * never in it.
+ * its key, never queued from here. A draft already adopted is `ready`, as the message door serves
+ * it with no new notice. It writes nothing and takes no token. The address itself is never in it.
  */
 export function grantSafetyView(
   deps: LegalBodyOrderDeps,
@@ -212,8 +213,22 @@ export function grantSafetyView(
       sentAt: sent === null || sent === "pending" ? null : Math.floor(sent / 1000),
       delivery: email?.deliveryState ?? null,
     },
-    ready: !required || status === "sent",
+    ready: !required || status === "sent" || adoptedOwnAgreement(deps, row),
   };
+}
+
+/**
+ * True when an adoption is stored for `row` over its own frozen agreement (the manifest hash the
+ * link door compares too): the rule `storedAdoption` applies at the adoption doors, read here
+ * through the adoptions' record itself, since `adoption.ts` imports this module.
+ */
+function adoptedOwnAgreement(deps: LegalBodyOrderDeps, row: LegalBodyRecord): boolean {
+  const stored = deps.adoptions.find(row.legalBodyId);
+  return (
+    stored !== undefined &&
+    row.oaManifestHash !== null &&
+    stored.manifestHash.toLowerCase() === row.oaManifestHash.toLowerCase()
+  );
 }
 
 /** The notice's status for the view: the row's own when one is queued; else skipped where it is

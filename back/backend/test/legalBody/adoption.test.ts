@@ -1213,6 +1213,55 @@ describe("the notice before a grant is served for signature", () => {
     ]);
   });
 
+  test("a draft adopted, then the address changed: the message door serves with no new notice and no new link, and the view reads ready", async () => {
+    const row = charterDraft();
+    record(OLD_ADDRESS);
+    await bothRefuse(production(), row, "grant_notice_pending");
+    clock += 1_000;
+    await deliver();
+    clock += 1_000;
+    const served = adoptionMessage(production(), guardian.address, row.legalBodyId);
+    const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
+    await expect(
+      adoptAgreement(production(), guardian.address, row.legalBodyId, {
+        issuedAt: served.issuedAt,
+        signature,
+      }),
+    ).resolves.toEqual({ adoptedAt: seconds() });
+
+    // The address changes after the adoption: its next version has no notice of this draft.
+    clock += 60_000;
+    record();
+    const rows = outboxRows();
+    const links = linkCount();
+    expect(adoptionMessage(production(), guardian.address, row.legalBodyId).issuedAt).toBe(
+      String(seconds()),
+    );
+    expect(outboxRows()).toEqual(rows);
+    expect(linkCount()).toBe(links);
+    const view = grantSafetyView(production(), guardian.address, row.legalBodyId);
+    expect(view.notice).toMatchObject({ required: true, address: "recorded", status: "none" });
+    expect(view.ready).toBe(true);
+
+    // An adoption stored over another frozen agreement adopts nothing: the view is not ready, and
+    // the message door asks for the new notice.
+    const stored = s.adoptions.find(row.legalBodyId);
+    if (stored === undefined) throw new Error("the adoption is not stored");
+    const otherHash = Object.assign(Object.create(s.adoptions), {
+      find: () => ({ ...stored, manifestHash: `0x${"ab".repeat(32)}` }),
+    });
+    expect(
+      grantSafetyView(production({ adoptions: otherHash }), guardian.address, row.legalBodyId)
+        .ready,
+    ).toBe(false);
+    await refusedAs(
+      () =>
+        adoptionMessage(production({ adoptions: otherHash }), guardian.address, row.legalBodyId),
+      "grant_notice_pending",
+      409,
+    );
+  });
+
   test("an order that already holds its adoption is answered its stored time, with no check", async () => {
     const row = charterDraft();
     const adoptedAt = adoptFor(s, row, clock);

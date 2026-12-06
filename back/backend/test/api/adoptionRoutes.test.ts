@@ -996,6 +996,30 @@ describe("the notice before a grant is served for signature", () => {
     expect(res.headers.get("retry-after")).toBeNull();
   });
 
+  test("a draft adopted, then the address changed: the message door serves with no new notice and no new link, and the view reads ready", async () => {
+    const app = production();
+    const id = await charterOrdered();
+    record();
+    await bothDoors(app, id);
+    nowMs += 2_000;
+    await deliver();
+    nowMs += 1_000;
+    const { issuedAt, signature } = await servedAndSigned(app, id);
+    expect((await adopt(app, id, { issuedAt, signature })).status).toBe(200);
+
+    nowMs += 60_000;
+    emails.record(guardian.address, "guardian.two@example.test", seconds());
+    const rows = outboxCount();
+    const links = linkCount();
+    const res = await call(app, "POST", messagePath(id), await sessionOf(guardian), {});
+    expect(res.status).toBe(200);
+    expect(res.headers.get("retry-after")).toBeNull();
+    expect([outboxCount(), linkCount()]).toEqual([rows, links]);
+    const read = await view(app, id);
+    expect(read.body.notice).toMatchObject({ required: true, address: "recorded", status: "none" });
+    expect(read.body.ready).toBe(true);
+  });
+
   test("an order that already holds its adoption is answered its stored time, with no check", async () => {
     const id = await charterOrdered();
     const adoptedAt = adoptFor(s, { legalBodyId: id }, nowMs);
