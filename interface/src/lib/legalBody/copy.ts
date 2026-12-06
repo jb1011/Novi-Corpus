@@ -241,9 +241,8 @@ export const LEGAL_BODY_COPY = {
     },
     /** An order abandoned from the link in the notice to the Guardian's recorded email address. */
     cancelled_from_link: {
-      title:
-        "This order was cancelled from the link in the notice sent to your email address. Nothing was created.",
-      body: "It can no longer move.",
+      title: "This order was cancelled from the link in the notice sent to your email address",
+      body: "Nothing was created. It can no longer move.",
     },
     order_revoked: {
       title: "This order was revoked",
