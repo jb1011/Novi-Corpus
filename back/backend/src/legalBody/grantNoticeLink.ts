@@ -62,6 +62,9 @@ export interface GrantNoticeGrant {
   version: number;
   digest: Hex;
   scheduleA: string;
+  /** when the Guardian's signed revocation of this grant was written, unix seconds; null while it
+   *  is not revoked */
+  revokedAt: number | null;
 }
 
 /** What `POST /legal-body-notices/read` answers. Times are unix seconds. */
@@ -71,16 +74,17 @@ export interface GrantNoticeView {
   /** The company's name, as the order's frozen agreement prints it. */
   company: string;
   /**
-   * For a notice of kind `signature`: the grant as asked for, and once the legal body is created,
-   * the grant as it stands (the Guardian's narrowings included). For a narrowing: the version it
-   * made. For a revocation: the version revoked.
+   * For a notice of kind `signature`: the grant as it was asked for, in every state. For a
+   * narrowing: the version it made. For a revocation: the version revoked. For every kind,
+   * `revokedAt` says whether the grant was revoked since, and when.
    */
   grant: GrantNoticeGrant;
   /** When the notice was made: the grant was asked for, or changed. */
   askedAt: number;
-  /** When the grant as `grant` shows it was last changed by the Guardian's signature: the change of
-   *  a change notice; for a notice of kind `signature`, once the legal body is created, its latest
-   *  narrowing or its revocation; null when there is none. */
+  /** When the Guardian's signature last changed the grant: the change of a change notice; for a
+   *  notice of kind `signature`, once the legal body is created, its revocation, else its latest
+   *  narrowing; null when there is none. With `grant.revokedAt`, it says whether the grant shown
+   *  was changed since it was asked for. */
   changedAt: number | null;
   /** What the link can still do. */
   can: { cancel: boolean; report: boolean };
@@ -177,8 +181,9 @@ export function grantNoticeStateOf(
 const cancellable = (state: GrantNoticeState) => state === "waiting" || state === "adopted";
 
 /** The grant the page shows for `link` in `state`, and when it was last changed (`GrantNoticeView`),
- *  from the lineage as read and checked in full. A link that names a version its grant does not
- *  hold was not made here, and throws. */
+ *  from the lineage as read and checked in full: for a link of kind `signature`, the version asked
+ *  for, whatever the state. A link that names a version its grant does not hold was not made here,
+ *  and throws. */
 function shownGrant(
   link: GrantNoticeLink,
   state: GrantNoticeState,
@@ -189,11 +194,6 @@ function shownGrant(
       (stored) =>
         stored.grant.value.number === link.grantNumber && stored.grant.value.version === v,
     );
-  if (link.kind === "signature" && state === "created")
-    return {
-      grant: lineage.current.grant,
-      changedAt: lineage.revocation?.changedAt ?? lineage.current.change?.changedAt ?? null,
-    };
   if (link.kind === "narrowed") {
     const made = version(link.grantVersion + 1);
     if (made?.change != null) return { grant: made.grant, changedAt: made.change.changedAt };
@@ -203,7 +203,16 @@ function shownGrant(
       return { grant: revoked.grant, changedAt: lineage.revocation.changedAt };
   } else {
     const asked = version(link.grantVersion);
-    if (asked !== undefined) return { grant: asked.grant, changedAt: null };
+    // Once the legal body is created, the second the Guardian last changed the grant: its
+    // revocation, else its latest narrowing.
+    if (asked !== undefined)
+      return {
+        grant: asked.grant,
+        changedAt:
+          state === "created"
+            ? (lineage.revocation?.changedAt ?? lineage.current.change?.changedAt ?? null)
+            : null,
+      };
   }
   throw new Error(`a notice's link names a ${link.kind} its grant's record does not hold`);
 }
@@ -239,6 +248,7 @@ export async function readGrantNotice(
       version: grant.value.version,
       digest: grant.digest,
       scheduleA: grant.scheduleA,
+      revokedAt: lineage.revocation?.changedAt ?? null,
     },
     askedAt: link.createdAt,
     changedAt,

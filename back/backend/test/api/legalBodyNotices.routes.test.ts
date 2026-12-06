@@ -204,7 +204,13 @@ describe("the three doors, without a session", () => {
       "reportedAt",
       "expiresAt",
     ]);
-    expect(Object.keys(read.body.grant)).toEqual(["number", "version", "digest", "scheduleA"]);
+    expect(Object.keys(read.body.grant)).toEqual([
+      "number",
+      "version",
+      "digest",
+      "scheduleA",
+      "revokedAt",
+    ]);
     for (const answer of [read, await post(app, READ, { token: "x" })]) {
       expect(answer.cacheControl).toBe("no-store");
       expect(answer.text).not.toContain(t);

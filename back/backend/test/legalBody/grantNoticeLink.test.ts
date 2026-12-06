@@ -192,7 +192,7 @@ describe("read: each state, by a token made in the test", () => {
       kind: "signature",
       state: "waiting",
       company: "Example Holdings LLC",
-      grant: { number: 1, version: 1, digest: v1.digest, scheduleA: v1.scheduleA },
+      grant: { number: 1, version: 1, digest: v1.digest, scheduleA: v1.scheduleA, revokedAt: null },
       askedAt: at,
       changedAt: null,
       can: { cancel: true, report: true },
@@ -223,13 +223,13 @@ describe("read: each state, by a token made in the test", () => {
     expect(view.can).toEqual({ cancel: false, report: true });
   });
 
-  test("created: the legal body exists, deployed or linked, and the grant is shown as it stands", async () => {
+  test("created: the legal body exists, deployed or linked, and the grant is shown as it was asked for, with when it was changed since", async () => {
     const linked = created();
     const view = await readGrantNotice(deps(), token(linked));
     expect(view).toMatchObject({
       kind: "signature",
       state: "created",
-      grant: { number: 1, version: 1, digest: v1.digest, scheduleA: v1.scheduleA },
+      grant: { number: 1, version: 1, digest: v1.digest, scheduleA: v1.scheduleA, revokedAt: null },
       changedAt: null,
       can: { cancel: false, report: true },
     });
@@ -240,15 +240,26 @@ describe("read: each state, by a token made in the test", () => {
       nowMs,
     });
     expect((await readGrantNotice(deps(), token(deployed))).state).toBe("created");
-    // Narrowed since: the version in force, and when it changed.
+    // Narrowed since: still the version asked for, not revoked, and when it changed.
     await signedChange(s.grantChanges, linked, v1, v2, {
+      signer: guardian,
+      issuedAt: nowSec() - 40,
+      changedAt: nowSec() - 30,
+    });
+    expect(await readGrantNotice(deps(), token(linked))).toMatchObject({
+      state: "created",
+      grant: { version: 1, digest: v1.digest, scheduleA: v1.scheduleA, revokedAt: null },
+      changedAt: nowSec() - 30,
+    });
+    // Revoked since: still the version asked for, and the revocation's second, in both fields.
+    await signedChange(s.grantChanges, linked, v2, null, {
       signer: guardian,
       issuedAt: nowSec() - 20,
       changedAt: nowSec() - 10,
     });
     expect(await readGrantNotice(deps(), token(linked))).toMatchObject({
       state: "created",
-      grant: { version: 2, digest: v2.digest, scheduleA: v2.scheduleA },
+      grant: { version: 1, digest: v1.digest, revokedAt: nowSec() - 10 },
       changedAt: nowSec() - 10,
     });
   });
@@ -304,7 +315,7 @@ describe("read: each state, by a token made in the test", () => {
       kind: "narrowed",
       state: "narrowed",
       company: "Example Holdings LLC",
-      grant: { number: 1, version: 2, digest: v2.digest, scheduleA: v2.scheduleA },
+      grant: { number: 1, version: 2, digest: v2.digest, scheduleA: v2.scheduleA, revokedAt: null },
       askedAt: at,
       changedAt: nowSec() - 10,
       can: { cancel: false, report: true },
@@ -329,14 +340,14 @@ describe("read: each state, by a token made in the test", () => {
     expect(await readGrantNotice(deps(), token(body, "revoked", { version: 2 }))).toMatchObject({
       kind: "revoked",
       state: "revoked",
-      grant: { version: 2, digest: v2.digest },
+      grant: { version: 2, digest: v2.digest, revokedAt: nowSec() - 10 },
       changedAt: nowSec() - 10,
       can: { cancel: false, report: true },
     });
-    // The earlier notice of the narrowing still shows the version it made.
+    // The earlier notice of the narrowing still shows the version it made, revoked since.
     expect(await readGrantNotice(deps(), token(body, "narrowed", { version: 1 }))).toMatchObject({
       state: "narrowed",
-      grant: { version: 2 },
+      grant: { version: 2, revokedAt: nowSec() - 10 },
       changedAt: nowSec() - 30,
     });
   });

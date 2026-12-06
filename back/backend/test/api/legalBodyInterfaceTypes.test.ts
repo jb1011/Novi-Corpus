@@ -28,7 +28,11 @@ import type { VerificationState } from "../../src/legalBody/attestation";
 import type { BindingView } from "../../src/legalBody/binding";
 import type { FilingStatus } from "../../src/legalBody/filings";
 import type { OrderGrantView } from "../../src/legalBody/grantDoors";
-import type { GrantNoticeState, GrantNoticeView } from "../../src/legalBody/grantNoticeLink";
+import type {
+  GrantNoticeGrant,
+  GrantNoticeState,
+  GrantNoticeView,
+} from "../../src/legalBody/grantNoticeLink";
 import { LINK_FIELDS } from "../../src/legalBody/link";
 import type { LinkMessageResult } from "../../src/legalBody/linkDoor";
 import type { LegalBodyOrderView } from "../../src/legalBody/orders";
@@ -265,6 +269,15 @@ const GRANT_NOTICE_VIEW_KEYS: Record<keyof GrantNoticeView, true> = {
   expiresAt: true,
 };
 
+/** The grant in that answer, written in the order the door answers its keys. */
+const GRANT_NOTICE_GRANT_KEYS: Record<keyof GrantNoticeGrant, true> = {
+  number: true,
+  version: true,
+  digest: true,
+  scheduleA: true,
+  revokedAt: true,
+};
+
 const POT_BIRTH_KEYS: Record<keyof PotBirth, true> = {
   guardian: true,
   agentWallet: true,
@@ -364,6 +377,7 @@ describe("each view the interface copies has exactly this backend's keys", () =>
     ["ORDER_POT_VIEW_KEYS", ORDER_POT_VIEW_KEYS],
     ["POT_BIRTH_KEYS", POT_BIRTH_KEYS],
     ["GRANT_NOTICE_VIEW_KEYS", GRANT_NOTICE_VIEW_KEYS],
+    ["GRANT_NOTICE_GRANT_KEYS", GRANT_NOTICE_GRANT_KEYS],
   ];
   test.each(views)("%s", (list, backend) => {
     expect(sorted(interfaceList(list))).toEqual(sorted(Object.keys(backend)));

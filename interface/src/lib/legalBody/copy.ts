@@ -1288,6 +1288,8 @@ export const LEGAL_BODY_COPY = {
     creating: "The legal body is being created right now. Open this page again in a minute.",
     created:
       "The legal body was created with this grant. Only the Guardian Wallet's signature can revoke the grant.",
+    createdRevoked:
+      "The legal body was created with this grant. The grant was revoked with your Guardian Wallet's signature on {time}. If this was not you, tell Novi Corpus.",
     revoke: "Sign in and revoke the grant",
     cannotSign: "I cannot sign: tell Novi Corpus",
     closed: "This request was dropped. Nothing is in force.",

@@ -32,7 +32,13 @@ function view(state: GrantNoticeState, over: Partial<GrantNoticeView> = {}): Gra
     kind,
     state,
     company: "Example Holdings LLC",
-    grant: { number: 1, version: 1, digest: `0x${"b8".repeat(32)}`, scheduleA: SCHEDULE_A },
+    grant: {
+      number: 1,
+      version: 1,
+      digest: `0x${"b8".repeat(32)}`,
+      scheduleA: SCHEDULE_A,
+      revokedAt: null,
+    },
     askedAt: 1_796_000_000,
     changedAt: kind === "signature" ? null : 1_796_472_180,
     can: { cancel: state === "waiting" || state === "adopted", report: true },
@@ -85,6 +91,8 @@ describe("the words, character for character", () => {
       creating: "The legal body is being created right now. Open this page again in a minute.",
       created:
         "The legal body was created with this grant. Only the Guardian Wallet's signature can revoke the grant.",
+      createdRevoked:
+        "The legal body was created with this grant. The grant was revoked with your Guardian Wallet's signature on {time}. If this was not you, tell Novi Corpus.",
       revoke: "Sign in and revoke the grant",
       cannotSign: "I cannot sign: tell Novi Corpus",
       closed: "This request was dropped. Nothing is in force.",
@@ -157,6 +165,26 @@ describe("each state, rendered: its words and only its buttons", () => {
     expect(controls(html)).toEqual(buttons);
     expect(grantShown(html)).toBe(withGrant);
     if (withGrant) expect(decode(html)).toContain(SCHEDULE_A);
+  });
+
+  test("created, the grant since revoked: its words with the revocation's time, the grant below, and the one button to tell Novi Corpus", () => {
+    const revoked = view("created", {
+      grant: { ...view("created").grant, revokedAt: 1_796_472_180 },
+      changedAt: 1_796_472_180,
+    });
+    const html = render(read(revoked));
+    expect(paragraphs(html)).toEqual([
+      "The legal body was created with this grant. The grant was revoked with your Guardian Wallet's signature on 2026-12-05 12:03 UTC. If this was not you, tell Novi Corpus.",
+    ]);
+    expect(controls(html)).toEqual(["Tell Novi Corpus"]);
+    expect(grantShown(html)).toBe(true);
+    expect(decode(html)).toContain(SCHEDULE_A);
+    expect(decode(html)).not.toContain("Sign in and revoke the grant");
+    // Once told: the report's sentence, and nothing to click.
+    const told = render(
+      read({ ...revoked, reportedAt: 1_796_472_200, can: { cancel: false, report: false } }),
+    );
+    expect(controls(told)).toEqual([]);
   });
 
   test("after a report: its sentence follows the state's words, and no button tells Novi Corpus again", () => {

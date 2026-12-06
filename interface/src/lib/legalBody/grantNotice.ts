@@ -68,13 +68,25 @@ export function noticeScreen(view: GrantNoticeView): NoticeScreen {
     case "creating":
       screen = { sentences: [W.creating], grant: null, actions: [] };
       break;
-    case "created":
+    case "created": {
+      // The grant revoked since: nothing is left to revoke, so only the way to tell Novi Corpus.
+      const { revokedAt } = view.grant;
+      if (revokedAt !== null) {
+        const time = utcMinute(revokedAt * 1000);
+        screen = {
+          sentences: [fillCopy(W.createdRevoked, time === null ? {} : { time })],
+          grant: view.grant.scheduleA,
+          actions: tell,
+        };
+        break;
+      }
       screen = {
         sentences: [W.created],
         grant: view.grant.scheduleA,
         actions: view.can.report ? ["revoke", "cannotSign"] : ["revoke"],
       };
       break;
+    }
     case "closed":
       screen = { sentences: [W.closed], grant: null, actions: [] };
       break;

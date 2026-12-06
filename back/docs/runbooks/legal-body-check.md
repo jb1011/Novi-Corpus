@@ -559,11 +559,13 @@ the `#`, so it is never in an address a server receives; the page posts it in a 
 only (`grant_notice_links`), with the notice's kind, the grant's number and version, and the times. It works for 30
 days. Three public doors, outside sign-in, each taking `{ token }` and nothing else:
 
-- `POST /legal-body-notices/read`: `{ kind, state, company, grant: { number, version, digest, scheduleA }, askedAt,
-  changedAt, can: { cancel, report }, cancelledAt, reportedAt, expiresAt }`. `state`, for the notice before a
-  grant (kind `signature`): `waiting` (a draft, not adopted), `adopted` (a draft, adopted), `creating` (reserved),
-  `created`, `cancelled` (by this link), `closed` (abandoned, lapsed, past its 24 hours, or revoked by an operator:
-  nothing is in force). For a change notice: `narrowed` or `revoked`.
+- `POST /legal-body-notices/read`: `{ kind, state, company, grant: { number, version, digest, scheduleA,
+  revokedAt }, askedAt, changedAt, can: { cancel, report }, cancelledAt, reportedAt, expiresAt }`. `state`, for the
+  notice before a grant (kind `signature`): `waiting` (a draft, not adopted), `adopted` (a draft, adopted),
+  `creating` (reserved), `created`, `cancelled` (by this link), `closed` (abandoned, lapsed, past its 24 hours, or
+  revoked by an operator: nothing is in force). For a change notice: `narrowed` or `revoked`. A link of kind
+  `signature` shows the grant as it was asked for; `changedAt` and `grant.revokedAt` say whether the Guardian
+  changed it since.
 - `POST /legal-body-notices/cancel`: `{ state: "cancelled", cancelledAt }`. In `waiting` and `adopted` only: under
   the order's lock the draft is abandoned as the Guardian's own abandon does it, with the reason
   `guardian_notice_link` and the actor `system`, in one transaction with the link's cancel. An adoption already

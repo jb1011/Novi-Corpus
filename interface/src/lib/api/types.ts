@@ -1848,14 +1848,31 @@ export const GRANT_NOTICE_STATES = [
   "revoked",
 ] as const satisfies readonly GrantNoticeState[];
 
+/** The grant a notice's page shows, as its Schedule A states it. `revokedAt`: when the Guardian's
+ *  signed revocation of this grant was written, unix seconds; null while it is not revoked. */
+export type GrantNoticeGrant = {
+  number: number;
+  version: number;
+  digest: Hex;
+  scheduleA: string;
+  revokedAt: number | null;
+};
+export const GRANT_NOTICE_GRANT_KEYS = [
+  "number",
+  "version",
+  "digest",
+  "scheduleA",
+  "revokedAt",
+] as const satisfies readonly (keyof GrantNoticeGrant)[];
+
 /** `POST /legal-body-notices/read` with `{ token }`. Times are unix seconds. `grant` is the grant as
- *  asked for (as it stands, once the legal body is created), the version a narrowing made, or the
- *  version revoked. */
+ *  asked for (in every state, for a notice of kind `signature`), the version a narrowing made, or
+ *  the version revoked; `changedAt` and `grant.revokedAt` say whether the Guardian changed it since. */
 export type GrantNoticeView = {
   kind: "signature" | "narrowed" | "revoked";
   state: GrantNoticeState;
   company: string;
-  grant: { number: number; version: number; digest: Hex; scheduleA: string };
+  grant: GrantNoticeGrant;
   askedAt: number;
   changedAt: number | null;
   can: { cancel: boolean; report: boolean };
@@ -1936,5 +1953,6 @@ export type LegalBodyKeyListsAreExhaustive = [
   Exhaustive<Exclude<keyof PotBirth, (typeof POT_BIRTH_KEYS)[number]>>,
   Exhaustive<Exclude<PotBlock["state"], (typeof POT_BLOCK_STATES)[number]>>,
   Exhaustive<Exclude<keyof GrantNoticeView, (typeof GRANT_NOTICE_VIEW_KEYS)[number]>>,
+  Exhaustive<Exclude<keyof GrantNoticeGrant, (typeof GRANT_NOTICE_GRANT_KEYS)[number]>>,
   Exhaustive<Exclude<GrantNoticeState, (typeof GRANT_NOTICE_STATES)[number]>>,
 ];
