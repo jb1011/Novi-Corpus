@@ -30,7 +30,8 @@ import { refusal } from "./sentences";
  *    the actor `system`, and the link's cancel is written in the same transaction; one info line,
  *    `grant_request_cancelled_by_link { publicId }`. A second cancel answers the first. Any other
  *    state, and any change notice, is 409 `notice_cannot_cancel` with the state. An adoption already
- *    signed for the draft binds nothing: no legal body is created for an abandoned order;
+ *    signed for it leads nowhere: the link door refuses an abandoned order, so no legal body is
+ *    created for it;
  *  - `reportGrantNotice`: in every state, once, tells Novi Corpus: the link's report time, a note on
  *    the legal body's events (`{ act: "grant_notice_disputed" }`), in one transaction, and the
  *    CRITICAL ops line `grant_notice_disputed { kind, code: <state>, publicId }`, which the alert

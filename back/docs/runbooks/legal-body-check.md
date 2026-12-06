@@ -518,6 +518,9 @@ door the company came through. Two doors, behind sign-in, mounted wherever the o
   JSON 400 `validation_error`. The same address again writes nothing. Any other is a change: the version moves by
   one, and the address it replaces is told too for seven days (`alsoNotifiedUntil`, unix seconds). A second change
   inside those seven days keeps the oldest replaced address and moves the end to seven days from the new change.
+  The address replaced by that second change is then no longer told. A change (not a first recording, not the same
+  address again) also spends a budget of its own, three in a burst and one more every hour per Guardian: an empty
+  one is 429 `guardian_email_too_many_changes`.
 
 The address is the Guardian's own entry: no code confirms it. No door deletes a row, and the database refuses a
 delete. The replaced address is cleared from the row by the legal-body sweeper's hourly housekeeping once its seven
@@ -540,9 +543,11 @@ the message is built or the signature read, in this order:
    start refuses where the notice is required: a wiring fault), or the queue failed and wrote
    `grant_notice_enqueue_failed`; then nothing was written, and the Guardian's next try queues it again.
 
-The row for the replaced address is never waited for. The acting door also holds the time: an `issuedAt` before the
-second the notice was sent is 400 `adoption_stale` (the remedy is the same as for any stale message: ask for a new
-one), so the signature is over a message dated after the notice, a message the client built itself included. The
+The row for the replaced address is waited for while it is `pending` (409 `grant_notice_pending`); one that failed
+for good does not hold the doors. The acting door also holds the time: an `issuedAt` before the second the notice was
+sent (the later of the two sends, when the replaced address was told too) is 400 `adoption_stale` (the remedy is the
+same as for any stale message: ask for a new one), so the signature is over a message dated after the notice, a
+message the client built itself included. The
 adoption writes one note beside `agreement_adopted`, in its transaction, actor `system`: `{"act":"grant_safety",
 "noticeEmailId","noticeSentAt"}`. An order already adopted is answered its stored time by the acting door, with no
 check, as before.
@@ -552,7 +557,10 @@ presence, notice, ready }`, with `notice` `{ required, address: "recorded"|"miss
 "none"|"queued"|"sent"|"failed"|"skipped", sentAt, delivery }` (`delivery` is the provider's event on the sent email,
 a bounce included) and `presence` `{ required: false, enrolled: false, status: "none", passedAt: null, validUntil:
 null }`. It writes nothing, queues nothing, takes no token and never names the address. It refuses what the adoption
-doors refuse (404 for an order that is not the tenant's, 409 `order_closed` once the draft is closed).
+doors refuse (404 for an order that is not the tenant's, 409 `order_closed` once the draft is closed). Where the
+notice is required, `status` reads `queued`, with no `sentAt`, while the email to the replaced address is on its
+way, and `sentAt` is then the later of the two sends, as at the doors. For a draft already adopted, `ready` is true
+and the message door serves with no new notice.
 
 **The link.** `<PUBLIC_APP_URL>/legal-body/notice#t=<token>`: 32 random bytes in base64url (43 characters), after
 the `#`, so it is never in an address a server receives; the page posts it in a body. The database keeps its SHA-256
@@ -569,9 +577,9 @@ days. Three public doors, outside sign-in, each taking `{ token }` and nothing e
 - `POST /legal-body-notices/cancel`: `{ state: "cancelled", cancelledAt }`. In `waiting` and `adopted` only: under
   the order's lock the draft is abandoned as the Guardian's own abandon does it, with the reason
   `guardian_notice_link` and the actor `system`, in one transaction with the link's cancel. An adoption already
-  signed for it binds nothing: no legal body is created for an abandoned order. The Guardian's order view then
-  reads `abandoned` with `abandonReason: "guardian_notice_link"`. A second cancel answers the first. Any other state,
-  and any change notice, is 409 `notice_cannot_cancel` with the state.
+  signed for it leads nowhere: the link door refuses an abandoned order, so no legal body is created for it. The
+  Guardian's order view then reads `abandoned` with `abandonReason: "guardian_notice_link"`. A second cancel answers
+  the first. Any other state, and any change notice, is 409 `notice_cannot_cancel` with the state.
 - `POST /legal-body-notices/report`: `{ reportedAt }`, once, in every state, for both kinds: Novi Corpus is told
   (below). A second report answers the first.
 
@@ -584,17 +592,19 @@ body over 8 KiB is 413 `payload_too_large`. Where the order doors are not wired,
 What the link cannot do: revoke a grant in force. After creation only the Guardian Wallet's signed revocation does
 that, on the Guardian's own screens; the page says so and offers "I cannot sign: tell Novi Corpus".
 
-**Where the page must be served.** Set the website's `NEXT_PUBLIC_PUBLIC_API_ORIGIN` to the API's own origin, as for
-the public reads: without it the page calls through the `/backend` proxy, and every reader then shares the proxy's
-one bucket of the doors' budget. With it, the page posts JSON from the browser straight to the API, and the link
-doors answer CORS for `WEB_ORIGIN` only. So the page must be served from exactly that origin, and `PUBLIC_APP_URL`,
-on which the email's link is built, must be that same origin: a link to any other host opens a page whose calls the
-browser refuses. After a deploy, from any machine (it spends one token of the budget):
+**Where the page is served, and how it reaches the doors.** The email's link is built on `PUBLIC_APP_URL`: it must
+be the website's own address. The three doors answer any origin (`Access-Control-Allow-Origin: *`, as the public
+lookups do): they take no session and no cookie, only the token in the body. Set the website's
+`NEXT_PUBLIC_PUBLIC_API_ORIGIN` to the API's own origin, as for the public reads: the browser then calls the API
+itself and each reader spends a bucket of their own. Without it the page calls through the website's `/backend` proxy
+and every reader shares one bucket: one caller sending a request every 6 seconds then keeps every Guardian's page at
+429, the cancel included. A production deployment that serves the Charter must not run that way. After a deploy, from
+any machine (it spends one token of the budget):
 
 ```bash
 curl -si -X POST https://api.novicorpus.com/legal-body-notices/read -H 'Origin: <WEB_ORIGIN>' \
   -H 'content-type: application/json' -d '{"token":"0"}' | grep -iE '^HTTP|^access-control-allow-origin|"code"'
-# HTTP/1.1 404 ..., access-control-allow-origin: <WEB_ORIGIN>, and "code":"notice_not_found"
+# HTTP/1.1 404 ..., access-control-allow-origin: *, and "code":"notice_not_found"
 ```
 
 **The notice at a narrowing or a revocation.** Right after each narrowing or revocation the Guardian signed is
@@ -654,10 +664,11 @@ what follows is the operator's act.
    ```
 
    For a created legal body, its grant's changes are read with the query under "What to watch" below.
-2. **Reach the Guardian**, the same day: at the recorded address (the page told them Novi Corpus "will write to the
-   address this email was sent to"; inside its seven days the replaced address got the same link), and through the
-   identity record (`identity:show <tenantId>`, docs/runbooks/guardian-identity.md), by a way that does not rest on
-   the recorded address. Never put the address in a ticket or a chat.
+2. **Reach the Guardian**, the same day: at the recorded address and, while the record still holds one, at the
+   replaced address too (inside its seven days it got the same link, and the report may have come from it; the
+   recorded address may not be the Guardian's), and through the identity record (`identity:show <tenantId>`,
+   docs/runbooks/guardian-identity.md), by a way that does not rest on the recorded address. Never put the address
+   in a ticket or a chat.
 3. **Decide.** While the order is a draft, the request ends with the link's cancel or the Guardian's own abandon;
    `legal-body:revoke <legalBodyId>` also stops it for good (the link door then refuses it `order_revoked`). Once the
    legal body is created, only the Guardian Wallet's signed revocation ends the grant: if the Guardian cannot sign,

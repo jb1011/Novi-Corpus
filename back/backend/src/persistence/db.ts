@@ -2190,10 +2190,10 @@ const POT_DECLARATIONS_DDL = `
  * from), when the link was made and when it stops working (30 days later), and when it cancelled
  * the request or reported it, if it did.
  *
- * The token itself is never stored: it lives in the email's body, which the outbox clears once
- * sent, and after the `#` of the link. The table keeps its SHA-256 only, so a raw token (43
- * characters of base64url) can never be stored by mistake: the key is 64 lower-case hex
- * characters.
+ * The token is not kept in this table: it lives in the email's body, which the outbox holds while
+ * the email waits or after it failed and clears once sent, and after the `#` of the link. This
+ * table keeps its SHA-256 only, so a raw token (43 characters of base64url) can never be stored
+ * here by mistake: the key is 64 lower-case hex characters.
  *
  * Its own table, outside `LEGAL_BODIES_DDL`, for the reasons the statement log is (see
  * `STATEMENT_LOG_DDL`): the legal-body schema step never sees it, `migrate` creates it once

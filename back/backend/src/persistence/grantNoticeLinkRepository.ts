@@ -12,8 +12,9 @@ import { LegalBodyInputError, isIntegerWithin, requireSeconds } from "./legalBod
  *
  * The token is minted here, 32 random bytes in base64url (43 characters), and answered once, to
  * the caller that puts it in the email. The table keeps its SHA-256 only (`grantNoticeTokenHash`),
- * so whoever reads the database cannot act with a link, and a token is found again only by
- * hashing the one a page posts. The table, and the guards the database itself holds (the shapes, a
+ * so this table alone lets no one act with a link (the outbox holds the email's body, and so the
+ * token, while the email waits or after it failed), and a token is found again only by hashing the
+ * one a page posts. The table, and the guards the database itself holds (the shapes, a
  * link's facts never change, its cancel and its report each set once), are `grant_notice_links` in
  * db.ts.
  *

@@ -219,8 +219,9 @@ earlier hard bounce or complaint). A **failed** delivery is the provider unable 
 **The Guardian's two notices.** Each is sent to the address the Guardian recorded with Novi
 Corpus (`guardian_emails`), and, for seven days after a change of it, to the address it replaced
 too: two rows, one link. The row for the replaced address has a key that ends `:previous`, and
-nothing waits for it. The row's `subjectRef` is the legal body's public id; this read gives the
-Guardian's account and which address the row was for, and prints no address:
+the adoption doors wait for it only while it is `pending`. The row's `subjectRef` is the legal
+body's public id; this read gives the Guardian's account and which address the row was for, and
+prints no address:
 
 ```bash
 sqlite3 -header "$DATA_DIR/legalbody.db" \
@@ -253,7 +254,9 @@ instead: its next version is told under a key of its own.
 email's body, and so the token of its link, until it is sent (the body is then cleared) or the
 outbox deletes it, 30 days after it failed. Anyone who reads that body can use the link as the
 Guardian can, for its 30 days. The links table (`grant_notice_links`) keeps only the token's
-SHA-256. Never copy a notice's body out of the outbox, and never print it.
+SHA-256. On a deployment with the console sender and `EMAIL_CONSOLE_SHOW_BODY`, the `email_console`
+line prints the text body, the token with it: set it on a test deployment only. Never copy a
+notice's body out of the outbox, and never print it.
 
 After a **complaint**, send that person nothing more by email unless they ask; for a filing,
 reach them another way. After a **suppression**, remove the address from the provider's
