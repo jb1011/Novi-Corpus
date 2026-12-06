@@ -3,7 +3,6 @@ import type {
   GrantNoticeView,
   GrantRequestCancelled,
 } from "@/lib/api/types";
-import { utcMinute } from "@/lib/legalBody/agreement";
 import { LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
 
 /**
@@ -26,6 +25,35 @@ const TOKEN_FORM = /^[A-Za-z0-9_-]{43}$/;
 export function noticeTokenOf(hash: string): string | null {
   const t = new URLSearchParams(hash.startsWith("#") ? hash.slice(1) : hash).get("t");
   return t !== null && TOKEN_FORM.test(t) ? t : null;
+}
+
+const MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+
+/**
+ * A second (unix seconds) as the email that links here writes it, in UTC, to the minute: "December
+ * 5, 2026 at 14:03 UTC". The month in English, the day with no leading zero, the year, "at", the
+ * time on 24 hours with two digits each. Written here, as the server's email template writes it,
+ * rather than by `Intl`, whose words differ from one version of its locale data to the next. Null
+ * for a value that is not whole unix seconds.
+ */
+export function noticeTimeWords(atSec: number): string | null {
+  if (!Number.isSafeInteger(atSec) || atSec < 0) return null;
+  const d = new Date(atSec * 1000);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()} at ${two(d.getUTCHours())}:${two(d.getUTCMinutes())} UTC`;
 }
 
 /** What a button of the page does: cancel the request, tell Novi Corpus (said two ways), or lead
@@ -72,7 +100,7 @@ export function noticeScreen(view: GrantNoticeView): NoticeScreen {
       // The grant revoked since: nothing is left to revoke, so only the way to tell Novi Corpus.
       const { revokedAt } = view.grant;
       if (revokedAt !== null) {
-        const time = utcMinute(revokedAt * 1000);
+        const time = noticeTimeWords(revokedAt);
         screen = {
           sentences: [fillCopy(W.createdRevoked, time === null ? {} : { time })],
           grant: view.grant.scheduleA,
@@ -92,7 +120,7 @@ export function noticeScreen(view: GrantNoticeView): NoticeScreen {
       break;
     case "narrowed":
     case "revoked": {
-      const time = view.changedAt === null ? null : utcMinute(view.changedAt * 1000);
+      const time = view.changedAt === null ? null : noticeTimeWords(view.changedAt);
       screen = {
         sentences: [fillCopy(W[view.state], time === null ? {} : { time })],
         grant: view.grant.scheduleA,

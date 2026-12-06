@@ -25,7 +25,13 @@ import {
 import type { GrantNoticeState, GrantNoticeView } from "@/lib/api/types";
 import { ApiError, GRANT_NOTICE_STATES } from "@/lib/api/types";
 import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
-import { afterCancel, afterReport, noticeScreen, noticeTokenOf } from "@/lib/legalBody/grantNotice";
+import {
+  afterCancel,
+  afterReport,
+  noticeScreen,
+  noticeTimeWords,
+  noticeTokenOf,
+} from "@/lib/legalBody/grantNotice";
 
 const TOKEN = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE";
 const SCHEDULE_A = "Grant 1, version 1.\nThe agent may provide services up to 2000 USDC per act.";
@@ -145,7 +151,7 @@ describe("each state, rendered: its words and only its buttons", () => {
     [
       "narrowed",
       [
-        "This grant was narrowed with your Guardian Wallet's signature on 2026-12-05 12:03 UTC. If this was not you, tell Novi Corpus.",
+        "This grant was narrowed with your Guardian Wallet's signature on December 5, 2026 at 12:03 UTC. If this was not you, tell Novi Corpus.",
       ],
       ["Tell Novi Corpus"],
       true,
@@ -153,7 +159,7 @@ describe("each state, rendered: its words and only its buttons", () => {
     [
       "revoked",
       [
-        "This grant was revoked with your Guardian Wallet's signature on 2026-12-05 12:03 UTC. If this was not you, tell Novi Corpus.",
+        "This grant was revoked with your Guardian Wallet's signature on December 5, 2026 at 12:03 UTC. If this was not you, tell Novi Corpus.",
       ],
       ["Tell Novi Corpus"],
       true,
@@ -179,7 +185,7 @@ describe("each state, rendered: its words and only its buttons", () => {
     });
     const html = render(read(revoked));
     expect(paragraphs(html)).toEqual([
-      "The legal body was created with this grant. The grant was revoked with your Guardian Wallet's signature on 2026-12-05 12:03 UTC. If this was not you, tell Novi Corpus.",
+      "The legal body was created with this grant. The grant was revoked with your Guardian Wallet's signature on December 5, 2026 at 12:03 UTC. If this was not you, tell Novi Corpus.",
     ]);
     expect(controls(html)).toEqual(["Tell Novi Corpus"]);
     expect(grantShown(html)).toBe(true);
@@ -394,6 +400,29 @@ describe("a click", () => {
     expect(told).toEqual(
       read(view("created", { reportedAt: 1_796_000_400, can: { cancel: false, report: false } })),
     );
+  });
+});
+
+describe("the time, as the email writes it", () => {
+  test("the fixed second of the server's template test gives the same words, and so do its edges", () => {
+    // The server's grantChangeNoticeTemplate.test.ts: Date.UTC(2026, 11, 5, 14, 3, 27) / 1000.
+    expect(noticeTimeWords(Date.UTC(2026, 11, 5, 14, 3, 27) / 1000)).toBe(
+      "December 5, 2026 at 14:03 UTC",
+    );
+    expect(noticeTimeWords(Date.UTC(2027, 0, 9, 9, 5, 59) / 1000)).toBe(
+      "January 9, 2027 at 09:05 UTC",
+    );
+    expect(noticeTimeWords(Date.UTC(2026, 11, 31, 23, 59, 59) / 1000)).toBe(
+      "December 31, 2026 at 23:59 UTC",
+    );
+    expect(noticeTimeWords(Date.UTC(2027, 0, 1, 0, 0, 0) / 1000)).toBe(
+      "January 1, 2027 at 00:00 UTC",
+    );
+    expect(noticeTimeWords(1_796_472_180)).toBe("December 5, 2026 at 12:03 UTC");
+  });
+
+  test("a value that is not whole unix seconds has no words", () => {
+    for (const at of [1.5, -1, Number.NaN]) expect(noticeTimeWords(at), String(at)).toBeNull();
   });
 });
 
