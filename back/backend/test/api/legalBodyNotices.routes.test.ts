@@ -219,7 +219,7 @@ describe("the three doors, without a session", () => {
     }
   });
 
-  test("cancel in waiting abandons the draft; a second cancel answers the first; then the link door and both adoption doors refuse the order as closed", async () => {
+  test("cancel in adopted abandons the draft; a second cancel answers the first; then the link door and both adoption doors refuse the order as closed", async () => {
     const app = makeApp();
     const session = await sessionOf(guardian);
     const row = draft();

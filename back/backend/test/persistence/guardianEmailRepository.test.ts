@@ -374,7 +374,8 @@ describe("what the database itself refuses", () => {
     expect(update(`${drop}, email = 'x@example.test'`)).toThrow(/version by one/);
     expect(update(`${drop}, recorded_at = recorded_at + 1`)).toThrow(/version by one/);
     expect(update(`${drop}, tenant_id = '${other.toLowerCase()}'`)).toThrow(/version by one/);
-    // Half a pair is the table's CHECK.
+    // Half a pair: the trigger refuses it first (neither a change nor a clear), before the table's
+    // CHECK would.
     expect(update("previous_email = NULL")).toThrow();
     // Keeping the pair while changing anything is still a change that must move the version.
     expect(update("recorded_at = recorded_at + 1")).toThrow(/version by one/);

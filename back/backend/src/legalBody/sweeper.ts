@@ -1,6 +1,6 @@
 import { opsLog } from "../observability/opsLog";
 import { withKeyedLock } from "../payments/keyedMutex";
-import { isDraftExpired } from "../persistence/legalBodyRepository";
+import { type AbandonReason, isDraftExpired } from "../persistence/legalBodyRepository";
 import { checkBinding } from "./binding";
 import { type LegalBodyOrderDeps, orderLockKey } from "./orders";
 import { RESOLVE_FIRST_INTERVAL_MS, resolveOrder } from "./resolver";
@@ -225,7 +225,7 @@ export class LegalBodySweeper {
         const moved = await withKeyedLock(orderLockKey(id), async () => {
           const row = this.d.repo.findById(id);
           if (row === undefined || !isDraftExpired(row, this.now())) return false;
-          return this.d.repo.abandon(id, "expired", "system");
+          return this.d.repo.abandon(id, "expired" satisfies AbandonReason, "system");
         });
         if (moved) abandoned++;
       } catch (err) {

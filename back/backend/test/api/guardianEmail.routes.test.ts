@@ -537,12 +537,16 @@ describe("GET /guardian-email", () => {
     });
   });
 
-  test("the real-human check comes first, and the read takes no token", async () => {
+  test("the real-human check comes first, a waiver is refused, and the read takes no token", async () => {
     const empty = { take: () => false };
     const app = makeApp({ orders: { tenantBucket: () => empty, doorBudget: empty } });
     const notVerified = await read(app, unverified);
     expect(notVerified.status).toBe(403);
     expect(notVerified.body.error.code).toBe("guardian_not_verified");
+    recordHuman(s.store, unverified.address, "4103", Date.now(), "waiver");
+    const waived = await read(app, unverified);
+    expect(waived.status).toBe(403);
+    expect(waived.body.error.code).toBe("waiver_not_accepted");
     expect((await read(app)).status).toBe(200);
   });
 
