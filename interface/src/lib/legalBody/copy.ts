@@ -873,7 +873,11 @@ export const LEGAL_BODY_COPY = {
      *  changes with it: the card keeps what the chain reads, says these two lines first, and offers
      *  only the ways out. The first says why, `{date}` as `grantEnds` says it (no day when it does
      *  not read); the second is `stopToo` while Stop the allowance is offered for a pot not read as
-     *  stopped (`stoppedLine` already says its allowance is switched off), else `exitsOnly`. */
+     *  stopped (`stoppedLine` already says its allowance is switched off), else `exitsOnly`. The
+     *  email sent at a revocation or a narrowing carries the server's own pot sentence, not this
+     *  one (`back/backend/src/email/templates/grantChangeNotice.ts`): the server cannot read
+     *  whether the allowance is stopped, so its sentence is written to hold either way ("If the
+     *  allowance is still on, stop the allowance too"). */
     grantOver: {
       revoked: "Your agent's grant is revoked.",
       ended: "Your agent's grant ended on {date}.",
