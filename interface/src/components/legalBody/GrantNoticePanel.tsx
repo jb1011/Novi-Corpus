@@ -4,16 +4,20 @@ import type { GrantNoticeView } from "@/lib/api/types";
 import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
 import { NOTICE_ACTION_LABELS, type NoticeAction, noticeScreen } from "@/lib/legalBody/grantNotice";
 
+/** What a button of the panel asks the page to do: every action but the link to sign in. */
+export type NoticeClick = Exclude<NoticeAction, "revoke">;
+
 /**
  * What the notice page shows, from what the page knows: reading, a link that names no working
  * notice, a failure the server or the network answered (its sentence as served), or the notice as
- * read, with the button a click is on and the sentence of a click the server refused.
+ * read, with the button a click is on (the one clicked) and the sentence of a click the server
+ * refused.
  */
 export type GrantNoticePageState =
   | { kind: "reading" }
   | { kind: "not_found" }
   | { kind: "failed"; message: string }
-  | { kind: "read"; view: GrantNoticeView; busy: NoticeAction | null; error: string | null };
+  | { kind: "read"; view: GrantNoticeView; busy: NoticeClick | null; error: string | null };
 
 const W = LEGAL_BODY_COPY.grantNotice;
 
@@ -26,7 +30,9 @@ const TEXT = "text-[14px] leading-[1.6] text-ink";
 const LINK_BUTTON =
   "inline-flex items-center justify-center gap-2 rounded-full bg-ink px-5 py-2.5 text-[13.5px] font-medium text-paper transition-colors hover:bg-ink-hover";
 
-/** The notice page's panel. Rough on purpose: its words are the design's, its layout is plain. */
+/** The notice page's panel. Rough on purpose: its words are the design's, its layout is plain. A
+ *  button that tells Novi Corpus hands the page the action it was rendered for (`tell` or
+ *  `cannotSign`), so the page marks that very button busy. */
 export function GrantNoticePanel({
   page,
   onCancel,
@@ -34,12 +40,16 @@ export function GrantNoticePanel({
 }: {
   page: GrantNoticePageState;
   onCancel: () => void;
-  onReport: () => void;
+  onReport: (action: "tell" | "cannotSign") => void;
 }) {
   return <Card className="p-6 sm:p-8">{body(page, onCancel, onReport)}</Card>;
 }
 
-function body(page: GrantNoticePageState, onCancel: () => void, onReport: () => void) {
+function body(
+  page: GrantNoticePageState,
+  onCancel: () => void,
+  onReport: (action: "tell" | "cannotSign") => void,
+) {
   switch (page.kind) {
     case "reading":
       return <Spinner />;
@@ -81,7 +91,7 @@ function body(page: GrantNoticePageState, onCancel: () => void, onReport: () => 
                     variant={action === "cancel" ? "danger" : action === "tell" ? "primary" : "ghost"}
                     loading={page.busy === action}
                     disabled={page.busy !== null}
-                    onClick={action === "cancel" ? onCancel : onReport}
+                    onClick={action === "cancel" ? onCancel : () => onReport(action)}
                   >
                     {NOTICE_ACTION_LABELS[action]}
                   </Button>

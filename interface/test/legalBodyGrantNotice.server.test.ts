@@ -8,7 +8,7 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { createElement } from "react";
+import { type ReactNode, createElement, isValidElement } from "react";
 import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
@@ -16,9 +16,14 @@ import {
   GrantNoticePanel,
   SIGNED_IN_HOME,
 } from "@/components/legalBody/GrantNoticePanel";
-import { GrantNoticePage } from "@/components/legalBody/GrantNoticePage";
+import {
+  GrantNoticePage,
+  type NoticeCalls,
+  afterClick,
+  pressed,
+} from "@/components/legalBody/GrantNoticePage";
 import type { GrantNoticeState, GrantNoticeView } from "@/lib/api/types";
-import { GRANT_NOTICE_STATES } from "@/lib/api/types";
+import { ApiError, GRANT_NOTICE_STATES } from "@/lib/api/types";
 import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
 import { afterCancel, afterReport, noticeScreen, noticeTokenOf } from "@/lib/legalBody/grantNotice";
 
@@ -49,7 +54,7 @@ function view(state: GrantNoticeState, over: Partial<GrantNoticeView> = {}): Gra
   };
 }
 
-const read = (v: GrantNoticeView): GrantNoticePageState => ({
+const read = (v: GrantNoticeView): Extract<GrantNoticePageState, { kind: "read" }> => ({
   kind: "read",
   view: v,
   busy: null,
@@ -206,19 +211,6 @@ describe("each state, rendered: its words and only its buttons", () => {
     );
   });
 
-  test("a click on its way: every button is held, and the one clicked shows it is busy", () => {
-    const html = render({ kind: "read", view: view("created"), busy: "cannotSign", error: null });
-    const buttons = [...html.matchAll(/<button\b[^>]*>/g)].map((m) => m[0]);
-    expect(buttons).toHaveLength(1);
-    for (const b of buttons) expect(b).toContain("disabled");
-  });
-
-  test("a refused click shows the server's sentence under the notice as it was", () => {
-    const sentence = "This request can no longer be cancelled from this link.";
-    const html = render({ kind: "read", view: view("waiting"), busy: null, error: sentence });
-    expect(paragraphs(html)).toEqual([asked, sentence]);
-  });
-
   test("a link that names no working notice: the link doors' sentence, then the way to sign in", () => {
     const html = render({ kind: "not_found" });
     expect(decode(html)).toBe(
@@ -239,6 +231,169 @@ describe("each state, rendered: its words and only its buttons", () => {
     const html = renderToString(createElement(GrantNoticePage));
     expect(paragraphs(html)).toEqual([]);
     expect(controls(html).filter((c) => !c.endsWith("-> /"))).toEqual([]);
+  });
+});
+
+describe("a click", () => {
+  type Clickable = { props: { onClick?: () => void; children?: ReactNode } };
+  /** The panel's elements that take a click, with their words, before React renders them. */
+  function clickables(node: ReactNode): Clickable[] {
+    if (Array.isArray(node)) return node.flatMap(clickables);
+    if (!isValidElement(node)) return [];
+    const el = node as Clickable;
+    return [...(el.props.onClick ? [el] : []), ...clickables(el.props.children)];
+  }
+  /** Clicks the button whose words are `label`, in the panel for `page`; answers what the panel
+   *  handed the page. */
+  function click(page: GrantNoticePageState, label: string): string[] {
+    const handed: string[] = [];
+    const panel = GrantNoticePanel({
+      page,
+      onCancel: () => handed.push("cancel"),
+      onReport: (action) => handed.push(action),
+    });
+    const button = clickables(panel).find((b) => b.props.children === label);
+    if (button?.props.onClick === undefined) throw new Error(`no button reads ${label}`);
+    button.props.onClick();
+    return handed;
+  }
+  /** The button tags with their words, in order. */
+  const buttonTags = (html: string) =>
+    [...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)].map((m) => ({
+      tag: m[1] ?? "",
+      inner: m[2] ?? "",
+      words: decode(m[2] ?? ""),
+    }));
+  const SPINS = "animate-spin";
+  const CANNOT_SIGN = "I cannot sign: tell Novi Corpus";
+
+  test("the created state's \"I cannot sign: tell Novi Corpus\" shows busy when clicked, and every button is held", () => {
+    const before = read(view("created"));
+    const handed = click(before, CANNOT_SIGN);
+    expect(handed).toEqual(["cannotSign"]);
+    const buttons = buttonTags(render(pressed(before, "cannotSign")));
+    expect(buttons.map((b) => b.words)).toEqual([CANNOT_SIGN]);
+    for (const b of buttons) {
+      expect(b.tag).toContain("disabled");
+      expect(b.inner).toContain(SPINS);
+    }
+    // The other way of telling Novi Corpus, and the cancel, hand their own action.
+    expect(click(read(view("narrowed")), "Tell Novi Corpus")).toEqual(["tell"]);
+    expect(click(read(view("waiting")), "Cancel this request")).toEqual(["cancel"]);
+    const telling = buttonTags(render(pressed(read(view("narrowed")), "tell")));
+    expect(telling.map((b) => b.words)).toEqual(["Tell Novi Corpus"]);
+    expect(telling[0]?.inner).toContain(SPINS);
+  });
+
+  /** The doors as a test answers them: each one a function of its own, refused unless given. */
+  const calls = (over: Partial<NoticeCalls>): NoticeCalls => ({
+    read: () => Promise.reject(new Error("not read in this test")),
+    cancel: () => Promise.reject(new Error("not cancelled in this test")),
+    report: () => Promise.reject(new Error("not reported in this test")),
+    ...over,
+  });
+  const CANNOT_CANCEL = "This request can no longer be cancelled from this link.";
+  const cannotCancel = () =>
+    Promise.reject(
+      new ApiError(409, {
+        code: "notice_cannot_cancel",
+        message: CANNOT_CANCEL,
+        details: { state: "created" },
+      }),
+    );
+
+  test("a refused cancel: the notice read again, the server's sentence under it, and no \"Cancel this request\" button", async () => {
+    const before = pressed(read(view("waiting")), "cancel");
+    const page = await afterClick(
+      before,
+      "cancel",
+      calls({ cancel: cannotCancel, read: () => Promise.resolve(view("created")) }),
+    );
+    expect(page).toEqual({ kind: "read", view: view("created"), busy: null, error: CANNOT_CANCEL });
+    const html = render(page);
+    expect(paragraphs(html)).toEqual([LEGAL_BODY_COPY.grantNotice.created, CANNOT_CANCEL]);
+    expect(controls(html)).not.toContain("Cancel this request");
+    expect(controls(html)).toEqual([
+      `Sign in and revoke the grant -> ${SIGNED_IN_HOME}`,
+      CANNOT_SIGN,
+    ]);
+  });
+
+  test("a refused cancel whose read again fails shows as any failed read", async () => {
+    const before = pressed(read(view("waiting")), "cancel");
+    const gone = await afterClick(
+      before,
+      "cancel",
+      calls({
+        cancel: cannotCancel,
+        read: () =>
+          Promise.reject(
+            new ApiError(404, {
+              code: "notice_not_found",
+              message: "This link is not valid, or it is more than 30 days old.",
+            }),
+          ),
+      }),
+    );
+    expect(gone).toEqual({ kind: "not_found" });
+    const throttled = await afterClick(
+      before,
+      "cancel",
+      calls({
+        cancel: cannotCancel,
+        read: () =>
+          Promise.reject(
+            new ApiError(429, {
+              code: "rate_limited",
+              message: "Too many requests: wait a few seconds and try again.",
+            }),
+          ),
+      }),
+    );
+    expect(throttled).toEqual({
+      kind: "failed",
+      message: "Too many requests: wait a few seconds and try again.",
+    });
+  });
+
+  test("any other refused click shows the server's sentence under the notice as it was", async () => {
+    const sentence = "Too many requests: wait a few seconds and try again.";
+    const before = read(view("waiting"));
+    const page = await afterClick(
+      pressed(before, "cancel"),
+      "cancel",
+      calls({
+        cancel: () => Promise.reject(new ApiError(429, { code: "rate_limited", message: sentence })),
+      }),
+    );
+    expect(page).toEqual({ ...before, error: sentence });
+    expect(paragraphs(render(page)).at(-1)).toBe(sentence);
+    expect(controls(render(page))).toEqual(["Cancel this request"]);
+  });
+
+  test("an answered click: the view the answer leaves, nothing busy", async () => {
+    const cancelled = await afterClick(
+      pressed(read(view("adopted")), "cancel"),
+      "cancel",
+      calls({ cancel: () => Promise.resolve({ state: "cancelled", cancelledAt: 1_796_000_300 }) }),
+    );
+    expect(cancelled).toEqual(
+      read(
+        view("adopted", {
+          state: "cancelled",
+          cancelledAt: 1_796_000_300,
+          can: { cancel: false, report: true },
+        }),
+      ),
+    );
+    const told = await afterClick(
+      pressed(read(view("created")), "cannotSign"),
+      "cannotSign",
+      calls({ report: () => Promise.resolve({ reportedAt: 1_796_000_400 }) }),
+    );
+    expect(told).toEqual(
+      read(view("created", { reportedAt: 1_796_000_400, can: { cancel: false, report: false } })),
+    );
   });
 });
 

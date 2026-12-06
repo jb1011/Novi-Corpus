@@ -5,9 +5,15 @@ import { Wordmark } from "@/components/landing/Wordmark";
 import {
   type GrantNoticePageState,
   GrantNoticePanel,
+  type NoticeClick,
 } from "@/components/legalBody/GrantNoticePanel";
 import { cancelGrantRequest, readGrantNotice, reportGrantNotice } from "@/lib/api/legalBodyClient";
-import { ApiError } from "@/lib/api/types";
+import {
+  ApiError,
+  type GrantNoticeReported,
+  type GrantNoticeView,
+  type GrantRequestCancelled,
+} from "@/lib/api/types";
 import { afterCancel, afterReport, noticeTokenOf } from "@/lib/legalBody/grantNotice";
 
 /**
@@ -30,6 +36,51 @@ const noHash = () => null;
 function failedState(err: unknown): GrantNoticePageState {
   if (err instanceof ApiError && err.code === "notice_not_found") return { kind: "not_found" };
   return { kind: "failed", message: err instanceof Error ? err.message : String(err) };
+}
+
+/** The notice as read, the one state a click starts from. */
+type ReadPage = Extract<GrantNoticePageState, { kind: "read" }>;
+
+/** The link's three doors, the token already given. */
+export interface NoticeCalls {
+  read: () => Promise<GrantNoticeView>;
+  cancel: () => Promise<GrantRequestCancelled>;
+  report: () => Promise<GrantNoticeReported>;
+}
+
+/** The page while a click is on its way: the button clicked busy, every other held. */
+export function pressed(before: ReadPage, action: NoticeClick): ReadPage {
+  return { ...before, busy: action, error: null };
+}
+
+/**
+ * The page once the click's door answered: the view its answer leaves; or, for a cancel refused
+ * because the request can no longer be cancelled, the notice read again with the server's sentence
+ * under it (a read that fails then shows as any failed read); or, for any other refusal, the
+ * server's sentence under the notice as it was.
+ */
+export async function afterClick(
+  before: ReadPage,
+  action: NoticeClick,
+  calls: NoticeCalls,
+): Promise<GrantNoticePageState> {
+  try {
+    const view =
+      action === "cancel"
+        ? afterCancel(before.view, await calls.cancel())
+        : afterReport(before.view, await calls.report());
+    return { kind: "read", view, busy: null, error: null };
+  } catch (err) {
+    if (action === "cancel" && err instanceof ApiError && err.code === "notice_cannot_cancel") {
+      try {
+        return { kind: "read", view: await calls.read(), busy: null, error: err.message };
+      } catch (readErr) {
+        return failedState(readErr);
+      }
+    }
+    const failed = failedState(err);
+    return failed.kind === "failed" ? { ...before, busy: null, error: failed.message } : failed;
+  }
 }
 
 export function GrantNoticePage() {
@@ -64,28 +115,18 @@ export function GrantNoticePage() {
           ? read.page
           : { kind: "reading" };
 
-  /** One click on a door: the button busy, then the view the server's answer leaves, or the
-   *  server's sentence beside the view as it was. */
-  async function act(action: "cancel" | "report") {
+  /** One click on a door: the button clicked busy, then the page its answer leaves (`afterClick`). */
+  async function act(action: NoticeClick) {
     if (typeof token !== "string" || page.kind !== "read" || page.busy !== null) return;
+    const link = token;
     const before = page;
-    setRead({ token, page: { ...before, busy: action === "cancel" ? "cancel" : "tell", error: null } });
-    try {
-      const view =
-        action === "cancel"
-          ? afterCancel(before.view, await cancelGrantRequest(token))
-          : afterReport(before.view, await reportGrantNotice(token));
-      setRead({ token, page: { kind: "read", view, busy: null, error: null } });
-    } catch (err) {
-      const failed = failedState(err);
-      setRead({
-        token,
-        page:
-          failed.kind === "failed"
-            ? { ...before, busy: null, error: failed.message }
-            : failed,
-      });
-    }
+    setRead({ token: link, page: pressed(before, action) });
+    const next = await afterClick(before, action, {
+      read: () => readGrantNotice(link),
+      cancel: () => cancelGrantRequest(link),
+      report: () => reportGrantNotice(link),
+    });
+    setRead({ token: link, page: next });
   }
 
   return (
@@ -97,7 +138,7 @@ export function GrantNoticePage() {
         <GrantNoticePanel
           page={page}
           onCancel={() => void act("cancel")}
-          onReport={() => void act("report")}
+          onReport={(action) => void act(action)}
         />
       </main>
     </div>
