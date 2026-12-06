@@ -25,10 +25,12 @@ import { refusal } from "./sentences";
  * notice, queued here if it is not yet: until the provider took the email to the recorded address
  * (its outbox row `sent`), 409 `grant_notice_pending`, which the routes send with `Retry-After: 5`;
  * an email to that address that failed for good, 409 `grant_notice_failed` (the Guardian corrects
- * the address, and its next version is told under a key of its own). The email to the previous
- * address is never waited for. A notice that cannot be queued at all (no email system, which the
- * start refuses where the notice is required, or a queue that failed and wrote its error line) is
- * the 500 `internal_error`: the message is never served without the notice.
+ * the address, and its next version is told under a key of its own). The email to the replaced
+ * address, inside its seven days, is waited for while it is on its way; one that failed for good
+ * does not hold the doors. The second a door answers is then the later of the two sends. A notice
+ * that cannot be queued at all (no email system, which the start refuses where the notice is
+ * required, or a queue that failed and wrote its error line) is the 500 `internal_error`: the
+ * message is never served without the notice.
  *
  * Where the notice is sent when possible (a test deployment without that setting), the message door
  * queues it when the deployment has an email system and the Guardian a recorded address, and serves
@@ -41,7 +43,8 @@ import { refusal } from "./sentences";
 export const GRANT_NOTICE_RETRY_AFTER_SECONDS = 5;
 
 /** The notice a door found sent: the outbox row of the email to the recorded address, and the
- *  second the provider took it, in unix seconds (the outbox keeps milliseconds). */
+ *  second the provider took it, in unix seconds (the outbox keeps milliseconds); when the email to
+ *  the replaced address was sent too, the later of the two sends. */
 export interface GrantNoticeSent {
   emailId: string;
   sentAt: number;
@@ -93,7 +96,34 @@ export function assertGrantSafety(
   const { email } = queued;
   if (email.status === "failed") throw refusal("grant_notice_failed", 409);
   if (email.status !== "sent" || email.sentAt === null) throw refusal("grant_notice_pending", 409);
-  return { emailId: email.emailId, sentAt: Math.floor(email.sentAt / 1000) };
+  // The email to the replaced address of the same version, inside its seven days: while it is on
+  // its way the doors wait for it too, since in the case the seven days exist for, the recorded
+  // address is the taker's own. Failed for good, or never written, it does not hold them.
+  const sent = laterSend(email.sentAt, previousNotice(safety, row.publicId, queued.version));
+  if (sent === "pending") throw refusal("grant_notice_pending", 409);
+  return { emailId: email.emailId, sentAt: Math.floor(sent / 1000) };
+}
+
+/** The outbox row of the notice to the replaced address, under the version of the recorded one;
+ *  undefined when none was written (no replaced address inside its seven days at the queue). */
+function previousNotice(
+  safety: LegalBodyOrderDeps["grantSafety"],
+  publicId: string,
+  version: number,
+): OutboxRow | undefined {
+  return safety?.notice?.outbox.findByKey(
+    grantSignatureNoticeIdempotencyKey(publicId, version, "previous"),
+  );
+}
+
+/** The send the doors hold the adoption's time to, in unix milliseconds, once the email to the
+ *  recorded address was sent at `currentSentMs`: `pending` while the email to the replaced address
+ *  is on its way; the later of the two sends once it was sent; else the first. */
+function laterSend(currentSentMs: number, previous: OutboxRow | undefined): number | "pending" {
+  if (previous?.status === "pending") return "pending";
+  if (previous?.status === "sent" && previous.sentAt !== null)
+    return Math.max(currentSentMs, previous.sentAt);
+  return currentSentMs;
 }
 
 /** What `GET /legal-body-orders/:id/grant-safety` answers. Times are unix seconds. */
@@ -109,9 +139,12 @@ export interface GrantSafetyView {
     validUntil: number | null;
   };
   /** The notice to the recorded email address. `status`: `none` while no notice to the recorded
-   *  address is queued, `queued` until the provider takes it, `sent` once it did, `failed` when it
-   *  failed for good, and `skipped` where it is sent when possible and cannot be (no email system,
-   *  or no address). `delivery`: what the provider said since, or null. */
+   *  address is queued, `queued` until the provider takes it (and, where the notice is required,
+   *  until it took the email to the replaced address too, unless that one failed for good), `sent`
+   *  once it did, `failed` when it failed for good, and `skipped` where it is sent when possible
+   *  and cannot be (no email system, or no address). `sentAt`: the second the doors hold the
+   *  adoption's time to, the later of the two sends where both were sent; null until then.
+   *  `delivery`: what the provider said since about the email to the recorded address, or null. */
   notice: {
     required: boolean;
     address: "recorded" | "missing";
@@ -150,10 +183,19 @@ export function grantSafetyView(
           grantSignatureNoticeIdempotencyKey(row.publicId, recorded.version),
         )
       : undefined;
-  const status = noticeStatus(email, needed && mode === "when_possible", {
+  const own = noticeStatus(email, needed && mode === "when_possible", {
     emailSystem: safety?.notice !== undefined,
     address: recorded !== undefined,
   });
+  // Where the notice is required, the doors' own rule: the email to the replaced address is waited
+  // for while it is on its way, and the second is the later of the two sends.
+  const sent =
+    email?.status === "sent" && email.sentAt !== null
+      ? required && recorded !== undefined
+        ? laterSend(email.sentAt, previousNotice(safety, row.publicId, recorded.version))
+        : email.sentAt
+      : null;
+  const status = sent === "pending" ? "queued" : own;
   return {
     needed,
     presence: {
@@ -167,7 +209,7 @@ export function grantSafetyView(
       required,
       address: recorded === undefined ? "missing" : "recorded",
       status,
-      sentAt: email?.sentAt == null ? null : Math.floor(email.sentAt / 1000),
+      sentAt: sent === null || sent === "pending" ? null : Math.floor(sent / 1000),
       delivery: email?.deliveryState ?? null,
     },
     ready: !required || status === "sent",

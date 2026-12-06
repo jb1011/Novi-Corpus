@@ -32,6 +32,7 @@ import {
 } from "../../src/legalBody/adoption";
 import { readVerifiedAgreement } from "../../src/legalBody/agreement";
 import type { GrantSafetyDeps } from "../../src/legalBody/grantSafety";
+import { grantSafetyView } from "../../src/legalBody/grantSafetyDoors";
 import { type LegalBodyOrderDeps, createOrder } from "../../src/legalBody/orders";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { STATEMENT_DOMAIN_NAME } from "../../src/legalBody/statement";
@@ -1048,7 +1049,7 @@ describe("the notice before a grant is served for signature", () => {
     expect(outboxRows()).toEqual([{ idempotency_key: key, status: "sent" }]);
   });
 
-  test("a notice that failed for good is 409 grant_notice_failed at both doors; a new address is told under its own key, and the email to the replaced one is never waited for", async () => {
+  test("a notice that failed for good is 409 grant_notice_failed at both doors; a new address is told under its own key, and an email to the replaced one that failed for good does not hold the doors", async () => {
     const row = charterDraft();
     record(OLD_ADDRESS);
     await bothRefuse(production(), row, "grant_notice_pending");
@@ -1057,7 +1058,7 @@ describe("the notice before a grant is served for signature", () => {
     await bothRefuse(production(), row, "grant_notice_failed");
 
     // The Guardian corrects the address: its next version, a notice of its own, to the new address
-    // and to the replaced one, which fails again and is not waited for.
+    // and to the replaced one, which fails again, for good, and so does not hold the doors.
     clock += 1_000;
     record();
     await bothRefuse(production(), row, "grant_notice_pending");
@@ -1079,9 +1080,98 @@ describe("the notice before a grant is served for signature", () => {
     clock += 1_000;
     expect(await deliver(onlyTheNewAddress)).toMatchObject({ sent: 1, failed: 1 });
     expect(outbox.findByKey(previous)?.status).toBe("failed");
+    const sentRow = outbox.findByKey(current);
+    if (sentRow?.sentAt == null) throw new Error("the notice is not sent");
+    const sentAt = Math.floor(sentRow.sentAt / 1000);
+    // The view reads the recorded address's own send, and ready.
+    const view = grantSafetyView(production(), guardian.address, row.legalBodyId);
+    expect(view.notice).toMatchObject({ required: true, status: "sent", sentAt });
+    expect(view.ready).toBe(true);
+    clock += 1_000;
     expect(adoptionMessage(production(), guardian.address, row.legalBodyId).issuedAt).toBe(
       String(seconds()),
     );
+    // The acting door holds the time to that send, and stores the adoption with its note.
+    await expect(
+      adoptAgreement(production(), guardian.address, row.legalBodyId, await signedAt(row, sentAt)),
+    ).resolves.toEqual({ adoptedAt: seconds() });
+    expect(safetyNotes(row.legalBodyId).map((e) => e.detail)).toEqual([
+      { act: "grant_safety", noticeEmailId: sentRow.emailId, noticeSentAt: sentAt },
+    ]);
+  });
+
+  test("the email to the replaced address is waited for while it is on its way: both doors answer grant_notice_pending though the recorded one's is sent, then serve, the time held to the later send; the view at each step", async () => {
+    const row = charterDraft();
+    record(OLD_ADDRESS);
+    clock += 1_000;
+    // A change inside the seven days' reach: the notice goes to the new address and the replaced one.
+    record();
+    const view = () => grantSafetyView(production(), guardian.address, row.legalBodyId);
+    await bothRefuse(production(), row, "grant_notice_pending");
+    const current = grantSignatureNoticeIdempotencyKey(row.publicId, 2);
+    const previous = grantSignatureNoticeIdempotencyKey(row.publicId, 2, "previous");
+    expect(outboxRows()).toEqual([
+      { idempotency_key: current, status: "pending" },
+      { idempotency_key: previous, status: "pending" },
+    ]);
+    expect(view().notice).toMatchObject({ status: "queued", sentAt: null });
+    expect(view().ready).toBe(false);
+
+    // The provider takes the recorded address's email; the replaced one's meets a passing failure
+    // and waits for its retry.
+    const laterForTheOld: EmailSender = {
+      kind: "console",
+      send: async (e) => {
+        if (e.to === OLD_ADDRESS) throw new EmailSendError(503, "unavailable", true);
+        return { providerMessageId: `console:${e.idempotencyKey}` };
+      },
+      upsertContact: async () => ({ providerContactId: "unused" }),
+    };
+    clock += 1_000;
+    expect(await deliver(laterForTheOld)).toMatchObject({ sent: 1, retried: 1 });
+    const first = outbox.findByKey(current);
+    if (first?.sentAt == null) throw new Error("the notice is not sent");
+    expect(outbox.findByKey(previous)?.status).toBe("pending");
+    await bothRefuse(production(), row, "grant_notice_pending");
+    expect(view().notice).toMatchObject({ status: "queued", sentAt: null, delivery: null });
+    expect(view().ready).toBe(false);
+    // Waited for, nothing more is queued and no link minted.
+    expect(outboxRows()).toHaveLength(2);
+    expect(linkCount()).toBe(1);
+
+    // The retry is taken, minutes later: the doors serve, and the time is held to that later send.
+    clock += 3 * 60_000;
+    expect(await deliver()).toMatchObject({ sent: 1 });
+    const second = outbox.findByKey(previous);
+    if (second?.sentAt == null) throw new Error("the notice to the replaced address is not sent");
+    const laterAt = Math.floor(second.sentAt / 1000);
+    expect(laterAt).toBeGreaterThan(Math.floor(first.sentAt / 1000));
+    expect(view().notice).toMatchObject({ status: "sent", sentAt: laterAt });
+    expect(view().ready).toBe(true);
+    clock += 2_000;
+    expect(adoptionMessage(production(), guardian.address, row.legalBodyId).issuedAt).toBe(
+      String(seconds()),
+    );
+    // An issuedAt one second before the later send is stale, though after the first; the same
+    // second is taken, and the note names the recorded address's row with the later second.
+    await refused(
+      async () =>
+        adoptAgreement(
+          production(),
+          guardian.address,
+          row.legalBodyId,
+          await signedAt(row, laterAt - 1),
+        ),
+      "adoption_stale",
+    );
+    expect(s.adoptions.find(row.legalBodyId)).toBeUndefined();
+    await expect(
+      adoptAgreement(production(), guardian.address, row.legalBodyId, await signedAt(row, laterAt)),
+    ).resolves.toEqual({ adoptedAt: seconds() });
+    expect(s.adoptions.find(row.legalBodyId)?.issuedAt).toBe(laterAt);
+    expect(safetyNotes(row.legalBodyId).map((e) => e.detail)).toEqual([
+      { act: "grant_safety", noticeEmailId: first.emailId, noticeSentAt: laterAt },
+    ]);
   });
 
   test("the acting door holds the times: an issuedAt one second before the notice was sent is a 400 adoption_stale, and the same second is taken", async () => {

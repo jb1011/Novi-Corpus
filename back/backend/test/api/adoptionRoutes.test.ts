@@ -895,6 +895,107 @@ describe("the notice before a grant is served for signature", () => {
     expect(s.adoptions.find(id)?.issuedAt).toBe(sentAt);
   });
 
+  test("the email to the replaced address is waited for while it is on its way: 409 grant_notice_pending with Retry-After: 5 at both doors though the recorded one's is sent; then served, the time held to the later send; one that failed for good holds nothing; the view at each step", async () => {
+    const OLD = "guardian.old@example.test";
+    const app = production();
+    const id = await charterOrdered();
+    const publicId = s.repo.findById(id)?.publicId ?? "";
+    emails.record(guardian.address, OLD, seconds());
+    nowMs += 1_000;
+    record();
+    await bothDoors(app, id);
+    const current = grantSignatureNoticeIdempotencyKey(publicId, 2);
+    const previous = grantSignatureNoticeIdempotencyKey(publicId, 2, "previous");
+
+    // The recorded address's email is taken; the replaced one's waits for a retry.
+    nowMs += 1_000;
+    await outbox.deliverDue(
+      {
+        kind: "console",
+        send: async (e) => {
+          if (e.to === OLD) throw new EmailSendError(503, "unavailable", true);
+          return { providerMessageId: `console:${e.idempotencyKey}` };
+        },
+        upsertContact: async () => ({ providerContactId: "unused" }),
+      },
+      nowMs,
+    );
+    expect(outbox.findByKey(current)?.status).toBe("sent");
+    expect(outbox.findByKey(previous)?.status).toBe("pending");
+    for (const res of await bothDoors(app, id)) {
+      expectRefusal(res, "grant_notice_pending", 409);
+      expect(res.body.error.message).toBe(PENDING);
+      expect(res.retryAfter).toBe("5");
+    }
+    expect(s.adoptions.find(id)).toBeUndefined();
+    const waiting = await view(app, id);
+    expect(waiting.body.notice).toMatchObject({ status: "queued", sentAt: null });
+    expect(waiting.body.ready).toBe(false);
+    expect(waiting.text).not.toContain(OLD);
+
+    // Minutes later the retry is taken: served, and the time held to that later send.
+    nowMs += 3 * 60_000;
+    await deliver();
+    const laterAt = seconds();
+    expect(outbox.findByKey(previous)?.status).toBe("sent");
+    expect((await view(app, id)).body).toMatchObject({
+      notice: { status: "sent", sentAt: laterAt },
+      ready: true,
+    });
+    nowMs += 5_000;
+    const served = await answerOf(
+      await call(app, "POST", messagePath(id), await sessionOf(guardian), {}),
+    );
+    expect(served.status).toBe(200);
+    const datedAt = async (issuedAt: number) => {
+      const typedData = {
+        ...served.body.typedData,
+        message: { ...served.body.typedData.message, issuedAt: String(issuedAt) },
+      };
+      return {
+        issuedAt: String(issuedAt),
+        signature: (await guardian.signTypedData(typedData)) as Hex,
+      };
+    };
+    const before = snapshot();
+    expectRefusal(await adopt(app, id, await datedAt(laterAt - 1)), "adoption_stale", 400);
+    expect(snapshot()).toEqual(before);
+    const taken = await adopt(app, id, await datedAt(laterAt));
+    expect(taken).toMatchObject({ status: 200, body: { adoptedAt: seconds() } });
+    expect(s.adoptions.find(id)?.issuedAt).toBe(laterAt);
+
+    // Another draft, whose email to the replaced address fails for good: it holds nothing.
+    const other = await charterOrdered();
+    const otherPrevious = grantSignatureNoticeIdempotencyKey(
+      s.repo.findById(other)?.publicId ?? "",
+      2,
+      "previous",
+    );
+    await bothDoors(app, other);
+    nowMs += 1_000;
+    await outbox.deliverDue(
+      {
+        kind: "console",
+        send: async (e) => {
+          if (e.to === OLD) throw new EmailSendError(422, "validation_error", false);
+          return { providerMessageId: `console:${e.idempotencyKey}` };
+        },
+        upsertContact: async () => ({ providerContactId: "unused" }),
+      },
+      nowMs,
+    );
+    expect(outbox.findByKey(otherPrevious)?.status).toBe("failed");
+    const otherSentAt = seconds();
+    expect((await view(app, other)).body).toMatchObject({
+      notice: { status: "sent", sentAt: otherSentAt },
+      ready: true,
+    });
+    nowMs += 1_000;
+    const res = await call(app, "POST", messagePath(other), await sessionOf(guardian), {});
+    expect(res.status).toBe(200);
+    expect(res.headers.get("retry-after")).toBeNull();
+  });
+
   test("an order that already holds its adoption is answered its stored time, with no check", async () => {
     const id = await charterOrdered();
     const adoptedAt = adoptFor(s, { legalBodyId: id }, nowMs);
