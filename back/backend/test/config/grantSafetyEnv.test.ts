@@ -23,6 +23,7 @@ import {
   assertProductionNeedsBuilt,
   octoberLegalTexts,
 } from "../../src/legalBody/texts/sets";
+import { SCREENING_PRODUCTION_ENV } from "../helpers/prodEnv";
 
 const BASE = {
   ARC_TESTNET_RPC_URL: "https://rpc.example",
@@ -56,8 +57,10 @@ const CONSOLE_EMAIL = {
 
 /** The same feature on a production deployment that boots, as `identityEnv.test.ts` builds it,
  *  with no email system, and World ID's block (which production formation requires) set to World's
- *  staging environment, not to production. */
+ *  staging environment, not to production. The door checks' names key and wallet provider, which
+ *  every production deployment needs to boot, spread first. */
 const MAINNET = {
+  ...SCREENING_PRODUCTION_ENV,
   ...SANDBOX,
   AUTH_JWT_SECRET: "s".repeat(16),
   ARC_NETWORK: "mainnet",
