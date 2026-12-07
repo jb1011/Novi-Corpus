@@ -192,13 +192,17 @@ test("what each pair needs", () => {
     "act_form_published",
   ]);
   expect(CHARTER_LEGAL_TEXTS.productionNeeds).toEqual([...PRODUCTION_NEEDS]);
-  // The notice by email before a grant is served for signature is built, the Guardian's narrowing
-  // and revocation of a grant, and the published form of an agent's signed act; nothing else is
-  // yet. In the list's order.
+  // Every need is built but the presence check before a grant is served for signature. In the
+  // list's order.
   expect([...PRODUCTION_NEEDS_BUILT]).toEqual([
     "email_notice_at_grant",
+    "guardian_notice_before_adoption",
+    "guardian_residence_scope",
     "narrowing_and_revocation",
     "act_form_published",
+  ]);
+  expect(PRODUCTION_NEEDS.filter((need) => !PRODUCTION_NEEDS_BUILT.has(need))).toEqual([
+    "presence_check_at_grant",
   ]);
 });
 
@@ -235,9 +239,17 @@ test("with what this build has built, a production deployment still refuses the 
     assertProductionNeedsBuilt(CHARTER_LEGAL_TEXTS, "production", PRODUCTION_NEEDS_BUILT),
   ).toThrow(
     new Error(
-      "Invalid config: LEGAL_BODY_AGREEMENT_VERSION 2026-11-draft-6 cannot be served on a production deployment yet. Not built: the presence check before a grant is served for signature; the Guardian's notice shown before the adoption; the check of where the Guardian lives",
+      "Invalid config: LEGAL_BODY_AGREEMENT_VERSION 2026-11-draft-6 cannot be served on a production deployment yet. Not built: the presence check before a grant is served for signature",
     ),
   );
+  // The presence check is the one need left: once it is built, the Charter passes this check.
+  expect(() =>
+    assertProductionNeedsBuilt(
+      CHARTER_LEGAL_TEXTS,
+      "production",
+      new Set<ProductionNeed>([...PRODUCTION_NEEDS_BUILT, "presence_check_at_grant"]),
+    ),
+  ).not.toThrow();
   // A sandbox serves it, and a production deployment the October pair, as before.
   expect(() =>
     assertProductionNeedsBuilt(CHARTER_LEGAL_TEXTS, "sandbox", PRODUCTION_NEEDS_BUILT),
