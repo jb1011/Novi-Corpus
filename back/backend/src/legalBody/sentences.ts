@@ -300,6 +300,9 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // …and no current declaration.
   residence_not_declared:
     "Tell us where you live before this step. It is asked once, with the identity check.",
+  // The identity check's start, at a renewal: the current declaration is no newer than the
+  // tenant's pass, and each identity check starts with the place confirmed for it.
+  residence_to_confirm: "Confirm where you live before you start the identity check again.",
   // The residence door (`identity/residenceDoors.ts`), `POST /guardian-residence`, each before its
   // row is written: a deployment that does not ask where the Guardian lives…
   residence_not_asked: "This deployment does not ask where you live.",

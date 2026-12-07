@@ -65,6 +65,7 @@ import { formationSummary } from "../formation/status";
 import { foundingFromEnv, foundingLimiter } from "../founding/config";
 import { HederaMirror } from "../hedera/mirror";
 import type { GuardianResidenceDoorDeps } from "../identity/residenceDoors";
+import type { IdentityGuardianScopeDeps } from "../identity/sessions";
 import { identityCheckBootLine, identityWiringOf } from "../identity/wiring";
 import { buildJobDeps } from "../jobs/composition";
 import type { CharterRecordDeps } from "../legalBody/charterRecord";
@@ -576,23 +577,31 @@ async function main() {
   // (`identity/wiring.ts`): offered on a sandbox, where the gate stays skipped; required on
   // production. The webhook's reads run on their own tracker, drained on SIGTERM with doola's.
   const identityTasks = new TaskTracker("identity_webhook_task");
-  const { identity, identityCheck, stripeIdentity } = identityWiringOf(
-    cfg,
-    db,
-    worldId,
-    identityTasks,
-  );
-  const identityLine = identityCheckBootLine(cfg);
-  if (identityLine) console.warn(identityLine);
   /**
    * WHERE THE GUARDIAN LIVES: the Guardian's declarations and the operator's decisions on a held
    * answer, one record over this db handle, beside the identity record. The residence doors are
    * wired on every deployment and read the mode with the deployment's environment, the one rows
    * are written with: a production deployment asks what its pair of texts names, a test one only
    * with LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX. A declared home in a country of the blocked set the
-   * identity record reads is told on the alert channel.
+   * identity record reads is told on the alert channel. The identity check reads the same record,
+   * pair and switch: its start asks for the declaration, and its completion compares the
+   * document's country with it.
    */
   const residences = new SqliteResidenceRepository(db);
+  const identityGuardianScope: IdentityGuardianScopeDeps = {
+    residences,
+    texts: legalTexts,
+    onSandbox: cfg.legalBodyGuardianScopeOnSandbox ?? false,
+  };
+  const { identity, identityCheck, stripeIdentity } = identityWiringOf(
+    cfg,
+    db,
+    worldId,
+    identityTasks,
+    identityGuardianScope,
+  );
+  const identityLine = identityCheckBootLine(cfg);
+  if (identityLine) console.warn(identityLine);
   const guardianResidence: GuardianResidenceDoorDeps = {
     repo: residences,
     environment: legalBodyEnvironment(cfg),

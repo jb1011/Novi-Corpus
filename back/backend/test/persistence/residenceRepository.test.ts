@@ -176,6 +176,19 @@ describe("SqliteResidenceRepository", () => {
     expect(repo.countDeclaredSince(tenant(3), 0)).toBe(0);
   });
 
+  test("the tenants that declared on an environment, in lower case, in the order of their first declaration, each once", () => {
+    repo.appendDeclaration(declaration(tenant(2)));
+    repo.appendDeclaration(declaration(tenant(1)));
+    repo.appendDeclaration(declaration(tenant(2), { country: "FRA", region: null, served: false }));
+    repo.appendDeclaration(declaration(tenant(3), { environment: "sandbox" }));
+
+    expect(repo.declaredTenants("production")).toEqual([
+      tenant(2).toLowerCase(),
+      tenant(1).toLowerCase(),
+    ]);
+    expect(repo.declaredTenants("sandbox")).toEqual([tenant(3).toLowerCase()]);
+  });
+
   test("a decision appends on the tenant's latest declaration and reads back; the latest after a declaration is the highest id", () => {
     const first = repo.appendDeclaration(declaration(tenant(1)));
     const refused = repo.appendDecision(

@@ -264,7 +264,14 @@ test("the pair is chosen once, at start, by the setting", () => {
   const naming = (name: string) =>
     files.filter((f) => new RegExp(`\\b${name}\\b`).test(readFileSync(join(SRC, f), "utf8")));
   expect(naming("CHARTER_LEGAL_TEXTS")).toEqual(["legalBody/texts/sets.ts"]);
-  expect(naming("legalTextsOf").sort()).toEqual(["api/main.ts", "legalBody/texts/sets.ts"]);
+  // The API at its start, and the operator's identity commands, a process of their own that starts
+  // from the same setting: `identity:record` asks for the declaration of where the Guardian lives
+  // exactly where the API's identity check does.
+  expect(naming("legalTextsOf").sort()).toEqual([
+    "api/main.ts",
+    "cli/identityResidence.ts",
+    "legalBody/texts/sets.ts",
+  ]);
   expect(naming("octoberLegalTexts")).toEqual(["legalBody/texts/sets.ts"]);
   expect(naming("assertLegalBodyContractFacts").sort()).toEqual([
     "adapters/arc/bootVerify.ts",
@@ -278,7 +285,11 @@ test("the pair is chosen once, at start, by the setting", () => {
     "api/main.ts",
     "legalBody/texts/sets.ts",
   ]);
-  expect(naming("legalBodyAgreementVersion").sort()).toEqual(["api/main.ts", "config/env.ts"]);
+  expect(naming("legalBodyAgreementVersion").sort()).toEqual([
+    "api/main.ts",
+    "cli/identityResidence.ts",
+    "config/env.ts",
+  ]);
   expect(naming("LEGAL_BODY_OPERATING_AGREEMENT").sort()).toEqual([
     "legalBody/texts/operatingAgreement.ts",
     "legalBody/texts/sets.ts",

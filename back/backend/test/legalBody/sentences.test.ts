@@ -161,6 +161,7 @@ const NAMED_CODES = [
   "residence_not_served",
   "residence_under_review",
   "residence_not_declared",
+  "residence_to_confirm",
   "residence_not_valid",
   "residence_declared_too_often",
   "residence_wording_outdated",
@@ -451,6 +452,10 @@ describe("what the sentences say", () => {
     );
     expect(LEGAL_BODY_SENTENCES.residence_not_declared).toBe(
       "Tell us where you live before this step. It is asked once, with the identity check.",
+    );
+    // The identity check's start, at a renewal: the declaration is older than the pass.
+    expect(LEGAL_BODY_SENTENCES.residence_to_confirm).toBe(
+      "Confirm where you live before you start the identity check again.",
     );
     // The same at every door: no country, no state, no law.
     expect(LEGAL_BODY_SENTENCES.residence_not_served).not.toMatch(

@@ -20,6 +20,8 @@ import {
 import { type WorldIdDeps, realHumanState } from "../api/routes/worldId";
 import { ApiError } from "../errors";
 import { type PiiKeyring, decryptText, encryptText } from "../formation/pii";
+import { guardianScopeMode } from "../legalBody/guardianScope";
+import type { LegalTextSet } from "../legalBody/texts/sets";
 import { opsLog } from "../observability/opsLog";
 import type {
   GuardianIdentityCheck,
@@ -33,10 +35,16 @@ import {
   type SessionRead,
   type TypedNames,
 } from "../persistence/identitySessionRepository";
+import type { ResidenceRepository } from "../persistence/residenceRepository";
 import type { PersonScreener } from "../screening/personScreener";
 import type { TaskTracker } from "../util/taskTracker";
 import { nameOfRecord } from "./names";
 import { type CheckDeps, CheckRefused, namesAgree, planCheck } from "./record";
+import {
+  type ResidenceDeps,
+  assertResidenceAtIdentityStart,
+  logResidenceDiffers,
+} from "./residence";
 import { type IdentityDeps, agreesWithWorld, currentRecord, identityState } from "./state";
 import { SYSTEM_ACTOR } from "./sweep";
 import type { FailureReasonCode, IdentityState, Watchlist } from "./types";
@@ -83,6 +91,10 @@ import type { FailureReasonCode, IdentityState, Watchlist } from "./types";
  *   a revocation after it lands in review (`provider_flag`), never `passed`; the start stays open.
  * - The provider is asked to delete a session `redactAfterDays` after its row, or after the
  *   operator's decision when the row went to review.
+ * - Where the deployment asks where the Guardian lives (`guardianScope`), the start reads the
+ *   Guardian's declaration once rule 2 has been read and before the names (rule 1b), and a
+ *   completion compares the document's country with it: one warning when they differ, the row
+ *   unchanged.
  *
  * What never leaves this module: a name, a birth date, an email, a nullifier, the provider's
  * session id in an answer, or the provider's error sentence. An ops line carries our session id,
@@ -94,9 +106,28 @@ import type { FailureReasonCode, IdentityState, Watchlist } from "./types";
  * row and closes the session in one transaction.
  */
 
+/**
+ * Where the Guardian lives and the Guardian's notice, as the identity check reads them: the
+ * Guardian's declarations (the residence doors' record, read with the check's `environment`), and
+ * the pair's needs and LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX, which decide what the start asks
+ * (`guardianScopeMode` over the check's `environment`).
+ */
+export interface IdentityGuardianScopeDeps {
+  residences: ResidenceRepository;
+  texts: Pick<LegalTextSet, "productionNeeds">;
+  onSandbox: boolean;
+}
+
 export interface IdentitySessionDeps {
   identity: IdentityDeps & { nameHmacKey: Buffer };
   world: WorldIdDeps | undefined;
+  /**
+   * Where the Guardian lives, for the start's rule 1b and the completion's comparison of the
+   * document's country. The wiring builds it wherever it builds the check, over the one record of
+   * declarations the residence doors read. Absent (a test's deps), the start asks nothing of where
+   * the Guardian lives and no country is compared.
+   */
+  guardianScope?: IdentityGuardianScopeDeps;
   sessions: IdentitySessionRepository;
   provider: IdentityProviderClient;
   /** Always set on production (the boot rule); absent on a sandbox, the search is not run. */
@@ -247,6 +278,26 @@ function assertMayStart(deps: IdentitySessionDeps, tenantId: string, now: number
   if (standing.state === "verified" && (standing.expiresAt ?? 0) - now > RENEWAL_WINDOW_MS)
     alreadyVerified();
   if (standing.state === "needs_review") underReview();
+}
+
+// ── where the Guardian lives ────────────────────────────────────────────────────────────────
+
+/** The Guardian's declarations, read with the check's environment; undefined where not wired. */
+function residenceDepsOf(deps: IdentitySessionDeps): ResidenceDeps | undefined {
+  const scope = deps.guardianScope;
+  return scope === undefined
+    ? undefined
+    : { repo: scope.residences, environment: deps.environment };
+}
+
+/** Start rule 1b (`assertResidenceAtIdentityStart`), on the mode the check's environment, the
+ *  pair's needs and the switch give. Nothing where `guardianScope` is not wired. */
+function assertResidenceAtStart(deps: IdentitySessionDeps, tenantId: string): void {
+  const scope = deps.guardianScope;
+  if (scope === undefined) return;
+  const mode = guardianScopeMode(scope.texts, deps.environment, scope.onSandbox);
+  const residence = { repo: scope.residences, environment: deps.environment };
+  assertResidenceAtIdentityStart(residence, deps.world, deps.identity.repo, tenantId, mode);
 }
 
 function providerUnavailable(): never {
@@ -430,6 +481,13 @@ function sameSealed(a: TypedNames | null, b: TypedNames | null): boolean {
  *    with more than 90 days left: 409 `identity_already_verified`; under review: 409
  *    `identity_under_review`; anything else goes on. Read again once rule 3 is done, over the
  *    latest row as it then stands (`assertMayStart`).
+ * 1b. Read after rule 2's first read, so a Guardian already verified is told that first, and
+ *    before the names: where the deployment asks where the Guardian lives, the Guardian's current
+ *    declaration, in scope, not held, newer than the tenant's pass, and made with the notice
+ *    served (`assertResidenceAtIdentityStart`: 409 `residence_not_declared`, 403
+ *    `residence_not_served`, 409 `residence_under_review`, 409 `residence_to_confirm`, 409
+ *    `guardian_notice_outdated`). The start's body does not change: what the screen showed is on
+ *    the declaration's row.
  * 3. An open session: past its days, or canceled or redacted at the provider, it is closed as
  *    abandoned and a new one opens; a result that has come is read first (409
  *    `identity_already_verified` on a pass, 409 `identity_under_review` on a review or a result
@@ -464,6 +522,7 @@ async function start(
   const now = clockOf(deps);
   const nullifier = guardianNullifier(deps, tenantId);
   assertMayStart(deps, tenantId, now);
+  assertResidenceAtStart(deps, tenantId);
   const typed = typedNamesOf(input);
   const returnPath = returnPathOf(input.returnPath);
 
@@ -1207,6 +1266,9 @@ async function completeVerified(
     status: result.status,
     reviewReasons: result.reviewReasons,
   });
+  // The document's country against where the Guardian declared they live: a line, nothing more.
+  const residence = residenceDepsOf(deps);
+  if (residence !== undefined) logResidenceDiffers(residence, deps.world, session.tenantId, result);
   return "completed";
 }
 

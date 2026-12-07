@@ -1,7 +1,9 @@
 import { ISO3166_ALPHA2_TO_ALPHA3 } from "../adapters/stripe/countries";
 import type { WorldIdDeps } from "../api/routes/worldId";
+import { type GuardianScopeMode, servedGuardianNotice } from "../legalBody/guardianScope";
 import { refusal } from "../legalBody/sentences";
-import type { IdentityRepository } from "../persistence/identityRepository";
+import { opsLog } from "../observability/opsLog";
+import type { GuardianIdentityCheck, IdentityRepository } from "../persistence/identityRepository";
 import type { ResidenceDeclaration, ResidenceRepository } from "../persistence/residenceRepository";
 import { agreesWithWorld } from "./state";
 
@@ -18,7 +20,10 @@ import { agreesWithWorld } from "./state";
  *
  * Whether a door asks at all is `guardianScopeMode` (`legalBody/guardianScope.ts`): the door hands
  * the gate its `residence` as `required`. The gate writes nothing and asks no provider; the lines
- * an operator must read are written by the residence door.
+ * an operator must read are written by the residence door. The identity check's start reads the
+ * gate and two rules of its own (`assertResidenceAtIdentityStart`), and an identity row written
+ * with a document country is compared with the declaration (`logResidenceDiffers`), one warning
+ * when they differ and nothing else.
  */
 
 export type { ResidenceDeclaration, ResidenceDecision } from "../persistence/residenceRepository";
@@ -257,4 +262,71 @@ export function assertGuardianResidence(
       throw new Error(`unhandled residence state ${(unreachable as ResidenceStanding).state}`);
     }
   }
+}
+
+/**
+ * RULE 1b OF THE IDENTITY CHECK'S START, read after rule 2's first read (so a Guardian already
+ * verified is told that first) and before the names are read. `mode` is the start's own
+ * (`guardianScopeMode` over the identity check's environment).
+ *
+ * Where `mode.residence`: the gate (`assertGuardianResidence`: 409 `residence_not_declared`, 403
+ * `residence_not_served`, 409 `residence_under_review`); then 409 `residence_to_confirm` when the
+ * tenant holds a passed identity row as new as the declaration or newer (`residenceToConfirm`: each
+ * identity check starts with the place confirmed for it, so this bites at a renewal only). Where
+ * `mode.notice`: the notice the declaration was made with is the one served, else 409
+ * `guardian_notice_outdated`. The notice is read off the declaration the gate took, the row of
+ * what the screen showed, so where no declaration is asked there is none to read. Writes nothing
+ * and asks no provider.
+ */
+export function assertResidenceAtIdentityStart(
+  deps: ResidenceDeps,
+  world: WorldIdDeps | undefined,
+  identity: Pick<IdentityRepository, "latestPassed">,
+  tenantId: string,
+  mode: GuardianScopeMode,
+): void {
+  const declaration = assertGuardianResidence(deps, world, tenantId, mode.residence);
+  if (declaration === undefined) return;
+  if (residenceToConfirm(identity, declaration, tenantId))
+    throw refusal("residence_to_confirm", 409);
+  const notice = servedGuardianNotice(mode);
+  if (notice !== null && declaration.noticeVersion !== notice.version)
+    throw refusal("guardian_notice_outdated", 409);
+}
+
+/**
+ * Whether the declaration names another country than the identity document's: null without a
+ * document country, or without a declaration. Countries only: the document gives its issuing
+ * country and nothing of an address.
+ */
+export function residenceDiffersFromDocument(
+  declaration: Pick<ResidenceDeclaration, "country"> | undefined,
+  documentCountry: string | null,
+): boolean | null {
+  if (declaration === undefined || documentCountry === null) return null;
+  return declaration.country !== documentCountry;
+}
+
+/**
+ * THE DOCUMENT'S COUNTRY COMPARED, once an identity row is written (the automatic completion,
+ * `identity:record`): when the row has a document country and the tenant's current declaration
+ * (`currentDeclaration`) names another, one line, `guardian_residence_differs { level: "warn",
+ * tenant, checkId }`, with no country in it. Nothing else: the row is what it would have been, the
+ * difference is no reason for a review, and no door reads it. A British passport holder who lives
+ * in Texas passes untouched. `tenantId` is spelt as the writer spells it, the spelling the World
+ * row is read under.
+ */
+export function logResidenceDiffers(
+  deps: ResidenceDeps,
+  world: WorldIdDeps | undefined,
+  tenantId: string,
+  row: Pick<GuardianIdentityCheck, "checkId" | "documentCountry">,
+): void {
+  const declaration = currentDeclaration(deps, world, tenantId);
+  if (residenceDiffersFromDocument(declaration, row.documentCountry) !== true) return;
+  opsLog("guardian_residence_differs", {
+    level: "warn",
+    tenant: tenantId.slice(0, 10),
+    checkId: row.checkId,
+  });
 }

@@ -16,18 +16,28 @@ import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import type Database from "better-sqlite3";
+import { Command } from "commander";
+import { getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { buildWorldIdDeps } from "../../src/api/routes/worldId";
 import {
   correctIdentityName,
   recordIdentity,
+  registerIdentityCommands,
   reviewIdentity,
   showIdentity,
 } from "../../src/cli/identity";
 import { buildCli } from "../../src/cli/index";
 import { type Config, loadConfig } from "../../src/config/env";
+import { ApiError } from "../../src/errors";
 import { encryptText, nameHmac, parsePiiKey } from "../../src/formation/pii";
+import { assertResidenceAtIdentityStart, residenceServed } from "../../src/identity/residence";
 import { IDENTITY_SESSION_AAD } from "../../src/identity/sessions";
 import { sweepIdentityNames } from "../../src/identity/sweep";
+import { guardianScopeMode } from "../../src/legalBody/guardianScope";
+import { GUARDIAN_PRIVACY_NOTICE } from "../../src/legalBody/texts/guardianNotice";
+import { GUARDIAN_RESIDENCE_DECLARATION } from "../../src/legalBody/texts/residenceDeclaration";
+import { CHARTER_LEGAL_TEXTS } from "../../src/legalBody/texts/sets";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import {
   type GuardianIdentityCheck,
@@ -38,6 +48,11 @@ import {
   SqliteIdentitySessionRepository,
   type TypedNames,
 } from "../../src/persistence/identitySessionRepository";
+import {
+  type NewResidenceDeclaration,
+  type ResidenceDeclaration,
+  SqliteResidenceRepository,
+} from "../../src/persistence/residenceRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import {
   ANVIL_ACCOUNT_2,
@@ -71,6 +86,7 @@ const third = ANVIL_ACCOUNT_4.address;
 let dir: string;
 let db: Database.Database;
 let repo: SqliteIdentityRepository;
+let residences: SqliteResidenceRepository;
 let store: SqliteWorldStore;
 /** Every line written to standard output, the commands' and the ops lines alike. */
 let printed: string[];
@@ -100,6 +116,8 @@ beforeEach(() => {
     "IDENTITY_REVERIFY_YEARS",
     "IDENTITY_UNUSED_RETENTION_DAYS",
     "IDENTITY_FAILED_RETENTION_DAYS",
+    "LEGAL_BODY_AGREEMENT_VERSION",
+    "LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX",
     "SCREENING_BLOCKED_COUNTRIES",
     "WORLD_ACTION",
     "WORLD_ENVIRONMENT",
@@ -108,6 +126,7 @@ beforeEach(() => {
   db = openDatabase(join(dir, "legalbody.db"));
   migrate(db);
   repo = new SqliteIdentityRepository(db);
+  residences = new SqliteResidenceRepository(db);
   store = new SqliteWorldStore(db);
   printed = [];
   vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
@@ -2432,6 +2451,626 @@ describe("identity:session", () => {
       "refusing: <tenantId> must be a wallet address",
     );
   });
+});
+
+// ── where the Guardian lives ──────────────────────────────────────────────────────────────────
+
+/** An invented tenant, EIP-55 checksummed: an address no key stands behind, for the listings. */
+const invented = (n: number): `0x${string}` =>
+  getAddress(`0x${"cd".repeat(18)}${n.toString(16).padStart(4, "0")}`);
+
+/**
+ * The Guardian's declaration of where they live, as the residence door writes it: the place's flag
+ * by this build's scope, the words and the notice served, on the sandbox, now. No nullifier unless
+ * given: such a row is held to its own state alone.
+ */
+function declared(
+  tenantId: string,
+  country: string,
+  region: string | null = null,
+  over: Partial<NewResidenceDeclaration> = {},
+): ResidenceDeclaration {
+  return residences.appendDeclaration({
+    tenantId,
+    nullifier: null,
+    country,
+    region,
+    served: residenceServed(country, region),
+    wordingVersion: GUARDIAN_RESIDENCE_DECLARATION.version,
+    noticeVersion: GUARDIAN_PRIVACY_NOTICE.version,
+    environment: "sandbox",
+    declaredAt: Date.now(),
+    ...over,
+  });
+}
+
+/** A held answer: a place out of scope, then a served one. Returns the served one. */
+function heldAnswer(tenantId: string): ResidenceDeclaration {
+  declared(tenantId, "FRA");
+  return declared(tenantId, "USA", "TX");
+}
+
+/** An operator's decision on the tenant's latest declaration, written straight to the record. */
+function decidedBy(tenantId: string, decision: "accepted" | "refused"): void {
+  residences.appendDecision({
+    tenantId,
+    declarationId: residences.declarations(tenantId).at(-1)?.declarationId as number,
+    decision,
+    reason: REASON,
+    operator: OPERATOR,
+    operatorOsUser: "ops",
+    decidedAt: Date.now(),
+  });
+}
+
+/** A test deployment that asks where the Guardian lives and shows the notice: the Charter pair
+ *  and the switch on. */
+const asking = (over: Partial<Config> = {}): Config =>
+  config({
+    legalBodyAgreementVersion: "2026-11-draft-6",
+    legalBodyGuardianScopeOnSandbox: true,
+    ...over,
+  });
+
+/** The same deployment, through the environment, for a command run from its command line. */
+function askingFromTheEnvironment(): void {
+  process.env.LEGAL_BODY_AGREEMENT_VERSION = "2026-11-draft-6";
+  process.env.LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX = "true";
+}
+
+/** The identity check's start, its rule on where the Guardian lives, on that deployment. */
+function startRule(tenantId: string): void {
+  const cfg = asking();
+  assertResidenceAtIdentityStart(
+    { repo: residences, environment: "sandbox" },
+    cfg.world ? buildWorldIdDeps(cfg.world, store) : undefined,
+    repo,
+    tenantId,
+    guardianScopeMode(CHARTER_LEGAL_TEXTS, "sandbox", true),
+  );
+}
+
+/** The code and status the start's rule refuses with. */
+function startRefusal(tenantId: string): [string, number] {
+  try {
+    startRule(tenantId);
+  } catch (err) {
+    expect(err).toBeInstanceOf(ApiError);
+    return [(err as ApiError).code, (err as ApiError).status];
+  }
+  throw new Error("expected the start to be refused");
+}
+
+const NOT_DECLARED_LINE =
+  "refusing: this Guardian has not declared where they live, or lives where the service is not offered: the declaration comes first, in the browser";
+const HELD_LINE =
+  "refusing: this Guardian's declaration waits for an operator's decision (identity:residence-accept or identity:residence-refuse)";
+
+/** A decision's command line. */
+function residenceDecisionLine(
+  command: "identity:residence-accept" | "identity:residence-refuse",
+  tenantId: string,
+  expectLatest: number | string,
+  over: Options = {},
+  yes = true,
+): string[] {
+  return [
+    command,
+    tenantId,
+    ...flags({
+      "--operator": OPERATOR,
+      "--expect-latest": String(expectLatest),
+      "--reason": REASON,
+      ...over,
+    }),
+    ...(yes ? ["--yes"] : []),
+  ];
+}
+
+/** A command line commander itself refuses (a required option missing): its message. */
+async function commanderRefusal(args: string[]): Promise<string> {
+  const program = new Command();
+  program.exitOverride();
+  program.configureOutput({ writeOut: () => {}, writeErr: () => {} });
+  registerIdentityCommands(program);
+  const from = printed.length;
+  try {
+    await program.parseAsync(["node", "cli", ...args]);
+  } catch (err) {
+    expect(printed.slice(from)).toEqual([]);
+    return (err as Error).message;
+  }
+  throw new Error(`expected ${args[0]} to be refused`);
+}
+
+/** What a declaration shows as, in `identity:show` and a dry run. */
+const shownDeclaration = (d: ResidenceDeclaration) => ({
+  declarationId: d.declarationId,
+  country: d.country,
+  region: d.region,
+  declaredAt: d.declaredAt,
+  served: d.served,
+  wordingVersion: d.wordingVersion,
+  noticeVersion: d.noticeVersion,
+  environment: d.environment,
+});
+
+describe("identity:record and where the Guardian lives", () => {
+  test("on a deployment that asks, a pass and a review are refused without a served declaration and with a held one, each with its own line, a dry run too; a failure is taken", () => {
+    human(guardian, "1001");
+    const cfg = asking();
+    const refused = (over: Record<string, unknown> = {}) =>
+      thrownBy(() => recordIdentity(db, cfg, guardian, recordOpts(over)));
+    const bothResults = () => [refused(), refused({ result: "needs_review" })];
+
+    // No declaration, a dry run included.
+    expect(bothResults()).toEqual([NOT_DECLARED_LINE, NOT_DECLARED_LINE]);
+    expect(refused({ yes: false })).toBe(NOT_DECLARED_LINE);
+    // A place out of scope.
+    declared(guardian, "FRA");
+    expect(bothResults()).toEqual([NOT_DECLARED_LINE, NOT_DECLARED_LINE]);
+    // A served answer after it: held for an operator.
+    declared(guardian, "USA", "TX");
+    expect(bothResults()).toEqual([HELD_LINE, HELD_LINE]);
+    expect(refused({ yes: false })).toBe(HELD_LINE);
+    // An operator refused it: as a place out of scope.
+    decidedBy(guardian, "refused");
+    expect(bothResults()).toEqual([NOT_DECLARED_LINE, NOT_DECLARED_LINE]);
+    expect(repo.list(guardian)).toEqual([]);
+
+    // A failure keeps no name and is taken whatever the declaration.
+    const failed = recordIdentity(
+      db,
+      cfg,
+      guardian,
+      recordOpts({
+        result: "failed",
+        nameFirst: undefined,
+        nameLast: undefined,
+        watchlist: undefined,
+        reasonCode: "document_expired",
+        reason: REASON,
+      }),
+    );
+    expect(failed).toMatchObject({ recorded: true, status: "failed" });
+
+    // An acceptance opens the operator's path as it opens the start.
+    decidedBy(guardian, "accepted");
+    expect(
+      recordIdentity(db, cfg, guardian, recordOpts({ expectLatest: String(failed.checkId) })),
+    ).toMatchObject({ recorded: true, status: "passed" });
+  });
+
+  test("where the deployment does not ask, nothing is read: a pass without any declaration is recorded", () => {
+    human(guardian, "1001");
+    expect(recordIdentity(db, config(), guardian, recordOpts())).toMatchObject({
+      recorded: true,
+      status: "passed",
+    });
+    human(second, "1002");
+    const switchOff = config({ legalBodyAgreementVersion: "2026-11-draft-6" });
+    // Another document country, so the first pass is no duplicate of it.
+    expect(recordIdentity(db, switchOff, second, recordOpts({ country: "GBR" }))).toMatchObject({
+      recorded: true,
+      status: "passed",
+    });
+  });
+
+  test("with a served declaration the dry run prints it, and --yes records the pass; a document of another country adds one warn line that names no country", async () => {
+    askingFromTheEnvironment();
+    human(guardian, "1001");
+    const home = declared(guardian, "USA", "TX");
+
+    const dry = await run<{ recorded: boolean; residence: unknown; wouldRecord: unknown }>(
+      recordLine(guardian, {}, []),
+    );
+    expect(dry.output).toMatchObject({
+      recorded: false,
+      residence: shownDeclaration(home),
+      wouldRecord: { status: "passed", documentCountry: "FRA" },
+    });
+    expect(dry.ops).toEqual([]);
+    expect(repo.list(guardian)).toEqual([]);
+
+    const { output, ops } = await run<Recorded>(recordLine(guardian));
+    expect(output).toMatchObject({ recorded: true, status: "passed", reviewReasons: [] });
+    expect(latestOf(guardian)).toMatchObject({ status: "passed", documentCountry: "FRA" });
+    expect(ops.map((line) => line.opslog)).toEqual([
+      "identity_recorded",
+      "guardian_residence_differs",
+    ]);
+    expect(ops[1]).toEqual({
+      opslog: "guardian_residence_differs",
+      at: expect.any(String),
+      level: "warn",
+      tenant: guardian.slice(0, 10),
+      checkId: output.checkId,
+    });
+    for (const line of ops) expect(JSON.stringify(line)).not.toMatch(/USA|"TX"/);
+  });
+
+  test("a document of the declared country writes no line, and neither does a tenant with no declaration", async () => {
+    askingFromTheEnvironment();
+    human(guardian, "1001");
+    declared(guardian, "GBR");
+    const same = await run<Recorded>(recordLine(guardian, { "--country": "GBR" }));
+    expect(same.output).toMatchObject({ recorded: true, status: "passed" });
+    expect(same.ops.map((line) => line.opslog)).toEqual(["identity_recorded"]);
+
+    // A failure on a tenant with no declaration: nothing to compare.
+    human(second, "1002");
+    const none = await run<Recorded>(
+      recordLine(second, {
+        "--result": "failed",
+        "--name-first": null,
+        "--name-last": null,
+        "--watchlist": null,
+        "--reason-code": "document_expired",
+        "--reason": REASON,
+      }),
+    );
+    expect(none.ops.map((line) => line.opslog)).toEqual(["identity_recorded"]);
+  });
+});
+
+describe("identity:show and where the Guardian lives", () => {
+  interface ShownResidence {
+    declaration: Record<string, unknown> | null;
+    held: boolean;
+    differsFromDocument: boolean | null;
+    expectLatest: string;
+    history: Record<string, unknown>[];
+    decisions: Record<string, unknown>[];
+  }
+  const residenceOf = async (tenantId: string): Promise<ShownResidence> => {
+    const { output, ops } = await run<{ residence: ShownResidence }>(["identity:show", tenantId]);
+    expect(ops).toEqual([]);
+    return output.residence;
+  };
+
+  test("prints the current declaration, whether it is held, the history oldest first and the decisions; with none, all empty", async () => {
+    expect(await residenceOf(guardian)).toEqual({
+      declaration: null,
+      held: false,
+      differsFromDocument: null,
+      expectLatest: "none",
+      history: [],
+      decisions: [],
+    });
+
+    const away = declared(guardian, "FRA");
+    const home = declared(guardian, "USA", "TX");
+    expect(await residenceOf(guardian)).toEqual({
+      declaration: shownDeclaration(home),
+      held: true,
+      differsFromDocument: null,
+      expectLatest: String(home.declarationId),
+      history: [shownDeclaration(away), shownDeclaration(home)],
+      decisions: [],
+    });
+
+    await run(residenceDecisionLine("identity:residence-refuse", guardian, home.declarationId));
+    const refused = await residenceOf(guardian);
+    expect(refused).toMatchObject({ held: false, declaration: shownDeclaration(home) });
+    expect(refused.decisions).toEqual([
+      {
+        decisionId: 1,
+        declarationId: home.declarationId,
+        decision: "refused",
+        reason: REASON,
+        operator: OPERATOR,
+        operatorOsUser: userInfo().username,
+        decidedAt: expect.any(Number),
+      },
+    ]);
+  });
+
+  test("differsFromDocument: null without a document country, true for another country, false for the same", async () => {
+    human(guardian, "1001");
+    declared(guardian, "USA", "TX");
+    expect((await residenceOf(guardian)).differsFromDocument).toBeNull();
+    await recorded(guardian, { "--country": "FRA" });
+    expect((await residenceOf(guardian)).differsFromDocument).toBe(true);
+
+    human(second, "1002");
+    declared(second, "GBR");
+    await recorded(second, { "--country": "GBR", "--provider-ref": "vs_test_0002" });
+    expect((await residenceOf(second)).differsFromDocument).toBe(false);
+  });
+});
+
+describe("identity:residences", () => {
+  interface Listed {
+    listed: string;
+    environment: string;
+    tenants: Record<string, unknown>[];
+  }
+
+  test("--flagged lists each of the four flags from the rows, ids, codes and times only, and nothing for a tenant with none; it writes nothing and no ops line", async () => {
+    // differs_from_document: a home in Texas, a document of France.
+    human(guardian, "1001");
+    const texas = declared(guardian, "USA", "TX");
+    await recorded(guardian, { "--country": "FRA" });
+    // served_after_not_served: a place out of scope, then a served one.
+    declared(invented(2), "FRA");
+    const back = declared(invented(2), "USA", "TX");
+    // The same when the earlier answer was served by the build that took it and is not by this one
+    // (a place a later build dropped): written as an earlier build would have written it.
+    db.prepare(
+      `INSERT INTO guardian_residence_declarations
+         (tenant_id, nullifier, country, region, served, wording_version, notice_version,
+          environment, declared_at)
+       VALUES (?, NULL, 'CAN', NULL, 1, ?, ?, 'sandbox', ?)`,
+    ).run(
+      invented(3).toLowerCase(),
+      GUARDIAN_RESIDENCE_DECLARATION.version,
+      GUARDIAN_PRIVACY_NOTICE.version,
+      Date.now(),
+    );
+    const dropped = declared(invented(3), "USA", "NY");
+    // not_served_after_served: a served place, then one out of scope.
+    declared(invented(4), "USA", "TX");
+    const moved = declared(invented(4), "FRA");
+    // declared_blocked_country: a home in a country of the blocked list (CUB, IRN, PRK by default).
+    const blocked = declared(invented(5), "PRK");
+    // No flag: a served place alone, and a served place with a document of the same country.
+    declared(invented(6), "USA", "TX");
+    human(third, "1003");
+    declared(third, "GBR");
+    await recorded(third, { "--country": "GBR", "--provider-ref": "vs_test_0003" });
+
+    const { output, ops } = await run<Listed>(["identity:residences", "--flagged"]);
+    expect(ops).toEqual([]);
+    expect(output).toEqual({
+      listed: "flagged",
+      environment: "sandbox",
+      tenants: [
+        {
+          tenantId: guardian,
+          declarationId: texas.declarationId,
+          declaredAt: texas.declaredAt,
+          flags: ["differs_from_document"],
+        },
+        {
+          tenantId: invented(2),
+          declarationId: back.declarationId,
+          declaredAt: back.declaredAt,
+          flags: ["served_after_not_served"],
+        },
+        {
+          tenantId: invented(3),
+          declarationId: dropped.declarationId,
+          declaredAt: dropped.declaredAt,
+          flags: ["served_after_not_served"],
+        },
+        {
+          tenantId: invented(4),
+          declarationId: moved.declarationId,
+          declaredAt: moved.declaredAt,
+          flags: ["not_served_after_served"],
+        },
+        {
+          tenantId: invented(5),
+          declarationId: blocked.declarationId,
+          declaredAt: blocked.declaredAt,
+          flags: ["declared_blocked_country"],
+        },
+      ],
+    });
+    // Ids, codes and times: never a place.
+    expect(JSON.stringify(output)).not.toMatch(/USA|FRA|CAN|PRK|GBR|"TX"|"NY"/);
+  });
+
+  test("--held lists exactly the tenants whose answer waits for an operator's decision", async () => {
+    const waiting = heldAnswer(guardian);
+    heldAnswer(second);
+    decidedBy(second, "refused");
+    heldAnswer(third);
+    decidedBy(third, "accepted");
+    declared(invented(4), "USA", "TX");
+    declared(invented(5), "FRA");
+
+    const { output, ops } = await run<Listed>(["identity:residences", "--held"]);
+    expect(ops).toEqual([]);
+    expect(output).toEqual({
+      listed: "held",
+      environment: "sandbox",
+      tenants: [
+        {
+          tenantId: guardian,
+          declarationId: waiting.declarationId,
+          declaredAt: waiting.declaredAt,
+          notServedDeclarationId: waiting.declarationId - 1,
+          expectLatest: String(waiting.declarationId),
+        },
+      ],
+    });
+  });
+
+  test("it takes exactly one of --flagged and --held", async () => {
+    const ONE_OF = "refusing: identity:residences takes exactly one of --flagged and --held";
+    expect(await refusal(["identity:residences"])).toBe(ONE_OF);
+    expect(await refusal(["identity:residences", "--flagged", "--held"])).toBe(ONE_OF);
+  });
+});
+
+describe("identity:residence-accept and identity:residence-refuse", () => {
+  test.each([
+    ["identity:residence-accept", "accepted"],
+    ["identity:residence-refuse", "refused"],
+  ] as const)(
+    "%s without --yes prints what it would write and writes nothing",
+    async (command, decision) => {
+      const held = heldAnswer(guardian);
+
+      const { output, ops } = await run(
+        residenceDecisionLine(command, guardian, held.declarationId, {}, false),
+      );
+
+      expect(output).toEqual({
+        recorded: false,
+        tenantId: guardian,
+        latestDeclarationId: held.declarationId,
+        wouldRecord: {
+          tenantId: guardian,
+          declarationId: held.declarationId,
+          decision,
+          reason: REASON,
+          operator: OPERATOR,
+          operatorOsUser: userInfo().username,
+        },
+        next: "nothing was written: run the same command with --yes to record this",
+      });
+      expect(ops).toEqual([]);
+      expect(residences.decisions(guardian)).toEqual([]);
+      expect(startRefusal(guardian)).toEqual(["residence_under_review", 409]);
+    },
+  );
+
+  test("an acceptance writes one row with the operator and the OS user, and the start then passes", async () => {
+    const held = heldAnswer(guardian);
+
+    const { output, ops } = await run(
+      residenceDecisionLine("identity:residence-accept", guardian, held.declarationId),
+    );
+
+    const rows = residences.decisions(guardian);
+    expect(rows).toEqual([
+      {
+        decisionId: 1,
+        tenantId: guardian.toLowerCase(),
+        declarationId: held.declarationId,
+        decision: "accepted",
+        reason: REASON,
+        operator: OPERATOR,
+        operatorOsUser: userInfo().username,
+        decidedAt: expect.any(Number),
+      },
+    ]);
+    expect(output).toEqual({
+      recorded: true,
+      decisionId: 1,
+      tenantId: guardian,
+      declarationId: held.declarationId,
+      decision: "accepted",
+    });
+    expect(ops).toEqual([
+      {
+        opslog: "guardian_residence_accepted",
+        at: expect.any(String),
+        decisionId: 1,
+        declarationId: held.declarationId,
+        tenant: guardian.slice(0, 10),
+        operator: OPERATOR,
+      },
+    ]);
+    expect(() => startRule(guardian)).not.toThrow();
+  });
+
+  test("a refusal writes one row, and the start then answers residence_not_served; an acceptance after it opens the gate", async () => {
+    const held = heldAnswer(guardian);
+
+    const refused = await run(
+      residenceDecisionLine("identity:residence-refuse", guardian, held.declarationId),
+    );
+    expect(refused.output).toMatchObject({ recorded: true, decision: "refused" });
+    expect(refused.ops).toMatchObject([{ opslog: "guardian_residence_refused", decisionId: 1 }]);
+    expect(residences.decisions(guardian)).toMatchObject([
+      { decision: "refused", operator: OPERATOR, operatorOsUser: userInfo().username },
+    ]);
+    expect(startRefusal(guardian)).toEqual(["residence_not_served", 403]);
+
+    await run(residenceDecisionLine("identity:residence-accept", guardian, held.declarationId));
+    expect(residences.decisions(guardian).map((d) => d.decision)).toEqual(["refused", "accepted"]);
+    expect(() => startRule(guardian)).not.toThrow();
+  });
+
+  test.each(["identity:residence-accept", "identity:residence-refuse"] as const)(
+    "%s refuses a tenant neither held nor refused, an --expect-latest that is not the latest declaration, a missing --reason and a missing --operator; nothing is written",
+    async (command) => {
+      // Neither held nor refused: no declaration, a served one alone, one out of scope, one accepted.
+      expect(await refusal(residenceDecisionLine(command, guardian, 1))).toBe(
+        `refusing: the latest declaration of where ${guardian} lives is none, not 1: the Guardian has declared since, or this command came from the shell history. Run identity:show ${guardian} and decide again`,
+      );
+      const served = declared(guardian, "USA", "TX");
+      expect(await refusal(residenceDecisionLine(command, guardian, served.declarationId))).toBe(
+        `refusing: the answer of where ${guardian} lives is not waiting for a decision (it reads served): only an answer held for an operator, or one an operator refused, is decided`,
+      );
+      const away = declared(second, "FRA");
+      expect(await refusal(residenceDecisionLine(command, second, away.declarationId))).toBe(
+        `refusing: the answer of where ${second} lives is not waiting for a decision (it reads not_served): only an answer held for an operator, or one an operator refused, is decided`,
+      );
+      const accepted = heldAnswer(third);
+      decidedBy(third, "accepted");
+      expect(await refusal(residenceDecisionLine(command, third, accepted.declarationId))).toMatch(
+        /it reads served\)/,
+      );
+
+      // An --expect-latest that is not the latest declaration: the Guardian has answered since.
+      const held = heldAnswer(invented(1));
+      const earlier = held.declarationId - 1;
+      expect(await refusal(residenceDecisionLine(command, invented(1), earlier))).toBe(
+        `refusing: the latest declaration of where ${invented(1)} lives is ${held.declarationId}, not ${earlier}: the Guardian has declared since, or this command came from the shell history. Run identity:show ${invented(1)} and decide again`,
+      );
+      expect(await refusal(residenceDecisionLine(command, invented(1), "latest"))).toBe(
+        "refusing: --expect-latest must be a declaration id, as identity:show prints it",
+      );
+      // The operator, and a reason, are the command's to give.
+      expect(
+        await commanderRefusal(
+          residenceDecisionLine(command, invented(1), held.declarationId, { "--reason": null }),
+        ),
+      ).toBe("error: required option '--reason <text>' not specified");
+      expect(
+        await commanderRefusal(
+          residenceDecisionLine(command, invented(1), held.declarationId, { "--operator": null }),
+        ),
+      ).toBe("error: required option '--operator <name>' not specified");
+      expect(
+        await refusal(
+          residenceDecisionLine(command, invented(1), held.declarationId, { "--reason": "" }),
+        ),
+      ).toBe("refusing: --reason must not be empty");
+      expect(
+        await refusal(
+          residenceDecisionLine(command, invented(1), held.declarationId, {
+            "--operator": "Ops Example",
+          }),
+        ),
+      ).toBe("refusing: --operator must match ^[a-z0-9._-]{2,40}$");
+
+      expect(db.prepare("SELECT COUNT(*) AS n FROM guardian_residence_decisions").get()).toEqual({
+        n: 1,
+      });
+    },
+  );
+});
+
+test("no ops line holds where the Guardian declared they live, and the lines of where they live hold no country at all", async () => {
+  askingFromTheEnvironment();
+  human(guardian, "1001");
+  const held = heldAnswer(guardian);
+  await run(residenceDecisionLine("identity:residence-refuse", guardian, held.declarationId));
+  await run(residenceDecisionLine("identity:residence-accept", guardian, held.declarationId));
+  await run(["identity:residences", "--flagged"]);
+  await run(["identity:residences", "--held"]);
+  await run(["identity:show", guardian]);
+  // A document of another country than the one declared: the line says so, and names neither.
+  await recorded(guardian, { "--country": "GBR" });
+
+  const ops = printed.filter(isOpsLine).map((line) => JSON.parse(line) as Record<string, unknown>);
+  expect(ops.map((line) => line.opslog)).toEqual([
+    "guardian_residence_refused",
+    "guardian_residence_accepted",
+    "identity_recorded",
+    "guardian_residence_differs",
+  ]);
+  // The declared places, in any line. (`identity_recorded` names the document's country, GBR
+  // here, as it always has: the document, not where the Guardian lives.)
+  for (const line of ops) expect(JSON.stringify(line)).not.toMatch(/USA|FRA|"TX"/);
+  for (const line of ops.filter((l) => String(l.opslog).startsWith("guardian_residence_")))
+    for (const value of Object.values(line))
+      expect(String(value), JSON.stringify(line)).not.toMatch(/^[A-Z]{2,3}$/);
 });
 
 // ── personal data ─────────────────────────────────────────────────────────────────────────────

@@ -11,6 +11,7 @@ import {
   planCheck,
   sealNames,
 } from "../identity/record";
+import { logResidenceDiffers } from "../identity/residence";
 import {
   type IdentityDeps,
   agreesWithWorld,
@@ -41,6 +42,14 @@ import {
 } from "../persistence/identityRepository";
 import { SqliteIdentitySessionRepository } from "../persistence/identitySessionRepository";
 import { SqliteWorldStore } from "../persistence/worldStore";
+import {
+  assertResidenceRecordable,
+  guardianScopeModeOf,
+  registerResidenceCommands,
+  residenceDepsOf,
+  shownDeclaration,
+  shownResidence,
+} from "./identityResidence";
 import { readNames, withPromptedNames } from "./namesPrompt";
 import {
   OPERATOR_NAME,
@@ -61,7 +70,8 @@ import {
  * provider's dashboard and records what it shows, from the box): show a tenant's record, record a
  * check, decide a review (accept or refuse it), revoke a passed check, correct the name of record,
  * and erase the names the retention rules say are due. `identity:session` shows the automatic
- * check's session of a tenant, read only.
+ * check's session of a tenant, read only. Where the Guardian lives (the declarations, their flags
+ * and the operator's decision on a held answer) is `cli/identityResidence.ts`'s, registered here.
  *
  * World ID proves one real person; the identity check says who.
  *
@@ -367,6 +377,11 @@ const REASON_FLAGS: OptionTable = [
  * change of name, which supersedes the current pass and has its expiry from its own completion. A
  * pass recorded over a pass names it (`supersedesCheckId`) and must complete after it, so an
  * expiry never moves back; and no pass is recorded that would already be expired.
+ *
+ * On a deployment that asks where the Guardian lives, a result that is not a failure needs the
+ * Guardian's current declaration, in scope and not held for an operator
+ * (`assertResidenceRecordable`); the dry run prints it. A row written with a document country
+ * that is not the declared one adds one warning, `guardian_residence_differs`, with no country.
  */
 export function recordIdentity(
   db: Database.Database,
@@ -415,11 +430,15 @@ export function recordIdentity(
   const operatorOsUser = osUser();
   const repo = new SqliteIdentityRepository(db);
   const world = cfg.world ? buildWorldIdDeps(cfg.world, new SqliteWorldStore(db)) : undefined;
+  const residences = residenceDepsOf(db, cfg);
+  const askResidence = !failed && guardianScopeModeOf(cfg).residence;
 
   const found = repo.transaction(() => {
     const nullifier = guardianNullifier(world, tenantId, environment);
     const latest = repo.latest(tenantId);
     assertExpectedLatest(tenantId, latest, expected);
+    // Where the Guardian lives: no identity record for a Guardian out of scope, or held.
+    const residence = assertResidenceRecordable(residences, world, tenantId, askResidence);
     // A verified guardian takes only a pass here: a renewal, or a new check after a change of
     // name, which supersedes the current one under every rule of a pass. A failed check or a
     // review typed on top of a valid pass is refused. The record the guardian is verified on is
@@ -465,7 +484,7 @@ export function recordIdentity(
       ),
     );
     const row = shapeChecked(planned);
-    if (opts.yes !== true) return { latest, duplicateOf, row, check: undefined };
+    if (opts.yes !== true) return { latest, duplicateOf, row, residence, check: undefined };
     const check = repo.append(row, {
       kind: "recorded",
       at: nowMs,
@@ -474,7 +493,7 @@ export function recordIdentity(
       reasonCode,
       reason,
     });
-    return { latest, duplicateOf, row, check };
+    return { latest, duplicateOf, row, residence, check };
   });
 
   const duplicates = found.duplicateOf.length > 0 ? { duplicateOf: found.duplicateOf } : {};
@@ -485,6 +504,8 @@ export function recordIdentity(
       latestCheckId: found.latest?.checkId ?? null,
       wouldRecord: planOf(found.row),
       ...duplicates,
+      // The declaration the record rests on, where the deployment asks for one.
+      ...(found.residence === undefined ? {} : { residence: shownDeclaration(found.residence) }),
       next: NEXT,
     };
   const check = found.check;
@@ -497,6 +518,7 @@ export function recordIdentity(
     country: check.documentCountry,
     operator,
   });
+  logResidenceDiffers(residences, world, tenantId, check);
   return {
     recorded: true,
     checkId: check.checkId,
@@ -903,7 +925,10 @@ function shownNames(
  *    written, and for a row with a nullifier where World ID is not configured;
  *  - the latest row with the names of record decrypted (the only output that holds a name;
  *    `names: null` with the key id and a note when the row's key is missing);
- *  - every row with its events.
+ *  - every row with its events;
+ *  - `residence`, where the Guardian declared they live (`shownResidence`): the current
+ *    declaration, whether it waits for an operator, whether it names another country than the
+ *    document, every declaration and every operator's decision on a held answer.
  */
 export function showIdentity(
   db: Database.Database,
@@ -968,6 +993,7 @@ export function showIdentity(
         reason: e.reason,
       })),
     })),
+    residence: shownResidence(residenceDepsOf(db, cfg), world, rows, tenantId),
   };
 }
 
@@ -1036,7 +1062,7 @@ export function registerIdentityCommands(program: Command): void {
     .command("identity:show")
     .argument("<tenantId>", TENANT_HELP)
     .description(
-      "show a guardian's identity state, the latest check with its names (the only command that prints a name), and every check with its events. Writes no ops line",
+      "show a guardian's identity state, the latest check with its names (the only command that prints a name), every check with its events, and where the guardian declared they live. Writes no ops line",
     )
     .action((tenantId: string) =>
       withDatabase((db, _docStoreDir, cfg) => print(showIdentity(db, cfg, tenantId))),
@@ -1209,4 +1235,7 @@ export function registerIdentityCommands(program: Command): void {
     .action((opts: { yes?: boolean }) =>
       withDatabase((db, _docStoreDir, cfg) => print(sweepIdentityNames(db, cfg, opts))),
     );
+
+  // identity:residences, identity:residence-accept and identity:residence-refuse.
+  registerResidenceCommands(program);
 }

@@ -91,6 +91,9 @@ export interface ResidenceRepository {
   countDeclaredSince(tenantId: string, sinceMs: number): number;
   /** Every declaration of the tenant, of every environment, oldest first. */
   declarations(tenantId: string): ResidenceDeclaration[];
+  /** Every tenant with a declaration written on `environment`, each once, in lower case, in the
+   *  order of their first declaration there: the operator's listings walk them. */
+  declaredTenants(environment: "sandbox" | "production"): string[];
   /** Every decision on the tenant's declarations, oldest first. */
   decisions(tenantId: string): ResidenceDecision[];
   /** An IMMEDIATE transaction; the appends inside it join it. */
@@ -316,6 +319,10 @@ export class SqliteResidenceRepository implements ResidenceRepository {
       decisions: db.prepare(
         "SELECT * FROM guardian_residence_decisions WHERE tenant_id = ? ORDER BY decision_id",
       ),
+      declaredTenants: db.prepare(
+        `SELECT tenant_id FROM guardian_residence_declarations WHERE environment = ?
+          GROUP BY tenant_id ORDER BY MIN(declaration_id)`,
+      ),
     };
   }
 
@@ -406,6 +413,12 @@ export class SqliteResidenceRepository implements ResidenceRepository {
     return (
       this.stmts.declarations.all(storedTenant("declaration", tenantId)) as DeclarationRow[]
     ).map(toDeclaration);
+  }
+
+  declaredTenants(environment: "sandbox" | "production"): string[] {
+    return (this.stmts.declaredTenants.all(environment) as { tenant_id: string }[]).map(
+      (r) => r.tenant_id,
+    );
   }
 
   decisions(tenantId: string): ResidenceDecision[] {
