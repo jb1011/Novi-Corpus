@@ -853,6 +853,27 @@ describe("the company's pot", () => {
   });
 });
 
+describe("an order cancelled from the link in the notice to the Guardian's recorded email address", () => {
+  test("its two lines, word for word, in place of the abandoned order's, and a new order as its way out", () => {
+    expect(LEGAL_BODY_COPY.notices.cancelled_from_link).toEqual({
+      title: "This order was cancelled from the link in the notice sent to your email address",
+      body: "Nothing was created. It can no longer move.",
+    });
+    for (const environment of ENVIRONMENTS)
+      expect(noticeSentence({ kind: "cancelled_from_link" }, environment)).toEqual({
+        title: "This order was cancelled from the link in the notice sent to your email address",
+        body: "Nothing was created. It can no longer move.",
+        wayOut: "new_order",
+      });
+    // Any other abandon keeps the words it had.
+    expect(noticeSentence({ kind: "abandoned" }, "production")).toEqual({
+      title: "This order was abandoned",
+      body: "It can no longer move.",
+      wayOut: "new_order",
+    });
+  });
+});
+
 describe("fillCopy", () => {
   test("fills every named value", () => {
     expect(fillCopy("Identity {agentId} of {who}", { agentId: "42", who: "you" })).toBe(

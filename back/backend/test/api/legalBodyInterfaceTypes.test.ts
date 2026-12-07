@@ -28,6 +28,11 @@ import type { VerificationState } from "../../src/legalBody/attestation";
 import type { BindingView } from "../../src/legalBody/binding";
 import type { FilingStatus } from "../../src/legalBody/filings";
 import type { OrderGrantView } from "../../src/legalBody/grantDoors";
+import type {
+  GrantNoticeGrant,
+  GrantNoticeState,
+  GrantNoticeView,
+} from "../../src/legalBody/grantNoticeLink";
 import { LINK_FIELDS } from "../../src/legalBody/link";
 import type { LinkMessageResult } from "../../src/legalBody/linkDoor";
 import type { LegalBodyOrderView } from "../../src/legalBody/orders";
@@ -43,6 +48,7 @@ import type { Standing } from "../../src/legalBody/standing";
 import type { TransparencyLegalBody } from "../../src/legalBody/statements";
 import type { CheckReasonCode } from "../../src/persistence/companyCheckRepository";
 import type {
+  AbandonReason,
   BindingState,
   BrokenReason,
   LapseReason,
@@ -89,6 +95,12 @@ const LAPSE_REASONS: Record<LapseReason, true> = {
   foreign_body: true,
   owner_changed: true,
   refused_before_send: true,
+};
+
+const ABANDON_REASONS: Record<AbandonReason, true> = {
+  tenant_request: true,
+  expired: true,
+  guardian_notice_link: true,
 };
 
 const BROKEN_REASONS: Record<BrokenReason, true> = {
@@ -143,6 +155,7 @@ const ORDER_VIEW_KEYS: Record<keyof LegalBodyOrderView, true> = {
   pointerSeenAt: true,
   createdAt: true,
   lapseReason: true,
+  abandonReason: true,
   brokenReason: true,
   revoked: true,
   supersededBy: true,
@@ -230,6 +243,41 @@ const ORDER_GRANT_VIEW_KEYS: Record<keyof OrderGrantView, true> = {
   ended: true,
 };
 
+/** Where a notice to the Guardian's recorded email address stands, as its link's read door says. */
+const GRANT_NOTICE_STATES: Record<GrantNoticeState, true> = {
+  waiting: true,
+  adopted: true,
+  creating: true,
+  created: true,
+  cancelled: true,
+  closed: true,
+  narrowed: true,
+  revoked: true,
+};
+
+/** `POST /legal-body-notices/read`, written in the order the door answers its keys. */
+const GRANT_NOTICE_VIEW_KEYS: Record<keyof GrantNoticeView, true> = {
+  kind: true,
+  state: true,
+  company: true,
+  grant: true,
+  askedAt: true,
+  changedAt: true,
+  can: true,
+  cancelledAt: true,
+  reportedAt: true,
+  expiresAt: true,
+};
+
+/** The grant in that answer, written in the order the door answers its keys. */
+const GRANT_NOTICE_GRANT_KEYS: Record<keyof GrantNoticeGrant, true> = {
+  number: true,
+  version: true,
+  digest: true,
+  scheduleA: true,
+  revokedAt: true,
+};
+
 const POT_BIRTH_KEYS: Record<keyof PotBirth, true> = {
   guardian: true,
   agentWallet: true,
@@ -304,10 +352,12 @@ describe("each union the interface copies has exactly this backend's members", (
     ["CHECK_REASON_CODES", CHECK_REASON_CODES],
     ["BINDING_STATES", BINDING_STATES],
     ["LAPSE_REASONS", LAPSE_REASONS],
+    ["ABANDON_REASONS", ABANDON_REASONS],
     ["BROKEN_REASONS", BROKEN_REASONS],
     ["STANDINGS", STANDINGS],
     ["FILING_STATUSES", FILING_STATUSES],
     ["POT_BLOCK_STATES", POT_BLOCK_STATES],
+    ["GRANT_NOTICE_STATES", GRANT_NOTICE_STATES],
   ];
   test.each(unions)("%s", (list, backend) => {
     expect(sorted(interfaceList(list))).toEqual(sorted(Object.keys(backend)));
@@ -326,6 +376,8 @@ describe("each view the interface copies has exactly this backend's keys", () =>
     ["POT_BIRTH_NOTE_KEYS", POT_BIRTH_NOTE_KEYS],
     ["ORDER_POT_VIEW_KEYS", ORDER_POT_VIEW_KEYS],
     ["POT_BIRTH_KEYS", POT_BIRTH_KEYS],
+    ["GRANT_NOTICE_VIEW_KEYS", GRANT_NOTICE_VIEW_KEYS],
+    ["GRANT_NOTICE_GRANT_KEYS", GRANT_NOTICE_GRANT_KEYS],
   ];
   test.each(views)("%s", (list, backend) => {
     expect(sorted(interfaceList(list))).toEqual(sorted(Object.keys(backend)));
@@ -372,4 +424,17 @@ test("every server code the website's pot screens choose a next step for is one 
   const codes = interfaceList("POT_SERVER_CODES", INTERFACE_POT_STEP);
   expect(codes.length).toBeGreaterThan(0);
   for (const code of codes) expect(Object.keys(LEGAL_BODY_SENTENCES), code).toContain(code);
+});
+
+/**
+ * The notice page shows its own words for a link that names no working notice (for a fragment
+ * that holds no token it never asks the server): they must be the link doors' sentence, word for
+ * word.
+ */
+test("the website's notice page says notice_not_found's sentence, word for word (interface/src/lib/legalBody/copy.ts)", () => {
+  const source = readFileSync(INTERFACE_COPY, "utf8");
+  const notFound = /\bnotFound:\s*"([^"]*)"/.exec(source);
+  expect(notFound?.[1], "the grantNotice section must hold notFound").toBe(
+    LEGAL_BODY_SENTENCES.notice_not_found,
+  );
 });

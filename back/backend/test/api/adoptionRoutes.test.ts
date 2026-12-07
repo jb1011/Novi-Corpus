@@ -9,10 +9,15 @@
  * to the link doors give them a fake one. Every name, company and filing number is an invention,
  * and every key is one of anvil's published test accounts.
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type Database from "better-sqlite3";
 import { type Hex, getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
+import { SqliteEmailOutbox } from "../../src/email/outbox";
+import { ConsoleEmailSender, EmailSendError } from "../../src/email/sender";
+import { grantSignatureNoticeIdempotencyKey } from "../../src/email/templates/grantSignatureNotice";
 import { companyNameOptions } from "../../src/formation/intake";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import { ADOPTION_DOMAIN_NAME, ADOPTION_PRIMARY_TYPE } from "../../src/legalBody/adoption";
@@ -26,6 +31,7 @@ import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
+import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEmailRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import {
@@ -46,12 +52,15 @@ import {
   type LegalBodyStores,
   OTHER_FACTORY,
   REGISTRY,
+  adoptFor,
   answerOf,
   appendCheck,
+  approvedCharterTexts,
   asChainPort,
   call,
   customerCompany,
   fakeLinkChainMembers,
+  grantSafetyDepsOf,
   legalBodyOrderDeps,
   linkFor,
   noChain,
@@ -699,5 +708,451 @@ describe("the adoption in words", () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ adoptedAt: Math.floor(nowMs / 1000) });
     expect(s.adoptions.find(id)?.statement).toBe(CHARTER_ADOPTION_STATEMENT_2026_11_DRAFT_1);
+  });
+});
+
+describe("the notice before a grant is served for signature", () => {
+  /** The Guardian's recorded address: an invention under example.test. */
+  const ADDRESS = "guardian.one@example.test";
+  /** The three sentences, word for word. */
+  const MISSING = "Record the email address for your notices before this step.";
+  const PENDING =
+    "The notice to your recorded email address is being sent: try again in a few seconds.";
+  const FAILED =
+    "The notice could not be sent to your recorded email address: check the address, then try again.";
+  const safetyPath = (id: string) => `/legal-body-orders/${id}/grant-safety`;
+
+  let outbox: SqliteEmailOutbox;
+  let emails: SqliteGuardianEmailRepository;
+  beforeEach(() => {
+    outbox = new SqliteEmailOutbox(db, { now: () => nowMs });
+    emails = new SqliteGuardianEmailRepository(db);
+  });
+
+  const seconds = () => Math.floor(nowMs / 1000);
+  const record = () => emails.record(guardian.address, ADDRESS, seconds());
+  const deliver = () => outbox.deliverDue(new ConsoleEmailSender(), nowMs);
+
+  /** The doors of a production deployment that serves the Charter pair (its agreement copied as
+   *  approved), with an email system, on this test's clock. */
+  const production = (over: Partial<LegalBodyOrderDeps> = {}) =>
+    makeApp(
+      orderDeps({
+        environment: "production",
+        texts: approvedCharterTexts(),
+        grantSafety: grantSafetyDepsOf(db, outbox),
+        ...over,
+      }),
+    );
+
+  /** A draft of the guardian on the Charter pair with grant `A`, placed through the order door of a
+   *  test deployment (the production door needs the identity record). */
+  async function charterOrdered(): Promise<string> {
+    const app = makeApp(orderDeps({ texts: CHARTER_LEGAL_TEXTS }));
+    const companyId = customerCompany(s, guardian.address, {
+      filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
+      wordingVersion: "2026-11-draft-3",
+    });
+    const placed = await answerOf(
+      await call(app, "POST", "/legal-body-orders", await sessionOf(guardian), {
+        companyId,
+        grant: A,
+      }),
+    );
+    expect(placed.status).toBe(201);
+    return placed.body.id as string;
+  }
+
+  /** Both doors' answers, with their Retry-After: the acting door with a body of the right shape,
+   *  since each of these refusals comes before the signature is read. */
+  async function bothDoors(app: App, id: string) {
+    const token = await sessionOf(guardian);
+    const body = { issuedAt: String(seconds()), signature: `0x${"11".repeat(65)}` };
+    const answers = [];
+    for (const res of [
+      await call(app, "POST", messagePath(id), token, {}),
+      await call(app, "POST", adoptionPath(id), token, body),
+    ])
+      answers.push({ retryAfter: res.headers.get("retry-after"), ...(await answerOf(res)) });
+    return answers;
+  }
+
+  async function view(app: App, id: string, who: Signer = guardian) {
+    return answerOf(await call(app, "GET", safetyPath(id), await sessionOf(who)));
+  }
+
+  const outboxCount = () =>
+    (db.prepare("SELECT COUNT(*) AS n FROM email_outbox").get() as { n: number }).n;
+  const linkCount = () =>
+    (db.prepare("SELECT COUNT(*) AS n FROM grant_notice_links").get() as { n: number }).n;
+  const PRESENCE = {
+    required: false,
+    enrolled: false,
+    status: "none",
+    passedAt: null,
+    validUntil: null,
+  };
+
+  test("the three refusals' sentences, word for word", () => {
+    expect(LEGAL_BODY_SENTENCES.guardian_email_missing).toBe(MISSING);
+    expect(LEGAL_BODY_SENTENCES.grant_notice_pending).toBe(PENDING);
+    expect(LEGAL_BODY_SENTENCES.grant_notice_failed).toBe(FAILED);
+  });
+
+  test("with no recorded address, both doors answer 409 guardian_email_missing with no Retry-After, and nothing is written", async () => {
+    const app = production();
+    const id = await charterOrdered();
+    const before = snapshot();
+    for (const res of await bothDoors(app, id)) {
+      expectRefusal(res, "guardian_email_missing", 409);
+      expect(res.body.error.message).toBe(MISSING);
+      expect(res.retryAfter).toBeNull();
+    }
+    expect(snapshot()).toEqual(before);
+    expect(outboxCount()).toBe(0);
+  });
+
+  test("a queued notice is 409 grant_notice_pending with Retry-After: 5 at both doors; once the provider took it, the message is served and the adoption stored", async () => {
+    const app = production();
+    const id = await charterOrdered();
+    record();
+    for (const res of await bothDoors(app, id)) {
+      expectRefusal(res, "grant_notice_pending", 409);
+      expect(res.body.error.message).toBe(PENDING);
+      expect(res.retryAfter).toBe("5");
+    }
+    expect(outboxCount()).toBe(1);
+    expect(s.adoptions.find(id)).toBeUndefined();
+
+    nowMs += 4_000;
+    await deliver();
+    nowMs += 1_000;
+    const res = await call(app, "POST", messagePath(id), await sessionOf(guardian), {});
+    expect(res.headers.get("retry-after")).toBeNull();
+    const served = await answerOf(res);
+    expect(served.status).toBe(200);
+    expect(served.body.issuedAt).toBe(String(seconds()));
+    const signature = (await guardian.signTypedData(served.body.typedData)) as Hex;
+    const adopted = await adopt(app, id, { issuedAt: served.body.issuedAt, signature });
+    expect(adopted).toMatchObject({ status: 200, body: { adoptedAt: seconds() } });
+    expect(adoptionEvents(id)).toHaveLength(1);
+    // The notice's lines name the order by its public id, never the address.
+    expect(lines.join("\n")).toContain("grant_notice_queued");
+    expect(lines.join("\n")).not.toContain(ADDRESS);
+  });
+
+  test("a notice that failed for good is 409 grant_notice_failed at both doors, with no Retry-After", async () => {
+    const app = production();
+    const id = await charterOrdered();
+    record();
+    await bothDoors(app, id);
+    await outbox.deliverDue(
+      {
+        kind: "console",
+        send: async () => {
+          throw new EmailSendError(422, "validation_error", false);
+        },
+        upsertContact: async () => ({ providerContactId: "unused" }),
+      },
+      nowMs,
+    );
+    for (const res of await bothDoors(app, id)) {
+      expectRefusal(res, "grant_notice_failed", 409);
+      expect(res.body.error.message).toBe(FAILED);
+      expect(res.retryAfter).toBeNull();
+    }
+    expect(s.adoptions.find(id)).toBeUndefined();
+  });
+
+  test("the acting door holds the times: an issuedAt one second before the notice was sent is a 400 adoption_stale, and the same second is taken", async () => {
+    const app = production();
+    const id = await charterOrdered();
+    record();
+    await bothDoors(app, id);
+    nowMs += 2_500;
+    await deliver();
+    const sentAt = seconds();
+    nowMs += 10_000;
+    const served = await answerOf(
+      await call(app, "POST", messagePath(id), await sessionOf(guardian), {}),
+    );
+    /** The served typed data, dated `issuedAt` by the client and signed by the guardian. */
+    const datedAt = async (issuedAt: number) => {
+      const typedData = {
+        ...served.body.typedData,
+        message: { ...served.body.typedData.message, issuedAt: String(issuedAt) },
+      };
+      return {
+        issuedAt: String(issuedAt),
+        signature: (await guardian.signTypedData(typedData)) as Hex,
+      };
+    };
+    const before = snapshot();
+    expectRefusal(await adopt(app, id, await datedAt(sentAt - 1)), "adoption_stale", 400);
+    expect(snapshot()).toEqual(before);
+    const taken = await adopt(app, id, await datedAt(sentAt));
+    expect(taken).toMatchObject({ status: 200, body: { adoptedAt: seconds() } });
+    expect(s.adoptions.find(id)?.issuedAt).toBe(sentAt);
+  });
+
+  test("the email to the replaced address is waited for while it is on its way: 409 grant_notice_pending with Retry-After: 5 at both doors though the recorded one's is sent; then served, the time held to the later send; one that failed for good holds nothing; the view at each step", async () => {
+    const OLD = "guardian.old@example.test";
+    const app = production();
+    const id = await charterOrdered();
+    const publicId = s.repo.findById(id)?.publicId ?? "";
+    emails.record(guardian.address, OLD, seconds());
+    nowMs += 1_000;
+    record();
+    await bothDoors(app, id);
+    const current = grantSignatureNoticeIdempotencyKey(publicId, 2);
+    const previous = grantSignatureNoticeIdempotencyKey(publicId, 2, "previous");
+
+    // The recorded address's email is taken; the replaced one's waits for a retry.
+    nowMs += 1_000;
+    await outbox.deliverDue(
+      {
+        kind: "console",
+        send: async (e) => {
+          if (e.to === OLD) throw new EmailSendError(503, "unavailable", true);
+          return { providerMessageId: `console:${e.idempotencyKey}` };
+        },
+        upsertContact: async () => ({ providerContactId: "unused" }),
+      },
+      nowMs,
+    );
+    expect(outbox.findByKey(current)?.status).toBe("sent");
+    expect(outbox.findByKey(previous)?.status).toBe("pending");
+    for (const res of await bothDoors(app, id)) {
+      expectRefusal(res, "grant_notice_pending", 409);
+      expect(res.body.error.message).toBe(PENDING);
+      expect(res.retryAfter).toBe("5");
+    }
+    expect(s.adoptions.find(id)).toBeUndefined();
+    const waiting = await view(app, id);
+    expect(waiting.body.notice).toMatchObject({ status: "queued", sentAt: null });
+    expect(waiting.body.ready).toBe(false);
+    expect(waiting.text).not.toContain(OLD);
+
+    // Minutes later the retry is taken: served, and the time held to that later send.
+    nowMs += 3 * 60_000;
+    await deliver();
+    const laterAt = seconds();
+    expect(outbox.findByKey(previous)?.status).toBe("sent");
+    expect((await view(app, id)).body).toMatchObject({
+      notice: { status: "sent", sentAt: laterAt },
+      ready: true,
+    });
+    nowMs += 5_000;
+    const served = await answerOf(
+      await call(app, "POST", messagePath(id), await sessionOf(guardian), {}),
+    );
+    expect(served.status).toBe(200);
+    const datedAt = async (issuedAt: number) => {
+      const typedData = {
+        ...served.body.typedData,
+        message: { ...served.body.typedData.message, issuedAt: String(issuedAt) },
+      };
+      return {
+        issuedAt: String(issuedAt),
+        signature: (await guardian.signTypedData(typedData)) as Hex,
+      };
+    };
+    const before = snapshot();
+    expectRefusal(await adopt(app, id, await datedAt(laterAt - 1)), "adoption_stale", 400);
+    expect(snapshot()).toEqual(before);
+    const taken = await adopt(app, id, await datedAt(laterAt));
+    expect(taken).toMatchObject({ status: 200, body: { adoptedAt: seconds() } });
+    expect(s.adoptions.find(id)?.issuedAt).toBe(laterAt);
+
+    // Another draft, whose email to the replaced address fails for good: it holds nothing.
+    const other = await charterOrdered();
+    const otherPrevious = grantSignatureNoticeIdempotencyKey(
+      s.repo.findById(other)?.publicId ?? "",
+      2,
+      "previous",
+    );
+    await bothDoors(app, other);
+    nowMs += 1_000;
+    await outbox.deliverDue(
+      {
+        kind: "console",
+        send: async (e) => {
+          if (e.to === OLD) throw new EmailSendError(422, "validation_error", false);
+          return { providerMessageId: `console:${e.idempotencyKey}` };
+        },
+        upsertContact: async () => ({ providerContactId: "unused" }),
+      },
+      nowMs,
+    );
+    expect(outbox.findByKey(otherPrevious)?.status).toBe("failed");
+    const otherSentAt = seconds();
+    expect((await view(app, other)).body).toMatchObject({
+      notice: { status: "sent", sentAt: otherSentAt },
+      ready: true,
+    });
+    nowMs += 1_000;
+    const res = await call(app, "POST", messagePath(other), await sessionOf(guardian), {});
+    expect(res.status).toBe(200);
+    expect(res.headers.get("retry-after")).toBeNull();
+  });
+
+  test("a draft adopted, then the address changed: the message door serves with no new notice and no new link, and the view reads ready", async () => {
+    const app = production();
+    const id = await charterOrdered();
+    record();
+    await bothDoors(app, id);
+    nowMs += 2_000;
+    await deliver();
+    nowMs += 1_000;
+    const { issuedAt, signature } = await servedAndSigned(app, id);
+    expect((await adopt(app, id, { issuedAt, signature })).status).toBe(200);
+
+    nowMs += 60_000;
+    emails.record(guardian.address, "guardian.two@example.test", seconds());
+    const rows = outboxCount();
+    const links = linkCount();
+    const res = await call(app, "POST", messagePath(id), await sessionOf(guardian), {});
+    expect(res.status).toBe(200);
+    expect(res.headers.get("retry-after")).toBeNull();
+    expect([outboxCount(), linkCount()]).toEqual([rows, links]);
+    const read = await view(app, id);
+    expect(read.body.notice).toMatchObject({ required: true, address: "recorded", status: "none" });
+    expect(read.body.ready).toBe(true);
+  });
+
+  test("an order that already holds its adoption is answered its stored time, with no check", async () => {
+    const id = await charterOrdered();
+    const adoptedAt = adoptFor(s, { legalBodyId: id }, nowMs);
+    nowMs += 60_000;
+    const res = await adopt(production(), id, {
+      issuedAt: String(seconds()),
+      signature: `0x${"11".repeat(65)}`,
+    });
+    expect(res).toMatchObject({ status: 200, body: { adoptedAt } });
+    expect(outboxCount()).toBe(0);
+  });
+
+  test("on a test deployment with an email system, the message door queues the notice and serves at once", async () => {
+    const app = makeApp(
+      orderDeps({ texts: CHARTER_LEGAL_TEXTS, grantSafety: grantSafetyDepsOf(db, outbox) }),
+    );
+    const id = await charterOrdered();
+    record();
+    const { issuedAt, signature } = await servedAndSigned(app, id);
+    const key = grantSignatureNoticeIdempotencyKey(s.repo.findById(id)?.publicId ?? "", 1);
+    expect(outbox.findByKey(key)?.status).toBe("pending");
+    expect((await adopt(app, id, { issuedAt, signature })).status).toBe(200);
+  });
+
+  test("GET /legal-body-orders/:id/grant-safety: what the Guardian's screen reads at each step, never the address, and nothing written", async () => {
+    const app = production();
+    const id = await charterOrdered();
+    const notice = (over: object) => ({
+      required: true,
+      address: "recorded",
+      status: "none",
+      sentAt: null,
+      delivery: null,
+      ...over,
+    });
+
+    const unrecorded = await view(app, id);
+    expect(unrecorded.status).toBe(200);
+    expect(unrecorded.body).toStrictEqual({
+      needed: true,
+      presence: PRESENCE,
+      notice: notice({ address: "missing" }),
+      ready: false,
+    });
+
+    record();
+    expect((await view(app, id)).body).toStrictEqual({
+      needed: true,
+      presence: PRESENCE,
+      notice: notice({}),
+      ready: false,
+    });
+
+    await bothDoors(app, id);
+    const rows = outboxCount();
+    const links = linkCount();
+    const queued = await view(app, id);
+    expect(queued.body.notice).toStrictEqual(notice({ status: "queued" }));
+    expect(queued.body.ready).toBe(false);
+    expect(queued.text).not.toContain(ADDRESS);
+    // The view queues nothing and writes nothing.
+    expect([outboxCount(), linkCount()]).toEqual([rows, links]);
+
+    nowMs += 3_000;
+    await deliver();
+    const sentAt = seconds();
+    expect((await view(app, id)).body).toStrictEqual({
+      needed: true,
+      presence: PRESENCE,
+      notice: notice({ status: "sent", sentAt }),
+      ready: true,
+    });
+    const key = grantSignatureNoticeIdempotencyKey(s.repo.findById(id)?.publicId ?? "", 1);
+    expect(outbox.recordDelivery(`console:${key}`, "delivered", nowMs + 1_000)).toBe(true);
+    const delivered = await view(app, id);
+    expect(delivered.body.notice).toStrictEqual(
+      notice({ status: "sent", sentAt, delivery: "delivered" }),
+    );
+    expect(delivered.text).not.toContain(ADDRESS);
+
+    // A test deployment with no email system: not required, skipped, ready.
+    const quiet = makeApp(
+      orderDeps({ texts: CHARTER_LEGAL_TEXTS, grantSafety: grantSafetyDepsOf(db, undefined) }),
+    );
+    expect((await view(quiet, id)).body).toStrictEqual({
+      needed: true,
+      presence: PRESENCE,
+      notice: notice({ required: false, status: "skipped" }),
+      ready: true,
+    });
+    // An agreement that takes no grant: nothing needed.
+    const october = (await ordered(makeApp())).legalBodyId;
+    expect((await view(makeApp(), october)).body).toStrictEqual({
+      needed: false,
+      presence: PRESENCE,
+      notice: { ...notice({ required: false, address: "missing" }) },
+      ready: true,
+    });
+  });
+
+  test("the view's preconditions are the doors': the uniform 404, the real human, and the draft rule", async () => {
+    const app = production();
+    const id = await charterOrdered();
+    expectRefusal(await view(app, id, stranger), "not_found", 404);
+    expect((await view(app, id, waived)).status).toBe(403);
+    expect((await call(app, "GET", safetyPath(id), undefined)).status).toBe(401);
+    expect(s.repo.abandon(id, "tenant_request", "tenant")).toBe(true);
+    expectRefusal(await view(app, id), "order_closed", 409);
+  });
+
+  test("main.ts hands the order doors the steps' deps: one record of the addresses, and the notice's queue over the email system and the transaction of the same database", () => {
+    const main = readFileSync(
+      join(import.meta.dirname, "..", "..", "src", "api", "main.ts"),
+      "utf8",
+    );
+    const emailAt = main.indexOf("const email = buildEmailDeps(db, cfg);");
+    const ordersAt = main.indexOf("const legalBodyOrders =");
+    expect(emailAt).toBeGreaterThan(-1);
+    expect(emailAt).toBeLessThan(ordersAt);
+    const noticeAt = main.indexOf("notice: grantNoticeDepsOf(email, {", ordersAt);
+    expect(noticeAt).toBeGreaterThan(ordersAt);
+    const notice = main.slice(noticeAt, main.indexOf("}),", noticeAt));
+    expect(notice).toContain("emails: guardianEmails,");
+    // The one record of links, built over the same handle and shared with the link's own doors.
+    expect(notice).toContain("links: grantNoticeLinks,");
+    expect(main).toContain("const grantNoticeLinks = new SqliteGrantNoticeLinkRepository(db);");
+    expect(main.match(/new SqliteGrantNoticeLinkRepository\(/g)).toHaveLength(1);
+    expect(notice).toContain("transaction: <T>(fn: () => T) => legalBodies.transaction(fn),");
+    expect(main).toContain("onSandbox: cfg.legalBodyGrantSafetyOnSandbox ?? false,");
+    // The address's own doors write the record the doors read.
+    expect(main).toContain(
+      "    ? {\n        emails: guardianEmails,\n        parties: formationParties,\n",
+    );
+    expect(main.match(/new SqliteGuardianEmailRepository\(/g)).toHaveLength(1);
   });
 });

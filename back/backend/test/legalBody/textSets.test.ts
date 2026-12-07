@@ -192,9 +192,14 @@ test("what each pair needs", () => {
     "act_form_published",
   ]);
   expect(CHARTER_LEGAL_TEXTS.productionNeeds).toEqual([...PRODUCTION_NEEDS]);
-  // The Guardian's narrowing and revocation of a grant is built, and the published form of an
-  // agent's signed act; nothing else is yet.
-  expect([...PRODUCTION_NEEDS_BUILT]).toEqual(["narrowing_and_revocation", "act_form_published"]);
+  // The notice by email before a grant is served for signature is built, the Guardian's narrowing
+  // and revocation of a grant, and the published form of an agent's signed act; nothing else is
+  // yet. In the list's order.
+  expect([...PRODUCTION_NEEDS_BUILT]).toEqual([
+    "email_notice_at_grant",
+    "narrowing_and_revocation",
+    "act_form_published",
+  ]);
 });
 
 test("a production deployment serves the Charter only once every need is built", () => {
@@ -230,7 +235,7 @@ test("with what this build has built, a production deployment still refuses the 
     assertProductionNeedsBuilt(CHARTER_LEGAL_TEXTS, "production", PRODUCTION_NEEDS_BUILT),
   ).toThrow(
     new Error(
-      "Invalid config: LEGAL_BODY_AGREEMENT_VERSION 2026-11-draft-6 cannot be served on a production deployment yet. Not built: the presence check before a grant is served for signature; the notice by email before a grant is served for signature; the Guardian's notice shown before the adoption; the check of where the Guardian lives",
+      "Invalid config: LEGAL_BODY_AGREEMENT_VERSION 2026-11-draft-6 cannot be served on a production deployment yet. Not built: the presence check before a grant is served for signature; the Guardian's notice shown before the adoption; the check of where the Guardian lives",
     ),
   );
   // A sandbox serves it, and a production deployment the October pair, as before.
@@ -317,6 +322,21 @@ test("the pair is chosen once, at start, by the setting", () => {
     "legalBody/orders.ts",
     "legalBody/texts/sets.ts",
   ]);
+});
+
+test("the start checks what the pair's steps before a grant is served for signature need, right after the pair's needs", () => {
+  // Called once, by the composition root, on the pair it serves, the deployment's environment and
+  // the wired config; defined in its own module. Right after the needs check, so a production
+  // deployment on a pair not yet servable is refused with the needs it has not built first.
+  const calling = sourcesUnder(SRC).filter((f) =>
+    /\bassertGrantSafetyWiring\(/.test(readFileSync(join(SRC, f), "utf8")),
+  );
+  expect(calling.sort()).toEqual(["api/main.ts", "legalBody/grantSafety.ts"]);
+  const main = readFileSync(join(SRC, "api/main.ts"), "utf8");
+  expect(main.match(/\bassertGrantSafetyWiring\(/g)).toHaveLength(1);
+  expect(main).toMatch(
+    /\n {2}assertProductionNeedsBuilt\(legalTexts, legalBodyEnvironment\(cfg\), PRODUCTION_NEEDS_BUILT\);\n {2}assertGrantSafetyWiring\(legalTexts, legalBodyEnvironment\(cfg\), cfg\);\n/,
+  );
 });
 
 test("no file of src outside the texts names a version of a text", () => {

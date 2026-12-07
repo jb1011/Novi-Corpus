@@ -1,5 +1,5 @@
 /**
- * The sixteen notices of the legal-body flow: each has a title and a body on both environments,
+ * The seventeen notices of the legal-body flow: each has a title and a body on both environments,
  * and each offers its own way out: a new order, a new declaration, or nothing.
  */
 import { createElement } from "react";
@@ -20,6 +20,7 @@ const KINDS: [LegalBodyNotice, "new_order" | "new_company" | "none"][] = [
   [{ kind: "superseded", by: "lbo_newer" }, "new_order"],
   [{ kind: "replaced", by: "lbo_newer" }, "new_order"],
   [{ kind: "abandoned" }, "new_order"],
+  [{ kind: "cancelled_from_link" }, "new_order"],
   [{ kind: "order_revoked" }, "new_order"],
   // Placed under another chain or factory: a new order is placed under this one.
   [{ kind: "other_deployment" }, "new_order"],
@@ -39,9 +40,9 @@ const KINDS: [LegalBodyNotice, "new_order" | "new_company" | "none"][] = [
 ];
 
 describe("noticeSentence", () => {
-  test("covers the sixteen kinds", () => {
+  test("covers the seventeen kinds", () => {
     const kinds = new Set<Kind>(KINDS.map(([n]) => n.kind));
-    expect(kinds.size).toBe(16);
+    expect(kinds.size).toBe(17);
   });
 
   test.each(KINDS)("%j: a title, a body and its way out", (notice, wayOut) => {

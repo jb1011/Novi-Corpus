@@ -1466,6 +1466,62 @@ const EMAIL_DELIVERY_ORPHANS_DDL = `
 `;
 
 /**
+ * THE GUARDIAN'S RECORDED EMAIL ADDRESS (see `guardianEmailRepository.ts`): one address per
+ * Guardian, the Guardian being the tenant's wallet in lower case, recorded by the Guardian before
+ * a grant is served for signature. The notice of a grant goes to it; when it replaced another
+ * address, that previous address is told too until `previous_until`, so one change cannot
+ * silence the notice. Times are unix SECONDS.
+ *
+ * The version is 1 at the first recording and moves by one at each change, never back: the key of
+ * a notice carries it, and the outbox writes once per key, so a version used again could silence
+ * the notice to a new address. Hence the three triggers: a first row of a Guardian is version 1
+ * with no previous address, and a second row of the same Guardian (a REPLACE included, which never
+ * reaches its conflict resolution) is refused; an update either is a change, which keeps the
+ * Guardian and moves the version by exactly one, or is a clear, which drops a previous address
+ * and its time and changes nothing else; and a row is never deleted.
+ *
+ * The previous address is kept for its seven days only: once its time has come, the legal-body
+ * sweeper's housekeeping clears it (`clearExpiredPrevious`). The clear keeps the version, so no
+ * notice's key moves. Which pairs have expired is the repository's condition (`previous_until` at
+ * or before the clear's second, the one the recipients stop at), not the trigger's: the trigger
+ * cannot read the server's clock, which tests and the app set themselves.
+ */
+const GUARDIAN_EMAILS_DDL = `
+  CREATE TABLE IF NOT EXISTS guardian_emails (
+    tenant_id      TEXT PRIMARY KEY,                   -- the Guardian Wallet, lower case
+    email          TEXT NOT NULL CHECK (length(email) BETWEEN 3 AND 254),
+    version        INTEGER NOT NULL CHECK (version >= 1),   -- 1 at the first recording, plus one at each change
+    recorded_at    INTEGER NOT NULL,                   -- unix seconds
+    previous_email TEXT,
+    previous_until INTEGER,                            -- unix seconds
+    CHECK ((previous_email IS NULL) = (previous_until IS NULL))
+  ) WITHOUT ROWID;
+
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_emails_first_recording
+  BEFORE INSERT ON guardian_emails FOR EACH ROW
+  WHEN NEW.version IS NOT 1 OR NEW.previous_email IS NOT NULL
+    OR EXISTS (SELECT 1 FROM guardian_emails WHERE tenant_id = NEW.tenant_id)
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_emails: a row is the first recording of a Guardian, version 1 with no previous address');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_emails_next_version
+  BEFORE UPDATE ON guardian_emails FOR EACH ROW
+  WHEN NEW.tenant_id IS NOT OLD.tenant_id
+    OR NOT (NEW.version IS OLD.version + 1
+      OR (NEW.version IS OLD.version AND NEW.email IS OLD.email
+        AND NEW.recorded_at IS OLD.recorded_at AND OLD.previous_email IS NOT NULL
+        AND NEW.previous_email IS NULL AND NEW.previous_until IS NULL))
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_emails: a change keeps the Guardian and moves the version by one; a clear drops the previous address and changes nothing else');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_emails_no_delete
+  BEFORE DELETE ON guardian_emails
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_emails: a recorded address is replaced, never deleted');
+  END;
+`;
+
+/**
  * THE PROVIDER SESSIONS of the automatic identity check: one row per session opened at the
  * provider (Stripe Identity), updated as it moves. Operational state, not the record: a session
  * points at its `started` row and, once closed, at its completion row of
@@ -2351,6 +2407,65 @@ export function applyScreeningNamesSchema(
   db.transaction(() => db.exec(ddl)).immediate();
 }
 
+/**
+ * THE LINKS OF THE GUARDIAN'S NOTICES (see `grantNoticeLinkRepository.ts`): one row per link an
+ * email to the Guardian carries. The notice sent before a grant is served for the Guardian
+ * Wallet's signature carries a link of kind `signature`, which can cancel the request until the
+ * creation of its legal body starts; the email on a narrowing or a revocation carries one of kind
+ * `narrowed` or `revoked`, which can only report. Each row names the legal body and the grant the
+ * notice is about (`grant_version`: the version asked for, or the version the change was made
+ * from), when the link was made and when it stops working (30 days later), and when it cancelled
+ * the request or reported it, if it did.
+ *
+ * The token is not kept in this table: it lives in the email's body, which the outbox holds while
+ * the email waits or after it failed and clears once sent, and after the `#` of the link. This
+ * table keeps its SHA-256 only, so a raw token (43 characters of base64url) can never be stored
+ * here by mistake: the key is 64 lower-case hex characters.
+ *
+ * Its own table, outside `LEGAL_BODIES_DDL`, for the reasons the statement log is (see
+ * `STATEMENT_LOG_DDL`): the legal-body schema step never sees it, `migrate` creates it once
+ * `legal_bodies` exists, and its foreign key holds in place every legal body it has a row for.
+ *
+ * The guards. The shapes: the hash; the kind; the grant's number and version, whole numbers from
+ * 1; the times, unix SECONDS, the end after the start; a cancel only on a link of kind
+ * `signature`. One trigger: a link keeps its facts, and its cancel and its report are each set
+ * once. No trigger refuses a deletion: how long a link's row is kept is decided with the erasure
+ * of a Guardian's records.
+ */
+const GRANT_NOTICE_LINKS_DDL = `
+  CREATE TABLE IF NOT EXISTS grant_notice_links (
+    token_hash    TEXT PRIMARY KEY,                    -- SHA-256 of the token, hex
+    legal_body_id TEXT NOT NULL REFERENCES legal_bodies(legal_body_id),
+    kind          TEXT NOT NULL CHECK (kind IN ('signature', 'narrowed', 'revoked')),
+    grant_number  INTEGER NOT NULL,
+    grant_version INTEGER NOT NULL,                    -- the version asked for, or the version the change was made from
+    created_at    INTEGER NOT NULL,                    -- unix seconds
+    expires_at    INTEGER NOT NULL,                    -- created_at + 30 days
+    cancelled_at  INTEGER,                             -- 'signature' only
+    reported_at   INTEGER,
+    CHECK (typeof(token_hash) = 'text' AND length(CAST(token_hash AS BLOB)) = 64
+      AND length(token_hash) = 64 AND token_hash NOT GLOB '*[^0-9a-f]*'),
+    CHECK (typeof(grant_number) = 'integer' AND grant_number >= 1),
+    CHECK (typeof(grant_version) = 'integer' AND grant_version >= 1),
+    CHECK (${sqlIsSeconds("created_at")}),
+    CHECK (${sqlIsSeconds("expires_at")} AND expires_at > created_at),
+    CHECK (cancelled_at IS NULL OR (kind = 'signature' AND ${sqlIsSeconds("cancelled_at")})),
+    CHECK (reported_at IS NULL OR (${sqlIsSeconds("reported_at")}))
+  ) WITHOUT ROWID;
+
+  CREATE TRIGGER IF NOT EXISTS trg_grant_notice_links_set_once
+  BEFORE UPDATE ON grant_notice_links FOR EACH ROW
+  WHEN NEW.token_hash IS NOT OLD.token_hash OR NEW.legal_body_id IS NOT OLD.legal_body_id
+    OR NEW.kind IS NOT OLD.kind OR NEW.grant_number IS NOT OLD.grant_number
+    OR NEW.grant_version IS NOT OLD.grant_version OR NEW.created_at IS NOT OLD.created_at
+    OR NEW.expires_at IS NOT OLD.expires_at
+    OR (OLD.cancelled_at IS NOT NULL AND NEW.cancelled_at IS NOT OLD.cancelled_at)
+    OR (OLD.reported_at IS NOT NULL AND NEW.reported_at IS NOT OLD.reported_at)
+  BEGIN
+    SELECT RAISE(ABORT, 'grant_notice_links: a link keeps its facts; its cancel and its report are each set once');
+  END;
+`;
+
 /** Create tables if absent. Idempotent. */
 export function migrate(db: Database.Database): void {
   db.exec(`
@@ -2778,6 +2893,8 @@ export function migrate(db: Database.Database): void {
     ${EMAIL_OUTBOX_DDL}
     -- The delivery events that arrived before their email's row was sent.
     ${EMAIL_DELIVERY_ORPHANS_DDL}
+    -- The Guardian's recorded email address, where the notice of a grant goes.
+    ${GUARDIAN_EMAILS_DDL}
 
     -- Anchor cycles: one row PER MANIFEST VERSION. Deliberately NOT keyed like bridge_legs
     -- (entity, step) — a bridge has exactly one of each leg, whereas an entity accumulates
@@ -3255,6 +3372,9 @@ export function migrate(db: Database.Database): void {
   // The sealed names reference the screenings, and a clearance erases its hit's. No write lock
   // when every object of the DDL is in place (`applyScreeningNamesSchema`).
   applyScreeningNamesSchema(db);
+  // The links of the Guardian's notices reference `legal_bodies`, as the treasury of record and
+  // the pot's notes do.
+  db.exec(GRANT_NOTICE_LINKS_DDL);
 
   // Founding 5 applications. Additive and independent of formation: a row is a person who asked
   // to be considered, not a company. Nothing here mints an invite or waives a filing fee. It lives

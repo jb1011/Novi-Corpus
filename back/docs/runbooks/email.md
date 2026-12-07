@@ -6,10 +6,13 @@ sender. The mainnet box sends through **Resend** (US region). The staging instan
 **console sender**, which sends nothing and writes one `email_console` ops line per email. The
 testnet box has no email system at all (it sets no `PUBLIC_APP_URL`) and sends nothing.
 
-**What is live in this build:** two emails, the identity link an operator sends (section 6,
-`email:send-link`) and the filing email (section 10). The other kinds this runbook names (the
-waitlist confirmation, invite codes, the marketing contacts) arrive with the pull requests that
-add them.
+**What is live in this build:** four emails, the identity link an operator sends (section 6,
+`email:send-link`), the filing email (section 10), and the Guardian's two notices about a grant:
+the notice before a grant is served for the Guardian Wallet's signature, and the notice at a
+narrowing or a revocation (section 5; their doors, codes and ops lines are in
+docs/runbooks/legal-body-check.md, "Before a grant is signed"). The other kinds this runbook
+names (the waitlist confirmation, invite codes, the marketing contacts) arrive with the pull
+requests that add them.
 
 Every command below runs on the box, from the backend directory:
 
@@ -188,7 +191,7 @@ journalctl -u legalbody-api --since yesterday | grep -E '"opslog":"(email_failed
 The second line keeps the sent emails whose delivery state is an outcome other than `delivered`;
 without `jq` on the box, read `deliveryState` in the list by eye. Each line or row names the email
 id, its kind and its subject reference (a company id, a waitlist entry, an invite hash, a tenant
-id cut to ten characters in the log). Act on each by its kind (section 5). `email:list` takes `--kind <kind>` and `--since <date or ISO time>` too, and writes
+id cut to ten characters in the log, a legal body's public id for the Guardian's two notices). Act on each by its kind (section 5). `email:list` takes `--kind <kind>` and `--since <date or ISO time>` too, and writes
 nothing.
 
 A manual delivery run, in the CLI's own process: `npm run cli -- scheduler:run email_deliver
@@ -210,8 +213,50 @@ earlier hard bounce or complaint). A **failed** delivery is the provider unable 
 | `invite_code`      | The person's invite                          | Confirm the address another way and invite them again to the right one.                                          |
 | `waitlist_confirm` | The confirmation of a waitlist entry         | Nothing: the entry stays unconfirmed. The person typed a wrong address, or will write in.                       |
 | `contact_upsert`   | Not an email: an address for the campaign's segment | No delivery events. A failed row means the address is not in the segment; re-queue it under its own address, or leave it. |
-| `grant_signature_notice` | The Guardian's notice that a grant, or a widening of one, waits for the Guardian Wallet's signature, with its link to cancel | Nothing sends it yet: the kind is named before its sender because the table's list of kinds is fixed when the table is first made. Its sender writes what to do here. |
-| `grant_change_notice` | The Guardian's notice that a grant was narrowed or revoked | Nothing sends it yet, as above. |
+| `grant_signature_notice` | The Guardian's notice that a grant was asked for with their Guardian Wallet, sent before the grant is served for that wallet's signature, with its link to cancel the request | **Reach the Guardian the same day through the identity record** (`identity:show <tenantId>`, docs/runbooks/guardian-identity.md), by a way that does not rest on the recorded address: someone else may be using their wallet. Ask them to record an address that works. A row that **failed** for good, to the recorded address, holds the Guardian at `grant_notice_failed` (below). |
+| `grant_change_notice` | The Guardian's notice that a grant was narrowed or revoked with their Guardian Wallet's signature, with its link to tell Novi Corpus | **The same: reach the Guardian the same day through the identity record.** A change they did not sign means someone else signs with their wallet. Nothing waits for this email: the change is written and the record shows it already. |
+
+**The Guardian's two notices.** Each is sent to the address the Guardian recorded with Novi
+Corpus (`guardian_emails`), and, for seven days after a change of it, to the address it replaced
+too: two rows, one link. The row for the replaced address has a key that ends `:previous`, and
+the adoption doors wait for it only while it is `pending`. The row's `subjectRef` is the legal
+body's public id; this read gives the Guardian's account and which address the row was for, and
+prints no address:
+
+```bash
+sqlite3 -header "$DATA_DIR/legalbody.db" \
+  "SELECT o.email_id, o.kind, o.status, o.delivery_state, o.subject_ref AS public_id, b.tenant_id,
+          CASE WHEN o.idempotency_key LIKE '%:previous' THEN 'previous' ELSE 'recorded' END AS sent_to
+     FROM email_outbox o JOIN legal_bodies b ON b.public_id = o.subject_ref
+    WHERE o.email_id = '<emailId>';"
+```
+
+**A notice failed for good while the address is right.** The provider refused it, or an outage
+outlasted the nine tries. Both adoption doors then answer the Guardian 409 `grant_notice_failed`
+for that order. Typing the same address again writes nothing, so its version does not move and no
+new notice is queued: the way on is the operator's `email:resend` (section 6) of the failed row,
+to the recorded address, once the cause is cleared. Read the address into the prompt from the
+record, so it is never shown:
+
+```bash
+sqlite3 "$DATA_DIR/legalbody.db" \
+  "SELECT email FROM guardian_emails WHERE tenant_id = lower('<tenantId>');" \
+  | npm run cli -- email:resend <emailId> --to-prompt --operator <your operator name>
+```
+
+Read the dry run, then the same line with `--yes`. The row goes back to pending, the doors answer
+`grant_notice_pending` until it is sent, then serve the grant. For a `previous` row, the same with
+`previous_email` in place of `email`, while the record still holds it (the hourly housekeeping
+clears it once its seven days are over). A Guardian whose address was wrong records the right one
+instead: its next version is told under a key of its own.
+
+**The link's token is in the email's body.** A row that waits (`pending`) or failed holds the
+email's body, and so the token of its link, until it is sent (the body is then cleared) or the
+outbox deletes it, 30 days after it failed. Anyone who reads that body can use the link as the
+Guardian can, for its 30 days. The links table (`grant_notice_links`) keeps only the token's
+SHA-256. On a deployment with the console sender and `EMAIL_CONSOLE_SHOW_BODY`, the `email_console`
+line prints the text body, the token with it: set it on a test deployment only. Never copy a
+notice's body out of the outbox, and never print it.
 
 After a **complaint**, send that person nothing more by email unless they ask; for a filing,
 reach them another way. After a **suppression**, remove the address from the provider's
@@ -242,7 +287,8 @@ npm run cli -- email:resend <emailId> --to-prompt --operator <your operator name
 
 Puts a **failed** row back to pending, due now, its attempts counted from zero, under the address
 you type at the prompt. Re-read the address from the row the email is about (the waitlist entry,
-the company's party, the guardian's own message), never from a ticket. Without `--yes` it prints
+the company's party, the guardian's own message, the Guardian's recorded address for the two
+notices about a grant: section 5), never from a ticket. Without `--yes` it prints
 what it would do and writes nothing; run the same line with `--yes` (the prompt asks again). It
 writes one ops line, `email_requeued { emailId, operator, operatorOsUser }`.
 

@@ -16,10 +16,12 @@ import type { FormationRequestRecord } from "../persistence/formationRepository"
 import type { LegalBodyAdoptionRepository } from "../persistence/legalBodyAdoptionRepository";
 import type { LegalBodyPotRepository } from "../persistence/legalBodyPotRepository";
 import type {
+  AbandonReason,
   BindingState,
   BrokenReason,
   Deployment,
   LapseReason,
+  LegalBodyActor,
   LegalBodyReasonReads,
   LegalBodyRecord,
   LegalBodyRepository,
@@ -31,6 +33,7 @@ import { filedCompanyNames, publicCompanyNames } from "./attestation";
 import { filedNamesPrintable, isStandInFilingNumber } from "./companyFields";
 import { assertDraftsServable } from "./draftTextRefusal";
 import type { Grant } from "./grant";
+import type { GrantSafetyDeps } from "./grantSafety";
 import { grantOfNewOrder } from "./orderGrant";
 import { CUSTOMER_PROVIDER, companySourceOf } from "./provider";
 import { refusal } from "./sentences";
@@ -97,6 +100,12 @@ export interface LegalBodyOrderDeps {
   maxCreatesPerDay: number;
   /** Seconds: how long after it was issued a signed adoption is still accepted. */
   adoptionMaxAgeSeconds: number;
+  /** The steps before a grant is served for signature, at the adoption doors: the Guardians'
+   *  recorded addresses and the notice's queue (`grantSafetyDoors.ts`). Absent, no address can be
+   *  read: where the notice is required, both doors refuse `guardian_email_missing`, and where it
+   *  is sent when possible, none is sent. The change doors tell of a narrowing or a revocation
+   *  through the same queue (`notice`); absent, none is told. */
+  grantSafety?: GrantSafetyDeps;
   /** The legal-body doors' own budget, shared with nothing else. */
   doorBudget: { take(): boolean };
   tenantBucket: (tenantId: string) => { take(): boolean };
@@ -163,6 +172,12 @@ export interface OrderViewFacts {
   /** Why the reservation was closed without a body, for a `lapsed` order; null otherwise. */
   lapseReason: LapseReason | null;
   /**
+   * Why the draft was abandoned, for an `abandoned` order: its tenant's own abandon, the
+   * housekeeping of a draft past its 24 hours, or the link in the notice to the Guardian's recorded
+   * email address. Null otherwise, and null for a stored reason this version does not know.
+   */
+  abandonReason: AbandonReason | null;
+  /**
    * The reason of the latest break, for a body that is broken, or that was superseded after a
    * break; null otherwise, and null for a stored reason this version does not know.
    */
@@ -195,14 +210,14 @@ export interface OrderViewFacts {
 const POT_STATES: ReadonlySet<BindingState> = new Set(["linked", "broken", "superseded"]);
 
 /**
- * The facts of `row`, read by state: the lapse only for `lapsed`, the latest break for `broken`
- * and `superseded` (a superseded body that never broke has no break to read), the superseding
- * order only for `superseded`, the pot's latest note only for `linked`, `broken` and `superseded`
- * (`POT_STATES`) and only where the deps hold the notes; the revocation, the declaration and the
- * adoption always, and the company only when there is no declaration (only a customer's own
- * company has one). So at most three reads of the event log, one of the pot's notes, one of the
- * declarations, one of the adoptions and one of the companies per row, and a declared company's row
- * reads no company at all, which keeps a tenant's list cheap.
+ * The facts of `row`, read by state: the lapse only for `lapsed`, the abandon only for
+ * `abandoned`, the latest break for `broken` and `superseded` (a superseded body that never broke
+ * has no break to read), the superseding order only for `superseded`, the pot's latest note only
+ * for `linked`, `broken` and `superseded` (`POT_STATES`) and only where the deps hold the notes;
+ * the revocation, the declaration and the adoption always, and the company only when there is no
+ * declaration (only a customer's own company has one). So at most three reads of the event log,
+ * one of the pot's notes, one of the declarations, one of the adoptions and one of the companies
+ * per row, and a declared company's row reads no company at all, which keeps a tenant's list cheap.
  */
 export function orderViewFacts(
   deps: {
@@ -222,16 +237,32 @@ export function orderViewFacts(
     state === "broken" || state === "superseded" ? deps.repo.brokenDetail(id) : null;
   return {
     lapseReason: state === "lapsed" ? deps.repo.lapseReason(id) : null,
+    abandonReason: state === "abandoned" ? deps.repo.abandonReason(id) : null,
     brokenReason: lastBreak?.reason ?? null,
     revoked: deps.repo.isRevoked(id),
     supersededBy: state === "superseded" ? deps.repo.supersededBy(id) : null,
     replacedBy: lastBreak?.reason === "replaced" ? lastBreak.by : null,
     companyName: companyNameOf(deps, row.companyId),
     adoptedAt: deps.adoptions.find(id)?.adoptedAt ?? null,
-    // The latest note says only that there is one: a `removed` note was a pot noted before it.
-    potNoted:
-      POT_STATES.has(state) && deps.pots !== undefined && deps.pots.latest(id) !== undefined,
+    potNoted: potNotedOf(deps, row),
   };
+}
+
+/**
+ * Whether the Guardian ever noted a pot for the body of `row` (`OrderViewFacts.potNoted`): the one
+ * rule, which the order's view and the notice of a change of the body's grant both read. A pot's
+ * latest note for a `linked`, `broken` or `superseded` body, where the deps hold the notes.
+ */
+export function potNotedOf(
+  deps: { pots?: Pick<LegalBodyPotRepository, "latest"> },
+  row: Pick<LegalBodyRecord, "legalBodyId" | "bindingState">,
+): boolean {
+  // The latest note says only that there is one: a `removed` note was a pot noted before it.
+  return (
+    POT_STATES.has(row.bindingState) &&
+    deps.pots !== undefined &&
+    deps.pots.latest(row.legalBodyId) !== undefined
+  );
 }
 
 /** The declaration's company name; failing a declaration, a formed company's filed name. */
@@ -302,6 +333,7 @@ export function toOrderView(row: LegalBodyRecord, facts: OrderViewFacts): LegalB
     // Named one by one, not spread, so the view holds exactly these fields whatever object the
     // facts come in.
     lapseReason: facts.lapseReason,
+    abandonReason: facts.abandonReason,
     brokenReason: facts.brokenReason,
     revoked: facts.revoked,
     supersededBy: facts.supersededBy,
@@ -527,7 +559,10 @@ export function requireOwnedOrder(
 }
 
 /** A row made under another factory or chain is read-only here: 409 `other_deployment`. */
-export function assertThisDeployment(deps: LegalBodyOrderDeps, row: LegalBodyRecord): void {
+export function assertThisDeployment(
+  deps: Pick<LegalBodyOrderDeps, "deployment">,
+  row: LegalBodyRecord,
+): void {
   if (
     row.chainId !== deps.deployment.chainId ||
     row.factory.toLowerCase() !== deps.deployment.factory.toLowerCase()
@@ -548,14 +583,37 @@ export async function abandonOrder(
   const owned = requireOwnedOrder(deps, tenantId, id);
   return withKeyedLock(orderLockKey(owned.legalBodyId), async () => {
     const row = requireOwnedOrder(deps, tenantId, owned.legalBodyId);
-    assertThisDeployment(deps, row);
-    if (
-      row.bindingState !== "draft" ||
-      !deps.repo.abandon(row.legalBodyId, "tenant_request", "tenant")
-    )
-      throw refusal("order_closed", 409);
-    const abandoned = deps.repo.findById(row.legalBodyId);
-    if (abandoned === undefined) throw new Error(`legal body ${row.legalBodyId} vanished`);
+    const abandoned = abandonDraft(deps, row, { reason: "tenant_request", actor: "tenant" });
+    if (abandoned === undefined) throw refusal("order_closed", 409);
     return toOrderView(abandoned, orderViewFacts(deps, abandoned));
   });
+}
+
+/**
+ * The one way a draft is abandoned at a door: the tenant's own abandon (`abandonOrder`), and the
+ * link of the notice to the Guardian's recorded email address (`grantNoticeLink.ts`), each with its
+ * reason and its actor. The caller holds the order's lock and read `row` under it. A row of another
+ * deployment is 409 `other_deployment`. A draft moves to `abandoned`, its event naming `by`, and
+ * `alsoWrite`, when given, runs in the same transaction, only when this call made the move, so the
+ * two are written all or nothing. Answers the row as abandoned, or undefined when `row` is not a
+ * draft or another writer moved it first: nothing was written, and each caller answers its own
+ * refusal.
+ */
+export function abandonDraft(
+  deps: Pick<LegalBodyOrderDeps, "repo" | "deployment" | "transaction">,
+  row: LegalBodyRecord,
+  by: { reason: AbandonReason; actor: LegalBodyActor },
+  alsoWrite?: () => void,
+): LegalBodyRecord | undefined {
+  assertThisDeployment(deps, row);
+  if (row.bindingState !== "draft") return undefined;
+  const moved = deps.transaction(() => {
+    if (!deps.repo.abandon(row.legalBodyId, by.reason, by.actor)) return false;
+    alsoWrite?.();
+    return true;
+  });
+  if (!moved) return undefined;
+  const abandoned = deps.repo.findById(row.legalBodyId);
+  if (abandoned === undefined) throw new Error(`legal body ${row.legalBodyId} vanished`);
+  return abandoned;
 }

@@ -31,6 +31,7 @@ const ANSWERING_MODULES = [
   "legalBody/orderGrant.ts",
   "legalBody/grantDoors.ts",
   "legalBody/adoption.ts",
+  "legalBody/grantSafetyDoors.ts",
   "legalBody/grantChange.ts",
   "legalBody/grantChangeDoors.ts",
   "legalBody/linkDoor.ts",
@@ -42,9 +43,13 @@ const ANSWERING_MODULES = [
   "legalBody/treasury.ts",
   "legalBody/pot.ts",
   "legalBody/draftTextRefusal.ts",
+  "legalBody/guardianEmail.ts",
+  "legalBody/grantNoticeLink.ts",
   "formation/company.ts",
   "workflow/formationPayment.ts",
   "api/routes/legalBodyOrders.ts",
+  "api/routes/guardianEmail.ts",
+  "api/routes/legalBodyNotices.ts",
   "mcp/server.ts",
   "screening/screen.ts",
 ];
@@ -143,6 +148,13 @@ const NAMED_CODES = [
   "request_under_review",
   "request_not_served",
   "request_check_pending",
+  "guardian_email_not_valid",
+  "guardian_email_too_many_changes",
+  "guardian_email_missing",
+  "grant_notice_pending",
+  "grant_notice_failed",
+  "notice_not_found",
+  "notice_cannot_cancel",
 ];
 
 const CODE = "([a-z][a-z0-9_]*)";

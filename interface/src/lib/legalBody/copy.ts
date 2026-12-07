@@ -247,6 +247,11 @@ export const LEGAL_BODY_COPY = {
       title: "This order was abandoned",
       body: "It can no longer move.",
     },
+    /** An order abandoned from the link in the notice to the Guardian's recorded email address. */
+    cancelled_from_link: {
+      title: "This order was cancelled from the link in the notice sent to your email address",
+      body: "Nothing was created. It can no longer move.",
+    },
     order_revoked: {
       title: "This order was revoked",
       body: "A Novi Corpus operator revoked it, and a revocation is never undone.",
@@ -875,7 +880,11 @@ export const LEGAL_BODY_COPY = {
      *  changes with it: the card keeps what the chain reads, says these two lines first, and offers
      *  only the ways out. The first says why, `{date}` as `grantEnds` says it (no day when it does
      *  not read); the second is `stopToo` while Stop the allowance is offered for a pot not read as
-     *  stopped (`stoppedLine` already says its allowance is switched off), else `exitsOnly`. */
+     *  stopped (`stoppedLine` already says its allowance is switched off), else `exitsOnly`. The
+     *  email sent at a revocation or a narrowing carries the server's own pot sentence, not this
+     *  one (`back/backend/src/email/templates/grantChangeNotice.ts`): the server cannot read
+     *  whether the allowance is stopped, so its sentence is written to hold either way ("If the
+     *  allowance is still on, stop the allowance too"). */
     grantOver: {
       revoked: "Your agent's grant is revoked.",
       ended: "Your agent's grant ended on {date}.",
@@ -1267,6 +1276,37 @@ export const LEGAL_BODY_COPY = {
     /** Under the title of a replaced or superseded body's row, when a pot was ever noted for it. */
     formerWithPot:
       "An earlier legal body of this agent, for which a pot was noted. Its page shows what can still be done with the pot.",
+  },
+
+  /**
+   * The page a notice to the Guardian's recorded email address links to (`/legal-body/notice`): the
+   * words of each state, as the server's read door names it. `asked` is said in `waiting` and
+   * `adopted`, the grant as asked below it; `reported` follows the state's words once Novi Corpus
+   * was told. `notFound` is the link doors' own sentence for a token that names no working link,
+   * word for word (the backend's drift guard compares the two), followed by `signIn`.
+   */
+  grantNotice: {
+    asked:
+      "A grant of authority to an agent was asked for with your Guardian Wallet, for {company}. Nothing is in force. If this was not you, cancel the request.",
+    cancel: "Cancel this request",
+    cancelled:
+      "The request is cancelled. Nothing was created. If the request was not yours, your Guardian Wallet's key may be in someone else's hands: move what the wallet holds, and tell Novi Corpus.",
+    tell: "Tell Novi Corpus",
+    creating: "The legal body is being created right now. Open this page again in a minute.",
+    created:
+      "The legal body was created with this grant. Only the Guardian Wallet's signature can revoke the grant.",
+    createdRevoked:
+      "The legal body was created with this grant. The grant was revoked with your Guardian Wallet's signature on {time}. If this was not you, tell Novi Corpus.",
+    revoke: "Sign in and revoke the grant",
+    cannotSign: "I cannot sign: tell Novi Corpus",
+    closed: "This request was dropped. Nothing is in force.",
+    narrowed:
+      "This grant was narrowed with your Guardian Wallet's signature on {time}. If this was not you, tell Novi Corpus.",
+    revoked:
+      "This grant was revoked with your Guardian Wallet's signature on {time}. If this was not you, tell Novi Corpus.",
+    reported: "Novi Corpus has been told and will write to you.",
+    notFound: "This link is not valid, or it is more than 30 days old.",
+    signIn: "Sign in to see your legal bodies.",
   },
 
   transparency: {

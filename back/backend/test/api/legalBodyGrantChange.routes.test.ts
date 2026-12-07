@@ -19,6 +19,14 @@ import { type Address, type Hex, getAddress, keccak256, toHex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
+import { type EmailOutbox, SqliteEmailOutbox } from "../../src/email/outbox";
+import {
+  GRANT_NARROWED_NOTICE_SUBJECT,
+  GRANT_REVOKED_NOTICE_SUBJECT,
+  POT_AFTER_NARROWING,
+  POT_AFTER_REVOCATION,
+  grantChangeNoticeEmail,
+} from "../../src/email/templates/grantChangeNotice";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import { type Grant, type GrantChoices, buildGrant } from "../../src/legalBody/grant";
 import {
@@ -29,6 +37,7 @@ import {
 } from "../../src/legalBody/grantChange";
 import { GRANT_VERSIONS_MAX } from "../../src/legalBody/grantChangeDoors";
 import { toGrantView } from "../../src/legalBody/grantDoors";
+import { readGrantNotice } from "../../src/legalBody/grantNoticeLink";
 import { type LegalBodyOrderDeps, createOrder } from "../../src/legalBody/orders";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { GRANT_CHANGE_STATEMENTS } from "../../src/legalBody/texts/grantChangeStatement";
@@ -42,6 +51,9 @@ import type {
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
+import { SqliteGrantNoticeLinkRepository } from "../../src/persistence/grantNoticeLinkRepository";
+import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEmailRepository";
+import { SqliteLegalBodyPotRepository } from "../../src/persistence/legalBodyPotRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import {
@@ -58,15 +70,19 @@ import {
   JWT_SECRET,
   type Json,
   type LegalBodyStores,
+  NOTICE_APP_URL,
+  NOTICE_POSTAL_ADDRESS,
   OTHER_FACTORY,
   answerOf,
   call,
   customerCompany,
+  grantSafetyDepsOf,
   legalBodyOrderDeps,
   openLegalBodyStores,
+  orderViewOf,
   sessionOf,
 } from "../helpers/legalBodyFixtures";
-import { potBody } from "../helpers/potFixtures";
+import { notePot, potBody } from "../helpers/potFixtures";
 
 /** The Guardian of every legal body here, whose key this run makes, so its changes are signed for
  *  real. A verified human. */
@@ -1343,5 +1359,365 @@ describe("who may use the four doors", () => {
       refused(429, "rate_limited"),
     );
     expect(s.grantChanges.list(id)).toEqual([]);
+  });
+});
+
+// ── The notice to the Guardian's recorded email address ─────────────────────────────────────
+
+describe("the notice of a change, to the Guardian's recorded email address", () => {
+  const ADDRESS = "guardian@example.test";
+  const APP_URL = NOTICE_APP_URL;
+  /** The link in a body, its token captured. */
+  const LINK_IN_TEXT = /\nhttps:\/\/www\.example\.com\/legal-body\/notice#t=([A-Za-z0-9_-]+)\n/;
+  /** The opening words of the pot's paragraph, in both notices. */
+  const POT_WORDS = "A company pot was noted for this legal body.";
+
+  let outbox: SqliteEmailOutbox;
+  let pots: SqliteLegalBodyPotRepository;
+
+  beforeEach(() => {
+    outbox = new SqliteEmailOutbox(db, { now: () => nowMs });
+    pots = new SqliteLegalBodyPotRepository(db);
+  });
+
+  /** The Guardian's address, recorded an hour before the server's clock. */
+  const recordAddress = () =>
+    new SqliteGuardianEmailRepository(db).record(keyed.address, ADDRESS, NOW_S - 3_600);
+
+  /** The API with the notice's queue over this test's database and `box` (this test's outbox
+   *  unless told otherwise), and the pot's notes, as the composition root wires the order deps. */
+  const appWithNotice = (box: EmailOutbox = outbox, over: Partial<LegalBodyOrderDeps> = {}) =>
+    makeApp({ grantSafety: grantSafetyDepsOf(db, box), pots, ...over });
+
+  const noticeRows = () =>
+    db
+      .prepare("SELECT * FROM email_outbox WHERE kind = 'grant_change_notice' ORDER BY created_at")
+      .all() as Record<string, unknown>[];
+  const linkRows = () =>
+    db.prepare("SELECT * FROM grant_notice_links ORDER BY created_at").all() as Record<
+      string,
+      unknown
+    >[];
+  const links = () => new SqliteGrantNoticeLinkRepository(db);
+  /** What the page the email's link opens reads for `token` (`POST /legal-body-notices/read`). */
+  const pageOf = (token: string) =>
+    readGrantNotice(
+      {
+        orders: legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS, now: () => nowMs }),
+        links: links(),
+      },
+      token,
+    );
+  const tokenIn = (text: unknown): string => {
+    const m = LINK_IN_TEXT.exec(String(text));
+    if (m?.[1] === undefined) throw new Error("no link in the body");
+    return m[1];
+  };
+
+  test("a narrowing is told once, right after it is written: the new version's Schedule A and the change's time; a post of it again tells nothing; the next narrowing is told under its own key", async () => {
+    recordAddress();
+    const row = created();
+    const id = row.legalBodyId;
+    const app = appWithNotice();
+    const first = await narrowed(app, id, Y);
+
+    const [notice] = noticeRows();
+    expect(noticeRows()).toHaveLength(1);
+    expect(notice).toMatchObject({
+      subject_ref: row.publicId,
+      idempotency_key: `grant_change_notice:${row.publicId}:1:1`,
+      to_address: ADDRESS,
+      subject: GRANT_NARROWED_NOTICE_SUBJECT,
+      status: "pending",
+    });
+    const token = tokenIn(notice?.text);
+    const words = grantChangeNoticeEmail({
+      kind: "narrowed",
+      legalName: "Example Holdings LLC",
+      changedAt: NOW_S,
+      fromVersion: 1,
+      toVersion: 2,
+      scheduleA: at(Y, 2).scheduleA,
+      potPage: null,
+      link: `${APP_URL}/legal-body/notice#t=${token}`,
+      postalAddress: NOTICE_POSTAL_ADDRESS,
+    });
+    expect(notice?.text).toBe(words.text);
+    expect(notice?.html).toBe(words.html);
+    expect(String(notice?.text)).toContain(
+      "was narrowed on December 2, 2026 at 12:00 UTC, with your Guardian Wallet's signature, from version 1 to version 2.",
+    );
+    // The new version's Schedule A as the stored grant states it.
+    expect(String(notice?.text)).toContain(`The grant now reads:\n${at(Y, 2).scheduleA}\n\n`);
+    expect(linkRows()).toEqual([
+      expect.objectContaining({
+        legal_body_id: id,
+        kind: "narrowed",
+        grant_number: 1,
+        grant_version: 1,
+        created_at: NOW_S,
+      }),
+    ]);
+    // The change's line, then the notice's, each once.
+    expect(
+      lines
+        .filter((line) => line.startsWith("{"))
+        .map((line) => JSON.parse(line).opslog)
+        .filter((name) => name === "legal_body_grant_narrowed" || name.startsWith("grant_change")),
+    ).toEqual(["legal_body_grant_narrowed", "grant_change_notice_queued"]);
+    for (const line of lines) {
+      expect(line).not.toContain(token);
+      expect(line).not.toContain(ADDRESS);
+    }
+    // The link's page reads the narrowing: the version it made, at the change's second, and it can
+    // only report.
+    expect(await pageOf(token)).toMatchObject({
+      kind: "narrowed",
+      state: "narrowed",
+      company: "Example Holdings LLC",
+      grant: { number: 1, version: 2, digest: at(Y, 2).digest },
+      changedAt: NOW_S,
+      can: { cancel: false, report: true },
+    });
+
+    // Posted again: the first answer, and no second notice.
+    expect(await post(app, narrowingPath(id), first.body)).toMatchObject({ status: 200 });
+    expect(noticeRows()).toHaveLength(1);
+    expect(linkRows()).toHaveLength(1);
+    expect(opsLines("grant_change_notice_queued")).toHaveLength(1);
+
+    // Version 2 narrowed: a notice of its own.
+    nowMs += 5_000;
+    await narrowed(app, id, X);
+    expect(noticeRows().map((r) => r.idempotency_key)).toEqual([
+      `grant_change_notice:${row.publicId}:1:1`,
+      `grant_change_notice:${row.publicId}:1:2`,
+    ]);
+    expect(String(noticeRows()[1]?.text)).toContain(
+      `from version 2 to version 3.\n\nThe grant now reads:\n${at(X, 3).scheduleA}\n\n`,
+    );
+    expect(linkRows().map((r) => [r.kind, r.grant_version])).toEqual([
+      ["narrowed", 1],
+      ["narrowed", 2],
+    ]);
+  });
+
+  test("a revocation is told once, right after it is written: the version revoked and its digest; a post of it again tells nothing", async () => {
+    recordAddress();
+    const row = created();
+    const id = row.legalBodyId;
+    const app = appWithNotice();
+    await narrowed(app, id, Y);
+    nowMs += 60_000;
+    const first = await revoked(app, id);
+
+    const notices = noticeRows();
+    expect(notices.map((r) => r.idempotency_key)).toEqual([
+      `grant_change_notice:${row.publicId}:1:1`,
+      `grant_change_notice:${row.publicId}:1:2`,
+    ]);
+    const notice = notices[1];
+    expect(notice).toMatchObject({
+      subject_ref: row.publicId,
+      to_address: ADDRESS,
+      subject: GRANT_REVOKED_NOTICE_SUBJECT,
+    });
+    const token = tokenIn(notice?.text);
+    const words = grantChangeNoticeEmail({
+      kind: "revoked",
+      legalName: "Example Holdings LLC",
+      changedAt: NOW_S + 60,
+      grantNumber: 1,
+      fromVersion: 2,
+      fromDigest: at(Y, 2).digest,
+      potPage: null,
+      link: `${APP_URL}/legal-body/notice#t=${token}`,
+      postalAddress: NOTICE_POSTAL_ADDRESS,
+    });
+    expect(notice?.text).toBe(words.text);
+    expect(notice?.html).toBe(words.html);
+    expect(String(notice?.text)).toContain(
+      `was revoked on December 2, 2026 at 12:01 UTC, with your Guardian Wallet's signature.\n\nGrant 1, version 2. Digest ${at(Y, 2).digest}.\n\n`,
+    );
+    expect(links().findByToken(token)).toMatchObject({
+      kind: "revoked",
+      grantNumber: 1,
+      grantVersion: 2,
+      createdAt: NOW_S + 60,
+    });
+    // The link's page reads the revocation: the version revoked, at the change's second.
+    expect(await pageOf(token)).toMatchObject({
+      kind: "revoked",
+      state: "revoked",
+      grant: { number: 1, version: 2, digest: at(Y, 2).digest },
+      changedAt: NOW_S + 60,
+      can: { cancel: false, report: true },
+    });
+
+    expect(await post(app, revocationPath(id), first.body)).toMatchObject({ status: 200 });
+    nowMs += 3_600_000;
+    expect(await post(app, revocationPath(id), first.body)).toMatchObject({ status: 200 });
+    expect(noticeRows()).toHaveLength(2);
+    expect(linkRows()).toHaveLength(2);
+    expect(opsLines("grant_change_notice_queued")).toHaveLength(2);
+  });
+
+  test("the same change written meanwhile by a first post: the post answered from it tells nothing", async () => {
+    recordAddress();
+    const row = created();
+    const id = row.legalBodyId;
+    const real = s.grantChanges;
+    // Another request writes this very change between this door's read and its own write.
+    const app = appWithNotice(outbox, {
+      grantChanges: {
+        list: (bodyId) => real.list(bodyId),
+        latestChangedAt: (bodyId) => real.latestChangedAt(bodyId),
+        findBySignedDigest: (bodyId, digest) => real.findBySignedDigest(bodyId, digest),
+        narrow: (bodyId, grant, change) => {
+          real.narrow(bodyId, grant, change);
+          return real.narrow(bodyId, grant, change);
+        },
+        revoke: (bodyId, change) => {
+          real.revoke(bodyId, change);
+          return real.revoke(bodyId, change);
+        },
+      },
+    });
+    const narrowing = await servedNarrowing(app, id, Y);
+    expect(await post(app, narrowingPath(id), narrowing.body)).toMatchObject({ status: 200 });
+    nowMs += 1_000;
+    const revocation = await servedRevocation(app, id);
+    expect(await post(app, revocationPath(id), revocation.body)).toMatchObject({ status: 200 });
+    expect(s.grantChanges.list(id).map((c) => c.kind)).toEqual(["narrowed", "revoked"]);
+    expect(noticeRows()).toEqual([]);
+    expect(linkRows()).toEqual([]);
+    expect(opsLines("grant_change_notice_queued")).toEqual([]);
+  });
+
+  /** The pot's notes of `row`: none, one, or one taken off the record after it was noted. */
+  function withPot(row: LegalBodyRecord, pot: "none" | "noted" | "noted_then_removed"): void {
+    if (pot === "none") return;
+    notePot(pots, row, { at: NOW_S - 600 });
+    if (pot === "noted_then_removed") notePot(pots, row, { at: NOW_S - 300, act: "removed" });
+  }
+
+  test.each([
+    ["narrowed", "linked", "none", false],
+    ["narrowed", "linked", "noted", true],
+    ["narrowed", "linked", "noted_then_removed", true],
+    ["narrowed", "deployed", "noted", false],
+    ["revoked", "linked", "none", false],
+    ["revoked", "linked", "noted", true],
+    ["revoked", "linked", "noted_then_removed", true],
+    ["revoked", "deployed", "noted", false],
+  ] as const)(
+    "%s, a %s body, pot %s: the pot's paragraph is there exactly when the order's view reads potNoted (%s)",
+    async (kind, state, pot, expected) => {
+      recordAddress();
+      const row = created({ state });
+      withPot(row, pot);
+      expect(orderViewOf({ ...s, pots }, row).potNoted).toBe(expected);
+      const app = appWithNotice();
+      if (kind === "narrowed") await narrowed(app, row.legalBodyId, Y);
+      else await revoked(app, row.legalBodyId);
+
+      expect(noticeRows()).toHaveLength(1);
+      const [notice] = noticeRows();
+      const text = String(notice?.text);
+      const sentence = kind === "narrowed" ? POT_AFTER_NARROWING : POT_AFTER_REVOCATION;
+      if (expected) {
+        expect(text).toContain(`\n\n${sentence}\n${APP_URL}/legal-body\n\n`);
+        expect(String(notice?.html)).toContain(
+          `<br><a href="${APP_URL}/legal-body">${APP_URL}/legal-body</a></p>`,
+        );
+      } else {
+        expect(text).not.toContain(POT_WORDS);
+        expect(String(notice?.html)).not.toContain(POT_WORDS);
+      }
+    },
+  );
+
+  test("order deps that hold no pot notes: no pot's paragraph, as the order's view reads none", async () => {
+    recordAddress();
+    const row = created();
+    withPot(row, "noted");
+    expect(orderViewOf(s, row).potNoted).toBe(false);
+    await revoked(appWithNotice(outbox, { pots: undefined }), row.legalBodyId);
+    expect(noticeRows()).toHaveLength(1);
+    expect(String(noticeRows()[0]?.text)).not.toContain(POT_WORDS);
+  });
+
+  test("an outbox that throws: each change is written and answered all the same, with one error line each, and no link left behind", async () => {
+    recordAddress();
+    const row = created();
+    const id = row.legalBodyId;
+    const broken = {
+      findByKey: () => {
+        throw new Error(`database is locked while reading ${ADDRESS}`);
+      },
+      find: () => undefined,
+      enqueue: () => {
+        throw new Error("disk full");
+      },
+    } as unknown as EmailOutbox;
+    const app = appWithNotice(broken);
+
+    expect((await narrowed(app, id, Y)).answer).toEqual({
+      grant: toGrantView(at(Y, 2)),
+      changedAt: NOW_S,
+    });
+    nowMs += 1_000;
+    expect((await revoked(app, id)).answer).toEqual({ revokedAt: NOW_S + 1 });
+    expect(s.grantChanges.list(id).map((c) => c.kind)).toEqual(["narrowed", "revoked"]);
+    expect(opsLines("legal_body_grant_narrowed")).toHaveLength(1);
+    expect(opsLines("legal_body_grant_revoked")).toHaveLength(1);
+    expect(opsLines("grant_change_notice_enqueue_failed")).toEqual([
+      {
+        opslog: "grant_change_notice_enqueue_failed",
+        at: expect.any(String),
+        level: "error",
+        publicId: row.publicId,
+      },
+      {
+        opslog: "grant_change_notice_enqueue_failed",
+        at: expect.any(String),
+        level: "error",
+        publicId: row.publicId,
+      },
+    ]);
+    for (const line of lines) expect(line).not.toContain(ADDRESS);
+    expect(linkRows()).toEqual([]);
+  });
+
+  test("no email system, or no recorded address: each change is written, with one info line saying why no notice left", async () => {
+    // No email system: the order deps' notice queue is undefined.
+    const first = created();
+    const noSystem = makeApp({ grantSafety: grantSafetyDepsOf(db, undefined) });
+    await narrowed(noSystem, first.legalBodyId, Y);
+    // No order deps' steps at all: as no email system.
+    const second = created();
+    await revoked(makeApp(), second.legalBodyId);
+    // An email system, and a Guardian with no recorded address.
+    const third = created();
+    await revoked(appWithNotice(), third.legalBodyId);
+
+    expect(s.grantChanges.list(first.legalBodyId)).toHaveLength(1);
+    expect(s.grantChanges.list(second.legalBodyId)).toHaveLength(1);
+    expect(s.grantChanges.list(third.legalBodyId)).toHaveLength(1);
+    expect(opsLines("grant_change_notice_skipped")).toEqual([
+      expect.objectContaining({
+        level: "info",
+        publicId: first.publicId,
+        reason: "no_email_system",
+      }),
+      expect.objectContaining({
+        level: "info",
+        publicId: second.publicId,
+        reason: "no_email_system",
+      }),
+      expect.objectContaining({ level: "info", publicId: third.publicId, reason: "no_address" }),
+    ]);
+    expect(noticeRows()).toEqual([]);
+    expect(linkRows()).toEqual([]);
   });
 });

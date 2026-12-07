@@ -162,6 +162,14 @@ const LAPSE_REASONS: readonly LapseReason[] = [
 ];
 
 /**
+ * Why a draft was abandoned, as its `abandoned` event records it: its tenant's own abandon
+ * (`tenant_request`), the housekeeping of a draft past its 24 hours (`expired`), or the link in the
+ * notice to the Guardian's recorded email address (`guardian_notice_link`).
+ */
+export const ABANDON_REASONS = ["tenant_request", "expired", "guardian_notice_link"] as const;
+export type AbandonReason = (typeof ABANDON_REASONS)[number];
+
+/**
  * Why a linked body broke, as its `broken` event records it: the binding check writes the first
  * three, one per status of the body, and `markLinked` writes `replaced` for the body it breaks.
  */
@@ -466,6 +474,8 @@ export interface LegalBodyPublicFinders {
 export interface LegalBodyReasonReads {
   /** The reason of the newest `lapsed` event, or null (none, or not a `LapseReason`). */
   lapseReason(legalBodyId: string): LapseReason | null;
+  /** The reason of the newest `abandoned` event, or null (none, or not an `AbandonReason`). */
+  abandonReason(legalBodyId: string): AbandonReason | null;
   /** The newest `broken` event: its reason, and its `by` when that is text (else null). Null when
    *  there is none, or when its reason is not a `BrokenReason`. */
   brokenDetail(legalBodyId: string): { reason: BrokenReason; by: string | null } | null;
@@ -1427,6 +1437,13 @@ export class SqliteLegalBodyRepository
   lapseReason(legalBodyId: string): LapseReason | null {
     const reason = this.latestDetail(legalBodyId, "lapsed")?.reason;
     return LAPSE_REASONS.includes(reason as LapseReason) ? (reason as LapseReason) : null;
+  }
+
+  abandonReason(legalBodyId: string): AbandonReason | null {
+    const reason = this.latestDetail(legalBodyId, "abandoned")?.reason;
+    return (ABANDON_REASONS as readonly unknown[]).includes(reason)
+      ? (reason as AbandonReason)
+      : null;
   }
 
   brokenDetail(legalBodyId: string): { reason: BrokenReason; by: string | null } | null {

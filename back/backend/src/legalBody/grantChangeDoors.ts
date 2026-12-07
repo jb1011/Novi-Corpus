@@ -1,5 +1,6 @@
 import type { Address, Hex } from "viem";
 import { assertRealHuman } from "../api/routes/worldId";
+import { type GrantChangeNoticeChange, queueGrantChangeNotice } from "../email/grantChangeNotice";
 import { ApiError } from "../errors";
 import { opsLog } from "../observability/opsLog";
 import {
@@ -42,6 +43,7 @@ import {
 import {
   type LegalBodyOrderDeps,
   assertThisDeployment,
+  potNotedOf,
   requireOwnedOrder,
   takeDoorTokens,
 } from "./orders";
@@ -77,6 +79,10 @@ import { refusal } from "./sentences";
  *  6. a narrowing only, on the new choices (`narrowedGrant`): their shape, the product's offer,
  *     that they change something and widen nothing, and a changed end;
  *  7. the acting doors: the signature, then the transaction.
+ * Once a post has written its change, and only then, the Guardian's recorded email address is told
+ * of it (`tellGuardian`, the notice `grant_change_notice`), on every deployment with an email
+ * system; the change does not wait for the email, and a notice that cannot be queued changes
+ * nothing of the answer.
  * A change is taken in any state from the creation of the legal body on (deployed, linked, broken,
  * superseded, with or without the operator's revoked flag) and under any standing: section 5.8
  * says "at any time". No chain is read.
@@ -147,13 +153,14 @@ const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCas
 type CreatedBody = LegalBodyRecord & { bodyAddress: Address };
 
 /**
- * Steps 1 to 3, on the tenant's order: answers the body, created, and its grant's lineage, read and
- * checked in full. Each refusal as the module's comment lists it.
+ * Steps 1 to 3, on the tenant's order: answers the body, created, its grant's lineage, read and
+ * checked in full, and its frozen agreement as read back. Each refusal as the module's comment
+ * lists it.
  */
 async function changeableGrant(
   deps: LegalBodyOrderDeps,
   row: LegalBodyRecord,
-): Promise<{ body: CreatedBody; stored: StoredGrant }> {
+): Promise<{ body: CreatedBody; stored: StoredGrant; termsDoc: string }> {
   // 1. Grant rows are written only in the order's own transaction, for an agreement that takes a
   //    grant: no row, no grant.
   if (deps.grants.list(row.legalBodyId).length === 0) throw refusal("grant_none", 409);
@@ -177,7 +184,7 @@ async function changeableGrant(
   // As above: a lineage that does not check has written its error line.
   const stored = await readOrderLineage(deps, row, verified);
   if (stored === null) throw refusal("grant_none", 409);
-  return { body: { ...row, bodyAddress }, stored };
+  return { body: { ...row, bodyAddress }, stored, termsDoc: verified.termsDoc };
 }
 
 /** Step 4. */
@@ -526,6 +533,27 @@ function written<T>(
 }
 
 /**
+ * Tells the Guardian's recorded email address of the change this door has just written
+ * (`queueGrantChangeNotice`), on every deployment with an email system, with the pot's paragraph
+ * when the order's view would say a pot was noted (`potNotedOf`). Called only when this post wrote
+ * the change. It never throws and the change never waits on it: the queue writes its own line for a
+ * notice queued, skipped or failed.
+ */
+function tellGuardian(
+  deps: LegalBodyOrderDeps,
+  body: CreatedBody,
+  termsDoc: string,
+  change: GrantChangeNoticeChange,
+): void {
+  queueGrantChangeNotice(deps.grantSafety?.notice, {
+    order: body,
+    termsDoc,
+    change,
+    potNoted: () => potNotedOf(deps, body),
+  });
+}
+
+/**
  * Narrows the grant of the tenant's legal body into `input.grant`, signed by the Guardian over the
  * message the narrowing message door served. The real human, a token, the tenant's order of this
  * deployment, steps 1 to 3; a post of a narrowing already applied answers what it answered then
@@ -533,7 +561,7 @@ function written<T>(
  * repository's transaction, which writes the next version, the change and the Guardian's note at
  * once, at the server's clock read right before it (`writeTime`); the signature's window is checked
  * at the clock read when the post arrived. Answers the grant as it now stands and when it changed,
- * after one ops line.
+ * after one ops line and the notice to the Guardian's recorded address (`tellGuardian`).
  */
 export async function narrowGrant(
   deps: LegalBodyOrderDeps,
@@ -544,7 +572,7 @@ export async function narrowGrant(
   const nowMs = (deps.now ?? Date.now)();
   const nowSec = Math.floor(nowMs / 1000);
   const row = ownedForChange(deps, tenantId, id);
-  const { body, stored } = await changeableGrant(deps, row);
+  const { body, stored, termsDoc } = await changeableGrant(deps, row);
   const applied = appliedChange(deps, body, stored, "narrowed", input);
   if (applied?.made)
     return { grant: toGrantView(applied.made.grant), changedAt: applied.change.changedAt };
@@ -574,7 +602,7 @@ export async function narrowGrant(
     () => deps.grantChanges.narrow(body.legalBodyId, grant, act),
     (change): GrantNarrowingResult => ({ grant: toGrantView(grant), changedAt: change.changedAt }),
   );
-  if (wrote)
+  if (wrote) {
     opsLog("legal_body_grant_narrowed", {
       legalBodyId: body.legalBodyId,
       grantNumber: act.grantNumber,
@@ -583,6 +611,14 @@ export async function narrowGrant(
       fromDigest: act.fromDigest,
       toDigest: grant.digest,
     });
+    tellGuardian(deps, body, termsDoc, {
+      kind: "narrowed",
+      grantNumber: act.grantNumber,
+      fromVersion: act.fromVersion,
+      changedAt: act.changedAt,
+      grant,
+    });
+  }
   return answer;
 }
 
@@ -593,7 +629,7 @@ export async function narrowGrant(
  * already applied answers its time, with nothing written; then step 4, the signature, and the
  * repository's transaction, which writes the change and the Guardian's note at once, at the
  * server's clock read right before it (`writeTime`). Answers when the grant was revoked, after one
- * ops line.
+ * ops line and the notice to the Guardian's recorded address (`tellGuardian`).
  */
 export async function revokeGrant(
   deps: LegalBodyOrderDeps,
@@ -603,7 +639,7 @@ export async function revokeGrant(
 ): Promise<GrantRevocationResult> {
   const nowSec = Math.floor((deps.now ?? Date.now)() / 1000);
   const row = ownedForChange(deps, tenantId, id);
-  const { body, stored } = await changeableGrant(deps, row);
+  const { body, stored, termsDoc } = await changeableGrant(deps, row);
   const applied = appliedChange(deps, body, stored, "revoked", input);
   if (applied !== null) return { revokedAt: applied.change.changedAt };
   assertNotRevoked(stored);
@@ -626,12 +662,20 @@ export async function revokeGrant(
     () => deps.grantChanges.revoke(body.legalBodyId, act),
     (change): GrantRevocationResult => ({ revokedAt: change.changedAt }),
   );
-  if (wrote)
+  if (wrote) {
     opsLog("legal_body_grant_revoked", {
       legalBodyId: body.legalBodyId,
       grantNumber: act.grantNumber,
       fromVersion: act.fromVersion,
       fromDigest: act.fromDigest,
     });
+    tellGuardian(deps, body, termsDoc, {
+      kind: "revoked",
+      grantNumber: act.grantNumber,
+      fromVersion: act.fromVersion,
+      fromDigest: act.fromDigest,
+      changedAt: act.changedAt,
+    });
+  }
   return answer;
 }

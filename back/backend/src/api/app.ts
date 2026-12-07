@@ -14,6 +14,7 @@ import type { CharterRecordDeps } from "../legalBody/charterRecord";
 import type { CustomerCompanyDeps } from "../legalBody/customerCompany";
 import type { EvidenceDeps } from "../legalBody/evidence";
 import type { GasSeedDeps } from "../legalBody/gasSeed";
+import type { GuardianEmailDeps } from "../legalBody/guardianEmail";
 import { DEFAULT_LINK_TTL_SECONDS, MAX_SERVED_LINK_TTL_SECONDS } from "../legalBody/link";
 import { MIN_SERVED_LINK_TTL_SECONDS } from "../legalBody/linkDoor";
 import type { LegalBodyOrderDeps } from "../legalBody/orders";
@@ -38,11 +39,13 @@ import { mountEnsGatewayRoutes } from "./routes/ensGateway";
 import { type ExternalRecordDeps, mountExternalRecordRoutes } from "./routes/externalRecord";
 import { mountFormationRulesRoutes } from "./routes/formationRules";
 import { mountFoundingRoutes } from "./routes/founding";
+import { mountGuardianEmailRoutes } from "./routes/guardianEmail";
 import { mountIdentityCheckRoutes } from "./routes/identityCheck";
 import { mountJobRoutes } from "./routes/jobs";
 import { mountLegalBodyRoutes } from "./routes/legalBodies";
 import { mountLegalBodyActFormRoutes } from "./routes/legalBodyActForm";
 import { mountLegalBodyCharterRoutes } from "./routes/legalBodyCharter";
+import { type GrantNoticeDoorDeps, mountLegalBodyNoticeRoutes } from "./routes/legalBodyNotices";
 import { mountLegalBodyOrderRoutes } from "./routes/legalBodyOrders";
 import { mountLegalBodyStatementRoutes } from "./routes/legalBodyStatements";
 import { mountMetadataRoutes } from "./routes/metadata";
@@ -144,6 +147,21 @@ export interface ApiDeps extends EntityViewDeps {
    * `prepare_pot_take`) run over the same object, under the same flag.
    */
   legalBodyPot?: LegalBodyPotDeps;
+  /**
+   * The Guardian's recorded email address, where the notice sent before a grant is served for
+   * signature goes, and the parties a formed company's address is proposed from. Its two doors
+   * (`GET` and `PUT /guardian-email`) are mounted beside the order doors, over their deps, and only
+   * with them, under a session protection of their own. Absent, both are a 404.
+   */
+  legalBodyGuardianEmail?: GuardianEmailDeps;
+  /**
+   * The three doors of the link in a notice to the Guardian's recorded email address (read,
+   * cancel, report, `/legal-body-notices/*`): over the order doors' deps and the notices' links,
+   * with a budget of their own by caller address. Public, outside the session protection, as the
+   * token after the link's `#` is their one credential. Wired wherever the order doors are; absent,
+   * the three are a 404.
+   */
+  legalBodyNotices?: GrantNoticeDoorDeps;
   webOrigin: string;
   nonceStore: import("../auth/nonceStore").NonceStore;
   /**
@@ -610,7 +628,11 @@ export function buildApiApp(deps: ApiDeps) {
         // The pilot's cases, read by a page that may sit on another origin: test data that is
         // public on purpose, read only, with no credential.
         c.req.path === "/pilot/cases" ||
-        c.req.path.startsWith("/pilot/cases/")
+        c.req.path.startsWith("/pilot/cases/") ||
+        // The link in a notice to the Guardian's recorded email address: its three doors take no
+        // session and no cookie, only the token in the body, so any origin may ask, as for the
+        // lookups, and the page works from whatever host the website is served on.
+        c.req.path.startsWith("/legal-body-notices/")
           ? "*"
           : deps.webOrigin,
       allowHeaders: ["authorization", "content-type"],
@@ -745,6 +767,11 @@ export function buildApiApp(deps: ApiDeps) {
   // The PAID standing check, settled on Hedera (task 6). Public and unauthenticated for the same
   // reason the free lookup above is, and mounted beside it so both sit outside `protect()`.
   mountVerifyRoutes(app, deps);
+  // The link in a notice to the Guardian's recorded email address: public and unauthenticated, as
+  // the page that calls them holds no session, only the token after the link's `#`. Outside
+  // `protect()` for that reason, with a budget of their own by caller address, and mounted only
+  // where the deployment wires them.
+  mountLegalBodyNoticeRoutes(app, deps.legalBodyNotices);
   mountEnsGatewayRoutes(app, deps);
   if (deps.x402Demo) mountX402DemoRoutes(app, deps.x402Demo);
   // Public apply form. It stays outside protect(): a blanket guard would close the form.
@@ -816,6 +843,12 @@ export function buildApiApp(deps: ApiDeps) {
       deps.legalBodyTreasury,
       deps.legalBodyPot,
     );
+    // The Guardian's recorded email address: its protection and its two doors together, beside
+    // the order doors and over their deps.
+    if (deps.legalBodyGuardianEmail) {
+      protect("/guardian-email");
+      mountGuardianEmailRoutes(app, deps.legalBodyOrders, deps.legalBodyGuardianEmail);
+    }
   }
   // After the `/companies/*` requireAuth line above, so both document routes inherit auth.
   mountDocumentRoutes(app, deps);

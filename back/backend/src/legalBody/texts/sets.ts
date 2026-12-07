@@ -161,12 +161,17 @@ export const PRODUCTION_NEEDS = [
 ] as const;
 export type ProductionNeed = (typeof PRODUCTION_NEEDS)[number];
 
-/** The needs this build has built: the step that builds one adds its name here. The Guardian's
- *  narrowing and revocation of a grant is built (`grantChangeDoors.ts`, and the record that shows
- *  each change). The form of an agent's signed act is published: the form's module
- *  (`agentAct.ts`), the form's address (`api/routes/legalBodyActForm.ts`), and the Charter block's
- *  `actForm`, which names it (`charterRecord.ts`). */
+/** The needs this build has built, in the list's order: the step that builds one adds its name
+ *  here. The notice by email before a grant is served for signature is built: the Guardian's
+ *  recorded email address (`guardianEmail.ts`), the notice and its link (`email/grantNotice.ts`),
+ *  the adoption doors that serve the grant only once the notice was sent (`grantSafetyDoors.ts`),
+ *  and the link's doors (`grantNoticeLink.ts`). The Guardian's narrowing and revocation of a grant
+ *  is built (`grantChangeDoors.ts`, and the record that shows each change). The form of an agent's
+ *  signed act is published: the form's module (`agentAct.ts`), the form's address
+ *  (`api/routes/legalBodyActForm.ts`), and the Charter block's `actForm`, which names it
+ *  (`charterRecord.ts`). */
 export const PRODUCTION_NEEDS_BUILT: ReadonlySet<ProductionNeed> = new Set<ProductionNeed>([
+  "email_notice_at_grant",
   "narrowing_and_revocation",
   "act_form_published",
 ]);
