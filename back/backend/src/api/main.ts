@@ -865,7 +865,8 @@ async function main() {
           environment: legalBodyEnvironment(cfg),
           // Where the Guardian lives: the record and the switch the identity check reads. The order
           // door asks the declaration where the pair's needs and the switch say; no other door of
-          // an order does.
+          // an order does. The agreement's answer and the two adoption doors read the same switch
+          // for the Guardian's notice, as the residence doors and the notice's public door do.
           guardianScope: identityGuardianScope,
           amendmentDelaySeconds: legalBodyFlow.amendmentDelaySeconds,
           maxOpenPerTenant: legalBodyFlow.maxOpenPerTenant,

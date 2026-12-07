@@ -33,6 +33,7 @@ import type {
   GrantNoticeState,
   GrantNoticeView,
 } from "../../src/legalBody/grantNoticeLink";
+import type { ServedGuardianNotice } from "../../src/legalBody/guardianScope";
 import { LINK_FIELDS } from "../../src/legalBody/link";
 import type { LinkMessageResult } from "../../src/legalBody/linkDoor";
 import type { LegalBodyOrderView } from "../../src/legalBody/orders";
@@ -215,6 +216,15 @@ const LEGAL_BODY_AGREEMENT_KEYS: Record<keyof LegalBodyAgreementAnswer, true> = 
   textStatus: true,
   notice: true,
   adoptionStatement: true,
+  guardianNotice: true,
+};
+
+/** The Guardian's notice as the agreement's answer carries it (`guardianNotice`). */
+const GUARDIAN_NOTICE_KEYS: Record<keyof ServedGuardianNotice, true> = {
+  id: true,
+  version: true,
+  status: true,
+  text: true,
 };
 
 const LINK_MESSAGE_RESULT_KEYS: Record<keyof LinkMessageResult, true> = {
@@ -371,6 +381,7 @@ describe("each view the interface copies has exactly this backend's keys", () =>
     ["LEGAL_BODY_CONFIG_KEYS", LEGAL_BODY_CONFIG_KEYS],
     ["STATEMENT_MESSAGE_ANSWER_KEYS", STATEMENT_MESSAGE_ANSWER_KEYS],
     ["LEGAL_BODY_AGREEMENT_KEYS", LEGAL_BODY_AGREEMENT_KEYS],
+    ["GUARDIAN_NOTICE_KEYS", GUARDIAN_NOTICE_KEYS],
     ["LINK_MESSAGE_RESULT_KEYS", LINK_MESSAGE_RESULT_KEYS],
     ["TRANSPARENCY_LEGAL_BODY_KEYS", TRANSPARENCY_LEGAL_BODY_KEYS],
     ["POT_BIRTH_NOTE_KEYS", POT_BIRTH_NOTE_KEYS],

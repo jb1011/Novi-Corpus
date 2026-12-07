@@ -545,6 +545,7 @@ describe("each named answer carries exactly the keys of its type", () => {
         textStatus: true,
         notice: true,
         adoptionStatement: true,
+        guardianNotice: true,
       }),
     );
   });

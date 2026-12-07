@@ -597,12 +597,19 @@ describe("a Guardian with a company, an order and a legal body who then declares
     });
     expect(revoked.status, JSON.stringify(revoked.body)).toBe(200);
 
-    // The adoption of the open order.
-    const adoption = await post(app, `${ORDERS}/${open}/adoption-message`, {});
+    // The adoption of the open order, the screen posting back the version of the Guardian's notice
+    // the agreement's answer carried: with the switch, this test deployment shows the notice.
+    const agreement = await answerOf(
+      await call(app, "GET", `${ORDERS}/${open}/agreement`, await sessionOf(guardian)),
+    );
+    expect(agreement.status, JSON.stringify(agreement.body)).toBe(200);
+    const shown = { guardianNoticeVersion: agreement.body.guardianNotice.version };
+    const adoption = await post(app, `${ORDERS}/${open}/adoption-message`, shown);
     expect(adoption.status, JSON.stringify(adoption.body)).toBe(200);
     const adopted = await post(app, `${ORDERS}/${open}/adoption`, {
       issuedAt: adoption.body.issuedAt,
       signature: await signed(adoption.body.typedData),
+      ...shown,
     });
     expect(adopted.status, JSON.stringify(adopted.body)).toBe(200);
 

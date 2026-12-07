@@ -97,8 +97,10 @@ export interface LegalBodyOrderDeps {
    * Where the Guardian lives (`identity/residence.ts`): the record of declarations and the switch
    * LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX. The order door asks the Guardian's declaration at step
    * 1c where the pair's needs and the switch say so; asked and absent, a wiring fault. No other
-   * door of an order reads it: the adoption, the link, the pot, a narrowing, a revocation and the
-   * abandon go on wherever the Guardian has moved.
+   * door of an order reads the declarations: the adoption, the link, the pot, a narrowing, a
+   * revocation and the abandon go on wherever the Guardian has moved. The agreement's answer and
+   * the two adoption doors read the switch alone, for the Guardian's notice
+   * (`orderGuardianNotice`); absent, it is off.
    */
   guardianScope?: GuardianScopeDoorDeps;
   /** Seconds: the amendment delay of every new order. */

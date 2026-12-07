@@ -1772,6 +1772,12 @@ const STATEMENT_LOG_DDL = `
 const AGREEMENT_ADOPTION_STATEMENT_COLUMN =
   "statement TEXT CHECK (statement IS NULL OR (typeof(statement) = 'text' AND length(statement) BETWEEN 1 AND 2000))";
 
+/** The column of the version of the Guardian's notice the adoption's screen named: the table's DDL
+ *  and the step that adds it to a table made before it (`addAdoptionNoticeColumn`) both use this
+ *  one definition. */
+const AGREEMENT_ADOPTION_NOTICE_COLUMN =
+  "guardian_notice_version TEXT CHECK (guardian_notice_version IS NULL OR length(guardian_notice_version) BETWEEN 1 AND 100)";
+
 /**
  * THE ADOPTIONS OF AN ORDER'S OPERATING AGREEMENT (see `legalBodyAdoptionRepository.ts`): one row
  * per order, written when its guardian signs the adoption of the agreement frozen for it, and
@@ -1792,7 +1798,10 @@ const AGREEMENT_ADOPTION_STATEMENT_COLUMN =
  * The shapes are those of the legal-body tables: hashes `0x` and 64 LOWER-CASE hex digits, the
  * guardian an address, the times unix SECONDS, and the signature 65 bytes of lower-case hex (r, s
  * and v: the only form the adoption accepts). `statement` holds the words, when the adoption was
- * signed in the form that carries them, and is null otherwise.
+ * signed in the form that carries them, and is null otherwise. `guardian_notice_version` holds the
+ * version of the Guardian's notice the screen named at the adoption, where the deployment shows
+ * that notice, and is null otherwise. Both came after the table's first rows were written, so a
+ * table made before them gains each by its own step, in this order.
  */
 const AGREEMENT_ADOPTIONS_DDL = `
   CREATE TABLE IF NOT EXISTS agreement_adoptions (
@@ -1809,6 +1818,7 @@ const AGREEMENT_ADOPTIONS_DDL = `
     adopted_at    INTEGER NOT NULL CHECK (${sqlIsSeconds("adopted_at")}),
     created_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     ${AGREEMENT_ADOPTION_STATEMENT_COLUMN},
+    ${AGREEMENT_ADOPTION_NOTICE_COLUMN},
     CHECK (rowid > 0)
   );
 
@@ -1832,23 +1842,36 @@ const AGREEMENT_ADOPTIONS_DDL = `
 `;
 
 /**
- * Adds the column of an adoption's words to an `agreement_adoptions` made before it, once. As the
- * funnel's tables are made in `migrate`: a look first, which takes no write lock, so a start that
- * finds the column in place never waits for another process's write; and when it is missing, an
- * IMMEDIATE transaction that looks again under the write lock. Two processes may migrate on the
+ * Adds the column `name`, defined by `column`, to an `agreement_adoptions` made before it, once. As
+ * the funnel's tables are made in `migrate`: a look first, which takes no write lock, so a start
+ * that finds the column in place never waits for another process's write; and when it is missing,
+ * an IMMEDIATE transaction that looks again under the write lock. Two processes may migrate on the
  * same first start: the second waits for the first's commit, then finds the column and adds
- * nothing. The rows already stored read back with no words.
+ * nothing. The rows already stored read back with null in it.
  */
-export function addAdoptionStatementColumn(db: Database.Database): void {
-  const hasStatement = () =>
+function addAdoptionColumn(db: Database.Database, name: string, column: string): void {
+  const hasColumn = () =>
     (db.prepare("PRAGMA table_info(agreement_adoptions)").all() as { name: string }[]).some(
-      (c) => c.name === "statement",
+      (c) => c.name === name,
     );
-  if (hasStatement()) return;
+  if (hasColumn()) return;
   db.transaction(() => {
-    if (hasStatement()) return;
-    db.exec(`ALTER TABLE agreement_adoptions ADD COLUMN ${AGREEMENT_ADOPTION_STATEMENT_COLUMN}`);
+    if (hasColumn()) return;
+    db.exec(`ALTER TABLE agreement_adoptions ADD COLUMN ${column}`);
   }).immediate();
+}
+
+/** Adds the column of an adoption's words to an `agreement_adoptions` made before it, once
+ *  (`addAdoptionColumn`). The rows already stored read back with no words. */
+export function addAdoptionStatementColumn(db: Database.Database): void {
+  addAdoptionColumn(db, "statement", AGREEMENT_ADOPTION_STATEMENT_COLUMN);
+}
+
+/** Adds the column of the version of the Guardian's notice to an `agreement_adoptions` made before
+ *  it, once (`addAdoptionColumn`), after the words' column, which `migrate` adds first. The rows
+ *  already stored read back with no version: no notice was shown before them. */
+export function addAdoptionNoticeColumn(db: Database.Database): void {
+  addAdoptionColumn(db, "guardian_notice_version", AGREEMENT_ADOPTION_NOTICE_COLUMN);
 }
 
 /**
@@ -3419,6 +3442,7 @@ export function migrate(db: Database.Database): void {
   // The agreement adoptions reference `legal_bodies` too, and stand outside that step alike.
   db.exec(AGREEMENT_ADOPTIONS_DDL);
   addAdoptionStatementColumn(db);
+  addAdoptionNoticeColumn(db);
   // The grants of an order reference `legal_bodies` as well, and stand outside that step alike.
   db.exec(CHARTER_GRANTS_DDL);
   // The first publications of a Charter reference `legal_bodies` too, and stand outside that step
