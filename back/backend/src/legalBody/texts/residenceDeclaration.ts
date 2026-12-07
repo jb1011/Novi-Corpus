@@ -46,3 +46,12 @@ export const GUARDIAN_RESIDENCE_QUESTION: string = GUARDIAN_RESIDENCE_QUESTION_2
 
 /** The help served: the one of the declaration served. */
 export const GUARDIAN_RESIDENCE_HELP: string = GUARDIAN_RESIDENCE_HELP_2026_12_DRAFT_1;
+
+/**
+ * What the residence door answers beside a declaration it has just written that waits for an
+ * operator's decision. The sentence of the gate's refusal `residence_under_review` without its
+ * last words, "Nothing was changed.": here a row was just written. Not a refusal, so not a code of
+ * `sentences.ts`, and not words the Guardian confirms, so not part of the declaration's version.
+ */
+export const GUARDIAN_RESIDENCE_HELD_SENTENCE: string =
+  "We are checking by hand what you told us about where you live, which can take up to two working days.";

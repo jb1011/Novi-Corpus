@@ -64,6 +64,7 @@ import { newChainHeadCache } from "../formation/payment";
 import { formationSummary } from "../formation/status";
 import { foundingFromEnv, foundingLimiter } from "../founding/config";
 import { HederaMirror } from "../hedera/mirror";
+import type { GuardianResidenceDoorDeps } from "../identity/residenceDoors";
 import { identityCheckBootLine, identityWiringOf } from "../identity/wiring";
 import { buildJobDeps } from "../jobs/composition";
 import type { CharterRecordDeps } from "../legalBody/charterRecord";
@@ -132,6 +133,7 @@ import { SqliteLinkCodeStore } from "../persistence/linkCodeStore";
 import { SqliteOaAnchorRepository } from "../persistence/oaAnchorRepository";
 import { SqlitePasskeyStore } from "../persistence/passkeyStore";
 import { SqlitePaymentIdempotencyStore } from "../persistence/paymentIdempotencyStore";
+import { SqliteResidenceRepository } from "../persistence/residenceRepository";
 import { SqliteScheduledJobRunRepository } from "../persistence/scheduledJobRunRepository";
 import { SqliteStatementReadRepository } from "../persistence/statementReadRepository";
 import { SqliteTenantFirstSeenRepository } from "../persistence/tenantFirstSeenRepository";
@@ -582,6 +584,24 @@ async function main() {
   );
   const identityLine = identityCheckBootLine(cfg);
   if (identityLine) console.warn(identityLine);
+  /**
+   * WHERE THE GUARDIAN LIVES: the Guardian's declarations and the operator's decisions on a held
+   * answer, one record over this db handle, beside the identity record. The residence doors are
+   * wired on every deployment and read the mode with the deployment's environment, the one rows
+   * are written with: a production deployment asks what its pair of texts names, a test one only
+   * with LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX. A declared home in a country of the blocked set the
+   * identity record reads is told on the alert channel.
+   */
+  const residences = new SqliteResidenceRepository(db);
+  const guardianResidence: GuardianResidenceDoorDeps = {
+    repo: residences,
+    environment: legalBodyEnvironment(cfg),
+    world: worldId,
+    identity,
+    texts: legalTexts,
+    onSandbox: cfg.legalBodyGuardianScopeOnSandbox ?? false,
+    blockedCountries: cfg.identity.blockedCountries,
+  };
   // The door checks of company names and wallets, built once (`screening/wiring.ts`) and read by
   // every gated door; the filers ask it for the account's hold. A sandbox with the switch off
   // enforces nothing, so `filingHeld` answers false there.
@@ -1669,6 +1689,8 @@ async function main() {
     // record is `identity` above, and the two name one environment (the app's build refuses two).
     identityCheck,
     stripeIdentity,
+    // Where the Guardian lives: its two doors with the identity step, and the notice's public door.
+    guardianResidence,
     agentBook,
     /**
      * The public legal-body lookup, `GET /legal-bodies/:address` (design 2026-09-10 D3).

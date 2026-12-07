@@ -161,6 +161,21 @@ describe("SqliteResidenceRepository", () => {
     expect(repo.latestNotServed(tenant(2), "production", 100)).toBeUndefined();
   });
 
+  test("the count of a tenant's declarations made at or after a time, of every environment, under any spelling of the wallet", () => {
+    repo.appendDeclaration(declaration(tenant(1), { declaredAt: T0 - 1 }));
+    repo.appendDeclaration(declaration(tenant(1), { declaredAt: T0 }));
+    repo.appendDeclaration(declaration(tenant(1), { declaredAt: T0 + 5, environment: "sandbox" }));
+    repo.appendDeclaration(
+      declaration(tenant(1), { declaredAt: T0 + 9, country: "ESP", region: null, served: false }),
+    );
+    repo.appendDeclaration(declaration(tenant(2), { declaredAt: T0 + 9 }));
+    expect(repo.countDeclaredSince(tenant(1), T0)).toBe(3);
+    expect(repo.countDeclaredSince(tenant(1).toLowerCase(), T0)).toBe(3);
+    expect(repo.countDeclaredSince(tenant(1), T0 - 1)).toBe(4);
+    expect(repo.countDeclaredSince(tenant(1), T0 + 10)).toBe(0);
+    expect(repo.countDeclaredSince(tenant(3), 0)).toBe(0);
+  });
+
   test("a decision appends on the tenant's latest declaration and reads back; the latest after a declaration is the highest id", () => {
     const first = repo.appendDeclaration(declaration(tenant(1)));
     const refused = repo.appendDecision(

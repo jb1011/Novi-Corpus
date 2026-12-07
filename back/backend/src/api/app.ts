@@ -8,6 +8,7 @@ import type { EmailDeps } from "../email/outbox";
 import { COMPANY_REUSE_DISCLOSURE, PARK_COPY, SSN_COPY } from "../formation";
 import { formedCapReached, formedDoorEnvironment } from "../formation/formedDoor";
 import type { FoundingDeps } from "../founding/config";
+import type { GuardianResidenceDoorDeps } from "../identity/residenceDoors";
 import type { IdentitySessionDeps } from "../identity/sessions";
 import type { IdentityDeps } from "../identity/state";
 import type { CharterRecordDeps } from "../legalBody/charterRecord";
@@ -40,6 +41,10 @@ import { type ExternalRecordDeps, mountExternalRecordRoutes } from "./routes/ext
 import { mountFormationRulesRoutes } from "./routes/formationRules";
 import { mountFoundingRoutes } from "./routes/founding";
 import { mountGuardianEmailRoutes } from "./routes/guardianEmail";
+import {
+  mountGuardianNoticeRoutes,
+  mountGuardianResidenceRoutes,
+} from "./routes/guardianResidence";
 import { mountIdentityCheckRoutes } from "./routes/identityCheck";
 import { mountJobRoutes } from "./routes/jobs";
 import { mountLegalBodyRoutes } from "./routes/legalBodies";
@@ -391,6 +396,16 @@ export interface ApiDeps extends EntityViewDeps {
    * record is written by the operator's commands alone.
    */
   identityCheck?: IdentitySessionDeps;
+  /**
+   * Where the Guardian lives: the Guardian's declarations, the World deps and the identity record
+   * they are read with, the pair's needs and the switch that decide whether anything is asked, and
+   * the blocked set the identity record reads. Wired on every deployment: where nothing is asked,
+   * `GET /guardian-residence` says so and `POST` answers 409 `residence_not_asked`. Its two doors
+   * are mounted under a session protection of their own, and the notice's public door
+   * (`GET /legal-bodies/texts/guardian-notice`) beside the act form's. Absent (a test app), all
+   * three are a 404.
+   */
+  guardianResidence?: GuardianResidenceDoorDeps;
   /**
    * The Stripe Identity webhook's signing secrets (`cfg.stripeIdentity`) and this deployment's
    * environment, which must be the identity check's. The route is mounted only where this and
@@ -764,6 +779,10 @@ export function buildApiApp(deps: ApiDeps) {
   // The form of an agent's signed act, at the address the Charter block names: one fixed document,
   // public for the same reason, and mounted wherever the Charter record is wired.
   mountLegalBodyActFormRoutes(app, deps);
+  // The Guardian's notice, beside the act form and public for the same reason: the words a
+  // residence door shows, served to anyone, whatever the origin. Mounted wherever the residence
+  // doors' deps are wired.
+  mountGuardianNoticeRoutes(app, deps.guardianResidence);
   // The PAID standing check, settled on Hedera (task 6). Public and unauthenticated for the same
   // reason the free lookup above is, and mounted beside it so both sit outside `protect()`.
   mountVerifyRoutes(app, deps);
@@ -811,6 +830,12 @@ export function buildApiApp(deps: ApiDeps) {
   // answers its own 404 `identity_check_not_offered`, and only to a signed-in caller.
   protect("/identity-check");
   mountIdentityCheckRoutes(app, deps);
+  // Where the Guardian lives, asked with the identity step: its protection and its two doors
+  // together, wherever the deployment wires them.
+  if (deps.guardianResidence) {
+    protect("/guardian-residence");
+    mountGuardianResidenceRoutes(app, deps.guardianResidence);
+  }
   mountWorldIdRoutes(app, deps); // routes carry their own requireAuth (like /passkey)
   // AgentBook session/register/status. Mounted only where `agentBook` is wired, which is the same
   // boolean `/config` advertises above.

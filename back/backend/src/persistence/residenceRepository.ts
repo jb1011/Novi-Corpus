@@ -86,6 +86,9 @@ export interface ResidenceRepository {
   /** The tenant's decision with the highest id among those taken on a declaration whose id is
    *  above `declarationId`. */
   latestDecisionAfter(tenantId: string, declarationId: number): ResidenceDecision | undefined;
+  /** How many declarations the tenant made at or after `sinceMs` (unix milliseconds, read off
+   *  `declared_at`), of every environment: the residence door's count of a day. */
+  countDeclaredSince(tenantId: string, sinceMs: number): number;
   /** Every declaration of the tenant, of every environment, oldest first. */
   declarations(tenantId: string): ResidenceDeclaration[];
   /** Every decision on the tenant's declarations, oldest first. */
@@ -303,6 +306,10 @@ export class SqliteResidenceRepository implements ResidenceRepository {
           WHERE tenant_id = @tenant_id AND declaration_id > @after
           ORDER BY decision_id DESC LIMIT 1`,
       ),
+      countDeclaredSince: db.prepare(
+        `SELECT COUNT(*) AS n FROM guardian_residence_declarations
+          WHERE tenant_id = ? AND declared_at >= ?`,
+      ),
       declarations: db.prepare(
         "SELECT * FROM guardian_residence_declarations WHERE tenant_id = ? ORDER BY declaration_id",
       ),
@@ -383,6 +390,16 @@ export class SqliteResidenceRepository implements ResidenceRepository {
       after: declarationId,
     }) as DecisionRow | undefined;
     return r ? toDecision(r) : undefined;
+  }
+
+  countDeclaredSince(tenantId: string, sinceMs: number): number {
+    if (!Number.isSafeInteger(sinceMs))
+      throw new Error("residence count: sinceMs must be a whole number");
+    return (
+      this.stmts.countDeclaredSince.get(storedTenant("declaration", tenantId), sinceMs) as {
+        n: number;
+      }
+    ).n;
   }
 
   declarations(tenantId: string): ResidenceDeclaration[] {

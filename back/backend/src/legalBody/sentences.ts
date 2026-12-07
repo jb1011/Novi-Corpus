@@ -300,6 +300,25 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // …and no current declaration.
   residence_not_declared:
     "Tell us where you live before this step. It is asked once, with the identity check.",
+  // The residence door (`identity/residenceDoors.ts`), `POST /guardian-residence`, each before its
+  // row is written: a deployment that does not ask where the Guardian lives…
+  residence_not_asked: "This deployment does not ask where you live.",
+  // …an account that declared five times in the last 24 hours…
+  residence_declared_too_often:
+    "You have told us where you live as often as you may in 24 hours, and nothing was changed: try again tomorrow.",
+  // …a version of the declaration's words that is not the one served…
+  residence_wording_outdated:
+    "The words of this declaration changed: read them again, then confirm.",
+  // …and a country, or a state, that is not one the declaration takes. Never echoes what was sent.
+  residence_not_valid: "Choose a country and, if it is the United States, a state.",
+  // The Guardian's notice, where a deployment shows it: no version of it sent back…
+  guardian_notice_required: "Read the notice about what we hold about you before this step.",
+  // …a version that is not the one served…
+  guardian_notice_outdated:
+    "The notice about what we hold about you changed: read it again before this step.",
+  // …and its public door, `GET /legal-bodies/texts/guardian-notice`, where none is shown.
+  guardian_notice_not_shown:
+    "This deployment shows no Guardian's notice: the notice is the production service's.",
   // `PUT /guardian-email`, for anything but one email address of at most 254 characters, by the
   // rule the formation party's email passes. Never echoes what was sent.
   guardian_email_not_valid: "This is not an email address.",

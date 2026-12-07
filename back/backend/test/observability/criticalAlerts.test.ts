@@ -439,6 +439,32 @@ describe("the audit's round", () => {
     ]);
   });
 
+  test("the residence door's two lines: each declaration is its own alert inside the hour, and neither its id nor the tenant leaves", async () => {
+    for (const rule of ["guardian_residence_held", "guardian_residence_blocked_country"]) {
+      posts = [];
+      const line = (declarationId: number) => ({
+        severity: "CRITICAL",
+        tenant: "0x3C44CdDd",
+        declarationId,
+      });
+      expect(alertOf(rule, line(7))?.key).not.toBe(alertOf(rule, line(8))?.key);
+      expect(alertOf(rule, line(7))?.detail).toEqual({});
+      const alerts = build();
+      alerts.tap(rule, line(7));
+      clock.now += 5 * MINUTE;
+      alerts.tap(rule, line(8));
+      // The same declaration said again inside the hour is held back, as every key is.
+      alerts.tap(rule, line(8));
+      await alerts.idle();
+      expect(posts, rule).toHaveLength(2);
+      for (const p of posts) {
+        expect(p.body.rule).toBe(rule);
+        expect(p.body.detail).toEqual({});
+        expect(JSON.stringify(p.body)).not.toMatch(/0x3C44CdDd|declarationId/);
+      }
+    }
+  });
+
   test("a Guardian's report from a notice's link leaves with its kind and state; the legal body's public id shapes the key and stays in the journal", async () => {
     const line = (publicId: string) => ({
       level: "error",

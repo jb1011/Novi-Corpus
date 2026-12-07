@@ -19,8 +19,10 @@ import {
   currentDeclaration,
   residenceServed,
   residenceStanding,
+  residenceToConfirm,
 } from "../../src/identity/residence";
 import { migrate, openDatabase } from "../../src/persistence/db";
+import type { GuardianIdentityCheck } from "../../src/persistence/identityRepository";
 import {
   type ResidenceDeclaration,
   type ResidenceRepository,
@@ -371,5 +373,28 @@ describe("the hold", () => {
       state: "served",
       declaration: tx,
     });
+  });
+});
+
+describe("a declaration to confirm before the identity check starts again", () => {
+  /** The identity record's one read here: the tenant's latest passed row, completed at `at`, or
+   *  none. */
+  const passedAt = (at: number | undefined) => ({
+    latestPassed: (tenantId: string) =>
+      at === undefined
+        ? undefined
+        : ({ tenantId, status: "passed", startedAt: at - 60_000, completedAt: at } as Pick<
+            GuardianIdentityCheck,
+            "tenantId" | "status" | "startedAt" | "completedAt"
+          > as GuardianIdentityCheck),
+  });
+
+  test("only when the tenant holds a passed check completed at or after the declaration", () => {
+    const tx = declare(tenant(1), "USA", "TX");
+    expect(residenceToConfirm(undefined, tx, tenant(1))).toBe(false);
+    expect(residenceToConfirm(passedAt(undefined), tx, tenant(1))).toBe(false);
+    expect(residenceToConfirm(passedAt(tx.declaredAt - 1), tx, tenant(1))).toBe(false);
+    expect(residenceToConfirm(passedAt(tx.declaredAt), tx, tenant(1))).toBe(true);
+    expect(residenceToConfirm(passedAt(tx.declaredAt + DAY), tx, tenant(1))).toBe(true);
   });
 });

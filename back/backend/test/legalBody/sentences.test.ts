@@ -53,6 +53,8 @@ const ANSWERING_MODULES = [
   "mcp/server.ts",
   "screening/screen.ts",
   "identity/residence.ts",
+  "identity/residenceDoors.ts",
+  "api/routes/guardianResidence.ts",
 ];
 
 /** Every member of `LinkRefusalCode`: a member missing here, or a key that is not one, does not
@@ -159,6 +161,13 @@ const NAMED_CODES = [
   "residence_not_served",
   "residence_under_review",
   "residence_not_declared",
+  "residence_not_valid",
+  "residence_declared_too_often",
+  "residence_wording_outdated",
+  "residence_not_asked",
+  "guardian_notice_required",
+  "guardian_notice_outdated",
+  "guardian_notice_not_shown",
 ];
 
 const CODE = "([a-z][a-z0-9_]*)";
@@ -261,13 +270,16 @@ describe("what the sentences say", () => {
     // Each of these is answered only before any write, or by a pass that moved no state: the
     // checks' three answers come before every write of their door (the link's, before the
     // reserve), two from the gate and the day's count before anything is asked; the hold on where
-    // the Guardian lives is answered by its gate, which writes nothing, before its door writes.
+    // the Guardian lives is answered by its gate, which writes nothing, before its door writes;
+    // the residence door's day count is answered before its row. The residence door's own answer
+    // for a held declaration it just wrote is not this sentence (`GUARDIAN_RESIDENCE_HELD_SENTENCE`).
     expect(sayNothingChanged).toEqual([
       "chain_unavailable",
       "order_closed",
       "request_check_pending",
       "request_too_many",
       "request_under_review",
+      "residence_declared_too_often",
       "residence_under_review",
     ]);
     // A refusal of the link can follow the reserve, with the order lapsed; so can an error the
@@ -445,6 +457,28 @@ describe("what the sentences say", () => {
       /united|kingdom|america|carolina|britain|\blaw|legal|regulat|sanction|\u2014/i,
     );
     expect(LEGAL_BODY_SENTENCES.residence_not_served).not.toMatch(/\b(?:US|UK|USA|GBR|NC)\b/);
+    // The residence door and the notice's door.
+    expect(LEGAL_BODY_SENTENCES.residence_not_valid).toBe(
+      "Choose a country and, if it is the United States, a state.",
+    );
+    expect(LEGAL_BODY_SENTENCES.residence_declared_too_often).toBe(
+      "You have told us where you live as often as you may in 24 hours, and nothing was changed: try again tomorrow.",
+    );
+    expect(LEGAL_BODY_SENTENCES.residence_wording_outdated).toBe(
+      "The words of this declaration changed: read them again, then confirm.",
+    );
+    expect(LEGAL_BODY_SENTENCES.residence_not_asked).toBe(
+      "This deployment does not ask where you live.",
+    );
+    expect(LEGAL_BODY_SENTENCES.guardian_notice_required).toBe(
+      "Read the notice about what we hold about you before this step.",
+    );
+    expect(LEGAL_BODY_SENTENCES.guardian_notice_outdated).toBe(
+      "The notice about what we hold about you changed: read it again before this step.",
+    );
+    expect(LEGAL_BODY_SENTENCES.guardian_notice_not_shown).toBe(
+      "This deployment shows no Guardian's notice: the notice is the production service's.",
+    );
   });
 
   test("a sentence that can be followed by order_lapsed sends nobody back to the order it ends", () => {

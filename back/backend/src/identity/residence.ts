@@ -1,6 +1,7 @@
 import { ISO3166_ALPHA2_TO_ALPHA3 } from "../adapters/stripe/countries";
 import type { WorldIdDeps } from "../api/routes/worldId";
 import { refusal } from "../legalBody/sentences";
+import type { IdentityRepository } from "../persistence/identityRepository";
 import type { ResidenceDeclaration, ResidenceRepository } from "../persistence/residenceRepository";
 import { agreesWithWorld } from "./state";
 
@@ -175,6 +176,22 @@ export function residenceHold(
   if (notServed === undefined) return "not_held";
   const decision = deps.repo.latestDecisionAfter(declaration.tenantId, notServed.declarationId);
   return decision === undefined ? "held" : decision.decision;
+}
+
+/**
+ * Whether the Guardian must confirm where they live again before an identity check starts: the
+ * tenant holds a passed identity row completed at or after `declaration` (each identity check
+ * starts with the place confirmed for it, so this bites at a renewal only). Read from the
+ * tenant's latest passed row, whatever came after it; false without the identity record.
+ */
+export function residenceToConfirm(
+  identity: Pick<IdentityRepository, "latestPassed"> | undefined,
+  declaration: ResidenceDeclaration,
+  tenantId: string,
+): boolean {
+  const pass = identity?.latestPassed(tenantId);
+  if (pass === undefined) return false;
+  return (pass.completedAt ?? pass.startedAt) >= declaration.declaredAt;
 }
 
 /** What the Guardian's declarations add up to, as the gate reads them: derived, never stored. */
