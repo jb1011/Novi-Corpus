@@ -15,6 +15,13 @@ import { type IdentitySessionDeps, sweepSessions } from "../identity/sessions";
 import { sweepIdentityNames } from "../identity/sweep";
 import { SqliteCompanyRepository } from "../persistence/companyRepository";
 import { SqliteFormationPartyRepository } from "../persistence/formationPartyRepository";
+import {
+  type RecheckDeps,
+  SCREENING_RECHECK,
+  SCREENING_RECHECK_EVERY_MS,
+  recheckScreenings,
+  screeningRecheckRuns,
+} from "../screening/recheck";
 import type { Job } from "./scheduler";
 
 /**
@@ -41,7 +48,14 @@ import type { Job } from "./scheduler";
  * The filing email's reconcile, `filing_email_reconcile`, exists with the email system too: every
  * hour it queues the filing emails a writer missed (src/email/filingEmail.ts), `quiet`.
  *
- * Later jobs join here: `waitlist_sweep`, `screening_recheck`.
+ * The re-check of names and wallets, `screening_recheck` (src/screening/recheck.ts), runs every
+ * hour and checks again each subject in use whose latest verdict is older than its kind's period.
+ * It reads each agent's wallet from the registry, so it runs in the API process only: registered
+ * where the API hands in the re-check's deps (`deps.screening`) and they enforce, which the API
+ * does where `screeningRecheckRuns` holds (the checks enforce and the legal-body feature is
+ * configured); `apiProcessOnlyJobs` names it for another process by the same predicate.
+ *
+ * Later jobs join here: `waitlist_sweep`.
  *
  * The API process hands its scheduler `scheduled_job_runs`, where each job's last run is kept
  * across restarts; `scheduler:run` runs a job from this list without it.
@@ -58,6 +72,8 @@ export const IDENTITY_SESSIONS_SYNC = "identity_sessions_sync";
 export interface ScheduledJobDeps {
   identitySessions?: IdentitySessionDeps;
   email?: EmailDeps;
+  /** The re-check's deps, which only the API process builds (it reads the registry). */
+  screening?: RecheckDeps;
 }
 
 /** A job of this deployment that runs in the API process only, as another process names it. */
@@ -118,6 +134,15 @@ export function buildScheduledJobs(
       // thrown: a throw here is a broken dependency, and `job_failed` says so.
       run: async (nowMs) => ({ ...(await sweepSessions(sessions, nowMs)) }),
     });
+  const screening = deps.screening;
+  if (screening?.screening.enforce)
+    jobs.push({
+      name: SCREENING_RECHECK,
+      everyMs: SCREENING_RECHECK_EVERY_MS,
+      // At most 500 subjects a run, the oldest first; no new account once the scheduler stops. A
+      // provider's error or a registry read that fails is counted (`errors`), never thrown.
+      run: (nowMs, signal) => recheckScreenings(screening, nowMs, signal),
+    });
   return jobs;
 }
 
@@ -127,12 +152,18 @@ export function buildScheduledJobs(
  * with their note, and `scheduler:run` refuses them.
  */
 export function apiProcessOnlyJobs(cfg: Config): ApiProcessOnlyJob[] {
-  if (!cfg.stripeIdentity) return [];
-  return [
-    {
+  const jobs: ApiProcessOnlyJob[] = [];
+  if (cfg.stripeIdentity)
+    jobs.push({
       name: IDENTITY_SESSIONS_SYNC,
       everyMs: cfg.identity.syncEveryMs,
       note: "runs in the API process only, registered there because the Stripe Identity block is configured: it reads the open check sessions back from the provider with the API's provider client and screener, so scheduler:run cannot run it",
-    },
-  ];
+    });
+  if (screeningRecheckRuns(cfg))
+    jobs.push({
+      name: SCREENING_RECHECK,
+      everyMs: SCREENING_RECHECK_EVERY_MS,
+      note: "runs in the API process only: it reads each agent's wallet from the registry",
+    });
+  return jobs;
 }

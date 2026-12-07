@@ -61,6 +61,7 @@ import {
   worldFor,
 } from "./customerCompanyFixtures";
 import { MemoryDocumentStore } from "./formationFakes";
+import { clearScreening } from "./screeningFixtures";
 
 /**
  * The fixtures every test of the legal-body order doors shares: the stores over one test database,
@@ -123,12 +124,16 @@ export const noChain = new Proxy({} as LegalBodyChainPort, {
  *  sandbox serves), with no identity record, as on the testnet box, which holds no PII key; with
  *  room in every throttle and a sleep that returns at once, so a door's wait for a receipt takes
  *  no real time. A formed company's formation steps are read from the same database. The chain is
- *  whatever `over` gives. */
+ *  whatever `over` gives. Given a production deployment and no checks of its own, the door checks
+ *  answer clear on the same database and clock (`clearScreening`), as a production door with none
+ *  would answer 503. */
 export function legalBodyOrderDeps(
   s: LegalBodyStores,
   over: Partial<LegalBodyOrderDeps> = {},
 ): LegalBodyOrderDeps {
   const requests = new SqliteFormationRepository(s.db);
+  const checks =
+    over.environment === "production" ? { screening: clearScreening(s.db, over.now) } : {};
   return {
     repo: s.repo,
     adoptions: s.adoptions,
@@ -158,6 +163,7 @@ export function legalBodyOrderDeps(
     identityBucket: () => ({ take: () => true }),
     transaction: (fn) => s.repo.transaction(fn),
     sleep: async () => {},
+    ...checks,
     ...over,
   };
 }

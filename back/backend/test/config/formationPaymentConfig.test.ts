@@ -10,6 +10,7 @@
 import { privateKeyToAccount } from "viem/accounts";
 import { expect, test } from "vitest";
 import { loadConfig } from "../../src/config/env";
+import { SCREENING_PRODUCTION_ENV } from "../helpers/prodEnv";
 
 const PLATFORM_KEY = `0x${"a".repeat(64)}` as const;
 const BASE = {
@@ -30,8 +31,10 @@ const REVENUE = "0x000000000000000000000000000000000000BEeF";
 const SUBMITTER_KEY = `0x${"c".repeat(64)}` as const;
 
 /** The smallest env that may legally charge: a provider it can actually file with, a production
- *  provider environment, the identity floor wired, and somewhere to be paid. */
+ *  provider environment, the identity floor wired, the door checks' settings a production
+ *  provider environment needs, and somewhere to be paid. */
 const PAYING = {
+  ...SCREENING_PRODUCTION_ENV,
   ...BASE,
   ...WORLD,
   DOOLA_ENVIRONMENT: "production",

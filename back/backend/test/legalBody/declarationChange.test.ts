@@ -22,8 +22,6 @@ import {
   type CustomerCompanyInput,
   type CustomerStatementInput,
   abandonCustomerCompany,
-  createCustomerCompany,
-  prepareCustomerStatement,
 } from "../../src/legalBody/customerCompany";
 import { createOrder } from "../../src/legalBody/orders";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
@@ -35,7 +33,9 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import {
   ANVIL_ACCOUNT_2,
   SANDBOX_TYPED,
+  createThroughChecks,
   customerCompanyDeps,
+  prepareThroughChecks,
   recordHuman,
   sandboxCustomerCompanyDeps,
   worldFor,
@@ -45,6 +45,14 @@ import {
   legalBodyOrderDeps,
   openLegalBodyStores,
 } from "../helpers/legalBodyFixtures";
+
+/**
+ * The two doors as their routes run them, through the door checks, which answer clear on the
+ * production deployment here (`customerCompanyDeps`) and are absent on the sandbox one. The
+ * checks themselves are tested in test/screening/doorsDeclaredOrder.test.ts.
+ */
+const createCustomerCompany = createThroughChecks;
+const prepareCustomerStatement = prepareThroughChecks;
 
 /** anvil's published account #2: a test key, never a real wallet. */
 const owner = ANVIL_ACCOUNT_2;

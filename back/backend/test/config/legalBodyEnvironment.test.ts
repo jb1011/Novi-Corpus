@@ -10,6 +10,7 @@ import {
   loadConfig,
   redact,
 } from "../../src/config/env";
+import { SCREENING_PRODUCTION_ENV } from "../helpers/prodEnv";
 
 const BASE = {
   ARC_TESTNET_RPC_URL: "https://rpc.example",
@@ -26,8 +27,10 @@ const CONTROLLER_MODE = {
 const LB_FACTORY = "0x3333333333333333333333333333333333333333" as const;
 
 /** The smallest env that may charge: a provider it can file with, in its production environment,
- *  the identity floor wired, somewhere to be paid and a dedicated settle submitter. */
+ *  the identity floor wired, the door checks' settings, somewhere to be paid and a dedicated
+ *  settle submitter. */
 const PAYING = {
+  ...SCREENING_PRODUCTION_ENV,
   ...BASE,
   WORLD_APP_ID: "app_staging_1",
   WORLD_RP_ID: "app.example",

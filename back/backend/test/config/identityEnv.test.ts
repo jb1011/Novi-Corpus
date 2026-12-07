@@ -9,6 +9,7 @@
  */
 import { expect, test } from "vitest";
 import { loadConfig, redact } from "../../src/config/env";
+import { SCREENING_PRODUCTION_ENV } from "../helpers/prodEnv";
 
 const BASE = {
   PLATFORM_PRIVATE_KEY: `0x${"1".repeat(64)}`,
@@ -34,6 +35,7 @@ const NAME_HMAC_KEY = Buffer.alloc(32, 5);
 /** A mainnet deployment with the legal-body feature on that boots: a production provider with the
  *  identity and SSN-key floors, controller mode, the factory and the attestation key. */
 const MAINNET_LEGAL_BODY = {
+  ...SCREENING_PRODUCTION_ENV,
   ...BASE,
   ...CONTROLLER_MODE,
   ARC_NETWORK: "mainnet",

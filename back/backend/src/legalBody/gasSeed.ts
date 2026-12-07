@@ -3,6 +3,7 @@ import type { PreparedPlatformTx } from "../adapters/arc/arcAdapter";
 import { assertRealHuman } from "../api/routes/worldId";
 import { opsLog } from "../observability/opsLog";
 import { OutflowCeilingError } from "../payments/outflowMeter";
+import { assertScreeningClear } from "../screening/screen";
 import {
   type LegalBodyOrderDeps,
   assertThisDeployment,
@@ -23,6 +24,12 @@ import { refusal } from "./sentences";
  *  1. a real human (never a waiver), then the tenant's bucket and the doors' budget;
  *  2. the tenant's order (the uniform 404), of this deployment, and `deployed`: the link was
  *     verified and the body exists, and only the pointer is missing (else 409 `order_closed`);
+ *  2a. the account's hold (`assertScreeningClear` with no subject: the hold and nothing else, no
+ *     provider asked, nothing written): an account under review or not served is refused with
+ *     that answer, 409 `request_under_review` or 403 `request_not_served`, with nothing read from
+ *     the chain, and again as the request is recorded (6), so a hold raised meanwhile stops the
+ *     send; a refusal records nothing, so the seed is not spent. A production deployment with no
+ *     checks wired is 503 `request_check_pending`; a sandbox that does not enforce reads nothing;
  *  3. three reads, for the recipient, the order's identity owner: its code, its balance, and the
  *     transfer's gas. Only an address a key controls directly is seeded: one with no code, or an
  *     EIP-7702 delegation (exactly 23 bytes: `0xef0100` and the delegate's address). Any other
@@ -35,8 +42,9 @@ import { refusal } from "./sentences";
  *  5. the transfer is prepared before the seed is recorded: its fees and chain id, with the cap as
  *     its gas limit, and no lock held. A failure here puts nothing on the wire, so it is the usual
  *     503 with nothing recorded, and the tenant can ask again;
- *  6. ONE synchronous transaction: the tenant's requests are counted across all its orders (one is
- *     enough for 409 `gas_seed_used`), and this request is recorded;
+ *  6. ONE synchronous transaction: the account's hold is read again (2a), the tenant's requests
+ *     are counted across all its orders (one is enough for 409 `gas_seed_used`), and this request
+ *     is recorded;
  *  7. the send, inside the platform key's send lock: the nonce, the signature and the broadcast;
  *     then `gas_seeded` with its hash, then the outflow. `gas_seeded` records the broadcast, not
  *     the delivery.
@@ -147,6 +155,9 @@ export async function requestGasSeed(
   // The schema holds every deployed row to an identity owner: one without was not written here.
   if (to === null) throw new Error(`legal body ${orderId} is deployed with no identity owner`);
 
+  // 2a. The account's hold, before anything is read from the chain.
+  assertScreeningClear(deps.screening, deps.environment, tenantId, []);
+
   // 3.
   const code = await chainCall(orderId, "gas_seed_code", () => d.readCode(to));
   if (!keyControlled(code)) throw refusal("owner_pays_own_gas", 409);
@@ -169,9 +180,11 @@ export async function requestGasSeed(
     d.prepareTransfer(to, d.amountWei, SEED_TRANSFER_GAS_LIMIT),
   );
 
-  // 6. The write lock is held from the count to the record, so a second request, for this order
+  // 6. The write lock is held from the hold's read to the record, so a hold raised while the chain
+  //    was read stops the send here, with nothing recorded, and a second request, for this order
   //    or another of the tenant's, counts this one.
   deps.transaction(() => {
+    assertScreeningClear(deps.screening, deps.environment, tenantId, []);
     if (deps.repo.countEventsByTenant(tenantId, "gas_seed_requested") >= 1)
       throw refusal("gas_seed_used", 409);
     deps.repo.recordEvent(orderId, "gas_seed_requested", "tenant", null, {

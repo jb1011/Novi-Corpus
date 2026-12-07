@@ -26,6 +26,8 @@ import type {
   LegalBodyRecord,
   LegalBodyRepository,
 } from "../persistence/legalBodyRepository";
+import { assertScreeningClear } from "../screening/screen";
+import type { ScreeningDeps } from "../screening/wiring";
 import { type BuiltAgreement, buildAgreement, storeAgreement } from "./agreement";
 import { filedCompanyNames, publicCompanyNames } from "./attestation";
 import { filedNamesPrintable, isStandInFilingNumber } from "./companyFields";
@@ -114,6 +116,12 @@ export interface LegalBodyOrderDeps {
   now?: () => number;
   /** Defaults to a `setTimeout`. */
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * The door checks (`src/screening/wiring.ts`): the order gates on the guardian's wallet and the
+   * name its agreement will print. Absent: a sandbox door checks nothing, and a production one
+   * answers 503 rather than going on.
+   */
+  screening?: ScreeningDeps;
 }
 
 /** The key of an order's lock: the doors and the sweeper take this one, so each order has one
@@ -409,6 +417,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  *     number is in the sandbox stand-in space (`isStandInFilingNumber`) is refused, whatever its
  *     provider and whoever wrote the number. Its manifest states the company's source: `customer`
  *     or `novi` (`companySourceOf`). A Charter is built with the grant as its Schedule A;
+ *  4a. the door checks (`assertScreeningClear`): the guardian's wallet and the name the agreement
+ *     prints, in one gate. Synchronous: the route runs this function through `withScreening`,
+ *     which asks the screeners between its two passes;
  *  5. one transaction: the names are read again and must be the ones the agreement prints (an
  *     operator's `company:filed-name --replace` committed after step 4 is answered
  *     `company_not_eligible`, never a draft printing the superseded name), the two caps are
@@ -488,6 +499,13 @@ export function createOrder(
     if (grant === null) throw new Error("legal body orders: an order on the Charter has no grant");
     built = buildAgreement({ ...fields, scheduleA: grant.scheduleA }, agreement.text, source);
   }
+
+  // 4a. The checks, before anything is written: nothing above writes, so a second pass repeats
+  //     nothing.
+  assertScreeningClear(deps.screening, deps.environment, tenantId, [
+    { kind: "wallet", address: tenantId },
+    { kind: "company_name", name: names.legalName },
+  ]);
 
   // 5. The names and the caps are read inside the transaction that writes, which holds the write
   //    lock from its first statement: another writer cannot change the names, or add an order,

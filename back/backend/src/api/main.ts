@@ -148,6 +148,9 @@ import { pilotExplorerBase, pilotLookupBase } from "../pilot/views";
 import { usdToUnits } from "../policy/units";
 import { buildScheduledJobs } from "../scheduler/jobs";
 import { Scheduler } from "../scheduler/scheduler";
+import { type RecheckDeps, screeningRecheckRuns } from "../screening/recheck";
+import { tenantHoldOf } from "../screening/screen";
+import { screeningBootLine, screeningWiringOf } from "../screening/wiring";
 import { externalRecordDeps } from "../trackRecord/sources";
 import type { Address } from "../types";
 import { TaskTracker, settledAll } from "../util/taskTracker";
@@ -579,6 +582,13 @@ async function main() {
   );
   const identityLine = identityCheckBootLine(cfg);
   if (identityLine) console.warn(identityLine);
+  // The door checks of company names and wallets, built once (`screening/wiring.ts`) and read by
+  // every gated door; the filers ask it for the account's hold. A sandbox with the switch off
+  // enforces nothing, so `filingHeld` answers false there.
+  const screening = screeningWiringOf(cfg, db);
+  opsLog("screening_configured", screeningBootLine(cfg));
+  const filingHeld = (tenantId: string): boolean =>
+    tenantHoldOf(screening, screening.environment, tenantId) !== "none";
   // The email system: built only where `cfg.email` is, which is only where PUBLIC_APP_URL is set.
   // The testnet box sets none of the email settings, so it builds no sender, no outbox and no
   // delivery job, and sends nothing. Every email is enqueued to the outbox and sent by the
@@ -727,6 +737,8 @@ async function main() {
         // With payment on, `createCompany` lands the company `draft` and writes its quote in the
         // same transaction. Absent = the beta shape, where every company lands `ready`.
         payment: formationPayment,
+        // The door checks: the formed create, its edit of the names and the settle gate on them.
+        screening,
       }
     : undefined;
 
@@ -840,6 +852,8 @@ async function main() {
           tenantBucket: bucketsByKey(5, 1 / 10),
           identityBucket: bucketsByKey(3, 1 / 20),
           transaction: <T>(fn: () => T) => legalBodies.transaction(fn),
+          // The door checks built above: the order gates on the wallet and the name it prints.
+          screening,
         }
       : undefined;
 
@@ -1004,6 +1018,9 @@ async function main() {
           // The evidence uploads, through the index and the file store the document routes read.
           documents: formationDocuments,
           docStore,
+          // The door checks built above: the statement and the create gate on the wallet and the
+          // declared name.
+          screening,
         }
       : undefined;
 
@@ -1045,6 +1062,8 @@ async function main() {
             // The SSN keyring (§4.2): the create forwards it ONCE and deletes it in the
             // transaction that records the company id.
             pii: formationCfg.pii,
+            // A held account's filing parks until an operator decides.
+            filingHeld,
           }
         : undefined,
     });
@@ -1164,6 +1183,8 @@ async function main() {
     onFilingFacts: (companyId: string) => {
       queueFilingEmail(filingEmail, companyId);
     },
+    // A held account's filing parks until an operator decides.
+    filingHeld,
   };
   const formationSweeper = formationDeps ? new FormationSweeper(formationDeps) : undefined;
 
@@ -1211,16 +1232,37 @@ async function main() {
       })
     : undefined;
 
+  // The daily re-check of names and wallets (`screening/recheck.ts`), where it runs
+  // (`screeningRecheckRuns`: the checks enforce and the legal-body feature is configured): the
+  // door checks built above, the source tables the subjects in use are read from, this
+  // deployment, and each agent's wallet read now through the legal-body chain. `scheduler:list`
+  // names the job by the same predicate.
+  const screeningRecheck: RecheckDeps | undefined =
+    screeningRecheckRuns(cfg) && legalBodyOrders && legalBodyChain
+      ? {
+          screening,
+          companies,
+          declarations: companyDeclarations,
+          bodies: legalBodyOrders.repo,
+          pots: legalBodyOrders.pots,
+          deployment: legalBodyOrders.deployment,
+          agentWallet: (agentId: bigint) => legalBodyChain.agentWallet(agentId),
+        }
+      : undefined;
   /**
    * THE IN-PROCESS SCHEDULER (src/scheduler): named periodic jobs, run inside this process so the
    * box needs no cron line. Built only when the deployment registers at least one job: the
    * identity sweep where the PII key is set, the identity check's session sync where the Stripe
-   * block is set (with the session service built above), and the email delivery where the email
-   * system is (handed the one built above). A box with none of them, as the testnet box today,
-   * starts none. Each job's last run is kept in `scheduled_job_runs`, so the count of failures in
-   * a row survives a restart.
+   * block is set (with the session service built above), the email delivery where the email
+   * system is (handed the one built above), and the re-check where its deps are built just above.
+   * A box with none of them, as the testnet box today, starts none. Each job's last run is kept in
+   * `scheduled_job_runs`, so the count of failures in a row survives a restart.
    */
-  const scheduledJobs = buildScheduledJobs(db, cfg, { identitySessions: identityCheck, email });
+  const scheduledJobs = buildScheduledJobs(db, cfg, {
+    identitySessions: identityCheck,
+    email,
+    screening: screeningRecheck,
+  });
   const scheduler =
     scheduledJobs.length > 0
       ? new Scheduler({ runs: new SqliteScheduledJobRunRepository(db) })
@@ -1619,6 +1661,8 @@ async function main() {
     ens,
     worldId,
     identity,
+    // The door checks, the one object built above: `/world-id/me` reads the account's hold off it.
+    screening,
     email,
     // The automatic identity check and its webhook, where the Stripe block is set: the check's
     // record is `identity` above, and the two name one environment (the app's build refuses two).

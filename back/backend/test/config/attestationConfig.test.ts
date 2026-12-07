@@ -7,6 +7,7 @@
  */
 import { expect, test } from "vitest";
 import { assertLegalBodyAttestationConfig, loadConfig, redact } from "../../src/config/env";
+import { SCREENING_PRODUCTION_ENV } from "../helpers/prodEnv";
 
 const BASE = {
   PLATFORM_PRIVATE_KEY: `0x${"1".repeat(64)}`,
@@ -44,6 +45,7 @@ const MAINNET_CHAIN_ID = "8004";
 /** A mainnet deployment that boots: a production provider with the identity and SSN-key floors,
  *  and controller mode. A throw from it names the one thing a test changed. */
 const MAINNET = {
+  ...SCREENING_PRODUCTION_ENV,
   ...BASE,
   ...CONTROLLER_MODE,
   ARC_NETWORK: "mainnet",

@@ -1118,6 +1118,58 @@ describe("syncSession", () => {
     });
   });
 
+  test("a completed check records its screen in the table, with no name", async () => {
+    const s = await started();
+    provider.verify(s.ref);
+    now = T0 + 2 * MINUTE;
+    const recordScreen = vi.fn();
+
+    expect(await syncSession(deps({ recordScreen }), s.sessionId)).toBe("completed");
+    // The account, the verdict and the instant: nothing else, so never the name.
+    expect(recordScreen.mock.calls).toEqual([[{ tenantId: GUARDIAN, verdict: "clear", at: now }]]);
+  });
+
+  test("a record of the screen that fails never fails the check: it completes, and one warning names the session only", async () => {
+    const s = await started();
+    provider.verify(s.ref);
+    now = T0 + 2 * MINUTE;
+    const recordScreen = vi.fn(() => {
+      throw new Error(`database is locked for ${GUARDIAN}`);
+    });
+
+    expect(await syncSession(deps({ recordScreen }), s.sessionId)).toBe("completed");
+    expect(recordScreen).toHaveBeenCalledOnce();
+    expect(latestRow()).toMatchObject({ status: "passed", watchlist: "clear" });
+    expect(opsLines("identity_screen_not_recorded")).toEqual([
+      {
+        opslog: "identity_screen_not_recorded",
+        at: expect.any(String),
+        level: "warn",
+        sessionId: s.sessionId,
+      },
+    ]);
+    // Neither the account nor the error's text.
+    const line = JSON.stringify(opsLines("identity_screen_not_recorded"));
+    expect(line.toLowerCase()).not.toContain(GUARDIAN.toLowerCase().slice(2, 10));
+    expect(line).not.toContain("locked");
+  });
+
+  test("a screen that gave no verdict records nothing", async () => {
+    const s = await started();
+    provider.verify(s.ref);
+    screener.answer = "error";
+    const recordScreen = vi.fn();
+
+    expect(await syncSession(deps({ recordScreen }), s.sessionId)).toBe("screen_pending");
+    expect(recordScreen).not.toHaveBeenCalled();
+    // No screener (a sandbox without the key): the screen is `not_run`, and nothing is recorded.
+    expect(await syncSession(deps({ recordScreen, screener: undefined }), s.sessionId)).toBe(
+      "completed",
+    );
+    expect(latestRow()).toMatchObject({ status: "passed", watchlist: "not_run" });
+    expect(recordScreen).not.toHaveBeenCalled();
+  });
+
   test("a birth date the provider did not serve: the screen runs on the name alone, the row completes, and the session says the birth date was not read", async () => {
     const s = await started();
     provider.verify(s.ref, { dob: null });

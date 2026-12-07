@@ -6,8 +6,9 @@
  * The database is real (in memory), and so is the platform's outflow meter over it. The owner's
  * code and balance, the transfer's estimate, its preparation and its send are fakes each test
  * steers; the order deps' chain port throws on any member, since the seed reads none of it. The door's tests go through the app with a real
- * session. Every name, company and filing number is an invention, and every key is one of anvil's
- * published test accounts.
+ * session. The account's hold is read from a real screenings table, whose screeners throw when
+ * asked: the seed asks none. Every name, company and filing number is an invention, and every key
+ * is one of anvil's published test accounts.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -44,6 +45,9 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
+import { SqliteScreeningRepository } from "../../src/persistence/screeningRepository";
+import type { NameScreener, WalletScreener } from "../../src/screening/screeners";
+import type { ScreeningDeps } from "../../src/screening/wiring";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -869,6 +873,203 @@ describe("the door, POST /legal-body-orders/:id/gas-seed", () => {
     expect(lines.join("\n")).not.toContain("http");
     expect(seedCounts(tenant)).toEqual({ requested: 0, seeded: 0 });
     expect(ownerChain.sendPrepared).not.toHaveBeenCalled();
+  });
+});
+
+// ── The account's hold ──────────────────────────────────────────────────────────────────────
+
+const DAY = 24 * HOUR;
+
+describe("the account's hold", () => {
+  /** Production's checks over the test's database. The seed asks no screener: each throws when
+   *  asked, and counts the call. */
+  let screening: ScreeningDeps & { repo: SqliteScreeningRepository };
+  let askedName: ReturnType<typeof vi.fn<NameScreener["screenName"]>>;
+  let askedWallet: ReturnType<typeof vi.fn<WalletScreener["screenWallet"]>>;
+
+  beforeEach(() => {
+    askedName = vi.fn<NameScreener["screenName"]>(async () => {
+      throw new Error("a name was asked");
+    });
+    askedWallet = vi.fn<WalletScreener["screenWallet"]>(async () => {
+      throw new Error("a wallet was asked");
+    });
+    screening = {
+      repo: new SqliteScreeningRepository(db),
+      names: { provider: "opensanctions", scope: "default/logic-v2/0.8", screenName: askedName },
+      wallets: {
+        provider: "opensanctions",
+        scope: "default/logic-v2/0.8",
+        screenWallet: askedWallet,
+      },
+      environment: "production",
+      enforce: true,
+      recheckMs: { name: 30 * DAY, wallet: DAY },
+      maxAgeMs: { name: 36 * DAY, wallet: 7 * DAY },
+    };
+  });
+
+  /** An undecided hit on the identity's owner, written under `who` by a re-check: `who` is held. */
+  const hold = (who: Address) =>
+    screening.repo.appendScreened({
+      tenantId: who,
+      kind: "wallet",
+      key: owner,
+      moment: "recheck",
+      provider: "opensanctions",
+      providerScope: "default/logic-v2/0.8",
+      result: "hit",
+      matches: [],
+      partial: true,
+      environment: "production",
+      at: Date.now(),
+    });
+
+  /** The operator's decision on the hit `id`. */
+  const decide = (id: number, result: "cleared" | "confirmed") =>
+    screening.repo.appendDecision({
+      decides: id,
+      result,
+      reasonCode: result === "cleared" ? "not_the_listed_party" : "listed_party",
+      reason: "r",
+      operator: "martin",
+      operatorOsUser: "u",
+      at: Date.now(),
+    });
+
+  /** The seed's deps on a production deployment, with these checks. */
+  const production = () => seedDeps({}, { environment: "production", screening });
+
+  const screeningRows = () =>
+    db.prepare("SELECT COUNT(*) AS n FROM screenings").get() as { n: number };
+
+  test("an account on hold is refused 409 request_under_review with nothing read from the chain, nothing recorded and nothing sent; once the hit is cleared the same account is seeded", async () => {
+    const row = deployed(tenant);
+    const hit = hold(tenant);
+    const d = production();
+
+    await refused(() => requestGasSeed(d, tenant, row.legalBodyId), "request_under_review", 409);
+    nothingTouched(d);
+    expect(d.recordOutflow).not.toHaveBeenCalled();
+    expect(seedCounts(tenant)).toEqual({ requested: 0, seeded: 0 });
+
+    // The refusal spent nothing: once the operator clears the hit, the account has its one seed.
+    decide(hit.screeningId, "cleared");
+    expect(await requestGasSeed(d, tenant, row.legalBodyId)).toEqual({
+      status: "sent",
+      txHash: SEED_TX,
+    });
+    expect(seedCounts(tenant)).toEqual({ requested: 1, seeded: 1 });
+    expect(ownerChain.sendPrepared).toHaveBeenCalledTimes(1);
+  });
+
+  test("an account with a confirmed match is refused 403 request_not_served, and nothing is sent", async () => {
+    const row = deployed(tenant);
+    decide(hold(tenant).screeningId, "confirmed");
+    const d = production();
+
+    await refused(() => requestGasSeed(d, tenant, row.legalBodyId), "request_not_served", 403);
+    nothingTouched(d);
+    expect(d.recordOutflow).not.toHaveBeenCalled();
+    expect(seedCounts(tenant)).toEqual({ requested: 0, seeded: 0 });
+  });
+
+  test("a hold raised while the seed's reads are in flight is refused at the record: nothing recorded, nothing sent, no outflow", async () => {
+    const row = deployed(tenant);
+    const raised: number[] = [];
+    ownerChain.readBalance.mockImplementationOnce(async () => {
+      raised.push(hold(tenant).screeningId);
+      return 0n;
+    });
+    const d = production();
+
+    await refused(() => requestGasSeed(d, tenant, row.legalBodyId), "request_under_review", 409);
+    expect(raised).toHaveLength(1);
+    // The reads ran and the transfer was prepared: the hold landed after the first read of it.
+    expect(ownerChain.prepareTransfer).toHaveBeenCalledTimes(1);
+    expect(ownerChain.sendPrepared).not.toHaveBeenCalled();
+    expect(d.recordOutflow).not.toHaveBeenCalled();
+    expect(seedCounts(tenant)).toEqual({ requested: 0, seeded: 0 });
+    expect(outflowRows()).toEqual([]);
+
+    // Nothing was spent there either: cleared, the account is seeded once.
+    for (const id of raised) decide(id, "cleared");
+    expect(await requestGasSeed(d, tenant, row.legalBodyId)).toEqual({
+      status: "sent",
+      txHash: SEED_TX,
+    });
+    expect(seedCounts(tenant)).toEqual({ requested: 1, seeded: 1 });
+  });
+
+  test("another account's hold does not stop this one", async () => {
+    const row = deployed(tenant);
+    hold(other);
+
+    expect(await requestGasSeed(production(), tenant, row.legalBodyId)).toEqual({
+      status: "sent",
+      txHash: SEED_TX,
+    });
+    expect(seedCounts(tenant)).toEqual({ requested: 1, seeded: 1 });
+  });
+
+  test("a production deployment with no checks wired answers 503 request_check_pending, sends nothing, and says so once on the CRITICAL line", async () => {
+    const row = deployed(tenant);
+    const d = seedDeps({}, { environment: "production", screening: undefined });
+    lines.length = 0;
+
+    await refused(() => requestGasSeed(d, tenant, row.legalBodyId), "request_check_pending", 503);
+    nothingTouched(d);
+    expect(seedCounts(tenant)).toEqual({ requested: 0, seeded: 0 });
+    const notWired = opsLines().filter((l) => l.opslog === "screening_not_wired");
+    expect(notWired).toEqual([expect.objectContaining({ severity: "CRITICAL" })]);
+  });
+
+  test("a sandbox that does not enforce reads nothing: an account with a stray hit is seeded as before", async () => {
+    const row = deployed(tenant);
+    hold(tenant);
+    const d = seedDeps({}, { screening: { ...screening, environment: "sandbox", enforce: false } });
+
+    expect(await requestGasSeed(d, tenant, row.legalBodyId)).toEqual({
+      status: "sent",
+      txHash: SEED_TX,
+    });
+    expect(seedCounts(tenant)).toEqual({ requested: 1, seeded: 1 });
+  });
+
+  test("no screener is asked and no row is written by a seed", async () => {
+    const row = deployed(tenant);
+    expect(screeningRows()).toEqual({ n: 0 });
+
+    expect(await requestGasSeed(production(), tenant, row.legalBodyId)).toEqual({
+      status: "sent",
+      txHash: SEED_TX,
+    });
+    expect(askedName).not.toHaveBeenCalled();
+    expect(askedWallet).not.toHaveBeenCalled();
+    expect(screeningRows()).toEqual({ n: 0 });
+  });
+
+  test("the door answers a held account 409 with the code and the sentence, on a sandbox with the test switch on", async () => {
+    const row = deployed(tenant);
+    hold(tenant);
+    const app = makeApp(seedDeps({}, { screening: { ...screening, environment: "sandbox" } }));
+
+    expect(
+      await answerOf(
+        await call(app, "POST", gasSeedPath(row.legalBodyId), await sessionOf(guardian)),
+      ),
+    ).toMatchObject({
+      status: 409,
+      body: {
+        error: {
+          code: "request_under_review",
+          message: LEGAL_BODY_SENTENCES.request_under_review,
+        },
+      },
+    });
+    expect(ownerChain.readCode).not.toHaveBeenCalled();
+    expect(ownerChain.sendPrepared).not.toHaveBeenCalled();
+    expect(seedCounts(tenant)).toEqual({ requested: 0, seeded: 0 });
   });
 });
 

@@ -133,6 +133,54 @@ describe("alertOf: which lines, and which fields leave", () => {
       alertOf("identity_screen_pending_stale", { severity: "CRITICAL", sessionId, hours })?.key;
     expect(k("ab12", 25)).toBe(k("ab12", 26));
     expect(k("ab12", 25)).not.toBe(k("cd34", 25));
+    const stale = (count: number) =>
+      alertOf("screening_stale", { severity: "CRITICAL", count, nameCount: count })?.key;
+    expect(stale(3)).toBe(stale(4));
+  });
+
+  test("the checks' lines: the hit's id, its kind and moment, and the counts leave; never the account or the subject", () => {
+    expect(
+      alertOf("screening_hit", {
+        severity: "CRITICAL",
+        level: "error",
+        screeningId: 12,
+        kind: "company_name",
+        moment: "door",
+        tenantId: "0x00000000000000000000000000000000000000a1",
+        key: "guardian",
+      })?.detail,
+    ).toEqual({ screeningId: 12, kind: "company_name", moment: "door" });
+    expect(
+      alertOf("screening_stale", {
+        severity: "CRITICAL",
+        level: "error",
+        count: 3,
+        nameCount: 1,
+        walletCount: 2,
+        unreadCount: 3,
+        unreadWallets: 1,
+        unreadNames: 1,
+        unreadAccounts: 1,
+      })?.detail,
+    ).toEqual({
+      count: 3,
+      nameCount: 1,
+      walletCount: 2,
+      unreadCount: 3,
+      unreadWallets: 1,
+      unreadAccounts: 1,
+    });
+  });
+
+  test("the day's count at the doors: its moment and its count leave", () => {
+    expect(
+      alertOf("screening_door_count_reached", {
+        severity: "CRITICAL",
+        level: "error",
+        moment: "door",
+        count: 50,
+      })?.detail,
+    ).toEqual({ moment: "door", count: 50 });
   });
 
   test("the pot's off line (potOffer.ts): CRITICAL, one alert per code, the count leaving but not shaping the key; its warn form makes no alert", () => {
@@ -366,6 +414,29 @@ describe("the audit's round", () => {
     await alerts.idle();
     expect(posts).toHaveLength(3);
     for (const p of posts) expect(JSON.stringify(p.body)).not.toMatch(/co_A|co_B|ent:1|p1/);
+  });
+
+  test("two screening_hit lines with different screening ids within the hour both post", async () => {
+    const hit = (screeningId: number) => ({
+      severity: "CRITICAL",
+      level: "error",
+      screeningId,
+      kind: "wallet",
+      moment: "recheck",
+    });
+    expect(alertOf("screening_hit", hit(1))?.key).not.toBe(alertOf("screening_hit", hit(2))?.key);
+    const alerts = build();
+    alerts.tap("screening_hit", hit(1));
+    clock.now += 10 * MINUTE;
+    alerts.tap("screening_hit", hit(2));
+    clock.now += 10 * MINUTE;
+    // The same hit said again inside the hour is held back, as every key is.
+    alerts.tap("screening_hit", hit(2));
+    await alerts.idle();
+    expect(posts.map((p) => p.body.detail)).toEqual([
+      { screeningId: 1, kind: "wallet", moment: "recheck" },
+      { screeningId: 2, kind: "wallet", moment: "recheck" },
+    ]);
   });
 
   test("a Guardian's report from a notice's link leaves with its kind and state; the legal body's public id shapes the key and stays in the journal", async () => {
