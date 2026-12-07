@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
+import type { AccessDeps } from "../access/access";
 import type { DoolaEnvironment } from "../adapters/doola/types";
 import type { AuthVars } from "../auth/middleware";
 import { requireAuth } from "../auth/middleware";
@@ -398,16 +399,13 @@ export interface ApiDeps extends EntityViewDeps {
    */
   stripeIdentity?: StripeIdentityWebhookDeps;
   /**
-   * The beta's invite codes (trust-and-access PR 2b), with `required`, the BETA_INVITES_REQUIRED
-   * switch. Not wired yet: PR 2b adds the repository and wires the object. Absent, a production
-   * deployment never offers the formed door (`/config.legalBodies.formedDoor` reads `hidden`), so
-   * the door cannot open on mainnet without invite codes.
-   *
-   * ⚠ `required: true` here checks no invite. Never pass it outside tests until PR 2b wires the
-   * repository and `assertInvited`; passing it on production would advertise the formed door as
-   * offered to anyone who passes World, identity and the texts.
+   * The access list (`src/access/access.ts`), with `required`, the ACCESS_LIST_REQUIRED switch:
+   * built once by the composition root and handed, as this same object, to every mounted door that
+   * holds its gate (`assertAccessWired` refuses to build the app otherwise). Where it is not
+   * required or absent, a production deployment never offers the formed door
+   * (`/config.legalBodies.formedDoor` reads `hidden`), as the create door refuses it.
    */
-  invites?: { required: boolean };
+  access?: AccessDeps;
   /** AgentBook (design 2026-08-25 v3). Present wherever the World Chain READ config is, which is
    *  everywhere — reading "is this agent human-backed?" needs nothing but an RPC URL. Its
    *  `registrar` is the optional WRITE half, present iff `canRegisterAgentBook(cfg)`; that
@@ -532,7 +530,7 @@ export type LegalBodyConfig =
 export type FormedDoor = "offered" | "cap_reached" | "hidden";
 
 /** What the formed door's answer reads off the deps. */
-type FormedDoorDeps = Pick<ApiDeps, "formation" | "identity" | "invites">;
+type FormedDoorDeps = Pick<ApiDeps, "formation" | "identity" | "access">;
 
 /**
  * Whether the formed door is offered on a deployment of this legal-body environment.
@@ -543,8 +541,8 @@ type FormedDoorDeps = Pick<ApiDeps, "formation" | "identity" | "invites">;
  * on a box without World every create answers 503. It reads the World deps the create door is
  * given (`formation.companyDeps.world`), so the two cannot disagree. Under production it is offered
  * only when every gate holds: doola pinned to production, a deployment that charges, both texts
- * of the pair the order doors serve (`texts`) approved, the guardian identity record wired, invite
- * codes required, and the formed legal-body companies below the total cap (World is a boot
+ * of the pair the order doors serve (`texts`) approved, the guardian identity record wired, the
+ * access list required, and the formed legal-body companies below the total cap (World is a boot
  * invariant of production formation).
  * It reads `cap_reached` when the cap is the only gate that fails, and `hidden` otherwise. The
  * cap is `formedCapReached` over the create door's own deps (`companyDeps.companies` and
@@ -566,7 +564,7 @@ function formedDoorOf(
     texts.agreement.text.status === "approved" &&
     texts.declaration.status === "approved" &&
     deps.identity !== undefined &&
-    deps.invites?.required === true;
+    deps.access?.required === true;
   if (!gated) return "hidden";
   const create = formation.companyDeps;
   return formedCapReached(create.companies, create.maxTotal, door) ? "cap_reached" : "offered";
@@ -611,8 +609,29 @@ export function legalBodyConfigOf(
   };
 }
 
+/** Where the access list is on, every mounted door that holds its gate was built with that same
+ *  list: throws otherwise, naming the door, so a wiring slip cannot leave a door open. */
+function assertAccessWired(
+  deps: Pick<ApiDeps, "access" | "customerCompanies" | "legalBodyOrders" | "formation">,
+): void {
+  if (deps.access?.required !== true) return;
+  // Each door that holds the gate, by name, with the list it was built with; an absent door is
+  // not mounted and asks nothing.
+  const doors: [name: string, door: { access?: AccessDeps } | undefined][] = [
+    ["customerCompanies", deps.customerCompanies],
+    ["legalBodyOrders", deps.legalBodyOrders],
+    ["formation.companyDeps", deps.formation?.companyDeps],
+  ];
+  for (const [name, door] of doors)
+    if (door !== undefined && door.access !== deps.access)
+      throw new Error(
+        `access list: the list is required, and the door ${name} was built without it`,
+      );
+}
+
 /** Build the wizard REST API app: CORS + error envelope + /healthz. Routes mounted by later tasks. */
 export function buildApiApp(deps: ApiDeps) {
+  assertAccessWired(deps);
   const app = new Hono<{ Variables: AuthVars }>();
   app.use(
     "*",

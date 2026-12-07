@@ -2,6 +2,7 @@ import "dotenv/config";
 import { serve } from "@hono/node-server";
 import { getAddress, parseEther } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import { accessDepsOf } from "../access/access";
 import { ArcAdapter } from "../adapters/arc/arcAdapter";
 import {
   CONTROLLER_GRANTED_SELECTORS,
@@ -102,6 +103,7 @@ import { buildOutflowMeter } from "../payments/outflowMeter";
 import { buildPocketFunding } from "../payments/pocketFunding";
 import { buildSellerTrust } from "../payments/sellerTrust";
 import { buildReadExposure } from "../payments/standingExposure";
+import { SqliteAccessListRepository } from "../persistence/accessListRepository";
 import { SqliteAgentBookRepository } from "../persistence/agentBookRepository";
 import { SqliteAgentRunStore } from "../persistence/agentRunStore";
 import { SqliteApiKeyStore } from "../persistence/apiKeyStore";
@@ -564,6 +566,12 @@ async function main() {
     console.warn(
       `⚠ Identity attestation step-up ENABLED (action ${worldId.cfg.attestAction}, min age ${worldId.attestMinAge})`,
     );
+  // The access list, built once and handed, as this one object, to every door that holds its gate
+  // (the declared company, the order, the formed company and its party) and to the app, which
+  // refuses to build if a mounted door holds another: where it is required (ACCESS_LIST_REQUIRED,
+  // on for mainnet unless set), only an account on the list starts anything.
+  const access = accessDepsOf(cfg.accessList.required, new SqliteAccessListRepository(db));
+  opsLog("access_list_configured", { required: access.required });
   // The guardian identity record: World ID proves one real person; the identity check says who.
   // Built wherever the PII key is set, since the names of record are encrypted under it. A box
   // whose doola block is in sandbox may hold the key only with the Stripe Identity block
@@ -729,8 +737,10 @@ async function main() {
         world: worldId,
         // The formed door's gates (`createCompany` step 0): the guardian identity record built
         // above, and the network's environment, which with doola's pin decides the door's own
-        // (`formedDoorEnvironment`). No `invites` until PR 2b: a production formed door refuses.
+        // (`formedDoorEnvironment`). The access list built above is its first gate and the party
+        // intake's; where it is not required, a production formed door refuses.
         identity,
+        access,
         legalBodyEnvironment: legalBodyEnvironment(cfg),
         // The formed door's draft gate reads the agreement of the pair the order doors serve.
         legalTexts,
@@ -855,6 +865,8 @@ async function main() {
           // The door checks built above: the order gates on the wallet and the name it prints; the
           // two adoption doors read the account's hold, where the grant needs the steps.
           screening,
+          // The access list built above: the order's first gate.
+          access,
         }
       : undefined;
 
@@ -1022,6 +1034,8 @@ async function main() {
           // The door checks built above: the statement and the create gate on the wallet and the
           // declared name.
           screening,
+          // The access list built above: the statement's and the create's first gate.
+          access,
         }
       : undefined;
 
@@ -1662,6 +1676,9 @@ async function main() {
     ens,
     worldId,
     identity,
+    // The access list, the one object built above and handed to the doors: the app refuses to
+    // build where it is required and a mounted door holds another.
+    access,
     // The door checks, the one object built above: `/world-id/me` reads the account's hold off it.
     screening,
     email,
