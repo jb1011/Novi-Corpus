@@ -12,7 +12,8 @@ import { LegalBodyInputError, checksummed, requireAddress, requireSeconds } from
  * the previous address, told too until seven days after the change. A further change inside those
  * seven days keeps the oldest previous address and moves its time to seven days after that change:
  * so whoever changes the address first still cannot keep the earlier address from hearing of a
- * grant. The address is the Guardian's own entry; nothing here confirms it.
+ * grant. The address replaced by that further change is then no longer told. The address is the
+ * Guardian's own entry; nothing here confirms it.
  *
  * The previous address is kept for those seven days only: once they are over, the legal-body
  * sweeper's hourly housekeeping clears it (`clearExpiredPrevious`), keeping the address, its

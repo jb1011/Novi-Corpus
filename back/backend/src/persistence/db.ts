@@ -1469,8 +1469,8 @@ const EMAIL_DELIVERY_ORPHANS_DDL = `
  * THE GUARDIAN'S RECORDED EMAIL ADDRESS (see `guardianEmailRepository.ts`): one address per
  * Guardian, the Guardian being the tenant's wallet in lower case, recorded by the Guardian before
  * a grant is served for signature. The notice of a grant goes to it; when it replaced another
- * address, that previous address is told too until `previous_until`, so a change cannot silence
- * the notice. Times are unix SECONDS.
+ * address, that previous address is told too until `previous_until`, so one change cannot
+ * silence the notice. Times are unix SECONDS.
  *
  * The version is 1 at the first recording and moves by one at each change, never back: the key of
  * a notice carries it, and the outbox writes once per key, so a version used again could silence
@@ -2410,8 +2410,8 @@ export function applyScreeningNamesSchema(
 /**
  * THE LINKS OF THE GUARDIAN'S NOTICES (see `grantNoticeLinkRepository.ts`): one row per link an
  * email to the Guardian carries. The notice sent before a grant is served for the Guardian
- * Wallet's signature carries a link of kind `signature`, which can cancel the request while its
- * legal body is not created; the email on a narrowing or a revocation carries one of kind
+ * Wallet's signature carries a link of kind `signature`, which can cancel the request until the
+ * creation of its legal body starts; the email on a narrowing or a revocation carries one of kind
  * `narrowed` or `revoked`, which can only report. Each row names the legal body and the grant the
  * notice is about (`grant_version`: the version asked for, or the version the change was made
  * from), when the link was made and when it stops working (30 days later), and when it cancelled

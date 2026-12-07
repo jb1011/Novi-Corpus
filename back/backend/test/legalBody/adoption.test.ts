@@ -1447,7 +1447,7 @@ describe("the notice before a grant is served for signature", () => {
   test("a test deployment whose checks do not enforce reads no hold: the message door queues the notice and serves at once; one whose checks enforce refuses as production does", async () => {
     record();
     holdUnderReview();
-    // No checks wired, as on the testnet box, and checks wired with the switch off: both serve.
+    // No checks wired, and checks wired with the switch off (as on the testnet box): both serve.
     const unwired = charterDraft();
     expect(adoptionMessage(sandbox(), guardian.address, unwired.legalBodyId).issuedAt).toBe(
       String(seconds()),

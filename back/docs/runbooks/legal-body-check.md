@@ -531,6 +531,11 @@ Guardian's own, and no line, holds an address.
 where the notice is required and the order's agreement takes a grant, after the grant's end is checked and before
 the message is built or the signature read, in this order:
 
+Where the grant needs the steps and the door checks enforce (production, or a test deployment with
+`SCREENING_ON_SANDBOX`), the account's hold is read first, whatever the notice's mode: an undecided match is 409
+`request_under_review`, a confirmed one 403 `request_not_served`, and nothing is queued (screening runbook, section
+2).
+
 1. No recorded address: 409 `guardian_email_missing`.
 2. The notice, queued here if it is not yet: once per order and per version of the address, under the key
    `grant_signature_notice:<publicId>:<version>`, and `...:<version>:previous` for the replaced address inside its

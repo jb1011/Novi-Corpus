@@ -32,10 +32,10 @@ Novi Corpus cannot change, close or empty a legal body on its own.
 
 A grant is what you declare your agent may do. Before your wallet is asked to sign one, Novi Corpus emails you.
 
-- **Your address.** You record it yourself, signed in, before you sign. If Novi Corpus formed your company, the address you gave then is offered; it is used once you confirm it. No code checks it: keep it right.
+- **Your address.** You record it yourself, signed in, before you sign. If Novi Corpus formed your company, the address you gave then is offered; it is used once you confirm it. Novi Corpus sends no code to confirm it: keep it right.
 - **The notice.** It says a grant was asked for with your wallet, what it allows, and that nothing is in force yet but can be within minutes. Your wallet is asked to sign only once the notice is sent.
 - **A new address.** The address it replaces is told too, for seven days. Change it on a Monday: a grant asked for that Wednesday is told to both. So one change of address does not cut off the address you had. If it is changed again within those seven days, the address that stays told is the one from before the first change.
-- **The link.** It works for 30 days. Until the legal body is created, it can cancel the request. After that, only your wallet's signature can revoke the grant: the page shows how, and lets you tell Novi Corpus if you cannot sign. Anyone with the link can cancel, so do not forward the email.
+- **The link.** It works for 30 days. Until the creation of the legal body starts, it can cancel the request. After that, only your wallet's signature can revoke the grant: the page shows how, and lets you tell Novi Corpus if you cannot sign. Anyone with the link can cancel, so do not forward the email.
 - **Later changes.** Novi Corpus also emails you when your wallet narrows or revokes a grant, with a link to tell Novi Corpus if it was not you. When a pot was noted, it says what to do about the pot's allowance.
 
 ## Keep the wallet safe

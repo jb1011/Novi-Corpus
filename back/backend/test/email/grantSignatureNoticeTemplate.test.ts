@@ -61,7 +61,7 @@ If this was not you, open this page now:
 https://www.example.com/legal-body/notice#t=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE
 If the link does not open, copy this link into your browser.
 
-The page shows where the request stands. While the legal body is not created, the page cancels the request. Once the legal body is created, only the Guardian Wallet's signature can revoke the grant: the page shows how, and lets you tell Novi Corpus if you cannot sign.
+The page shows where the request stands. Until the creation of the legal body starts, the page lets you cancel the request. Once the legal body is created, only the Guardian Wallet's signature can revoke the grant: the page shows how, and lets you tell Novi Corpus if you cannot sign.
 
 The link works for 30 days. Anyone who holds it can cancel the request, so do not forward this email.
 
@@ -84,7 +84,7 @@ const EXPECTED_HTML = `<!DOCTYPE html>
 <pre style="font-family: Arial, Helvetica, sans-serif; white-space: pre-wrap;">${SCHEDULE_A_OF_A_HTML}</pre>
 <p>If this was you, you have nothing to do here.</p>
 <p>If this was not you, open this page now:<br><a href="https://www.example.com/legal-body/notice#t=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE">https://www.example.com/legal-body/notice#t=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE</a><br>If the link does not open, copy this link into your browser.</p>
-<p>The page shows where the request stands. While the legal body is not created, the page cancels the request. Once the legal body is created, only the Guardian Wallet&#39;s signature can revoke the grant: the page shows how, and lets you tell Novi Corpus if you cannot sign.</p>
+<p>The page shows where the request stands. Until the creation of the legal body starts, the page lets you cancel the request. Once the legal body is created, only the Guardian Wallet&#39;s signature can revoke the grant: the page shows how, and lets you tell Novi Corpus if you cannot sign.</p>
 <p>The link works for 30 days. Anyone who holds it can cancel the request, so do not forward this email.</p>
 <p>Novi Corpus sends this notice each time a grant is asked for with your Guardian Wallet. It is not a marketing email and has no unsubscribe link.</p>
 <p style="color: #666666; font-size: 12px;">1 Example Street, Suite 100, Dover, DE 19901, USA</p>

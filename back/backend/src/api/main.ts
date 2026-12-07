@@ -852,7 +852,8 @@ async function main() {
           tenantBucket: bucketsByKey(5, 1 / 10),
           identityBucket: bucketsByKey(3, 1 / 20),
           transaction: <T>(fn: () => T) => legalBodies.transaction(fn),
-          // The door checks built above: the order gates on the wallet and the name it prints.
+          // The door checks built above: the order gates on the wallet and the name it prints; the
+          // two adoption doors read the account's hold, where the grant needs the steps.
           screening,
         }
       : undefined;

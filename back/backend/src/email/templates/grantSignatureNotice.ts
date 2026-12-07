@@ -36,7 +36,7 @@ const IF_YOU = "If this was you, you have nothing to do here.";
 const IF_NOT_YOU = "If this was not you, open this page now:";
 const COPY_LINK = "If the link does not open, copy this link into your browser.";
 const THE_PAGE =
-  "The page shows where the request stands. While the legal body is not created, the page cancels the request. Once the legal body is created, only the Guardian Wallet's signature can revoke the grant: the page shows how, and lets you tell Novi Corpus if you cannot sign.";
+  "The page shows where the request stands. Until the creation of the legal body starts, the page lets you cancel the request. Once the legal body is created, only the Guardian Wallet's signature can revoke the grant: the page shows how, and lets you tell Novi Corpus if you cannot sign.";
 const HOW_LONG =
   "The link works for 30 days. Anyone who holds it can cancel the request, so do not forward this email.";
 const EACH_TIME =

@@ -23,7 +23,8 @@ import { refusal } from "./sentences";
  * Wherever the order's grant needs the steps, both doors first read the account's hold of the door
  * checks (`assertScreeningClear` with no subject): an account with a match an operator has not
  * decided is 409 `request_under_review`, one with a confirmed match 403 `request_not_served`, and
- * nothing is queued. A deployment whose checks do not enforce reads no hold.
+ * nothing is queued. A test deployment whose checks do not enforce reads no hold; a production
+ * deployment with no checks wired answers 503 `request_check_pending`, as every gated door does.
  *
  * Where the notice is required (a production deployment, or a test deployment with
  * LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX) and the order's grant needs it (`grantNeedsSafety`), both
@@ -162,7 +163,9 @@ export interface GrantSafetyView {
     delivery: DeliveryState | null;
   };
   /** Whether the adoption message would be served now, as far as the steps go: true too for a
-   *  draft already adopted, which the message door serves with no new notice. */
+   *  draft already adopted, which the message door serves with no new notice. The account's hold
+   *  of the door checks is not read here: the website reads it from `GET /world-id/me`
+   *  (`review.state`). */
   ready: boolean;
 }
 

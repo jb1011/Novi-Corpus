@@ -85,9 +85,11 @@ import { assertRealHuman } from "./worldId";
  *    signed adoption, once: 200 with `{ adoptedAt }`. An order already adopted answers the stored
  *    time before any signature is checked, whatever is posted, as does one since reserved,
  *    deployed or linked. Both link doors refuse 409 `agreement_not_adopted` until it is stored.
- *    Where the notice is required, both adoption doors answer 409 `guardian_email_missing` until an
- *    address is recorded, 409 `grant_notice_pending` with `Retry-After: 5` until the provider took
- *    the notice, and 409 `grant_notice_failed` when it failed for good;
+ *    Where the grant needs the steps, both adoption doors first answer the account's hold of the
+ *    door checks (409 `request_under_review`, 403 `request_not_served`); where the notice is
+ *    required, they answer 409 `guardian_email_missing` until an address is recorded, 409
+ *    `grant_notice_pending` with `Retry-After: 5` until the provider took the notice, and 409
+ *    `grant_notice_failed` when it failed for good;
  *  - `GET /legal-body-orders/:id/grant-safety` reads the steps before the draft's grant is served
  *    for signature, as they stand: `{ needed, presence, notice, ready }` (`grantSafetyView`). It
  *    writes nothing, never names the address, and takes no token;

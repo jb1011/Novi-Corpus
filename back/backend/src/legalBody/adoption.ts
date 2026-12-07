@@ -385,12 +385,14 @@ function adoptableDraft(
  * clock: a real human (never a waiver), then the shared rule (`adoptableDraft`), then the grant's
  * end: from the first second of its last day on, now is a 409 `grant_ends_too_soon`
  * (`assertGrantOutlasts`), then the steps before a grant is served for signature
- * (`assertGrantSafety`): where the notice is required, it is served only once the notice to the
- * Guardian's recorded email address was sent. A draft already adopted (its stored adoption over its
- * own frozen agreement) skips those steps: its grant was signed once the notice was sent, and a new
- * notice, after a change of address, would tell of a grant already signed. It takes no token, as
- * the agreement's read takes none, and writes nothing but the notice, which it queues when the
- * order's grant needs one and it is not queued yet.
+ * (`assertGrantSafety`): where the grant needs them, the account's hold of the door checks first
+ * (409 `request_under_review`, 403 `request_not_served`, nothing queued); then, where the notice is
+ * required, it is served only once the notice to the Guardian's recorded email address was sent. A
+ * draft already adopted (its stored adoption over its own frozen agreement) skips those steps: its
+ * grant was signed once the notice was sent, and a new notice, after a change of address, would
+ * tell of a grant already signed. It takes no token, as the agreement's read takes none, and writes
+ * nothing but the notice, which it queues when the order's grant needs one and it is not queued
+ * yet.
  */
 export function adoptionMessage(
   deps: LegalBodyOrderDeps,
@@ -445,15 +447,17 @@ function storedAdoption(deps: LegalBodyOrderDeps, row: LegalBodyRecord): number 
  *  - any other order passes the draft rule (`assertOpenDraft`, each refusal as before), and an
  *    open draft already adopted answers its stored adoption;
  * neither checks the signature or writes anything, so a re-post after the window, or with another
- * signature, or once the grant's last day has begun, answers the stored time. Else the grant's
- * end: from the first second of its last day on, now is a 409 `grant_ends_too_soon`
+ * signature, or once the grant's last day has begun, answers the stored time. Else the grant's end:
+ * from the first second of its last day on, now is a 409 `grant_ends_too_soon`
  * (`assertGrantOutlasts`), then the steps before a grant is served for signature
- * (`assertGrantSafety`, which queues the notice where it is required and not queued yet), both
- * before the signature is read. Then `verifyAdoption`, on this deployment's chain and factory and
- * within its `adoptionMaxAgeSeconds`, and, where the notice was required, no earlier than the
- * second it was sent; then, under the order's lock and in one transaction, the order read again
- * (one abandoned since is 409 `order_closed`) and `recordAdoption`, which keeps a first adoption
- * stored in between and writes the note of the notice beside a new one.
+ * (`assertGrantSafety`, which first reads the account's hold of the door checks where the grant
+ * needs the steps, 409 `request_under_review` or 403 `request_not_served`, then queues the notice
+ * where it is required and not queued yet), both before the signature is read. Then
+ * `verifyAdoption`, on this deployment's chain and factory and within its `adoptionMaxAgeSeconds`,
+ * and, where the notice was required, no earlier than the second it was sent; then, under the
+ * order's lock and in one transaction, the order read again (one abandoned since is 409
+ * `order_closed`) and `recordAdoption`, which keeps a first adoption stored in between and writes
+ * the note of the notice beside a new one.
  */
 export async function adoptAgreement(
   deps: LegalBodyOrderDeps,

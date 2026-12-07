@@ -97,7 +97,7 @@ describe("the words, character for character", () => {
         "A grant of authority to an agent was asked for with your Guardian Wallet, for {company}. Nothing is in force. If this was not you, cancel the request.",
       cancel: "Cancel this request",
       cancelled:
-        "The request is cancelled. Nothing was created. If this was not you, your Guardian Wallet's key may be in someone else's hands: move what the wallet holds, and tell Novi Corpus.",
+        "The request is cancelled. Nothing was created. If the request was not yours, your Guardian Wallet's key may be in someone else's hands: move what the wallet holds, and tell Novi Corpus.",
       tell: "Tell Novi Corpus",
       creating: "The legal body is being created right now. Open this page again in a minute.",
       created:
@@ -111,7 +111,7 @@ describe("the words, character for character", () => {
         "This grant was narrowed with your Guardian Wallet's signature on {time}. If this was not you, tell Novi Corpus.",
       revoked:
         "This grant was revoked with your Guardian Wallet's signature on {time}. If this was not you, tell Novi Corpus.",
-      reported: "Novi Corpus has been told and will write to the address this email was sent to.",
+      reported: "Novi Corpus has been told and will write to you.",
       notFound: "This link is not valid, or it is more than 30 days old.",
       signIn: "Sign in to see your legal bodies.",
     });
@@ -128,7 +128,7 @@ describe("each state, rendered: its words and only its buttons", () => {
     [
       "cancelled",
       [
-        "The request is cancelled. Nothing was created. If this was not you, your Guardian Wallet's key may be in someone else's hands: move what the wallet holds, and tell Novi Corpus.",
+        "The request is cancelled. Nothing was created. If the request was not yours, your Guardian Wallet's key may be in someone else's hands: move what the wallet holds, and tell Novi Corpus.",
       ],
       ["Tell Novi Corpus"],
       false,
@@ -200,7 +200,7 @@ describe("each state, rendered: its words and only its buttons", () => {
 
   test("after a report: its sentence follows the state's words, and no button tells Novi Corpus again", () => {
     const reported = { reportedAt: 1_796_000_200, can: { cancel: false, report: false } };
-    const told = "Novi Corpus has been told and will write to the address this email was sent to.";
+    const told = "Novi Corpus has been told and will write to you.";
     const cancelled = render(read(view("cancelled", reported)));
     expect(paragraphs(cancelled)).toEqual([LEGAL_BODY_COPY.grantNotice.cancelled, told]);
     expect(controls(cancelled)).toEqual([]);
