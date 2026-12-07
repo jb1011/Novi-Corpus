@@ -1579,6 +1579,111 @@ const IDENTITY_SESSIONS_DDL = `
 `;
 
 /**
+ * WHERE THE GUARDIAN LIVES (see `residenceRepository.ts` and `identity/residence.ts`): one row for
+ * each answer the Guardian gives to where they live, a repeat of the same place included, and one
+ * row for each operator's decision on a held answer. Beside the identity record, in its database.
+ *
+ * A declaration ties a wallet (in lower case) to a country and, for the United States, a state; no
+ * personal name is in it. `served` is what the scope of the build that took it said of the place,
+ * so what the Guardian was answered; the gate reads the scope of the running build, never the
+ * flag. `nullifier` is the one of the tenant's World row when the Guardian declared, and a row
+ * counts only while it is the current World row's. `notice_version` is the notice the screen
+ * showed with the question, and `wording_version` the words the Guardian confirmed. Times are unix
+ * MILLISECONDS, as the identity rows' are.
+ *
+ * A decision names the tenant's latest declaration when the operator decided (the command's
+ * `--expect-latest`), so whether it is newer than an answer is read from the ids, never from a
+ * clock. Its reason holds ids and facts, never a person's data.
+ *
+ * Both tables are append-only, because a record an operator relies on must keep what was said and
+ * decided, by whom and when. The four triggers of each are those of `company_checks`: no UPDATE, no
+ * DELETE, no INSERT over an existing id, and an id written out by hand is at most the next one.
+ * The no-replace guard relies on `CHECK (… > 0)` for the reason given there; the id is the rowid,
+ * and no other index is unique.
+ */
+const GUARDIAN_RESIDENCE_DDL = `
+  CREATE TABLE IF NOT EXISTS guardian_residence_declarations (
+    declaration_id  INTEGER PRIMARY KEY AUTOINCREMENT CHECK (declaration_id > 0),
+    tenant_id       TEXT NOT NULL,                 -- the Guardian Wallet, lower case
+    nullifier       TEXT,                          -- of the tenant's World row for the guardian action, at that moment
+    country         TEXT NOT NULL CHECK (length(country) = 3 AND country = upper(country)),   -- ISO 3166-1 alpha-3
+    region          TEXT CHECK (region IS NULL OR (length(region) = 2 AND region = upper(region))),
+    served          INTEGER NOT NULL CHECK (served IN (0, 1)),   -- by the scope of the build that took it
+    wording_version TEXT NOT NULL CHECK (length(wording_version) BETWEEN 1 AND 100),
+    notice_version  TEXT CHECK (notice_version IS NULL OR length(notice_version) BETWEEN 1 AND 100),
+    environment     TEXT NOT NULL CHECK (environment IN ('sandbox', 'production')),
+    declared_at     INTEGER NOT NULL,              -- unix MILLISECONDS, as the identity rows
+    created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK ((country = 'USA') = (region IS NOT NULL))
+  );
+  CREATE INDEX IF NOT EXISTS idx_guardian_residence_tenant
+    ON guardian_residence_declarations(tenant_id, declaration_id);
+
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_declarations_no_update
+  BEFORE UPDATE ON guardian_residence_declarations
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_declarations is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_declarations_no_delete
+  BEFORE DELETE ON guardian_residence_declarations
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_declarations is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_declarations_no_replace
+  BEFORE INSERT ON guardian_residence_declarations FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM guardian_residence_declarations
+                WHERE declaration_id = NEW.declaration_id)
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_declarations is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_declarations_next_id
+  BEFORE INSERT ON guardian_residence_declarations FOR EACH ROW
+  WHEN NEW.declaration_id >
+    (SELECT IFNULL(MAX(declaration_id), 0) FROM guardian_residence_declarations) + 1
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_declarations: ids are assigned in order');
+  END;
+
+  CREATE TABLE IF NOT EXISTS guardian_residence_decisions (
+    decision_id      INTEGER PRIMARY KEY AUTOINCREMENT CHECK (decision_id > 0),
+    tenant_id        TEXT NOT NULL,
+    declaration_id   INTEGER NOT NULL,              -- the tenant's latest declaration when the operator decided (--expect-latest)
+    decision         TEXT NOT NULL CHECK (decision IN ('accepted', 'refused')),
+    reason           TEXT NOT NULL CHECK (length(reason) BETWEEN 1 AND 500),
+    operator         TEXT NOT NULL,
+    operator_os_user TEXT,
+    decided_at       INTEGER NOT NULL,              -- unix MILLISECONDS
+    created_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE INDEX IF NOT EXISTS idx_guardian_residence_decisions_tenant
+    ON guardian_residence_decisions(tenant_id, decision_id);
+
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_decisions_no_update
+  BEFORE UPDATE ON guardian_residence_decisions
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_decisions is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_decisions_no_delete
+  BEFORE DELETE ON guardian_residence_decisions
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_decisions is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_decisions_no_replace
+  BEFORE INSERT ON guardian_residence_decisions FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM guardian_residence_decisions WHERE decision_id = NEW.decision_id)
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_decisions is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_decisions_next_id
+  BEFORE INSERT ON guardian_residence_decisions FOR EACH ROW
+  WHEN NEW.decision_id >
+    (SELECT IFNULL(MAX(decision_id), 0) FROM guardian_residence_decisions) + 1
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_decisions: ids are assigned in order');
+  END;
+`;
+
+/**
  * An agentId in the one spelling `legal_bodies` stores it (whose CHECK writes the same rule
  * inline): TEXT with no hidden bytes, decimal digits only, no leading zero except '0' itself, at
  * most 78 digits (the width of a uint256).
@@ -2887,6 +2992,8 @@ export function migrate(db: Database.Database): void {
     ${IDENTITY_CHECK_EVENTS_DDL}
     -- The provider sessions of the automatic identity check.
     ${IDENTITY_SESSIONS_DDL}
+    -- The Guardian's declarations of where they live, and the operator's decisions on a held one.
+    ${GUARDIAN_RESIDENCE_DDL}
     -- The in-process scheduler's last run of each job.
     ${SCHEDULED_JOB_RUNS_DDL}
     -- Every email the product sends, until the delivery job has sent it.

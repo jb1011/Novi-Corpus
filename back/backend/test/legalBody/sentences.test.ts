@@ -52,6 +52,7 @@ const ANSWERING_MODULES = [
   "api/routes/legalBodyNotices.ts",
   "mcp/server.ts",
   "screening/screen.ts",
+  "identity/residence.ts",
 ];
 
 /** Every member of `LinkRefusalCode`: a member missing here, or a key that is not one, does not
@@ -155,6 +156,9 @@ const NAMED_CODES = [
   "grant_notice_failed",
   "notice_not_found",
   "notice_cannot_cancel",
+  "residence_not_served",
+  "residence_under_review",
+  "residence_not_declared",
 ];
 
 const CODE = "([a-z][a-z0-9_]*)";
@@ -256,13 +260,15 @@ describe("what the sentences say", () => {
       .sort();
     // Each of these is answered only before any write, or by a pass that moved no state: the
     // checks' three answers come before every write of their door (the link's, before the
-    // reserve), two from the gate and the day's count before anything is asked.
+    // reserve), two from the gate and the day's count before anything is asked; the hold on where
+    // the Guardian lives is answered by its gate, which writes nothing, before its door writes.
     expect(sayNothingChanged).toEqual([
       "chain_unavailable",
       "order_closed",
       "request_check_pending",
       "request_too_many",
       "request_under_review",
+      "residence_under_review",
     ]);
     // A refusal of the link can follow the reserve, with the order lapsed; so can an error the
     // door did not choose.
@@ -422,6 +428,23 @@ describe("what the sentences say", () => {
       expect(LEGAL_BODY_SENTENCES[code], code).not.toMatch(
         /manager|enforced|guarantee|our agents|\bLLC\b|\u2014/i,
       );
+  });
+
+  test("the sentences of where the Guardian lives: the words of the plan, and one refusal that names no place", () => {
+    expect(LEGAL_BODY_SENTENCES.residence_not_served).toBe(
+      "We do not offer this service where you live during the beta.",
+    );
+    expect(LEGAL_BODY_SENTENCES.residence_under_review).toBe(
+      "We are checking by hand what you told us about where you live, which can take up to two working days. Nothing was changed.",
+    );
+    expect(LEGAL_BODY_SENTENCES.residence_not_declared).toBe(
+      "Tell us where you live before this step. It is asked once, with the identity check.",
+    );
+    // The same at every door: no country, no state, no law.
+    expect(LEGAL_BODY_SENTENCES.residence_not_served).not.toMatch(
+      /united|kingdom|america|carolina|britain|\blaw|legal|regulat|sanction|\u2014/i,
+    );
+    expect(LEGAL_BODY_SENTENCES.residence_not_served).not.toMatch(/\b(?:US|UK|USA|GBR|NC)\b/);
   });
 
   test("a sentence that can be followed by order_lapsed sends nobody back to the order it ends", () => {

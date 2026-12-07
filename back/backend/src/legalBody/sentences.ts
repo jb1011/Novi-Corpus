@@ -289,6 +289,17 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // count (`DOOR_ASKS_PER_ACCOUNT_PER_DAY`), before anything is asked.
   request_too_many:
     "You have sent as many new names and wallet addresses in the last 24 hours as you may, and nothing was changed: try again later.",
+  // The gate on where the Guardian lives (`identity/residence.ts`), at the identity check's start
+  // and at the doors that create a company or an order, which writes nothing: a current
+  // declaration of a place the beta does not serve, or a served one an operator refused. The same
+  // at every door; it names no place.
+  residence_not_served: "We do not offer this service where you live during the beta.",
+  // …a served declaration that follows one that was not, before an operator's decision;
+  residence_under_review:
+    "We are checking by hand what you told us about where you live, which can take up to two working days. Nothing was changed.",
+  // …and no current declaration.
+  residence_not_declared:
+    "Tell us where you live before this step. It is asked once, with the identity check.",
   // `PUT /guardian-email`, for anything but one email address of at most 254 characters, by the
   // rule the formation party's email passes. Never echoes what was sent.
   guardian_email_not_valid: "This is not an email address.",
