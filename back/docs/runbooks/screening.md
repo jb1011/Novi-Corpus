@@ -17,17 +17,22 @@ bytes are overwritten with zeros in the database file when the write-ahead log i
 into it (a checkpoint). Until then, and in copies made before the erasure, the sealed bytes can
 remain for a time: the database file, until that checkpoint; the database's write-ahead log, until
 it is written over; an older copy that SQLite may have left in the unused space of a page when it
-moved rows, until that space is written over; and the replica's history, for about one to two
-days. Those bytes are sealed: they open only with the PII key they were sealed under. The same
-holds for the names an identity record erases (`guardian-identity.md`, section 5).
-
-**The replica's retention: 24 hours.** The box's replica runs on Litestream's defaults: a full
-snapshot every 24 hours, and snapshots with the changes after them kept 24 hours, then deleted
-from the bucket by Litestream itself. So a copy made before an erasure is gone once a newer
-snapshot has replaced it and 24 hours have passed: one to two days. Read on the testnet box on 7
-December 2026 (Litestream 0.5.16, no retention or snapshot line in its settings). This holds while
-the bucket keeps no older versions of the files Litestream deletes. A change to the replica's
-settings changes this paragraph, and the same check is due on the mainnet box.
+moved rows, until that space is written over; and the replica's history, for up to three days
+after the bytes have left the database file. Those bytes are sealed: they open only with the PII
+key they were sealed under. The same holds for the names an identity record erases**How long the replica keeps them: up to three days.** The box's replica runs on Litestream's
+defaults: a full snapshot every 24 hours, and a snapshot deleted from the bucket, by Litestream
+itself, once it is more than 24 hours old and a newer one exists. Litestream looks once a day,
+right after the new snapshot, and the changes written between two snapshots go only when the later
+of the two goes. So a copy made before an erasure is usually gone by the second daily snapshot
+after it, one to two days later; when that day's look finds a snapshot a few seconds short of 24
+hours old, the copy waits one more day: three days at most. The count starts when the bytes have
+left the database file: a snapshot copies the file's pages as they stand, so a copy left in a
+page's unused space is in every new snapshot until that space is written over. Read on the testnet
+box on 7 December 2026 (Litestream 0.5.16, no retention or snapshot line in its settings) and in
+that version's source. This holds while Litestream runs, the database is written every day (a day
+with no write takes no snapshot) and the deletes succeed; the bucket's own settings (a rule that
+keeps or locks deleted files) were not read. A change to the replica's settings or to Litestream's
+version changes this paragraph, and the same check is due on the mainnet box.e same check is due on the mainnet box.
 
 A **hit** is a possible match: the provider found an entry close to the subject. A hit that no
 operator has decided **holds the account**: the doors refuse its next act until an operator
