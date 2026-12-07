@@ -1,7 +1,12 @@
 import { ISO3166_ALPHA2_TO_ALPHA3 } from "../adapters/stripe/countries";
 import type { WorldIdDeps } from "../api/routes/worldId";
-import { type GuardianScopeMode, servedGuardianNotice } from "../legalBody/guardianScope";
+import {
+  type GuardianScopeMode,
+  guardianScopeMode,
+  servedGuardianNotice,
+} from "../legalBody/guardianScope";
 import { refusal } from "../legalBody/sentences";
+import type { LegalTextSet } from "../legalBody/texts/sets";
 import { opsLog } from "../observability/opsLog";
 import type { GuardianIdentityCheck, IdentityRepository } from "../persistence/identityRepository";
 import type { ResidenceDeclaration, ResidenceRepository } from "../persistence/residenceRepository";
@@ -23,7 +28,8 @@ import { agreesWithWorld } from "./state";
  * an operator must read are written by the residence door. The identity check's start reads the
  * gate and two rules of its own (`assertResidenceAtIdentityStart`), and an identity row written
  * with a document country is compared with the declaration (`logResidenceDiffers`), one warning
- * when they differ and nothing else.
+ * when they differ and nothing else. The doors that create a company or an order call the gate
+ * right after their identity gate (`assertGuardianResidenceAtDoor`).
  */
 
 export type { ResidenceDeclaration, ResidenceDecision } from "../persistence/residenceRepository";
@@ -131,7 +137,11 @@ export interface ResidenceDeps {
   repo: ResidenceRepository;
   /** The deployment's environment, the one its rows are written with. Only rows written with it
    *  are read: a row written on a sandbox reads as none on production, as the identity record
-   *  reads a test record there. */
+   *  reads a test record there. The formed door and its party doors pass the network's
+   *  environment here (`legalBodyEnvironmentOf`), never their own mode, which is production on a
+   *  box with the formation provider's production pin on a test network: there the identity gate
+   *  before this one reads every record as a test record and closes the door, so the rows are
+   *  never read under a mode they were not written with. */
   environment: "sandbox" | "production";
 }
 
@@ -262,6 +272,57 @@ export function assertGuardianResidence(
       throw new Error(`unhandled residence state ${(unreachable as ResidenceStanding).state}`);
     }
   }
+}
+
+/**
+ * Where the Guardian lives, as a door that creates a company or an order holds it: the record of
+ * declarations the residence doors write, and LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX. The pair whose
+ * needs say whether the door asks is the door's own. `main.ts` builds one record and hands the
+ * doors the object it builds for the identity check, so every door reads the same record and the
+ * same switch.
+ */
+export interface GuardianScopeDoorDeps {
+  residences: ResidenceRepository;
+  onSandbox: boolean;
+}
+
+/** The modes a door hands the gate: `door`, the one it hands its identity gate, which says whether
+ *  it asks; `environment`, the deployment's, which the rows are read on (`ResidenceDeps`). */
+export interface ResidenceDoorModes {
+  door: "sandbox" | "production";
+  environment: "sandbox" | "production";
+}
+
+/**
+ * THE GATE AT THE DOORS THAT CREATE A COMPANY OR AN ORDER (the formed door, its two party doors,
+ * the declared door's two entries and the order door), each calling it right after its identity
+ * gate and before the drafts' check and the door checks. It asks where `guardianScopeMode` over
+ * the door's pair (`set`), its mode (`modes.door`) and the switch says the door asks
+ * (`residence`), and then answers as `assertGuardianResidence` does, the rows read on
+ * `modes.environment`. Where the door asks nothing it reads nothing and returns undefined.
+ *
+ * Where the door asks and holds no record of declarations (`scope` absent), a wiring fault: it
+ * throws rather than let anyone through. `main.ts` hands every door the record. Writes nothing and
+ * asks no provider.
+ */
+export function assertGuardianResidenceAtDoor(
+  scope: GuardianScopeDoorDeps | undefined,
+  set: Pick<LegalTextSet, "productionNeeds">,
+  world: WorldIdDeps | undefined,
+  tenantId: string,
+  modes: ResidenceDoorModes,
+): ResidenceDeclaration | undefined {
+  if (!guardianScopeMode(set, modes.door, scope?.onSandbox ?? false).residence) return undefined;
+  if (scope === undefined)
+    throw new Error(
+      "guardian scope: this door asks where the Guardian lives and holds no record of the declarations",
+    );
+  return assertGuardianResidence(
+    { repo: scope.residences, environment: modes.environment },
+    world,
+    tenantId,
+    true,
+  );
 }
 
 /**

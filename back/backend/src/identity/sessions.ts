@@ -35,12 +35,12 @@ import {
   type SessionRead,
   type TypedNames,
 } from "../persistence/identitySessionRepository";
-import type { ResidenceRepository } from "../persistence/residenceRepository";
 import type { PersonScreener } from "../screening/personScreener";
 import type { TaskTracker } from "../util/taskTracker";
 import { nameOfRecord } from "./names";
 import { type CheckDeps, CheckRefused, namesAgree, planCheck } from "./record";
 import {
+  type GuardianScopeDoorDeps,
   type ResidenceDeps,
   assertResidenceAtIdentityStart,
   logResidenceDiffers,
@@ -110,12 +110,12 @@ import type { FailureReasonCode, IdentityState, Watchlist } from "./types";
  * Where the Guardian lives and the Guardian's notice, as the identity check reads them: the
  * Guardian's declarations (the residence doors' record, read with the check's `environment`), and
  * the pair's needs and LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX, which decide what the start asks
- * (`guardianScopeMode` over the check's `environment`).
+ * (`guardianScopeMode` over the check's `environment`). The record and the switch are the ones
+ * every door that creates a company or an order holds (`GuardianScopeDoorDeps`): `main.ts` hands
+ * them this one object.
  */
-export interface IdentityGuardianScopeDeps {
-  residences: ResidenceRepository;
+export interface IdentityGuardianScopeDeps extends GuardianScopeDoorDeps {
   texts: Pick<LegalTextSet, "productionNeeds">;
-  onSandbox: boolean;
 }
 
 export interface IdentitySessionDeps {

@@ -3,6 +3,7 @@ import type { LegalBodyChainPort } from "../adapters/arc/legalBodyChain";
 import { type WorldIdDeps, assertRealHuman } from "../api/routes/worldId";
 import { ApiError } from "../errors";
 import { companyFiled } from "../formation/status";
+import { type GuardianScopeDoorDeps, assertGuardianResidenceAtDoor } from "../identity/residence";
 import { type IdentityDeps, assertIdentityVerified } from "../identity/state";
 import { opsLog } from "../observability/opsLog";
 import { withKeyedLock } from "../payments/keyedMutex";
@@ -92,6 +93,14 @@ export interface LegalBodyOrderDeps {
   /** The pair of texts this deployment serves: every door reads this one, never a constant. */
   texts: LegalTextSet;
   environment: "sandbox" | "production";
+  /**
+   * Where the Guardian lives (`identity/residence.ts`): the record of declarations and the switch
+   * LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX. The order door asks the Guardian's declaration at step
+   * 1c where the pair's needs and the switch say so; asked and absent, a wiring fault. No other
+   * door of an order reads it: the adoption, the link, the pot, a narrowing, a revocation and the
+   * abandon go on wherever the Guardian has moved.
+   */
+  guardianScope?: GuardianScopeDoorDeps;
   /** Seconds: the amendment delay of every new order. */
   amendmentDelaySeconds: number;
   maxOpenPerTenant: number;
@@ -399,6 +408,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  *  1b. on production, a verified guardian identity record (`assertIdentityVerified`), the record
  *     the declared door holds the guardian to: World ID proves one real person; the identity
  *     check says who. A sandbox reads nothing here;
+ *  1c. where the Guardian lives, where the pair's needs and the switch ask it
+ *     (`assertGuardianResidenceAtDoor`): a current declaration of a place the beta serves, not
+ *     held for an operator;
  *  2. the agreement's wording, the one of the pair this deployment serves (`deps.texts`), can be
  *     served (a production deployment refuses a draft);
  *  3. the company is the tenant's (one 404 for unknown and not-yours) and eligible;
@@ -441,6 +453,12 @@ export function createOrder(
 
   // 1b.
   assertIdentityVerified(deps.identity, deps.world, tenantId, deps.environment);
+
+  // 1c. On this deployment's own environment, before the wording's check and the door checks.
+  assertGuardianResidenceAtDoor(deps.guardianScope, deps.texts, deps.world, tenantId, {
+    door: deps.environment,
+    environment: deps.environment,
+  });
 
   // 2.
   assertDraftsServable(deps.environment, [deps.texts.agreement.text]);

@@ -2,6 +2,7 @@ import type { Address, Hex } from "viem";
 import { type WorldIdDeps, assertRealHuman } from "../api/routes/worldId";
 import { ApiError } from "../errors";
 import { composeDeclarantName } from "../identity/names";
+import { type GuardianScopeDoorDeps, assertGuardianResidenceAtDoor } from "../identity/residence";
 import { type IdentityDeps, assertIdentityVerified, namesOfRecordAtDoor } from "../identity/state";
 import { opsLog } from "../observability/opsLog";
 import type { CompanyCheckRepository } from "../persistence/companyCheckRepository";
@@ -26,6 +27,7 @@ import {
 } from "./statement";
 import { DECLARANT_NAME, type FieldProblem, type TextRule, applyTextRule } from "./textRules";
 import { type LegalText, assertTextsServable } from "./texts/index";
+import type { ProductionNeed } from "./texts/sets";
 import type { StatementFields } from "./texts/statementOfAuthority";
 
 /**
@@ -39,6 +41,9 @@ import type { StatementFields } from "./texts/statementOfAuthority";
  *  1. a real human: a verified credential, never a waiver, whatever the enforcement switch says;
  *  1b. on production, a verified guardian identity record (`assertIdentityVerified`): World ID
  *     proves one real person; the identity check says who;
+ *  1c. where the Guardian lives, where the pair's needs and the switch ask it
+ *     (`assertGuardianResidenceAtDoor`): a current declaration of a place the beta serves, not
+ *     held for an operator;
  *  2. the wording can be served: a production deployment refuses a draft;
  *  2b. on production, no typed declarant name: the name is written from the identity record, so a
  *     body that carries `declarantName` is refused, never silently ignored or overwritten;
@@ -103,6 +108,15 @@ export interface CustomerCompanyDeps {
   /** The wording new declarations are made under: the composition passes the declaration of the
    *  pair it serves. Every step reads this one, never a constant. */
   text: LegalText<StatementFields>;
+  /** What a production deployment must have built before it serves that pair: the doors read
+   *  whether it asks where the Guardian lives (`guardianScopeMode`). The October pair names none. */
+  productionNeeds: readonly ProductionNeed[];
+  /**
+   * Where the Guardian lives (`identity/residence.ts`): the record of declarations and the switch
+   * LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX. Both doors ask the Guardian's declaration at step 1c
+   * where the pair's needs and the switch say so; asked and absent, a wiring fault.
+   */
+  guardianScope?: GuardianScopeDoorDeps;
   /** What the adoption of the agreement this deployment serves asks of the company, served with
    *  the statement to sign. Absent or null: nothing. */
   adoptionRule?: string | null;
@@ -221,6 +235,13 @@ function prepare<T>(
   // 1b. On production, a verified guardian identity record: the record whose names the declaration
   //     will carry. A sandbox reads nothing here and gets undefined.
   const record = assertIdentityVerified(deps.identity, deps.world, tenantId, deps.environment);
+
+  // 1c. Where the Guardian lives, on this deployment's own environment: before the wording's
+  //     check and the door checks, and writing nothing.
+  assertGuardianResidenceAtDoor(deps.guardianScope, deps, deps.world, tenantId, {
+    door: deps.environment,
+    environment: deps.environment,
+  });
 
   // 2. Throws LegalTextNotApprovedError; the doors answer it as `legal_text_not_approved`.
   assertTextsServable(deps.environment, [deps.text]);

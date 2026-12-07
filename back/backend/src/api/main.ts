@@ -585,7 +585,9 @@ async function main() {
    * with LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX. A declared home in a country of the blocked set the
    * identity record reads is told on the alert channel. The identity check reads the same record,
    * pair and switch: its start asks for the declaration, and its completion compares the
-   * document's country with it.
+   * document's country with it. The doors that create a company or an order are handed the same
+   * object (`guardianScope` below: the formed door and its party doors, the declared door and the
+   * order door), and each reads the mode with its own pair and the mode it hands its identity gate.
    */
   const residences = new SqliteResidenceRepository(db);
   const identityGuardianScope: IdentityGuardianScopeDeps = {
@@ -761,8 +763,12 @@ async function main() {
         // (`formedDoorEnvironment`). No `invites` until PR 2b: a production formed door refuses.
         identity,
         legalBodyEnvironment: legalBodyEnvironment(cfg),
-        // The formed door's draft gate reads the agreement of the pair the order doors serve.
+        // The formed door's draft gate reads the agreement of the pair the order doors serve, and
+        // the formed door and the party doors its needs.
         legalTexts,
+        // Where the Guardian lives: the record and the switch the identity check reads. The formed
+        // door and the party doors ask the declaration where the pair's needs and the switch say.
+        guardianScope: identityGuardianScope,
         // With payment on, `createCompany` lands the company `draft` and writes its quote in the
         // same transaction. Absent = the beta shape, where every company lands `ready`.
         payment: formationPayment,
@@ -857,6 +863,10 @@ async function main() {
           identityRegistry: cfg.identityRegistry,
           texts: legalTexts,
           environment: legalBodyEnvironment(cfg),
+          // Where the Guardian lives: the record and the switch the identity check reads. The order
+          // door asks the declaration where the pair's needs and the switch say; no other door of
+          // an order does.
+          guardianScope: identityGuardianScope,
           amendmentDelaySeconds: legalBodyFlow.amendmentDelaySeconds,
           maxOpenPerTenant: legalBodyFlow.maxOpenPerTenant,
           maxOrdersPerTenantPerDay: legalBodyFlow.maxOrdersPerTenantPerDay,
@@ -1031,6 +1041,10 @@ async function main() {
           // one and write the declarant's name from it; a sandbox never reads it.
           identity,
           text: legalTexts.declaration,
+          // Where the Guardian lives: the pair's needs, and the record and the switch the identity
+          // check reads. Both doors ask the declaration where the needs and the switch say.
+          productionNeeds: legalTexts.productionNeeds,
+          guardianScope: identityGuardianScope,
           // What the adoption of the agreement served asks of the company, said with the statement
           // to sign: null where its adoption asks nothing in words.
           adoptionRule: adoptionRuleOfVersion(legalTexts.agreement.text.version),

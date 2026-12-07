@@ -22,19 +22,27 @@ export function formedDoorEnvironment(
   return pin === "sandbox" && network === "sandbox" ? "sandbox" : "production";
 }
 
+/** What a door's deps say of the two environments: doola's pin, and the network's. */
+interface DoorEnvironments {
+  pin: { environment: "sandbox" | "production" };
+  legalBodyEnvironment?: "sandbox" | "production";
+}
+
+/**
+ * The network's environment of a door's deps (`legalBodyEnvironment(cfg)`), which reads as the
+ * pin's when absent: the deployment's own, the one its records of the Guardian are written with.
+ */
+export function legalBodyEnvironmentOf(deps: DoorEnvironments): "sandbox" | "production" {
+  return deps.legalBodyEnvironment ?? deps.pin.environment;
+}
+
 /**
  * `formedDoorEnvironment` of a door's deps (`CreateCompanyDeps`, or the create door's deps a
  * re-quote reads): doola's pin, and the network's environment, which reads as the pin's when
  * absent. The one place the formed door's environment is computed.
  */
-export function formedDoorEnvironmentOf(deps: {
-  pin: { environment: "sandbox" | "production" };
-  legalBodyEnvironment?: "sandbox" | "production";
-}): "sandbox" | "production" {
-  return formedDoorEnvironment(
-    deps.pin.environment,
-    deps.legalBodyEnvironment ?? deps.pin.environment,
-  );
+export function formedDoorEnvironmentOf(deps: DoorEnvironments): "sandbox" | "production" {
+  return formedDoorEnvironment(deps.pin.environment, legalBodyEnvironmentOf(deps));
 }
 
 /**

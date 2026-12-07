@@ -38,6 +38,7 @@ import {
   truncateTenant,
   warnIfNearLimit,
 } from "../formation";
+import { type GuardianScopeDoorDeps, assertGuardianResidenceAtDoor } from "../identity/residence";
 import { type IdentityDeps, assertIdentityVerified, namesOfRecordAtDoor } from "../identity/state";
 import { assertDraftsServable } from "../legalBody/draftTextRefusal";
 import { refusal } from "../legalBody/sentences";
@@ -55,7 +56,12 @@ import type { FormationPartyInput } from "../policy/agentSpec";
 import { assertCountryServed, assertScreeningClear } from "../screening/screen";
 import { type Subject, formedNamesOf } from "../screening/subjects";
 import type { ScreeningDeps } from "../screening/wiring";
-import { formedCapReached, formedDoorEnvironmentOf, logFormedCapReached } from "./formedDoor";
+import {
+  formedCapReached,
+  formedDoorEnvironmentOf,
+  legalBodyEnvironmentOf,
+  logFormedCapReached,
+} from "./formedDoor";
 import { partyEditAllowed } from "./freeze";
 import type { CompanyIntake, CompanyNameOption, CompanyPin } from "./intake";
 import {
@@ -146,9 +152,18 @@ export interface CreateCompanyDeps {
   identity?: import("../identity/state").IdentityDeps;
   /** `legalBodyEnvironment(cfg)`: the network's environment. Absent reads as the pin's. */
   legalBodyEnvironment?: "sandbox" | "production";
-  /** The pair of texts this deployment serves: the formed door's draft gate reads its agreement.
-   *  A company for agents never reads it. Without it the formed door throws: a wiring fault. */
+  /** The pair of texts this deployment serves: the formed door's draft gate reads its agreement,
+   *  and the formed door and the party doors read its needs to know whether they ask where the
+   *  Guardian lives. A company for agents never reads it. Without it the formed door throws: a
+   *  wiring fault; a party door handed none asks nothing, since the formed door it serves refuses. */
   legalTexts?: LegalTextSet;
+  /**
+   * Where the Guardian lives (`identity/residence.ts`): the record of declarations and the switch
+   * LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX. The formed door and the party doors ask the Guardian's
+   * declaration right after the identity gate where the pair's needs and the switch say so
+   * (`assertGuardianResidenceAtDoor`); asked and absent, a wiring fault.
+   */
+  guardianScope?: GuardianScopeDoorDeps;
   /**
    * PLACEHOLDER, the shape of `ApiDeps.invites`: PR 2b replaces it with its InviteDeps and
    * `assertInvited`. The composition root passes nothing until then, so a production formed door
@@ -273,6 +288,10 @@ export function createCompany(
   //        environments, and a box with no World block answers 503 rather than filing.
   //     b. The per-human company cap, counted as the agent door counts it.
   //     c. The guardian identity record (production only: a sandbox returns at once).
+  //    c2. Where the Guardian lives, where the pair's needs and the switch ask it
+  //        (`assertGuardianResidenceAtDoor`: on production, and on a sandbox with the switch,
+  //        while the identity gate above stays skipped there), the rows read on the network's
+  //        environment.
   //     d. The agreement of the pair this deployment serves (`deps.legalTexts`) approved
   //        (production only: a sandbox serves a draft).
   //     e. The invite gate, last, so every gate above runs and is tested in its final order.
@@ -290,6 +309,10 @@ export function createCompany(
       throw new Error(
         "formation: the formed door needs the pair of legal texts this deployment serves",
       );
+    assertGuardianResidenceAtDoor(deps.guardianScope, deps.legalTexts, deps.world, tenantId, {
+      door,
+      environment: legalBodyEnvironmentOf(deps),
+    });
     assertDraftsServable(door, [deps.legalTexts.agreement.text]);
     // PR 2b replaces this line with assertInvited.
     if (door === "production" && deps.invites?.required !== true)
@@ -645,32 +668,55 @@ export function updateCompanyIntake(
  */
 export type FormationPartyIntakeDeps = Pick<
   CreateCompanyDeps,
-  "parties" | "sandboxSyntheticPii" | "world" | "identity" | "pin" | "legalBodyEnvironment" | "now"
+  | "parties"
+  | "sandboxSyntheticPii"
+  | "world"
+  | "identity"
+  | "pin"
+  | "legalBodyEnvironment"
+  | "legalTexts"
+  | "guardianScope"
+  | "now"
 >;
 
 /** Either the handle, or the single-sourced refusal both surfaces render. */
 export type FormationPartyIntakeResult = { partyId: string } | { error: string };
 
 /**
- * THE PARTY DOORS' GATES on a production door: a real human (strict World: a waiver is refused,
- * an unwired World is 503), then the guardian's identity record (`assertIdentityVerified`). Returns
- * the record and the identity deps it was read with, so the intake can write its names; on a
- * sandbox door reads nothing and returns undefined. Each gate throws its own `ApiError`, which
- * both surfaces answer as it is.
+ * THE PARTY DOORS' GATES. On a production door: a real human (strict World: a waiver is refused,
+ * an unwired World is 503), then the guardian's identity record (`assertIdentityVerified`). Then,
+ * on either door, where the Guardian lives, where the pair's needs and the switch ask it
+ * (`assertGuardianResidenceAtDoor`): on a sandbox with LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX it is
+ * asked while the identity gate stays skipped. A party door handed no pair asks nothing of where
+ * the Guardian lives: the formed door it serves refuses without one. Returns the record and the
+ * identity deps it was read with, so the intake can write its names; on a sandbox door returns
+ * undefined, the identity record never read. Each gate throws its own `ApiError`, which both
+ * surfaces answer as it is.
  */
 function partyDoorGates(
-  deps: Pick<CreateCompanyDeps, "world" | "identity" | "pin" | "legalBodyEnvironment">,
+  deps: Pick<
+    CreateCompanyDeps,
+    "world" | "identity" | "pin" | "legalBodyEnvironment" | "legalTexts" | "guardianScope"
+  >,
   tenantId: string,
 ): { identity: IdentityDeps; record: GuardianIdentityCheck } | undefined {
   const door = formedDoorEnvironmentOf(deps);
-  if (door === "sandbox") return undefined;
-  assertRealHuman(deps.world, tenantId, door);
-  const record = assertIdentityVerified(deps.identity, deps.world, tenantId, door);
-  // `assertIdentityVerified` answers 503 without the identity deps and returns the record on
-  // production; this states it for the compiler, and refuses rather than writes if it ever fails.
-  if (deps.identity === undefined || record === undefined)
-    throw new Error("the identity gate passed without a record");
-  return { identity: deps.identity, record };
+  let ofRecord: { identity: IdentityDeps; record: GuardianIdentityCheck } | undefined;
+  if (door === "production") {
+    assertRealHuman(deps.world, tenantId, door);
+    const record = assertIdentityVerified(deps.identity, deps.world, tenantId, door);
+    // `assertIdentityVerified` answers 503 without the identity deps and returns the record on
+    // production; this states it for the compiler, and refuses rather than writes if it ever fails.
+    if (deps.identity === undefined || record === undefined)
+      throw new Error("the identity gate passed without a record");
+    ofRecord = { identity: deps.identity, record };
+  }
+  if (deps.legalTexts !== undefined)
+    assertGuardianResidenceAtDoor(deps.guardianScope, deps.legalTexts, deps.world, tenantId, {
+      door,
+      environment: legalBodyEnvironmentOf(deps),
+    });
+  return ofRecord;
 }
 
 /**
@@ -701,7 +747,8 @@ export function refuseTypedPartyNames(
  * surfaces cannot accept different things — the same reason the door gate is one function.
  *
  * ON A PRODUCTION DOOR (`formedDoorEnvironment`: doola's pin or the network production), before
- * anything is read of the body: the strict World gate, then the identity record (`partyDoorGates`).
+ * anything is read of the body: the strict World gate, then the identity record, then where the
+ * Guardian lives where the pair asks it (`partyDoorGates`).
  * The NAMES are then the record's (`namesOfRecordAtDoor`; a record whose names cannot be read is
  * 503 `identity_unavailable`), never typed: a body that carries `legalFirstName` or
  * `legalLastName`, whatever its value, is refused 400 `party_name_is_written_by_novi`. The two
@@ -716,7 +763,8 @@ export function refuseTypedPartyNames(
  *
  * ON A SANDBOX DOOR, as before: no World gate (the full product's pilots use this door with
  * waivers), the record never read, the names typed (both required on a box that takes test
- * bodies), no consent stored.
+ * bodies), no consent stored. With LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX and a pair that asks it,
+ * where the Guardian lives is asked first, as on production.
  *
  * The synthetic rule is a REFUSAL in both directions, never a substitution (§3, audit H7):
  *  - on a sandbox deployment, real names and addresses are refused outright and never reach
@@ -826,9 +874,10 @@ export function createFormationParty(
  * address could be written over a labeled fixture and then filed to doola's DEVELOPMENT
  * environment as the responsible person — the precise harm the sandbox refusal exists to prevent.
  *
- * ⚠ ON A PRODUCTION DOOR it runs the intake's two gates, the strict World gate and then the
- * identity record, right after the ownership check (`partyDoorGates`). The NAMES are never edited
- * here: `fields` cannot carry them, by type, and the two doors refuse a body that does, with
+ * ⚠ ON A PRODUCTION DOOR it runs the intake's gates, the strict World gate, the identity record
+ * and where the Guardian lives, right after the ownership check (`partyDoorGates`); on a sandbox,
+ * where the switch asks it, only the last. The NAMES are never edited here: `fields` cannot carry
+ * them, by type, and the two doors refuse a body that does, with
  * `party_name_is_written_by_novi` on production. The repository's UPDATE does not name them.
  * An address in a country this deployment does not serve is refused there too, 403
  * `country_not_served`, before anything is written.
@@ -845,6 +894,8 @@ export function updateCompanyParty(
     | "identity"
     | "pin"
     | "legalBodyEnvironment"
+    | "legalTexts"
+    | "guardianScope"
   >,
   tenantId: string,
   companyId: string,
@@ -860,8 +911,9 @@ export function updateCompanyParty(
   // not-an-oracle rule: an unknown id and somebody else's get ONE answer.
   const company = deps.companies.findOwned(tenantId, companyId);
   if (!company) return { error: companyUnavailableMessage() };
-  // The intake's gates, on a production door: the person behind this edit is the verified guardian.
-  // Then the intake's country rule on the address the edit would write.
+  // The intake's gates, on a production door: the person behind this edit is the verified guardian,
+  // who lives where the beta is offered. Then the intake's country rule on the address the edit
+  // would write.
   const ofRecord = partyDoorGates(deps, tenantId);
   if (ofRecord) assertCountryServed(ofRecord.identity.blockedCountries, fields.country);
   // The party is RESOLVED from the company, never named by the caller — `company_id` is UNIQUE on
