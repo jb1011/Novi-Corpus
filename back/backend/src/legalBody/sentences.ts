@@ -289,6 +289,10 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // count (`DOOR_ASKS_PER_ACCOUNT_PER_DAY`), before anything is asked.
   request_too_many:
     "You have sent as many new names and wallet addresses in the last 24 hours as you may, and nothing was changed: try again later.",
+  // Every door that starts something, first, where the access list is required
+  // (`src/access/access.ts`): an account whose sign-in wallet is not on the list.
+  access_by_invitation:
+    "This beta is by invitation, and this account's wallet is not on the list. To ask for access, write to support@novicorpus.com.",
   // `PUT /guardian-email`, for anything but one email address of at most 254 characters, by the
   // rule the formation party's email passes. Never echoes what was sent.
   guardian_email_not_valid: "This is not an email address.",

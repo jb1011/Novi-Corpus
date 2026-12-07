@@ -52,6 +52,7 @@ const ANSWERING_MODULES = [
   "api/routes/legalBodyNotices.ts",
   "mcp/server.ts",
   "screening/screen.ts",
+  "access/access.ts",
 ];
 
 /** Every member of `LinkRefusalCode`: a member missing here, or a key that is not one, does not

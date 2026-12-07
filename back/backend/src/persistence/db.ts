@@ -2271,6 +2271,35 @@ const SCREENINGS_DDL = `
 `;
 
 /**
+ * THE ACCESS LIST (see `accessListRepository.ts`, read by `src/access/access.ts`): the sign-in
+ * wallets an operator put on the list, one row per account, keyed by the account id (the wallet,
+ * EIP-55 checksummed, as a session spells it). `label` is the operator's short note, `added_by`
+ * and `added_os_user` who added it. A removal is kept, not deleted: its four fields are set
+ * together or not at all, and a row is on the list while they are unset. An address added again
+ * reuses its row. Times are unix MILLISECONDS.
+ *
+ * Once a database holds this table, an edit of this text changes nothing there
+ * (`CREATE TABLE IF NOT EXISTS`): a change of a column or of the CHECK then needs a step of
+ * `migrate` that rebuilds the table.
+ */
+const ACCESS_LIST_DDL = `
+  CREATE TABLE IF NOT EXISTS access_list (
+    address          TEXT PRIMARY KEY,     -- the account id: the sign-in wallet, EIP-55 checksummed
+    label            TEXT NOT NULL,
+    added_at         INTEGER NOT NULL,     -- unix milliseconds, as are the other times
+    added_by         TEXT NOT NULL,
+    added_os_user    TEXT NOT NULL,
+    removed_at       INTEGER,
+    removed_by       TEXT,
+    removed_os_user  TEXT,
+    removed_reason   TEXT,
+    CHECK ((removed_at IS NULL) = (removed_by IS NULL)
+       AND (removed_at IS NULL) = (removed_os_user IS NULL)
+       AND (removed_at IS NULL) = (removed_reason IS NULL))
+  );
+`;
+
+/**
  * THE SEALED NAMES (see `src/screening/sealedName.ts`): for a company name's hit, the name the
  * check sent, sealed under the PII key (`ciphertext` holds the GCM tag at its end, `iv`, `key_id`),
  * one row per hit, keyed by the hit's `screening_id`, with `sealed_at` the hit's `at` (unix
@@ -3369,6 +3398,8 @@ export function migrate(db: Database.Database): void {
   db.exec(POT_DECLARATIONS_DDL);
   // The screenings reference only their own rows.
   db.exec(SCREENINGS_DDL);
+  // The access list references nothing.
+  db.exec(ACCESS_LIST_DDL);
   // The sealed names reference the screenings, and a clearance erases its hit's. No write lock
   // when every object of the DDL is in place (`applyScreeningNamesSchema`).
   applyScreeningNamesSchema(db);
