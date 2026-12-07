@@ -8,6 +8,7 @@
  */
 import { expect, test } from "vitest";
 import { loadConfig, redact } from "../../src/config/env";
+import { SCREENING_PRODUCTION_ENV } from "../helpers/prodEnv";
 
 const BASE = {
   PLATFORM_PRIVATE_KEY: `0x${"1".repeat(64)}`,
@@ -39,6 +40,7 @@ const RESEND = {
  *  builds it, with the console sender's settings on top. Every key is a placeholder or one of
  *  anvil's published test accounts. */
 const MAINNET_CONSOLE = {
+  ...SCREENING_PRODUCTION_ENV,
   ...CONSOLE,
   // On mainnet the sender is written out (the console one here: the staging proof).
   EMAIL_PROVIDER: "console",

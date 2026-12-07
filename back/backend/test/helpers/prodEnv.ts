@@ -23,3 +23,11 @@ export const CIRCLE_FULL_ENV = {
   CIRCLE_ENTITY_SECRET: "es_test",
   CIRCLE_WALLET_SET_ID: "ws_test",
 };
+
+/** What a production deployment needs for the door checks (`assertScreeningConfig`): the names'
+ *  key and the wallet provider. Spread FIRST into a fixture, so a fixture's own key wins. The key
+ *  is a placeholder, never one a provider issued. */
+export const SCREENING_PRODUCTION_ENV = {
+  OPENSANCTIONS_API_KEY: "osk_fixture_not_a_key",
+  SCREENING_WALLET_PROVIDER: "opensanctions",
+};

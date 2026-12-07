@@ -7,6 +7,7 @@
  */
 import { describe, expect, test } from "vitest";
 import { loadConfig, redact } from "../../src/config/env";
+import { SCREENING_PRODUCTION_ENV } from "../helpers/prodEnv";
 
 const BASE = {
   PLATFORM_PRIVATE_KEY: `0x${"1".repeat(64)}`,
@@ -26,6 +27,7 @@ const RECORD = {
 
 /** A mainnet deployment that boots, as `attestationConfig.test.ts` builds it. */
 const MAINNET = {
+  ...SCREENING_PRODUCTION_ENV,
   ...BASE,
   CONTROLLER_ADDRESS: "0x1111111111111111111111111111111111111111",
   CONTROLLER_DEPLOY_TX: `0x${"ab".repeat(32)}`,

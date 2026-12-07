@@ -151,6 +151,9 @@ export interface OnboardingDeps {
      * company it touches.
      */
     pii?: import("../formation/pii").PiiKeyring;
+    /** Whether the account has an open hold of the door checks, handed on to the filing step,
+     *  which parks while it does. Absent: never held. */
+    filingHeld?: (tenantId: string) => boolean;
   };
   /** Anchor-cycle history (design §3/§7). OPTIONAL so every existing caller — and every test —
    *  builds unchanged; absent simply records no history. Production passes the sqlite repo over
@@ -824,6 +827,7 @@ export async function runOnboarding(d: OnboardingDeps): Promise<EntityRecord> {
         doola: d.formation.doola,
         environment: d.formation.environment,
         pii: d.formation.pii,
+        filingHeld: d.formation.filingHeld,
       });
     } catch (e) {
       d.repo.recordEvent(

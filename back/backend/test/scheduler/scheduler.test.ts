@@ -734,9 +734,11 @@ test("main.ts builds the job list, starts the scheduler after serve() and the sw
   const sweeperAt = main.indexOf("legalBodySweeper.start()");
   const startAt = main.indexOf("scheduler.start()");
   expect(serveAt, "serve() call not found: this guard has stopped guarding").toBeGreaterThan(0);
-  // The job list, handed the identity check's session service (where the Stripe block built one)
-  // and the email system main.ts built (the job `email_deliver` sends with it).
-  expect(main).toContain("buildScheduledJobs(db, cfg, { identitySessions: identityCheck, email })");
+  // The job list, handed the identity check's session service (where the Stripe block built one),
+  // the email system main.ts built (the job `email_deliver` sends with it) and the re-check's deps.
+  expect(main).toMatch(
+    /buildScheduledJobs\(db, cfg, \{\s*identitySessions: identityCheck,\s*email,\s*screening: screeningRecheck,\s*\}\)/,
+  );
   expect(main).toMatch(/scheduledJobs\.length > 0\s*\?\s*new Scheduler\(/);
   // The table of each job's last run, so the failure count survives a restart.
   expect(main).toMatch(/new Scheduler\(\{ runs: new SqliteScheduledJobRunRepository\(db\) \}\)/);

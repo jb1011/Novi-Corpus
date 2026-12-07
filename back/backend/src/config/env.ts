@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { DoolaEnvironment } from "../adapters/doola/types";
 import { arcTestnet } from "../chains";
 import { SVIX_MIN_KEY_BYTES, decodeSvixSecret } from "../email/svix";
+import { formedDoorEnvironment } from "../formation/formedDoor";
 import {
   type PiiKeyring,
   type Secret,
@@ -521,7 +522,8 @@ const EnvSchema = z.object({
   /** Document countries a check is never verified for without review: comma-separated ISO
    *  3166-1 alpha-3 codes, upper case. Parsed by `parseCountryList`. An empty value
    *  (`SCREENING_BLOCKED_COUNTRIES=` with nothing after it) is refused on purpose, so the list
-   *  cannot be cleared by accident. */
+   *  cannot be cleared by accident. On a production deployment the same countries are refused
+   *  for a formation party's address (403 `country_not_served`, the party doors). */
   SCREENING_BLOCKED_COUNTRIES: z.string().default("CUB,IRN,PRK"),
 
   // --- THE EMAIL SYSTEM (trust-and-access T-A, PR 2a). ---------------------------------------
@@ -661,6 +663,28 @@ const EnvSchema = z.object({
     blankAsUnset,
     z.coerce.number().min(0.5).max(1).default(0.8),
   ),
+  /** The door checks (`assertScreeningConfig`, `src/screening/wiring.ts`). The wallet screener:
+   *  required on a production deployment. The names always go to OPENSANCTIONS_API_KEY above. */
+  SCREENING_WALLET_PROVIDER: z.preprocess(
+    blankAsUnset,
+    z.enum(["trm", "opensanctions"]).optional(),
+  ),
+  /** The `trm` wallet screener's key: required with that provider. A secret: masked by redact(). */
+  TRM_API_KEY: z.preprocess(blankAsUnset, z.string().optional()),
+  /** Days between two checks of a company's name. The Guardian's name is checked at the identity
+   *  check and its renewals, not by the re-check. */
+  SCREENING_NAME_RECHECK_DAYS: z.preprocess(
+    blankAsUnset,
+    z.coerce.number().int().min(1).max(90).default(30),
+  ),
+  /** Days between two checks of a wallet. Unset: 1 with `trm` or no provider, the names' period
+   *  with `opensanctions` (`cfg.doorScreening.walletRecheckDays` holds the value in force). */
+  SCREENING_WALLET_RECHECK_DAYS: z.preprocess(
+    blankAsUnset,
+    z.coerce.number().int().min(1).max(90).optional(),
+  ),
+  /** The test screeners on a sandbox, which call nobody. Refused on production. */
+  SCREENING_ON_SANDBOX: z.preprocess(blankAsUnset, z.enum(["true", "false"]).default("false")),
   /** Days a check session stays open without a result before it is closed as failed. */
   IDENTITY_SESSION_DAYS: z.preprocess(
     blankAsUnset,
@@ -1411,6 +1435,21 @@ export interface Config {
   /** The person screen's provider: the OpenSanctions match API. Absent, `openSanctions` and all,
    *  without OPENSANCTIONS_API_KEY. */
   screening?: { openSanctions?: { apiKey: Secret; dataset: string; threshold: number } };
+  /**
+   * The door checks of company names and wallets (`src/screening/wiring.ts`). `walletProvider`
+   * and `trm` as set (the key wrapped, masked by redact()). `nameRecheckDays` and
+   * `walletRecheckDays`: the periods in force, the wallets' resolved when unset (1 with `trm` or
+   * no provider, the names' period with `opensanctions`). `onSandbox`: the test screeners on a
+   * sandbox. Optional in the TYPE only, like `funnel`: loadConfig always sets it, and a reader
+   * takes an absent block as the switch off and no provider.
+   */
+  doorScreening?: {
+    walletProvider?: "trm" | "opensanctions";
+    trm?: { apiKey: Secret };
+    nameRecheckDays: number;
+    walletRecheckDays: number;
+    onSandbox: boolean;
+  };
 }
 
 /**
@@ -1506,6 +1545,49 @@ export function assertFunnelConfig(cfg: Pick<Config, "arcNetwork" | "funnel">): 
   if (legalBodyEnvironment(cfg) === "production" && cfg.funnel?.salt === undefined)
     throw new Error(
       "Invalid config: FUNNEL_SALT is required on a production deployment (ARC_NETWORK=mainnet): without it no statement read is recorded",
+    );
+}
+
+/**
+ * The door checks' environment: the formed door's (`formedDoorEnvironment`), production when the
+ * network OR doola's pin is production. One environment for the start rule, the wiring and its
+ * boot line, so a testnet box that files real companies checks as production does.
+ */
+export function screeningEnvironmentOf(
+  cfg: Pick<Config, "arcNetwork" | "doola">,
+): "sandbox" | "production" {
+  return formedDoorEnvironment(cfg.doola?.environment ?? "sandbox", legalBodyEnvironment(cfg));
+}
+
+/**
+ * The door checks' start rule. A production deployment (`screeningEnvironmentOf`) holds the names'
+ * key and a wallet provider, and never the sandbox switch; `trm` is refused on every deployment,
+ * with or without its key, while this build has no adapter for it, so every sentence here leads
+ * to `opensanctions`. A sandbox needs nothing: without the switch it checks nobody.
+ */
+export function assertScreeningConfig(
+  cfg: Pick<Config, "arcNetwork" | "doola" | "screening" | "doorScreening">,
+): void {
+  const production = screeningEnvironmentOf(cfg) === "production";
+  const door = cfg.doorScreening;
+  if (production && !cfg.screening?.openSanctions)
+    throw new Error(
+      "Invalid config: OPENSANCTIONS_API_KEY is required on a production deployment (ARC_NETWORK=mainnet or DOOLA_ENVIRONMENT=production): company names are checked at the doors",
+    );
+  if (production && door?.walletProvider === undefined)
+    throw new Error(
+      "Invalid config: SCREENING_WALLET_PROVIDER=opensanctions is required on a production deployment (ARC_NETWORK=mainnet or DOOLA_ENVIRONMENT=production): wallets are checked at the doors",
+    );
+  // No trm adapter is built yet: refused here, before its key is asked for, rather than at the
+  // wiring, where the box would restart in a loop. The change that adds the adapter replaces this
+  // refusal with the rule that trm comes with TRM_API_KEY.
+  if (door?.walletProvider === "trm")
+    throw new Error(
+      "Invalid config: the trm wallet provider is not available in this build: set SCREENING_WALLET_PROVIDER=opensanctions",
+    );
+  if (production && door?.onSandbox === true)
+    throw new Error(
+      "Invalid config: SCREENING_ON_SANDBOX=true is refused on a production deployment (ARC_NETWORK=mainnet or DOOLA_ENVIRONMENT=production): its test screeners check nobody",
     );
 }
 
@@ -2136,6 +2218,15 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
           },
         }
       : undefined,
+    doorScreening: {
+      walletProvider: e.SCREENING_WALLET_PROVIDER,
+      trm: e.TRM_API_KEY ? { apiKey: toSecret(e.TRM_API_KEY) } : undefined,
+      nameRecheckDays: e.SCREENING_NAME_RECHECK_DAYS,
+      walletRecheckDays:
+        e.SCREENING_WALLET_RECHECK_DAYS ??
+        (e.SCREENING_WALLET_PROVIDER === "opensanctions" ? e.SCREENING_NAME_RECHECK_DAYS : 1),
+      onSandbox: e.SCREENING_ON_SANDBOX === "true",
+    },
   };
 
   // Formation (design §2), Circle twin: a half-configured doola block must fail at boot, not at
@@ -2804,6 +2895,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   // LAST, deliberately: a production deployment missing something more fundamental hears about
   // that first.
   assertFunnelConfig(cfg);
+  assertScreeningConfig(cfg);
 
   return cfg;
 }
@@ -2949,6 +3041,14 @@ export function redact(cfg: Config): Record<string, unknown> {
           openSanctions: cfg.screening.openSanctions
             ? { ...cfg.screening.openSanctions, apiKey: "REDACTED" }
             : undefined,
+        }
+      : undefined,
+    // The wallet provider's key is a bearer credential; the provider and the periods stay.
+    // Guarded because test fixtures cast partial Config literals.
+    doorScreening: cfg.doorScreening
+      ? {
+          ...cfg.doorScreening,
+          trm: cfg.doorScreening.trm ? { apiKey: "REDACTED" } : undefined,
         }
       : undefined,
     // The salt is key material; the excluded accounts are the founders' wallets, which no log line

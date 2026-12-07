@@ -37,6 +37,8 @@ import type { CompanyCheckRepository } from "../persistence/companyCheckReposito
 import type { CompanyRecord, CompanyRepository } from "../persistence/companyRepository";
 import type { EntityRepository } from "../persistence/entityRepository";
 import type { FormationPaymentRecord } from "../persistence/formationPaymentRepository";
+import { screenAtDoor } from "../screening/screen";
+import { namesOfCompany } from "../screening/subjects";
 import type { Address, Hex } from "../types";
 import { recordCompanyEvent } from "./formationStep";
 
@@ -84,11 +86,12 @@ export interface FormationPaymentDeps {
   transaction: <T>(fn: () => T) => T;
   /**
    * The create door's deps (`ApiDeps.formation.companyDeps`): doola's pin, the network's
-   * environment and FORMATION_MAX_TOTAL. A re-quote of a formed legal-body company reads the
-   * formed door's environment and its cap from them, as `createCompany` reads them. Absent: no
-   * re-quote is capped.
+   * environment, FORMATION_MAX_TOTAL and the door checks. A re-quote of a formed legal-body company
+   * reads the formed door's environment and its cap from them, as `createCompany` reads them, and
+   * the settle of a legal-body company its checks. Absent: no re-quote is capped, and a settle
+   * reads the company's own environment and has no checks, so on production it answers 503.
    */
-  companyDeps?: Pick<CreateCompanyDeps, "pin" | "legalBodyEnvironment" | "maxTotal">;
+  companyDeps?: Pick<CreateCompanyDeps, "pin" | "legalBodyEnvironment" | "maxTotal" | "screening">;
   now?: () => number;
 }
 
@@ -123,8 +126,12 @@ export function formationPaymentDeps(deps: {
   formation?: {
     payment?: FormationPaymentConfig;
     paymentExecutor?: FormationExecutorDeps;
-    /** The create door's deps, from which a re-quote reads the formed door's cap. */
-    companyDeps?: Pick<CreateCompanyDeps, "pin" | "legalBodyEnvironment" | "maxTotal">;
+    /** The create door's deps, from which a re-quote reads the formed door's cap and a settle
+     *  its checks. */
+    companyDeps?: Pick<
+      CreateCompanyDeps,
+      "pin" | "legalBodyEnvironment" | "maxTotal" | "screening"
+    >;
   };
   customerFacts?: {
     checks: Pick<CompanyCheckRepository, "latest">;
@@ -202,8 +209,12 @@ export const FINALITY_MARGIN_S = 120;
  *
  * The order is the design's, and every step of it is load-bearing:
  *
- *  0. a customer's own company must have passed its check and have a linked legal body, FIRST
- *     and at this moment rather than at quote time: a quote stays signable for its whole window
+ *  0. a company for a legal body passes the door checks first: the Guardian's wallet and the
+ *     company's names, each asked again when its verdict is more than a day old, and any open
+ *     hold of the account. A refusal is THROWN, with its code and fixed sentence, before anything
+ *     is read of the payment: no money moves for an account under review;
+ *     then a customer's own company must have passed its check and have a linked legal body,
+ *     at this moment rather than at quote time: a quote stays signable for its whole window
  *     and its grace, and a revocation inside that window must stop the settlement
  *     (`checkRefusal`);
  *  1. the row must be LIVE and `quoted`. A `settling` row belongs to a broadcast the sweeper
@@ -224,6 +235,16 @@ export async function settleFormationPayment(
   company: CompanyRecord,
   body: { signature: Hex; from: Address },
 ): Promise<SettleResult> {
+  if (company.purposeKind === "legal_body")
+    await screenAtDoor(
+      deps.companyDeps?.screening,
+      deps.companyDeps ? formedDoorEnvironmentOf(deps.companyDeps) : company.environment,
+      company.tenantId,
+      [
+        { kind: "wallet", address: guardianOf(company) },
+        ...namesOfCompany(company).map((name) => ({ kind: "company_name" as const, name })),
+      ],
+    );
   const unchecked = checkRefusal(deps, company);
   if (unchecked) return unchecked;
   const row = deps.payment.payments.findLive(company.companyId, FORMATION_PRODUCT);

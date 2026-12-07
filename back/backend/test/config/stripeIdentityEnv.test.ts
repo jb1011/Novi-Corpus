@@ -8,6 +8,7 @@
  */
 import { expect, test } from "vitest";
 import { loadConfig, redact } from "../../src/config/env";
+import { SCREENING_PRODUCTION_ENV } from "../helpers/prodEnv";
 
 const BASE = {
   PLATFORM_PRIVATE_KEY: `0x${"1".repeat(64)}`,
@@ -55,6 +56,7 @@ const DOOLA_SANDBOX = {
 
 /** A mainnet deployment with the legal-body feature on that boots (`identityEnv.test.ts`). */
 const MAINNET_LEGAL_BODY = {
+  ...SCREENING_PRODUCTION_ENV,
   ...BASE,
   ...PII,
   CONTROLLER_ADDRESS: "0x1111111111111111111111111111111111111111",
@@ -268,7 +270,8 @@ test("production with the Stripe block needs the OpenSanctions key", () => {
   expect(cfg.screening?.openSanctions?.apiKey.reveal()).toBe(SCREENING_KEY);
   // A sandbox needs none: its rows are held to nothing.
   expect(loadConfig(SANDBOX_CHECK).screening).toBeUndefined();
-  // A production deployment without the Stripe block needs none either: the rule is the check's.
+  // A production deployment without the Stripe block is not held to this rule: it is the
+  // check's (the door checks hold their own, screeningEnv.test.ts).
   expect(() => loadConfig(MAINNET_LEGAL_BODY)).not.toThrow();
 });
 

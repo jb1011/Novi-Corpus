@@ -4,6 +4,7 @@ import {
   assertHumanCompanyCap,
   assertRealHuman,
 } from "../api/routes/worldId";
+import { companyForAgentsUnavailableMessage } from "../custody";
 import {
   businessPurposeRequiredMessage,
   businessPurposeTooLongMessage,
@@ -51,9 +52,12 @@ import type {
 import { parseDetail } from "../persistence/formationRepository";
 import type { GuardianIdentityCheck } from "../persistence/identityRepository";
 import type { FormationPartyInput } from "../policy/agentSpec";
+import { assertCountryServed, assertScreeningClear } from "../screening/screen";
+import { type Subject, formedNamesOf } from "../screening/subjects";
+import type { ScreeningDeps } from "../screening/wiring";
 import { formedCapReached, formedDoorEnvironmentOf, logFormedCapReached } from "./formedDoor";
 import { partyEditAllowed } from "./freeze";
-import type { CompanyIntake, CompanyPin } from "./intake";
+import type { CompanyIntake, CompanyNameOption, CompanyPin } from "./intake";
 import {
   NAME_MAX_LENGTH,
   NAME_OPTION_COUNT,
@@ -165,6 +169,15 @@ export interface CreateCompanyDeps {
    * tenant's quota forever.
    */
   payment?: import("./payment").FormationPaymentConfig;
+  /**
+   * The door checks (`src/screening/wiring.ts`): the formed door's create and its edit of the
+   * names gate on the Guardian's wallet and the names, and the payment reads them from here too.
+   * Absent: a sandbox door checks nothing, and a production one answers 503 rather than going on.
+   */
+  screening?: ScreeningDeps;
+  /** False on a deployment without the full product (no FACTORY_ADDRESS): a company for agents is
+   *  refused there, since no agent can ever be attached to it. Absent reads as true. */
+  fullProductAvailable?: boolean;
   now?: () => number;
 }
 
@@ -264,7 +277,9 @@ export function createCompany(
   //        (production only: a sandbox serves a draft).
   //     e. The invite gate, last, so every gate above runs and is tested in its final order.
   //    A company for agents keeps step 1, the agent door's own gate, unchanged. The formed door's
-  //    total cap is step 4b, after the per-tenant quota.
+  //    total cap is step 4b, after the per-tenant quota. Where the full product is off
+  //    (`deps.fullProductAvailable === false`), a company for agents is refused first, before
+  //    step 1 and before anything is written.
   const formed = intake.for === "legal_body";
   const door = formedDoorEnvironmentOf(deps);
   if (formed) {
@@ -280,6 +295,7 @@ export function createCompany(
     if (door === "production" && deps.invites?.required !== true)
       throw refusal("formed_door_not_offered", 403);
   } else {
+    if (deps.fullProductAvailable === false) return { error: companyForAgentsUnavailableMessage() };
     // 1. PERSONHOOD, first, and on this door specifically (§6.7): `POST /companies` is where the
     //    money is spent, and an anonymous caller with a wallet must not be able to buy real
     //    Wyoming LLCs. Throws (403) rather than returning a message — it is the same refusal
@@ -355,6 +371,16 @@ export function createCompany(
   const validated = validateIntake(intake, { forLegalBody: formed });
   if ("error" in validated) return validated;
   const built = validated.intake;
+
+  // 7b. THE CHECKS, for a company that will stand behind a legal body: the Guardian's wallet and
+  //     each candidate as it would be filed, in one gate, before anything is minted. Synchronous:
+  //     the doors run this function through `withScreening`, which asks the screeners between
+  //     its two passes. Nothing above writes, so a second pass repeats nothing.
+  if (formed)
+    assertScreeningClear(deps.screening, door, tenantId, [
+      { kind: "wallet", address: tenantId },
+      ...formedNameSubjects(built.nameOptions),
+    ]);
 
   // 8. The mint. The INSERT, the bind CAS and the SSN write are ONE transaction (§4.2):
   //    losing the CAS — another request took this party between step 3 and here — rolls all
@@ -487,6 +513,11 @@ export function createCompany(
   return { companyId };
 }
 
+/** Each candidate as it would be filed (`formedNamesOf`), as a subject of the door's checks. */
+function formedNameSubjects(options: readonly CompanyNameOption[]): Subject[] {
+  return formedNamesOf(options).map((name) => ({ kind: "company_name", name }));
+}
+
 /**
  * EDIT-AND-RETRY (design 2026-08-26 §4.7) — re-open a frozen intake, with a fresh SSN capture.
  *
@@ -542,6 +573,16 @@ export function updateCompanyIntake(
   // A re-opened intake is typed by a human, so the synthesized path has no business here: it
   // would silently discard the three candidates the caller just supplied.
   if (built.synthesized) return { error: companyNamesRequiredMessage() };
+  // THE CHECKS on the new names of a legal-body company, as the create runs them, before the
+  // write: a name that is held or unchecked is never written. The doors run this through
+  // `withScreening` too.
+  if (company.purposeKind === "legal_body")
+    assertScreeningClear(
+      deps.screening,
+      formedDoorEnvironmentOf(deps),
+      tenantId,
+      formedNameSubjects(built.nameOptions),
+    );
 
   let frozen = false;
   try {
@@ -667,6 +708,8 @@ export function refuseTypedPartyNames(
  * doors refuse such a body before calling here too, so both surfaces answer it first; this check
  * holds for any other caller. The mainnet box runs the legal-body product only (decided 9
  * November), so every production party is a legal-body party and the rule is unconditional there.
+ * An address in a country this deployment does not serve is refused 403 `country_not_served`
+ * (`assertCountryServed`), before the party is written.
  * `marketingConsent: true` stores `marketing_consent_at` (now); false or absent stores null.
  * Nothing is sent or queued for it: the email outbox that adds the address to the campaign
  * contacts is not on this branch.
@@ -712,6 +755,9 @@ export function createFormationParty(
   // never the caller's, which is why it is added here rather than being part of the shape.
   if (ofRecord !== undefined) {
     if (partyBodyNamesThePerson(parsed)) throw refusal("party_name_is_written_by_novi", 400);
+    // The country rule, before the party is written: an address in a country this deployment
+    // does not serve is refused (403 `country_not_served`).
+    assertCountryServed(ofRecord.identity.blockedCountries, parsed.address.country);
     const names = namesOfRecordAtDoor(ofRecord.identity, ofRecord.record);
     return {
       partyId: deps.parties.create({
@@ -784,6 +830,8 @@ export function createFormationParty(
  * identity record, right after the ownership check (`partyDoorGates`). The NAMES are never edited
  * here: `fields` cannot carry them, by type, and the two doors refuse a body that does, with
  * `party_name_is_written_by_novi` on production. The repository's UPDATE does not name them.
+ * An address in a country this deployment does not serve is refused there too, 403
+ * `country_not_served`, before anything is written.
  */
 export function updateCompanyParty(
   deps: Pick<
@@ -813,7 +861,9 @@ export function updateCompanyParty(
   const company = deps.companies.findOwned(tenantId, companyId);
   if (!company) return { error: companyUnavailableMessage() };
   // The intake's gates, on a production door: the person behind this edit is the verified guardian.
-  partyDoorGates(deps, tenantId);
+  // Then the intake's country rule on the address the edit would write.
+  const ofRecord = partyDoorGates(deps, tenantId);
+  if (ofRecord) assertCountryServed(ofRecord.identity.blockedCountries, fields.country);
   // The party is RESOLVED from the company, never named by the caller — `company_id` is UNIQUE on
   // `formation_parties`, so this is the one identity that filing was opened with.
   const party = deps.parties.findByCompanyId(companyId);

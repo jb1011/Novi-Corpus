@@ -55,6 +55,7 @@ import {
 } from "../helpers/customerCompanyFixtures";
 import { paymentCfg } from "../helpers/formationPayment";
 import { legalTextsWithStatus } from "../helpers/legalBodyFixtures";
+import { clearScreening, clearedAtDoor, formedCreateSubjects } from "../helpers/screeningFixtures";
 
 const TENANT = "0x000000000000000000000000000000000000000A" as const;
 const NULLIFIER = "1001";
@@ -121,8 +122,8 @@ function sandboxDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
   };
 }
 
-/** A production deployment that charges, with World and the identity record wired. The invite
- *  placeholder is absent unless a test passes it. */
+/** A production deployment that charges, with World, the identity record and the door checks
+ *  (always clear) wired. The invite placeholder is absent unless a test passes it. */
 function prodDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
   return sandboxDeps({
     pin: { provider: "doola", environment: "production" },
@@ -131,6 +132,7 @@ function prodDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
     world: worldFor(store),
     identity,
     payment: paymentCfg(payments),
+    screening: clearScreening(db, () => NOW),
     ...over,
   });
 }
@@ -174,10 +176,16 @@ const identified = (): void => {
   });
 };
 
-/** Every gate before the invite placeholder met. */
+/** Every gate before the invite placeholder met, and the door checks' verdicts on the Guardian's
+ *  wallet and the names clear, as the create's checks would leave them. */
 const everyGateMet = (): void => {
   human();
   identified();
+  clearedAtDoor(
+    clearScreening(db, () => NOW),
+    TENANT,
+    formedCreateSubjects(TENANT, NAMES),
+  );
 };
 
 /** A company the tenant already owns, as the per-human cap counts it. */
@@ -381,6 +389,27 @@ describe("the formed door on production, gate by gate", () => {
       status: "draft",
     });
     expect("quote" in result && result.quote !== undefined).toBe(true);
+    expect(parties.findOwned(TENANT, partyId)!.companyId).toBe(company.companyId);
+  });
+});
+
+// ── a deployment without the full product ────────────────────────────────────────────────────
+
+describe("a deployment without the full product", () => {
+  test("a deployment without the full product still takes a company for a legal body", () => {
+    everyGateMet();
+    const partyId = newParty();
+    const result = createCompany(
+      prodDeps({ invites: { required: true }, fullProductAvailable: false }),
+      TENANT,
+      intake(partyId),
+    );
+    const company = companies.find(idOf(result))!;
+    expect(company).toMatchObject({
+      purposeKind: "legal_body",
+      environment: "production",
+      status: "draft",
+    });
     expect(parties.findOwned(TENANT, partyId)!.companyId).toBe(company.companyId);
   });
 });
