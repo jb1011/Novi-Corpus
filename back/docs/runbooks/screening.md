@@ -17,10 +17,17 @@ bytes are overwritten with zeros in the database file when the write-ahead log i
 into it (a checkpoint). Until then, and in copies made before the erasure, the sealed bytes can
 remain for a time: the database file, until that checkpoint; the database's write-ahead log, until
 it is written over; an older copy that SQLite may have left in the unused space of a page when it
-moved rows, until that space is written over; and the replica's history, until the retention set
-for the replica on the box ends. Those bytes are sealed: they open only with the PII key they were
-sealed under. The same holds for the names an identity record erases (`guardian-identity.md`,
-section 5).
+moved rows, until that space is written over; and the replica's history, for about one to two
+days. Those bytes are sealed: they open only with the PII key they were sealed under. The same
+holds for the names an identity record erases (`guardian-identity.md`, section 5).
+
+**The replica's retention: 24 hours.** The box's replica runs on Litestream's defaults: a full
+snapshot every 24 hours, and snapshots with the changes after them kept 24 hours, then deleted
+from the bucket by Litestream itself. So a copy made before an erasure is gone once a newer
+snapshot has replaced it and 24 hours have passed: one to two days. Read on the testnet box on 7
+December 2026 (Litestream 0.5.16, no retention or snapshot line in its settings). This holds while
+the bucket keeps no older versions of the files Litestream deletes. A change to the replica's
+settings changes this paragraph, and the same check is due on the mainnet box.
 
 A **hit** is a possible match: the provider found an entry close to the subject. A hit that no
 operator has decided **holds the account**: the doors refuse its next act until an operator
