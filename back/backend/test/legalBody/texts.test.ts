@@ -57,7 +57,7 @@ const TEMPLATE_SHA256_BY_VERSION: Readonly<Record<string, string>> = {
  */
 const GUARDIAN_TEXT_TEMPLATE_SHA256: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   "guardian-privacy-notice": {
-    "2026-12-draft-2": "3d0e222a3dc704ec918d533401c9701777bee897f3b44dcb44285abca419b19b",
+    "2026-12-draft-2": "b74d575d3ac492c98c4caa439f6f893e8f12e2c7ecfcbfe6793c43d2df2d98a0",
   },
   "guardian-residence-declaration": {
     "2026-12-draft-1": "be8185ac10438b34e2361e0e41e43f5f5a214fdfea7d1c875c77b3c070e01ced",
