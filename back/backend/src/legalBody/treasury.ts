@@ -10,6 +10,7 @@ import {
   type TreasuryProvider,
   isTreasuryProvider,
 } from "../persistence/legalBodyTreasuryRepository";
+import type { Subject } from "../screening/subjects";
 import { chainCall } from "./orders";
 import { refusal } from "./sentences";
 import type { Standing } from "./standing";
@@ -206,18 +207,21 @@ function parseInput(input: unknown):
  *     bytes;
  *  3. the registry shows the address as the agent's wallet, read now, in any letter case: else 409
  *     `treasury_wallet_mismatch`. A registry that cannot be read is 503 `chain_unavailable`;
+ *  3a. the door's check of the address, when the door hands one (`screen`, the route's
+ *     `screenAtDoor` on the tenant's account): it throws the account's hold, or a pending check;
  *  4. one transaction: the body is read again and must still be `linked` (else `order_closed`) and
  *     not revoked (else `legal_body_revoked`), the declaration is appended, and the tenant's
  *     `treasury_declared` note is written, naming the provider only;
  *  5. one ops line, naming the body and the provider.
- * Nothing is written before step 4. The real-human check, the door's throttle and the deployment
- * check are the door's, before this.
+ * Nothing is written before step 4 but the check's verdict. The real-human check, the door's
+ * throttle and the deployment check are the door's, before this.
  */
 export async function declareTreasury(
   deps: DeclareTreasuryDeps,
   tenantId: string,
   legalBodyId: string,
   input: TreasuryInput,
+  screen?: (subjects: readonly Subject[]) => Promise<void>,
 ): Promise<TreasuryDeclaration> {
   // 1.
   const row = deps.bodies.findOwned(tenantId, legalBodyId);
@@ -240,6 +244,9 @@ export async function declareTreasury(
   );
   if (wallet.toLowerCase() !== declared.address.toLowerCase())
     throw refusal("treasury_wallet_mismatch", 409);
+
+  // 3a.
+  await screen?.([{ kind: "wallet", address: declared.address }]);
 
   // 4.
   const stored = deps.bodies.transaction((): TreasuryDeclaration => {

@@ -12,6 +12,8 @@ import {
 import type { CompanyRepository } from "../persistence/companyRepository";
 import type { GuardianIdentityCheck } from "../persistence/identityRepository";
 import type { GuardianVerification } from "../persistence/worldStore";
+import { assertScreeningClear } from "../screening/screen";
+import type { ScreeningDeps } from "../screening/wiring";
 import { sqliteUtcTimestamp } from "../util/sqliteTime";
 import { COMPANY_NAME, FILING_NUMBER, isStandInFilingNumber } from "./companyFields";
 import { CUSTOMER_PROVIDER } from "./provider";
@@ -44,6 +46,9 @@ import type { StatementFields } from "./texts/statementOfAuthority";
  *     and on a sandbox the declarant is a fixture, never a name the caller typed;
  *  4. the field rules, and the shape of `issuedAt` and of the signature; on production the
  *     declarant's name is the identity record's first and last names, held to the same rule;
+ *     then the door checks (`assertScreeningClear`): the guardian's wallet and the declared name,
+ *     the same gate the statement door holds. An account with an open hold is answered its hold
+ *     here, a replay of its own earlier request included;
  *  4a. the same statement with the same signature, already used by this tenant, is answered with
  *     its company before any cap: a client that retries after a lost response must not be refused
  *     by the cap its own first request filled;
@@ -110,6 +115,12 @@ export interface CustomerCompanyDeps {
   /** Whether the company stands behind an open legal body that this deployment's factory created.
    *  Read by the abandon door, for a sandbox company only. Absent, every open legal body counts. */
   hasOpenLegalBodyHere?: (companyId: string) => boolean;
+  /**
+   * The door checks (`src/screening/wiring.ts`): the statement door and the create gate on the
+   * guardian's wallet and the declared name. Absent: a sandbox door checks nothing, and a
+   * production one answers 503 rather than going on.
+   */
+  screening?: ScreeningDeps;
   transaction: <T>(fn: () => T) => T;
   now?: () => number;
 }
@@ -195,8 +206,8 @@ function writtenDeclarantName(identity: IdentityDeps, record: GuardianIdentityCh
 }
 
 /**
- * Steps 1 to 4. `readMore` runs after the field rules, so the problems it records come after
- * theirs, and both are answered as one refusal.
+ * Steps 1 to 4, the door checks last. `readMore` runs after the field rules, so the problems it
+ * records come after theirs, and both are answered as one refusal.
  */
 function prepare<T>(
   deps: CustomerCompanyDeps,
@@ -308,6 +319,15 @@ function prepare<T>(
       ...problems,
     ]);
 
+  // The door checks, last, once the fields are valid: the guardian's wallet and the declared name,
+  // in one gate, before a sentence is shown or anything is written. Synchronous: the routes run
+  // both doors through `withScreening`, which asks the screeners between its two passes. Nothing
+  // above writes, so a second pass repeats nothing.
+  assertScreeningClear(deps.screening, deps.environment, tenantId, [
+    { kind: "wallet", address: tenantId },
+    { kind: "company_name", name: companyName },
+  ]);
+
   return {
     verification,
     fields: {
@@ -349,8 +369,8 @@ function assertSandboxNumberFree(
 }
 
 /** Steps 1 to 4, then 4b: the human, on production the identity record, the texts, the synthetic
- *  rule, the fields, and on a sandbox the test number. The statement door; the create door runs
- *  the same steps, 4b after its replay lookup. */
+ *  rule, the fields, the door checks, and on a sandbox the test number. The statement door; the
+ *  create door runs the same steps, 4b after its replay lookup. */
 export function prepareCustomerStatement(
   deps: CustomerCompanyDeps,
   tenantId: Address,

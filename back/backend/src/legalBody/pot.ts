@@ -11,6 +11,7 @@ import type {
   PotNote,
 } from "../persistence/legalBodyPotRepository";
 import type { LegalBodyRecord, LegalBodyRepository } from "../persistence/legalBodyRepository";
+import type { Subject } from "../screening/subjects";
 import { ownAgentWallet } from "./agentWalletRule";
 import { readVerifiedAgreement } from "./agreement";
 import { type Grant, grantEndedAt } from "./grant";
@@ -496,6 +497,12 @@ function linkedBodyOf(
  *     `agent_wallet_required`; not the first key in any letter case: 409 `pot_address_mismatch`.
  *     A PUT-BACK of an address the body declared before reads no registry: the same address
  *     means the same birth details, and the key may have changed since on the same pot;
+ * 9a. the door's check, when the door hands one (`screen`, the route's `screenAtDoor` on the
+ *     tenant's account), on every path that writes a note, a NEW POT and a PUT-BACK alike: the
+ *     pot's address and its first key. A put-back's address is no longer the body's latest
+ *     declared note, so no daily check has had it since it was taken off the record: within a day
+ *     of their last verdicts nothing is asked again, and later both are asked. It throws the
+ *     account's hold, or a pending check;
  * 10. one transaction: the body read again (still `linked`, not revoked); step 6 again, so two
  *     requests for two bodies at once never both note one address (Ruling R29): 409 `pot_taken`;
  *     the body's latest note read again, and when another note was written since step 7 read them,
@@ -517,6 +524,7 @@ export async function declarePot(
   tenantId: string,
   legalBodyId: string,
   input: unknown,
+  screen?: (subjects: readonly Subject[]) => Promise<void>,
 ): Promise<OrderPotView> {
   // 0.
   assertPotOffered(deps);
@@ -626,6 +634,13 @@ export async function declarePot(
       if (!ownAgentWallet(wallet, row.guardian)) throw refusal("agent_wallet_required", 409);
       if (!sameAddress(wallet, taken.agentWallet)) throw refusal("pot_address_mismatch", 409);
     }
+
+    // 9a. Both paths, both wallets. Once per attempt: a later attempt's verdicts are then fresh,
+    //     and nothing is asked again.
+    await screen?.([
+      { kind: "wallet", address },
+      { kind: "wallet", address: taken.agentWallet },
+    ]);
 
     // 10.
     const view = deps.bodies.transaction((): OrderPotView | undefined => {

@@ -29,8 +29,6 @@ import {
   type CustomerCompanyDeps,
   type CustomerStatementInput,
   abandonCustomerCompany,
-  createCustomerCompany,
-  prepareCustomerStatement,
 } from "../../src/legalBody/customerCompany";
 import { acceptEvidence } from "../../src/legalBody/evidence";
 import {
@@ -57,10 +55,21 @@ import {
   FORMATION_PROVIDER,
   SANDBOX_TYPED,
   type Signer,
+  createThroughChecks,
   customerCompanyDeps,
+  prepareThroughChecks,
   recordHuman,
   sandboxCustomerCompanyDeps,
 } from "../helpers/customerCompanyFixtures";
+import { SCREENING_PRODUCTION_ENV } from "../helpers/prodEnv";
+
+/**
+ * The two doors as their routes run them, through the door checks, which answer clear on the
+ * production deployment here (`customerCompanyDeps`) and are absent on the sandbox one. The
+ * checks themselves are tested in test/screening/doorsDeclaredOrder.test.ts.
+ */
+const createCustomerCompany = createThroughChecks;
+const prepareCustomerStatement = prepareThroughChecks;
 
 /** anvil's published accounts #2 and #3: test keys, never real wallets. */
 const owner = ANVIL_ACCOUNT_2;
@@ -568,6 +577,7 @@ describe("company:reinstate on a sandbox deployment", () => {
     // A legal mainnet configuration: the network, a chain that is not the testnet's, and the
     // formation provider in production with the identity and personal-data floors it demands.
     Object.assign(process.env, {
+      ...SCREENING_PRODUCTION_ENV,
       ARC_NETWORK: "mainnet",
       ARC_CHAIN_ID: "8004",
       // The funnel's salt: a production deployment refuses to boot without one.

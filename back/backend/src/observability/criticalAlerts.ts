@@ -16,8 +16,8 @@ import { type OpsLineTap, opsLog, setOpsLineTap } from "./opsLog";
  *   or a short token of letters, digits and `_ . : -` that is not a wallet address. Never an error,
  *   a message, a reason, a tenant, a subject reference: the journal stays the record, the channel
  *   shows ids and codes.
- * - **Once, then at most once an hour per key** (the rule and the kept strings): the next post
- *   carries `repeats`, the count held back. In memory: a restart forgets it.
+ * - **Once, then at most once an hour per key** (the rule, the kept strings and a screening id):
+ *   the next post carries `repeats`, the count held back. In memory: a restart forgets it.
  * - **Bounded:** one post at a time, at least `MIN_GAP_MS` apart, at most `MAX_QUEUE` waiting; the
  *   rest are counted and said in one `alerts_not_posted` post.
  * - **Never on the caller's path:** the tap only queues. A post has `POST_TIMEOUT_MS`; one that
@@ -41,6 +41,14 @@ export const FORWARDED_FIELDS = [
   "attempts",
   "hours",
   "ageHours",
+  "screeningId",
+  "moment",
+  "count",
+  "nameCount",
+  "walletCount",
+  "unreadCount",
+  "unreadWallets",
+  "unreadAccounts",
 ] as const;
 /** The lines whose `name` is the job's name, and so may leave. */
 const NAMED_JOB_LINES: ReadonlySet<string> = new Set(["job_failed", "job_skipped"]);
@@ -50,6 +58,11 @@ const NAMED_JOB_LINES: ReadonlySet<string> = new Set(["job_failed", "job_skipped
  * never posted, never logged.
  */
 const KEY_ONLY_FIELDS = ["companyId", "paymentId", "entityKey"] as const;
+/**
+ * The forwarded ids that shape the key although they are numbers: each hit of the door checks is
+ * its own alert inside the hour. A count never shapes it.
+ */
+const KEYING_NUMBERS: ReadonlySet<string> = new Set(["screeningId"]);
 
 export const REPEAT_AFTER_MS = 60 * 60 * 1000;
 export const MIN_GAP_MS = 2_000;
@@ -66,7 +79,7 @@ const WALLET = /^0x[0-9a-fA-F]{40}$/;
 
 export interface AlertOfLine {
   rule: string;
-  /** The dedup key: the rule and the kept strings, never the counts. */
+  /** The dedup key: the rule, the kept strings and the keying ids, never the counts. */
   key: string;
   detail: Record<string, string | number | boolean>;
 }
@@ -91,7 +104,7 @@ export function alertOf(
     if (v !== undefined) detail[name] = v;
   }
   const strings = Object.entries(detail)
-    .filter(([, v]) => typeof v === "string")
+    .filter(([k, v]) => typeof v === "string" || KEYING_NUMBERS.has(k))
     .map(([k, v]) => `${k}=${v}`);
   for (const name of KEY_ONLY_FIELDS) {
     const v = fields[name];

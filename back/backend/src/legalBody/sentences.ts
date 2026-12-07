@@ -273,6 +273,22 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // …a payee that is the pot itself, the token's contract or the AllowanceModule.
   pot_take_bad_payee:
     "A take cannot pay the pot itself, the token's own contract or the allowance feature's contract. Nothing was prepared.",
+  // The checks of names and wallets at the doors (src/screening/screen.ts), each answered before
+  // anything of its door is written: an account with a match an operator has not decided yet;
+  request_under_review:
+    "We are checking this request by hand, which can take up to two working days. Nothing was changed, and there is nothing you need to do for now.",
+  // …an account with a match an operator confirmed;
+  request_not_served:
+    "We cannot offer this service for this request. If you think this is a mistake, write to us.",
+  // …the two party doors, for an address in a country the deployment does not serve;
+  country_not_served: "We cannot offer this service for an address in this country.",
+  // …a subject with no verdict young enough, the provider not having answered;
+  request_check_pending:
+    "A check on this request could not be finished just now, and nothing was changed: try again in a few minutes.",
+  // …and an account whose new subjects at the doors in the last 24 hours would go past the day's
+  // count (`DOOR_ASKS_PER_ACCOUNT_PER_DAY`), before anything is asked.
+  request_too_many:
+    "You have sent as many new names and wallet addresses in the last 24 hours as you may, and nothing was changed: try again later.",
   // Not refusals: the two sentences a prepared take carries, how to send it and, when the agent's
   // key holds under the low fee-money mark, the warning.
   pot_take_how:

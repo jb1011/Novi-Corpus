@@ -61,6 +61,7 @@ import {
   FormationPartySchema,
 } from "../policy/agentSpec";
 import { usdToUnits } from "../policy/units";
+import { DOOR_CHECK_CODES } from "../screening/screen";
 import {
   cancelFormationPayment,
   formationPaymentDeps,
@@ -1290,10 +1291,12 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
         try {
           const result = createCompany(
             // The composition root's ONE dependency set; this door supplies only its transaction,
-            // the entity repository's IMMEDIATE one, as `POST /companies` does.
+            // the entity repository's IMMEDIATE one, and the full-product flag, as
+            // `POST /companies` does.
             {
               ...deps.formation!.companyDeps,
               transaction: (fn) => deps.repo.transaction(fn),
+              fullProductAvailable: deps.fullProductAvailable,
             },
             tenantId,
             {
@@ -1400,12 +1403,19 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
         if (!company) return refuse("company not found");
         const runner = paymentRunner();
         if (!runner) return refuse("this deployment does not take formation payments");
-        const result = await withKeyedLock(`payment:${company.companyId}`, () =>
-          settleFormationPayment(runner, company, {
-            signature: signature as `0x${string}`,
-            from: from as `0x${string}`,
-          }),
-        );
+        let result: Awaited<ReturnType<typeof settleFormationPayment>>;
+        try {
+          result = await withKeyedLock(`payment:${company.companyId}`, () =>
+            settleFormationPayment(runner, company, {
+              signature: signature as `0x${string}`,
+              from: from as `0x${string}`,
+            }),
+          );
+        } catch (err) {
+          // The door checks' refusal, thrown before any money moves: its fixed sentence, as it is.
+          if (err instanceof ApiError && DOOR_CHECK_CODES.has(err.code)) return refuse(err.message);
+          throw err;
+        }
         if (!result.ok) return refuse(result.reason);
         return {
           content: [

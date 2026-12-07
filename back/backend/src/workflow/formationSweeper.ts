@@ -254,6 +254,9 @@ export interface FormationSweeperDeps extends FormationAdvanceDeps {
   payments?: Pick<FormationPaymentRepository, "listSettledAwaitingRefund">;
   /** `FORMATION_SWEEP_MS`. */
   intervalMs: number;
+  /** Whether the account has an open hold of the door checks, handed on to the filing step, which
+   *  parks while it does. Absent: never held. */
+  filingHeld?: (tenantId: string) => boolean;
 }
 
 export class FormationSweeper {
@@ -897,6 +900,8 @@ export class FormationSweeper {
       // rebuild the body it sent (§4.5) — which is safe, but only correct on a box that really
       // has no key.
       pii: this.d.pii,
+      // The account's hold: a held account's filing parks, burning no attempt.
+      filingHeld: this.d.filingHeld,
     });
   }
 

@@ -25,6 +25,12 @@ export function openDatabase(path: string): Database.Database {
   // repository's IMMEDIATE transaction relies on this wait to succeed instead of failing at once.
   // Do not lower it without re-reading those transactions.
   db.pragma("busy_timeout = 5000");
+  // A deleted row and a value set to NULL are overwritten with zeros in the file: what the product
+  // erases (a sealed name, the names of an identity record, an SSN) leaves no bytes in a free page.
+  // Per connection, so it is set here for every process that opens the file through this function.
+  // It writes more only when a page is freed whole. If a write path slows, `FAST` adds no write
+  // and still zeroes a value that fits in its row's page.
+  db.pragma("secure_delete = ON");
   return db;
 }
 
@@ -2124,6 +2130,227 @@ const POT_DECLARATIONS_DDL = `
   END;
 `;
 
+/**
+ * THE SCREENINGS (see `screeningRepository.ts`): every check of a subject (a person, a company's
+ * name, a wallet) and every operator's decision on a possible match, one row each, append-only. A
+ * `screened` row is a verdict: the account, the kind and key of the subject (the address in lower
+ * case, the SHA-256 of the canonical name, `guardian` for the person), the moment, the provider
+ * and its scope, `clear` or `hit`, and for a hit the ids and scores of at most twenty list
+ * entries, never a name and never the provider's answer. A hit with no entry stores `[]`, never
+ * NULL, so every hit reads one shape; a clear row stores NULL. A hit is `partial` (1) when the
+ * provider matched more than the client could pass on (an entry it could not read, or more than
+ * twenty, which the name and wallet screeners see by asking for twenty-one results): such a hit is
+ * never carried, and only a hit can be partial. A `decided` row is an operator's `cleared` or `confirmed` on the hit
+ * it `decides`, with a reason code, a reason, the operator and the OS user, and the hit's account,
+ * kind and key copied. A verdict of the moment `operator` may carry the operator and the OS user
+ * who ran it, both or neither; no other verdict does. A subject's state is derived from its rows by
+ * the repository, never stored. `at` is unix MILLISECONDS.
+ *
+ * The four triggers are those of `company_checks`: no UPDATE, no DELETE, no INSERT over an
+ * existing id, and an id written out by hand is at most the next one. The no-replace guard relies
+ * on `CHECK (screening_id > 0)`: for an automatic id SQLite shows a BEFORE INSERT trigger a
+ * placeholder (-1), which must never match a stored row. `screening_id` is the rowid, so the guard
+ * covers the rowid too, and no other index is unique. One more trigger on this table, in
+ * `SCREENING_NAMES_DDL`, deletes a sealed name from that table; it changes no row of this one.
+ *
+ * The two foreign keys point into the table itself, at rows that can never go away.
+ *
+ * Once a database holds this table, an edit of this text changes nothing there
+ * (`CREATE TABLE IF NOT EXISTS`): a change of a column or of a CHECK then needs a step of
+ * `migrate` that rebuilds the table.
+ */
+const SCREENINGS_DDL = `
+  CREATE TABLE IF NOT EXISTS screenings (
+    screening_id     INTEGER PRIMARY KEY AUTOINCREMENT CHECK (screening_id > 0),
+    act              TEXT NOT NULL CHECK (act IN ('screened','decided')),
+    tenant_id        TEXT NOT NULL CHECK (tenant_id = lower(tenant_id)),
+    subject_kind     TEXT NOT NULL CHECK (subject_kind IN ('person','company_name','wallet')),
+    subject_key      TEXT NOT NULL CHECK (subject_key = lower(subject_key) AND length(subject_key) BETWEEN 1 AND 80),
+    moment           TEXT CHECK (moment IN ('door','recheck','operator','identity_check')),
+    provider         TEXT CHECK (provider IN ('opensanctions','trm','sandbox')),
+    provider_scope   TEXT,
+    result           TEXT NOT NULL CHECK (result IN ('clear','hit','cleared','confirmed')),
+    matches          TEXT,                                   -- JSON array, a hit only, at most 20 entries
+    partial          INTEGER NOT NULL DEFAULT 0 CHECK (partial IN (0, 1)),  -- 1: a hit missing some entries
+    carried_from     INTEGER REFERENCES screenings(screening_id),
+    decides          INTEGER REFERENCES screenings(screening_id),
+    reason_code      TEXT, reason TEXT, operator TEXT, operator_os_user TEXT,
+    environment      TEXT NOT NULL CHECK (environment IN ('sandbox','production')),
+    at               INTEGER NOT NULL,                       -- unix milliseconds
+    created_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK ((act = 'screened' AND result IN ('clear','hit') AND moment IS NOT NULL AND provider IS NOT NULL
+              AND decides IS NULL AND (operator IS NULL OR moment = 'operator')
+              AND ((operator IS NULL) = (operator_os_user IS NULL))
+              AND (result = 'hit' OR (matches IS NULL AND carried_from IS NULL)))
+        OR (act = 'decided' AND result IN ('cleared','confirmed') AND decides IS NOT NULL AND reason_code IS NOT NULL
+              AND reason IS NOT NULL AND operator IS NOT NULL AND operator_os_user IS NOT NULL
+              AND moment IS NULL AND provider IS NULL AND matches IS NULL AND carried_from IS NULL)),
+    CHECK (partial = 0 OR result = 'hit')
+  );
+  CREATE INDEX IF NOT EXISTS idx_screenings_subject ON screenings(tenant_id, subject_kind, subject_key, screening_id);
+  CREATE INDEX IF NOT EXISTS idx_screenings_decides ON screenings(decides) WHERE decides IS NOT NULL;
+
+  CREATE TRIGGER IF NOT EXISTS trg_screenings_no_update
+  BEFORE UPDATE ON screenings
+  BEGIN
+    SELECT RAISE(ABORT, 'screenings is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_screenings_no_delete
+  BEFORE DELETE ON screenings
+  BEGIN
+    SELECT RAISE(ABORT, 'screenings is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_screenings_no_replace
+  BEFORE INSERT ON screenings FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM screenings WHERE screening_id = NEW.screening_id)
+  BEGIN
+    SELECT RAISE(ABORT, 'screenings is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_screenings_next_id
+  BEFORE INSERT ON screenings FOR EACH ROW
+  WHEN NEW.screening_id > (SELECT IFNULL(MAX(screening_id), 0) FROM screenings) + 1
+  BEGIN
+    SELECT RAISE(ABORT, 'screenings: ids are assigned in order');
+  END;
+`;
+
+/**
+ * THE SEALED NAMES (see `src/screening/sealedName.ts`): for a company name's hit, the name the
+ * check sent, sealed under the PII key (`ciphertext` holds the GCM tag at its end, `iv`, `key_id`),
+ * one row per hit, keyed by the hit's `screening_id`, with `sealed_at` the hit's `at` (unix
+ * MILLISECONDS). The `screenings` table itself still holds no name.
+ *
+ * A copy is written once (no UPDATE, no INSERT over an existing copy, a REPLACE included), and only
+ * for a company name's hit that is neither carried nor decided: a hit that holds and waits for its
+ * decision. The clearance of the hit deletes it, in the statement that writes the decided row,
+ * whoever writes that row (`trg_screenings_cleared_erases_name`). A confirmation keeps it, sealed,
+ * with no end date: a later clearance of the same hit still deletes it. No later verdict of the
+ * same name deletes a copy, since none lifts the hold (`screeningRepository.ts`). The hourly
+ * re-check deletes the copies of undecided hits older than their limit, and any copy of a cleared
+ * hit that is still there.
+ *
+ * `trg_screenings_later_verdict_erases_name` belonged to an earlier rule, under which a later
+ * verdict of the same name ended the hold. It is dropped where a database still has it: it would
+ * erase the copy of a hit that still holds.
+ *
+ * `trg_screenings_decided_erases_name` belonged to an earlier rule, under which a confirmation
+ * deleted the copy too. It is dropped where a database still has it: it would erase the name of a
+ * confirmed hit.
+ *
+ * A delete is allowed on purpose: it is the erasure.
+ *
+ * A start reads this text for what to check (`screeningNamesSchemaOf`): every object is created
+ * with `CREATE TABLE|TRIGGER|INDEX IF NOT EXISTS`, every earlier trigger dropped with
+ * `DROP TRIGGER IF EXISTS`. A CREATE or a DROP of another shape, a qualified name or a name not in
+ * lower case stops the start. A statement of another kind (an ALTER, an INSERT) is not read here,
+ * and would run only when a CREATE or a DROP is due: it belongs in a step of `migrate`, not in
+ * this text.
+ */
+export const SCREENING_NAMES_DDL = `
+  CREATE TABLE IF NOT EXISTS screening_names (
+    screening_id INTEGER PRIMARY KEY REFERENCES screenings(screening_id),
+    ciphertext   BLOB NOT NULL CHECK (typeof(ciphertext) = 'blob' AND length(ciphertext) BETWEEN 17 AND 1216),
+    iv           BLOB NOT NULL CHECK (typeof(iv) = 'blob' AND length(iv) = 12),
+    key_id       TEXT NOT NULL CHECK (typeof(key_id) = 'text' AND length(key_id) BETWEEN 1 AND 64),
+    sealed_at    INTEGER NOT NULL CHECK (typeof(sealed_at) = 'integer' AND sealed_at >= 0)  -- unix milliseconds
+  );
+  CREATE TRIGGER IF NOT EXISTS trg_screening_names_no_update
+  BEFORE UPDATE ON screening_names
+  BEGIN
+    SELECT RAISE(ABORT, 'screening_names: a sealed name is written once');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_screening_names_no_replace
+  BEFORE INSERT ON screening_names FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM screening_names WHERE screening_id = NEW.screening_id)
+  BEGIN
+    SELECT RAISE(ABORT, 'screening_names: a sealed name is written once');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_screening_names_open_hit_only
+  BEFORE INSERT ON screening_names FOR EACH ROW
+  WHEN NOT EXISTS (SELECT 1 FROM screenings s
+                    WHERE s.screening_id = NEW.screening_id AND s.act = 'screened' AND s.result = 'hit'
+                      AND s.subject_kind = 'company_name' AND s.carried_from IS NULL)
+    OR EXISTS (SELECT 1 FROM screenings d WHERE d.decides = NEW.screening_id)
+  BEGIN
+    SELECT RAISE(ABORT, 'screening_names: kept for an undecided company name hit only');
+  END;
+  DROP TRIGGER IF EXISTS trg_screenings_decided_erases_name;
+  CREATE TRIGGER IF NOT EXISTS trg_screenings_cleared_erases_name
+  AFTER INSERT ON screenings FOR EACH ROW
+  WHEN NEW.act = 'decided' AND NEW.result = 'cleared'
+  BEGIN
+    DELETE FROM screening_names WHERE screening_id = NEW.decides;
+  END;
+  DROP TRIGGER IF EXISTS trg_screenings_later_verdict_erases_name;
+`;
+
+/** An object a DDL leaves in place, as `sqlite_master` names it. */
+export interface DdlObject {
+  type: "table" | "trigger" | "index";
+  name: string;
+}
+
+/**
+ * What `ddl` leaves in place and what it drops, read from its own statements: every
+ * `CREATE TABLE|TRIGGER|INDEX IF NOT EXISTS <name>`, and every `DROP TRIGGER IF EXISTS <name>`,
+ * each name plain (letters, digits and `_`, not qualified by a schema) and in lower case, as
+ * `sqlite_master` is compared with it. A start checks the database against these lists, so the
+ * DDL is their only source. Nothing to drop is allowed. Throws when the text holds a CREATE or a
+ * DROP of another shape, a qualified name or a name not in lower case, when it creates nothing, or
+ * when a name comes twice: a DDL the start cannot read stops it, and is never skipped.
+ */
+export function screeningNamesSchemaOf(ddl: string): { kept: DdlObject[]; dropped: string[] } {
+  const kept = [
+    ...ddl.matchAll(/\bCREATE\s+(TABLE|TRIGGER|INDEX)\s+IF\s+NOT\s+EXISTS\s+(\w+)(?![\w$.])/gi),
+  ].map((m) => ({ type: String(m[1]).toLowerCase() as DdlObject["type"], name: String(m[2]) }));
+  const dropped = [...ddl.matchAll(/\bDROP\s+TRIGGER\s+IF\s+EXISTS\s+(\w+)(?![\w$.])/gi)].map((m) =>
+    String(m[1]),
+  );
+  const words = (word: string) => (ddl.match(new RegExp(`\\b${word}\\b`, "gi")) ?? []).length;
+  const names = [...kept.map((o) => o.name), ...dropped];
+  if (
+    kept.length === 0 ||
+    words("CREATE") !== kept.length ||
+    words("DROP") !== dropped.length ||
+    new Set(names).size !== names.length ||
+    names.some((name) => name !== name.toLowerCase())
+  )
+    throw new Error(
+      "the sealed names' DDL cannot be read: each CREATE must be CREATE TABLE, TRIGGER or INDEX IF NOT EXISTS <name>, each DROP a DROP TRIGGER IF EXISTS <name>, each name plain and in lower case, with at least one CREATE and no name twice",
+    );
+  return { kept, dropped };
+}
+
+/**
+ * The sealed names' step of `migrate`, as the funnel step does it: a look first, which takes no
+ * write lock, so a start that finds every object of `ddl` in place and none of the triggers it
+ * drops never waits for another process's write. When something is due, one IMMEDIATE
+ * transaction runs the whole DDL: the drop of an earlier erasing trigger and the create of the
+ * clearance's commit together, so no moment is left without the clearance's trigger, and every
+ * statement, guarded, decides again under the write lock. `ddl` is the table's own unless a test
+ * hands an edited one.
+ */
+export function applyScreeningNamesSchema(
+  db: Database.Database,
+  ddl: string = SCREENING_NAMES_DDL,
+): void {
+  const { kept, dropped } = screeningNamesSchemaOf(ddl);
+  const look = db
+    .prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM sqlite_master
+           WHERE type || ' ' || name IN (SELECT value FROM json_each(@kept))) AS present,
+         (SELECT COUNT(*) FROM sqlite_master
+           WHERE type = 'trigger' AND name IN (SELECT value FROM json_each(@dropped))) AS stale`,
+    )
+    .get({
+      kept: JSON.stringify(kept.map((o) => `${o.type} ${o.name}`)),
+      dropped: JSON.stringify(dropped),
+    }) as { present: number; stale: number };
+  if (look.present === kept.length && look.stale === 0) return;
+  db.transaction(() => db.exec(ddl)).immediate();
+}
+
 /** Create tables if absent. Idempotent. */
 export function migrate(db: Database.Database): void {
   db.exec(`
@@ -3023,6 +3250,11 @@ export function migrate(db: Database.Database): void {
   db.exec(TREASURY_DECLARATIONS_DDL);
   // …and so do the notes of the company's pot.
   db.exec(POT_DECLARATIONS_DDL);
+  // The screenings reference only their own rows.
+  db.exec(SCREENINGS_DDL);
+  // The sealed names reference the screenings, and a clearance erases its hit's. No write lock
+  // when every object of the DDL is in place (`applyScreeningNamesSchema`).
+  applyScreeningNamesSchema(db);
 
   // Founding 5 applications. Additive and independent of formation: a row is a person who asked
   // to be considered, not a company. Nothing here mints an invite or waives a filing fee. It lives

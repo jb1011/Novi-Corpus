@@ -83,6 +83,7 @@ import {
   potBody,
   potDeps,
 } from "../helpers/potFixtures";
+import { clearScreening } from "../helpers/screeningFixtures";
 import { startMcpTestClient } from "./helpers";
 
 /** anvil's published accounts #2, #3 and #4: test keys, never real wallets. The guardian and a
@@ -423,6 +424,116 @@ describe("each tool answers what its door answers for the same input", () => {
     const answer = { code: "agent_wallet_required", message: S.agent_wallet_required };
     expect(viaDoor).toMatchObject({ status: 409, body: { error: answer } });
     expect(viaTool).toEqual({ isError: true, text: JSON.stringify(answer), body: answer });
+    expect(snapshot(w)).toEqual(before);
+  });
+
+  test("a held account gets request_under_review and its sentence, unchanged, from get_link_message and submit_link, as the doors answer it, and nothing is written", async () => {
+    // A sandbox whose door checks are switched on, every answer clear; the order is placed first.
+    const db = openDatabase(":memory:");
+    migrate(db);
+    const screening = { ...clearScreening(db), environment: "sandbox" as const };
+    const w = worldOver(db, undefined, { over: { screening } });
+    recordHuman(w.s.store, guardian.address, "3001", Date.now());
+    const row = await ordered(w);
+    // Then a possible match nobody has decided holds the account.
+    screening.repo.appendScreened({
+      tenantId: guardian.address,
+      kind: "wallet",
+      key: IDENTITY_OWNER.address,
+      moment: "operator",
+      provider: "sandbox",
+      providerScope: null,
+      result: "hit",
+      matches: [],
+      partial: false,
+      environment: "sandbox",
+      at: Date.now(),
+    });
+    expect(screening.repo.tenantHold(guardian.address)).toBe("under_review");
+    const key = keyOf(w, guardian.address);
+    const token = await sessionOf(guardian);
+    const signed = await signedLink(linkFor(row));
+    const before = snapshot(w);
+    const answer = { code: "request_under_review", message: S.request_under_review };
+
+    const doorMessage = await answerOf(
+      await call(w.app, "POST", messagePath(row.legalBodyId), token, { agentId: "42" }),
+    );
+    const toolMessage = await callTool(w, key, "get_link_message", {
+      orderId: row.legalBodyId,
+      agentId: "42",
+    });
+    const doorLink = await answerOf(
+      await call(w.app, "POST", linkPath(row.legalBodyId), token, signed),
+    );
+    const toolLink = await callTool(w, key, "submit_link", { orderId: row.legalBodyId, ...signed });
+
+    for (const viaDoor of [doorMessage, doorLink])
+      expect(viaDoor).toMatchObject({ status: 409, body: { error: answer } });
+    for (const viaTool of [toolMessage, toolLink])
+      expect(viaTool).toEqual({ isError: true, text: JSON.stringify(answer), body: answer });
+    expect(rowIn(w, row.legalBodyId).bindingState).toBe("draft");
+    expect(snapshot(w)).toEqual(before);
+  });
+
+  test("a link tool passes the day's count on with its sentence", async () => {
+    // A sandbox whose door checks are switched on, every answer clear and counted; the order is
+    // placed first.
+    const db = openDatabase(":memory:");
+    migrate(db);
+    const asked = { names: 0, wallets: 0 };
+    const clear = { verdict: "clear" as const, matches: [], partial: false };
+    const screening = {
+      ...clearScreening(db),
+      environment: "sandbox" as const,
+      names: {
+        provider: "sandbox" as const,
+        scope: null,
+        screenName: async () => {
+          asked.names += 1;
+          return clear;
+        },
+      },
+      wallets: {
+        provider: "sandbox" as const,
+        scope: null,
+        screenWallet: async () => {
+          asked.wallets += 1;
+          return clear;
+        },
+      },
+    };
+    const w = worldOver(db, undefined, { over: { screening } });
+    recordHuman(w.s.store, guardian.address, "3001", Date.now());
+    const row = await ordered(w);
+    expect(asked).toEqual({ names: 1, wallets: 1 });
+    // Then fifty names asked at the doors within the day, as the checks would have written them.
+    for (let i = 0; i < 50; i += 1)
+      screening.repo.appendScreened({
+        tenantId: guardian.address,
+        kind: "company_name",
+        key: `example asked ${i} holdings llc`,
+        moment: "door",
+        provider: "sandbox",
+        providerScope: null,
+        result: "clear",
+        matches: [],
+        partial: false,
+        environment: "sandbox",
+        at: Date.now(),
+      });
+    const before = snapshot(w);
+    const screenings = screening.repo.list({ limit: 100 }).length;
+
+    const viaTool = await callTool(w, keyOf(w, guardian.address), "get_link_message", {
+      orderId: row.legalBodyId,
+      agentId: "42",
+    });
+
+    const answer = { code: "request_too_many", message: S.request_too_many };
+    expect(viaTool).toEqual({ isError: true, text: JSON.stringify(answer), body: answer });
+    expect(asked).toEqual({ names: 1, wallets: 1 });
+    expect(screening.repo.list({ limit: 100 })).toHaveLength(screenings);
     expect(snapshot(w)).toEqual(before);
   });
 

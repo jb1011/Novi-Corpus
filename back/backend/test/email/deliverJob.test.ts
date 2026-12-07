@@ -764,8 +764,8 @@ describe("the email_deliver job", () => {
       readFileSync(join(import.meta.dirname, "..", "..", "src", ...p), "utf8");
     const main = src("api", "main.ts");
     expect(main).toMatch(/const email = buildEmailDeps\(db, cfg\);/);
-    expect(main).toContain(
-      "buildScheduledJobs(db, cfg, { identitySessions: identityCheck, email })",
+    expect(main).toMatch(
+      /buildScheduledJobs\(db, cfg, \{\s*identitySessions: identityCheck,\s*email,\s*screening: screeningRecheck,\s*\}\)/,
     );
     expect(main).not.toContain("new ConsoleEmailSender(");
     expect(main).not.toContain("new ResendEmailSender(");

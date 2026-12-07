@@ -351,6 +351,13 @@ export interface ApiDeps extends EntityViewDeps {
    */
   identity?: IdentityDeps;
   /**
+   * The door checks of company names and wallets (`screening/wiring.ts`): the same object every
+   * gated door reads, built once by the composition root. `/world-id/me` answers the account's
+   * hold from it in its `review` block, the state only. Absent (a test app), the block reads
+   * `none`; on a sandbox with the test switch off it reads `none` whatever the table says.
+   */
+  screening?: import("../screening/wiring").ScreeningDeps;
+  /**
    * The email system: the outbox every email is enqueued to, the sender its delivery job sends
    * with, and what every email is built with (the link base, the postal address, the marketing
    * segment). Present only where `cfg.email` is, which is only where PUBLIC_APP_URL is set; absent
