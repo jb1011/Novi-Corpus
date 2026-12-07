@@ -57,6 +57,7 @@ export type LegalBodyNotice =
   | { kind: "superseded"; by: string | null }
   | { kind: "replaced"; by: string | null }
   | { kind: "abandoned" }
+  | { kind: "cancelled_from_link" }
   | { kind: "order_revoked" }
   | { kind: "other_deployment" }
   | { kind: "company_failed"; reasonCode: CheckReasonCode | null }
@@ -468,7 +469,15 @@ export function deriveLegalBodyPhase(input: LegalBodyFlowInput): LegalBodyDeriva
       // Closed by its successor, whatever the reason of its last break says.
       return { phase: "closed", notice: { kind: "superseded", by: order.supersededBy } };
     case "abandoned":
-      return { phase: "closed", notice: { kind: "abandoned" } };
+      // Cancelled from the link in the notice to the Guardian's recorded email address: said so,
+      // so the Guardian can tell it from their own abandon. Any other reason reads as abandoned.
+      return {
+        phase: "closed",
+        notice:
+          order.abandonReason === "guardian_notice_link"
+            ? { kind: "cancelled_from_link" }
+            : { kind: "abandoned" },
+      };
     default:
       // A state this build does not know: nothing is offered.
       return { phase: "closed" };

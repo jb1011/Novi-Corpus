@@ -86,6 +86,7 @@ const ORDER_VIEW_KEYS = [
   "pointerSeenAt",
   "createdAt",
   "lapseReason",
+  "abandonReason",
   "brokenReason",
   "revoked",
   "supersededBy",
@@ -218,6 +219,7 @@ const factsOf = (row: LegalBodyRecord) => orderViewFacts(s, row);
 
 const NO_FACTS = {
   lapseReason: null,
+  abandonReason: null,
   brokenReason: null,
   revoked: false,
   supersededBy: null,
@@ -240,6 +242,25 @@ describe("orderViewFacts reads why from the event log", () => {
       });
     },
   );
+
+  test.each(["tenant_request", "expired", "guardian_notice_link"] as const)(
+    "an abandoned order carries its abandon reason: %s",
+    (reason) => {
+      const id = draft().legalBodyId;
+      expect(s.repo.abandon(id, reason)).toBe(true);
+      expect(factsOf(rowOf(id))).toEqual({
+        ...NO_FACTS,
+        abandonReason: reason,
+        companyName: companyNameOf(made),
+      });
+    },
+  );
+
+  test("an abandon reason this version does not know reads as none", () => {
+    const id = draft().legalBodyId;
+    expect(s.repo.abandon(id, "opened by mistake")).toBe(true);
+    expect(factsOf(rowOf(id)).abandonReason).toBeNull();
+  });
 
   test("a draft carries no lapse reason, and nothing else but its company's name", () => {
     expect(factsOf(draft())).toEqual({ ...NO_FACTS, companyName: companyNameOf(made) });
@@ -420,18 +441,19 @@ describe("potNoted: whether the Guardian ever noted a pot for this body, on the 
 // ── The view ────────────────────────────────────────────────────────────────────────────────
 
 describe("the order view", () => {
-  test("holds exactly the seventeen fields it had and the eight facts after them, in order, and serialises as it is", () => {
+  test("holds exactly the seventeen fields it had and the nine facts after them, in order, and serialises as it is", () => {
     const newer = draft();
     const row = broken("winding_down");
     s.repo.supersede(row.legalBodyId, newer.legalBodyId);
     revoke(row.legalBodyId);
     const view = orderViewOf(s, rowOf(row.legalBodyId));
     expect(Object.keys(view)).toEqual(ORDER_VIEW_KEYS);
-    expect(ORDER_VIEW_KEYS).toHaveLength(25);
+    expect(ORDER_VIEW_KEYS).toHaveLength(26);
     expect(JSON.parse(JSON.stringify(view))).toEqual(view);
     expect(view).toMatchObject({
       state: "superseded",
       lapseReason: null,
+      abandonReason: null,
       brokenReason: "winding_down",
       revoked: true,
       supersededBy: newer.legalBodyId,
@@ -455,7 +477,7 @@ describe("the order view", () => {
 
 /** The reads of the event log and of the declaration a view makes, by name. */
 type Counts = Record<string, number>;
-const EVENT_READS = ["lapseReason", "brokenDetail", "supersededBy", "isRevoked"];
+const EVENT_READS = ["lapseReason", "abandonReason", "brokenDetail", "supersededBy", "isRevoked"];
 
 /** The object itself, every call delegated to it; the calls of `names` counted. */
 function counting<T extends object>(target: T, names: readonly string[], counts: Counts): T {
@@ -681,7 +703,7 @@ describe("the reads a view makes per row", () => {
     broken: { brokenDetail: 1, isRevoked: 1 },
     lapsed: { lapseReason: 1, isRevoked: 1 },
     superseded: { brokenDetail: 1, supersededBy: 1, isRevoked: 1 },
-    abandoned: { isRevoked: 1 },
+    abandoned: { abandonReason: 1, isRevoked: 1 },
   };
   /** The states a pot can have been noted for: one read of the pot's latest note each. */
   const POT_READ_STATES: readonly BindingState[] = ["linked", "broken", "superseded"];

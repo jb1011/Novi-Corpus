@@ -1322,3 +1322,22 @@ describe("a formed company", () => {
     ).toEqual({ phase: "agreement" });
   });
 });
+
+describe("deriveLegalBodyPhase: an abandoned order, by its reason", () => {
+  test("cancelled from the link in the notice to the Guardian's recorded email address: said so", () => {
+    expect(
+      deriveLegalBodyPhase(flow({ order: view({ state: "abandoned", abandonReason: "guardian_notice_link" }) })),
+    ).toStrictEqual({ phase: "closed", notice: { kind: "cancelled_from_link" } });
+  });
+
+  test.each([
+    ["the tenant's own abandon", { abandonReason: "tenant_request" }],
+    ["the housekeeping of a draft past its 24 hours", { abandonReason: "expired" }],
+    ["a reason this backend does not know", { abandonReason: null }],
+    ["a backend before the reason", {}],
+  ] as const)("%s: abandoned, as before", (_name, over) => {
+    expect(
+      deriveLegalBodyPhase(flow({ order: view({ state: "abandoned", ...over }) })),
+    ).toStrictEqual({ phase: "closed", notice: { kind: "abandoned" } });
+  });
+});

@@ -472,6 +472,218 @@ which refuses; neither is ever read as an acceptance). `--rpc` is https too (pla
 check believes the node about an account that holds code, and it is never printed: a node's address may hold a key. Each
 read is an ordinary public request, counted against the lookups' rate limits like any other.
 
+## Before a grant is signed: the Guardian's notice by email
+
+**What it is.** Before a Charter order's adoption message is served for the Guardian Wallet's signature, and before
+an adoption is stored, Novi Corpus sends a notice to the Guardian's recorded email address, and waits until the
+provider took it: the notice's outbox row for the recorded address reads `sent`. The notice says that a grant was
+asked for with the Guardian Wallet, what it allows (its Schedule A), that nothing is in force yet and that it can be
+within minutes; its link opens the website's page `/legal-body/notice`, which reads where the request stands and can
+cancel it while the order is a draft. Every grant a Charter order can hold allows something, so every adoption on
+the Charter waits for the notice where it is required. On the October texts no order takes a grant: nothing waits,
+and the notice's tables stay empty. Each narrowing or revocation the Guardian signs is told by email too (below).
+The presence check in World App, the other step the Charter names before a grant is served, is not in this build:
+the view below reads it as not required on every deployment.
+
+**Where it is required: the setting.** `LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX` (`true` or `false`; unset or blank is
+off; any other value refuses the boot):
+
+- On a production deployment (`ARC_NETWORK=mainnet`) the notice is always required, and the setting is refused at
+  start whatever its value, `false` included: unset it there.
+- On a test deployment, off: the notice is sent when it can be. Where the deployment has an email system and the
+  Guardian a recorded address, the adoption message door queues it and serves the message at once; the acting door
+  does not look; a notice that cannot be sent writes `grant_notice_skipped`. Nothing waits for it.
+- On a test deployment, `true`: required, as on production, so the whole flow can be rehearsed off mainnet. The boot
+  then needs World ID (`WORLD_APP_ID`, `WORLD_RP_ID`, `WORLD_RP_SIGNING_KEY`) and an email system (`PUBLIC_APP_URL`,
+  `EMAIL_FROM`, `EMAIL_POSTAL_ADDRESS`; the console sender is enough).
+
+A production deployment whose pair of texts names these steps also needs, at start, World ID set for production
+(`WORLD_ENVIRONMENT=production`) and the email system with the provider's sender (`EMAIL_PROVIDER=resend`, its key and
+its webhook secret). Today that start check is never reached: a production deployment that names the Charter is
+refused first by the needs it has not built, with "Not built: the presence check before a grant is served for
+signature; the Guardian's notice shown before the adoption; the check of where the Guardian lives".
+
+**The Guardian's recorded email address.** One per Guardian, by the Guardian Wallet (`guardian_emails`), whatever the
+door the company came through. Two doors, behind sign-in, mounted wherever the order doors are (elsewhere a 404):
+
+- `GET /guardian-email?orderId=<id>`: `{ email, recordedAt, alsoNotifiedUntil, proposed }`. `proposed` is offered
+  only while no address is recorded, and only for the tenant's own order of a company formed through Novi Corpus
+  whose party still holds a usable address; it is recorded only once the Guardian sends it to the next door. An
+  order id that does not qualify (another tenant's, unknown, a declared company) answers `proposed: null`, never a
+  404. It takes no token.
+- `PUT /guardian-email` with `{ email }`: `{ email, recordedAt, alsoNotifiedUntil }`. The real-human check first (401
+  without a session, 403 `guardian_not_verified`, 403 `waiver_not_accepted`), then the order doors' tokens (429
+  `rate_limited`), then the address: trimmed, one address by the formation party's own rule, at most 254
+  characters, else 400 `guardian_email_not_valid`. A body over 8 KiB is 413 `payload_too_large`, and one that is not
+  JSON 400 `validation_error`. The same address again writes nothing. Any other is a change: the version moves by
+  one, and the address it replaces is told too for seven days (`alsoNotifiedUntil`, unix seconds). A second change
+  inside those seven days keeps the oldest replaced address and moves the end to seven days from the new change.
+  The address replaced by that second change is then no longer told. A change (not a first recording, not the same
+  address again) also spends a budget of its own, three in a burst and one more every hour per Guardian: an empty
+  one is 429 `guardian_email_too_many_changes`.
+
+The address is the Guardian's own entry: no code confirms it. No door deletes a row, and the database refuses a
+delete. The replaced address is cleared from the row by the legal-body sweeper's hourly housekeeping once its seven
+days are over, at most 50 a run (`previousEmailsCleared` on the `legal_body_housekeeping` line). No answer but the
+Guardian's own, and no line, holds an address.
+
+**The adoption doors.** `POST /legal-body-orders/:id/adoption-message` and `POST /legal-body-orders/:id/adoption`,
+where the notice is required and the order's agreement takes a grant, after the grant's end is checked and before
+the message is built or the signature read, in this order:
+
+Where the grant needs the steps and the door checks enforce (production, or a test deployment with
+`SCREENING_ON_SANDBOX`), the account's hold is read first, whatever the notice's mode: an undecided match is 409
+`request_under_review`, a confirmed one 403 `request_not_served`, and nothing is queued (screening runbook, section
+2).
+
+1. No recorded address: 409 `guardian_email_missing`.
+2. The notice, queued here if it is not yet: once per order and per version of the address, under the key
+   `grant_signature_notice:<publicId>:<version>`, and `...:<version>:previous` for the replaced address inside its
+   seven days. The two emails carry one link.
+3. The row for the recorded address not yet `sent`: 409 `grant_notice_pending`, with `Retry-After: 5`. The delivery
+   job runs every 30 seconds.
+4. That row failed for good: 409 `grant_notice_failed`. The Guardian corrects the address, and the next version is
+   told under a key of its own; for a notice failed while the address is right, see the email runbook (section 5).
+5. A notice that cannot be queued at all: 500 `internal_error`. Either the deployment has no email system (which the
+   start refuses where the notice is required: a wiring fault), or the queue failed and wrote
+   `grant_notice_enqueue_failed`; then nothing was written, and the Guardian's next try queues it again.
+
+The row for the replaced address is waited for while it is `pending` (409 `grant_notice_pending`); one that failed
+for good does not hold the doors. The acting door also holds the time: an `issuedAt` before the second the notice was
+sent (the later of the two sends, when the replaced address was told too) is 400 `adoption_stale` (the remedy is the
+same as for any stale message: ask for a new one), so the signature is over a message dated after the notice, a
+message the client built itself included. The
+adoption writes one note beside `agreement_adopted`, in its transaction, actor `system`: `{"act":"grant_safety",
+"noticeEmailId","noticeSentAt"}`. An order already adopted is answered its stored time by the acting door, with no
+check, as before.
+
+**The view the Guardian's screen reads.** `GET /legal-body-orders/:id/grant-safety`, behind sign-in: `{ needed,
+presence, notice, ready }`, with `notice` `{ required, address: "recorded"|"missing", status:
+"none"|"queued"|"sent"|"failed"|"skipped", sentAt, delivery }` (`delivery` is the provider's event on the sent email,
+a bounce included) and `presence` `{ required: false, enrolled: false, status: "none", passedAt: null, validUntil:
+null }`. It writes nothing, queues nothing, takes no token and never names the address. It refuses what the adoption
+doors refuse (404 for an order that is not the tenant's, 409 `order_closed` once the draft is closed). Where the
+notice is required, `status` reads `queued`, with no `sentAt`, while the email to the replaced address is on its
+way, and `sentAt` is then the later of the two sends, as at the doors. For a draft already adopted, `ready` is true
+and the message door serves with no new notice.
+
+**The link.** `<PUBLIC_APP_URL>/legal-body/notice#t=<token>`: 32 random bytes in base64url (43 characters), after
+the `#`, so it is never in an address a server receives; the page posts it in a body. The database keeps its SHA-256
+only (`grant_notice_links`), with the notice's kind, the grant's number and version, and the times. It works for 30
+days. Three public doors, outside sign-in, each taking `{ token }` and nothing else:
+
+- `POST /legal-body-notices/read`: `{ kind, state, company, grant: { number, version, digest, scheduleA,
+  revokedAt }, askedAt, changedAt, can: { cancel, report }, cancelledAt, reportedAt, expiresAt }`. `state`, for the
+  notice before a grant (kind `signature`): `waiting` (a draft, not adopted), `adopted` (a draft, adopted),
+  `creating` (reserved), `created`, `cancelled` (by this link), `closed` (abandoned, lapsed, past its 24 hours, or
+  revoked by an operator: nothing is in force). For a change notice: `narrowed` or `revoked`. A link of kind
+  `signature` shows the grant as it was asked for; `changedAt` and `grant.revokedAt` say whether the Guardian
+  changed it since.
+- `POST /legal-body-notices/cancel`: `{ state: "cancelled", cancelledAt }`. In `waiting` and `adopted` only: under
+  the order's lock the draft is abandoned as the Guardian's own abandon does it, with the reason
+  `guardian_notice_link` and the actor `system`, in one transaction with the link's cancel. An adoption already
+  signed for it leads nowhere: the link door refuses an abandoned order, so no legal body is created for it. The
+  Guardian's order view then reads `abandoned` with `abandonReason: "guardian_notice_link"`. A second cancel answers
+  the first. Any other state, and any change notice, is 409 `notice_cannot_cancel` with the state.
+- `POST /legal-body-notices/report`: `{ reportedAt }`, once, in every state, for both kinds: Novi Corpus is told
+  (below). A second report answers the first.
+
+A token that is missing, not of the link's form, unknown, or 30 days old or more is one 404 `notice_not_found`, a
+body that is not JSON included. The three share one budget, one bucket per caller address (the last
+`X-Forwarded-For` entry, as for the public lookups: 10 in a burst, then one every 6 seconds), spent before the body
+is read, so a 404 spends it too: an empty bucket is 429 `rate_limited`. Every answer is `Cache-Control: no-store`; a
+body over 8 KiB is 413 `payload_too_large`. Where the order doors are not wired, the three are a 404.
+
+What the link cannot do: revoke a grant in force. After creation only the Guardian Wallet's signed revocation does
+that, on the Guardian's own screens; the page says so and offers "I cannot sign: tell Novi Corpus".
+
+**Where the page is served, and how it reaches the doors.** The email's link is built on `PUBLIC_APP_URL`: it must
+be the website's own address. The three doors answer any origin (`Access-Control-Allow-Origin: *`, as the public
+lookups do): they take no session and no cookie, only the token in the body. Set the website's
+`NEXT_PUBLIC_PUBLIC_API_ORIGIN` to the API's own origin, as for the public reads: the browser then calls the API
+itself and each reader spends a bucket of their own. Without it the page calls through the website's `/backend` proxy
+and every reader shares one bucket: one caller sending a request every 6 seconds then keeps every Guardian's page at
+429, the cancel included. A production deployment that serves the Charter must not run that way. After a deploy, from
+any machine (it spends one token of the budget):
+
+```bash
+curl -si -X POST https://api.novicorpus.com/legal-body-notices/read -H 'Origin: <WEB_ORIGIN>' \
+  -H 'content-type: application/json' -d '{"token":"0"}' | grep -iE '^HTTP|^access-control-allow-origin|"code"'
+# HTTP/1.1 404 ..., access-control-allow-origin: *, and "code":"notice_not_found"
+```
+
+**The notice at a narrowing or a revocation.** Right after each narrowing or revocation the Guardian signed is
+written (never on a re-post of a change already applied), the change doors queue a `grant_change_notice` to the
+recorded address, and to the replaced one inside its seven days: key
+`grant_change_notice:<publicId>:<grantNumber>:<fromVersion>`, and `...:previous`. It is sent wherever the deployment
+has an email system and the Guardian a recorded address, on every deployment, and required nowhere: the change never
+waits for it, and a failure is one error line. Its link is of kind `narrowed` or `revoked`: it reads and reports,
+and cannot cancel. When a pot was noted for the legal body (the order view's `potNoted`), the email carries the pot's
+paragraph. No command queues a change notice again: after a `grant_change_notice_enqueue_failed`, reach the Guardian
+the same day through the identity record (email runbook, section 5).
+
+**What to watch.** One JSON line each, with ids, versions and codes, never an address or a token:
+
+- `guardian_email_recorded` `{"level":"info","tenant","version"}`, the tenant cut to its first ten characters: an
+  address recorded or changed.
+- `grant_notice_queued` `{"level":"info","publicId","version","emailId","previousEmailId"}`: the notice before a
+  grant, queued (`previousEmailId` null when no replaced address is told). A repeat writes no line.
+- `grant_notice_skipped` `{"level":"info","publicId","reason":"no_email_system"|"no_address"}`: where the notice is
+  sent when possible, none could be.
+- `grant_notice_enqueue_failed` `{"level":"error","publicId"}`: the queue failed; nothing was written.
+- `grant_request_cancelled_by_link` `{"level":"info","publicId"}`: a request cancelled from its link.
+- `grant_notice_disputed` `{"level":"error","severity":"CRITICAL","kind","code","publicId"}`, `code` being the state
+  the link read: a Guardian says a request or a change was not theirs (below). The API's forwarder posts it to the
+  alert channel with `kind` and `code`. The public id is never posted: it shapes the alert's key, so a second legal
+  body's report is a post of its own, and it is read in the journal.
+- `grant_change_notice_queued` `{"level":"info","publicId","kind","grantNumber","fromVersion","emailId",
+  "previousEmailId"}`: the notice of a narrowing or a revocation, queued.
+- `grant_change_notice_skipped` `{"level":"info","publicId","reason":"no_email_system"|"no_address"}`.
+- `grant_change_notice_enqueue_failed` `{"level":"error","publicId"}`: the change is written, and no email is queued
+  for it.
+- `legal_body_housekeeping` gains `previousEmailsCleared`. The emails themselves (`email_failed`, `email_bounced`)
+  are the email runbook's.
+
+**A Guardian tells us a request was not theirs.** The CRITICAL `grant_notice_disputed` on the alert channel, or a
+Guardian who writes in. The report changes nothing in the record, and nothing of Novi Corpus's can revoke a grant:
+what follows is the operator's act.
+
+1. **Read.** The line's public id in the journal (`journalctl -u legalbody-api | grep grant_notice_disputed`), then
+   the order, its events (the dispute's note, `grant_safety`, `agreement_adopted`, an abandon and its reason, the
+   grant's changes), the notices' links and the notices' emails:
+
+   ```bash
+   DB="$DATA_DIR/legalbody.db"; P='<publicId>'
+   sqlite3 -header "$DB" "SELECT legal_body_id, tenant_id, company_id, agent_id, binding_state
+     FROM legal_bodies WHERE public_id = '$P';"
+   sqlite3 -header "$DB" "SELECT e.id, e.kind, e.actor, e.detail, e.created_at
+     FROM legal_body_events e JOIN legal_bodies b ON b.legal_body_id = e.legal_body_id
+    WHERE b.public_id = '$P' ORDER BY e.id;"
+   sqlite3 -header "$DB" "SELECT l.kind, l.grant_number, l.grant_version, l.created_at, l.expires_at,
+          l.cancelled_at, l.reported_at
+     FROM grant_notice_links l JOIN legal_bodies b ON b.legal_body_id = l.legal_body_id
+    WHERE b.public_id = '$P' ORDER BY l.created_at;"
+   sqlite3 -header "$DB" "SELECT email_id, kind, status, delivery_state, datetime(created_at / 1000, 'unixepoch')
+          AS created_utc, CASE WHEN idempotency_key LIKE '%:previous' THEN 'previous' ELSE 'recorded' END AS sent_to
+     FROM email_outbox WHERE subject_ref = '$P' ORDER BY created_at;"
+   ```
+
+   For a created legal body, its grant's changes are read with the query under "What to watch" below.
+2. **Reach the Guardian**, the same day: at the recorded address and, while the record still holds one, at the
+   replaced address too (inside its seven days it got the same link, and the report may have come from it; the
+   recorded address may not be the Guardian's), and through the identity record (`identity:show <tenantId>`,
+   docs/runbooks/guardian-identity.md), by a way that does not rest on the recorded address. Never put the address
+   in a ticket or a chat.
+3. **Decide.** While the order is a draft, the request ends with the link's cancel or the Guardian's own abandon;
+   `legal-body:revoke <legalBodyId>` also stops it for good (the link door then refuses it `order_revoked`). Once the
+   legal body is created, only the Guardian Wallet's signed revocation ends the grant: if the Guardian cannot sign,
+   decide whether Novi Corpus revokes its own statement while it is looked at. `company:revoke <companyId>` records
+   Novi Corpus's revocation of the company: the signed statement of its legal body then reads `attestationState`
+   `revoked` and `standing` `inactive`. `company:reinstate` undoes a revocation made by mistake (guardian-identity.md,
+   section 3: a live company is its own decision); both take `--expect-latest`, the company's latest check id as
+   `company:show` prints it (`none` for a company with none, at the revocation). `legal-body:revoke <legalBodyId>`
+   is never undone. Each takes `--operator`, a `--reason` with ids and facts and no personal data, and `--yes`.
+
 ## The seller policy
 
 `X402_TRUST_POLICY=legal-bodies-only` (third value, `config/env.ts`) applies to the deployment's configured wall at
@@ -669,6 +881,9 @@ curl -s https://api.novicorpus.com/transparency | jq -r '.legalBodies[0].links.s
 - `legal_body_grant_revoked`: `{"legalBodyId","grantNumber","fromVersion","fromDigest"}`, once per revocation: the
   change and the Guardian's note (`{"act":"grant_revoked",…}`) were written in one transaction, and the record reads
   `revoked` from that second. A post of a change already written answers as the first post did and writes no line.
+- The lines of the Guardian's recorded email address, the notice before a grant, its link and the notice at a
+  narrowing or a revocation (`guardian_email_recorded`, `grant_notice_*`, `grant_request_cancelled_by_link`, the
+  CRITICAL `grant_notice_disputed`, `grant_change_notice_*`): "Before a grant is signed", above.
 - `legal_body_charter_text_throttled`: the Charter text route's throttle line
   (`GET /legal-bodies/by-agent/:agentId/charter`), `{"bucket":"client"|"shared"}`, at most once per 60 s.
 - `legal_body_charter_text_db_failed`: `{"errorName"}`, a database read or write failed while the Charter text route

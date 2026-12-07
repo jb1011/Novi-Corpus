@@ -68,6 +68,7 @@ Code: `back/backend/src/screening/` (the checks, the gate, the wiring),
 | The agent's own wallet (the treasury of record names it), the identity's owner | The address | At the link message and the link; the agent's wallet again at the treasury of record, and the first key at the pot; and on the re-check |
 | The pot | The address | At the pot door, before the note is written; and on the re-check while the note stands |
 | The Guardian's name | Name and birth date | At the identity check and at each renewal of it (a record only here, decided on the identity record). Not on the re-check |
+| The account's hold (no subject) | Nothing | At the adoption message and the adoption (`POST /legal-body-orders/:id/adoption-message`, `.../adoption`): the hold only, when the grant needs the notice to the Guardian. A held account is sent no notice, and a draft not yet adopted is served no grant for signature (a draft already adopted is answered as before: its signature adopts nothing new, and the link doors read the hold) |
 
 **The gas seed checks nothing new.** Before it sends, it reads the account's hold, once before its
 chain reads and once as it records the request. A held account is refused with the answers of
@@ -141,7 +142,8 @@ Five fixed answers, the same through the website and the agent tools:
 | `request_too_many` | 429 | The account had 50 subjects asked about at the doors in the last 24 hours. "Try again later": the count frees itself as the day passes. Nothing was asked. |
 
 The gas seed's door (`POST /legal-body-orders/:id/gas-seed`) gives the first, the second and the
-fourth of these answers too.
+fourth of these answers too, and so do the two adoption doors when the order's grant needs the
+notice to the Guardian: no notice is sent while the account is held.
 
 At the link door, a 503 comes after the door spent one token of the identity's bucket: **a retry
 within 20 seconds may be refused as `rate_limited`**. Tell a customer who writes in to wait a

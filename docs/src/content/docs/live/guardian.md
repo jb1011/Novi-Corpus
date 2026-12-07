@@ -4,7 +4,7 @@ description: "The one person who answers for the company, how World ID checks th
 section: "minimal-novi"
 register: "plain"
 network: "arc-mainnet"
-reviewed: 2026-12-04
+reviewed: 2026-12-05
 ---
 
 <!-- Sources: the HonKit pages product/guardian.md and identity/world.md, with the fact fixes of audit note B (guardian rows 1, 15, 16; World rows 1 to 9; "the mainnet guardian"); LegalBodyFactory.sol (guardian-signed amendments, 48 hours to 30 days, only the guardian dissolves). The testnet controls moved to /testnet/treasury-product/ and AgentBook to /testnet/agentbook/. Rewritten in full at step 2 (design 3.3). -->
@@ -27,6 +27,16 @@ The guardian is the one person who answers for the company and its agents. In th
 - **Run the company's pot, and stop it.** The pot is a wallet only your wallet owns, with an allowance for your agent's key. Revoking or narrowing a grant (what you declare your agent may do), and a grant's last day, do not stop that allowance: stop the allowance too, from the legal body's page.
 
 Novi Corpus cannot change, close or empty a legal body on its own.
+
+## Before a grant is signed
+
+A grant is what you declare your agent may do. Before your wallet is asked to sign one, Novi Corpus emails you.
+
+- **Your address.** You record it yourself, signed in, before you sign. If Novi Corpus formed your company, the address you gave then is offered; it is used once you confirm it. Novi Corpus sends no code to confirm it: keep it right.
+- **The notice.** It says a grant was asked for with your wallet, what it allows, and that nothing is in force yet but can be within minutes. Your wallet is asked to sign only once the notice is sent.
+- **A new address.** The address it replaces is told too, for seven days. Change it on a Monday: a grant asked for that Wednesday is told to both. So one change of address does not cut off the address you had. If it is changed again within those seven days, the address that stays told is the one from before the first change.
+- **The link.** It works for 30 days. Until the creation of the legal body starts, it can cancel the request. After that, only your wallet's signature can revoke the grant: the page shows how, and lets you tell Novi Corpus if you cannot sign. Anyone with the link can cancel, so do not forward the email.
+- **Later changes.** Novi Corpus also emails you when your wallet narrows or revokes a grant, with a link to tell Novi Corpus if it was not you. When a pot was noted, it says what to do about the pot's allowance.
 
 ## Keep the wallet safe
 

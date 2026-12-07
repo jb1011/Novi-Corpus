@@ -894,6 +894,11 @@ const EnvSchema = z.object({
    *  this process has verified the code of its seven contracts. "off": the pot is kept off and no
    *  check is run. Any other value refuses boot. */
   LEGAL_BODY_POT: z.preprocess(blankAsUnset, z.enum(["on", "off"]).default("on")),
+  /** The two steps a production deployment takes before it serves a grant for the Guardian Wallet's
+   *  signature, turned on for a test deployment (`legalBody/grantSafety.ts`). true|false; unset or
+   *  blank, off. Refused on a production deployment, where the steps always apply. Read as a
+   *  boolean in loadConfig. */
+  LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX: z.preprocess(blankAsUnset, z.string().trim().optional()),
 
   // --- THE FUNNEL (funnel:export, design 6.14). Both optional; parsed in loadConfig, whose
   // refusals never repeat a value. ---
@@ -1149,6 +1154,11 @@ export interface Config {
    *  "on" offers it once they verify. Optional in the TYPE only, like `legalBodyFlow`: loadConfig
    *  always sets it, and absent reads as "on". */
   legalBodyPot?: "on" | "off";
+  /** LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX: on a test deployment, the two steps before a grant is
+   *  served for signature are required (`grantSafetyMode`). Never true on a production deployment,
+   *  which refuses the setting. Optional in the TYPE only, like `legalBodyFlow`: loadConfig always
+   *  sets it, and absent reads as false. */
+  legalBodyGrantSafetyOnSandbox?: boolean;
   /**
    * The funnel (`funnel:export`, design 6.14). `excludeTenants`: the accounts it never counts,
    * checksummed (FUNNEL_EXCLUDE_TENANTS). `salt`: the salt of a statement read's caller hash, 64
@@ -1980,6 +1990,11 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     legalBodyGasSeedUsdc: e.LEGAL_BODY_GAS_SEED_USDC,
     legalBodyAgreementVersion: e.LEGAL_BODY_AGREEMENT_VERSION,
     legalBodyPot: e.LEGAL_BODY_POT,
+    legalBodyGrantSafetyOnSandbox: boolWithDerivedDefault(
+      e.LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX,
+      false,
+      "LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX",
+    ),
     funnel: {
       excludeTenants: parseFunnelTenants(e.FUNNEL_EXCLUDE_TENANTS),
       salt: parseFunnelSalt(e.FUNNEL_SALT),
@@ -2784,6 +2799,29 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     throw new Error(
       "Invalid config: FORMATION_PAYMENT_REQUIRED is on with LEGAL_BODY_FACTORY_ADDRESS, so the formed door may sell a company, and its guardian is sent the filing email when the State files it: set the email system with the provider's sender (PUBLIC_APP_URL, EMAIL_FROM, EMAIL_POSTAL_ADDRESS, EMAIL_PROVIDER=resend, RESEND_API_KEY, RESEND_WEBHOOK_SECRET)",
     );
+  }
+  // The two steps before a grant is served for the Guardian Wallet's signature
+  // (`legalBody/grantSafety.ts`). A production deployment always takes them, so the setting that
+  // turns them on for a test deployment is a stray there, written on or off. A test deployment
+  // with it on requires both, so both must be able to run: the wired World ID block, and an email
+  // system (the console sender is enough there). What a production deployment needs for them
+  // follows its pair of texts, which is chosen at start (`assertGrantSafetyWiring`).
+  if (
+    legalBodyEnvironment(cfg) === "production" &&
+    e.LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX !== undefined
+  )
+    throw new Error(
+      "Invalid config: LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX is set on a production deployment (ARC_NETWORK=mainnet): there the steps before a grant is served for signature always apply (unset it)",
+    );
+  if (cfg.legalBodyGrantSafetyOnSandbox) {
+    if (!cfg.world)
+      throw new Error(
+        "Invalid config: LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX is on, so this deployment needs World ID (WORLD_APP_ID, WORLD_RP_ID, WORLD_RP_SIGNING_KEY): the presence check before a grant rests on it",
+      );
+    if (!cfg.email)
+      throw new Error(
+        "Invalid config: LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX is on, so this deployment needs an email system (PUBLIC_APP_URL, EMAIL_FROM, EMAIL_POSTAL_ADDRESS): a notice is sent before a grant is served",
+      );
   }
 
   // NoviController (design §5), the ENS half. With no explicit apex the gateway resolves the apex

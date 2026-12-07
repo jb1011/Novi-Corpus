@@ -581,6 +581,7 @@ describe("toOrderView", () => {
         "pointerSeenAt",
         "createdAt",
         "lapseReason",
+        "abandonReason",
         "brokenReason",
         "revoked",
         "supersededBy",
