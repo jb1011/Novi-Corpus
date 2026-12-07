@@ -29,12 +29,18 @@ removal is kept on the row, with when, who and why, and an address added again r
 
 The list is checked first wherever something starts: the declared company (its statement and its
 creation), the order, the formed company, a new party of a formed company, the identity check's
-start, the World ID routes that start a verification, and the creation of an API key, a passkey or
-an agent connection (`POST /api-keys`, `GET /passkey/challenge`, `POST /passkey`,
-`POST /connection-package`, `POST /bootstrap-connection`). An agent's key acts for its owner's
-account, so it meets the same gate. Everything else is not gated: reads; listing and revoking API
-keys and passkeys; the keys and passkeys already made, which keep working; and the later steps of
-what the account already made (section 3). The World ID attestation
+start, and the World ID routes that start a verification. The agents' tools meet the same gate:
+an agent acts for its owner's account, so a tool that starts one of these for an owner who is not
+on the list is answered `access_by_invitation` too.
+
+The list is also checked first where a signed-in account creates an API key, a passkey or an agent
+connection (`POST /api-keys`, `GET /passkey/challenge`, `POST /passkey`,
+`POST /connection-package`, `POST /bootstrap-connection`). These routes take a signed-in session
+only, never an agent's key.
+
+Everything else is not gated: reads; listing and revoking API keys and passkeys; the keys and
+passkeys already made, which keep working; and the later steps of what the account already made
+(section 3). The World ID attestation
 (`GET /world-id/attest/context`, `POST /world-id/attest/verify`) is not gated either, on purpose:
 it adds to a World ID already on record, so an account with none is answered
 `guardian_not_verified` and nothing is stored, and a Guardian taken off the list can still renew

@@ -322,6 +322,21 @@ describe("an account that is not on the list", () => {
     }
     expect(isListed).not.toHaveBeenCalled();
   });
+
+  test("a list that cannot be read lets none of the five through: each answers 500 internal_error and writes nothing", async () => {
+    const isListed = vi.fn((_address: string): boolean => {
+      throw new Error("disk");
+    });
+    const app = makeApp({ required: true, isListed });
+
+    for (const { route, status, body, wrote } of await createEach(app, LISTED)) {
+      const label = `${route.method} ${route.path}`;
+      expect(status, label).toBe(500);
+      expect(body?.error, label).toMatchObject({ code: "internal_error" });
+      expect(wrote, label).toEqual(NOTHING);
+    }
+    expect(isListed).toHaveBeenCalledTimes(FIVE.length);
+  });
 });
 
 // ── on the list, and where the list is not required ──────────────────────────────────────────
