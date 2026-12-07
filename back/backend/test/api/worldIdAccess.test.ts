@@ -7,8 +7,13 @@
  * answer and whether or not a legal-body door is mounted, whether the list is required here and
  * whether the account is on it. Where the list is not required, no route reads it.
  *
- * World's two calls (the bridge's request and the proof's verification) are stand-ins that answer
- * at once; the database is real (in memory). Every account is an invented address.
+ * The two attestation routes (`GET /world-id/attest/context`, `POST /world-id/attest/verify`) are
+ * not gated, on purpose: they add to a World ID already on record, and an account with none is
+ * answered `guardian_not_verified` with nothing stored.
+ *
+ * World's three calls (the bridge's request, the proof's verification and the attestation's) are
+ * stand-ins that answer at once; the database is real (in memory). Every account is an invented
+ * address.
  */
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
@@ -31,12 +36,13 @@ import {
   openLegalBodyStores,
 } from "../helpers/legalBodyFixtures";
 
-/** World's two calls, as stand-ins: each test reads whether they were made. */
-const world = vi.hoisted(() => ({ start: vi.fn(), verify: vi.fn() }));
+/** World's three calls, as stand-ins: each test reads whether they were made. */
+const world = vi.hoisted(() => ({ start: vi.fn(), verify: vi.fn(), attest: vi.fn() }));
 vi.mock("../../src/adapters/worldid/guardianGate", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/adapters/worldid/guardianGate")>()),
   startGuardianVerification: world.start,
   verifyProof: world.verify,
+  verifyAttestation: world.attest,
 }));
 
 const JWT_SECRET = "test-jwt-secret-that-is-long-enough-to-be-plausible";
@@ -80,6 +86,17 @@ beforeEach(() => {
     expiresAtMin: null,
     raw: {},
   }));
+  world.attest.mockReset();
+  world.attest.mockImplementation(
+    async (_cfg: unknown, _proof: unknown, minAge: number, signal: string) => ({
+      nullifier: `0xattest-${signal.slice(-8)}`,
+      credential: "passport",
+      minAge,
+      issuerSchemaId: 2,
+      expiresAtMin: null,
+      raw: {},
+    }),
+  );
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -279,5 +296,42 @@ describe("the routes that start a verification", () => {
     const me = await call(app, "GET", "/world-id/me", UNLISTED);
     expect(me.status).toBe(200);
     expect(me.body.access).toEqual({ required: true, listed: false });
+  });
+});
+
+// ── the attestation routes: not gated, on purpose ────────────────────────────────────────────
+
+describe("the attestation routes", () => {
+  test("GET /world-id/attest/context and POST /world-id/attest/verify do not read the list: with the list on, an account with no World ID row is answered 403 guardian_not_verified at both and nothing is stored; one verified before it was taken off the list still attests", async () => {
+    worldDeps = { ...worldDeps, cfg: { ...worldDeps.cfg, attestAction: "attest-example" } };
+    const isListed = vi.fn(listedOnly([LISTED]).isListed);
+    const app = makeApp({ required: true, isListed });
+    const attestations = (tenantId: Address) =>
+      count("SELECT COUNT(*) AS n FROM guardian_attestations WHERE tenant_id = ?", tenantId);
+
+    // No World ID row: refused at both, before World is asked.
+    const context = await call(app, "GET", "/world-id/attest/context", UNLISTED);
+    const verify = await call(app, "POST", "/world-id/attest/verify", UNLISTED, {
+      proof: { example: "proof" },
+    });
+    for (const res of [context, verify]) {
+      expect(res.status).toBe(403);
+      expect(res.body.error).toMatchObject({ code: "guardian_not_verified" });
+    }
+    expect(world.attest).not.toHaveBeenCalled();
+    expect(attestations(UNLISTED)).toBe(0);
+
+    // A World ID already on record, the account not on the list: it adds to what exists.
+    const kept = await call(app, "GET", "/world-id/attest/context", UNLISTED_VERIFIED);
+    expect(kept.status).toBe(200);
+    expect(kept.body.signal).toBe(UNLISTED_VERIFIED);
+    const attested = await call(app, "POST", "/world-id/attest/verify", UNLISTED_VERIFIED, {
+      proof: { example: "proof" },
+    });
+    expect(attested.status).toBe(200);
+    expect(attested.body.status).toBe("attested");
+    expect(attestations(UNLISTED_VERIFIED)).toBe(1);
+
+    expect(isListed).not.toHaveBeenCalled();
   });
 });

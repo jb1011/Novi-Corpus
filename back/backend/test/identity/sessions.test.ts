@@ -492,6 +492,16 @@ describe("startSession", () => {
     expect(provider.created).toHaveLength(1);
   });
 
+  test("startSession with a list that is not required never reads it: an account on no list starts", async () => {
+    const isListed = vi.fn((_address: string): boolean => {
+      throw new Error("the list was read");
+    });
+    const s = await started(deps({ access: { required: false, isListed } }), GUARDIAN);
+    expect(s.sessionId).toMatch(/^[0-9a-f]{32}$/);
+    expect(provider.created).toHaveLength(1);
+    expect(isListed).not.toHaveBeenCalled();
+  });
+
   test("rule 1: without a World ID row the start is refused 403 guardian_not_verified; on production a waiver row is refused too, on a sandbox any row is taken", async () => {
     const stranger = tenant(9);
     const noRow = await refusal(startSession(deps(), stranger, TYPED));

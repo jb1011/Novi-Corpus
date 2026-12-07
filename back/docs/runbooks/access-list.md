@@ -27,7 +27,11 @@ The list is checked first wherever something starts: the declared company (its s
 creation), the order, the formed company, a new party of a formed company, the identity check's
 start, and the World ID routes that start a verification. An agent's key acts for its owner's
 account, so it meets the same gate. Everything else is not gated: reads, and the later steps of
-what the account already made (section 3).
+what the account already made (section 3). The World ID attestation
+(`GET /world-id/attest/context`, `POST /world-id/attest/verify`) is not gated either, on purpose:
+it adds to a World ID already on record, so an account with none is answered
+`guardian_not_verified` and nothing is stored, and a Guardian taken off the list can still renew
+its attestation.
 
 **What a person who is not on the list reads.** Every gated door answers 403
 `access_by_invitation`, the same words on the website and through the agents' tools:
@@ -36,25 +40,31 @@ what the account already made (section 3).
 > write to support@novicorpus.com.
 
 Sign-in is not refused: the website needs it to know whom to tell. A wallet that is not on the
-list is not noted at sign-in; one ops line with no address, `sign_in_not_listed`, counts it.
-`GET /world-id/me` says `access: { required, listed }` and `GET /config` says
+list is not noted at sign-in; one ops line with no address, `sign_in_not_listed`, counts it. So,
+where the list is on, the funnel's `signed_in` stage (`funnel:export`) counts listed accounts
+only, each from its first sign-in once listed; the others are the `sign_in_not_listed` lines, one
+per sign-in, not per wallet. A list that cannot be read at sign-in prints
+`access_list_unreadable`, with the error's name only, and the sign-in goes on: look at the
+database. `GET /world-id/me` says `access: { required, listed }` and `GET /config` says
 `legalBodies.accessListRequired`.
 
 **The switch, `ACCESS_LIST_REQUIRED`.** Unset, the list is on with `ARC_NETWORK=mainnet` and off
-elsewhere. Set it to `true` or `false`; a value that is not one of those stops the server at
-start. After each start, the boot line `access_list_configured` says `required: true` or `false`.
-Where the list is off, it is never read: no door changes what it does.
+elsewhere. Set it to `true` or `false` (`1`, `0`, `yes` and `no` are read the same way, in any
+case); a value that cannot be read as true or false stops the server at start. After each start,
+the boot line `access_list_configured` says `required: true` or `false`, and a production
+deployment with the list off also prints a warning, `⚠ ACCESS_LIST_REQUIRED=false on a production
+deployment`. Where the list is off, it is never read: no door changes what it does.
 
 **Turned off on a production server, the formed company path is hidden** (`formed_door_not_offered`,
 `formed-companies.md` section 1): opening it to everyone is its own change, never this switch.
 
 ## 2. The three commands
 
-Each opens the database through the box's configuration, prints one JSON object, and refuses with
-a line starting `refusing:`. None migrates: on a database the API of this build has not started
-on, each says "the access list table is not here yet". On a server whose switch is off, the
-commands still write, so the list can be ready before the switch is turned on, and they print
-`required: false`. Every time printed is a date in UTC.
+Each opens the database through the box's configuration, prints one JSON object that carries
+`required` (the switch), and refuses with a line starting `refusing:`. None migrates: on a
+database the API of this build has not started on, each says "the access list table is not here
+yet". On a server whose switch is off, the commands still write, so the list can be ready before
+the switch is turned on, and they print `required: false`. Every time printed is a date in UTC.
 
 `access:add` and `access:remove` take `--operator <name>` (2 to 40 of `a-z 0-9 . _ -`) and record
 the OS user beside it. Without `--yes` they print what they would write, refuse what the write
@@ -63,9 +73,11 @@ the first ten characters of the address, the operator and the OS user; never the
 reason). Each command is its own process, so that line lands on your terminal, not in the
 server's journal: the row is the record that lasts.
 
-**The address**: paste it as the person sent it, in lower case or checksummed. An address whose
-capital letters do not match its checksum is refused: a character is probably wrong. Ask for it
-again; do not type it in lower case to make the refusal go away.
+**The address**: paste it as the person sent it: all in lower case, all in capitals, or
+checksummed. An address all in one case carries no checksum, and is taken as it is. One that mixes
+capital and lower-case letters carries a checksum, and is refused when its capitals do not match
+it: a character is probably wrong. Ask for it again; do not type it in lower case to make the
+refusal go away.
 
 **`access:add <address>`**: puts the wallet on the list. `--label` is required: 2 to 40 of
 `a-z 0-9 . _ -`, such as `pilot-a` or `beta-07`. It refuses an address already on the list,
@@ -78,8 +90,8 @@ npm run cli -- access:add 0xacce550000000000000000000000000000a0001a --label pil
 
 **`access:remove <address>`**: takes the wallet off the list (section 3). `--reason` is required:
 at most 300 characters, kept, so no personal data. Write what happened ("pilot ended"), never a
-name or an email. It refuses an address that is not on the list: one never added, or one already
-removed, with when and by whom.
+name or an email. It refuses an address that is not on the list: one never added (check that it
+is the address you meant), or one already removed, with when and by whom.
 
 ```bash
 npm run cli -- access:remove 0xacce550000000000000000000000000000a0001a --reason "pilot ended" --operator martin --yes
@@ -105,15 +117,28 @@ the payment of a company already created. The Guardian can still narrow or revok
 the allowance and take the pot off the record. A removal never closes a way out.
 
 **To stop what exists, use the commands that stop it**, each with its own runbook:
-`legal-body:revoke <legalBodyId>` for an order or a legal body (`legal-body-check.md`),
-`formation:abandon <entityKey>` for a company being formed (`doola-deploy.md`), and the screening
-decisions (`screening.md`). `access:remove` prints this reminder in its `note`.
+
+- `legal-body:revoke <legalBodyId>` stops an order or a legal body, for good
+  (`legal-body-check.md`).
+- `company:revoke <companyId>` records the revocation of a company of any provider: it takes no
+  new order, and its legal body's signed statement reads revoked. A filing already sent to the
+  provider goes on. It takes `--expect-latest`, the company's latest check id as `company:show`
+  prints it (`legal-body-check.md`, `screening.md` section 5).
+- `formation:abandon <entityKey>` clears only a filing parked before it reached the provider, and
+  refuses one that reached it (`doola-deploy.md`).
+- The screening decisions (`screening.md`).
+
+`access:remove` prints this reminder in its `note`.
 
 ## 4. When a person writes in
 
 1. Ask for the wallet address they sign in with on the website, the one their wallet shows when
    they are signed in. Not another of their wallets, and not their name for the list.
-2. Look it up: `access:list --all`. It is listed, removed (with when and by whom), or absent.
+2. Look it up exactly, with the dry run of `access:add` (no `--yes`: it writes nothing):
+   `npm run cli -- access:add <address> --label lookup --operator martin`. It refuses an address
+   already on the list, naming when and by whom it was added; for one removed earlier it prints
+   `previous`, the dates it was added and removed; for one never added, `previous` is `null`.
+   `access:list --all` shows the whole list.
 3. Add it, or not, with `access:add`. It counts from the write: no restart, they reload the page.
 4. **A World ID verification belongs to one wallet.** A person who already verified on this server
    with one wallet is refused at World ID with any other: the person is already the Guardian of

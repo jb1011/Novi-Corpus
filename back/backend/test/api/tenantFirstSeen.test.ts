@@ -196,7 +196,7 @@ test("with the list off, every first sign-in is recorded as before", async () =>
   expect(opsLines()).toEqual([]);
 });
 
-test("a list that cannot be read never fails the sign-in: no row, and the failure's line names no account", async () => {
+test("a list that cannot be read never fails the sign-in: no row, and one access_list_unreadable line with the error's name only, never the account", async () => {
   const unreadable: AccessDeps = {
     required: true,
     isListed: () => {
@@ -206,7 +206,10 @@ test("a list that cannot be read never fails the sign-in: no row, and the failur
   const res = await signIn(app(new SqliteTenantFirstSeenRepository(db), unreadable));
   expect(res.status).toBe(200);
   expect(rows()).toEqual([]);
-  expect(opsLines().map((line) => line.opslog)).toEqual(["tenant_first_seen_failed"]);
+  // Its own event, not the funnel's: the list's store is the one to look at.
+  expect(opsLines()).toEqual([
+    { opslog: "access_list_unreadable", at: expect.any(String), errorName: "Error" },
+  ]);
   for (const line of printed)
     expect(line.toLowerCase()).not.toContain(account.address.toLowerCase().slice(0, 10));
 });

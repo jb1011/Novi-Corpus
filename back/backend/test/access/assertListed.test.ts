@@ -9,7 +9,13 @@
 import type Database from "better-sqlite3";
 import { getAddress } from "viem";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { type AccessDeps, accessDepsOf, accessView, assertListed } from "../../src/access/access";
+import {
+  type AccessDeps,
+  accessDepsOf,
+  accessListBootWarning,
+  accessView,
+  assertListed,
+} from "../../src/access/access";
 import { ApiError } from "../../src/errors";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { SqliteAccessListRepository } from "../../src/persistence/accessListRepository";
@@ -149,4 +155,13 @@ test("the fixtures: OPEN_ACCESS is the list on with everyone on it; listedOnly n
   expect(only.isListed(LISTED.toLowerCase())).toBe(true);
   expect(only.isListed(STRANGER)).toBe(false);
   expect(only.isListed("not an address")).toBe(false);
+});
+
+test("accessListBootWarning: a warning at boot only where the list is off on a production deployment", () => {
+  expect(accessListBootWarning("production", false)).toBe(
+    "⚠ ACCESS_LIST_REQUIRED=false on a production deployment: the access list is off, so every account that signs in can declare a company and place an order (docs/runbooks/access-list.md)",
+  );
+  expect(accessListBootWarning("production", true)).toBeUndefined();
+  expect(accessListBootWarning("sandbox", false)).toBeUndefined();
+  expect(accessListBootWarning("sandbox", true)).toBeUndefined();
 });

@@ -44,3 +44,16 @@ export function accessView(access: AccessDeps | undefined, tenantId: string): Ac
   if (access === undefined || !access.required) return { required: false, listed: true };
   return { required: true, listed: access.isListed(tenantId) === true };
 }
+
+/**
+ * The boot's warning where the list is off on a production deployment (ACCESS_LIST_REQUIRED set
+ * to false on mainnet), printed beside the other warnings and not only in the ordinary boot line.
+ * Anywhere else: none.
+ */
+export function accessListBootWarning(
+  environment: "sandbox" | "production",
+  required: boolean,
+): string | undefined {
+  if (environment !== "production" || required) return undefined;
+  return "⚠ ACCESS_LIST_REQUIRED=false on a production deployment: the access list is off, so every account that signs in can declare a company and place an order (docs/runbooks/access-list.md)";
+}

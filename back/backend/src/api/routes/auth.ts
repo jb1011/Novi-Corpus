@@ -41,10 +41,17 @@ export function mountAuthRoutes(
     //
     // Where the access list is required, a wallet not on it signs in all the same but is not
     // noted: one ops line, with no address, counts it instead; once listed, its next sign-in notes
-    // it. A list that cannot be read notes nothing, and never fails the sign-in either.
+    // it. A list that cannot be read notes nothing, and never fails the sign-in either: its own
+    // line, `access_list_unreadable`, names the error only, so the operator looks at the list.
+    let listed: boolean | undefined;
     try {
-      if (!accessView(deps.access, address).listed) opsLog("sign_in_not_listed", {});
-      else deps.tenantFirstSeen?.recordFirstSeen(address, now());
+      listed = accessView(deps.access, address).listed;
+    } catch (e) {
+      opsLog("access_list_unreadable", { errorName: errorNameOf(e) });
+    }
+    try {
+      if (listed === false) opsLog("sign_in_not_listed", {});
+      else if (listed === true) deps.tenantFirstSeen?.recordFirstSeen(address, now());
     } catch (e) {
       opsLog("tenant_first_seen_failed", { errorName: errorNameOf(e) });
     }

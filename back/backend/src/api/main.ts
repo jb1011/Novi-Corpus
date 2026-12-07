@@ -2,7 +2,7 @@ import "dotenv/config";
 import { serve } from "@hono/node-server";
 import { getAddress, parseEther } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { accessDepsOf } from "../access/access";
+import { accessDepsOf, accessListBootWarning } from "../access/access";
 import { ArcAdapter } from "../adapters/arc/arcAdapter";
 import {
   CONTROLLER_GRANTED_SELECTORS,
@@ -567,11 +567,13 @@ async function main() {
       `⚠ Identity attestation step-up ENABLED (action ${worldId.cfg.attestAction}, min age ${worldId.attestMinAge})`,
     );
   // The access list, built once and handed, as this one object, to every door that holds its gate
-  // (the declared company, the order, the formed company and its party) and to the app, which
-  // refuses to build if a mounted door holds another: where it is required (ACCESS_LIST_REQUIRED,
-  // on for mainnet unless set), only an account on the list starts anything.
+  // (the declared company, the order, the formed company and its party, the identity check) and to
+  // the app, which refuses to build if a mounted door holds another: where it is required
+  // (ACCESS_LIST_REQUIRED, on for mainnet unless set), only an account on the list starts anything.
   const access = accessDepsOf(cfg.accessList.required, new SqliteAccessListRepository(db));
   opsLog("access_list_configured", { required: access.required });
+  const accessWarning = accessListBootWarning(legalBodyEnvironment(cfg), access.required);
+  if (accessWarning) console.warn(accessWarning);
   // The guardian identity record: World ID proves one real person; the identity check says who.
   // Built wherever the PII key is set, since the names of record are encrypted under it. A box
   // whose doola block is in sandbox may hold the key only with the Stripe Identity block

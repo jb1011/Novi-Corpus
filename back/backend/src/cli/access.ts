@@ -22,19 +22,20 @@ import {
  * on for mainnet unless set), only the accounts on it start anything.
  *
  * Every command opens the database itself, through the configuration, prints ONE JSON object on
- * success and throws on a refusal (the entry point prints the message and exits non-zero). None
- * migrates: on a database the API of this build has not started on, each says so. On a server
- * whose switch is off a command still writes, so the list can be ready before the switch is
- * turned on, and prints `required: false`.
+ * success, `required` (the switch) in each, and throws on a refusal (the entry point prints the
+ * message and exits non-zero). None migrates: on a database the API of this build has not started
+ * on, each says so. On a server whose switch is off a command still writes, so the list can be
+ * ready before the switch is turned on, and prints `required: false`.
  *
  * - `access:add` and `access:remove` take `--operator` and record the OS user beside it. Without
  *   `--yes` they print what they would write, refused where the write would be, and write
  *   nothing. With it: the row, and one `access_list_changed` line that names the account by its
  *   first ten characters and never carries the label or the reason.
- * - An address is taken in lower case or checksummed; a mixed-case address whose capital letters
- *   do not match its checksum is refused, since one of its characters may be wrong.
+ * - An address is taken all in lower case, all in capitals (neither carries a checksum) or
+ *   checksummed; a mixed-case address whose capital letters do not match its checksum is refused,
+ *   since one of its characters may be wrong.
  * - A removal stops what is new and changes nothing the account already made: it prints the
- *   commands that stop what exists.
+ *   commands that stop what exists, and what each one stops.
  * - `access:list` writes nothing.
  *
  * Every time printed is an ISO date in UTC.
@@ -47,7 +48,7 @@ const NOTHING_ADDED = "nothing was written: run the same command with --yes to a
 const NOTHING_REMOVED =
   "nothing was written: run the same command with --yes to remove this address";
 const REMOVAL_NOTE =
-  "Nothing this account already made was changed. To stop an order or a legal body, use legal-body:revoke; for a company being formed, formation:abandon.";
+  "Nothing this account already made was changed. To stop what exists: legal-body:revoke stops an order or a legal body; company:revoke revokes a company of any provider (it takes no new order and its legal body's statement reads revoked, but a filing already sent to the provider goes on); formation:abandon clears only a filing parked before it reached the provider.";
 const REASON_HELP = "why, at most 300 characters; kept, so no personal data";
 const LABEL_HELP = `a reference of your own, never the person's name: ${ACCESS_LABEL.source}`;
 
@@ -64,14 +65,16 @@ function assertTable(db: Database.Database): void {
 
 /**
  * Checksummed. Refuses text that is no address, and a mixed-case address whose capitals do not
- * match its checksum (viem's strict `isAddress`); an all-lower-case address is taken.
+ * match its checksum (viem's strict `isAddress`). An address all in lower case or all in capitals
+ * carries no checksum, and is taken.
  */
 export function parseAccessAddress(value: string): Address {
   if (!isAddress(value, { strict: false }))
-    refuse("<address> must be a wallet address: 0x and 40 hexadecimal characters");
-  if (!isAddress(value, { strict: true }))
+    refuse("the address must be a wallet address: 0x and 40 hexadecimal characters");
+  const hex = value.slice(2);
+  if (hex !== hex.toUpperCase() && !isAddress(value, { strict: true }))
     refuse(
-      "<address> does not match its checksum (the pattern of its capital letters), so a character may be wrong: copy it again from where it came from",
+      "the address mixes capital and lower-case letters that do not match its checksum, so a character may be wrong: copy it again from where it came from",
     );
   return getAddress(value);
 }
@@ -93,7 +96,9 @@ function alreadyListed(entry: AccessEntry): never {
 /** An address with no row (`removal` undefined), or a removed row's removal. */
 function notListed(address: Address, removal: AccessEntry["removed"] | undefined): never {
   if (removal === undefined || removal === null)
-    refuse(`${address} is not on the list: it was never added`);
+    refuse(
+      `${address} is not on the list: it was never added. Check that it is the address you meant: access:list --all prints every address ever added`,
+    );
   refuse(`${address} is not on the list: it was removed ${isoOf(removal.at)} by ${removal.by}`);
 }
 
@@ -126,6 +131,7 @@ export function addAccess(
       wouldAdd: { address: account, label },
       previous: previousOf(current),
       note: NOTHING_ADDED,
+      required: cfg.accessList.required,
     };
 
   // The OS user is read before the write: an addition that cannot record it writes nothing.
@@ -155,7 +161,7 @@ export function addAccess(
 
 export function removeAccess(
   db: Database.Database,
-  _cfg: Cfg,
+  cfg: Cfg,
   address: string,
   opts: { reason: string; operator: string; yes?: boolean },
   now: () => number = Date.now,
@@ -173,6 +179,7 @@ export function removeAccess(
       written: false,
       wouldRemove: { address: account, label: current.label, reason },
       note: NOTHING_REMOVED,
+      required: cfg.accessList.required,
     };
 
   const operatorOsUser = osUser();
@@ -192,6 +199,7 @@ export function removeAccess(
     removedAt: isoOf(at),
     operator,
     note: REMOVAL_NOTE,
+    required: cfg.accessList.required,
   };
 }
 
@@ -237,9 +245,12 @@ export function listAccess(
 export function registerAccessCommands(program: Command): void {
   program
     .command("access:add")
-    .argument("<address>", "the wallet the person signs in with, in lower case or checksummed")
+    .argument(
+      "<address>",
+      "the wallet the person signs in with: all in lower case, all in capitals, or checksummed",
+    )
     .description(
-      "put a sign-in wallet on the access list: where the list is required, only the accounts on it start anything. Refuses an address already on the list, and one whose capital letters do not match its checksum. Without --yes, prints what it would write and writes nothing. With it, writes one access_list_changed ops line",
+      "put a sign-in wallet on the access list: where the list is required, only the accounts on it start anything. Refuses an address already on the list, and a mixed-case one whose capital letters do not match its checksum. Without --yes, prints what it would write and writes nothing. With it, writes one access_list_changed ops line",
     )
     .requiredOption("--label <label>", LABEL_HELP)
     .requiredOption("--operator <name>", `who adds: ${OPERATOR_NAME.source}`)
@@ -252,7 +263,7 @@ export function registerAccessCommands(program: Command): void {
     .command("access:remove")
     .argument("<address>", "the wallet on the list, as access:list prints it")
     .description(
-      "take a sign-in wallet off the access list: the account starts nothing new, and nothing it already made is changed (legal-body:revoke and formation:abandon stop what exists). The row is kept with when, who and why. Without --yes, prints what it would write and writes nothing. With it, writes one access_list_changed ops line",
+      "take a sign-in wallet off the access list: the account starts nothing new, and nothing it already made is changed (legal-body:revoke stops an order or a legal body, company:revoke revokes a company, formation:abandon clears a filing parked before the provider; the note says what each stops). The row is kept with when, who and why. Without --yes, prints what it would write and writes nothing. With it, writes one access_list_changed ops line",
     )
     .requiredOption("--reason <text>", REASON_HELP)
     .requiredOption("--operator <name>", `who removes: ${OPERATOR_NAME.source}`)

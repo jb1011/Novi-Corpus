@@ -80,7 +80,7 @@ writes it.
 
 Creating one (`POST /companies` with `for: "legal_body"`) runs the formed door's gates first, in
 this order: the access list where it is on (`access_by_invitation`, 403), a real human (a waiver
-is refused), the per-human company cap, the guardian identity record and the approved operating
+is refused), the per-human company cap, the Guardian identity record and the approved operating
 agreement (these two on production only). Production offers the door only where the access list
 is on (`ACCESS_LIST_REQUIRED`, `access-list.md`); where it is off, production refuses
 (`formed_door_not_offered`, 403) after every gate above. The door runs under

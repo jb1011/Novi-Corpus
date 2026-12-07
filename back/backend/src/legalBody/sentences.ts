@@ -115,8 +115,8 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
     "The identity's owner already holds at least the amount of a gas seed, so none is sent: it can pay for its own pointer transaction.",
   gas_seed_unconfirmed:
     "Your gas seed request was recorded, but its transfer could not be confirmed, and it counts as your one seed: check the owner's balance before you write the pointer.",
-  // `POST /companies` with `for: "legal_body"` on a production deployment, until the gates of the
-  // formed door are wired (F-A-2).
+  // `POST /companies` with `for: "legal_body"` on a production deployment where the access list
+  // is not required: the formed door's last gate, after every other.
   formed_door_not_offered: "This deployment does not create a company for a legal body yet.",
   // `POST /companies` with `for: "legal_body"` on production once the formed door has taken every
   // company it takes (FORMATION_MAX_TOTAL): answered before anything is written, or by the re-check

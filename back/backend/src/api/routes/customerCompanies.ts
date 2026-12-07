@@ -231,7 +231,8 @@ export function mountCustomerCompanyRoutes(
    * The company, from the signed statement: 201 with its id. The same statement with the same
    * signature, already used by this tenant, answers the same id with a 200, so a client that
    * retries after a lost response neither creates a second company nor meets a cap its own first
-   * request filled.
+   * request filled. Not for an account taken off the access list in between: the list is read
+   * first, so its retry is answered `access_by_invitation`.
    */
   app.post("/companies/customer", limit, async (c) => {
     const body = (await readJson(c)) as CustomerCompanyInput;

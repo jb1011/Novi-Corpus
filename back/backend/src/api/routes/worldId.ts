@@ -353,7 +353,11 @@ export function mountWorldIdRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
   // Optional, and deliberately not a gate: World's document credentials cover ~12 countries, so
   // requiring one would lock out most of Europe (including this project's own founder).
 
-  /** Guard shared by both step-up routes: unmounted without config, and never an entry point. */
+  /** Guard shared by both step-up routes: unmounted without config, and never an entry point.
+   *  Not gated by the access list, on purpose: an attestation adds to a World ID already on
+   *  record, and only the gated routes above create one, so an account with none is answered
+   *  `guardian_not_verified` with nothing stored. A Guardian taken off the list can still renew
+   *  its attestation. */
   const attestPreconditions = (tenantId: string) => {
     const action = world.cfg.attestAction;
     if (!action) throw new ApiError("not_found", 404, "identity attestation is not configured");

@@ -43,13 +43,13 @@ const OFF = { accessList: { required: false } };
 const NOT_HERE =
   "refusing: the access list table is not here yet: start the API of this build once, then run this again";
 const NOT_AN_ADDRESS =
-  "refusing: <address> must be a wallet address: 0x and 40 hexadecimal characters";
+  "refusing: the address must be a wallet address: 0x and 40 hexadecimal characters";
 const BAD_CHECKSUM =
-  "refusing: <address> does not match its checksum (the pattern of its capital letters), so a character may be wrong: copy it again from where it came from";
+  "refusing: the address mixes capital and lower-case letters that do not match its checksum, so a character may be wrong: copy it again from where it came from";
 const LABEL_RULE =
   "refusing: --label must match ^[a-z0-9._-]{2,40}$: a reference of your own, never the person's name";
 const REMOVAL_NOTE =
-  "Nothing this account already made was changed. To stop an order or a legal body, use legal-body:revoke; for a company being formed, formation:abandon.";
+  "Nothing this account already made was changed. To stop what exists: legal-body:revoke stops an order or a legal body; company:revoke revokes a company of any provider (it takes no new order and its legal body's statement reads revoked, but a filing already sent to the provider goes on); formation:abandon clears only a filing parked before it reached the provider.";
 
 let dir: string;
 let db: Database.Database;
@@ -129,6 +129,7 @@ describe("access:add", () => {
       wouldAdd: { address: getAddress(A), label: "pilot-a" },
       previous: null,
       note: "nothing was written: run the same command with --yes to add this address",
+      required: true,
     });
     expect(rows()).toEqual([]);
     expect(opsLines()).toEqual([]);
@@ -210,6 +211,30 @@ describe("the address the operator pastes", () => {
     expect(opsLines()).toEqual([]);
   });
 
+  test("an address written all in capitals carries no checksum: it is taken like one in lower case, as the same account", () => {
+    const capitals = `0x${A.slice(2).toUpperCase()}`;
+    // viem's strict check alone would refuse it.
+    expect(isAddress(capitals, { strict: true })).toBe(false);
+    expect(parseAccessAddress(capitals)).toBe(getAddress(A));
+
+    expect(added(capitals, T0)).toMatchObject({ written: true, address: getAddress(A) });
+    expect(repo.isListed(getAddress(A))).toBe(true);
+    // The same account in lower case is already on the list.
+    expect(
+      refusalOf(() => addAccess(db, ON, A, { label: "pilot-b", operator: "op-b" }, clock(T0))),
+    ).toBe(`refusing: ${getAddress(A)} is already on the list: added ${iso(T0)} by op-a`);
+    expect(
+      removeAccess(
+        db,
+        ON,
+        capitals,
+        { reason: "r", operator: "op-a", yes: true },
+        clock(T0 + HOUR),
+      ),
+    ).toMatchObject({ written: true, address: getAddress(A) });
+    expect(repo.isListed(getAddress(A))).toBe(false);
+  });
+
   test("text that is no address is refused", () => {
     for (const value of ["", "not-an-address", "0x1234", `${A}00`, A.slice(2)]) {
       expect(refusalOf(() => parseAccessAddress(value))).toBe(NOT_AN_ADDRESS);
@@ -252,7 +277,9 @@ describe("the operator's slips", () => {
     for (const yes of [false, true])
       expect(
         refusalOf(() => removeAccess(db, ON, B, { reason: "r", operator: "op-a", yes }, clock(T0))),
-      ).toBe(`refusing: ${getAddress(B)} is not on the list: it was never added`);
+      ).toBe(
+        `refusing: ${getAddress(B)} is not on the list: it was never added. Check that it is the address you meant: access:list --all prints every address ever added`,
+      );
     expect(rows()).toEqual([]);
     expect(opsLines()).toEqual([]);
   });
@@ -292,6 +319,7 @@ describe("the operator's slips", () => {
       wouldAdd: { address: getAddress(A), label: "pilot-b" },
       previous,
       note: "nothing was written: run the same command with --yes to add this address",
+      required: true,
     });
     expect(repo.isListed(A)).toBe(false);
 
@@ -319,7 +347,11 @@ describe("the operator's slips", () => {
     });
   });
 
-  test("on a server whose switch is off, add writes and prints required: false", () => {
+  test("on a server whose switch is off, add and remove write, and every output, the dry runs too, prints required: false", () => {
+    expect(addAccess(db, OFF, A, { label: "pilot-a", operator: "op-a" }, clock(T0))).toMatchObject({
+      written: false,
+      required: false,
+    });
     const out = addAccess(db, OFF, A, { label: "pilot-a", operator: "op-a", yes: true }, clock(T0));
 
     expect(out).toMatchObject({ written: true, address: getAddress(A), required: false });
@@ -329,8 +361,11 @@ describe("the operator's slips", () => {
       listed: [{ address: getAddress(A), label: "pilot-a", addedAt: iso(T0), addedBy: "op-a" }],
     });
     expect(
+      removeAccess(db, OFF, A, { reason: "r", operator: "op-a" }, clock(T0 + HOUR)),
+    ).toMatchObject({ written: false, required: false });
+    expect(
       removeAccess(db, OFF, A, { reason: "r", operator: "op-a", yes: true }, clock(T0 + HOUR)),
-    ).toMatchObject({ written: true });
+    ).toMatchObject({ written: true, required: false });
     expect(repo.isListed(A)).toBe(false);
   });
 
@@ -366,7 +401,7 @@ describe("the label, the operator and the reason", () => {
         ).toBe(LABEL_RULE);
     expect(rows()).toEqual([]);
     // The edges are taken.
-    for (const label of ["ab", "a".repeat(40), "jb-07", "pilot.a_1"])
+    for (const label of ["ab", "a".repeat(40), "beta-07", "pilot.a_1"])
       expect(addAccess(db, ON, A, { label, operator: "op-a" }, clock(T0))).toMatchObject({
         written: false,
         wouldAdd: { label },
@@ -422,6 +457,7 @@ describe("access:remove and access:list", () => {
       written: false,
       wouldRemove: { address: getAddress(A), label: "pilot-a", reason: "pilot ended" },
       note: "nothing was written: run the same command with --yes to remove this address",
+      required: true,
     });
     expect(rows()).toEqual(before);
     expect(opsLines()).toHaveLength(1);
@@ -438,6 +474,7 @@ describe("access:remove and access:list", () => {
       removedAt: "2026-12-07T11:00:00.000Z",
       operator: "op-b",
       note: REMOVAL_NOTE,
+      required: true,
     });
     expect(repo.find(A)?.removed).toEqual({
       at: T0 + HOUR,
@@ -458,14 +495,16 @@ describe("access:remove and access:list", () => {
   });
 
   test("list prints the listed rows oldest first and no removed row; --all adds them", () => {
-    added(B, T0, "pilot-b", "op-a");
-    added(C, T0 + 2 * HOUR, "pilot-c", "op-b");
-    added(A, T0 + HOUR, "pilot-a", "op-c");
+    // Written A, B, C, but dated C, B, A: oldest first is neither the order of the addresses nor
+    // the order of the writes.
+    added(A, T0 + 2 * HOUR, "pilot-a", "op-c");
+    added(B, T0 + HOUR, "pilot-b", "op-a");
+    added(C, T0, "pilot-c", "op-b");
     removed(B, T0 + 3 * HOUR, "pilot ended", "op-d");
 
     const listed = [
-      { address: getAddress(A), label: "pilot-a", addedAt: iso(T0 + HOUR), addedBy: "op-c" },
-      { address: getAddress(C), label: "pilot-c", addedAt: iso(T0 + 2 * HOUR), addedBy: "op-b" },
+      { address: getAddress(C), label: "pilot-c", addedAt: iso(T0), addedBy: "op-b" },
+      { address: getAddress(A), label: "pilot-a", addedAt: iso(T0 + 2 * HOUR), addedBy: "op-c" },
     ];
     expect(listAccess(db, ON, {})).toEqual({ required: true, listed });
     expect(listAccess(db, ON, { all: true })).toEqual({
@@ -475,7 +514,7 @@ describe("access:remove and access:list", () => {
         {
           address: getAddress(B),
           label: "pilot-b",
-          addedAt: iso(T0),
+          addedAt: iso(T0 + HOUR),
           addedBy: "op-a",
           removedAt: iso(T0 + 3 * HOUR),
           removedBy: "op-d",
@@ -530,7 +569,7 @@ describe("through the CLI", () => {
     });
     expect(
       await cli(["access:remove", A, "--reason", "pilot ended", "--operator", "op-a", "--yes"]),
-    ).toMatchObject({ written: true, address: getAddress(A), note: REMOVAL_NOTE });
+    ).toMatchObject({ written: true, address: getAddress(A), note: REMOVAL_NOTE, required: true });
     expect(await cli(["access:list", "--all"])).toMatchObject({
       required: true,
       listed: [],
