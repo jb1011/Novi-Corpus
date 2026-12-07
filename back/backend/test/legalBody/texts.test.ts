@@ -2,7 +2,21 @@ import { createHash } from "node:crypto";
 import type { Address } from "viem";
 import { expect, test } from "vitest";
 import { buildStatementMessage } from "../../src/legalBody/statement";
+import {
+  GUARDIAN_PRIVACY_NOTICE,
+  GUARDIAN_PRIVACY_NOTICE_2026_12_DRAFT_2,
+  GUARDIAN_PRIVACY_NOTICE_VERSIONS,
+} from "../../src/legalBody/texts/guardianNotice";
 import { LegalTextNotApprovedError, assertTextsServable } from "../../src/legalBody/texts/index";
+import {
+  GUARDIAN_RESIDENCE_DECLARATION,
+  GUARDIAN_RESIDENCE_DECLARATION_2026_12_DRAFT_1,
+  GUARDIAN_RESIDENCE_DECLARATION_VERSIONS,
+  GUARDIAN_RESIDENCE_HELP,
+  GUARDIAN_RESIDENCE_HELP_2026_12_DRAFT_1,
+  GUARDIAN_RESIDENCE_QUESTION,
+  GUARDIAN_RESIDENCE_QUESTION_2026_12_DRAFT_1,
+} from "../../src/legalBody/texts/residenceDeclaration";
 import {
   DECLARATION_OF_AUTHORITY_2026_11_DRAFT_1,
   DECLARATION_OF_AUTHORITY_2026_11_DRAFT_2,
@@ -35,7 +49,25 @@ const TEMPLATE_SHA256_BY_VERSION: Readonly<Record<string, string>> = {
   "2026-11-draft-3": "293d2fc534a3fc3e72f201e5b39b58183cbf2861fbbc4de0366ee8be79b4b033",
 };
 
+/**
+ * The sha256 of every version's template of the Guardian's two texts, by text id. A changed
+ * sentence, or a changed address in the notice, is a NEW version: add its line here and its entry
+ * at the end of the text's list of versions. Never change or remove a line that exists: a stored
+ * declaration names the version it was made under, and a stored adoption the notice it was shown.
+ */
+const GUARDIAN_TEXT_TEMPLATE_SHA256: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  "guardian-privacy-notice": {
+    "2026-12-draft-2": "3d0e222a3dc704ec918d533401c9701777bee897f3b44dcb44285abca419b19b",
+  },
+  "guardian-residence-declaration": {
+    "2026-12-draft-1": "be8185ac10438b34e2361e0e41e43f5f5a214fdfea7d1c875c77b3c070e01ced",
+  },
+};
+
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+
+/** The long dash, U+2014, written as its code so this file holds none. */
+const EM_DASH = String.fromCharCode(0x2014);
 
 test("the statement of authority is a draft under its own id", () => {
   expect(STATEMENT_OF_AUTHORITY.id).toBe("statement-of-authority");
@@ -183,4 +215,91 @@ test("a draft is served on sandbox only: production refuses it and names the tex
   expect(() => assertTextsServable("staging" as never, [STATEMENT_OF_AUTHORITY])).toThrow(
     LegalTextNotApprovedError,
   );
+});
+
+// ── the Guardian's two texts: the privacy notice and the declaration of where the Guardian lives ──
+
+test("each version of the Guardian's two texts is pinned by its sha256, and no version leaves its module", () => {
+  const lists = [
+    ["guardian-privacy-notice", GUARDIAN_PRIVACY_NOTICE_VERSIONS],
+    ["guardian-residence-declaration", GUARDIAN_RESIDENCE_DECLARATION_VERSIONS],
+  ] as const;
+  expect(lists.map(([id]) => id)).toEqual(Object.keys(GUARDIAN_TEXT_TEMPLATE_SHA256));
+  for (const [id, versions] of lists) {
+    const pinned = GUARDIAN_TEXT_TEMPLATE_SHA256[id] ?? {};
+    for (const text of versions) {
+      expect(text.id).toBe(id);
+      expect(
+        sha256(text.template),
+        `The template of "${id}" version "${text.version}" changed. A changed sentence is a new version: restore this one, add the new text as a new entry at the end of its list of versions, and pin its hash in GUARDIAN_TEXT_TEMPLATE_SHA256.`,
+      ).toBe(pinned[text.version]);
+    }
+    // Every pinned version is still in the module, in order, and none is listed twice.
+    expect(versions.map((t) => t.version)).toEqual(Object.keys(pinned));
+  }
+  expect(GUARDIAN_PRIVACY_NOTICE_VERSIONS).toContain(GUARDIAN_PRIVACY_NOTICE);
+  expect(GUARDIAN_RESIDENCE_DECLARATION_VERSIONS).toContain(GUARDIAN_RESIDENCE_DECLARATION);
+});
+
+test("the Guardian's notice served is draft 2, a draft under its own id", () => {
+  expect(GUARDIAN_PRIVACY_NOTICE).toBe(GUARDIAN_PRIVACY_NOTICE_2026_12_DRAFT_2);
+  expect(GUARDIAN_PRIVACY_NOTICE.id).toBe("guardian-privacy-notice");
+  expect(GUARDIAN_PRIVACY_NOTICE.version).toBe("2026-12-draft-2");
+  expect(GUARDIAN_PRIVACY_NOTICE.status).toBe("draft");
+});
+
+test("the notice has no placeholder: the version names every word a Guardian sees", () => {
+  const notice = GUARDIAN_PRIVACY_NOTICE;
+  expect(notice.render({})).toBe(notice.template);
+  expect(notice.template).not.toMatch(/[{}]/);
+});
+
+test("the notice's text holds the postal address, the privacy address and the two pages' addresses, each once", () => {
+  const text = GUARDIAN_PRIVACY_NOTICE.template;
+  for (const value of [
+    "56 Broad St, Ste 63141, Boston, MA 02109, United States",
+    "privacy@novicorpus.com",
+    "https://docs.novicorpus.com/policies/privacy/",
+    "https://docs.novicorpus.com/policies/lawful-requests/",
+  ])
+    expect(text.split(value), value).toHaveLength(2);
+});
+
+test("the notice runs from its title to its last line, with no status line and one newline at the end", () => {
+  const text = GUARDIAN_PRIVACY_NOTICE.template;
+  expect(
+    text.startsWith(
+      "# Before you sign: what we hold about you\n\nThis notice is for you in person, as the Guardian.",
+    ),
+  ).toBe(true);
+  expect(text).not.toMatch(/^Status:/m);
+  expect(text.endsWith("The address on the blockchain cannot be erased by anyone.\n")).toBe(true);
+  expect(text.endsWith("\n\n")).toBe(false);
+  expect(text).not.toContain(EM_DASH);
+});
+
+test("the declaration of where the Guardian lives: the question, the help and the statement, word for word", () => {
+  expect(GUARDIAN_RESIDENCE_DECLARATION).toBe(GUARDIAN_RESIDENCE_DECLARATION_2026_12_DRAFT_1);
+  expect(GUARDIAN_RESIDENCE_DECLARATION.id).toBe("guardian-residence-declaration");
+  expect(GUARDIAN_RESIDENCE_DECLARATION.version).toBe("2026-12-draft-1");
+  expect(GUARDIAN_RESIDENCE_DECLARATION.status).toBe("draft");
+  expect(GUARDIAN_RESIDENCE_QUESTION_2026_12_DRAFT_1).toBe("Where do you live?");
+  expect(GUARDIAN_RESIDENCE_HELP_2026_12_DRAFT_1).toBe(
+    "Choose the country where you have your home. It is not always the country of your passport. If you live in the United States, choose your state too.",
+  );
+  expect(GUARDIAN_RESIDENCE_DECLARATION.template).toBe(
+    "I live in the country, and for the United States the state, that I have chosen here. If that changes, I will tell Novi Corpus before I place another order.",
+  );
+  expect(GUARDIAN_RESIDENCE_DECLARATION.render({})).toBe(GUARDIAN_RESIDENCE_DECLARATION.template);
+  for (const words of [
+    GUARDIAN_RESIDENCE_QUESTION_2026_12_DRAFT_1,
+    GUARDIAN_RESIDENCE_HELP_2026_12_DRAFT_1,
+    GUARDIAN_RESIDENCE_DECLARATION.template,
+  ]) {
+    expect(words).not.toMatch(/[{}]/);
+    expect(words).not.toContain(EM_DASH);
+  }
+  // The question and the help served are those of the version served.
+  expect(GUARDIAN_RESIDENCE_QUESTION).toBe(GUARDIAN_RESIDENCE_QUESTION_2026_12_DRAFT_1);
+  expect(GUARDIAN_RESIDENCE_HELP).toBe(GUARDIAN_RESIDENCE_HELP_2026_12_DRAFT_1);
 });
