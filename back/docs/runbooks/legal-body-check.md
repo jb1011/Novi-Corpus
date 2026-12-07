@@ -816,7 +816,7 @@ Guardian in the scope with such an address meets it.
 **After a deploy**, on the October texts, from any machine and on the box:
 
 ```bash
-curl -s https://api.novicorpus.com/legal-bodies/texts/guardian-notice | jq -r .error
+curl -s https://api.novicorpus.com/legal-bodies/texts/guardian-notice | jq -r .error.code
 # guardian_notice_not_shown
 sqlite3 -readonly "$DATA_DIR/legalbody.db" "SELECT count(*) FROM guardian_residence_declarations;"
 # 0

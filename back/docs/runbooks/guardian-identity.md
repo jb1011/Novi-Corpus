@@ -1102,13 +1102,16 @@ days**, as the screening's queue is answered (screening.md, its head).
 
 1. **Read the two answers** with `identity:show <tenantId>`: `residence.history` holds the answer out
    of the scope and the served one after it, with their times. Read `differsFromDocument` and the
-   identity record beside them.
+   identity record beside them, where there is one. A Guardian held at their first answers usually has
+   none: the start opens no check for a Guardian who is held or not served, and `identity:record`
+   records no pass and no review for them. `differsFromDocument` is then null.
 2. **A plain slip is accepted in a minute, with no email**: the two answers are minutes apart, the
    first is the list's neighbour of the second (the United States Minor Outlying Islands, below the
-   United States), and nothing else on the record says otherwise (no other flag; the document's
-   country is the second answer's). The reason says what you read
-   (`slip: answers 2 minutes apart, neighbours in the list`). The state left out, then another state,
-   is never a plain slip by itself: the document's country cannot tell them apart, so write.
+   United States), and nothing else on the record says otherwise: no other flag and, where an identity
+   row names a document's country, that country is the second answer's. Before the first check there
+   is no document to read, and that does not stop the slip. The reason says what you read
+   (`slip: answers 2 minutes apart, neighbours in the list`). North Carolina, then another state, is
+   never a plain slip by itself: the one state left out is what the hold is there to catch, so write.
 3. **Otherwise, write to the Guardian the same day**, from `support@novicorpus.com`, in the words of
    the answer they got: what they told us is being checked by hand; ask which answer is right and, if
    they moved, since when. Name no list and no place left out. Reach them at the Guardian's recorded
