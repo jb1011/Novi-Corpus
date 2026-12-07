@@ -47,6 +47,7 @@ import {
 } from "../../src/persistence/legalBodyAdoptionRepository";
 import { LegalBodyInputError } from "../../src/persistence/legalBodyInput";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
+import { SqliteScreeningRepository } from "../../src/persistence/screeningRepository";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -69,6 +70,7 @@ import {
   legalTextsWithStatus,
   openLegalBodyStores,
 } from "../helpers/legalBodyFixtures";
+import { clearScreening } from "../helpers/screeningFixtures";
 
 /** The guardian, and a second verified human who is not its signer. */
 const guardian = ANVIL_ACCOUNT_2;
@@ -1379,5 +1381,123 @@ describe("the notice before a grant is served for signature", () => {
     );
     expect(outboxRows()).toEqual([]);
     expect(linkCount()).toBe(0);
+  });
+
+  /** A hit on the Guardian's wallet that no operator has decided, written by a re-check after the
+   *  draft was placed: the account is held. Answers the hit's id. */
+  function holdUnderReview(): number {
+    return new SqliteScreeningRepository(db).appendScreened({
+      tenantId: guardian.address,
+      kind: "wallet",
+      key: guardian.address,
+      moment: "recheck",
+      provider: "sandbox",
+      providerScope: null,
+      result: "hit",
+      matches: [],
+      partial: false,
+      environment: "production",
+      at: clock,
+    }).screeningId;
+  }
+
+  /** An operator's decision on the hit `decides`. */
+  function decide(decides: number, result: "cleared" | "confirmed"): void {
+    new SqliteScreeningRepository(db).appendDecision({
+      decides,
+      result,
+      reasonCode: result === "cleared" ? "different_party" : "listed_party",
+      reason: "Decided for a test.",
+      operator: "ops.example",
+      operatorOsUser: "ops",
+      at: clock,
+    });
+  }
+
+  test("an account held by a match not decided yet is 409 request_under_review at both doors, and nothing is queued, linked or stored; once the match is cleared, the doors go on as before", async () => {
+    const row = charterDraft();
+    record();
+    const hit = holdUnderReview();
+    await bothRefuse(production(), row, "request_under_review", 409);
+    expect(outboxRows()).toEqual([]);
+    expect(linkCount()).toBe(0);
+    expect(safetyNotes(row.legalBodyId)).toEqual([]);
+
+    // The hold lifted: the notice is queued and waited for, as with no hold at all.
+    decide(hit, "cleared");
+    await bothRefuse(production(), row, "grant_notice_pending");
+    const key = grantSignatureNoticeIdempotencyKey(row.publicId, 1);
+    expect(outboxRows()).toEqual([{ idempotency_key: key, status: "pending" }]);
+    clock += 1_000;
+    await deliver();
+    expect(adoptionMessage(production(), guardian.address, row.legalBodyId).issuedAt).toBe(
+      String(seconds()),
+    );
+  });
+
+  test("an account whose match an operator confirmed is 403 request_not_served at both doors, and nothing is queued or linked", async () => {
+    const row = charterDraft();
+    record();
+    decide(holdUnderReview(), "confirmed");
+    await bothRefuse(production(), row, "request_not_served", 403);
+    expect(outboxRows()).toEqual([]);
+    expect(linkCount()).toBe(0);
+  });
+
+  test("a test deployment whose checks do not enforce reads no hold: the message door queues the notice and serves at once; one whose checks enforce refuses as production does", async () => {
+    record();
+    holdUnderReview();
+    // No checks wired, as on the testnet box, and checks wired with the switch off: both serve.
+    const unwired = charterDraft();
+    expect(adoptionMessage(sandbox(), guardian.address, unwired.legalBodyId).issuedAt).toBe(
+      String(seconds()),
+    );
+    const off = {
+      ...clearScreening(db, () => clock),
+      environment: "sandbox" as const,
+      enforce: false,
+    };
+    const switchedOff = charterDraft();
+    expect(
+      adoptionMessage(sandbox({ screening: off }), guardian.address, switchedOff.legalBodyId)
+        .issuedAt,
+    ).toBe(String(seconds()));
+    const queued = outboxRows();
+    expect(queued).toHaveLength(2);
+    expect(queued).toEqual(
+      expect.arrayContaining(
+        [unwired, switchedOff].map((r) => ({
+          idempotency_key: grantSignatureNoticeIdempotencyKey(r.publicId, 1),
+          status: "pending",
+        })),
+      ),
+    );
+
+    // The test checks switched on (SCREENING_ON_SANDBOX): the hold is read, and nothing is queued.
+    const on = { ...off, enforce: true };
+    const enforced = charterDraft();
+    const before = outboxRows();
+    await bothRefuse(sandbox({ screening: on }), enforced, "request_under_review", 409);
+    expect(outboxRows()).toEqual(before);
+  });
+
+  test("a held account whose agreement takes no grant passes both doors as before, on production too", async () => {
+    const row = draft();
+    holdUnderReview();
+    const october = legalBodyOrderDeps(s, {
+      environment: "production",
+      texts: legalTextsWithStatus({ agreement: "approved" }),
+      grantSafety: safety,
+      now: () => clock,
+    });
+    const served = adoptionMessage(october, guardian.address, row.legalBodyId);
+    const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
+    await expect(
+      adoptAgreement(october, guardian.address, row.legalBodyId, {
+        issuedAt: served.issuedAt,
+        signature,
+      }),
+    ).resolves.toEqual({ adoptedAt: seconds() });
+    expect(outboxRows()).toEqual([]);
   });
 });

@@ -4,6 +4,7 @@ import { queueGrantSignatureNotice } from "../email/grantNotice";
 import type { DeliveryState, OutboxRow } from "../email/outbox";
 import { grantSignatureNoticeIdempotencyKey } from "../email/templates/grantSignatureNotice";
 import type { LegalBodyRecord } from "../persistence/legalBodyRepository";
+import { assertScreeningClear } from "../screening/screen";
 import type { Grant } from "./grant";
 import { grantNeedsSafety, grantSafetyMode } from "./grantSafety";
 import { assertOpenDraft } from "./linkDoor";
@@ -18,6 +19,11 @@ import { refusal } from "./sentences";
  *
  * In this build the doors and the view read the notice's half of the mode only: the presence check
  * is not built, so it is required on no deployment, and the view says so.
+ *
+ * Wherever the order's grant needs the steps, both doors first read the account's hold of the door
+ * checks (`assertScreeningClear` with no subject): an account with a match an operator has not
+ * decided is 409 `request_under_review`, one with a confirmed match 403 `request_not_served`, and
+ * nothing is queued. A deployment whose checks do not enforce reads no hold.
  *
  * Where the notice is required (a production deployment, or a test deployment with
  * LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX) and the order's grant needs it (`grantNeedsSafety`), both
@@ -77,6 +83,9 @@ export function assertGrantSafety(
 ): GrantNoticeSent | null {
   const { row, termsDoc, grant } = draft;
   if (grant === null || !grantNeedsSafety(grant)) return null;
+  // A held account gets no notice and no grant served for signature, so the notice's "within
+  // minutes" stays true: the account's hold only, as the gas seed reads it (`screening/screen.ts`).
+  assertScreeningClear(deps.screening, deps.environment, row.tenantId, []);
   const request = { order: row, termsDoc, grant };
   const safety = deps.grantSafety;
   if (noticeMode(deps) === "when_possible") {
