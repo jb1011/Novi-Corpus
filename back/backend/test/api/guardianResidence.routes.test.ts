@@ -531,7 +531,12 @@ describe("POST /guardian-residence, what it writes and answers", () => {
       "We are checking by hand what you told us about where you live, which can take up to two working days.",
     );
     expect(opsLines("guardian_residence_held")).toEqual([
-      { severity: "CRITICAL", tenant: owner.address.slice(0, 10), declarationId: 2 },
+      {
+        level: "error",
+        severity: "CRITICAL",
+        tenant: owner.address.slice(0, 10),
+        declarationId: 2,
+      },
     ]);
     expect((await read(app)).body.declared).toMatchObject({ served: true, held: true });
 
@@ -601,7 +606,12 @@ describe("POST /guardian-residence, what it writes and answers", () => {
     const iran = await post(app, declaring("IRN"));
     expect(iran.body).toMatchObject({ served: false, sentence: NOT_SERVED });
     expect(opsLines("guardian_residence_blocked_country")).toEqual([
-      { severity: "CRITICAL", tenant: owner.address.slice(0, 10), declarationId: 2 },
+      {
+        level: "error",
+        severity: "CRITICAL",
+        tenant: owner.address.slice(0, 10),
+        declarationId: 2,
+      },
     ]);
     expect(opsLines("guardian_residence_held")).toEqual([]);
   });

@@ -21,7 +21,7 @@ The guardian is the one person who answers for the company and its agents. In th
 ## Before the identity check
 
 - **The notice.** Before the identity check starts, you are shown [what Novi Corpus holds about you](/policies/guardian-notice/). It is shown to you again before you sign the adoption message.
-- **Where you live.** You are asked once, with the identity check: the country where you have your home and, in the United States, the state.
+- **Where you live.** You are asked with the identity check: the country where you have your home and, in the United States, the state.
 - **Who the beta takes.** Guardians who live in the United States or the United Kingdom. During the beta the service is not offered in North Carolina.
 - **If you move.** Tell Novi Corpus before your next order. What you already recorded stays.
 - **A second answer.** If you first told Novi Corpus a place where the service is not offered, and then one where it is, the second answer is checked by hand, which can take up to two working days.

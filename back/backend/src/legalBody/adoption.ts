@@ -508,12 +508,13 @@ function storedAdoption(deps: LegalBodyOrderDeps, row: LegalBodyRecord): number 
  * forgot the notice causes no email; then the steps before a grant is served for signature
  * (`assertGrantSafety`, which first reads the account's hold of the door checks where the grant
  * needs the steps, 409 `request_under_review` or 403 `request_not_served`, then queues the notice
- * where it is required and not queued yet), all before the signature is read. Then `verifyAdoption`, on this deployment's chain and factory and
- * within its `adoptionMaxAgeSeconds`, and, where the notice was required, no earlier than the
- * second it was sent; then, under the order's lock and in one transaction, the order read again
- * (one abandoned since is 409 `order_closed`) and `recordAdoption`, which keeps a first adoption
- * stored in between and writes the note of the notice beside a new one. The row keeps the version
- * of the Guardian's notice where it was asked, and null where it was not, whatever was posted.
+ * where it is required and not queued yet), all before the signature is read. Then
+ * `verifyAdoption`, on this deployment's chain and factory and within its `adoptionMaxAgeSeconds`,
+ * and, where the notice was required, no earlier than the second it was sent; then, under the
+ * order's lock and in one transaction, the order read again (one abandoned since is 409
+ * `order_closed`) and `recordAdoption`, which keeps a first adoption stored in between and writes
+ * the note of the notice beside a new one. The row keeps the version of the Guardian's notice where
+ * it was asked, and null where it was not, whatever was posted.
  */
 export async function adoptAgreement(
   deps: LegalBodyOrderDeps,

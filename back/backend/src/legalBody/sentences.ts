@@ -293,13 +293,13 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // and at the doors that create a company or an order, which writes nothing: a current
   // declaration of a place the beta does not serve, or a served one an operator refused. The same
   // at every door; it names no place.
-  residence_not_served: "We do not offer this service where you live during the beta.",
+  residence_not_served: "During the beta, we do not offer this service where you live.",
   // …a served declaration that follows one that was not, before an operator's decision;
   residence_under_review:
     "We are checking by hand what you told us about where you live, which can take up to two working days. Nothing was changed.",
   // …and no current declaration.
   residence_not_declared:
-    "Tell us where you live before this step. It is asked once, with the identity check.",
+    "Tell us where you live before this step. It is asked with the identity check.",
   // The identity check's start, at a renewal: the current declaration is no newer than the
   // tenant's pass, and each identity check starts with the place confirmed for it.
   residence_to_confirm: "Confirm where you live before you start the identity check again.",
@@ -321,7 +321,7 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
     "The notice about what we hold about you changed: read it again before this step.",
   // …and its public door, `GET /legal-bodies/texts/guardian-notice`, where none is shown.
   guardian_notice_not_shown:
-    "This deployment shows no Guardian's notice: the notice is the production service's.",
+    "This deployment does not show the Guardian's notice: the notice is for the production service.",
   // `PUT /guardian-email`, for anything but one email address of at most 254 characters, by the
   // rule the formation party's email passes. Never echoes what was sent.
   guardian_email_not_valid: "This is not an email address.",

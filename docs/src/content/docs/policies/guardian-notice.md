@@ -33,7 +33,8 @@ We never publish your name, your identity document, your face or your email addr
 - A proof from World ID that you are one unique person, and a session reference from World ID with which we ask you, before a grant is signed, to confirm in World App that you are present. We keep the result and the time of each confirmation. None of this tells us who you are.
 - The result of a search of your name in sanctions lists and lists of politically exposed persons, made at the identity check and again each time the check is renewed, and of a sanctions screening of your Guardian Wallet's address, repeated while you use the service.
 - A log of what you sign and of the checks we run, with their times, and of which version of this notice you were shown.
-- If we form the company for you: your postal address, your phone number and, where the filing needs it, your tax identification number, which we store encrypted and erase once the formation provider has given us its reference for your company, when the filing is abandoned, or seven days after you gave it to us if we have not begun to send the filing to the formation provider.
+- If you ask us to form the company for you: your postal address, your phone number and, where the filing needs it, your tax identification number. We store the tax identification number encrypted, and we erase it once the formation provider has given us its reference for your company, when the filing is abandoned, or seven days after you gave it to us if we have not begun to send the filing to the formation provider.
+- Your agreement that we may email you news about Novi Corpus, with its date, if you gave it when you asked us to form the company.
 
 ## What we never receive or keep
 

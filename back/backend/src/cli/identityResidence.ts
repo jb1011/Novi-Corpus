@@ -167,7 +167,8 @@ export function assertResidenceRecordable(
 // ── identity:show ───────────────────────────────────────────────────────────────────────────
 
 /**
- * `identity:show`'s `residence`: the current declaration (`currentDeclaration`, or null), `held`
+ * `identity:show`'s `residence`: the current declaration (`currentDeclaration`, or null),
+ * `standing` (what the doors read: `none`, `not_served`, `held`, `refused` or `served`), `held`
  * (it waits for an operator's decision), `differsFromDocument` (the declaration names another
  * country than the document of the latest identity row that names one; null without either),
  * `expectLatest` (what the two decisions take), `history` (every declaration, of every
@@ -184,6 +185,7 @@ export function shownResidence(
   const latest = latestDeclarationId(deps, tenantId);
   return {
     declaration: standing.declaration === undefined ? null : shownDeclaration(standing.declaration),
+    standing: standing.state,
     held: standing.state === "held",
     differsFromDocument: residenceDiffersFromDocument(
       standing.declaration,

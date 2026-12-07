@@ -1035,7 +1035,8 @@ npm run cli -- identity:residences --held
 - `declaration`: the current one (`declarationId`, `country`, `region`, `declaredAt`, `served`,
   `wordingVersion`, `noticeVersion`, `environment`), or null. `served` is the place as it was
   answered when it was declared: after an operator's refusal it still reads `true` while the doors
-  answer `residence_not_served`, so read `decisions` too.
+  answer `residence_not_served`, so read `standing`.
+- `standing`: what the doors read: `none`, `not_served`, `held`, `refused` or `served`.
 - `held`: the answer waits for your decision.
 - `differsFromDocument`: the declared country is not the identity document's issuing country (`true`
   or `false`), or `null` without a document country or without a declaration.
@@ -1126,7 +1127,11 @@ days**, as the screening's queue is answered (screening.md, its head).
    `residence_not_served`; an acceptance can follow when the Guardian answers.
 
 When you are not sure, do not decide: ask a second operator to look, within the two working days.
-`identity:revoke` revokes a passed check only and closes no company (section 3).
+
+An acceptance is not taken back by these commands: `identity:residence-refuse` decides only an answer
+that is held or that an operator refused. To close the doors for a Guardian accepted in error, revoke
+the passed identity check (section 3): `identity:revoke` revokes a passed check only and closes no
+company, and a check completed after a revocation goes to review.
 
 ### A Guardian named a country of the blocked list
 
@@ -1137,7 +1142,7 @@ out of the scope (`residence_not_served`), and a served answer after it is held 
 `screening:list --open --tenant <tenantId>`. What follows is not an operator's decision alone: raise
 it the same hour with the named person on the screening queue (screening.md, its head), with the
 tenant's first ten characters and the declaration id only; what Novi Corpus does next is decided with
-counsel. Decide no held answer of that Guardian before then.
+counsel. Until then, accept or refuse no held answer of that Guardian.
 
 ### A Guardian moved out
 

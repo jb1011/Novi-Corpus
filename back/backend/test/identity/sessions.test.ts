@@ -952,8 +952,8 @@ describe("startSession", () => {
 // ── rule 1b: where the Guardian lives, and the Guardian's notice ───────────────────────────
 
 const NOT_DECLARED =
-  "Tell us where you live before this step. It is asked once, with the identity check.";
-const NOT_SERVED = "We do not offer this service where you live during the beta.";
+  "Tell us where you live before this step. It is asked with the identity check.";
+const NOT_SERVED = "During the beta, we do not offer this service where you live.";
 const UNDER_REVIEW =
   "We are checking by hand what you told us about where you live, which can take up to two working days. Nothing was changed.";
 const TO_CONFIRM = "Confirm where you live before you start the identity check again.";

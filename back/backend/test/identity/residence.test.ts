@@ -40,11 +40,11 @@ const tenant = (n: number): Address =>
 /** The nullifier of the World row `recordHuman` writes for a tenant in `beforeEach`. */
 const nullifierOf = (tenantId: string) => `0xnullifier-${tenantId}`;
 
-const NOT_SERVED = "We do not offer this service where you live during the beta.";
+const NOT_SERVED = "During the beta, we do not offer this service where you live.";
 const UNDER_REVIEW =
   "We are checking by hand what you told us about where you live, which can take up to two working days. Nothing was changed.";
 const NOT_DECLARED =
-  "Tell us where you live before this step. It is asked once, with the identity check.";
+  "Tell us where you live before this step. It is asked with the identity check.";
 
 let db: Database.Database;
 let repo: SqliteResidenceRepository;
@@ -338,6 +338,18 @@ describe("the hold", () => {
     declare(tenant(2), "USA", "TX", { environment: "sandbox" });
     const err = refusalOf(() => assertGuardianResidence(sandbox, world, tenant(2), true));
     expect([err.code, err.status]).toEqual(["residence_under_review", 409]);
+  });
+
+  test("an earlier answer stored served, for a place this build no longer serves, holds nothing: the hold reads the stored flag", () => {
+    // As an earlier build, whose scope served North Carolina, would have written it.
+    db.prepare(
+      `INSERT INTO guardian_residence_declarations
+         (tenant_id, nullifier, country, region, served, wording_version, notice_version,
+          environment, declared_at)
+       VALUES (?, ?, 'USA', 'NC', 1, 'wording-1', 'notice-1', 'production', ?)`,
+    ).run(tenant(1).toLowerCase(), nullifierOf(tenant(1)), T0);
+    const tx = declare(tenant(1), "USA", "TX");
+    expect(assertGuardianResidence(production, world, tenant(1), true)).toEqual(tx);
   });
 
   test("each tenant's answers and decisions are its own", () => {

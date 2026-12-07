@@ -2716,6 +2716,7 @@ describe("identity:record and where the Guardian lives", () => {
 describe("identity:show and where the Guardian lives", () => {
   interface ShownResidence {
     declaration: Record<string, unknown> | null;
+    standing: string;
     held: boolean;
     differsFromDocument: boolean | null;
     expectLatest: string;
@@ -2731,6 +2732,7 @@ describe("identity:show and where the Guardian lives", () => {
   test("prints the current declaration, whether it is held, the history oldest first and the decisions; with none, all empty", async () => {
     expect(await residenceOf(guardian)).toEqual({
       declaration: null,
+      standing: "none",
       held: false,
       differsFromDocument: null,
       expectLatest: "none",
@@ -2739,9 +2741,15 @@ describe("identity:show and where the Guardian lives", () => {
     });
 
     const away = declared(guardian, "FRA");
+    expect(await residenceOf(guardian)).toMatchObject({
+      declaration: shownDeclaration(away),
+      standing: "not_served",
+      held: false,
+    });
     const home = declared(guardian, "USA", "TX");
     expect(await residenceOf(guardian)).toEqual({
       declaration: shownDeclaration(home),
+      standing: "held",
       held: true,
       differsFromDocument: null,
       expectLatest: String(home.declarationId),
@@ -2751,7 +2759,11 @@ describe("identity:show and where the Guardian lives", () => {
 
     await run(residenceDecisionLine("identity:residence-refuse", guardian, home.declarationId));
     const refused = await residenceOf(guardian);
-    expect(refused).toMatchObject({ held: false, declaration: shownDeclaration(home) });
+    expect(refused).toMatchObject({
+      standing: "refused",
+      held: false,
+      declaration: shownDeclaration(home),
+    });
     expect(refused.decisions).toEqual([
       {
         decisionId: 1,
@@ -2763,6 +2775,22 @@ describe("identity:show and where the Guardian lives", () => {
         decidedAt: expect.any(Number),
       },
     ]);
+
+    // Accepted after the refusal: the latest decision decides, and the doors serve the answer.
+    await run(residenceDecisionLine("identity:residence-accept", guardian, home.declarationId));
+    expect(await residenceOf(guardian)).toMatchObject({
+      standing: "served",
+      held: false,
+      declaration: shownDeclaration(home),
+    });
+
+    // A place in scope, with no earlier answer: served, and nothing held.
+    const london = declared(second, "GBR");
+    expect(await residenceOf(second)).toMatchObject({
+      declaration: shownDeclaration(london),
+      standing: "served",
+      held: false,
+    });
   });
 
   test("differsFromDocument: null without a document country, true for another country, false for the same", async () => {

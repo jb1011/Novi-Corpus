@@ -53,8 +53,8 @@ import {
  *
  * No ops line holds a country or a state: `guardian_residence_declared { tenant, served }` for each
  * row, and two CRITICAL lines an operator acts on the same hour, `guardian_residence_held` and
- * `guardian_residence_blocked_country`, each `{ severity, tenant, declarationId }`. The tenant is
- * shortened to ten characters, as the identity lines shorten it. Nothing here is read by
+ * `guardian_residence_blocked_country`, each `{ level, severity, tenant, declarationId }`. The
+ * tenant is shortened to ten characters, as the identity lines shorten it. Nothing here is read by
  * `/world-id/me`.
  */
 
@@ -100,8 +100,9 @@ export interface DeclaredResidence {
   region: string | null;
   /** Unix milliseconds. */
   declaredAt: number;
-  /** The gate takes it: this build's scope serves the place, and no operator refused the account.
-   *  False is what the gate answers `residence_not_served` to. */
+  /** This build's scope serves the place and no operator refused the account. True also while the
+   *  answer is held (`held`), when the gate answers `residence_under_review`. False is what the
+   *  gate answers `residence_not_served` to. */
   served: boolean;
   /** Served, and waiting for an operator's decision: the gate answers `residence_under_review`. */
   held: boolean;
@@ -290,12 +291,14 @@ export function declareGuardianResidence(
   opsLog("guardian_residence_declared", { tenant, served: row.served });
   if (deps.blockedCountries.has(row.country))
     opsLog("guardian_residence_blocked_country", {
+      level: "error",
       severity: "CRITICAL",
       tenant,
       declarationId: row.declarationId,
     });
   if (hold === "held")
     opsLog("guardian_residence_held", {
+      level: "error",
       severity: "CRITICAL",
       tenant,
       declarationId: row.declarationId,

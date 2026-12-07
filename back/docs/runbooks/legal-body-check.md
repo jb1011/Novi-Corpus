@@ -791,8 +791,8 @@ latest of the deployment's environment, while the World ID nullifier it was made
 (a second person who verified on the account since did not make it):
 
 - none: 409 `residence_not_declared`;
-- a place this build does not serve, or an account an operator refused: 403 `residence_not_served` ("We do not offer
-  this service where you live during the beta.", the same at every door, naming no place);
+- a place this build does not serve, or an account an operator refused: 403 `residence_not_served` ("During the beta,
+  we do not offer this service where you live.", the same at every door, naming no place);
 - a served answer after one out of the scope, with no operator's decision since: 409 `residence_under_review`.
 
 | Door | Where the check sits |
@@ -826,12 +826,13 @@ sqlite3 -readonly "$DATA_DIR/legalbody.db" "SELECT count(*) FROM guardian_reside
 country, a state or a name:
 
 - `guardian_residence_declared` `{"tenant","served"}`: a declaration recorded.
-- `guardian_residence_held` `{"severity":"CRITICAL","tenant","declarationId"}`: a served answer after one out of the
-  scope waits for an operator. Answer within two working days (guardian-identity.md, section 9).
-- `guardian_residence_blocked_country` `{"severity":"CRITICAL","tenant","declarationId"}`: a declared home in a
-  country of `SCREENING_BLOCKED_COUNTRIES`. Read it the same hour (guardian-identity.md, section 9).
+- `guardian_residence_held` `{"level":"error","severity":"CRITICAL","tenant","declarationId"}`: a served answer after
+  one out of the scope waits for an operator. Answer within two working days (guardian-identity.md, section 9).
+- `guardian_residence_blocked_country` `{"level":"error","severity":"CRITICAL","tenant","declarationId"}`: a declared
+  home in a country of `SCREENING_BLOCKED_COUNTRIES`. Read it the same hour (guardian-identity.md, section 9).
 - The API's forwarder posts both CRITICAL lines to the alert channel with the event's name alone: `declarationId`
-  shapes the alert's key, so a second Guardian's line inside the hour is a post of its own, and is never posted.
+  shapes the alert's key, so a second Guardian's line inside the hour is a post of its own, and the id itself is
+  never posted.
 - `guardian_residence_differs` `{"level":"warn","tenant","checkId"}`: an identity row was written whose document
   country is not the declared country. Nothing follows from it.
 - `guardian_residence_accepted` and `guardian_residence_refused` `{"decisionId","declarationId","tenant","operator"}`:

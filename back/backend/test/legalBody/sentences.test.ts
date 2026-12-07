@@ -445,13 +445,13 @@ describe("what the sentences say", () => {
 
   test("the sentences of where the Guardian lives: the words of the plan, and one refusal that names no place", () => {
     expect(LEGAL_BODY_SENTENCES.residence_not_served).toBe(
-      "We do not offer this service where you live during the beta.",
+      "During the beta, we do not offer this service where you live.",
     );
     expect(LEGAL_BODY_SENTENCES.residence_under_review).toBe(
       "We are checking by hand what you told us about where you live, which can take up to two working days. Nothing was changed.",
     );
     expect(LEGAL_BODY_SENTENCES.residence_not_declared).toBe(
-      "Tell us where you live before this step. It is asked once, with the identity check.",
+      "Tell us where you live before this step. It is asked with the identity check.",
     );
     // The identity check's start, at a renewal: the declaration is older than the pass.
     expect(LEGAL_BODY_SENTENCES.residence_to_confirm).toBe(
@@ -482,7 +482,7 @@ describe("what the sentences say", () => {
       "The notice about what we hold about you changed: read it again before this step.",
     );
     expect(LEGAL_BODY_SENTENCES.guardian_notice_not_shown).toBe(
-      "This deployment shows no Guardian's notice: the notice is the production service's.",
+      "This deployment does not show the Guardian's notice: the notice is for the production service.",
     );
   });
 
