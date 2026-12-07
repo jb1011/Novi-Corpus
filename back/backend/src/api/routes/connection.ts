@@ -4,6 +4,7 @@ import type { AuthVars } from "../../auth/middleware";
 import { buildSnippets } from "../../mcp/snippets";
 import type { ApiDeps } from "../app";
 import { ApiError } from "../errors";
+import { requireListed } from "../requireListed";
 
 const BodySchema = z.object({
   entityId: z.string().min(1),
@@ -24,7 +25,9 @@ function noStore(c: Context) {
 }
 
 export function mountConnectionRoutes(app: Hono<{ Variables: AuthVars }>, deps: ApiDeps) {
-  app.post("/connection-package", async (c) => {
+  // Both mint an API key: where the access list is required, an account not on it gets neither
+  // (`requireListed`, after the session that `protect(...)` in app.ts checks).
+  app.post("/connection-package", requireListed(deps.access), async (c) => {
     let raw: unknown;
     try {
       raw = await c.req.json();
@@ -51,7 +54,7 @@ export function mountConnectionRoutes(app: Hono<{ Variables: AuthVars }>, deps: 
     });
   });
 
-  app.post("/bootstrap-connection", async (c) => {
+  app.post("/bootstrap-connection", requireListed(deps.access), async (c) => {
     let raw: unknown;
     try {
       raw = await c.req.json();

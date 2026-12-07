@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { Hono, MiddlewareHandler } from "hono";
-import { accessView, assertListed } from "../../access/access";
+import type { Hono } from "hono";
+import { accessView } from "../../access/access";
 import {
   ACCEPTED_CREDENTIALS,
   type WorldIdConfig,
@@ -16,6 +16,7 @@ import type { GuardianVerification, WorldStore } from "../../persistence/worldSt
 import { tenantHoldOf } from "../../screening/screen";
 import type { ApiDeps } from "../app";
 import { ApiError } from "../errors";
+import { requireListed } from "../requireListed";
 
 export interface WorldIdDeps {
   cfg: WorldIdConfig & { attestAction?: string };
@@ -130,14 +131,11 @@ export function mountWorldIdRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
     Promise<{ success: boolean; result?: unknown; error?: unknown }>
   >();
 
-  // The access list's gate (`assertListed`), after the session, on the four routes that start a
-  // verification: where the list is required, an account not on it is answered
+  // The access list's gate (`requireListed`, `../requireListed.ts`), after the session, on the four
+  // routes that start a verification: where the list is required, an account not on it is answered
   // `access_by_invitation` before World is asked and before anything is stored. The status of a
   // request and the state (`/world-id/me`) are read as before.
-  const listed: MiddlewareHandler<{ Variables: AuthVars }> = async (c, next) => {
-    assertListed(deps.access, c.get("tenantId"));
-    await next();
-  };
+  const listed = requireListed(deps.access);
 
   app.post("/world-id/request", requireAuth(deps.jwtSecret), listed, async (c) => {
     const tenantId = c.get("tenantId");
@@ -355,7 +353,9 @@ export function mountWorldIdRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
 
   /** Guard shared by both step-up routes: unmounted without config, and never an entry point.
    *  Not gated by the access list, on purpose: an attestation adds to a World ID already on
-   *  record, and only the gated routes above create one, so an account with none is answered
+   *  record. A World ID row is written only by the gated routes above, or by
+   *  `GET /world-id/status/:id`, which is not gated but only finishes a request that
+   *  `POST /world-id/request` opened; so an account with none is answered
    *  `guardian_not_verified` with nothing stored. A Guardian taken off the list can still renew
    *  its attestation. */
   const attestPreconditions = (tenantId: string) => {

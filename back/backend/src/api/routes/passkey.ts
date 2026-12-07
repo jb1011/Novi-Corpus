@@ -3,6 +3,7 @@ import { z } from "zod";
 import { type AuthVars, requireAuth } from "../../auth/middleware";
 import type { ApiDeps } from "../app";
 import { ApiError } from "../errors";
+import { requireListed } from "../requireListed";
 
 export const GuardianPasskeySchema = z.object({
   authenticatorName: z.string().optional(),
@@ -15,14 +16,16 @@ export const GuardianPasskeySchema = z.object({
   }),
 });
 
-/** Authed WebAuthn registration challenge issuance + authed, challenge-bound attestation storage (→ handle). */
+/** Authed WebAuthn registration challenge issuance + authed, challenge-bound attestation storage (→ handle).
+ *  Where the access list is required, an account not on it gets no challenge and stores no passkey
+ *  (`requireListed`, right after the session); listing and revoking passkeys stay open. */
 export function mountPasskeyRoutes(app: Hono<{ Variables: AuthVars }>, deps: ApiDeps) {
-  app.get("/passkey/challenge", requireAuth(deps.jwtSecret), (c) => {
+  app.get("/passkey/challenge", requireAuth(deps.jwtSecret), requireListed(deps.access), (c) => {
     const challenge = deps.challenges.issue(c.get("tenantId"), Date.now(), 10 * 60_000);
     return c.json({ challenge, rpId: deps.passkeyRpId });
   });
 
-  app.post("/passkey", requireAuth(deps.jwtSecret), async (c) => {
+  app.post("/passkey", requireAuth(deps.jwtSecret), requireListed(deps.access), async (c) => {
     let raw: unknown;
     try {
       raw = await c.req.json();

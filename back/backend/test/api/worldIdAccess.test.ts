@@ -24,6 +24,7 @@ import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import type { WorldIdDeps } from "../../src/api/routes/worldId";
 import { signSession } from "../../src/auth/session";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
+import { SqliteAccessListRepository } from "../../src/persistence/accessListRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { listedOnly } from "../helpers/accessFixtures";
@@ -54,6 +55,8 @@ const LISTED_TOO = getAddress("0x00000000000000000000000000000000000000a2");
 const UNLISTED = getAddress("0x00000000000000000000000000000000000000b1");
 /** An unlisted account that verified before the list was on. */
 const UNLISTED_VERIFIED = getAddress("0x00000000000000000000000000000000000000b2");
+/** An account that verified while it was on the list, then was taken off it. */
+const TAKEN_OFF = getAddress("0x00000000000000000000000000000000000000b3");
 
 const REFUSED = {
   code: "access_by_invitation",
@@ -304,7 +307,9 @@ describe("the routes that start a verification", () => {
 describe("the attestation routes", () => {
   test("GET /world-id/attest/context and POST /world-id/attest/verify do not read the list: with the list on, an account with no World ID row is answered 403 guardian_not_verified at both and nothing is stored; one verified before it was taken off the list still attests", async () => {
     worldDeps = { ...worldDeps, cfg: { ...worldDeps.cfg, attestAction: "attest-example" } };
-    const isListed = vi.fn(listedOnly([LISTED]).isListed);
+    // The list itself, so an account can be put on it and taken off it.
+    const list = new SqliteAccessListRepository(db);
+    const isListed = vi.fn((address: string) => list.isListed(address));
     const app = makeApp({ required: true, isListed });
     const attestations = (tenantId: Address) =>
       count("SELECT COUNT(*) AS n FROM guardian_attestations WHERE tenant_id = ?", tenantId);
@@ -320,17 +325,34 @@ describe("the attestation routes", () => {
     }
     expect(world.attest).not.toHaveBeenCalled();
     expect(attestations(UNLISTED)).toBe(0);
+    expect(isListed).not.toHaveBeenCalled();
+
+    // Verified while on the list, then taken off it.
+    list.add({ address: TAKEN_OFF, label: "pilot-b", at: T0, operator: "op-a", osUser: "deploy" });
+    const verified = await call(app, "POST", "/world-id/verify", TAKEN_OFF, { proof: { p: 1 } });
+    expect(verified.status).toBe(200);
+    expect(verified.body.status).toBe("verified");
+    list.remove({
+      address: TAKEN_OFF,
+      reason: "pilot ended",
+      at: T0 + 60_000,
+      operator: "op-a",
+      osUser: "deploy",
+    });
+    expect(list.isListed(TAKEN_OFF)).toBe(false);
+    expect(s.store.findByTenant(TAKEN_OFF, worldDeps.cfg.action)).toBeDefined();
+    isListed.mockClear();
 
     // A World ID already on record, the account not on the list: it adds to what exists.
-    const kept = await call(app, "GET", "/world-id/attest/context", UNLISTED_VERIFIED);
+    const kept = await call(app, "GET", "/world-id/attest/context", TAKEN_OFF);
     expect(kept.status).toBe(200);
-    expect(kept.body.signal).toBe(UNLISTED_VERIFIED);
-    const attested = await call(app, "POST", "/world-id/attest/verify", UNLISTED_VERIFIED, {
+    expect(kept.body.signal).toBe(TAKEN_OFF);
+    const attested = await call(app, "POST", "/world-id/attest/verify", TAKEN_OFF, {
       proof: { example: "proof" },
     });
     expect(attested.status).toBe(200);
     expect(attested.body.status).toBe("attested");
-    expect(attestations(UNLISTED_VERIFIED)).toBe(1);
+    expect(attestations(TAKEN_OFF)).toBe(1);
 
     expect(isListed).not.toHaveBeenCalled();
   });

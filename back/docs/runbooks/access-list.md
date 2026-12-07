@@ -4,6 +4,9 @@ Where the access list is on, only the sign-in wallets an operator put on the lis
 Everyone else reads one sentence, "by invitation", before World ID, before the identity check, and
 before anything of theirs is signed or stored.
 
+**The list changes while the server runs.** Add and remove people at any time during the beta: each
+write counts from the person's next request, with no restart and no deploy.
+
 Every command below runs on the box, from the backend directory:
 
 ```bash
@@ -14,6 +17,7 @@ npm run cli -- access:list
 to the backup as it is. Keep the link between a label and a person in your own notes.
 
 Code: `back/backend/src/access/access.ts` (the gate),
+`back/backend/src/api/requireListed.ts` (the gate on the routes),
 `back/backend/src/persistence/accessListRepository.ts` (the rows),
 `back/backend/src/cli/access.ts` (the commands).
 
@@ -25,8 +29,11 @@ removal is kept on the row, with when, who and why, and an address added again r
 
 The list is checked first wherever something starts: the declared company (its statement and its
 creation), the order, the formed company, a new party of a formed company, the identity check's
-start, and the World ID routes that start a verification. An agent's key acts for its owner's
-account, so it meets the same gate. Everything else is not gated: reads, and the later steps of
+start, the World ID routes that start a verification, and the creation of an API key, a passkey or
+an agent connection (`POST /api-keys`, `GET /passkey/challenge`, `POST /passkey`,
+`POST /connection-package`, `POST /bootstrap-connection`). An agent's key acts for its owner's
+account, so it meets the same gate. Everything else is not gated: reads; listing and revoking API
+keys and passkeys; the keys and passkeys already made, which keep working; and the later steps of
 what the account already made (section 3). The World ID attestation
 (`GET /world-id/attest/context`, `POST /world-id/attest/verify`) is not gated either, on purpose:
 it adds to a World ID already on record, so an account with none is answered
@@ -108,8 +115,9 @@ npm run cli -- access:list --all
 ## 3. What a removal does, and what it does not
 
 **It stops what is new.** From the removal on, the account starts no company, no order, no party,
-no identity check and no World ID verification: each answers `access_by_invitation`. A session
-already open is refused at its next new request.
+no identity check and no World ID verification, and creates no new API key, passkey or agent
+connection: each answers `access_by_invitation`. A session already open is refused at its next new
+request. The API keys and passkeys it already has keep working, and can be listed and revoked.
 
 **It changes nothing the account already made.** Its companies, orders, legal bodies, grants and
 pot stay as they are, and are read and finished as before: the adoption and the link of an order,

@@ -12,11 +12,12 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { SqliteAccessListRepository } from "../../src/persistence/accessListRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 
-/** anvil's published accounts 1 to 4, in lower case. */
+/** anvil's published accounts 1 to 5, in lower case. */
 const A = "0x70997970c51812dc3a010c7d01b50e0d17dc79c8";
 const B = "0x3c44cdddb6a900fa2b585dd299e03d12fa4293bc";
 const C = "0x90f79bf6eb2c4f870365e785982e1f101e93b906";
 const D = "0x15d34aaf54267db7d7c367839aaf71a00a2c6a65";
+const E = "0x9965507d1a55bcc2695c58ba16fb37d819b0a4dc";
 
 /** 2026-12-07T10:00:00Z. */
 const T0 = Date.parse("2026-12-07T10:00:00.000Z");
@@ -164,26 +165,36 @@ test("add on a removed address reuses the row: new label, new times, removal cle
 
 test("list is the listed rows oldest first, and with includeRemoved the removed rows after them", () => {
   expect(repo.list()).toEqual([]);
-  // Added in the order D, A, B, C; D and A then removed, A first.
+  // Written C, D, B, A, E; dated C, E, B, A, D (oldest first); D then A removed.
+  add(C, "pilot-c", T0);
+  add(D, "pilot-d", T0 + 4 * HOUR);
   add(B, "pilot-b", T0 + 2 * HOUR);
-  add(A, "pilot-a", T0 + HOUR);
-  add(C, "pilot-c", T0 + 3 * HOUR);
-  add(D, "pilot-d", T0);
-  remove(A, "pilot over", T0 + 4 * HOUR);
+  add(A, "pilot-a", T0 + 3 * HOUR);
+  add(E, "pilot-e", T0 + HOUR);
   remove(D, "pilot over", T0 + 5 * HOUR);
+  remove(A, "pilot over", T0 + 6 * HOUR);
+
+  // The listed rows oldest first are C, E, B: not the order of their stored addresses (B, C, E),
+  // nor of their writes (C, B, E), nor either reversed, so only a sort by date gives it.
+  const listed = [C, E, B].map((a) => getAddress(a));
+  const byAddress = [...listed].sort();
+  const written = [C, B, E].map((a) => getAddress(a));
+  for (const wrong of [byAddress, written]) {
+    expect(listed).not.toEqual(wrong);
+    expect(listed).not.toEqual([...wrong].reverse());
+  }
+  // The removed rows oldest first are A, D: their addresses, their writes and their removals all
+  // run D, A.
+  const removed = [A, D].map((a) => getAddress(a));
+  expect([...removed].sort()).toEqual([getAddress(D), getAddress(A)]);
 
   const addresses = (entries: { address: string }[]) => entries.map((e) => e.address);
-  expect(addresses(repo.list())).toEqual([getAddress(B), getAddress(C)]);
-  expect(addresses(repo.list({ includeRemoved: false }))).toEqual([getAddress(B), getAddress(C)]);
+  expect(addresses(repo.list())).toEqual(listed);
+  expect(addresses(repo.list({ includeRemoved: false }))).toEqual(listed);
   // Each group oldest first, by when the row was added.
-  expect(addresses(repo.list({ includeRemoved: true }))).toEqual([
-    getAddress(B),
-    getAddress(C),
-    getAddress(D),
-    getAddress(A),
-  ]);
+  expect(addresses(repo.list({ includeRemoved: true }))).toEqual([...listed, ...removed]);
   expect(repo.list({ includeRemoved: true })[3]).toEqual(repo.find(A));
-  expect(repo.list()[0]).toEqual(repo.find(B));
+  expect(repo.list()[0]).toEqual(repo.find(C));
 });
 
 test("migrate twice keeps the rows", () => {

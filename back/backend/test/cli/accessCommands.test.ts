@@ -30,6 +30,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 const A = "0xacce550000000000000000000000000000a0001a";
 const B = "0xacce550000000000000000000000000000b0002b";
 const C = "0xacce550000000000000000000000000000c0003c";
+const D = "0xacce550000000000000000000000000000d0004d";
 
 /** 2026-12-07T10:00:00Z. */
 const T0 = Date.parse("2026-12-07T10:00:00.000Z");
@@ -495,16 +496,27 @@ describe("access:remove and access:list", () => {
   });
 
   test("list prints the listed rows oldest first and no removed row; --all adds them", () => {
-    // Written A, B, C, but dated C, B, A: oldest first is neither the order of the addresses nor
-    // the order of the writes.
-    added(A, T0 + 2 * HOUR, "pilot-a", "op-c");
-    added(B, T0 + HOUR, "pilot-b", "op-a");
-    added(C, T0, "pilot-c", "op-b");
-    removed(B, T0 + 3 * HOUR, "pilot ended", "op-d");
+    // Written A, B, C, D and dated A, C, B, D; D removed. The listed rows oldest first are A, C,
+    // B: not the order of their stored (checksummed) addresses (C, A, B), nor of the addresses in
+    // lower case or of the writes (both A, B, C), nor any of these reversed.
+    added(A, T0, "pilot-a", "op-c");
+    added(B, T0 + 2 * HOUR, "pilot-b", "op-a");
+    added(C, T0 + HOUR, "pilot-c", "op-b");
+    added(D, T0 + 3 * HOUR, "pilot-d", "op-a");
+    removed(D, T0 + 4 * HOUR, "pilot ended", "op-d");
+
+    const order = [A, C, B].map((a) => getAddress(a));
+    const byAddress = [...order].sort();
+    expect(byAddress).toEqual([C, A, B].map((a) => getAddress(a)));
+    for (const wrong of [byAddress, [A, B, C].map((a) => getAddress(a))]) {
+      expect(order).not.toEqual(wrong);
+      expect(order).not.toEqual([...wrong].reverse());
+    }
 
     const listed = [
-      { address: getAddress(C), label: "pilot-c", addedAt: iso(T0), addedBy: "op-b" },
-      { address: getAddress(A), label: "pilot-a", addedAt: iso(T0 + 2 * HOUR), addedBy: "op-c" },
+      { address: getAddress(A), label: "pilot-a", addedAt: iso(T0), addedBy: "op-c" },
+      { address: getAddress(C), label: "pilot-c", addedAt: iso(T0 + HOUR), addedBy: "op-b" },
+      { address: getAddress(B), label: "pilot-b", addedAt: iso(T0 + 2 * HOUR), addedBy: "op-a" },
     ];
     expect(listAccess(db, ON, {})).toEqual({ required: true, listed });
     expect(listAccess(db, ON, { all: true })).toEqual({
@@ -512,11 +524,11 @@ describe("access:remove and access:list", () => {
       listed,
       removed: [
         {
-          address: getAddress(B),
-          label: "pilot-b",
-          addedAt: iso(T0 + HOUR),
+          address: getAddress(D),
+          label: "pilot-d",
+          addedAt: iso(T0 + 3 * HOUR),
           addedBy: "op-a",
-          removedAt: iso(T0 + 3 * HOUR),
+          removedAt: iso(T0 + 4 * HOUR),
           removedBy: "op-d",
           reason: "pilot ended",
         },

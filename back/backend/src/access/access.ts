@@ -6,7 +6,10 @@ import type { AccessListRepository } from "../persistence/accessListRepository";
  * ACCESS_LIST_REQUIRED: on for mainnet unless set), only an account whose sign-in wallet is on the
  * list (`access_list`, `accessListRepository.ts`) starts anything; every other account is refused
  * with `access_by_invitation` and the sentence of the legal-body table, before anything of its
- * request is asked, read or written.
+ * request is asked, read or written. The routes that start a World ID verification or create a
+ * credential (an API key, a passkey, an agent connection) take it as a middleware,
+ * `requireListed` (`src/api/requireListed.ts`). The list is read on every request, so a change
+ * counts from the account's next request.
  *
  * Where the list is not required, or no list is wired, the gate reads nothing. A list that cannot
  * be read throws its error: the gate never lets a request through that it could not check.
