@@ -40,6 +40,7 @@ import { SqliteResidenceRepository } from "../../src/persistence/residenceReposi
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import { type FormationPartyInput, FormationPartySchema } from "../../src/policy/agentSpec";
 import { withScreening } from "../../src/screening/screen";
+import type { ScreeningDeps } from "../../src/screening/wiring";
 import {
   identityOver,
   passedIdentityRow,
@@ -441,12 +442,14 @@ describe("the formed door on production, on the Charter pair", () => {
     // runs the door, through the checks' two passes.
     identified();
     const checks = clearScreening(db, () => NOW);
-    const screenName = vi.fn(checks.names.screenName);
-    const screenWallet = vi.fn(checks.wallets.screenWallet);
-    const screening = {
+    const { names, wallets } = checks;
+    if (!names || !wallets) throw new Error("clearScreening builds both screeners");
+    const screenName = vi.fn(names.screenName);
+    const screenWallet = vi.fn(wallets.screenWallet);
+    const screening: ScreeningDeps = {
       ...checks,
-      names: { ...checks.names, screenName },
-      wallets: { ...checks.wallets, screenWallet },
+      names: { ...names, screenName },
+      wallets: { ...wallets, screenWallet },
     };
     const run = (deps: CreateCompanyDeps) =>
       withScreening(screening, TENANT, () => createCompany(deps, TENANT, intake(partyId)));

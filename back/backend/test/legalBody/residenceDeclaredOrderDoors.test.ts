@@ -44,6 +44,7 @@ import { SqliteIdentityRepository } from "../../src/persistence/identityReposito
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteResidenceRepository } from "../../src/persistence/residenceRepository";
 import { withScreening } from "../../src/screening/screen";
+import type { ScreeningDeps } from "../../src/screening/wiring";
 import {
   ANVIL_ACCOUNT_2,
   SANDBOX_TYPED,
@@ -263,17 +264,16 @@ function nothingWritten(companies = 0): void {
 /** The door checks, every answer clear, each screener a spy. */
 function spiedScreening() {
   const checks = clearScreening(s.db, () => nowMs);
-  const screenName = vi.fn(checks.names.screenName);
-  const screenWallet = vi.fn(checks.wallets.screenWallet);
-  return {
-    screening: {
-      ...checks,
-      names: { ...checks.names, screenName },
-      wallets: { ...checks.wallets, screenWallet },
-    },
-    screenName,
-    screenWallet,
+  const { names, wallets } = checks;
+  if (!names || !wallets) throw new Error("clearScreening builds both screeners");
+  const screenName = vi.fn(names.screenName);
+  const screenWallet = vi.fn(wallets.screenWallet);
+  const screening: ScreeningDeps = {
+    ...checks,
+    names: { ...names, screenName },
+    wallets: { ...wallets, screenWallet },
   };
+  return { screening, screenName, screenWallet };
 }
 
 /** The three entries on production deps, each answered as its route answers it, run as the route

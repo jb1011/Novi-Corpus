@@ -8,7 +8,11 @@
  * on, and then asks as production does.
  */
 import { expect, test } from "vitest";
-import { guardianScopeMode, servedGuardianNotice } from "../../src/legalBody/guardianScope";
+import {
+  type GuardianScopeMode,
+  guardianScopeMode,
+  servedGuardianNotice,
+} from "../../src/legalBody/guardianScope";
 import { GUARDIAN_PRIVACY_NOTICE } from "../../src/legalBody/texts/guardianNotice";
 import {
   CHARTER_LEGAL_TEXTS,
@@ -96,11 +100,10 @@ test("the notice served is the deployment's notice: its id, version, status and 
 
 test("the notice served is null exactly when the mode shows no notice", () => {
   for (const residence of [false, true]) {
-    expect(servedGuardianNotice({ residence, notice: false }), `residence ${residence}`).toBeNull();
-    expect(
-      servedGuardianNotice({ residence, notice: true }),
-      `residence ${residence}`,
-    ).not.toBeNull();
+    const noNotice: GuardianScopeMode = { residence, notice: false };
+    const notice: GuardianScopeMode = { residence, notice: true };
+    expect(servedGuardianNotice(noNotice), `residence ${residence}`).toBeNull();
+    expect(servedGuardianNotice(notice), `residence ${residence}`).not.toBeNull();
   }
 });
 
