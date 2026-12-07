@@ -31,7 +31,7 @@ The list is checked first wherever something starts: the declared company (its s
 creation), the order, the formed company, a new party of a formed company, the identity check's
 start, and the World ID routes that start a verification. The agents' tools meet the same gate:
 an agent acts for its owner's account, so a tool that starts one of these for an owner who is not
-on the list is answered `access_by_invitation` too.
+on the list is refused with the same sentence.
 
 The list is also checked first where a signed-in account creates an API key, a passkey or an agent
 connection (`POST /api-keys`, `GET /passkey/challenge`, `POST /passkey`,
