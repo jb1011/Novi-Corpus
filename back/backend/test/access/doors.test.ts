@@ -7,7 +7,8 @@
  * record, the texts or the checks are read, and nothing of its request is written. Where it is not
  * required, no door reads it. A removal stops what is new and touches nothing that exists: the
  * edit of an existing company's party and the read of an existing order go on as before. And the
- * app refuses to build when the list is required and a mounted door was built without it.
+ * app refuses to build when a mounted door (the four above, or the identity check) does not hold
+ * the app's own list where either of the two is required.
  *
  * Each door on production (and the party door on a sandbox too), with real World rows and
  * identity records, the approved texts, over a real in-memory database. Every key is one of
@@ -16,6 +17,7 @@
 import type { Address, Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { AccessDeps } from "../../src/access/access";
+import type { IdentityProviderClient } from "../../src/adapters/stripe/identityClient";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { ApiError } from "../../src/errors";
 import {
@@ -26,6 +28,7 @@ import {
   updateCompanyParty,
 } from "../../src/formation/company";
 import { DEFAULT_INDUSTRY } from "../../src/formation/intake";
+import type { IdentitySessionDeps } from "../../src/identity/sessions";
 import type { IdentityDeps } from "../../src/identity/state";
 import {
   type CustomerCompanyDeps,
@@ -43,11 +46,13 @@ import { SqliteFormationPartyRepository } from "../../src/persistence/formationP
 import { SqliteFormationPaymentRepository } from "../../src/persistence/formationPaymentRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
+import { SqliteIdentitySessionRepository } from "../../src/persistence/identitySessionRepository";
 import type { SqliteScreeningRepository } from "../../src/persistence/screeningRepository";
 import { FormationPartySchema } from "../../src/policy/agentSpec";
 import { withScreening } from "../../src/screening/screen";
 import { subjectKey } from "../../src/screening/subjects";
 import type { ScreeningDeps } from "../../src/screening/wiring";
+import { TaskTracker } from "../../src/util/taskTracker";
 import { listedOnly } from "../helpers/accessFixtures";
 import {
   ANVIL_ACCOUNT_2,
@@ -572,6 +577,33 @@ function formationOf(deps: CreateCompanyDeps): NonNullable<ApiDeps["formation"]>
   };
 }
 
+/** The identity check of a production deployment, built with `access`. The app's build reads only
+ *  the list it holds, so every provider member throws. */
+function identityCheckWith(access: AccessDeps | undefined): IdentitySessionDeps {
+  const never = (member: string) => async (): Promise<never> => {
+    throw new Error(`the provider was asked for ${member}`);
+  };
+  const provider: IdentityProviderClient = {
+    createSession: never("createSession"),
+    retrieveSession: never("retrieveSession"),
+    retrieveStatus: never("retrieveStatus"),
+    cancelSession: never("cancelSession"),
+    redactSession: never("redactSession"),
+  };
+  return {
+    identity: { ...identity, nameHmacKey: Buffer.alloc(32, 5) },
+    world: worldFor(s.store),
+    sessions: new SqliteIdentitySessionRepository(s.db),
+    provider,
+    screener: undefined,
+    environment: "production",
+    webOrigin: "https://app.example.test",
+    limits: { sessionDays: 14, maxPerDay: 3, attemptsPerSession: 3, redactAfterDays: 7 },
+    tasks: new TaskTracker("identity_session"),
+    access,
+  };
+}
+
 /** The app with the doors given, and the list given to the app itself. */
 function appOf(access: AccessDeps | undefined, doors: Partial<ApiDeps>) {
   return buildApiApp({
@@ -666,12 +698,27 @@ describe("a removed account", () => {
 // ── the app's build ──────────────────────────────────────────────────────────────────────────
 
 describe("the app and the list", () => {
-  /** The three doors that hold the gate, each built with `access`. */
+  /** The four doors that hold the gate, each built with `access`. */
   const doorsWith = (access: AccessDeps | undefined) => ({
     customerCompanies: declaredDeps(access) as ApiDeps["customerCompanies"],
     legalBodyOrders: orderDeps(access),
     formation: formationOf(formedDeps(access)),
+    identityCheck: identityCheckWith(access),
   });
+
+  /** Each door alone built with `door`, the others with `others`, by the name the build names. */
+  const eachDoorWith = (
+    door: AccessDeps | undefined,
+    others: AccessDeps | undefined,
+  ): [name: string, doors: Partial<ApiDeps>][] => [
+    [
+      "customerCompanies",
+      { ...doorsWith(others), customerCompanies: doorsWith(door).customerCompanies },
+    ],
+    ["legalBodyOrders", { ...doorsWith(others), legalBodyOrders: doorsWith(door).legalBodyOrders }],
+    ["formation.companyDeps", { ...doorsWith(others), formation: doorsWith(door).formation }],
+    ["identityCheck", { ...doorsWith(others), identityCheck: doorsWith(door).identityCheck }],
+  ];
 
   test("buildApiApp throws when the list is required and a mounted door was built without it", () => {
     const list = listedOnly([LISTED]);
@@ -685,10 +732,29 @@ describe("the app and the list", () => {
         { ...doorsWith(list), legalBodyOrders: doorsWith(undefined).legalBodyOrders },
       ],
       ["formation.companyDeps", { ...doorsWith(list), formation: doorsWith(undefined).formation }],
+      ["identityCheck", { ...doorsWith(list), identityCheck: doorsWith(undefined).identityCheck }],
       // Another list, even one that answers the same, is not the app's.
       ["legalBodyOrders", { ...doorsWith(list), legalBodyOrders: orderDeps(listedOnly([LISTED])) }],
     ];
     for (const [door, doors] of cases) expect(() => appOf(list, doors), door).toThrow(door);
+  });
+
+  test("buildApiApp throws when a mounted door holds a required list and the app has none", () => {
+    const list = listedOnly([LISTED]);
+    for (const [door, doors] of eachDoorWith(list, undefined))
+      expect(() => appOf(undefined, doors), door).toThrow(
+        `access list: the list is required, and the door ${door} was built without this list`,
+      );
+  });
+
+  test("buildApiApp throws when a mounted door holds a required list and the app holds another", () => {
+    const list = listedOnly([LISTED]);
+    // The app's list not required, or required and another object, even one that answers the same.
+    const off = notRequired();
+    for (const appList of [off, listedOnly([LISTED])])
+      for (const [door, doors] of eachDoorWith(list, appList))
+        expect(() => appOf(appList, doors), door).toThrow(door);
+    expect(off.isListed).not.toHaveBeenCalled();
   });
 
   test("it builds when every mounted door holds the same list, and when the list is not required", () => {
@@ -698,7 +764,10 @@ describe("the app and the list", () => {
     expect(() => appOf(list, { legalBodyOrders: orderDeps(list) })).not.toThrow();
     const off = notRequired();
     expect(() => appOf(off, doorsWith(undefined))).not.toThrow();
+    expect(() => appOf(off, doorsWith(off))).not.toThrow();
     expect(() => appOf(undefined, doorsWith(undefined))).not.toThrow();
+    // A door that holds a list that is not required, on an app with none, asks nothing either.
+    expect(() => appOf(undefined, doorsWith(off))).not.toThrow();
     expect(off.isListed).not.toHaveBeenCalled();
   });
 });

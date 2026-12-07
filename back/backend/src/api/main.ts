@@ -587,6 +587,7 @@ async function main() {
     db,
     worldId,
     identityTasks,
+    access,
   );
   const identityLine = identityCheckBootLine(cfg);
   if (identityLine) console.warn(identityLine);

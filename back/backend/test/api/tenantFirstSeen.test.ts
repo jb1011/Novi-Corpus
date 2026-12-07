@@ -5,6 +5,9 @@
  * the sign-in. A database that already knew accounts when `migrate` created the table has each of
  * them filled in, once, at the earliest time any table holds for it.
  *
+ * Where the access list is required, a wallet that is not on it still signs in, and is not noted:
+ * no row, and one `sign_in_not_listed` ops line that holds no address counts it instead.
+ *
  * The key is one of anvil's published test accounts, never a real wallet; every other address is
  * a placeholder.
  */
@@ -14,6 +17,7 @@ import { getAddress } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { createSiweMessage } from "viem/siwe";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { AccessDeps } from "../../src/access/access";
 import { buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
@@ -23,6 +27,7 @@ import {
   type TenantFirstSeenRepository,
 } from "../../src/persistence/tenantFirstSeenRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
+import { listedOnly } from "../helpers/accessFixtures";
 
 /** anvil's published account 1. */
 const account = privateKeyToAccount(
@@ -51,7 +56,7 @@ afterEach(() => {
   db.close();
 });
 
-function app(tenantFirstSeen: TenantFirstSeenRepository | undefined) {
+function app(tenantFirstSeen: TenantFirstSeenRepository | undefined, access?: AccessDeps) {
   return buildApiApp({
     webOrigin: "*",
     nonceStore: new SqliteNonceStore(db),
@@ -61,6 +66,7 @@ function app(tenantFirstSeen: TenantFirstSeenRepository | undefined) {
     jwtTtlSec: 3600,
     now: () => clock,
     tenantFirstSeen,
+    access,
   } as never);
 }
 type App = ReturnType<typeof app>;
@@ -139,6 +145,70 @@ test("a record that cannot be written never fails the sign-in, and its ops line 
 test("a deployment without the store signs in as before", async () => {
   expect((await signIn(app(undefined))).status).toBe(200);
   expect(rows()).toEqual([]);
+});
+
+// ── The access list ──────────────────────────────────────────────────────────────────────────
+
+/** The ops lines printed, parsed. */
+const opsLines = () =>
+  printed
+    .filter((line) => line.includes('"opslog"'))
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+
+test("with the list on, an unlisted wallet signs in, gets its session, and no first-sign-in row is written; one sign_in_not_listed line is printed and holds no address", async () => {
+  const res = await signIn(
+    app(new SqliteTenantFirstSeenRepository(db), listedOnly([getAddress(`0x${"c1".repeat(20)}`)])),
+  );
+  expect(res.status).toBe(200);
+  const body = await res.json();
+  expect(body.address).toBe(account.address);
+  expect(typeof body.token).toBe("string");
+  expect(rows()).toEqual([]);
+
+  expect(opsLines().map((line) => line.opslog)).toEqual(["sign_in_not_listed"]);
+  // The event and its time, nothing else.
+  expect(Object.keys(opsLines()[0] as object).sort()).toEqual(["at", "opslog"]);
+  // No address, whole or cut, on any line.
+  const address = account.address.toLowerCase();
+  for (const line of printed) {
+    expect(line.toLowerCase()).not.toContain(address.slice(0, 10));
+    expect(line.toLowerCase()).not.toContain(address.slice(2, 10));
+  }
+});
+
+test("a listed wallet's first sign-in is recorded as before", async () => {
+  const a = app(new SqliteTenantFirstSeenRepository(db), listedOnly([account.address]));
+  expect((await signIn(a)).status).toBe(200);
+  clock = T0 + 86_400_000;
+  expect((await signIn(a)).status).toBe(200);
+  expect(rows()).toEqual([{ address: account.address, first_seen_at: T0 }]);
+  expect(opsLines()).toEqual([]);
+});
+
+test("with the list off, every first sign-in is recorded as before", async () => {
+  const isListed = vi.fn((_address: string): boolean => {
+    throw new Error("the list was read");
+  });
+  const a = app(new SqliteTenantFirstSeenRepository(db), { required: false, isListed });
+  expect((await signIn(a)).status).toBe(200);
+  expect(rows()).toEqual([{ address: account.address, first_seen_at: T0 }]);
+  expect(isListed).not.toHaveBeenCalled();
+  expect(opsLines()).toEqual([]);
+});
+
+test("a list that cannot be read never fails the sign-in: no row, and the failure's line names no account", async () => {
+  const unreadable: AccessDeps = {
+    required: true,
+    isListed: () => {
+      throw new Error(`SQLITE_BUSY while reading ${account.address}`);
+    },
+  };
+  const res = await signIn(app(new SqliteTenantFirstSeenRepository(db), unreadable));
+  expect(res.status).toBe(200);
+  expect(rows()).toEqual([]);
+  expect(opsLines().map((line) => line.opslog)).toEqual(["tenant_first_seen_failed"]);
+  for (const line of printed)
+    expect(line.toLowerCase()).not.toContain(account.address.toLowerCase().slice(0, 10));
 });
 
 test("a malformed account or time is refused before any write", () => {

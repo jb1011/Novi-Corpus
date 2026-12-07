@@ -209,7 +209,7 @@ describe.each(["legalBodyOrders", "customerCompanies"] as const)(
 );
 
 describe("GET /world-id/me with neither legal-body door mounted", () => {
-  test("the answer carries no realHuman and no identity and is the answer it always was", async () => {
+  test("the answer carries no realHuman and no identity and is the answer it always was, with the access block beside it", async () => {
     const w = world({ maxEntitiesPerHuman: 3 });
     const app = makeApp(w);
 
@@ -220,6 +220,8 @@ describe("GET /world-id/me with neither legal-body door mounted", () => {
       verified: false,
       required: w.requireGuardian,
       attestAvailable: false,
+      // No access list wired: not required, and every account reads listed.
+      access: { required: false, listed: true },
     });
 
     const row = verified("proof_of_human");
@@ -235,6 +237,7 @@ describe("GET /world-id/me with neither legal-body door mounted", () => {
       maxEntities: w.maxEntitiesPerHuman,
       attestAvailable: false,
       formationReady: false,
+      access: { required: false, listed: true },
     });
   });
 

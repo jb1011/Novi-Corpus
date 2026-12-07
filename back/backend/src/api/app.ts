@@ -510,6 +510,12 @@ export type LegalBodyConfig =
        */
       identityCheckAutomatic: boolean;
       /**
+       * The access list is required on this deployment: only an account on it starts anything,
+       * and every other account is answered `access_by_invitation`. Readable before sign-in, so
+       * the web app can say which wallet to sign in with.
+       */
+      accessListRequired: boolean;
+      /**
        * The company's pot is offered: its doors are mounted and this process has verified the code
        * of its seven contracts. The web app offers nothing of the pot unless this is true.
        */
@@ -597,6 +603,7 @@ export function legalBodyConfigOf(
     paymentRequired: deps.customerCompanies?.paymentRequired ?? false,
     identityRequired: orders.environment === "production",
     identityCheckAutomatic: deps.identityCheck !== undefined,
+    accessListRequired: deps.access?.required === true,
     // Read on every answer: the flag turns on once the check resolves, and never before.
     pot: deps.legalBodyPot?.offered() === true,
     formedDoor: formedDoorOf(deps, orders.environment, orders.texts),
@@ -609,24 +616,30 @@ export function legalBodyConfigOf(
   };
 }
 
-/** Where the access list is on, every mounted door that holds its gate was built with that same
- *  list: throws otherwise, naming the door, so a wiring slip cannot leave a door open. */
+/** Where the access list is on, the app's or a mounted door's, every mounted door that holds its
+ *  gate was built with the app's own list: throws otherwise, naming the door, so a wiring slip
+ *  cannot leave a door open, nor a list the app does not hold go unseen. */
 function assertAccessWired(
-  deps: Pick<ApiDeps, "access" | "customerCompanies" | "legalBodyOrders" | "formation">,
+  deps: Pick<
+    ApiDeps,
+    "access" | "customerCompanies" | "legalBodyOrders" | "formation" | "identityCheck"
+  >,
 ): void {
-  if (deps.access?.required !== true) return;
   // Each door that holds the gate, by name, with the list it was built with; an absent door is
   // not mounted and asks nothing.
   const doors: [name: string, door: { access?: AccessDeps } | undefined][] = [
     ["customerCompanies", deps.customerCompanies],
     ["legalBodyOrders", deps.legalBodyOrders],
     ["formation.companyDeps", deps.formation?.companyDeps],
+    ["identityCheck", deps.identityCheck],
   ];
-  for (const [name, door] of doors)
-    if (door !== undefined && door.access !== deps.access)
+  for (const [name, door] of doors) {
+    if (door === undefined || door.access === deps.access) continue;
+    if (deps.access?.required === true || door.access?.required === true)
       throw new Error(
-        `access list: the list is required, and the door ${name} was built without it`,
+        `access list: the list is required, and the door ${name} was built without this list`,
       );
+  }
 }
 
 /** Build the wizard REST API app: CORS + error envelope + /healthz. Routes mounted by later tasks. */

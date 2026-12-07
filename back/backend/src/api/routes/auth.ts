@@ -1,4 +1,5 @@
 import type { Hono } from "hono";
+import { accessView } from "../../access/access";
 import { signSession } from "../../auth/session";
 import { verifySiwe } from "../../auth/siwe";
 import { opsLog } from "../../observability/opsLog";
@@ -37,8 +38,13 @@ export function mountAuthRoutes(
     // The funnel's first stage, once the signature is checked: the account's first sign-in, kept
     // for good (a later one writes nothing). A record that fails never fails the sign-in, and its
     // ops line names the error only, never the account.
+    //
+    // Where the access list is required, a wallet not on it signs in all the same but is not
+    // noted: one ops line, with no address, counts it instead; once listed, its next sign-in notes
+    // it. A list that cannot be read notes nothing, and never fails the sign-in either.
     try {
-      deps.tenantFirstSeen?.recordFirstSeen(address, now());
+      if (!accessView(deps.access, address).listed) opsLog("sign_in_not_listed", {});
+      else deps.tenantFirstSeen?.recordFirstSeen(address, now());
     } catch (e) {
       opsLog("tenant_first_seen_failed", { errorName: errorNameOf(e) });
     }

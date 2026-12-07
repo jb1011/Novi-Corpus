@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { type AccessDeps, assertListed } from "../access/access";
 import {
   type CreatedSession,
   type IdentityProviderClient,
@@ -119,6 +120,13 @@ export interface IdentitySessionDeps {
   };
   /** The background tasks a webhook starts (the receiver's), carried with the service. */
   tasks: TaskTracker;
+  /**
+   * The access list (`src/access/access.ts`), the one object the app holds: where it is required,
+   * a start by an account not on it is refused before anything else (`startSession`). A check
+   * already started is read to its end: the view, the sync, the sweep and the webhook never read
+   * it. Absent, no start reads it.
+   */
+  access?: AccessDeps;
   /** Unix milliseconds; `Date.now` when absent. */
   now?: () => number;
 }
@@ -424,6 +432,8 @@ function sameSealed(a: TypedNames | null, b: TypedNames | null): boolean {
  * Starts the guardian's identity check, or reuses the one under way. The rules, numbered as the
  * plan numbers them (rule 5 is checked before rule 3, which may seal the names):
  *
+ * 0. The access list, where it is required: an account not on it is refused 403
+ *    `access_by_invitation` before anything is read, the provider asked or a row written.
  * 1. A World row for the guardian action (on production a real human's), else 403
  *    `guardian_not_verified`.
  * 2. The latest row a review, whatever the state reads: 409 `identity_under_review`. Verified
@@ -447,11 +457,12 @@ function sameSealed(a: TypedNames | null, b: TypedNames | null): boolean {
  *    session is reused, the row refuses the start or lets it go on. A second change answers 503.
  * 8. Our session id, the provider's URL and its expiry 48 hours on.
  */
-export function startSession(
+export async function startSession(
   deps: IdentitySessionDeps,
   tenantId: string,
   input: { firstName: string; lastName: string; returnPath?: string },
 ): Promise<StartedSession> {
+  assertListed(deps.access, tenantId);
   return start(deps, tenantId, input, true);
 }
 
