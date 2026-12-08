@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import type { AccessDeps } from "../access/access";
 import { StripeIdentityClient } from "../adapters/stripe/identityClient";
 import type { StripeIdentityWebhookDeps } from "../api/routes/stripeIdentityWebhook";
 import type { WorldIdDeps } from "../api/routes/worldId";
@@ -30,6 +31,8 @@ import type { IdentityDeps } from "./state";
  *   nobody, and the hit is decided on the identity record.
  * - The record and the sessions table are read through `db`, the API process's one connection:
  *   the service's transactions span both.
+ * - The check holds the access list the process built, the same object the app and the doors
+ *   hold: where it is required, an account not on it starts no check.
  *
  * Nothing here reveals a secret: the provider client and the screener hold the config's
  * wrappers, and the webhook is handed them as they are.
@@ -57,13 +60,15 @@ type WiringConfig = Pick<
 /**
  * Build the identity record, the identity check and its webhook's deps from `cfg`, over `db`.
  * `world` is the World deps the process already built (or none); `tasks` is the tracker the
- * webhook's reads run on, which the process drains on SIGTERM.
+ * webhook's reads run on, which the process drains on SIGTERM; `access` is the access list the
+ * process built (or none), handed to the check as it is.
  */
 export function identityWiringOf(
   cfg: WiringConfig,
   db: Database.Database,
   world: WorldIdDeps | undefined,
   tasks: TaskTracker,
+  access?: AccessDeps,
 ): IdentityWiring {
   const stripe = cfg.stripeIdentity;
   if (!cfg.pii) {
@@ -118,6 +123,7 @@ export function identityWiringOf(
       redactAfterDays: cfg.identity.redactAfterDays,
     },
     tasks,
+    access,
   };
   const stripeIdentity: StripeIdentityWebhookDeps = {
     webhookSecret: stripe.webhookSecret,

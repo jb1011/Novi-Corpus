@@ -115,8 +115,8 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
     "The identity's owner already holds at least the amount of a gas seed, so none is sent: it can pay for its own pointer transaction.",
   gas_seed_unconfirmed:
     "Your gas seed request was recorded, but its transfer could not be confirmed, and it counts as your one seed: check the owner's balance before you write the pointer.",
-  // `POST /companies` with `for: "legal_body"` on a production deployment, until the gates of the
-  // formed door are wired (F-A-2).
+  // `POST /companies` with `for: "legal_body"` on a production deployment where the access list
+  // is not required: the formed door's last gate, after every other.
   formed_door_not_offered: "This deployment does not create a company for a legal body yet.",
   // `POST /companies` with `for: "legal_body"` on production once the formed door has taken every
   // company it takes (FORMATION_MAX_TOTAL): answered before anything is written, or by the re-check
@@ -289,6 +289,10 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // count (`DOOR_ASKS_PER_ACCOUNT_PER_DAY`), before anything is asked.
   request_too_many:
     "You have sent as many new names and wallet addresses in the last 24 hours as you may, and nothing was changed: try again later.",
+  // Every door that starts something, first, where the access list is required
+  // (`src/access/access.ts`): an account whose sign-in wallet is not on the list.
+  access_by_invitation:
+    "This beta is by invitation, and this account's wallet is not on the list. To ask for access, write to support@novicorpus.com.",
   // `PUT /guardian-email`, for anything but one email address of at most 254 characters, by the
   // rule the formation party's email passes. Never echoes what was sent.
   guardian_email_not_valid: "This is not an email address.",

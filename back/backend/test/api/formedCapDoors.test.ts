@@ -36,6 +36,7 @@ import { SqliteFormationPaymentRepository } from "../../src/persistence/formatio
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
+import { OPEN_ACCESS } from "../helpers/accessFixtures";
 import {
   TEST_PII_RING,
   identityOver,
@@ -94,8 +95,9 @@ afterEach(() => {
 });
 
 /** A production deployment that charges, with every gate of the formed door passing for TENANT
- *  (a real human with a passed identity record, the approved agreement, invites required, the door
- *  checks always clear) and a total cap of `maxTotal`. `over` replaces any of the app's deps. */
+ *  (a real human with a passed identity record, the approved agreement, the access list required,
+ *  given to the app and to the create door as one object, the door checks always clear) and a
+ *  total cap of `maxTotal`. `over` replaces any of the app's deps. */
 function app(maxTotal: number, over: Partial<ApiDeps> = {}) {
   const store = new SqliteWorldStore(db);
   const identityRepo = new SqliteIdentityRepository(db);
@@ -122,7 +124,7 @@ function app(maxTotal: number, over: Partial<ApiDeps> = {}) {
     pii: TEST_PII_RING,
     world: worldFor(store),
     identity: identityOver(identityRepo, () => Date.now()),
-    invites: { required: true },
+    access: OPEN_ACCESS,
     payment,
     screening: clearScreening(db),
   };
@@ -135,6 +137,7 @@ function app(maxTotal: number, over: Partial<ApiDeps> = {}) {
     formationSteps: (id: string) => requests.stepsOf(id),
     company: (id: string) => companies.find(id),
     companyAgents: companies,
+    access: OPEN_ACCESS,
     formation: {
       environment: "production",
       required: true,

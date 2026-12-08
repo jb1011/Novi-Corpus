@@ -1,4 +1,5 @@
 import type { Address, Hex } from "viem";
+import { type AccessDeps, assertListed } from "../access/access";
 import type { LegalBodyChainPort } from "../adapters/arc/legalBodyChain";
 import { type WorldIdDeps, assertRealHuman } from "../api/routes/worldId";
 import { ApiError } from "../errors";
@@ -122,6 +123,10 @@ export interface LegalBodyOrderDeps {
    * answers 503 rather than going on.
    */
   screening?: ScreeningDeps;
+  /** The access list (`src/access/access.ts`): where it is required, a new order is refused for an
+   *  account not on it, first. Only the order reads it: the later steps of an order never do.
+   *  Absent or not required: nothing is read. */
+  access?: AccessDeps;
 }
 
 /** The key of an order's lock: the doors and the sweeper take this one, so each order has one
@@ -395,6 +400,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Orders a legal body for a company of the tenant, in this order:
+ *  0. where the access list is required, the account is on it (`assertListed`), before anything
+ *     else is read;
  *  1. a real human: a verified credential, never a waiver;
  *  1b. on production, a verified guardian identity record (`assertIdentityVerified`), the record
  *     the declared door holds the guardian to: World ID proves one real person; the identity
@@ -435,6 +442,9 @@ export function createOrder(
   input: { companyId: string; grant?: unknown },
 ): LegalBodyOrderView {
   const nowMs = (deps.now ?? Date.now)();
+
+  // 0.
+  assertListed(deps.access, tenantId);
 
   // 1.
   assertRealHuman(deps.world, tenantId, deps.environment);

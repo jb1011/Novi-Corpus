@@ -1,4 +1,5 @@
 import type { Address, Hex } from "viem";
+import { type AccessDeps, assertListed } from "../access/access";
 import { type WorldIdDeps, assertRealHuman } from "../api/routes/worldId";
 import { ApiError } from "../errors";
 import { composeDeclarantName } from "../identity/names";
@@ -36,6 +37,8 @@ import type { StatementFields } from "./texts/statementOfAuthority";
  * operator checks it.
  *
  * The create runs its checks in this order, and writes nothing until every one has passed:
+ *  0. where the access list is required, the account is on it (`assertListed`), before anything
+ *     else is read; the statement door holds the same gate first;
  *  1. a real human: a verified credential, never a waiver, whatever the enforcement switch says;
  *  1b. on production, a verified guardian identity record (`assertIdentityVerified`): World ID
  *     proves one real person; the identity check says who;
@@ -121,6 +124,9 @@ export interface CustomerCompanyDeps {
    * production one answers 503 rather than going on.
    */
   screening?: ScreeningDeps;
+  /** The access list (`src/access/access.ts`): where it is required, the statement door and the
+   *  create refuse an account not on it, first. Absent or not required: nothing is read. */
+  access?: AccessDeps;
   transaction: <T>(fn: () => T) => T;
   now?: () => number;
 }
@@ -206,7 +212,7 @@ function writtenDeclarantName(identity: IdentityDeps, record: GuardianIdentityCh
 }
 
 /**
- * Steps 1 to 4, the door checks last. `readMore` runs after the field rules, so the problems it
+ * Steps 0 to 4, the door checks last. `readMore` runs after the field rules, so the problems it
  * records come after theirs, and both are answered as one refusal.
  */
 function prepare<T>(
@@ -215,6 +221,9 @@ function prepare<T>(
   input: CustomerStatementInput,
   readMore: (body: Body, problems: FieldProblem[]) => T | undefined,
 ): { verification: GuardianVerification; fields: StatementFields; more: T } {
+  // 0. The access list, first: an account not on it is refused before anything else is read.
+  assertListed(deps.access, tenantId);
+
   // 1. A real human, and the row whose nullifier the declaration will name.
   const verification = assertRealHuman(deps.world, tenantId, deps.environment);
 
@@ -368,9 +377,9 @@ function assertSandboxNumberFree(
   ]);
 }
 
-/** Steps 1 to 4, then 4b: the human, on production the identity record, the texts, the synthetic
- *  rule, the fields, the door checks, and on a sandbox the test number. The statement door; the
- *  create door runs the same steps, 4b after its replay lookup. */
+/** Steps 0 to 4, then 4b: the access list, the human, on production the identity record, the
+ *  texts, the synthetic rule, the fields, the door checks, and on a sandbox the test number. The
+ *  statement door; the create door runs the same steps, 4b after its replay lookup. */
 export function prepareCustomerStatement(
   deps: CustomerCompanyDeps,
   tenantId: Address,
@@ -431,7 +440,7 @@ export async function createCustomerCompany(
   // One instant for the whole request: the caps' window and the statement's freshness.
   const nowMs = (deps.now ?? Date.now)();
 
-  // Steps 1 to 4, with the shape of `issuedAt` and the signature.
+  // Steps 0 to 4, with the shape of `issuedAt` and the signature.
   const {
     verification,
     fields,

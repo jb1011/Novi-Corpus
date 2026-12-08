@@ -480,6 +480,9 @@ const EnvSchema = z.object({
    * a sandbox forms demo companies without number. Companies for agents are never counted.
    */
   FORMATION_MAX_TOTAL: z.coerce.number().int().min(1).default(10),
+  /** Tri-state: the access list is required (`src/access/access.ts`). Unset: on for
+   *  ARC_NETWORK=mainnet, off elsewhere. */
+  ACCESS_LIST_REQUIRED: z.string().optional(),
   /**
    * How many days after a paid company is abandoned its refund may wait before the sweeper writes
    * a CRITICAL `formation_refund_overdue` line, once a day until `formation:refund` records it:
@@ -1460,6 +1463,9 @@ export interface Config {
     walletRecheckDays: number;
     onSandbox: boolean;
   };
+  /** ACCESS_LIST_REQUIRED: only the accounts on the access list start anything
+   *  (`src/access/access.ts`). Unset: on for mainnet, off elsewhere. */
+  accessList: { required: boolean };
 }
 
 /**
@@ -2241,6 +2247,13 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
         e.SCREENING_WALLET_RECHECK_DAYS ??
         (e.SCREENING_WALLET_PROVIDER === "opensanctions" ? e.SCREENING_NAME_RECHECK_DAYS : 1),
       onSandbox: e.SCREENING_ON_SANDBOX === "true",
+    },
+    accessList: {
+      required: boolWithDerivedDefault(
+        e.ACCESS_LIST_REQUIRED,
+        e.ARC_NETWORK === "mainnet",
+        "ACCESS_LIST_REQUIRED",
+      ),
     },
   };
 

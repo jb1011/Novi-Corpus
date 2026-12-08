@@ -1266,6 +1266,9 @@ export type LegalBodyConfig =
        *  leaving the record to an operator. Absent from a backend before the automatic identity
        *  check, read as false. */
       identityCheckAutomatic?: boolean;
+      /** The access list is required on this deployment: only an account on it starts anything.
+       *  Readable before sign-in. Absent from a backend before the access list, read as false. */
+      accessListRequired?: boolean;
       /** The company's pot is offered: its doors are mounted and the server has verified the code
        *  of its seven contracts. The web app offers nothing of the pot unless this is true. Absent
        *  from a backend before the pot, read as false. */
@@ -1293,6 +1296,7 @@ export const LEGAL_BODY_CONFIG_KEYS = [
   "paymentRequired",
   "identityRequired",
   "identityCheckAutomatic",
+  "accessListRequired",
   "pot",
   "formedDoor",
   "filingWorkingDays",

@@ -15,6 +15,7 @@ import { parseAgentSpec } from "../policy/agentSpec";
 import { usdToUnits } from "../policy/units";
 import { runOnboarding } from "../workflow/onboarding";
 import { OnboardingRunner } from "../workflow/runner";
+import { registerAccessCommands } from "./access";
 import { registerCompanyCheckCommands } from "./companyChecks";
 import { type CliContext, buildContext } from "./context";
 import { registerEmailCommands } from "./email";
@@ -807,6 +808,10 @@ export function buildCli(
   // ── screening:*, the checks of names and wallets: the hold queue, one hit, its decision, a check
   //    by hand. DB-only, like the identity commands: each opens the configured database itself.
   registerScreeningCommands(program);
+
+  // ── access:*, the access list: add a sign-in wallet, remove one, list them ────────────────────
+  // DB-only, like the screening commands: each opens the configured database itself.
+  registerAccessCommands(program);
 
   // pilot:agent: the Kleros pilot test agents' commands; two of them (register, point) send transactions.
   registerPilotCommands(program);

@@ -80,6 +80,7 @@ function makeConfig(): Config {
       redactAfterDays: 7,
       syncEveryMs: 600_000,
     },
+    accessList: { required: false },
   };
 }
 
