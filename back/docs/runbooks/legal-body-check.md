@@ -800,6 +800,7 @@ latest of the deployment's environment, while the World ID nullifier it was made
 | The identity check's start, `POST /identity-check/sessions` | after a Guardian already verified is told so, before the names are read. Then 409 `residence_to_confirm` when a passed check is as new as the declaration or newer (a renewal starts with the place confirmed again), and 409 `guardian_notice_outdated` when the declaration was made with a notice no longer shown |
 | The formed door, `POST /companies` for a legal body | after the identity record, before the drafts' 503 and before the invitations line (`formed_door_not_offered`) |
 | The party doors, `POST /formation-party` and `PATCH /companies/:companyId/party`, and the `create_formation_party` and `update_company_party` tools | after the identity gate (at the edit, after the company is found to be the caller's), before the body's own refusals |
+| The payment of a formed company, `POST /companies/:companyId/payment/settle` and `/payment/requote`, and the `submit_company_payment` and `requote_company_payment` tools | first, before the door checks and before anything is read; the cancel never asks; a company for agents and a customer's own company are never asked |
 | The declared door, `POST /companies/customer/statement-message` and `POST /companies/customer` | after the identity gate |
 | The order door, `POST /legal-body-orders` | after the identity gate |
 

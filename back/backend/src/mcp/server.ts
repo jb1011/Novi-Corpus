@@ -1412,8 +1412,11 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
             }),
           );
         } catch (err) {
-          // The door checks' refusal, thrown before any money moves: its fixed sentence, as it is.
+          // The door checks' refusal, or a code of the flow's table (where the Guardian lives),
+          // thrown before any money moves: its fixed sentence.
           if (err instanceof ApiError && DOOR_CHECK_CODES.has(err.code)) return refuse(err.message);
+          if (err instanceof ApiError && Object.hasOwn(LEGAL_BODY_SENTENCES, err.code))
+            return refuse(sentenceFor(err.code));
           throw err;
         }
         if (!result.ok) return refuse(result.reason);
