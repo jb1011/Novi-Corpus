@@ -187,9 +187,6 @@ export const LEGAL_BODY_COPY = {
     again: "Confirm your answer",
     confirm: "Confirm where I live",
     answered: "Your answer: {place}",
-    /** Read back after a reload, where the server serves no sentence: the state's label. */
-    held: "Waiting for a check by hand",
-    notServed: "Not offered during the beta",
     change: "Change my answer",
     noAnswer: "No answer came back, so whether your answer was recorded is not known. Try again.",
   },

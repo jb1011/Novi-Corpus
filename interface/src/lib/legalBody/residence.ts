@@ -419,7 +419,8 @@ export type ResidencePanel =
       kind: "answered";
       place: ResidencePlace;
       state: "served" | "held" | "not_served";
-      /** The server's sentence, as served by the post of this visit; null once read back. */
+      /** The server's sentence, as served: by this visit's post, else by the read. Null when
+       *  served and not held. */
       sentence: string | null;
       /** A held answer has no way forward, a change included. */
       canChange: boolean;
@@ -435,7 +436,7 @@ const NONE: ResidencePanel = { kind: "none" };
  *  - the answer of this visit's post comes first, with its sentence as served;
  *  - else the declaration on record: none is the form; where an identity check is still to start
  *    (`checkAhead`), one made before a passed identity check, or under another notice, is the form
- *    again with its place given back; else its state;
+ *    again with its place given back; else its state, with the read's sentence as served;
  *  - "change" is the form with the current place, except for a held answer: no way forward.
  */
 export function residencePanel(p: {
@@ -478,7 +479,8 @@ export function residencePanel(p: {
   const d = data.declared;
   if (d === null || place === null || state === null) return form(null, false);
   if (state === "served" && p.checkAhead && (d.toConfirm || !d.noticeCurrent)) return form(place, true);
-  return { kind: "answered", place, state, sentence: null, canChange: state !== "held" };
+  // A backend from before the read carried the sentence serves none: no sentence, never an empty box.
+  return { kind: "answered", place, state, sentence: d.sentence ?? null, canChange: state !== "held" };
 }
 
 /**

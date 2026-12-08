@@ -37,7 +37,8 @@ import {
  *
  *  - `readGuardianResidence` (`GET /guardian-residence`): `{ required, wording, guardianNotice,
  *    declared }`. Where the deployment does not ask where the Guardian lives, `required` is false
- *    and `wording` and `declared` are null. It writes nothing;
+ *    and `wording` and `declared` are null. `declared` carries the sentence the post answers for
+ *    the same standing. It writes nothing;
  *  - `declareGuardianResidence` (`POST /guardian-residence` with `{ country, region?,
  *    wordingVersion, guardianNoticeVersion? }`): the checks in the plan's order, then one row.
  *    Every declaration taken is a row, a repeat of the same place included (that is how a
@@ -106,6 +107,9 @@ export interface DeclaredResidence {
   served: boolean;
   /** Served, and waiting for an operator's decision: the gate answers `residence_under_review`. */
   held: boolean;
+  /** For the Guardian to read, the same sentence `POST` answers for the same standing
+   *  (`residenceSentence`). */
+  sentence: string | null;
   /** The notice shown with it is the one served now, or no notice is shown here. */
   noticeCurrent: boolean;
   /** A passed identity check is as new as it or newer: the identity check does not start again
@@ -130,9 +134,16 @@ export interface DeclaredResidenceAnswer {
   served: boolean;
   /** As `DeclaredResidence.held`. */
   held: boolean;
-  /** For the Guardian to read: the sentence of `residence_not_served` when not served, the held
-   *  sentence when held, else null. */
+  /** As `DeclaredResidence.sentence` (`residenceSentence`). */
   sentence: string | null;
+}
+
+/** For the Guardian to read beside an answer, at both doors: the sentence of
+ *  `residence_not_served` when not served (an operator's refusal included), the held sentence when
+ *  held, else null. */
+function residenceSentence(served: boolean, held: boolean): string | null {
+  if (!served) return sentenceFor("residence_not_served");
+  return held ? GUARDIAN_RESIDENCE_HELD_SENTENCE : null;
 }
 
 /** The deployment's mode. */
@@ -172,6 +183,8 @@ export function readGuardianResidence(
   if (standing.state === "none")
     return { required: true, wording: WORDING, guardianNotice, declared: null };
   const d = standing.declaration;
+  const served = standing.state === "served" || standing.state === "held";
+  const held = standing.state === "held";
   return {
     required: true,
     wording: WORDING,
@@ -180,8 +193,9 @@ export function readGuardianResidence(
       country: d.country,
       region: d.region,
       declaredAt: d.declaredAt,
-      served: standing.state === "served" || standing.state === "held",
-      held: standing.state === "held",
+      served,
+      held,
+      sentence: residenceSentence(served, held),
       noticeCurrent: guardianNotice === null || d.noticeVersion === guardianNotice.version,
       toConfirm: residenceToConfirm(deps.identity?.repo, d, tenantId),
     },
@@ -314,11 +328,7 @@ export function declareGuardianResidence(
     declaredAt: row.declaredAt,
     served,
     held,
-    sentence: !served
-      ? sentenceFor("residence_not_served")
-      : held
-        ? GUARDIAN_RESIDENCE_HELD_SENTENCE
-        : null,
+    sentence: residenceSentence(served, held),
   };
 }
 
