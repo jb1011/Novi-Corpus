@@ -417,6 +417,10 @@ function shapeChecked(row: NewResidenceDecision): NewResidenceDecision {
  * refusal after an acceptance closes it), and with `--yes` one row in
  * `guardian_residence_decisions`, with the operator's name and the OS user. Then one ops line:
  * ids and the operator, never a place or the reason.
+ *
+ * An account let through by an operator's exception for its place is decided by neither: the
+ * gate does not read the hold there (`declarationStanding`), so a decision would change nothing
+ * the doors read. Both refuse it, dry run or not, and name the withdrawal that closes it.
  */
 export function decideResidence(
   db: Database.Database,
@@ -444,11 +448,17 @@ export function decideResidence(
       );
     const standing = residenceStanding(deps, world, tenantId);
     const { state } = standing;
+    if (standing.state === "served" && standing.excepted)
+      refuse(
+        `the place where ${tenantId} lives is let through by an operator's exception, so a decision on a held answer changes nothing the doors read: identity:residence-exception-withdraw is the command that closes it`,
+      );
     // A refusal also takes back an acceptance: a served answer that stands on an operator's
-    // acceptance (the hold reads `accepted`). A Guardian who was never held has nothing to decide.
+    // acceptance (the hold reads `accepted`), never one an exception lets through, whose hold the
+    // gate does not read. A Guardian who was never held has nothing to decide.
     const takesBack =
       decision === "refused" &&
       standing.state === "served" &&
+      !standing.excepted &&
       residenceHold(deps, standing.declaration) === "accepted";
     if (state !== "held" && state !== "refused" && !takesBack)
       refuse(

@@ -65,6 +65,7 @@ import {
   ANVIL_ACCOUNT_4,
   recordHuman,
 } from "../helpers/customerCompanyFixtures";
+import { recordException } from "../helpers/residenceFixtures";
 
 const DAY = 86_400_000;
 const OPERATOR = "ops.example";
@@ -3355,6 +3356,31 @@ describe("a refusal takes back an acceptance", () => {
       `refusing: the answer of where ${guardian} lives is not waiting for a decision (it reads served): only an answer held for an operator, one an operator refused, or, to refuse it, one an operator accepted, is decided`,
     );
     expect(residences.decisions(guardian).map((d) => d.decision)).toEqual(["accepted"]);
+  });
+
+  test("an account let through by an operator's exception is decided by neither command: each refuses, with --yes or without, naming the withdrawal, and nothing is written", async () => {
+    // TX, then ESP (not served), then TX held and accepted; then an exception for ESP, and ESP. The
+    // hold of the last answer reads the acceptance, and the gate never reads it.
+    declared(guardian, ...TX);
+    declared(guardian, "ESP");
+    declared(guardian, ...TX);
+    decidedBy(guardian, "accepted");
+    recordException(residences, guardian, { country: "ESP" }, "granted", {
+      environment: "sandbox",
+    });
+    const spain = declared(guardian, "ESP");
+    expect(await standingOf(guardian)).toBe("served");
+
+    for (const command of ["identity:residence-refuse", "identity:residence-accept"] as const)
+      for (const yes of [true, false])
+        expect(
+          await refusal(residenceDecisionLine(command, guardian, spain.declarationId, {}, yes)),
+          `${command}${yes ? " --yes" : ""}`,
+        ).toBe(
+          `refusing: the place where ${guardian} lives is let through by an operator's exception, so a decision on a held answer changes nothing the doors read: identity:residence-exception-withdraw is the command that closes it`,
+        );
+    expect(residences.decisions(guardian).map((d) => d.decision)).toEqual(["accepted"]);
+    expect(await standingOf(guardian)).toBe("served");
   });
 
   test("the refusal of an acceptance without --yes prints what it would write and writes nothing", async () => {
