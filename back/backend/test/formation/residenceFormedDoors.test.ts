@@ -16,11 +16,14 @@
  * The payment of a formed company (its settle and its re-quote) asks the same gate first, with the
  * formed door's mode and pair; the cancel never asks.
  *
+ * An operator's live exception for a named account lets it through the three doors for exactly the
+ * place it names, and for no other.
+ *
  * Once a party door has written the party, the address typed is read against the declaration its
- * gate returned (`logPartyAddress`): an address in the declared place writes no line, one in
- * another served place the warning, one in a place not served the CRITICAL line, each with ids
- * only; the answer and the party written are as without the reading. A test fixture party is never
- * read, and where the door asks nothing, nothing is read and nothing is written.
+ * gate returned (`logPartyAddress`): an address in the declared place writes no line, whatever the
+ * place, one in another served place the warning, one in a place not served the CRITICAL line,
+ * each with ids only; the answer and the party written are as without the reading. A test fixture
+ * party is never read, and where the door asks nothing, nothing is read and nothing is written.
  *
  * The database is real (in memory). Every name, address and nullifier is an invention, the PII key
  * a constant test key, every place a code and every reason a made-up one.
@@ -77,6 +80,7 @@ import {
   type DeclaredPlace,
   decideResidence,
   declareResidence,
+  recordException,
   unreadResidences,
 } from "../helpers/residenceFixtures";
 import { clearScreening, clearedAtDoor, formedCreateSubjects } from "../helpers/screeningFixtures";
@@ -91,6 +95,8 @@ const NAMES = ["Example Works", "Example Labs", "Example Studio"];
 const TX: DeclaredPlace = { country: "USA", region: "TX" };
 const NC: DeclaredPlace = { country: "USA", region: "NC" };
 const GBR: DeclaredPlace = { country: "GBR" };
+const ESP: DeclaredPlace = { country: "ESP" };
+const FRA: DeclaredPlace = { country: "FRA" };
 
 let db: DatabaseType.Database;
 let companies: SqliteCompanyRepository;
@@ -596,6 +602,32 @@ describe("the party doors on production, on the Charter pair", () => {
     expect(thrown(() => updateCompanyParty(prodDeps(), TENANT, companyId, blocked))).toMatchObject({
       code: "country_not_served",
       status: 403,
+    });
+  });
+});
+
+describe("an operator's exception for a named account, on production, on the Charter pair", () => {
+  test("an exception for ESP and a declaration of FRA: the three doors answer residence_not_served; a declaration of ESP goes on to each door's next check", () => {
+    verified();
+    recordException(residences, TENANT, ESP);
+    declare(FRA);
+    expect(atTheThreeDoors(prodDeps())).toEqual({
+      formed: NOT_SERVED,
+      intake: NOT_SERVED,
+      edit: NOT_SERVED,
+    });
+    declare(ESP);
+    expect(atTheThreeDoors(prodDeps())).toEqual({
+      formed: DRAFT,
+      intake: "passed",
+      edit: "passed",
+    });
+    // Withdrawn: from the next request, nothing new starts from that place.
+    recordException(residences, TENANT, ESP, "withdrawn");
+    expect(atTheThreeDoors(prodDeps())).toEqual({
+      formed: NOT_SERVED,
+      intake: NOT_SERVED,
+      edit: NOT_SERVED,
     });
   });
 });
@@ -1143,6 +1175,58 @@ describe("the address typed for a filing, read against where the Guardian lives"
     verified();
     declare(TX);
     readAtBothDoors(prodDeps(), { typedNames: false, read: true });
+  });
+
+  test("with an operator's live exception and a declaration of ESP: an address in ESP is written with no line; one in FRA writes the CRITICAL line as before; one in GBR the warning", () => {
+    verified();
+    recordException(residences, TENANT, ESP);
+    declare(ESP);
+    const spain: TypedAddress = {
+      line1: "4 Calle Ejemplo",
+      city: "Madrid",
+      region: "Madrid",
+      postalCode: "28001",
+      country: "ESP",
+    };
+    const france: TypedAddress = {
+      line1: "8 Rue Exemple",
+      city: "Lyon",
+      postalCode: "69001",
+      country: "FRA",
+    };
+    const britain: TypedAddress = {
+      line1: "7 Harbour Row",
+      city: "Bristol",
+      postalCode: "BS9 9ZZ",
+      country: "GBR",
+    };
+    for (const [address, line] of [
+      [spain, "none"],
+      [france, "not_served"],
+      [britain, "differs"],
+    ] as const) {
+      const body = FormationPartySchema.parse({
+        email: "ada@example.com",
+        phone: "+12125550100",
+        address,
+      });
+      const intake = written(() => createFormationParty(prodDeps(), TENANT, { parsed: body }));
+      const partyId = partyIdOf(intake.answer);
+      expect(parties.findOwned(TENANT, partyId), address.country).toMatchObject(fieldsOf(address));
+      expect(readingLines(intake.lines), address.country).toEqual(
+        line === "none" ? [] : [LINES[line](partyId)],
+      );
+
+      const { companyId, partyId: bound } = formedCompany();
+      const edit = written(() =>
+        updateCompanyParty(prodDeps(), TENANT, companyId, fieldsOf(address)),
+      );
+      expect(edit.answer, address.country).toEqual({ partyId: bound });
+      expect(parties.findOwned(TENANT, bound), address.country).toMatchObject(fieldsOf(address));
+      expect(readingLines(edit.lines), address.country).toEqual(
+        line === "none" ? [] : [LINES[line](bound)],
+      );
+    }
   });
 
   test("on a test deployment with the switch: the same, the identity record never read", () => {
