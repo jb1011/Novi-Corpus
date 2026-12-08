@@ -296,10 +296,12 @@ export interface ResidenceDoorModes {
 /**
  * THE GATE AT THE DOORS THAT CREATE A COMPANY OR AN ORDER (the formed door, its two party doors,
  * the declared door's two entries and the order door), each calling it right after its identity
- * gate and before the drafts' check and the door checks. It asks where `guardianScopeMode` over
- * the door's pair (`set`), its mode (`modes.door`) and the switch says the door asks
- * (`residence`), and then answers as `assertGuardianResidence` does, the rows read on
- * `modes.environment`. Where the door asks nothing it reads nothing and returns undefined.
+ * gate and before the drafts' check and the door checks. The payment of a formed company calls
+ * it too, first, with the formed door's mode and pair and with no identity gate before it
+ * (`assertFormedPaymentResidence` in `workflow/formationPayment.ts`). It asks where
+ * `guardianScopeMode` over the door's pair (`set`), its mode (`modes.door`) and the switch says
+ * the door asks (`residence`), and then answers as `assertGuardianResidence` does, the rows read
+ * on `modes.environment`. Where the door asks nothing it reads nothing and returns undefined.
  *
  * Where the door asks and holds no record of declarations (`scope` absent), a wiring fault: it
  * throws rather than let anyone through. `main.ts` hands every door the record. Writes nothing and

@@ -35,6 +35,7 @@ import { CHARTER_LEGAL_TEXTS, octoberLegalTexts } from "../../src/legalBody/text
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
 import { SqliteResidenceRepository } from "../../src/persistence/residenceRepository";
+import { listedOnly } from "../helpers/accessFixtures";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -442,6 +443,47 @@ describe("POST /guardian-residence, in its order", () => {
     expect(answer.status).toBe(400);
     expect(answer.body.error.code).toBe("validation_error");
     expect(rows()).toEqual([]);
+  });
+
+  test("where the access list is required, an account not on it is answered 403 access_by_invitation first, private and not stored: no row, no ops line", async () => {
+    const app = makeApp(residenceDeps(), { access: listedOnly([]) });
+    const answer = await post(app, declaring("USA", "TX"));
+    expect(answer).toMatchObject(refused(403, "access_by_invitation"));
+    expect(answer.cache).toBe("private, no-store");
+    expect(rows()).toEqual([]);
+    expect(printed.filter((line) => line.includes('"opslog"'))).toEqual([]);
+  });
+
+  test("the list comes before residence_not_asked, and before the real-human check", async () => {
+    const notAsked = makeApp(residenceDeps({ onSandbox: false }), { access: listedOnly([]) });
+    expect(await post(notAsked, declaring("USA", "TX"))).toMatchObject(
+      refused(403, "access_by_invitation"),
+    );
+    const app = makeApp(residenceDeps(), { access: listedOnly([]) });
+    expect(await post(app, declaring("USA", "TX"), unverified)).toMatchObject(
+      refused(403, "access_by_invitation"),
+    );
+    expect(residences.declarations(unverified.address)).toEqual([]);
+    expect(rows()).toEqual([]);
+  });
+
+  test("an account on the list declares as before: 200 and one row", async () => {
+    const app = makeApp(residenceDeps(), { access: listedOnly([owner.address]) });
+    expect((await post(app, declaring("USA", "TX"))).status).toBe(200);
+    expect(rows()).toHaveLength(1);
+  });
+
+  test("the read stays open to an account not on the list", async () => {
+    const app = makeApp(residenceDeps(), { access: listedOnly([]) });
+    expect((await read(app)).status).toBe(200);
+  });
+
+  test("where the list is not required, the post goes on as before and the list is never read", async () => {
+    const isListed = vi.fn(() => false);
+    const app = makeApp(residenceDeps(), { access: { required: false, isListed } });
+    expect((await post(app, declaring("USA", "TX"))).status).toBe(200);
+    expect(rows()).toHaveLength(1);
+    expect(isListed).not.toHaveBeenCalled();
   });
 });
 

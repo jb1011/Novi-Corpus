@@ -1,5 +1,6 @@
 import type { Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { type AccessDeps, assertListed } from "../../access/access";
 import type { AuthVars } from "../../auth/middleware";
 import {
   type GuardianResidenceDoorDeps,
@@ -23,12 +24,13 @@ import { LEGAL_BODY_DOOR_MAX_BODY_BYTES, door } from "./legalBodyOrders";
  *  - `GET /legal-bodies/texts/guardian-notice` serves the notice those doors show, to anyone:
  *    `{ id, version, status, text }`.
  *
- * Every rule lives in the domain (`identity/residenceDoors.ts`). The two residence doors are
- * mounted under a session protection of their own (`app.ts`) and answer with `Cache-Control:
- * private, no-store`, their refusals too. The notice's door is public, beside the act form's,
- * under the lookups' CORS rule, and public for five minutes; a refusal there is not stored. Two
- * path segments after `/legal-bodies/` on purpose: the lookup by address has one. An error a door
- * did not choose answers 500 `internal_error`, as at the order doors.
+ * Every rule lives in the domain (`identity/residenceDoors.ts`), but the access list, which the
+ * `POST` reads first from the app's own list. The two residence doors are mounted under a session
+ * protection of their own (`app.ts`) and answer with `Cache-Control: private, no-store`, their
+ * refusals too. The notice's door is public, beside the act form's, under the lookups' CORS rule,
+ * and public for five minutes; a refusal there is not stored. Two path segments after
+ * `/legal-bodies/` on purpose: the lookup by address has one. An error a door did not choose
+ * answers 500 `internal_error`, as at the order doors.
  */
 
 /** The notice's answer is public for five minutes: a new version reaches a reader within them. */
@@ -46,6 +48,7 @@ function residenceDoor(c: ResidenceContext, name: string, run: () => Promise<Res
 export function mountGuardianResidenceRoutes(
   app: Hono<{ Variables: AuthVars }>,
   deps: GuardianResidenceDoorDeps,
+  access?: AccessDeps,
 ): void {
   // The order doors' bound on a body, refused before a byte is read when the declared length is
   // over it.
@@ -62,9 +65,14 @@ export function mountGuardianResidenceRoutes(
     ),
   );
 
+  // The access list first (`assertListed`), inside the door so its refusal is private and not
+  // stored too: where the list is required, an account that is not on it is answered 403
+  // `access_by_invitation` before its body is read and before a row is written. The read stays
+  // open, as every read does.
   // Any body that is JSON is handed to the domain, which reads the four fields and nothing else.
   app.post("/guardian-residence", limit, (c) =>
     residenceDoor(c, "guardian_residence_declare", async () => {
+      assertListed(access, c.get("tenantId"));
       const body = await readJson(c);
       return c.json(declareGuardianResidence(deps, c.get("tenantId"), body));
     }),

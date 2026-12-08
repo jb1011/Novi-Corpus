@@ -1070,13 +1070,14 @@ npm run cli -- identity:residence-refuse <tenantId> \
 
 Without `--yes` each prints what it would write (`wouldRecord`) and writes nothing; read it, then run
 the same line with `--yes`. `--expect-latest` is `expectLatest` from `identity:show`: a command typed
-before the Guardian declared again, or taken from the shell history, is refused. Each decides only an
-answer that is held or that an operator refused, so an acceptance after a refusal opens the doors.
-The reason is at most 300 characters and kept for ever: no personal data, never a name or a place.
-`--operator system` is refused. With `--yes`: one row in `guardian_residence_decisions`, with your
-name and the OS user, and one ops line, `guardian_residence_accepted` or `guardian_residence_refused`
-(`decisionId`, `declarationId`, the tenant cut to ten characters, the operator), with no place and no
-reason.
+before the Guardian declared again, or taken from the shell history, is refused. Each decides an
+answer that is held or that an operator refused, and `identity:residence-refuse` also takes back one
+an operator accepted: so an acceptance after a refusal opens the doors, and a refusal after an
+acceptance closes them. The reason is at most 300 characters and kept for ever: no personal data,
+never a name or a place. `--operator system` is refused. With `--yes`: one row in
+`guardian_residence_decisions`, with your name and the OS user, and one ops line,
+`guardian_residence_accepted` or `guardian_residence_refused` (`decisionId`, `declarationId`, the
+tenant cut to ten characters, the operator), with no place and no reason.
 
 The rule the doors read: the latest decision taken after the Guardian's latest answer out of the
 scope decides. Accepted: the current served declaration counts, and so do later moves between served
@@ -1128,8 +1129,9 @@ days**, as the screening's queue is answered (screening.md, its head).
 
 When you are not sure, do not decide: ask a second operator to look, within the two working days.
 
-An acceptance is not taken back by these commands: `identity:residence-refuse` decides only an answer
-that is held or that an operator refused. To close the doors for a Guardian accepted in error, revoke
+An acceptance is taken back with `identity:residence-refuse`: it also decides the answer of a Guardian
+an operator accepted, and the doors then answer `residence_not_served` until an operator accepts
+again. A Guardian who was never held has nothing to decide there: to close the doors for one, revoke
 the passed identity check (section 3): `identity:revoke` revokes a passed check only and closes no
 company, and a check completed after a revocation goes to review.
 
@@ -1152,6 +1154,10 @@ company formed or declared, an order already placed (it can still be adopted and
 revoke and dissolve. While the declared place is out of the scope there is no new company and no new
 order: the doors answer `residence_not_served`.
 
+- **A company formed and not yet paid for**: its payment and a new quote are refused the same way
+  (`residence_not_served`, or `residence_under_review` while an answer is held). The quote ends unpaid
+  and nothing is filed. A payment already sent to the chain is not stopped: it ends as it would have,
+  and its cancel still works.
 - **A company formed and paid for, with no order placed**: no order can be placed on it while the
   Guardian lives out of the scope. Write to the Guardian; what Novi Corpus does for them is an
   operator's decision, case by case.

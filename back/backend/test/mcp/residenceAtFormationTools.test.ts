@@ -8,7 +8,9 @@
  * declaration in scope with the gate's code and sentence (REST: `{ error: { code, message } }`; a
  * tool: the code and the sentence as one JSON object), and write nothing. The `create_company`
  * tool creates companies for agents only and refuses `for` before anything else, so it never
- * reaches the formed door's gate: its answer is its own, declaration or none.
+ * reaches the formed door's gate: its answer is its own, declaration or none. Where the deployment
+ * charges, the `submit_company_payment` and `requote_company_payment` tools answer the gate's
+ * sentence for a formed company whose Guardian has since declared a place out of scope.
  *
  * Every tenant, name and id here is an invention, the PII key a constant test key, every place a
  * code.
@@ -20,6 +22,7 @@ import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
 import { signSession } from "../../src/auth/session";
 import { DEFAULT_INDUSTRY, companyNameOptions } from "../../src/formation/intake";
+import { FORMATION_PRODUCT, insertQuote } from "../../src/formation/payment";
 import { parsePiiKey } from "../../src/formation/pii";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
@@ -29,6 +32,7 @@ import { SqliteCompanyRepository } from "../../src/persistence/companyRepository
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationPartyRepository } from "../../src/persistence/formationPartyRepository";
+import { SqliteFormationPaymentRepository } from "../../src/persistence/formationPaymentRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
@@ -41,6 +45,7 @@ import {
   recordIdentity,
   worldFor,
 } from "../helpers/customerCompanyFixtures";
+import { fakeChain, paymentCfg } from "../helpers/formationPayment";
 import {
   type DeclaredPlace,
   decideResidence,
@@ -79,6 +84,7 @@ let apiKeys: SqliteApiKeyStore;
 let store: SqliteWorldStore;
 let identityRepo: SqliteIdentityRepository;
 let residences: SqliteResidenceRepository;
+let payments: SqliteFormationPaymentRepository;
 let clock: number;
 
 beforeEach(() => {
@@ -90,6 +96,7 @@ beforeEach(() => {
   store = new SqliteWorldStore(db);
   identityRepo = new SqliteIdentityRepository(db);
   residences = new SqliteResidenceRepository(db);
+  payments = new SqliteFormationPaymentRepository(db);
   clock = Date.now() - DAY_MS;
   vi.spyOn(console, "log").mockImplementation(() => {});
 });
@@ -99,10 +106,12 @@ afterEach(() => {
 });
 
 /** The API of a production deployment serving the Charter pair, with formation on: World, the
- *  identity record and the record of declarations wired, the switch off. */
-function buildTestApp() {
+ *  identity record and the record of declarations wired, the switch off. With `charging`, the
+ *  deployment takes formation payments, over a fake chain. */
+function buildTestApp({ charging = false }: { charging?: boolean } = {}) {
   const requests = new SqliteFormationRepository(db);
   const pin = { provider: "doola", environment: "production" } as const;
+  const payment = charging ? paymentCfg(payments) : undefined;
   const companyDeps = {
     companies,
     parties,
@@ -117,6 +126,7 @@ function buildTestApp() {
     identity: identityOver(identityRepo, () => Date.now()),
     legalTexts: CHARTER_LEGAL_TEXTS,
     guardianScope: { residences, onSandbox: false },
+    payment,
   };
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
@@ -148,6 +158,8 @@ function buildTestApp() {
       pin,
       companyDeps,
       feeUsdc: 399,
+      payment,
+      paymentExecutor: charging ? fakeChain().executor : undefined,
     },
     companies,
   };
@@ -351,5 +363,41 @@ describe("the formed door", () => {
       expect(textOf(res)).toBe(LEGAL_BODY_SENTENCES.create_company_agents_only);
     }
     expect(companies.listByTenant(TENANT)).toHaveLength(0);
+  });
+});
+
+describe("the payment of a formed company", () => {
+  test("submit_company_payment and requote_company_payment, for a Guardian who created the company in scope and has since declared NC, answer the sentence of residence_not_served, and the quote stays as it was", async () => {
+    verified();
+    declare(TX);
+    // A formed company, a draft with a live quote, as the formed door leaves one.
+    const companyId = companies.create({
+      tenantId: TENANT,
+      status: "draft",
+      provider: "doola",
+      environment: "production",
+      synthetic: false,
+      nameOptions: companyNameOptions(...NAMES),
+      businessPurpose: "Operating software agents.",
+      industryLabel: DEFAULT_INDUSTRY,
+      intakeSynthesized: false,
+      purposeKind: "legal_body",
+    });
+    insertQuote(paymentCfg(payments), companyId, Date.now());
+    declare(NC);
+    const app = buildTestApp({ charging: true });
+
+    const submitted = await tool(app, "submit_company_payment", {
+      companyId,
+      signature: `0x${"11".repeat(65)}`,
+      from: TENANT,
+    });
+    const requoted = await tool(app, "requote_company_payment", { companyId });
+    for (const res of [submitted, requoted]) {
+      expect(isError(res)).toBe(true);
+      expect(textOf(res)).toBe(LEGAL_BODY_SENTENCES.residence_not_served);
+    }
+    expect(payments.findLive(companyId, FORMATION_PRODUCT)?.status).toBe("quoted");
+    expect(companies.find(companyId)?.status).toBe("draft");
   });
 });

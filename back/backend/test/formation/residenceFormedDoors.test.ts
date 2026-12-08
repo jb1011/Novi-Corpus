@@ -1,16 +1,20 @@
 /**
- * Where the Guardian lives, at the formed door and its two party doors.
+ * Where the Guardian lives, at the formed door, its two party doors and the payment of a formed
+ * company.
  *
  * Each of the three asks the Guardian's current declaration right after the identity gate
- * (`assertGuardianResidenceAtDoor`): the formed door at step 0, after the identity record and before
- * the agreement's draft check and the invitations line; the party doors in their gates, before the
- * body is read. Whether a door asks is `guardianScopeMode` over the pair it serves, the mode it hands
- * the identity gate (`formedDoorEnvironmentOf`) and the switch: on production with the Charter pair
- * it asks; with the October pair, or on a test deployment without the switch, it reads nothing. On a
- * test deployment with the switch the three ask, while the identity gate stays skipped. The rows are
- * read on the deployment's own environment, so a box with the formation provider's production pin on
- * a test network is refused at the identity gate, and the record of declarations is never read
- * there.
+ * (`assertGuardianResidenceAtDoor`): the formed door at step 0, after the access list and the
+ * identity record and before the agreement's draft check and the access list's switch; the party
+ * doors in their gates, before the body is read. Whether a door asks is `guardianScopeMode` over the
+ * pair it serves, the mode it hands the identity gate (`formedDoorEnvironmentOf`) and the switch: on
+ * production with the Charter pair it asks; with the October pair, or on a test deployment without
+ * the switch, it reads nothing. On a test deployment with the switch the three ask, while the
+ * identity gate stays skipped. The rows are read on the deployment's own environment, so a box with
+ * the formation provider's production pin on a test network is refused at the identity gate, and the
+ * record of declarations is never read there.
+ *
+ * The payment of a formed company (its settle and its re-quote) asks the same gate first, with the
+ * formed door's mode and pair; the cancel never asks.
  *
  * The database is real (in memory). Every name, address and nullifier is an invention, the PII key
  * a constant test key, every place a code and every reason a made-up one.
@@ -25,11 +29,16 @@ import {
   updateCompanyParty,
 } from "../../src/formation/company";
 import { DEFAULT_INDUSTRY, companyNameOptions } from "../../src/formation/intake";
+import { FORMATION_PRODUCT } from "../../src/formation/payment";
 import { parsePiiKey } from "../../src/formation/pii";
 import type { IdentityDeps } from "../../src/identity/state";
+import { CUSTOMER_PROVIDER } from "../../src/legalBody/provider";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { CHARTER_LEGAL_TEXTS, type LegalTextSet } from "../../src/legalBody/texts/sets";
-import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
+import {
+  type CompanyRecord,
+  SqliteCompanyRepository,
+} from "../../src/persistence/companyRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteFormationPartyRepository } from "../../src/persistence/formationPartyRepository";
 import { SqliteFormationPaymentRepository } from "../../src/persistence/formationPaymentRepository";
@@ -41,6 +50,13 @@ import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import { type FormationPartyInput, FormationPartySchema } from "../../src/policy/agentSpec";
 import { withScreening } from "../../src/screening/screen";
 import type { ScreeningDeps } from "../../src/screening/wiring";
+import type { Hex } from "../../src/types";
+import {
+  type FormationPaymentDeps,
+  cancelFormationPayment,
+  requoteFormationPayment,
+  settleFormationPayment,
+} from "../../src/workflow/formationPayment";
 import { OPEN_ACCESS } from "../helpers/accessFixtures";
 import {
   identityOver,
@@ -49,7 +65,7 @@ import {
   recordIdentity,
   worldFor,
 } from "../helpers/customerCompanyFixtures";
-import { paymentCfg } from "../helpers/formationPayment";
+import { fakeChain, paymentCfg } from "../helpers/formationPayment";
 import { approvedCharterTexts, legalTextsWithStatus } from "../helpers/legalBodyFixtures";
 import {
   type DeclaredPlace,
@@ -129,8 +145,9 @@ function sandboxDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
 }
 
 /** A production deployment that charges, on the Charter pair (its agreement a draft, as built),
- *  with World, the identity record, the record of declarations and the door checks wired. The
- *  invitations placeholder is absent unless a test passes it. */
+ *  with World, the identity record, the record of declarations and the door checks wired. No
+ *  access list is wired unless a test passes one, so the formed door ends
+ *  `formed_door_not_offered`. */
 function prodDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
   return sandboxDeps({
     pin: { provider: "doola", environment: "production" },
@@ -593,16 +610,42 @@ describe("where the door asks nothing, the record of declarations is never read"
     ).toEqual({ formed: "passed", intake: "passed", edit: "passed" });
   });
 
-  test("a party door handed no pair asks nothing: the formed door it serves refuses without one", () => {
+  test("a party door on a production door handed no pair throws the wiring fault, as the formed door does; on a test deployment without the switch it asks nothing", () => {
     verified();
+    const fault = "formation: the party doors need the pair of legal texts this deployment serves";
     const deps = prodDeps({
       legalTexts: undefined,
       guardianScope: { residences: unreadResidences(), onSandbox: false },
     });
-    expect(partyIdOf(createFormationParty(deps, TENANT, { parsed: PARTY_BODY }))).toBeDefined();
+    const { companyId } = formedCompany();
+    expect(() => createFormationParty(deps, TENANT, { parsed: PARTY_BODY })).toThrow(fault);
+    expect(() => updateCompanyParty(deps, TENANT, companyId, EDIT)).toThrow(fault);
+    // No party written, the bound one unchanged.
+    expect(count("formation_parties")).toBe(1);
+    expect(parties.findByCompanyId(companyId)!.email).toBe("ada@example.com");
     expect(() => createCompany(deps, TENANT, intake(newParty()))).toThrow(
       "formation: the formed door needs the pair of legal texts this deployment serves",
     );
+
+    // A test deployment without the switch: both party doors pass, the record never read.
+    const off = sandboxDeps({
+      legalTexts: undefined,
+      guardianScope: { residences: unreadResidences(), onSandbox: false },
+    });
+    expect(
+      partyIdOf(createFormationParty(off, TENANT, { parsed: TYPED_PARTY_BODY })),
+    ).toBeDefined();
+    expect(partyIdOf(updateCompanyParty(off, TENANT, companyId, EDIT))).toBeDefined();
+
+    // The same with the switch: both throw.
+    const on = sandboxDeps({
+      legalTexts: undefined,
+      guardianScope: { residences: unreadResidences(), onSandbox: true },
+    });
+    expect(() => createFormationParty(on, TENANT, { parsed: TYPED_PARTY_BODY })).toThrow(fault);
+    expect(() =>
+      updateCompanyParty(on, TENANT, companyId, { ...EDIT, email: "third@example.com" }),
+    ).toThrow(fault);
   });
 });
 
@@ -699,5 +742,215 @@ describe("a door that asks and holds no record of declarations", () => {
     expect(parties.findByCompanyId(companyId)!.email).toBe("ada@example.com");
     expect(companies.listByTenant(TENANT).map((c) => c.companyId)).toEqual([companyId]);
     expect(count("formation_payments")).toBe(0);
+  });
+});
+
+// ── the payment of a formed company ──────────────────────────────────────────────────────────
+
+describe("the payment of a formed company", () => {
+  /** Two days after the create: the wallet's verdict is due again, so a payment that reached the
+   *  door checks would ask the wallet screener. */
+  const LATER = NOW + 2 * DAY_MS;
+  /** A signature no case here reads: each is answered before it, or by the quote's clock. */
+  const SIGNED = { signature: `0x${"11".repeat(65)}` as Hex, from: TENANT };
+
+  /** The production deps of the create door the payment reads: the Charter approved, the access
+   *  list on with everyone on it. */
+  const charterDeps = (over: Partial<CreateCompanyDeps> = {}) =>
+    prodOn(approvedCharterTexts(), { access: OPEN_ACCESS, ...over });
+
+  /** The door checks of the payment, on the later clock, their two screeners counted. */
+  function countedScreening(): { screening: ScreeningDeps; asked: () => number } {
+    const checks = clearScreening(db, () => LATER);
+    const { names, wallets } = checks;
+    if (!names || !wallets) throw new Error("clearScreening builds both screeners");
+    const screenName = vi.fn(names.screenName);
+    const screenWallet = vi.fn(wallets.screenWallet);
+    return {
+      screening: {
+        ...checks,
+        names: { ...names, screenName },
+        wallets: { ...wallets, screenWallet },
+      },
+      asked: () => screenName.mock.calls.length + screenWallet.mock.calls.length,
+    };
+  }
+
+  /** The payment doors' deps over a fake chain, as `payer` builds them in
+   *  test/screening/doorsFormed.test.ts, with `companyDeps` the test's own, on the later clock. */
+  function payer(companyDeps: FormationPaymentDeps["companyDeps"]) {
+    const chain = fakeChain({ blockTimestamp: Math.floor(LATER / 1000) });
+    const runner: FormationPaymentDeps = {
+      companies,
+      payment: paymentCfg(payments),
+      executor: chain.executor,
+      transaction: <T>(fn: () => T) => db.transaction(fn)(),
+      companyDeps,
+      now: () => LATER,
+    };
+    return { runner, chain };
+  }
+
+  /** A verified Guardian who declared TX and created a formed company through the door: a draft
+   *  with a live quote. */
+  function createdInScope(): CompanyRecord {
+    verified();
+    declare(TX);
+    clearedAtDoor(
+      clearScreening(db, () => NOW),
+      TENANT,
+      formedCreateSubjects(TENANT, NAMES),
+    );
+    const company = companies.find(idOf(createCompany(charterDeps(), TENANT, intake(newParty()))));
+    if (company === undefined) throw new Error("the company was not created");
+    expect(company.status).toBe("draft");
+    expect(payments.findLive(company.companyId, FORMATION_PRODUCT)?.status).toBe("quoted");
+    return company;
+  }
+
+  /** A draft company of the tenant written by the fixture, with no quote: a formed legal-body
+   *  company on production unless told otherwise. */
+  function writtenCompany(
+    over: Partial<Pick<CompanyRecord, "provider" | "purposeKind" | "environment">> = {},
+  ): CompanyRecord {
+    const companyId = companies.create({
+      tenantId: TENANT,
+      status: "draft",
+      provider: "doola",
+      environment: "production",
+      synthetic: false,
+      nameOptions: companyNameOptions(...NAMES),
+      businessPurpose: "Operating software agents.",
+      industryLabel: DEFAULT_INDUSTRY,
+      intakeSynthesized: false,
+      purposeKind: "legal_body",
+      ...over,
+    });
+    return companies.find(companyId)!;
+  }
+
+  const NO_PAYMENT = { ok: false, reason: "no live payment for this company" };
+  const NOT_CHECKED = { ok: false, reason: "this company has not passed its check yet" };
+
+  test("a Guardian who created the company in scope and has since declared NC: the settle and the re-quote answer 403 residence_not_served before the door checks, and nothing moves", async () => {
+    const company = createdInScope();
+    declare(NC);
+    const { screening, asked } = countedScreening();
+    const { runner, chain } = payer(charterDeps({ screening }));
+
+    await expect(settleFormationPayment(runner, company, SIGNED)).rejects.toMatchObject(NOT_SERVED);
+    expect(thrown(() => requoteFormationPayment(runner, company))).toMatchObject(NOT_SERVED);
+    expect(payments.findLive(company.companyId, FORMATION_PRODUCT)?.status).toBe("quoted");
+    expect(companies.find(company.companyId)?.status).toBe("draft");
+    expect(asked()).toBe(0);
+    expect(chain.sent).toHaveLength(0);
+  });
+
+  test("then TX again: held, 409 residence_under_review at both; once an operator accepts, the settle goes on to the door checks and its next answer, and the re-quote to its own", async () => {
+    const company = createdInScope();
+    declare(NC);
+    declare(TX);
+    const { screening, asked } = countedScreening();
+    const { runner, chain } = payer(charterDeps({ screening }));
+
+    await expect(settleFormationPayment(runner, company, SIGNED)).rejects.toMatchObject(
+      UNDER_REVIEW,
+    );
+    expect(thrown(() => requoteFormationPayment(runner, company))).toMatchObject(UNDER_REVIEW);
+    expect(asked()).toBe(0);
+
+    decide("accepted");
+    // The door checks ask the wallet again (its verdict is two days old), then the quote's own
+    // clock answers: no residence code.
+    await expect(settleFormationPayment(runner, company, SIGNED)).resolves.toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("this quote has expired"),
+    });
+    expect(asked()).toBeGreaterThan(0);
+    expect(requoteFormationPayment(runner, company)).toEqual({
+      ok: false,
+      reason: "this company already has a live quote",
+    });
+    expect(chain.sent).toHaveLength(0);
+  });
+
+  test("no declaration at all, a company row written by the fixture: both answer 409 residence_not_declared", async () => {
+    verified();
+    const company = writtenCompany();
+    const { runner } = payer(charterDeps());
+
+    await expect(settleFormationPayment(runner, company, SIGNED)).rejects.toMatchObject(
+      NOT_DECLARED,
+    );
+    expect(thrown(() => requoteFormationPayment(runner, company))).toMatchObject(NOT_DECLARED);
+  });
+
+  test("production deps on the October pair, with a record that throws on any read: both go on as before", async () => {
+    verified();
+    const company = writtenCompany();
+    const { runner } = payer(
+      prodOn(legalTextsWithStatus({ agreement: "approved" }), {
+        access: OPEN_ACCESS,
+        guardianScope: { residences: unreadResidences(), onSandbox: false },
+      }),
+    );
+
+    await expect(settleFormationPayment(runner, company, SIGNED)).resolves.toEqual(NO_PAYMENT);
+    expect(requoteFormationPayment(runner, company)).toMatchObject({ ok: true });
+  });
+
+  test("a company for agents and a customer's own company, on the Charter with a record that throws on any read: never asked", async () => {
+    verified();
+    const forAgents = writtenCompany({ purposeKind: "agent" });
+    const customers = writtenCompany({ provider: CUSTOMER_PROVIDER });
+    const { runner } = payer(
+      charterDeps({ guardianScope: { residences: unreadResidences(), onSandbox: false } }),
+    );
+
+    await expect(settleFormationPayment(runner, forAgents, SIGNED)).resolves.toEqual(NO_PAYMENT);
+    expect(requoteFormationPayment(runner, forAgents)).toMatchObject({ ok: true });
+    await expect(settleFormationPayment(runner, customers, SIGNED)).resolves.toEqual(NOT_CHECKED);
+    expect(requoteFormationPayment(runner, customers)).toEqual(NOT_CHECKED);
+  });
+
+  test("the cancel never asks: for the Guardian of the first case after NC, it gives its own answer", async () => {
+    const company = createdInScope();
+    declare(NC);
+    const { runner } = payer(charterDeps());
+
+    const answer = await cancelFormationPayment(runner, company, { signature: SIGNED.signature });
+    expect(answer).toEqual({
+      ok: false,
+      reason: "the cancellation must be signed by this company's guardian wallet",
+    });
+    expect(payments.findLive(company.companyId, FORMATION_PRODUCT)?.status).toBe("quoted");
+  });
+
+  test("a test deployment: with the switch, both ask (409 residence_not_declared); without it, and a record that throws on any read, neither asks", async () => {
+    human();
+    const company = writtenCompany({ environment: "sandbox" });
+
+    const asking = payer(sandboxDeps({ guardianScope: { residences, onSandbox: true } })).runner;
+    await expect(settleFormationPayment(asking, company, SIGNED)).rejects.toMatchObject(
+      NOT_DECLARED,
+    );
+    expect(thrown(() => requoteFormationPayment(asking, company))).toMatchObject(NOT_DECLARED);
+
+    const off = payer(
+      sandboxDeps({ guardianScope: { residences: unreadResidences(), onSandbox: false } }),
+    ).runner;
+    await expect(settleFormationPayment(off, company, SIGNED)).resolves.toEqual(NO_PAYMENT);
+    expect(requoteFormationPayment(off, company)).toMatchObject({ ok: true });
+  });
+
+  test("the create door's deps with a production pin and no pair: both throw the wiring fault, never a silent pass", async () => {
+    verified();
+    const company = writtenCompany();
+    const { runner } = payer(prodDeps({ legalTexts: undefined }));
+    const fault =
+      "formation: the payment of a formed company needs the pair of legal texts this deployment serves";
+
+    await expect(settleFormationPayment(runner, company, SIGNED)).rejects.toThrow(fault);
+    expect(() => requoteFormationPayment(runner, company)).toThrow(fault);
   });
 });
