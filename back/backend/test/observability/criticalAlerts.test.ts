@@ -465,6 +465,33 @@ describe("the audit's round", () => {
     }
   });
 
+  test("a party door's address not served: each party is its own alert inside the hour, and neither its id nor the tenant leaves", async () => {
+    const rule = "guardian_residence_party_not_served";
+    const line = (partyId: string) => ({
+      level: "error",
+      severity: "CRITICAL",
+      tenant: "0x3C44CdDd",
+      partyId,
+    });
+    const first = "0b5e7c1a-0000-4000-8000-00000000000a";
+    const second = "0b5e7c1a-0000-4000-8000-00000000000b";
+    expect(alertOf(rule, line(first))?.key).not.toBe(alertOf(rule, line(second))?.key);
+    expect(alertOf(rule, line(first))?.detail).toEqual({});
+    const alerts = build();
+    alerts.tap(rule, line(first));
+    clock.now += 5 * MINUTE;
+    alerts.tap(rule, line(second));
+    // The same party said again inside the hour is held back, as every key is.
+    alerts.tap(rule, line(second));
+    await alerts.idle();
+    expect(posts).toHaveLength(2);
+    for (const p of posts) {
+      expect(p.body.rule).toBe(rule);
+      expect(p.body.detail).toEqual({});
+      expect(JSON.stringify(p.body)).not.toMatch(/0x3C44CdDd|partyId|0b5e7c1a/);
+    }
+  });
+
   test("a Guardian's report from a notice's link leaves with its kind and state; the legal body's public id shapes the key and stays in the journal", async () => {
     const line = (publicId: string) => ({
       level: "error",
