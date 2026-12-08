@@ -20,9 +20,17 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
+import { ISO3166_ALPHA2_TO_ALPHA3 } from "../../src/adapters/stripe/countries";
 import type { LegalBodyConfig } from "../../src/api/app";
 import type { StatementMessageAnswer } from "../../src/api/routes/customerCompanies";
 import type { LegalBodyAgreementAnswer } from "../../src/api/routes/legalBodyOrders";
+import { US_STATE_CODES } from "../../src/identity/residence";
+import type {
+  DeclaredResidence,
+  DeclaredResidenceAnswer,
+  GuardianResidenceView,
+  ResidenceWording,
+} from "../../src/identity/residenceDoors";
 import { ADOPTION_FIELDS } from "../../src/legalBody/adoption";
 import type { VerificationState } from "../../src/legalBody/attestation";
 import type { BindingView } from "../../src/legalBody/binding";
@@ -60,6 +68,8 @@ const INTERFACE_TYPES = join(INTERFACE_SRC, "api", "types.ts");
 /** The website's copy, and the pot screens' view model. */
 const INTERFACE_COPY = join(INTERFACE_SRC, "legalBody", "copy.ts");
 const INTERFACE_POT_STEP = join(INTERFACE_SRC, "legalBody", "safePotStep.ts");
+/** The residence step's lists of places. */
+const INTERFACE_RESIDENCE = join(INTERFACE_SRC, "legalBody", "residence.ts");
 
 // ---------------------------------------------------------------------------------------------
 // This backend's unions, each written out once.
@@ -228,6 +238,45 @@ const GUARDIAN_NOTICE_KEYS: Record<keyof ServedGuardianNotice, true> = {
   text: true,
 };
 
+/** `GET /guardian-residence`. */
+const GUARDIAN_RESIDENCE_VIEW_KEYS: Record<keyof GuardianResidenceView, true> = {
+  required: true,
+  wording: true,
+  guardianNotice: true,
+  declared: true,
+};
+
+/** The declaration's words in that answer. */
+const RESIDENCE_WORDING_KEYS: Record<keyof ResidenceWording, true> = {
+  id: true,
+  version: true,
+  status: true,
+  question: true,
+  help: true,
+  statement: true,
+};
+
+/** The Guardian's current declaration in that answer. */
+const DECLARED_RESIDENCE_KEYS: Record<keyof DeclaredResidence, true> = {
+  country: true,
+  region: true,
+  declaredAt: true,
+  served: true,
+  held: true,
+  noticeCurrent: true,
+  toConfirm: true,
+};
+
+/** `POST /guardian-residence`, for a declaration it took. */
+const DECLARED_RESIDENCE_ANSWER_KEYS: Record<keyof DeclaredResidenceAnswer, true> = {
+  country: true,
+  region: true,
+  declaredAt: true,
+  served: true,
+  held: true,
+  sentence: true,
+};
+
 const LINK_MESSAGE_RESULT_KEYS: Record<keyof LinkMessageResult, true> = {
   typedData: true,
   identityOwner: true,
@@ -383,6 +432,10 @@ describe("each view the interface copies has exactly this backend's keys", () =>
     ["STATEMENT_MESSAGE_ANSWER_KEYS", STATEMENT_MESSAGE_ANSWER_KEYS],
     ["LEGAL_BODY_AGREEMENT_KEYS", LEGAL_BODY_AGREEMENT_KEYS],
     ["GUARDIAN_NOTICE_KEYS", GUARDIAN_NOTICE_KEYS],
+    ["GUARDIAN_RESIDENCE_VIEW_KEYS", GUARDIAN_RESIDENCE_VIEW_KEYS],
+    ["RESIDENCE_WORDING_KEYS", RESIDENCE_WORDING_KEYS],
+    ["DECLARED_RESIDENCE_KEYS", DECLARED_RESIDENCE_KEYS],
+    ["DECLARED_RESIDENCE_ANSWER_KEYS", DECLARED_RESIDENCE_ANSWER_KEYS],
     ["LINK_MESSAGE_RESULT_KEYS", LINK_MESSAGE_RESULT_KEYS],
     ["TRANSPARENCY_LEGAL_BODY_KEYS", TRANSPARENCY_LEGAL_BODY_KEYS],
     ["POT_BIRTH_NOTE_KEYS", POT_BIRTH_NOTE_KEYS],
@@ -449,4 +502,24 @@ test("the website's notice page says notice_not_found's sentence, word for word 
   expect(notFound?.[1], "the grantNotice section must hold notFound").toBe(
     LEGAL_BODY_SENTENCES.notice_not_found,
   );
+});
+
+/**
+ * The residence step lists every place a declaration takes and no other: a country the website
+ * lists that the door refuses would be an answer nobody can give, and one it leaves out would make
+ * the list lead the answer (plan decision 3).
+ */
+test("the website's lists of places are the ones a declaration takes: the 249 country codes and the 51 states (interface/src/lib/legalBody/residence.ts)", () => {
+  const countries = [
+    ...interfaceListBody("RESIDENCE_COUNTRIES", INTERFACE_RESIDENCE).matchAll(
+      /code:\s*"([A-Z]{3})"/g,
+    ),
+  ].map((m) => m[1] ?? "");
+  expect(countries).toHaveLength(249);
+  expect(sorted(countries)).toEqual(sorted(Object.values(ISO3166_ALPHA2_TO_ALPHA3)));
+  const states = [
+    ...interfaceListBody("US_STATES", INTERFACE_RESIDENCE).matchAll(/code:\s*"([A-Z]{2})"/g),
+  ].map((m) => m[1] ?? "");
+  expect(states).toHaveLength(51);
+  expect(sorted(states)).toEqual(sorted(US_STATE_CODES));
 });

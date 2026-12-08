@@ -21,6 +21,7 @@ import {
 } from "@/lib/api/legalBodyHooks";
 import { ApiError, type LegalBodyAgreement, type LegalBodyOrderView } from "@/lib/api/types";
 import {
+  adoptWithWallet,
   agreementFacts,
   agreementOnScreen,
   agreementProblem,
@@ -28,6 +29,7 @@ import {
   delayLine,
   draftOffer,
   expiryLine,
+  guardianNoticeOf,
   orderRefusalOutcome,
   placedOrder,
   termsParagraphs,
@@ -35,6 +37,7 @@ import {
 import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
 import { toWagmiAdoptionTypedData } from "@/lib/legalBody/typedData";
 import { flowNowMs } from "@/lib/legalBody/resume";
+import { GuardianNoticeBox } from "./GuardianNoticeBox";
 import type { LegalBodyStepKit } from "./LegalBodyFlow";
 
 const A = LEGAL_BODY_COPY.agreement;
@@ -57,6 +60,11 @@ const NO_REFUSED: readonly string[] = [];
  * amendment delay and the draft's expiry. "I have read this draft" gates Continue, which records
  * nothing: it tells the shell, in memory, that this order's agreement was read (`onRead`), and the
  * shell moves on to the identity step. A reload shows the agreement again.
+ *
+ * Where the agreement's answer carries the Guardian's notice (`guardianNotice`), the notice stands
+ * before the signature, in a box that scrolls, with its own Continue: the signature is offered
+ * once that is pressed, and both adoption doors are sent the version the answer carried
+ * (`adoptWithWallet`). An order already adopted shows no notice.
  */
 export function AgreementStep({
   kit,
@@ -300,16 +308,24 @@ export function CheckedAgreement({
   const expiry = expiryLine(facts);
   const paragraphs = termsParagraphs(agreement.termsDoc);
   const adoptedNow = adopted || order.adoptedAt != null;
+  // The Guardian's notice, before the signature, until its Continue is pressed. An order already
+  // adopted is answered its stored time by both doors: no notice to read.
+  const [noticeRead, setNoticeRead] = useState(false);
+  const notice = adoptedNow ? null : guardianNoticeOf(agreement);
+  const noticePending = notice !== null && !noticeRead;
 
   async function signAdoption() {
-    if (!read || adopting || adoptedNow) return;
+    if (!read || adopting || adoptedNow || noticePending) return;
     setAdopting(true);
     setAdoptError(null);
     try {
-      const message = await adoptionMessage.mutateAsync();
-      await switchChainAsync({ chainId: message.typedData.domain.chainId });
-      const signature = await signTypedDataAsync(toWagmiAdoptionTypedData(message.typedData));
-      await adopt.mutateAsync({ issuedAt: message.issuedAt, signature });
+      await adoptWithWallet({
+        agreement,
+        message: (echo) => adoptionMessage.mutateAsync(echo),
+        switchChain: (chainId) => switchChainAsync({ chainId }),
+        sign: (typedData) => signTypedDataAsync(toWagmiAdoptionTypedData(typedData)),
+        adopt: (body) => adopt.mutateAsync(body),
+      });
       setAdopted(true);
     } catch (e) {
       setAdoptError(e instanceof ApiError ? e.message : "The agreement was not adopted.");
@@ -356,20 +372,30 @@ export function CheckedAgreement({
         <span className="text-muted">{A.readCheckbox}</span>
       </label>
 
+      {notice && (
+        <GuardianNoticeBox notice={notice} heading={A.guardianNoticeHeading} className="mt-6" />
+      )}
+
       {adoptError && (
         <Callout tone="warn" className="mt-6">
           {adoptError}
         </Callout>
       )}
       <StepNav>
-        {!adoptedNow && (
-          <Button onClick={() => void signAdoption()} disabled={!read} loading={adopting}>
-            {A.adopt}
-          </Button>
+        {noticePending ? (
+          <Button onClick={() => setNoticeRead(true)}>{A.guardianNoticeContinue}</Button>
+        ) : (
+          <>
+            {!adoptedNow && (
+              <Button onClick={() => void signAdoption()} disabled={!read} loading={adopting}>
+                {A.adopt}
+              </Button>
+            )}
+            <Button onClick={onContinue} disabled={!read || !canContinue || !adoptedNow}>
+              {A.continue}
+            </Button>
+          </>
         )}
-        <Button onClick={onContinue} disabled={!read || !canContinue || !adoptedNow}>
-          {A.continue}
-        </Button>
       </StepNav>
       <p className="mt-3 text-right text-[12px] text-muted-2">{A.adoptSentence}</p>
       {!canContinue && <p className="mt-3 text-right text-[12px] text-muted-2">{A.cannotContinue}</p>}

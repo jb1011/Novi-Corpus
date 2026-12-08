@@ -79,3 +79,19 @@ describe("the wallet phase", () => {
     expect(wallet).toContain("await refreshAgentWallet();");
   });
 });
+
+describe("where the Guardian lives holds the human gate", () => {
+  test("the shell reads the residence door once, and the gate holds while its answer is not served and no order is placed yet", () => {
+    expect(code.match(/useGuardianResidenceQuery\(/g)).toHaveLength(1);
+    expect(code).toContain("const residenceQuery = useGuardianResidenceQuery();");
+    // The residence step is the first screen of the identity step: it holds the gate the way the
+    // identity record does, only where the server asks (`residenceBlocksGate`), and only while a
+    // door that reads the declaration is still ahead of the thread (`residenceDoorAhead`).
+    expect(code).toContain("const residenceStillAhead = residenceDoorAhead(listsRead, refs);");
+    expect(between("const gate = legalBodyGate({", "});")).toContain(
+      "(residenceStillAhead && residenceBlocksGate(residenceQuery.data))",
+    );
+    // The human step's own Continue follows the same answer.
+    expect(code).toContain("residenceAhead={residenceStillAhead}");
+  });
+});

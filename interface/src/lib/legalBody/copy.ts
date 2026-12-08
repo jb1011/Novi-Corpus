@@ -169,6 +169,31 @@ export const LEGAL_BODY_COPY = {
     },
   },
 
+  /**
+   * Where the Guardian lives: the rough step before the identity card, shown only where the
+   * server asks. Labels and buttons only. The question, its help, the statement, the Guardian's
+   * notice and every sentence of an answer or a refusal are the server's, shown as served. No
+   * word here names a place: the screen does not say beforehand which places are served.
+   */
+  residence: {
+    heading: "Where you live",
+    noticeHeading: "The Guardian's notice",
+    country: "Country",
+    chooseCountry: "Choose a country",
+    state: "State",
+    chooseState: "Choose a state",
+    /** Beside the statement, before the button: the chosen place in words. */
+    chosen: "You chose: {place}",
+    again: "Confirm your answer",
+    confirm: "Confirm where I live",
+    answered: "Your answer: {place}",
+    /** Read back after a reload, where the server serves no sentence: the state's label. */
+    held: "Waiting for a check by hand",
+    notServed: "Not offered during the beta",
+    change: "Change my answer",
+    noAnswer: "No answer came back, so whether your answer was recorded is not known. Try again.",
+  },
+
   thread: {
     loading: "Reading your companies and orders…",
     unreadable: "Your companies and orders could not be read just now.",
@@ -415,6 +440,11 @@ export const LEGAL_BODY_COPY = {
     introAfter:
       "This is the operating agreement of your order, frozen when the order was placed. Read it, then sign to adopt it for the company.",
     adopt: "Adopt this agreement: sign",
+    /** Above the Guardian's notice, where the agreement's answer carries it. The notice itself is
+     *  the server's, shown as served. */
+    guardianNoticeHeading: "The Guardian's notice",
+    /** Under the notice: pressed before the signature is offered. */
+    guardianNoticeContinue: "Continue",
     adoptSentence:
       "Your signature adopts this agreement for the company in place of the one filed at formation.",
     adoptWorking: "Asking your wallet to adopt the agreement…",

@@ -1490,6 +1490,94 @@ export const GUARDIAN_NOTICE_KEYS = [
   "text",
 ] as const satisfies readonly (keyof GuardianNotice)[];
 
+/** The version of the Guardian's notice a screen showed, sent back to the door that asks it. */
+export type GuardianNoticeEcho = { guardianNoticeVersion: string };
+
+/** The declaration of where the Guardian lives, as `GET /guardian-residence` serves its words: a
+ *  screen shows `question`, `help` and `statement` word for word and posts `version` back. */
+export type ResidenceWording = {
+  id: string;
+  version: string;
+  status: "draft" | "approved";
+  question: string;
+  help: string;
+  statement: string;
+};
+export const RESIDENCE_WORDING_KEYS = [
+  "id",
+  "version",
+  "status",
+  "question",
+  "help",
+  "statement",
+] as const satisfies readonly (keyof ResidenceWording)[];
+
+/** The Guardian's current declaration. `country` is ISO 3166-1 alpha-3; `region` a state's two
+ *  letters for `USA`, else null. `served` is true also while the answer is `held`. */
+export type DeclaredResidence = {
+  country: string;
+  region: string | null;
+  /** Unix milliseconds. */
+  declaredAt: number;
+  served: boolean;
+  held: boolean;
+  /** Made under the notice served now, or no notice is shown here. */
+  noticeCurrent: boolean;
+  /** An identity check passed since: the next one starts with the place confirmed again. */
+  toConfirm: boolean;
+};
+export const DECLARED_RESIDENCE_KEYS = [
+  "country",
+  "region",
+  "declaredAt",
+  "served",
+  "held",
+  "noticeCurrent",
+  "toConfirm",
+] as const satisfies readonly (keyof DeclaredResidence)[];
+
+/** `GET /guardian-residence`. Where the deployment does not ask, `required` is false and `wording`
+ *  and `declared` are null. */
+export type GuardianResidenceView = {
+  required: boolean;
+  wording: ResidenceWording | null;
+  guardianNotice: GuardianNotice | null;
+  declared: DeclaredResidence | null;
+};
+export const GUARDIAN_RESIDENCE_VIEW_KEYS = [
+  "required",
+  "wording",
+  "guardianNotice",
+  "declared",
+] as const satisfies readonly (keyof GuardianResidenceView)[];
+
+/** `POST /guardian-residence`'s body. `guardianNoticeVersion` only where the notice is shown. */
+export type GuardianResidenceDeclaration = {
+  country: string;
+  region: string | null;
+  wordingVersion: string;
+  guardianNoticeVersion?: string;
+};
+
+/** `POST /guardian-residence`, for a declaration it took, a place out of scope included.
+ *  `sentence` is for the Guardian to read, as served: null when served and not held. */
+export type DeclaredResidenceAnswer = {
+  country: string;
+  region: string | null;
+  declaredAt: number;
+  served: boolean;
+  held: boolean;
+  sentence: string | null;
+};
+export const DECLARED_RESIDENCE_ANSWER_KEYS = [
+  "country",
+  "region",
+  "declaredAt",
+  "served",
+  "held",
+  "sentence",
+] as const satisfies readonly (keyof DeclaredResidenceAnswer)[];
+
 /** `GET /legal-body-orders/:id/agreement`: `keccak256(manifest) === manifestHash`. */
 export type LegalBodyAgreement = {
   termsDoc: string;
