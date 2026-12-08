@@ -198,6 +198,21 @@ export interface SsnRetentionRow {
   everSubmitted: boolean;
 }
 
+/**
+ * An address the Guardian gave for a filing, as the operator's commands read it against where the
+ * Guardian lives (`cli/identityResidence.ts`): the four columns, and nothing else of the row. No
+ * name, email, phone, street, city or postal code is loaded.
+ */
+export interface PartyAddress {
+  partyId: string;
+  /** Null while the address is not yet used on a company. */
+  companyId: string | null;
+  /** ISO-3166-1 alpha-3, upper case: the intake schema upper-cases it. */
+  country: string;
+  /** The state or region as it was typed; null where none was given. */
+  region: string | null;
+}
+
 /** The narrow surface the doors and the saga use. Injectable so tests fake it honestly. */
 export interface FormationPartyRepository {
   create(input: NewFormationParty): string;
@@ -237,6 +252,13 @@ export interface FormationPartyRepository {
   ): boolean;
   /** The bound party for a company — what `create_provider` files with. */
   findByCompanyId(companyId: string): FormationPartyRecord | undefined;
+  /**
+   * THE OPERATOR'S READ of the addresses a tenant gave for a filing that we still hold: the four
+   * columns of `PartyAddress`, of the tenant's rows that are not erased and not test fixtures, in
+   * the order they were written. The residence rows keep the wallet in lower case and these rows
+   * keep it as the session spells it, so the wallet is matched in any case.
+   */
+  addressesOf(tenantId: string): PartyAddress[];
   /**
    * Erasure candidates (design §3, audit H7, C7). Two disjoint reasons, one query each:
    *
@@ -375,6 +397,13 @@ export class SqliteFormationPartyRepository implements FormationPartyRepository 
       ),
       findByCompany: db.prepare(
         "SELECT * FROM formation_parties WHERE company_id = ? AND deleted_at IS NULL",
+      ),
+      // Four columns: the handle, the company, and the address's country and region. Never a
+      // name, a contact, or the rest of the address.
+      addressesOf: db.prepare(
+        `SELECT party_id, company_id, country, region FROM formation_parties
+          WHERE lower(tenant_id) = lower(?) AND deleted_at IS NULL AND synthetic = 0
+          ORDER BY created_at, rowid`,
       ),
       // The SAME three conditions, restated at company scope (2026-08-26 §2 step 4).
       listAbandoned: db.prepare(
@@ -555,6 +584,21 @@ export class SqliteFormationPartyRepository implements FormationPartyRepository 
   findByCompanyId(companyId: string): FormationPartyRecord | undefined {
     const r = this.stmts.findByCompany.get(companyId) as Row | undefined;
     return r ? toRecord(r) : undefined;
+  }
+
+  addressesOf(tenantId: string): PartyAddress[] {
+    const rows = this.stmts.addressesOf.all(tenantId) as {
+      party_id: string;
+      company_id: string | null;
+      country: string;
+      region: string | null;
+    }[];
+    return rows.map((r) => ({
+      partyId: r.party_id,
+      companyId: r.company_id,
+      country: r.country,
+      region: r.region,
+    }));
   }
 
   listErasable(unboundCutoffUtc: string): { partyId: string; reason: "abandoned" | "unbound" }[] {

@@ -4,10 +4,12 @@ import { getAddress } from "viem";
 import { type WorldIdDeps, buildWorldIdDeps } from "../api/routes/worldId";
 import { type Config, legalBodyEnvironment } from "../config/env";
 import {
+  type PartyAddressReading,
   type ResidenceDecision,
   type ResidenceDeclaration,
   type ResidenceDeps,
   currentDeclaration,
+  readPartyAddress,
   residenceDiffersFromDocument,
   residenceHold,
   residenceServed,
@@ -17,6 +19,10 @@ import { SYSTEM_ACTOR } from "../identity/sweep";
 import { type GuardianScopeMode, guardianScopeMode } from "../legalBody/guardianScope";
 import { legalTextsOf } from "../legalBody/texts/sets";
 import { opsLog } from "../observability/opsLog";
+import {
+  type FormationPartyRepository,
+  SqliteFormationPartyRepository,
+} from "../persistence/formationPartyRepository";
 import {
   type GuardianIdentityCheck,
   SqliteIdentityRepository,
@@ -44,6 +50,9 @@ import {
  * (`identity:residences --flagged` and `--held`), and the operator's decision on a held answer
  * (`identity:residence-accept` and `identity:residence-refuse`). What the declarations add up to
  * is `identity/residence.ts`'s; the rows are the residence doors' (`identity/residenceDoors.ts`).
+ * `identity:show` and `--flagged` also read the addresses the Guardian gave for a filing against
+ * the current declaration, through one narrow read of the party rows (`addressesOf`: four
+ * columns, never a name or a contact).
  *
  * The commands follow the identity commands' rules (`cli/identity.ts`): each opens the database
  * through the configuration and prints one JSON object; the two decisions print what they would
@@ -141,6 +150,50 @@ function documentCountryOf(
   return named.at(-1)?.documentCountry ?? null;
 }
 
+/** What the operator's commands read of the party rows: the four columns of each address the
+ *  Guardian gave for a filing (`addressesOf`), and nothing else of them. */
+export type PartyAddresses = Pick<FormationPartyRepository, "addressesOf">;
+
+/** The addresses given for a filing on `db`, as the operator's commands read them. */
+export function partyAddressesOf(db: Database.Database): PartyAddresses {
+  return new SqliteFormationPartyRepository(db);
+}
+
+/** An address given for a filing as the operator reads it: its ids, its country, the state's
+ *  code read from it (or null), and how it reads against the current declaration. */
+export interface ShownPartyAddress {
+  partyId: string;
+  companyId: string | null;
+  country: string;
+  state: string | null;
+  reading: PartyAddressReading;
+}
+
+/**
+ * The addresses the tenant gave for a filing that we still hold, each read against the current
+ * declaration (`readPartyAddress`, which changes nothing of what was typed). Read only while the
+ * declaration is of a place this build serves (`residenceServed`), a held or refused answer
+ * included; else none, and the rows are not read. Never the street, the city, the postal code or
+ * the text typed for the state: the state is the code read, or null.
+ */
+function readPartyAddresses(
+  parties: PartyAddresses,
+  current: ResidenceDeclaration | undefined,
+  tenantId: string,
+): ShownPartyAddress[] {
+  if (current === undefined || !residenceServed(current.country, current.region)) return [];
+  return parties.addressesOf(tenantId).map((address) => {
+    const { reading, state } = readPartyAddress(current, address);
+    return {
+      partyId: address.partyId,
+      companyId: address.companyId,
+      country: address.country,
+      state,
+      reading,
+    };
+  });
+}
+
 // ── identity:record ─────────────────────────────────────────────────────────────────────────
 
 /**
@@ -173,13 +226,17 @@ export function assertResidenceRecordable(
  * (it waits for an operator's decision), `differsFromDocument` (the declaration names another
  * country than the document of the latest identity row that names one; null without either),
  * `expectLatest` (what the two decisions take), `history` (every declaration, of every
- * environment, oldest first) and `decisions` (every operator's decision on a held answer). The
- * only output of these commands that prints a place: the operator's terminal, never an ops line.
+ * environment, oldest first), `decisions` (every operator's decision on a held answer) and
+ * `parties` (each address the Guardian gave for a filing that we still hold, read against the
+ * current declaration, as `{ partyId, companyId, country, state, reading }`; empty without a
+ * current declaration in the scope: `readPartyAddresses`). The only output of these commands that
+ * prints a place: the operator's terminal, never an ops line.
  */
 export function shownResidence(
   deps: ResidenceDeps,
   world: WorldIdDeps | undefined,
   identityRows: readonly GuardianIdentityCheck[],
+  parties: PartyAddresses,
   tenantId: string,
 ): Record<string, unknown> {
   const standing = residenceStanding(deps, world, tenantId);
@@ -195,6 +252,7 @@ export function shownResidence(
     expectLatest: latest === undefined ? "none" : String(latest),
     history: deps.repo.declarations(tenantId).map(shownDeclaration),
     decisions: deps.repo.decisions(tenantId).map(shownDecision),
+    parties: readPartyAddresses(parties, standing.declaration, tenantId),
   };
 }
 
@@ -204,7 +262,9 @@ export type ResidenceFlag =
   | "differs_from_document"
   | "served_after_not_served"
   | "not_served_after_served"
-  | "declared_blocked_country";
+  | "declared_blocked_country"
+  | "party_address_differs"
+  | "party_address_not_served";
 
 /**
  * The flags of one tenant, from the rows alone (the declarations of this deployment's
@@ -213,14 +273,20 @@ export type ResidenceFlag =
  * in this build's scope and the one before it was not, as the Guardian was answered then or as
  * this build reads its place (a place a later build dropped: the hold does not catch that case,
  * this list shows it); `not_served_after_served`, the reverse, the current declaration out of
- * scope after one the Guardian was answered served (the Guardian moved out); and
+ * scope after one the Guardian was answered served (the Guardian moved out);
  * `declared_blocked_country`, any declaration of the tenant names a country of the blocked set the
- * identity record reads.
+ * identity record reads; and, while the current declaration is of a place this build serves
+ * (`readPartyAddresses`), `party_address_differs` and `party_address_not_served`, any address the
+ * Guardian gave for a filing that we still hold reads so against it (both when both occur). The
+ * two are read from the rows against the CURRENT declaration, not from the lines the party doors
+ * wrote: an address typed in the declared place, which wrote no line, is flagged once the Guardian
+ * declares another place.
  */
 function flagsOf(
   deps: ResidenceDeps,
   world: WorldIdDeps | undefined,
   identityRows: readonly GuardianIdentityCheck[],
+  parties: PartyAddresses,
   blockedCountries: ReadonlySet<string>,
   tenantId: string,
 ): { current: ResidenceDeclaration | undefined; flags: ResidenceFlag[] } {
@@ -240,6 +306,9 @@ function flagsOf(
     }
   }
   if (rows.some((d) => blockedCountries.has(d.country))) flags.push("declared_blocked_country");
+  const readings = readPartyAddresses(parties, current, tenantId).map((a) => a.reading);
+  if (readings.includes("differs")) flags.push("party_address_differs");
+  if (readings.includes("not_served")) flags.push("party_address_not_served");
   return { current, flags };
 }
 
@@ -265,6 +334,7 @@ export function listResidences(
   const deps = residenceDepsOf(db, cfg);
   const world = worldOf(db, cfg);
   const identity = new SqliteIdentityRepository(db);
+  const parties = partyAddressesOf(db);
   // The rows keep the wallet in lower case; the World row is read under its checksummed spelling.
   const tenants = deps.repo.declaredTenants(deps.environment).map((t) => getAddress(t));
   const listed =
@@ -274,6 +344,7 @@ export function listResidences(
             deps,
             world,
             identity.list(tenantId),
+            parties,
             cfg.identity.blockedCountries,
             tenantId,
           );
@@ -434,7 +505,7 @@ export function registerResidenceCommands(program: Command): void {
   program
     .command("identity:residences")
     .description(
-      "list the Guardians whose declarations of where they live carry a flag (--flagged: differs_from_document, served_after_not_served, not_served_after_served, declared_blocked_country), or whose answer waits for an operator's decision (--held). Ids, codes and times, never a place. Writes nothing and no ops line",
+      "list the Guardians whose declarations of where they live carry a flag (--flagged: differs_from_document, served_after_not_served, not_served_after_served, declared_blocked_country, party_address_differs, party_address_not_served), or whose answer waits for an operator's decision (--held). Ids, codes and times, never a place. Writes nothing and no ops line",
     )
     .option("--flagged", "each Guardian with at least one flag, from the rows alone")
     .option(
