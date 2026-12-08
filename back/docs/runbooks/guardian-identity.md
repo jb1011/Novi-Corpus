@@ -1135,9 +1135,10 @@ company's creation, its payment and its filing go on.
    live. From then every door refuses by itself, the payment and a new quote included. What exists
    is handled as "A Guardian moved out".
 6. **No answer within two working days, or one that does not explain the address**:
-   `company:revoke <companyId>` (the company takes no order; a filing already sent to the formation
-   provider goes on) and `identity:revoke` (a passed check only), and raise it with the named person
-   on the screening queue, with the tenant's first ten characters and the party id only.
+   `company:revoke <companyId>` (the company takes no order) and `identity:revoke` (a passed check
+   only), and raise it with the named person on the screening queue, with the tenant's first ten
+   characters and the party id only. Neither command stops the company's payment, a new quote or its
+   filing, sent or not: a company not yet paid can still be paid and filed.
 
 A state that could not be read is often a slip of the keyboard: step 3 settles it. An honest
 spelling that is neither the state's two-letter code nor its full name
