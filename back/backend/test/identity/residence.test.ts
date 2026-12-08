@@ -221,12 +221,13 @@ describe("the address typed for a filing, read against where the Guardian lives"
     expect(readUsState("T1X")).toBe("TX");
   });
 
-  test("readUsState reads nothing when a letter outside A to Z is left: no spelling reads as a state it does not spell out", () => {
+  test("readUsState reads nothing when a letter outside A to Z is left: a letter is never dropped", () => {
     // "ＮＣ TX", full-width NC: decomposed, it is "NC TX", which is no state.
     expect(readUsState("ＮＣ TX")).toBeUndefined();
     // A Cyrillic letter beside TX ("Ж TX").
     expect(readUsState("Ж TX")).toBeUndefined();
-    // "TéX", precomposed and decomposed: its accent dropped, it is "TEX", which is no state.
+    // "TéX", precomposed (U+00E9) and decomposed (e, then U+0301): its accent dropped, it is "TEX",
+    // which is no state.
     expect(readUsState("TéX")).toBeUndefined();
     expect(readUsState("TéX")).toBeUndefined();
     // Read against a declaration, each is not served.

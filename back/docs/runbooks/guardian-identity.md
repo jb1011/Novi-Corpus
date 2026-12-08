@@ -1045,8 +1045,8 @@ npm run cli -- identity:residences --held
 - `parties`: each address the Guardian gave for a company's filing that is still held: `partyId`,
   `companyId` (null while no company uses it), `country`, `state` (the two-letter code read from
   what was typed, or null) and `reading` (`same`, `differs` or `not_served`, against the current
-  declaration). Never the street, the city or the postal code. Empty without a current declaration
-  in the scope.
+  declaration). Never the street, the city, the postal code or the state as typed. Empty without a
+  current declaration in the scope.
 
 `identity:residences --flagged` lists each Guardian of this deployment's environment with at least
 one flag, with the current declaration's id and time:
@@ -1121,24 +1121,31 @@ company's creation, its payment and its filing go on.
 1. Find the Guardian in `identity:residences --flagged` (the line carries the first ten characters
    of the wallet), then `identity:show <tenantId>`: read `residence.declaration` beside
    `residence.parties`.
-2. `company:show <companyId>` says how far the company is. A null `companyId` means no company uses
-   the address yet.
+2. `company:show <companyId>` prints `company.status`: `draft` while the company's payment is
+   awaited; `ready` once it is paid, or where no payment is asked, and from `ready` the filing
+   starts by itself; `abandoned`. A null `companyId` means no company uses the address yet.
 3. **Write to the Guardian the same day**, from `support@novicorpus.com`: the address they gave for
    their company and what they told us about where they live do not agree; ask which is their home,
    and what the other address is. Name no list and no place left out. Never copy the address or the
    answer into a ticket or a chat.
 4. **The home is the declared place**, and the address is an office or another address of theirs:
-   ask them to give their home address for the filing while they still can (a new address before
-   the company is created; an abandon and a new start before the payment). A filing already started
-   keeps the address it has.
+   ask them to give their home address for the filing while they still can (a new address before the
+   company is created; an abandon and a new start before the payment; through
+   `PATCH /companies/:companyId/party` or the `update_company_party` tool, a corrected address until
+   the filing is first sent). A filing already started keeps the address it has. A corrected address
+   is read again. An address replaced before a company used it stays in `parties` with a null
+   `companyId`, and keeps its flag, until it is erased after seven days.
 5. **The home is the address's place**: ask them to declare it, at the step that asks where they
-   live. From then every door refuses by itself, the payment and a new quote included. What exists
-   is handled as "A Guardian moved out".
+   live. Where that place is one the beta does not serve, every door refuses by itself from then,
+   the payment and a new quote included, and what exists is handled as "A Guardian moved out". Where
+   it is a served place whose state could not be read (below), nothing refuses, and nothing should.
 6. **No answer within two working days, or one that does not explain the address**:
-   `company:revoke <companyId>` (the company takes no order) and `identity:revoke` (a passed check
-   only), and raise it with the named person on the screening queue, with the tenant's first ten
-   characters and the party id only. Neither command stops the company's payment, a new quote or its
-   filing, sent or not: a company not yet paid can still be paid and filed.
+   `company:revoke <companyId>` (the company takes no order; its options are in `screening.md`,
+   section 5; with a null `companyId` there is no company to revoke) and `identity:revoke` (a passed
+   check only), and raise it with the named person on the screening queue, with the tenant's first
+   ten characters, the party id and the company's status only. Neither command stops the company's
+   payment, a new quote or its filing, sent or not: a company not yet paid can still be paid and
+   filed.
 
 A state that could not be read is often a slip of the keyboard: step 3 settles it. An honest
 spelling that is neither the state's two-letter code nor its full name
@@ -1147,6 +1154,18 @@ and `identity:show` then shows that address with `reading: "not_served"` and `st
 address in the United States, a null `state` says the state was not read, which is not the same as
 a state the beta does not serve: that one shows its code (`state: "NC"`). No command prints the
 text typed, so step 3 settles that case too.
+
+When the Guardian's answer shows that such an address is in a served state, there is nothing more to
+do: it is an address that `same` or `differs` would describe. Its flag stays, because the text typed
+still cannot be read.
+
+Both flags are read from the addresses still held, against the current declaration, each time the
+list is asked. So a flag stays while its address is held: there is no mark for an address already
+looked at. A flag can stand with no line behind it: an address given in the declared place is
+flagged once the Guardian declares another place, and so is an address given where the door did not
+yet ask. And a line can have no flag left: the address was corrected or erased since, which needs
+nothing, or the Guardian has since declared a place out of the scope, which the list shows as
+`not_served_after_served` (below).
 
 ### A Guardian answered a place we do not serve, then one we do
 

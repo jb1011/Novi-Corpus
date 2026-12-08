@@ -173,9 +173,11 @@ export const US_STATE_CODE_BY_NAME: ReadonlyMap<string, string> = new Map([
  * letter becomes the plain letter ("Ｔｘ" is "Tx"), and an accent comes apart from its letter. Then
  * accents and other marks, modifier letters (the okina in "Hawaiʻi"), and everything that is not
  * a letter (spaces, dots, digits) are dropped. If a letter other than A to Z is left (a Cyrillic or
- * Greek letter, a dotless i), the text reads nothing: such a letter is never dropped, so no
- * spelling reads as a state it does not spell out. Upper-cased last, once only A to Z is left, so
- * no case mapping can make a letter.
+ * Greek letter, a dotless i), the text reads nothing: a letter is never dropped. A sign that is not
+ * a letter and does not come apart into one (an emoji letter, a currency sign) is dropped with the
+ * dots, so this reading is not a control: it reads what an honest Guardian types, and a state asked
+ * as two letters at the door is what would make it exact. Upper-cased last, once only A to Z is
+ * left, so no case mapping can make a letter.
  */
 const lettersOf = (text: string): string | undefined => {
   // Marks are not letters, so `\P{L}` drops them with the spaces, dots and digits.

@@ -1071,7 +1071,7 @@ export function registerIdentityCommands(program: Command): void {
     .command("identity:show")
     .argument("<tenantId>", TENANT_HELP)
     .description(
-      "show a guardian's identity state, the latest check with its names (the only command that prints a name), every check with its events, and where the guardian declared they live, with each address given for a filing read against it (its country and the state's code, never the street, the city or the postal code). Writes no ops line",
+      "show a guardian's identity state, the latest check with its names (the only command that prints a name), every check with its events, and where the guardian declared they live, with each address given for a filing read against it (its country and the state's code, never the street, the city, the postal code or the state as typed). Writes no ops line",
     )
     .action((tenantId: string) =>
       withDatabase((db, _docStoreDir, cfg) => print(showIdentity(db, cfg, tenantId))),
