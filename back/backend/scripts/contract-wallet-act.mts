@@ -14,11 +14,28 @@
  *                                  only after the Safe itself accepted it on the node, and the
  *                                  registry's `setAgentWallet` from the identity's owner was
  *                                  simulated with it.
+ *   build-act --record-base <url> --agent <id> --kind <kind> --amount <usd> --content <file>
+ *             --out <file> [--counterparty <address>] [--with-guardian] [--sign-within <seconds>]
+ *                                  an act's typed data, for `sign-act`, built from the agent's
+ *                                  lookup (`<record-base>/legal-bodies/by-agent/<id>`, read as
+ *                                  `act:check` reads it: https, or http on this machine only) with
+ *                                  the form's own builder (`buildAgentAct`). Refused unless the
+ *                                  statement is for this node's chain and names this Safe as the
+ *                                  agent's wallet, and the Charter block reads `published`, shows
+ *                                  the Agent Key `separate` at this Safe and publishes the form at
+ *                                  the address read. Only the act's own choices are given: the
+ *                                  kind, the amount, the content's file (its keccak256 is signed),
+ *                                  the counterparty's legal body, whether the record's Guardian
+ *                                  Wallet signs beside, and the seconds the signer has (3600 when
+ *                                  not given, at most 259200). Issued at this machine's clock.
+ *                                  Written to --out (never over a file that exists); nothing is
+ *                                  signed or sent.
  *   sign-act --file <json> --out <file>
- *                                  the same over an act's typed data (the `typedData` of the act's
- *                                  wire form); writes the act's wire form, the Agent Key's signature
- *                                  beside it and no Guardian signature, to --out (never over a
- *                                  file that exists).
+ *                                  the same signing as sign-message over an act's typed data (the
+ *                                  `typedData` of the act's wire form, as build-act writes it);
+ *                                  writes the act's wire form, the Agent Key's signature beside it
+ *                                  and no Guardian signature, to --out (never over a file that
+ *                                  exists).
  *   rehearse                       on a local anvil fork of Arc testnet only: every step above with
  *                                  fresh keys funded by `anvil_setBalance`, a fresh identity on the
  *                                  live registry, the wallet written on it, and the act read
@@ -55,6 +72,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import {
   http,
@@ -81,13 +99,19 @@ import { iIdentityRegistryAbi } from "../src/abis/generated";
 import { buildWalletSetTypedData } from "../src/adapters/arc/walletSet";
 import { chainFor } from "../src/chains";
 import {
+  AGENT_ACT_AMOUNT_NOT_STATED,
   AGENT_ACT_DOMAIN_NAME,
   AGENT_ACT_DOMAIN_VERSION,
+  AGENT_ACT_FORM,
+  AGENT_ACT_KINDS,
+  AGENT_ACT_MAX_WINDOW_SECONDS,
   AGENT_ACT_PRIMARY_TYPE,
+  type AgentActKind,
   type AgentActTypedData,
   agentActDigest,
   agentActWire,
   buildAgentAct,
+  isAgentActAmount,
   readAgentAct,
 } from "../src/legalBody/agentAct";
 import { agentActNodeReader } from "../src/legalBody/agentActNode";
@@ -139,6 +163,8 @@ const USAGE = [
   "Usage: npx tsx scripts/contract-wallet-act.mts <command> --rpc <url> [--state <dir>]",
   "  create-safe",
   "  sign-message --file <json>",
+  "  build-act --record-base <url> --agent <id> --kind <kind> --amount <usd> --content <file> --out <file>",
+  "            [--counterparty <address>] [--with-guardian] [--sign-within <seconds>]",
   "  sign-act --file <json> --out <file>",
   "  rehearse",
 ].join("\n");
@@ -169,7 +195,7 @@ const transferEvent = parseAbi([
 // ── Refusals ──────────────────────────────────────────────────────────────────────────────────
 
 /** A plain sentence that stops the command: exit 1, the sentence on standard error. */
-class Refusal extends Error {}
+export class Refusal extends Error {}
 
 function refuse(sentence: string): never {
   throw new Refusal(sentence);
@@ -275,18 +301,29 @@ interface SafeRecord {
   block: string | null;
 }
 
+/** `safe.json` of `dir`, or null when there is none. A file that is not JSON, or not a Safe this
+ *  script wrote (the chain, the two addresses, and the creation's transaction and block, both
+ *  null or a hash and a block number), is refused with a sentence that names it. */
 function readSafeRecord(dir: string): SafeRecord | null {
   const path = join(dir, SAFE_FILE);
   if (!existsSync(path)) return null;
-  const value: unknown = JSON.parse(readFileSync(path, "utf8"));
+  const value = readJson(path);
   if (
     !isObject(value) ||
     value.chainId !== ARC_TESTNET ||
     readAddress(value.owner) === null ||
-    readAddress(value.safe) === null
+    readAddress(value.safe) === null ||
+    !isCreation(value.txHash, value.block)
   )
     refuse(`${path} is not a Safe this script created on Arc testnet.`);
   return value as unknown as SafeRecord;
+}
+
+/** The creation as `safe.json` keeps it: both null (a run found the Safe on the chain), or a
+ *  transaction hash and its block number in canonical decimal. */
+function isCreation(txHash: unknown, block: unknown): boolean {
+  if (txHash === null && block === null) return true;
+  return typeof txHash === "string" && HASH_SPELLING.test(txHash) && readUint(block) !== null;
 }
 
 /** The owner's key and the Safe of `dir`, the Safe and Safe's contracts checked on the node. */
@@ -676,6 +713,7 @@ async function signMessage(node: Node, dir: string, file: string) {
   const now = await node.pub.getBlock({ blockTag: "latest" });
   return {
     safe,
+    registry,
     agentId: m.agentId,
     identityOwner: m.owner,
     deadline: m.deadline,
@@ -686,6 +724,276 @@ async function signMessage(node: Node, dir: string, file: string) {
     acceptedAtBlock: signed.acceptedAt,
     registrySimulated: true,
     signature: signed.signature,
+  };
+}
+
+// ── build-act ─────────────────────────────────────────────────────────────────────────────────
+
+/** The hosts of this machine, the only ones a plain http record base is taken for: the rule of
+ *  `act:check` (`src/cli/actCheck.ts`). */
+const THIS_MACHINE: readonly string[] = ["localhost", "127.0.0.1", "[::1]"];
+/** How long one read of the record may take: as `act:check` waits. */
+const RECORD_TIMEOUT_MS = 30_000;
+/** The seconds an act built here gives its signer when `--sign-within` is not given. */
+const DEFAULT_SIGN_WITHIN_SECONDS = 3_600n;
+
+/**
+ * `--record-base` read by the rule of `act:check`: an http or https address with no user, no
+ * password, no query and no fragment; https, or plain http to a host of this machine only. Its
+ * origin and path, with no slash at the end: each read adds a path to it.
+ */
+function recordBaseOf(value: string): string {
+  let url: URL | null;
+  try {
+    url = new URL(value);
+  } catch {
+    url = null;
+  }
+  if (
+    url === null ||
+    (url.protocol !== "https:" && url.protocol !== "http:") ||
+    url.username !== "" ||
+    url.password !== "" ||
+    url.search !== "" ||
+    url.hash !== ""
+  )
+    refuse(
+      "--record-base must be the http or https address the record is served at, with no query.",
+    );
+  if (url.protocol !== "https:" && !THIS_MACHINE.includes(url.hostname))
+    refuse(
+      "--record-base must be an https address; plain http is taken only for a record on this machine (localhost).",
+    );
+  return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+}
+
+/** What an act is built from: the act's own choices, and what the record must name. */
+export interface ActFromRecordInput {
+  /** `--record-base`, as given. */
+  recordBase: string;
+  agentId: bigint;
+  /** One of the form's eleven kinds. */
+  kind: string;
+  /** US dollars with two decimals, or the words `not stated`. */
+  amountUsd: string;
+  /** The bytes of what the act is about: the act signs their keccak256. */
+  content: Uint8Array;
+  /** The counterparty's own legal body, or null when the act names none. */
+  counterparty: Address | null;
+  /** The act names the record's Guardian Wallet, which then signs beside the agent. */
+  withGuardian: boolean;
+  /** The seconds from the act's issue to the time before which it is signed. */
+  signWithinSeconds: bigint;
+  /** The account the record must name as the agent's wallet: the Safe of `--state`. */
+  wallet: Address;
+  /** The node's chain id, which the statement must name. */
+  chainId: number;
+  /** The act's issue time, in unix seconds. */
+  nowSeconds: bigint;
+  /** Reads an address of the record: the global fetch, or a test app's requests. */
+  fetch: (url: string, init: RequestInit) => Promise<Response>;
+}
+
+/**
+ * The act's typed data, built from the agent's lookup at `<record-base>/legal-bodies/by-agent/<id>`
+ * with the form's own builder, and the address read. Every value that is not the act's own choice
+ * is the record's: the statement's chain, factory, legal name, filing number and legal body; the
+ * Charter block's record address, the digest of its grant as it stands, and its Guardian Wallet
+ * when asked for. Refused, with a sentence, unless the statement is for `chainId` and names
+ * `wallet` as the agent's wallet, and the Charter block reads `published`, shows the Agent Key
+ * `separate` at `wallet`, and publishes the form `novi.agent-act/1` at the address read. The
+ * statement's signature is not verified here: `act:check` does that against its attestor.
+ */
+export async function actFromRecord(i: ActFromRecordInput): Promise<{
+  typedData: AgentActTypedData;
+  record: string;
+}> {
+  const base = recordBaseOf(i.recordBase);
+  if (!(AGENT_ACT_KINDS as readonly string[]).includes(i.kind))
+    refuse(`--kind must be one of the form's kinds: ${AGENT_ACT_KINDS.join(", ")}.`);
+  if (!isAgentActAmount(i.amountUsd))
+    refuse(
+      `--amount must be US dollars with two decimals (150.00), or the words "${AGENT_ACT_AMOUNT_NOT_STATED}".`,
+    );
+  if (i.signWithinSeconds < 1n || i.signWithinSeconds > BigInt(AGENT_ACT_MAX_WINDOW_SECONDS))
+    refuse(`--sign-within must be 1 to ${AGENT_ACT_MAX_WINDOW_SECONDS} seconds.`);
+  const url = `${base}/legal-bodies/by-agent/${i.agentId}`;
+  const answer = await readLookup(i.fetch, url);
+
+  if (answer.legalBody !== true)
+    refuse(`The record names no legal body for agent ${i.agentId} at ${url}.`);
+  if (answer.statement === null)
+    refuse(
+      `The record could not read the chain just now: its answer at ${url} carries no statement. Try again.`,
+    );
+  const m = isObject(answer.statement) ? answer.statement.message : undefined;
+  if (!isObject(m)) refuse(`The record's answer at ${url} carries no statement to build from.`);
+  if (m.chainId !== String(i.chainId))
+    refuse(
+      `The record's statement is for chain id ${JSON.stringify(m.chainId)}, not this node's (${i.chainId}).`,
+    );
+  if (m.agentId !== i.agentId.toString())
+    refuse(`The record's statement at ${url} is about another agent.`);
+  const agentWallet = readAddress(m.agentWallet);
+  if (agentWallet === null || !sameAddress(agentWallet, i.wallet))
+    refuse(
+      `The record names ${agentWallet ?? "no address"} as the agent's wallet, not ${i.wallet}: write the wallet on the identity first, and wait for the legal body to read active.`,
+    );
+  const factory = readAddress(m.factory);
+  const legalBody = readAddress(m.legalBody);
+  const { legalName, filingNumber } = m;
+  if (
+    factory === null ||
+    legalBody === null ||
+    typeof legalName !== "string" ||
+    typeof filingNumber !== "string"
+  )
+    refuse(
+      `The record's statement at ${url} does not state a factory, a legal body, a legal name and a filing number.`,
+    );
+
+  const charter = answer.charter;
+  if (!isObject(charter) || charter.status !== "published")
+    refuse(
+      `The record's Charter block at ${url} does not read published: the act form exists only there.`,
+    );
+  const agentKey = charter.agentKey;
+  if (
+    !isObject(agentKey) ||
+    agentKey.state !== "separate" ||
+    !sameAddress(readAddress(agentKey.address), i.wallet)
+  )
+    refuse(`The record's Charter block does not show the Agent Key separate, at ${i.wallet}.`);
+  const actForm = charter.actForm;
+  if (!isObject(actForm) || actForm.status !== "published" || actForm.form !== AGENT_ACT_FORM)
+    refuse(`The record's Charter block does not publish the form ${AGENT_ACT_FORM}.`);
+  if (actForm.record !== url)
+    refuse(
+      `The record names its lookup at ${JSON.stringify(actForm.record)}, not at the address read (${url}): give --record-base as the record names it.`,
+    );
+  const grant: unknown = Array.isArray(charter.grants) ? charter.grants[0] : undefined;
+  const grantDigest =
+    isObject(grant) && typeof grant.digest === "string" && HASH_SPELLING.test(grant.digest)
+      ? (grant.digest as Hex)
+      : refuse("The record's Charter block shows no grant to make the act under.");
+  let guardianWallet: Address = zeroAddress;
+  if (i.withGuardian) {
+    const named = readAddress(charter.guardianWallet);
+    if (named === null || sameAddress(named, zeroAddress))
+      refuse("The record's Charter block names no Guardian Wallet.");
+    guardianWallet = named;
+  }
+
+  const typedData = buildAgentAct({
+    chainId: i.chainId,
+    factory,
+    legalName,
+    filingNumber,
+    agentId: i.agentId,
+    legalBody,
+    record: url,
+    grantDigest,
+    kind: i.kind as AgentActKind,
+    amountUsd: i.amountUsd,
+    counterpartyLegalBody: i.counterparty ?? zeroAddress,
+    contentHash: keccak256(i.content),
+    guardianWallet,
+    issuedAt: i.nowSeconds,
+    signBefore: i.nowSeconds + i.signWithinSeconds,
+  });
+  return { typedData, record: url };
+}
+
+/** The lookup's JSON answer at `url`, read as `act:check` reads it: no redirect followed, 30
+ *  seconds at most; anything but a 200 with a JSON object is refused. */
+async function readLookup(
+  fetchFn: ActFromRecordInput["fetch"],
+  url: string,
+): Promise<Record<string, unknown>> {
+  let res: Response;
+  try {
+    res = await fetchFn(url, {
+      headers: { accept: "application/json" },
+      redirect: "error",
+      signal: AbortSignal.timeout(RECORD_TIMEOUT_MS),
+    });
+  } catch (e) {
+    refuse(`The record could not be read: GET ${url} failed (${shortReason(e)}).`);
+  }
+  if (res.status !== 200)
+    refuse(`The record could not be read: GET ${url} answered ${res.status}.`);
+  let body: unknown;
+  try {
+    body = await res.json();
+  } catch {
+    refuse(`The record could not be read: GET ${url} answered no JSON.`);
+  }
+  if (!isObject(body)) refuse(`The record could not be read: GET ${url} answered no lookup.`);
+  return body;
+}
+
+/** The options of `build-act`, read from the command line. */
+interface BuildActOptions {
+  recordBase: string;
+  agentId: bigint;
+  kind: string;
+  amountUsd: string;
+  content: string;
+  out: string;
+  counterparty: Address | null;
+  withGuardian: boolean;
+  signWithinSeconds: bigint;
+}
+
+/**
+ * `build-act`. The Safe of `dir` is checked on the node (Safe's contracts, the proxy, its one
+ * owner); `--out` must not exist; then the act is built from the record (`actFromRecord`), issued
+ * at this machine's clock, and its typed data written to `--out`. Nothing is signed or sent.
+ */
+async function buildAct(node: Node, dir: string, o: BuildActOptions) {
+  const kept = readSafeRecord(dir);
+  if (kept === null) refuse(`${dir} holds no Safe: run create-safe with the same --state first.`);
+  await assertSafeContracts(node);
+  const safe = getAddress(kept.safe);
+  await assertTheSafe(node, safe, getAddress(kept.owner));
+  if (existsSync(o.out)) refuse(`${o.out} exists: give --out a file that does not exist yet.`);
+  let content: Uint8Array;
+  try {
+    content = readFileSync(o.content);
+  } catch {
+    refuse(`${o.content} cannot be read.`);
+  }
+  const { typedData, record } = await actFromRecord({
+    recordBase: o.recordBase,
+    agentId: o.agentId,
+    kind: o.kind,
+    amountUsd: o.amountUsd,
+    content,
+    counterparty: o.counterparty,
+    withGuardian: o.withGuardian,
+    signWithinSeconds: o.signWithinSeconds,
+    wallet: safe,
+    chainId: node.chainId,
+    nowSeconds: BigInt(Math.floor(Date.now() / 1_000)),
+    fetch: (url, init) => fetch(url, init),
+  });
+  writeFileSync(o.out, `${JSON.stringify(typedData, null, 2)}\n`, { flag: "wx" });
+  const a = typedData.message;
+  return {
+    safe,
+    record,
+    agentId: a.agentId,
+    legalBody: a.legalBody,
+    grantDigest: a.grantDigest,
+    kind: a.kind,
+    amountUsd: a.amountUsd,
+    counterpartyLegalBody: a.counterpartyLegalBody,
+    guardianWallet: a.guardianWallet,
+    contentHash: a.contentHash,
+    issuedAt: a.issuedAt,
+    signBefore: a.signBefore,
+    digest: agentActDigest(typedData),
+    out: o.out,
   };
 }
 
@@ -954,6 +1262,8 @@ async function rehearse(node: Node, stateRoot: string) {
 // ── Small readers ─────────────────────────────────────────────────────────────────────────────
 
 const ADDRESS_SPELLING = /^0x[0-9a-fA-F]{40}$/;
+/** 32 bytes of hex, in any letter case. */
+const HASH_SPELLING = /^0x[0-9a-fA-F]{64}$/;
 /** A uint256 in canonical decimal: digits only, no leading zero but "0" itself. */
 const CANONICAL_DECIMAL = /^(?:0|[1-9][0-9]{0,77})$/;
 const UINT256_MAX = 2n ** 256n - 1n;
@@ -1028,7 +1338,7 @@ function shortReason(e: unknown): string {
 
 // ── The command ───────────────────────────────────────────────────────────────────────────────
 
-const COMMANDS = ["create-safe", "sign-message", "sign-act", "rehearse"] as const;
+const COMMANDS = ["create-safe", "sign-message", "build-act", "sign-act", "rehearse"] as const;
 type CommandName = (typeof COMMANDS)[number];
 
 const OPTIONS = {
@@ -1036,14 +1346,30 @@ const OPTIONS = {
   state: { type: "string" },
   file: { type: "string" },
   out: { type: "string" },
+  "record-base": { type: "string" },
+  agent: { type: "string" },
+  kind: { type: "string" },
+  amount: { type: "string" },
+  content: { type: "string" },
+  counterparty: { type: "string" },
+  "with-guardian": { type: "boolean" },
+  "sign-within": { type: "string" },
 } as const;
 
-/** The flags each command takes beside --rpc and --state. */
-const FLAGS_OF: Record<CommandName, readonly ("file" | "out")[]> = {
-  "create-safe": [],
-  "sign-message": ["file"],
-  "sign-act": ["file", "out"],
-  rehearse: [],
+/** The flags a command may take beside --rpc and --state. */
+type Flag = Exclude<keyof typeof OPTIONS, "rpc" | "state">;
+const FLAGS = Object.keys(OPTIONS).filter((f) => f !== "rpc" && f !== "state") as Flag[];
+
+/** The flags each command needs, and the ones it may take. */
+const FLAGS_OF: Record<CommandName, { needs: readonly Flag[]; may: readonly Flag[] }> = {
+  "create-safe": { needs: [], may: [] },
+  "sign-message": { needs: ["file"], may: [] },
+  "build-act": {
+    needs: ["record-base", "agent", "kind", "amount", "content", "out"],
+    may: ["counterparty", "with-guardian", "sign-within"],
+  },
+  "sign-act": { needs: ["file", "out"], may: [] },
+  rehearse: { needs: [], may: [] },
 };
 
 function print(value: unknown): void {
@@ -1061,16 +1387,52 @@ function readCommandLine(argv: string[]) {
   }
 }
 
+/** The flags of `build-act`, read before the node is asked anything: the agent's number in
+ *  canonical decimal, a counterparty that is an address other than zero, the seconds to sign
+ *  within in canonical decimal. The kind, the amount and the base are read by `actFromRecord`. */
+function readBuildActOptions(
+  values: ReturnType<typeof readCommandLine>["values"],
+): BuildActOptions {
+  const agentId = readUint(values.agent);
+  if (agentId === null) refuse("--agent must be the agent's number, in decimal.");
+  let counterparty: Address | null = null;
+  if (values.counterparty !== undefined) {
+    counterparty = readAddress(values.counterparty);
+    if (counterparty === null || sameAddress(counterparty, zeroAddress))
+      refuse(
+        "--counterparty must be the address of the counterparty's own legal body; leave it out when the act names none.",
+      );
+  }
+  const signWithin =
+    values["sign-within"] === undefined
+      ? DEFAULT_SIGN_WITHIN_SECONDS
+      : readUint(values["sign-within"]);
+  if (signWithin === null) refuse("--sign-within must be a number of seconds, in decimal.");
+  return {
+    recordBase: values["record-base"] as string,
+    agentId,
+    kind: values.kind as string,
+    amountUsd: values.amount as string,
+    content: resolve(values.content as string),
+    out: resolve(values.out as string),
+    counterparty,
+    withGuardian: values["with-guardian"] === true,
+    signWithinSeconds: signWithin,
+  };
+}
+
 async function main(argv: string[]): Promise<number> {
   const { values, positionals } = readCommandLine(argv);
   const command = positionals[0] as CommandName | undefined;
   if (positionals.length !== 1 || command === undefined || !COMMANDS.includes(command))
     refuse(`Name one command.\n${USAGE}`);
-  for (const flag of ["file", "out"] as const) {
-    const wanted = FLAGS_OF[command].includes(flag);
-    if (wanted && values[flag] === undefined) refuse(`${command} needs --${flag}.\n${USAGE}`);
-    if (!wanted && values[flag] !== undefined) refuse(`${command} takes no --${flag}.\n${USAGE}`);
-  }
+  const { needs, may } = FLAGS_OF[command];
+  for (const flag of needs)
+    if (values[flag] === undefined) refuse(`${command} needs --${flag}.\n${USAGE}`);
+  for (const flag of FLAGS)
+    if (!needs.includes(flag) && !may.includes(flag) && values[flag] !== undefined)
+      refuse(`${command} takes no --${flag}.\n${USAGE}`);
+  const buildOptions = command === "build-act" ? readBuildActOptions(values) : null;
   const rpc = values.rpc ?? refuse(`Give the node with --rpc.\n${USAGE}`);
   let protocol = "";
   try {
@@ -1101,6 +1463,9 @@ async function main(argv: string[]): Promise<number> {
     case "sign-message":
       print(await signMessage(node, state, values.file as string));
       return EXIT.done;
+    case "build-act":
+      print(await buildAct(node, state, buildOptions as BuildActOptions));
+      return EXIT.done;
     case "sign-act":
       print(await signAct(node, state, values.file as string, resolve(values.out as string)));
       return EXIT.done;
@@ -1110,11 +1475,15 @@ async function main(argv: string[]): Promise<number> {
   }
 }
 
-main(process.argv.slice(2)).then(
-  (code) => process.exit(code),
-  (e: unknown) => {
-    const sentence = e instanceof Refusal ? e.message : `failed: ${shortReason(e)}`;
-    process.stderr.write(`contract-wallet-act: ${sentence}\n`);
-    process.exit(EXIT.refused);
-  },
-);
+// Run as a command only: a test imports `actFromRecord` and `Refusal` without running anything.
+const isEntryPoint =
+  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isEntryPoint)
+  main(process.argv.slice(2)).then(
+    (code) => process.exit(code),
+    (e: unknown) => {
+      const sentence = e instanceof Refusal ? e.message : `failed: ${shortReason(e)}`;
+      process.stderr.write(`contract-wallet-act: ${sentence}\n`);
+      process.exit(EXIT.refused);
+    },
+  );

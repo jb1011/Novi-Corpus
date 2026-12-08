@@ -18,10 +18,13 @@
  * the record's base, every request from a client of its own, and the node of `--rpc` is the anvil
  * node, read by the reader the script wires (`agentActNodeReader`). Every question put to that
  * reader is kept with its answer, so a case pins whether the node was asked and what it said.
+ * The builder of `scripts/contract-wallet-act.mts build-act` (`actFromRecord`) reads the same app
+ * the same way, with this file's contract account in the place of the Safe and this chain's id in
+ * the place of Arc testnet's.
  *
  * One chain, one deployment and one linked legal body for the file. Each case mines a block
  * first, since the adapter believes no head more than 120 seconds old. The last case changes the
- * wallet's answer, then changes it back.
+ * wallet's answer, then changes it back: it stays last.
  *
  * The platform's keys, the identity's owner and the Guardian are derived from anvil's published
  * test mnemonic; the wallet's signer and the other key are made in this file. Every name and
@@ -51,6 +54,11 @@ import {
 } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  type ActFromRecordInput,
+  Refusal,
+  actFromRecord,
+} from "../../scripts/contract-wallet-act.mjs";
 import { iIdentityRegistryAbi, mockIdentityRegistryAbi } from "../../src/abis/generated";
 import { ArcAdapter } from "../../src/adapters/arc/arcAdapter";
 import { LegalBodyChain } from "../../src/adapters/arc/legalBodyChain";
@@ -471,6 +479,14 @@ async function lookup(): Promise<{ status: number; body: Json }> {
   return { status: res.status, body: await res.json() };
 }
 
+/** One read of the record, as a counterparty's client sends it: to the app, from a client of its
+ *  own. */
+async function recordFetch(url: string, init: RequestInit): Promise<Response> {
+  const headers = new Headers(init.headers);
+  headers.set("x-forwarded-for", nextClient());
+  return d.app.request(url, { ...init, headers });
+}
+
 /** The wire form of the act `typedData` with `agentKey` as the Agent Key's signature, as the
  *  file a counterparty is handed. */
 function actText(typedData: AgentActTypedData, agentKey: Hex): string {
@@ -520,11 +536,7 @@ async function actCheck(text: string, o: { rpc?: boolean } = {}): Promise<Ran> {
     [CONTENT_FILE]: CONTENT,
   };
   ran.code = await runActCheck(args, {
-    fetch: async (url, init) => {
-      const headers = new Headers(init.headers);
-      headers.set("x-forwarded-for", nextClient());
-      return d.app.request(url, { ...init, headers });
-    },
+    fetch: recordFetch,
     nowMs: Date.now,
     out: (line) => ran.out.push(line),
     err: (line) => ran.err.push(line),
@@ -556,6 +568,26 @@ const notTold = (...sentences: string[]) => [
   "What this check does not tell:",
   ...sentences.map((sentence) => `- ${sentence}`),
 ];
+
+/** What `build-act` is given for this file's act: the act's own choices, as the setup makes
+ *  them, the contract account as the wallet the record must name, and the act's issue time. */
+function buildActInput(o: Partial<ActFromRecordInput> = {}): ActFromRecordInput {
+  return {
+    recordBase: RECORD_BASE,
+    agentId,
+    kind: ACT_KIND,
+    amountUsd: ACT_AMOUNT,
+    content: CONTENT,
+    counterparty: null,
+    withGuardian: false,
+    signWithinSeconds: 3_600n,
+    wallet,
+    chainId: anvilChain.id,
+    nowSeconds: BigInt(act.typedData.message.issuedAt),
+    fetch: recordFetch,
+    ...o,
+  };
+}
 
 // ── The setup ─────────────────────────────────────────────────────────────────────────────────
 
@@ -791,6 +823,14 @@ describe("a contract account as the Agent Key signs an act, on a local chain", (
     ]);
   });
 
+  test("an account with code and no isValidSignature: the node reader reads a refusal", async () => {
+    // The identity registry holds code and has no isValidSignature and no fallback, so the call
+    // reverts at the node: the reader reads it as the account's refusal, never as an error.
+    const read = await nodeReader().erc1271(stack.registry, act.digest, act.signature);
+    const at = await head();
+    expect(read).toEqual({ chainId: anvilChain.id, block: at, hasCode: true, accepted: false });
+  });
+
   test("a signature wrapped under ERC-6492 is refused before the node is asked", async () => {
     const wrapped = serializeErc6492Signature({
       address: WRAPPER_FACTORY,
@@ -808,6 +848,38 @@ describe("a contract account as the Agent Key signs an act, on a local chain", (
     ]);
     // `--rpc` was given, and the node was never asked.
     expect(ran.node).toEqual([]);
+  });
+
+  test("the script's build-act makes, from the record alone, the act this file makes, and it passes the check", async () => {
+    const built = await actFromRecord(buildActInput());
+
+    // The very typed data this file built from the statement's answer, and the record read.
+    expect(built).toEqual({ typedData: act.typedData, record: `${STATEMENT_BASE}${agentId}` });
+    // Written to a file and read back as sign-act reads it, then hashed as EIP-712 hashes it.
+    const fromFile = JSON.parse(JSON.stringify(built.typedData));
+    const digest = hashTypedData(fromFile);
+    expect(digest).toBe(act.digest);
+
+    const ran = await actCheck(actText(fromFile, await signer.sign({ hash: digest })));
+    expect(ran.err).toEqual([]);
+    expect(ran.code).toBe(0);
+    expect(ran.out[3]).toBe("Result: PASSES");
+  });
+
+  test("build-act refuses a record that names another wallet, or another chain, than the one given", async () => {
+    // The record names the contract account as the agent's wallet, not the other key.
+    const otherWallet = actFromRecord(buildActInput({ wallet: otherKey.address }));
+    await expect(otherWallet).rejects.toBeInstanceOf(Refusal);
+    await expect(otherWallet).rejects.toThrow(
+      `The record names ${wallet} as the agent's wallet, not ${otherKey.address}: write the wallet on the identity first, and wait for the legal body to read active.`,
+    );
+    // The statement is for this chain, not Arc testnet's: the script's guard holds the node to
+    // 5042002, so a record of any other chain is refused.
+    const otherChain = actFromRecord(buildActInput({ chainId: 5042002 }));
+    await expect(otherChain).rejects.toBeInstanceOf(Refusal);
+    await expect(otherChain).rejects.toThrow(
+      `The record's statement is for chain id "${anvilChain.id}", not this node's (5042002).`,
+    );
   });
 
   test("the wallet's answer changes after the act was signed: the same act is refused, agent_signature_not_valid", async () => {

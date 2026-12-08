@@ -488,11 +488,15 @@ Whoever holds the file controls the Safe. This is a testnet Safe that holds no m
 
 **1. The rehearsal, before the live run.** On a local fork of Arc testnet, with a fresh key funded by the fork itself.
 It creates a Safe, sets it as a new identity's wallet, signs a wallet message and one act as the Safe, and checks both
-through the same reader `act:check --rpc` uses:
+through the same reader `act:check --rpc` uses. Paste the four lines as they are: the fork runs in the background on
+port 8558 (no chain test uses it), the second line waits until it answers, and the last stops it (`$!` is the fork's
+process, whatever other jobs the shell has):
 
 ```bash
-anvil --fork-url https://rpc.testnet.arc.io --port 8556 --silent
-npx tsx scripts/contract-wallet-act.mts rehearse --rpc http://127.0.0.1:8556
+anvil --fork-url https://rpc.testnet.arc.io --port 8558 --silent &
+until cast chain-id --rpc-url http://127.0.0.1:8558 >/dev/null 2>&1; do sleep 1; done
+npx tsx scripts/contract-wallet-act.mts rehearse --rpc http://127.0.0.1:8558
+kill $!
 ```
 
 It takes a few seconds and ends with one JSON object and exit 0. What must read: `"ok": true`, `"chainId": 5042002`;
@@ -500,7 +504,8 @@ It takes a few seconds and ends with one JSON object and exit 0. What must read:
 signature of the digest is not what the Safe accepts: it signs the Safe's message over the digest); `act.reader`
 with `"hasCode": true, "accepted": true`; and `walletMessage.registryWallet` equal to `safe`. A node that is not an
 anvil fork is refused, and the rehearsal works in its own folder under `<state>`, never touching the live
-`owner.key`. Stop the fork afterwards.
+`owner.key`. The rehearsal does not use `build-act`: no legal body exists on the fork, so its act names placeholders
+and only the Safe's signature is under test there.
 
 **2. The live run.** It needs a deployment whose Charter block reads `published` (the act form exists only there), a
 person with World ID and a browser, and an RPC for Arc testnet. Keep the same `--state` for all steps.
@@ -517,9 +522,11 @@ person with World ID and a browser, and an RPC for Arc testnet. Keep the same `-
    prints `"state": "created"` with the Safe's address and the creation's transaction (a run after that prints
    `"state": "found"`). Keep the address.
 2. In the website, on the deployment, create a legal body as usual. At the step "Your agent's wallet", choose "My
-   agent has a wallet with a provider" and give the Safe's address. The page shows a message to copy and its time.
-   Save the copy to a file, `wallet-message.json`, in the state folder.
-3. The message lives about 270 seconds, and the page wants part of that left to send. Run, at once:
+   agent has a wallet with a provider", give the Safe's address and press "Prepare the message". The page then shows
+   the message to copy and how many seconds it stays valid. Save the copy to a file, `wallet-message.json`, in the
+   state folder.
+3. The message lives about 270 seconds, and the page offers the send only while at least 30 seconds are left: under
+   that, it reads the message as expired. Run, at once:
 
    ```bash
    npx tsx scripts/contract-wallet-act.mts sign-message --rpc https://rpc.testnet.arc.io --file <state>/wallet-message.json
@@ -527,41 +534,55 @@ person with World ID and a browser, and an RPC for Arc testnet. Keep the same `-
 
    It refuses any file that is not the page's message as copied, a message that does not name this Safe, and a
    deadline that has passed. It asks the Safe itself and simulates the registry's `setAgentWallet` before it prints,
-   so a `signature` is printed only if both accept. Paste that `signature` in the page's field inside the time the
-   page shows. If the time runs out, ask the page for a new message and run the command again. The page checks the
-   signature against the Safe once more before it sends.
+   so a `signature` is printed only if both accept, with the `registry` it was made for. Paste that `signature` in
+   the page's field "The signature" and press "Write the wallet on the identity" while at least 30 seconds are left.
+   If the time runs out, press "Prepare the message" again, save the new copy over `wallet-message.json`, and run the
+   command again. The page checks the signature against the Safe once more before it sends.
 4. Finish the legal body as usual. When it is active, read `GET /legal-bodies/by-agent/<agentId>` on the
    deployment: the statement must name the Safe as `agentWallet` with `agentWalletIsContract` true, and the `charter`
    block must read `published`.
-5. Make the act's typed data and save it to a file, `act-typed-data.json`. No command builds it. It is made from that
-   live record, whose statement names the Safe as its agent's wallet, by the steps of the public page
-   `identity/agent-act.md` ("How an agent makes one"), taking the typed data from them and stopping before the signing.
-   Then:
+5. Write what the act is about to a file, for example one line in `<state>/act-content.txt` ("purchase order 1: two
+   hours of compute"). Then build the act from the live record, and sign it as the Safe:
 
    ```bash
+   npx tsx scripts/contract-wallet-act.mts build-act --rpc https://rpc.testnet.arc.io \
+     --record-base <the deployment's API address> --agent <agentId> --kind buy --amount 150.00 \
+     --content <state>/act-content.txt --out <state>/act-typed-data.json
    npx tsx scripts/contract-wallet-act.mts sign-act --rpc https://rpc.testnet.arc.io \
      --file <state>/act-typed-data.json --out <state>/act.json
    ```
 
-   The file is the act's `typedData` alone (not the wire form). The script refuses a chain, a form or a primary type
-   that is not the act's, and an `--out` that already exists. It signs as the Safe, asks the Safe, and writes the wire
-   form to `act.json` with `guardianWallet: null`. An act that names a Guardian Wallet still needs the Guardian's
-   signature beside it.
-6. Check the act, with the node, from `back/backend`:
+   `build-act` reads `<record-base>/legal-bodies/by-agent/<agentId>` (https; plain http only for localhost, as
+   `act:check` takes it) and refuses unless the statement is for Arc testnet and names this Safe as the agent's wallet,
+   and the Charter block reads `published`, shows the Agent Key `separate` at the Safe, and names its lookup at the
+   very address read: give `--record-base` exactly as step 6 gives it. Every other value comes from that record (the
+   chain and the factory, the legal name, the filing number, the agent and the legal body, the record's address, the
+   grant's digest). Only the act's own choices are given: a kind and an amount the grant lets the agent make alone
+   (`buy` and `150.00` here; step 6's line "What the grant says" reads it), and the content's file, whose keccak256
+   the act carries. The act is issued at this machine's clock and is to be signed within the hour
+   (`--sign-within <seconds>`, at most 259200). `--counterparty <address>` names a counterparty's own legal body, and
+   `--with-guardian` names the record's Guardian Wallet, whose signature must then sit beside the agent's. It prints
+   the act's digest and writes its typed data, never over a file that exists; nothing is signed or sent.
+
+   `sign-act` takes the act's `typedData` alone (not the wire form), as `build-act` writes it. It refuses a chain, a
+   form or a primary type that is not the act's, and an `--out` that already exists. It signs as the Safe, asks the
+   Safe, and writes the wire form to `act.json` with `guardianWallet: null`. An act that names a Guardian Wallet still
+   needs the Guardian's signature beside it.
+6. Check the act, with the node and the content, from `back/backend`:
 
    ```bash
    npm run act:check -- --act <state>/act.json --record-base <the deployment's API address> \
-     --attestor <attestor address> --rpc https://rpc.testnet.arc.io
+     --attestor <attestor address> --rpc https://rpc.testnet.arc.io --content <state>/act-content.txt
    ```
 
    The line that must be printed is `Result: PASSES`, with `Signed by: the Agent Key, an account that holds code,
    which accepted the signature under ERC-1271 at block N.` and exit 0. `Result: CANNOT TELL` with `node_needed` means
    `--rpc` was missing; `FAILS (agent_signature_not_valid)` means the Safe refused.
 
-**What to keep as the record.** The agent id; the Safe's address; the transaction of `setAgentWallet` (find it on the
-explorer, in the identity registry's transactions for this agent id); the Safe's creation
-transaction and block; and the check's whole output with its date. Do not keep `owner.key`; leave it in the state
-folder.
+**What to keep as the record.** The agent id; the Safe's address; the transaction of `setAgentWallet` (on the
+explorer, the last transaction of the wallet that owns the identity, to the identity registry); the Safe's creation
+transaction and block; `act.json` and the content's file; and the check's whole output with its date. `owner.key` is
+not part of the record: it stays in the state folder.
 
 **What the run does not prove.** Only a Safe 1.4.1 with the compatibility fallback handler. A provider's own wallet may
 encode its signatures another way, or wrap them (a signature wrapped under ERC-6492 is refused as
