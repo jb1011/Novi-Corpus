@@ -177,10 +177,11 @@ describe("the scope", () => {
 });
 
 describe("the address typed for a filing, read against where the Guardian lives", () => {
-  /** Declarations as a row spells them: a state for the United States, no region elsewhere. */
-  const TEXAS = { country: "USA", region: "TX" };
-  const UNITED_KINGDOM = { country: "GBR", region: null };
-  /** An address as a party row holds it, frozen: the reading changes nothing it is given. */
+  /** Declarations as a row spells them: a state for the United States, no region elsewhere.
+   *  Frozen, as every address below: the reading changes nothing it is given. */
+  const TEXAS = Object.freeze({ country: "USA", region: "TX" });
+  const UNITED_KINGDOM = Object.freeze({ country: "GBR", region: null });
+  /** An address as a party row holds it, frozen. */
   const typed = (country: string, region: string | null = null) =>
     Object.freeze({ country, region });
 
@@ -189,7 +190,9 @@ describe("the address typed for a filing, read against where the Guardian lives"
     expect(new Set(US_STATE_CODE_BY_NAME.values())).toEqual(US_STATE_CODES);
     const dc = [...US_STATE_CODE_BY_NAME].filter(([, code]) => code === "DC").map(([n]) => n);
     expect(dc.sort()).toEqual(["District of Columbia", "Washington DC"]);
-    // Every name and every code reads its own code: no two names collide once read.
+    // Every name is plain A to Z and spaces, and every name and every code reads its own code: no
+    // two names collide once read.
+    for (const name of US_STATE_CODE_BY_NAME.keys()) expect(name).toMatch(/^[A-Za-z ]+$/);
     for (const [name, code] of US_STATE_CODE_BY_NAME) expect(readUsState(name), name).toBe(code);
     for (const code of US_STATE_CODES) expect(readUsState(code), code).toBe(code);
   });
@@ -206,6 +209,45 @@ describe("the address typed for a filing, read against where the Guardian lives"
     for (const region of ["PR", "Puerto Rico", "", "  ", "Tex"])
       expect(readUsState(region), JSON.stringify(region)).toBeUndefined();
     expect(readUsState(null)).toBeUndefined();
+  });
+
+  test("readUsState decomposes the text first: a full-width form reads as its plain letter, a mark or a modifier letter is dropped", () => {
+    // "Ｔｘ", full-width.
+    expect(readUsState("Ｔｘ")).toBe("TX");
+    // "Hawaiʻi" with the okina (U+02BB, a modifier letter), and with a left quote (U+2018).
+    expect(readUsState("Hawaiʻi")).toBe("HI");
+    expect(readUsState("Hawai‘i")).toBe("HI");
+    // As built: a digit is not a letter, so it is dropped like a dot, and "T1X" reads TX.
+    expect(readUsState("T1X")).toBe("TX");
+  });
+
+  test("readUsState reads nothing when a letter outside A to Z is left: no spelling reads as a state it does not spell out", () => {
+    // "ＮＣ TX", full-width NC: decomposed, it is "NC TX", which is no state.
+    expect(readUsState("ＮＣ TX")).toBeUndefined();
+    // A Cyrillic letter beside TX ("Ж TX").
+    expect(readUsState("Ж TX")).toBeUndefined();
+    // "TéX", precomposed and decomposed: its accent dropped, it is "TEX", which is no state.
+    expect(readUsState("TéX")).toBeUndefined();
+    expect(readUsState("TéX")).toBeUndefined();
+    // Read against a declaration, each is not served.
+    for (const region of ["ＮＣ TX", "Ж TX", "TéX"])
+      expect(readPartyAddress(TEXAS, typed("USA", region)), region).toEqual({
+        reading: "not_served",
+        state: null,
+      });
+  });
+
+  test("as built: a country in lower case is no country the scope reads, so the address is not served", () => {
+    // The intake upper-cases the country before any row is written; this pins what the reading
+    // gives one that was not.
+    expect(readPartyAddress(TEXAS, typed("usa", "TX"))).toEqual({
+      reading: "not_served",
+      state: null,
+    });
+    expect(readPartyAddress(UNITED_KINGDOM, typed("gbr"))).toEqual({
+      reading: "not_served",
+      state: null,
+    });
   });
 
   test("declared Texas: Texas is same; California and the United Kingdom differ; North Carolina, Spain, PR and an unread state are not served", () => {

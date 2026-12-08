@@ -166,12 +166,32 @@ export const US_STATE_CODE_BY_NAME: ReadonlyMap<string, string> = new Map([
   ["Wyoming", "WY"],
 ]);
 
-/** The letters A to Z of a typed text, upper case: everything else dropped. */
-const lettersOf = (text: string): string => text.replace(/[^A-Za-z]/g, "").toUpperCase();
+/**
+ * The letters of a typed text, upper case, or undefined when the text holds a letter that is not
+ * A to Z. The text is first taken apart (Unicode NFKD): a full-width or other look-alike form of a
+ * letter becomes the plain letter ("Ｔｘ" is "Tx"), and an accent comes apart from its letter. Then
+ * accents and other marks, modifier letters (the okina in "Hawaiʻi"), and everything that is not
+ * a letter (spaces, dots, digits) are dropped. If a letter other than A to Z is left (a Cyrillic or
+ * Greek letter, a dotless i), the text reads nothing: such a letter is never dropped, so no
+ * spelling reads as a state it does not spell out. Upper-cased last, once only A to Z is left, so
+ * no case mapping can make a letter.
+ */
+const lettersOf = (text: string): string | undefined => {
+  // Marks are not letters, so `\P{L}` drops them with the spaces, dots and digits.
+  const letters = text.normalize("NFKD").replace(/[\P{L}\p{Lm}]/gu, "");
+  return /^[A-Za-z]*$/.test(letters) ? letters.toUpperCase() : undefined;
+};
 
-/** `US_STATE_CODE_BY_NAME` keyed by each name's letters, the form `readUsState` reads in. */
+/** `US_STATE_CODE_BY_NAME` keyed by each name's letters, the form `readUsState` reads in. Every
+ *  name is plain A to Z and spaces, so each reads; one that did not would stop the module loading
+ *  rather than leave a state unread. */
 const US_STATE_CODE_BY_LETTERS: ReadonlyMap<string, string> = new Map(
-  [...US_STATE_CODE_BY_NAME].map(([name, code]) => [lettersOf(name), code]),
+  [...US_STATE_CODE_BY_NAME].map(([name, code]): [string, string] => {
+    const letters = lettersOf(name);
+    if (letters === undefined)
+      throw new Error("US_STATE_CODE_BY_NAME holds a name that reads nothing");
+    return [letters, code];
+  }),
 );
 
 /** The 249 assigned ISO 3166-1 alpha-3 codes, upper case: the table the identity record reads. */
@@ -444,13 +464,16 @@ export function residenceDiffersFromDocument(
 /** The state of a United States address as it was typed for a filing, read as a code of
  *  US_STATE_CODES: two letters, or the state's name in full. Undefined when it cannot be read.
  *
- *  Read from the typed text with everything but the letters A to Z dropped and upper-cased: "tx",
- *  "T.X." and "Texas" read `TX`, "N.C." and "North Carolina" read `NC`. Anything else is not read:
- *  a territory's code or name, a blank, a word not in `US_STATE_CODE_BY_NAME`. The text typed is
- *  never changed: the filing carries it as it was typed. */
+ *  Read from the typed text's letters (`lettersOf`): taken apart first, so a full-width letter is
+ *  its plain letter; marks, modifier letters and everything that is not a letter dropped; then
+ *  upper-cased. "tx", "T.X." and "Texas" read `TX`, "N.C." and "North Carolina" read `NC`,
+ *  "Hawaiʻi" reads `HI`. Anything else is not read: a territory's code or name, a blank, a word not
+ *  in `US_STATE_CODE_BY_NAME`, and any text left with a letter other than A to Z. The text typed
+ *  is never changed: the filing carries it as it was typed. */
 export function readUsState(region: string | null): string | undefined {
   if (region === null) return undefined;
   const letters = lettersOf(region);
+  if (letters === undefined) return undefined;
   return US_STATE_CODES.has(letters) ? letters : US_STATE_CODE_BY_LETTERS.get(letters);
 }
 
