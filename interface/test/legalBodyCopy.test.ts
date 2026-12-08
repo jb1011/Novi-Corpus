@@ -848,6 +848,22 @@ describe("an order cancelled from the link in the notice to the Guardian's recor
   });
 });
 
+describe("the access list's two lines", () => {
+  const A = LEGAL_BODY_COPY.access;
+
+  test("the access group's two sentences are the ones of the plan, word for word", () => {
+    expect(A).toEqual({
+      notListed:
+        "This beta is by invitation, and this account's wallet is not on the list. To ask for access, write to support@novicorpus.com.",
+      byInvitation: "This beta is by invitation: sign in with the wallet you gave us for the list.",
+    });
+  });
+
+  test("both are in the walk, so the claims ceiling and the no-em-dash rule cover them", () => {
+    for (const s of [A.notListed, A.byInvitation]) expect(ALL).toContain(s);
+  });
+});
+
 describe("fillCopy", () => {
   test("fills every named value", () => {
     expect(fillCopy("Identity {agentId} of {who}", { agentId: "42", who: "you" })).toBe(

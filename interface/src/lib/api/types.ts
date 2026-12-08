@@ -639,6 +639,14 @@ export type ApiErrorBody = {
   };
 };
 
+/** `GET /world-id/me`'s `access` block. Absent on a backend from before the access list. */
+export interface AccountAccessView {
+  /** The deployment's access list is on: only an account on it starts anything. */
+  required: boolean;
+  /** This account is on the list. True wherever `required` is false. */
+  listed: boolean;
+}
+
 /** World ID guardian verification (proof-of-personhood for the legally required human). */
 export type WorldIdMe = {
   verified: boolean;
@@ -654,6 +662,8 @@ export type WorldIdMe = {
   /** True when a live document-backed attestation is on file. */
   formationReady?: boolean;
   attestation?: { minAge: number; credential?: string | null; verifiedAt: number };
+  /** Whether this account may start anything where the deployment's access list is on. */
+  access?: AccountAccessView;
   /** Whether the legal-body doors' real-human check accepts this guardian, by that check's own
    *  rule. Absent where this deployment mounts no legal-body door. */
   realHuman?: boolean;

@@ -1,5 +1,6 @@
 import {
   ApiError,
+  type AccountAccessView,
   type GuardianIdentityView,
   type Hex,
   type LegalBodyConfig,
@@ -108,6 +109,26 @@ export function identityBlocksGate(identity: GuardianIdentityView | null | undef
   return identity?.required === true && identity.state !== "verified";
 }
 
+/** The list is on and this account is not on it. No block, or a block that says otherwise: false. */
+export function accessBlocks(access: AccountAccessView | null | undefined): boolean {
+  return access?.required === true && access.listed === false;
+}
+
+/**
+ * The one line above the flow and the agent pages: `notListed` for a blocked account; `byInvitation`
+ * before sign-in where the deployment's list is on; otherwise none. Signed in, the account's own
+ * `/world-id/me` decides, so a `/me` not read yet, or read without the block, says nothing.
+ */
+export function accessBannerLines(p: {
+  configRequired: boolean;
+  signedIn: boolean;
+  access: AccountAccessView | null | undefined;
+}): string[] {
+  const A = LEGAL_BODY_COPY.access;
+  if (!p.signedIn) return p.configRequired ? [A.byInvitation] : [];
+  return accessBlocks(p.access) ? [A.notListed] : [];
+}
+
 export function legalBodyGate(p: {
   signIn: SignInStepState;
   human: WorldIdGateState;
@@ -139,11 +160,15 @@ export type HumanStepView = {
 /**
  * The human gate's screen under this product's rule (`requireRealHuman`, `forceRequired`): a
  * record the real-human check refuses offers Verify and never Continue; a deployment without World
- * ID says so and offers no button at all.
+ * ID says so and offers no button at all. An account the access list blocks is offered no
+ * verification (the server refuses it, and the line above the flow says why): where it would be
+ * asked to verify, the step shows nothing to do. Every other state is as it is, so a removed person
+ * whose World ID is on record goes on to what they made.
  */
 export function humanStepView(
   state: WorldIdGateState,
   identity?: GuardianIdentityView | null,
+  access?: AccountAccessView | null,
 ): HumanStepView {
   const guardianIdentity = identity?.required === true ? identity.state : null;
   const identityOpen = guardianIdentity === null || guardianIdentity === "verified";
@@ -165,8 +190,10 @@ export function humanStepView(
     case "error":
       return { ...none, line: "unreadable", retry: true };
     case "verify":
+      if (accessBlocks(access)) return { ...none, line: null };
       return { ...none, line: null, points: true, verify: true };
     case "not_accepted":
+      if (accessBlocks(access)) return { ...none, line: null };
       return { ...none, line: "record", points: true, verify: true };
     case "accepted":
       return { ...none, title: "accepted", line: "record", continue: identityOpen };

@@ -14,9 +14,16 @@ vi.mock("@/components/onboarding/AuthProvider", () => ({
 
 import { useLegalBodyConfig } from "@/lib/api/legalBodyHooks";
 import { apiKeys } from "@/lib/api/keys";
-import { ApiError, type LegalBodyConfig, type PublicConfig } from "@/lib/api/types";
+import {
+  ApiError,
+  type AccountAccessView,
+  type LegalBodyConfig,
+  type PublicConfig,
+} from "@/lib/api/types";
 import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
 import {
+  accessBannerLines,
+  accessBlocks,
   anySignInRequired,
   bannerLines,
   humanErrorSentence,
@@ -200,6 +207,45 @@ describe("legalBodyGate", () => {
   });
 });
 
+describe("the access list", () => {
+  const A = LEGAL_BODY_COPY.access;
+  const BLOCKED: AccountAccessView = { required: true, listed: false };
+  const LISTED: AccountAccessView = { required: true, listed: true };
+  const NOT_REQUIRED: AccountAccessView = { required: false, listed: true };
+
+  test("accessBlocks is true only for { required: true, listed: false }", () => {
+    expect(accessBlocks(BLOCKED)).toBe(true);
+    expect(accessBlocks(undefined)).toBe(false);
+    expect(accessBlocks(null)).toBe(false);
+    expect(accessBlocks(NOT_REQUIRED)).toBe(false);
+    expect(accessBlocks({ required: false, listed: false })).toBe(false);
+    expect(accessBlocks(LISTED)).toBe(false);
+  });
+
+  test("accessBannerLines: notListed for a blocked account, signed in", () => {
+    for (const configRequired of [true, false])
+      expect(accessBannerLines({ configRequired, signedIn: true, access: BLOCKED })).toEqual([
+        A.notListed,
+      ]);
+  });
+
+  test("accessBannerLines: byInvitation before sign-in where configRequired", () => {
+    expect(accessBannerLines({ configRequired: true, signedIn: false, access: null })).toEqual([
+      A.byInvitation,
+    ]);
+  });
+
+  test("accessBannerLines: none before sign-in where not required, none while /me is not read yet, none for a listed account", () => {
+    expect(accessBannerLines({ configRequired: false, signedIn: false, access: null })).toEqual([]);
+    expect(accessBannerLines({ configRequired: true, signedIn: true, access: undefined })).toEqual([]);
+    expect(accessBannerLines({ configRequired: true, signedIn: true, access: null })).toEqual([]);
+    expect(accessBannerLines({ configRequired: true, signedIn: true, access: LISTED })).toEqual([]);
+    expect(
+      accessBannerLines({ configRequired: false, signedIn: true, access: NOT_REQUIRED }),
+    ).toEqual([]);
+  });
+});
+
 describe("humanStepView", () => {
   test("loading: the reading line, no button", () => {
     expect(humanStepView({ kind: "loading" })).toEqual({
@@ -265,6 +311,53 @@ describe("humanStepView", () => {
       retry: false,
       guardianIdentity: null,
     });
+  });
+
+  test("with a blocked account: no points, no Verify, no Continue and no line for verify and not_accepted", () => {
+    const blocked: AccountAccessView = { required: true, listed: false };
+    const nothing = {
+      title: "ask",
+      line: null,
+      points: false,
+      verify: false,
+      continue: false,
+      retry: false,
+      guardianIdentity: null,
+    };
+    expect(humanStepView({ kind: "verify", required: true }, null, blocked)).toEqual(nothing);
+    expect(humanStepView({ kind: "not_accepted", credential: "waiver" }, null, blocked)).toEqual(nothing);
+  });
+
+  test("with a blocked account: accepted, loading, error and unavailable are as they are", () => {
+    const blocked: AccountAccessView = { required: true, listed: false };
+    for (const state of [
+      { kind: "accepted", credential: "orb" },
+      { kind: "loading" },
+      { kind: "error" },
+      { kind: "unavailable" },
+      { kind: "skip" },
+    ] as WorldIdGateState[]) {
+      expect(humanStepView(state, null, blocked)).toEqual(humanStepView(state));
+    }
+    // A removed person whose World ID is on record goes on to what they made.
+    expect(humanStepView({ kind: "accepted", credential: "orb" }, null, blocked).continue).toBe(true);
+  });
+
+  test("a listed account, and a /me with no block, see the step as before", () => {
+    const views: (AccountAccessView | null | undefined)[] = [
+      { required: true, listed: true },
+      { required: false, listed: true },
+      undefined,
+      null,
+    ];
+    for (const access of views) {
+      expect(humanStepView({ kind: "verify", required: true }, null, access)).toEqual(
+        humanStepView({ kind: "verify", required: true }),
+      );
+      expect(humanStepView({ kind: "not_accepted", credential: "waiver" }, null, access)).toEqual(
+        humanStepView({ kind: "not_accepted", credential: "waiver" }),
+      );
+    }
   });
 });
 
