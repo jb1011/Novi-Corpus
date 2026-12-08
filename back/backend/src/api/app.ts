@@ -866,7 +866,7 @@ export function buildApiApp(deps: ApiDeps) {
   // together, wherever the deployment wires them.
   if (deps.guardianResidence) {
     protect("/guardian-residence");
-    mountGuardianResidenceRoutes(app, deps.guardianResidence);
+    mountGuardianResidenceRoutes(app, deps.guardianResidence, deps.access);
   }
   mountWorldIdRoutes(app, deps); // routes carry their own requireAuth (like /passkey)
   // AgentBook session/register/status. Mounted only where `agentBook` is wired, which is the same

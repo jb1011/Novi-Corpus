@@ -755,7 +755,8 @@ private, no-store`, its refusals included:
   operator; `noticeCurrent`, the notice it was made with is the one shown now; `toConfirm`, a passed identity check
   is as new as it or newer, so the next check waits for a new declaration. It takes no real-human check: it shows
   public words and the caller's own row.
-- `POST /guardian-residence` with `{ country, region?, wordingVersion, guardianNoticeVersion? }`, in this order:
+- `POST /guardian-residence` with `{ country, region?, wordingVersion, guardianNoticeVersion? }`, in this order, after the
+  access list where it is on (403 `access_by_invitation`, `access-list.md`):
   1. nothing asked on this deployment: 409 `residence_not_asked`;
   2. the real-human check (401 without a session, 403 `guardian_not_verified`, 403 `waiver_not_accepted`);
   3. five declarations of the Guardian in the last 24 hours already: 429 `residence_declared_too_often`;

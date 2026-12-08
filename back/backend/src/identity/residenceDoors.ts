@@ -231,7 +231,8 @@ export function residencePlaceOf(
 }
 
 /**
- * `POST /guardian-residence`, in this order: where the deployment does not ask, 409
+ * `POST /guardian-residence`, in this order: the route reads the access list first
+ * (`api/routes/guardianResidence.ts`); then, here: where the deployment does not ask, 409
  * `residence_not_asked`; a real human (a verified credential, never a waiver); at most
  * `RESIDENCE_DECLARATIONS_PER_DAY` declarations of the tenant in the last 24 hours, else 429
  * `residence_declared_too_often`; the texts servable (on production a draft is 503
