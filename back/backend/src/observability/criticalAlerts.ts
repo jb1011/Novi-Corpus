@@ -60,7 +60,9 @@ const NAMED_JOB_LINES: ReadonlySet<string> = new Set(["job_failed", "job_skipped
  * body's report is posted, not counted under the first's, and the id itself never leaves. A
  * Guardian's declaration of where they live (`declarationId`, the residence door's two lines) is
  * its own alert the same way: a second Guardian's held answer or home in a blocked country inside
- * the hour is posted, not counted under the first's.
+ * the hour is posted, not counted under the first's. A party a filing is written for (`partyId`,
+ * the party doors' line of an address not served) is its own alert too: a second Guardian's
+ * address in a place not served inside the hour is posted, not counted under the first's.
  */
 const KEY_ONLY_FIELDS = [
   "companyId",
@@ -68,6 +70,7 @@ const KEY_ONLY_FIELDS = [
   "entityKey",
   "publicId",
   "declarationId",
+  "partyId",
 ] as const;
 /**
  * The forwarded ids that shape the key although they are numbers: each hit of the door checks is

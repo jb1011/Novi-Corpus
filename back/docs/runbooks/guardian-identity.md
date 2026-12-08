@@ -1042,6 +1042,11 @@ npm run cli -- identity:residences --held
   or `false`), or `null` without a document country or without a declaration.
 - `expectLatest`: the Guardian's latest declaration id, what the two decisions take.
 - `history`: every declaration, oldest first; `decisions`: every operator's decision on a held answer.
+- `parties`: each address the Guardian gave for a company's filing that is still held: `partyId`,
+  `companyId` (null while no company uses it), `country`, `state` (the two-letter code read from
+  what was typed, or null) and `reading` (`same`, `differs` or `not_served`, against the current
+  declaration). Never the street, the city, the postal code or the state as typed. Empty without a
+  current declaration in the scope.
 
 `identity:residences --flagged` lists each Guardian of this deployment's environment with at least
 one flag, with the current declaration's id and time:
@@ -1052,6 +1057,8 @@ one flag, with the current declaration's id and time:
 | `served_after_not_served` | The current declaration is in the scope and the one before it was not, as the Guardian was answered then or as this build reads that place. |
 | `not_served_after_served` | The reverse: the Guardian moved out of the scope (below). |
 | `declared_blocked_country` | A declaration of the Guardian names a country of `SCREENING_BLOCKED_COUNTRIES` (below). |
+| `party_address_differs` | An address the Guardian gave for a company's filing is in another served place than the declared one (below). |
+| `party_address_not_served` | An address the Guardian gave for a company's filing is in a place the beta does not serve, or its state could not be read (below). |
 
 `identity:residences --held` lists each Guardian whose answer waits for you: `declarationId` (the
 served answer), `notServedDeclarationId` (the answer out of the scope before it) and `expectLatest`.
@@ -1093,6 +1100,72 @@ Nothing to do unless something else is wrong. Many people live outside the count
 (a British passport holder who lives in Texas): the difference holds nobody, is no reason for a
 review, and no door reads it. Look further only beside another sign: a held answer, a blocked
 country, a review of the identity check.
+
+### The address a Guardian gave for a company is in another place
+
+For a company Novi Corpus forms, the Guardian types a postal address. The filing carries it as the
+responsible person's address, and its country is what the formation provider is sent as that
+person's country of residence. It is never replaced by the declared place. The two can differ: an
+office, a second home, a move, or a declaration that is not true.
+
+**`party_address_differs`**, with one warning when the address was given or corrected,
+`guardian_residence_party_differs { tenant, partyId }`: the address is in a served place that is
+not the declared one. Nothing to do unless something else is wrong.
+
+**`party_address_not_served`**, with the CRITICAL
+`guardian_residence_party_not_served { tenant, partyId }` on the alert channel: the address is in a
+place the beta does not serve, or it is in the United States and its state could not be read.
+**Read it the same working day. Nothing waits for you**: the Guardian was told nothing, and the
+company's creation, its payment and its filing go on.
+
+1. Find the Guardian in `identity:residences --flagged` (the line carries the first ten characters
+   of the wallet), then `identity:show <tenantId>`: read `residence.declaration` beside
+   `residence.parties`.
+2. `company:show <companyId>` prints `company.status`: `draft` while the company's payment is
+   awaited; `ready` once it is paid, or where no payment is asked, and from `ready` the filing
+   starts by itself; `abandoned`. A null `companyId` means no company uses the address yet.
+3. **Write to the Guardian the same day**, from `support@novicorpus.com`: the address they gave for
+   their company and what they told us about where they live do not agree; ask which is their home,
+   and what the other address is. Name no list and no place left out. Never copy the address or the
+   answer into a ticket or a chat.
+4. **The home is the declared place**, and the address is an office or another address of theirs:
+   ask them to give their home address for the filing while they still can (a new address before the
+   company is created; an abandon and a new start before the payment; through
+   `PATCH /companies/:companyId/party` or the `update_company_party` tool, a corrected address until
+   the filing is first sent). A filing already started keeps the address it has. A corrected address
+   is read again. An address replaced before a company used it stays in `parties` with a null
+   `companyId`, and keeps its flag, until it is erased after seven days.
+5. **The home is the address's place**: ask them to declare it, at the step that asks where they
+   live. Where that place is one the beta does not serve, every door refuses by itself from then,
+   the payment and a new quote included, and what exists is handled as "A Guardian moved out". Where
+   it is a served place whose state could not be read (below), nothing refuses, and nothing should.
+6. **No answer within two working days, or one that does not explain the address**:
+   `company:revoke <companyId>` (the company takes no order; its options are in `screening.md`,
+   section 5; with a null `companyId` there is no company to revoke) and `identity:revoke` (a passed
+   check only), and raise it with the named person on the screening queue, with the tenant's first
+   ten characters, the party id and the company's status only. Neither command stops the company's
+   payment, a new quote or its filing, sent or not: a company not yet paid can still be paid and
+   filed.
+
+A state that could not be read is often a slip of the keyboard: step 3 settles it. An honest
+spelling that is neither the state's two-letter code nor its full name
+("S. Carolina", "Washington State", "Calif.") cannot be read either: it raises the CRITICAL line,
+and `identity:show` then shows that address with `reading: "not_served"` and `state: null`. For an
+address in the United States, a null `state` says the state was not read, which is not the same as
+a state the beta does not serve: that one shows its code (`state: "NC"`). No command prints the
+text typed, so step 3 settles that case too.
+
+When the Guardian's answer shows that such an address is in a served state, there is nothing more to
+do: it is an address that `same` or `differs` would describe. Its flag stays, because the text typed
+still cannot be read.
+
+Both flags are read from the addresses still held, against the current declaration, each time the
+list is asked. So a flag stays while its address is held: there is no mark for an address already
+looked at. A flag can stand with no line behind it: an address given in the declared place is
+flagged once the Guardian declares another place, and so is an address given where the door did not
+yet ask. And a line can have no flag left: the address was corrected or erased since, which needs
+nothing, or the Guardian has since declared a place out of the scope, which the list shows as
+`not_served_after_served` (below).
 
 ### A Guardian answered a place we do not serve, then one we do
 

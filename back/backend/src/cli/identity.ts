@@ -45,6 +45,7 @@ import { SqliteWorldStore } from "../persistence/worldStore";
 import {
   assertResidenceRecordable,
   guardianScopeModeOf,
+  partyAddressesOf,
   registerResidenceCommands,
   residenceDepsOf,
   shownDeclaration,
@@ -928,7 +929,9 @@ function shownNames(
  *  - every row with its events;
  *  - `residence`, where the Guardian declared they live (`shownResidence`): the current
  *    declaration, whether it waits for an operator, whether it names another country than the
- *    document, every declaration and every operator's decision on a held answer.
+ *    document, every declaration, every operator's decision on a held answer, and each address
+ *    given for a filing with how it reads against the declaration (its country and the state's
+ *    code, never the street, the city, the postal code or the state as typed).
  */
 export function showIdentity(
   db: Database.Database,
@@ -993,7 +996,13 @@ export function showIdentity(
         reason: e.reason,
       })),
     })),
-    residence: shownResidence(residenceDepsOf(db, cfg), world, rows, tenantId),
+    residence: shownResidence(
+      residenceDepsOf(db, cfg),
+      world,
+      rows,
+      partyAddressesOf(db),
+      tenantId,
+    ),
   };
 }
 
@@ -1062,7 +1071,7 @@ export function registerIdentityCommands(program: Command): void {
     .command("identity:show")
     .argument("<tenantId>", TENANT_HELP)
     .description(
-      "show a guardian's identity state, the latest check with its names (the only command that prints a name), every check with its events, and where the guardian declared they live. Writes no ops line",
+      "show a guardian's identity state, the latest check with its names (the only command that prints a name), every check with its events, and where the guardian declared they live, with each address given for a filing read against it (its country and the state's code, never the street, the city, the postal code or the state as typed). Writes no ops line",
     )
     .action((tenantId: string) =>
       withDatabase((db, _docStoreDir, cfg) => print(showIdentity(db, cfg, tenantId))),

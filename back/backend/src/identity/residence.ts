@@ -29,7 +29,10 @@ import { agreesWithWorld } from "./state";
  * gate and two rules of its own (`assertResidenceAtIdentityStart`), and an identity row written
  * with a document country is compared with the declaration (`logResidenceDiffers`), one warning
  * when they differ and nothing else. The doors that create a company or an order call the gate
- * right after their identity gate (`assertGuardianResidenceAtDoor`).
+ * right after their identity gate (`assertGuardianResidenceAtDoor`). The address typed for a
+ * filing is read against the declaration by `readPartyAddress`, a pure reading that changes
+ * nothing of what was typed; the two party doors read it once the party is written and write one
+ * line, ids only, when it is not in the declared place (`logPartyAddress`).
  */
 
 export type { ResidenceDeclaration, ResidenceDecision } from "../persistence/residenceRepository";
@@ -47,7 +50,8 @@ export const RESIDENCE_EXCLUDED_REGIONS: Readonly<Record<string, ReadonlySet<str
 /**
  * The fifty states of the United States and the District of Columbia: the regions a declaration
  * that names `USA` may name, and the only ones. Written out, and pinned by a test that counts
- * them. The names are comments for a reviewer; nothing reads them.
+ * them. The names here are comments for a reviewer; the names a filing's address is read by are
+ * `US_STATE_CODE_BY_NAME`, below.
  */
 export const US_STATE_CODES: ReadonlySet<string> = new Set([
   "AK", // Alaska
@@ -102,6 +106,96 @@ export const US_STATE_CODES: ReadonlySet<string> = new Set([
   "WV", // West Virginia
   "WY", // Wyoming
 ]);
+
+/**
+ * The names in full of the 51 places of `US_STATE_CODES`, each to its code: what `readUsState`
+ * reads besides the two letters. Written out in the codes' order, with "Washington DC" as the one
+ * second name; a test pins 52 entries for exactly the 51 codes, and that each name reads its own.
+ */
+export const US_STATE_CODE_BY_NAME: ReadonlyMap<string, string> = new Map([
+  ["Alaska", "AK"],
+  ["Alabama", "AL"],
+  ["Arkansas", "AR"],
+  ["Arizona", "AZ"],
+  ["California", "CA"],
+  ["Colorado", "CO"],
+  ["Connecticut", "CT"],
+  ["District of Columbia", "DC"],
+  ["Washington DC", "DC"],
+  ["Delaware", "DE"],
+  ["Florida", "FL"],
+  ["Georgia", "GA"],
+  ["Hawaii", "HI"],
+  ["Iowa", "IA"],
+  ["Idaho", "ID"],
+  ["Illinois", "IL"],
+  ["Indiana", "IN"],
+  ["Kansas", "KS"],
+  ["Kentucky", "KY"],
+  ["Louisiana", "LA"],
+  ["Massachusetts", "MA"],
+  ["Maryland", "MD"],
+  ["Maine", "ME"],
+  ["Michigan", "MI"],
+  ["Minnesota", "MN"],
+  ["Missouri", "MO"],
+  ["Mississippi", "MS"],
+  ["Montana", "MT"],
+  ["North Carolina", "NC"],
+  ["North Dakota", "ND"],
+  ["Nebraska", "NE"],
+  ["New Hampshire", "NH"],
+  ["New Jersey", "NJ"],
+  ["New Mexico", "NM"],
+  ["Nevada", "NV"],
+  ["New York", "NY"],
+  ["Ohio", "OH"],
+  ["Oklahoma", "OK"],
+  ["Oregon", "OR"],
+  ["Pennsylvania", "PA"],
+  ["Rhode Island", "RI"],
+  ["South Carolina", "SC"],
+  ["South Dakota", "SD"],
+  ["Tennessee", "TN"],
+  ["Texas", "TX"],
+  ["Utah", "UT"],
+  ["Virginia", "VA"],
+  ["Vermont", "VT"],
+  ["Washington", "WA"],
+  ["Wisconsin", "WI"],
+  ["West Virginia", "WV"],
+  ["Wyoming", "WY"],
+]);
+
+/**
+ * The letters of a typed text, upper case, or undefined when the text holds a letter that is not
+ * A to Z. The text is first taken apart (Unicode NFKD): a full-width or other look-alike form of a
+ * letter becomes the plain letter ("Ｔｘ" is "Tx"), and an accent comes apart from its letter. Then
+ * accents and other marks, modifier letters (the okina in "Hawaiʻi"), and everything that is not
+ * a letter (spaces, dots, digits) are dropped. If a letter other than A to Z is left (a Cyrillic or
+ * Greek letter, a dotless i), the text reads nothing: a letter is never dropped. A sign that is not
+ * a letter and does not come apart into one (an emoji letter, a currency sign) is dropped with the
+ * dots, so this reading is not a control: it reads what an honest Guardian types, and a state asked
+ * as two letters at the door is what would make it exact. Upper-cased last, once only A to Z is
+ * left, so no case mapping can make a letter.
+ */
+const lettersOf = (text: string): string | undefined => {
+  // Marks are not letters, so `\P{L}` drops them with the spaces, dots and digits.
+  const letters = text.normalize("NFKD").replace(/[\P{L}\p{Lm}]/gu, "");
+  return /^[A-Za-z]*$/.test(letters) ? letters.toUpperCase() : undefined;
+};
+
+/** `US_STATE_CODE_BY_NAME` keyed by each name's letters, the form `readUsState` reads in. Every
+ *  name is plain A to Z and spaces, so each reads; one that did not would stop the module loading
+ *  rather than leave a state unread. */
+const US_STATE_CODE_BY_LETTERS: ReadonlyMap<string, string> = new Map(
+  [...US_STATE_CODE_BY_NAME].map(([name, code]): [string, string] => {
+    const letters = lettersOf(name);
+    if (letters === undefined)
+      throw new Error("US_STATE_CODE_BY_NAME holds a name that reads nothing");
+    return [letters, code];
+  }),
+);
 
 /** The 249 assigned ISO 3166-1 alpha-3 codes, upper case: the table the identity record reads. */
 const COUNTRY_CODES: ReadonlySet<string> = new Set(Object.values(ISO3166_ALPHA2_TO_ALPHA3));
@@ -368,6 +462,69 @@ export function residenceDiffersFromDocument(
 ): boolean | null {
   if (declaration === undefined || documentCountry === null) return null;
   return declaration.country !== documentCountry;
+}
+
+/** The state of a United States address as it was typed for a filing, read as a code of
+ *  US_STATE_CODES: two letters, or the state's name in full. Undefined when it cannot be read.
+ *
+ *  Read from the typed text's letters (`lettersOf`): taken apart first, so a full-width letter is
+ *  its plain letter; marks, modifier letters and everything that is not a letter dropped; then
+ *  upper-cased. "tx", "T.X." and "Texas" read `TX`, "N.C." and "North Carolina" read `NC`,
+ *  "Hawaiʻi" reads `HI`. Anything else is not read: a territory's code or name, a blank, a word not
+ *  in `US_STATE_CODE_BY_NAME`, and any text left with a letter other than A to Z. The text typed
+ *  is never changed: the filing carries it as it was typed. */
+export function readUsState(region: string | null): string | undefined {
+  if (region === null) return undefined;
+  const letters = lettersOf(region);
+  if (letters === undefined) return undefined;
+  return US_STATE_CODES.has(letters) ? letters : US_STATE_CODE_BY_LETTERS.get(letters);
+}
+
+export type PartyAddressReading = "same" | "differs" | "not_served";
+
+/** A filing's address read against the Guardian's declaration. `state` is the code read, or null.
+ *
+ *  `not_served` when the address is not in a place this build serves (`residenceServed`): a
+ *  country outside the scope, a state left out of it, or a United States address whose state
+ *  cannot be read (`readUsState`), which the build cannot say is in a served place. Else `differs`
+ *  when it is in another place than the declared one: another country or, both being the United
+ *  States, another state. Else `same`. `not_served` wins over `differs`. For an address outside
+ *  the United States the typed region is not read, and `state` is null: a declaration names no
+ *  region there. Pure: it reads only what it is given and changes none of it. */
+export function readPartyAddress(
+  declaration: Pick<ResidenceDeclaration, "country" | "region">,
+  address: { country: string; region: string | null },
+): { reading: PartyAddressReading; state: string | null } {
+  const state = address.country === "USA" ? (readUsState(address.region) ?? null) : null;
+  if (!residenceServed(address.country, state)) return { reading: "not_served", state };
+  const differs =
+    address.country !== declaration.country ||
+    (address.country === "USA" && state !== declaration.region);
+  return { reading: differs ? "differs" : "same", state };
+}
+
+/**
+ * THE ADDRESS TYPED FOR A FILING, READ once a party door has written it (`createFormationParty`,
+ * `updateCompanyParty`): only where the door's gate asked where the Guardian lives and returned
+ * the declaration (else undefined, and nothing is read), and never for a test fixture party. The
+ * reading (`readPartyAddress`) writes one line, ids only: `differs` writes
+ * `guardian_residence_party_differs { level: "warn", tenant, partyId }`, `not_served` writes
+ * `guardian_residence_party_not_served { level: "error", severity: "CRITICAL", tenant, partyId }`,
+ * and `same` writes nothing. No line holds a country, a state or any word of the address. Nothing
+ * is stored, the address stays as typed, and the door answers as it would without the reading.
+ */
+export function logPartyAddress(
+  declaration: Pick<ResidenceDeclaration, "country" | "region"> | undefined,
+  tenantId: string,
+  party: { partyId: string; synthetic: boolean; country: string; region: string | null },
+): void {
+  if (declaration === undefined || party.synthetic) return;
+  const { reading } = readPartyAddress(declaration, party);
+  if (reading === "same") return;
+  const ids = { tenant: tenantId.slice(0, 10), partyId: party.partyId };
+  if (reading === "differs") opsLog("guardian_residence_party_differs", { level: "warn", ...ids });
+  else
+    opsLog("guardian_residence_party_not_served", { level: "error", severity: "CRITICAL", ...ids });
 }
 
 /**

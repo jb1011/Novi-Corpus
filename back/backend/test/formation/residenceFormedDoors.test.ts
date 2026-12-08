@@ -16,6 +16,12 @@
  * The payment of a formed company (its settle and its re-quote) asks the same gate first, with the
  * formed door's mode and pair; the cancel never asks.
  *
+ * Once a party door has written the party, the address typed is read against the declaration its
+ * gate returned (`logPartyAddress`): an address in the declared place writes no line, one in
+ * another served place the warning, one in a place not served the CRITICAL line, each with ids
+ * only; the answer and the party written are as without the reading. A test fixture party is never
+ * read, and where the door asks nothing, nothing is read and nothing is written.
+ *
  * The database is real (in memory). Every name, address and nullifier is an invention, the PII key
  * a constant test key, every place a code and every reason a made-up one.
  */
@@ -97,6 +103,8 @@ let identity: IdentityDeps;
 let residences: SqliteResidenceRepository;
 /** The residence clock: each declaration and decision a minute after the one before. */
 let clock: number;
+/** Every line written to the console in this test, in the order written. */
+let output: string[];
 
 beforeEach(() => {
   db = openDatabase(":memory:");
@@ -115,8 +123,13 @@ beforeEach(() => {
   };
   residences = new SqliteResidenceRepository(db);
   clock = NOW - DAY_MS;
-  vi.spyOn(console, "log").mockImplementation(() => {});
-  vi.spyOn(console, "warn").mockImplementation(() => {});
+  output = [];
+  const capture = (...args: unknown[]): void => {
+    output.push(args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" "));
+  };
+  vi.spyOn(console, "log").mockImplementation(capture);
+  vi.spyOn(console, "warn").mockImplementation(capture);
+  vi.spyOn(console, "error").mockImplementation(capture);
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -221,9 +234,9 @@ const intake = (partyId: string) => ({
   for: "legal_body" as const,
 });
 
-/** A legal-body company of the tenant with its party bound, as the edit door finds one. */
-function formedCompany(): { companyId: string; partyId: string } {
-  const partyId = newParty();
+/** A legal-body company of the tenant with its party bound (a new one unless given), as the edit
+ *  door finds one. */
+function formedCompany(partyId: string = newParty()): { companyId: string; partyId: string } {
   const companyId = companies.create({
     tenantId: TENANT,
     status: "ready",
@@ -952,5 +965,236 @@ describe("the payment of a formed company", () => {
 
     await expect(settleFormationPayment(runner, company, SIGNED)).rejects.toThrow(fault);
     expect(() => requoteFormationPayment(runner, company)).toThrow(fault);
+  });
+});
+
+// ── the address typed for a filing, read against where the Guardian lives ───────────────────
+
+describe("the address typed for a filing, read against where the Guardian lives", () => {
+  /** An address as a caller types it for a filing: the party body's `address`. */
+  interface TypedAddress {
+    line1: string;
+    line2?: string;
+    city: string;
+    region?: string;
+    postalCode: string;
+    country: string;
+  }
+
+  /** Each address a door reads against a declared TX, and the line it writes. */
+  const READINGS: { reading: string; address: TypedAddress; line: "none" | LineOf }[] = [
+    {
+      reading: "same: the state in full",
+      address: {
+        line1: "12 Pecan Street",
+        line2: "Unit 4",
+        city: "Austin",
+        region: "Texas",
+        postalCode: "73301",
+        country: "USA",
+      },
+      line: "none",
+    },
+    {
+      reading: "differs: another state",
+      address: {
+        line1: "9 Larkspur Lane",
+        city: "Laramie",
+        region: "wy",
+        postalCode: "82070",
+        country: "USA",
+      },
+      line: "differs",
+    },
+    {
+      reading: "differs: another country",
+      address: { line1: "7 Harbour Row", city: "Bristol", postalCode: "BS9 9ZZ", country: "GBR" },
+      line: "differs",
+    },
+    {
+      reading: "not_served: a state left out",
+      address: {
+        line1: "3 Magnolia Court",
+        city: "Raleigh",
+        region: "N.C.",
+        postalCode: "27601",
+        country: "USA",
+      },
+      line: "not_served",
+    },
+    {
+      reading: "not_served: a state that cannot be read",
+      address: {
+        line1: "5 Maple Crescent",
+        city: "Kingsford",
+        region: "Ontario",
+        postalCode: "73344",
+        country: "USA",
+      },
+      line: "not_served",
+    },
+  ];
+
+  type LineOf = "differs" | "not_served";
+
+  /** The line of each reading, as written: the event, the time, the level, the tenant cut to ten
+   *  characters and the party's id. Nothing else. */
+  const LINES: Record<LineOf, (partyId: string) => Record<string, unknown>> = {
+    differs: (partyId) => ({
+      opslog: "guardian_residence_party_differs",
+      at: expect.any(String),
+      level: "warn",
+      tenant: TENANT.slice(0, 10),
+      partyId,
+    }),
+    not_served: (partyId) => ({
+      opslog: "guardian_residence_party_not_served",
+      at: expect.any(String),
+      level: "error",
+      severity: "CRITICAL",
+      tenant: TENANT.slice(0, 10),
+      partyId,
+    }),
+  };
+
+  /** The places in play, as codes: the one declared and every one an address here reads. */
+  const PLACE_CODES = ["USA", "GBR", "TX", "WY", "NC"];
+
+  /** An id the doors write (a party's, a company's): never a word of an address. */
+  const ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
+
+  /** What `fn` answers, and the lines written while it ran. */
+  function written<T>(fn: () => T): { answer: T; lines: string[] } {
+    const from = output.length;
+    const answer = fn();
+    return { answer, lines: output.slice(from) };
+  }
+
+  /** The reading's lines among `lines`. */
+  const readingLines = (lines: string[]): Record<string, unknown>[] =>
+    lines
+      .filter((line) => line.startsWith('{"opslog":"guardian_residence_party'))
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+
+  /** The party's columns a door writes from `address`. */
+  const fieldsOf = (address: TypedAddress) => ({
+    email: "ada@example.com",
+    phone: "+12125550100",
+    line1: address.line1,
+    line2: address.line2 ?? null,
+    city: address.city,
+    region: address.region ?? null,
+    postalCode: address.postalCode,
+    country: address.country,
+  });
+
+  /** `lines` hold the reading's line for `partyId` (none for `none`) and nothing else of it, and
+   *  no line holds a place's code, a value typed or a word of one, once its time and ids are
+   *  set aside. */
+  function expectRead(
+    lines: string[],
+    partyId: string,
+    line: "none" | LineOf,
+    address: TypedAddress,
+    reading: string,
+  ): void {
+    expect(readingLines(lines), reading).toEqual(line === "none" ? [] : [LINES[line](partyId)]);
+    const typed = Object.values(address);
+    const words = typed.flatMap((value) => value.split(/\s+/)).filter((word) => word.length >= 3);
+    for (const text of lines) {
+      const bare = text.replace(/"at":"[^"]*"/g, "").replace(ID, "");
+      for (const value of [...PLACE_CODES, ...typed, ...words])
+        expect(bare, `${reading}: ${value}`).not.toContain(value);
+    }
+  }
+
+  /** Each address of READINGS at the intake and at the edit of a bound party, on `deps`: the
+   *  answer and the party written are the door's, and the lines are `read`'s (the reading's, or
+   *  none at all). `typedNames`: the intake's body carries the names, as a test deployment
+   *  takes it. */
+  function readAtBothDoors(
+    deps: CreateCompanyDeps,
+    o: { typedNames: boolean; read: boolean },
+  ): void {
+    for (const { reading, address, line } of READINGS) {
+      const expected = o.read ? line : "none";
+      const body = FormationPartySchema.parse({
+        email: "ada@example.com",
+        phone: "+12125550100",
+        address,
+        ...(o.typedNames ? { legalFirstName: "Ada", legalLastName: "Example" } : {}),
+      });
+      const intake = written(() => createFormationParty(deps, TENANT, { parsed: body }));
+      expect(intake.answer, reading).toEqual({ partyId: expect.any(String) });
+      const partyId = partyIdOf(intake.answer);
+      // The address is written as it was typed.
+      expect(parties.findOwned(TENANT, partyId), reading).toMatchObject(fieldsOf(address));
+      expectRead(intake.lines, partyId, expected, address, reading);
+
+      const { companyId, partyId: bound } = formedCompany();
+      const edit = written(() => updateCompanyParty(deps, TENANT, companyId, fieldsOf(address)));
+      expect(edit.answer, reading).toEqual({ partyId: bound });
+      expect(parties.findOwned(TENANT, bound), reading).toMatchObject(fieldsOf(address));
+      expectRead(edit.lines, bound, expected, address, reading);
+    }
+  }
+
+  test("on production, on the Charter pair: at the intake and the edit, an address in the declared place writes no line, one in another served place the warning, one in a place not served the CRITICAL line, ids only; the answer and the party written are the door's", () => {
+    verified();
+    declare(TX);
+    readAtBothDoors(prodDeps(), { typedNames: false, read: true });
+  });
+
+  test("on a test deployment with the switch: the same, the identity record never read", () => {
+    human();
+    declare(TX, "sandbox");
+    readAtBothDoors(
+      sandboxDeps({ identity: unreadIdentity(), guardianScope: { residences, onSandbox: true } }),
+      { typedNames: true, read: true },
+    );
+  });
+
+  test("a test fixture party writes nothing: the shortcut of a deployment that takes test parties is not read, and the edit of a fixture is refused as before", () => {
+    human();
+    declare(TX, "sandbox");
+    const fixtures = sandboxDeps({
+      sandboxSyntheticPii: true,
+      identity: unreadIdentity(),
+      guardianScope: { residences, onSandbox: true },
+    });
+    // The fixture's address is in WY: read against TX, it would differ.
+    const shortcut = written(() => createFormationParty(fixtures, TENANT, { synthetic: true }));
+    const partyId = partyIdOf(shortcut.answer);
+    expect(parties.findOwned(TENANT, partyId)).toMatchObject({
+      synthetic: true,
+      region: "WY",
+      country: "USA",
+    });
+    expect(readingLines(shortcut.lines)).toEqual([]);
+
+    // The fixture bound to a company: its edit is refused, on either kind of test deployment, and
+    // nothing is read or written.
+    const { companyId } = formedCompany(partyId);
+    const edit = READINGS[1]!.address;
+    for (const deps of [fixtures, { ...fixtures, sandboxSyntheticPii: false }]) {
+      const refused = written(() => updateCompanyParty(deps, TENANT, companyId, fieldsOf(edit)));
+      expect(refused.answer).toHaveProperty("error");
+      expect(readingLines(refused.lines)).toEqual([]);
+    }
+    expect(parties.findByCompanyId(companyId)).toMatchObject({ region: "WY", synthetic: true });
+  });
+
+  test("where the door asks nothing, nothing is read and nothing is written: production deps on the October pair, and a test deployment without the switch, each with a record that throws on any read", () => {
+    verified();
+    readAtBothDoors(
+      prodOn(legalTextsWithStatus({ agreement: "approved" }), {
+        guardianScope: { residences: unreadResidences(), onSandbox: false },
+      }),
+      { typedNames: false, read: false },
+    );
+    readAtBothDoors(
+      sandboxDeps({ guardianScope: { residences: unreadResidences(), onSandbox: false } }),
+      { typedNames: true, read: false },
+    );
   });
 });

@@ -1,6 +1,7 @@
 /**
  * Where the Guardian lives: the places the beta serves, the Guardian's current declaration, the
- * hold on a served answer that follows one that was not, and the one gate the doors call.
+ * hold on a served answer that follows one that was not, the one gate the doors call, and the
+ * address typed for a filing read against the declaration.
  *
  * The database is real (in memory), and so is the World store the declarations are held to. Every
  * tenant is an invented address, and every reason a made-up one that names nobody.
@@ -15,8 +16,11 @@ import {
   RESIDENCE_SERVED_COUNTRIES,
   type ResidenceDeps,
   US_STATE_CODES,
+  US_STATE_CODE_BY_NAME,
   assertGuardianResidence,
   currentDeclaration,
+  readPartyAddress,
+  readUsState,
   residenceServed,
   residenceStanding,
   residenceToConfirm,
@@ -169,6 +173,154 @@ describe("the scope", () => {
     // The territories have country codes of their own.
     for (const code of ["PR", "GU", "VI", "AS", "MP", "UM"])
       expect(US_STATE_CODES.has(code), code).toBe(false);
+  });
+});
+
+describe("the address typed for a filing, read against where the Guardian lives", () => {
+  /** Declarations as a row spells them: a state for the United States, no region elsewhere.
+   *  Frozen, as every address below: the reading changes nothing it is given. */
+  const TEXAS = Object.freeze({ country: "USA", region: "TX" });
+  const UNITED_KINGDOM = Object.freeze({ country: "GBR", region: null });
+  /** An address as a party row holds it, frozen. */
+  const typed = (country: string, region: string | null = null) =>
+    Object.freeze({ country, region });
+
+  test("the names' table: 52 entries for exactly the 51 codes, Washington DC the one second name", () => {
+    expect(US_STATE_CODE_BY_NAME.size).toBe(52);
+    expect(new Set(US_STATE_CODE_BY_NAME.values())).toEqual(US_STATE_CODES);
+    const dc = [...US_STATE_CODE_BY_NAME].filter(([, code]) => code === "DC").map(([n]) => n);
+    expect(dc.sort()).toEqual(["District of Columbia", "Washington DC"]);
+    // Every name is plain A to Z and spaces, and every name and every code reads its own code: no
+    // two names collide once read.
+    for (const name of US_STATE_CODE_BY_NAME.keys()) expect(name).toMatch(/^[A-Za-z ]+$/);
+    for (const [name, code] of US_STATE_CODE_BY_NAME) expect(readUsState(name), name).toBe(code);
+    for (const code of US_STATE_CODES) expect(readUsState(code), code).toBe(code);
+  });
+
+  test("readUsState reads two letters of a code or a name in full, whatever the case, spaces or dots", () => {
+    for (const region of ["TX", "tx", " T.X. ", "Texas", "TEXAS"])
+      expect(readUsState(region), region).toBe("TX");
+    for (const region of ["N.C.", "North Carolina"]) expect(readUsState(region), region).toBe("NC");
+    for (const region of ["District of Columbia", "Washington DC"])
+      expect(readUsState(region), region).toBe("DC");
+  });
+
+  test("readUsState reads nothing else: a territory, a blank, no region, a word it does not know", () => {
+    for (const region of ["PR", "Puerto Rico", "", "  ", "Tex"])
+      expect(readUsState(region), JSON.stringify(region)).toBeUndefined();
+    expect(readUsState(null)).toBeUndefined();
+  });
+
+  test("readUsState decomposes the text first: a full-width form reads as its plain letter, a mark or a modifier letter is dropped", () => {
+    // "Ｔｘ", full-width.
+    expect(readUsState("Ｔｘ")).toBe("TX");
+    // "Hawaiʻi" with the okina (U+02BB, a modifier letter), and with a left quote (U+2018).
+    expect(readUsState("Hawaiʻi")).toBe("HI");
+    expect(readUsState("Hawai‘i")).toBe("HI");
+    // As built: a digit is not a letter, so it is dropped like a dot, and "T1X" reads TX.
+    expect(readUsState("T1X")).toBe("TX");
+  });
+
+  test("readUsState reads nothing when a letter outside A to Z is left: a letter is never dropped", () => {
+    // "ＮＣ TX", full-width NC: decomposed, it is "NC TX", which is no state.
+    expect(readUsState("ＮＣ TX")).toBeUndefined();
+    // A Cyrillic letter beside TX ("Ж TX").
+    expect(readUsState("Ж TX")).toBeUndefined();
+    // "TéX", precomposed (U+00E9) and decomposed (e, then U+0301): its accent dropped, it is "TEX",
+    // which is no state.
+    expect(readUsState("T\u00e9X")).toBeUndefined();
+    expect(readUsState("Te\u0301X")).toBeUndefined();
+    // Read against a declaration, each is not served.
+    for (const region of ["ＮＣ TX", "Ж TX", "T\u00e9X"])
+      expect(readPartyAddress(TEXAS, typed("USA", region)), region).toEqual({
+        reading: "not_served",
+        state: null,
+      });
+  });
+
+  test("as built: a country in lower case is no country the scope reads, so the address is not served", () => {
+    // The intake upper-cases the country before any row is written; this pins what the reading
+    // gives one that was not.
+    expect(readPartyAddress(TEXAS, typed("usa", "TX"))).toEqual({
+      reading: "not_served",
+      state: null,
+    });
+    expect(readPartyAddress(UNITED_KINGDOM, typed("gbr"))).toEqual({
+      reading: "not_served",
+      state: null,
+    });
+  });
+
+  test("declared Texas: Texas is same; California and the United Kingdom differ; North Carolina, Spain, PR and an unread state are not served", () => {
+    expect(readPartyAddress(TEXAS, typed("USA", "TX"))).toEqual({ reading: "same", state: "TX" });
+    expect(readPartyAddress(TEXAS, typed("USA", "Texas"))).toEqual({
+      reading: "same",
+      state: "TX",
+    });
+    expect(readPartyAddress(TEXAS, typed("USA", "California"))).toEqual({
+      reading: "differs",
+      state: "CA",
+    });
+    expect(readPartyAddress(TEXAS, typed("GBR", "Greater London"))).toEqual({
+      reading: "differs",
+      state: null,
+    });
+    for (const region of ["NC", "North Carolina"])
+      expect(readPartyAddress(TEXAS, typed("USA", region)), region).toEqual({
+        reading: "not_served",
+        state: "NC",
+      });
+    expect(readPartyAddress(TEXAS, typed("ESP", "Madrid"))).toEqual({
+      reading: "not_served",
+      state: null,
+    });
+    for (const region of ["PR", "Tex", "", null])
+      expect(readPartyAddress(TEXAS, typed("USA", region)), String(region)).toEqual({
+        reading: "not_served",
+        state: null,
+      });
+  });
+
+  test("declared the United Kingdom: the United Kingdom is same whatever region is typed; New York differs; Spain is not served", () => {
+    for (const region of [null, "Greater London", "TX"])
+      expect(readPartyAddress(UNITED_KINGDOM, typed("GBR", region)), String(region)).toEqual({
+        reading: "same",
+        state: null,
+      });
+    expect(readPartyAddress(UNITED_KINGDOM, typed("USA", "New York"))).toEqual({
+      reading: "differs",
+      state: "NY",
+    });
+    expect(readPartyAddress(UNITED_KINGDOM, typed("ESP", "Madrid"))).toEqual({
+      reading: "not_served",
+      state: null,
+    });
+  });
+
+  test("not_served wins over differs", () => {
+    // Each of these is in another place than the declared one, and in none this build serves.
+    expect(readPartyAddress(UNITED_KINGDOM, typed("USA", "N.C."))).toEqual({
+      reading: "not_served",
+      state: "NC",
+    });
+    expect(readPartyAddress(UNITED_KINGDOM, typed("USA", "Puerto Rico"))).toEqual({
+      reading: "not_served",
+      state: null,
+    });
+    expect(readPartyAddress(TEXAS, typed("PRI"))).toEqual({ reading: "not_served", state: null });
+  });
+
+  test("a country of three letters that is no country is not served", () => {
+    for (const country of ["ZZZ", "XXX"]) {
+      expect(readPartyAddress(TEXAS, typed(country)), country).toEqual({
+        reading: "not_served",
+        state: null,
+      });
+      expect(readPartyAddress(UNITED_KINGDOM, typed(country, "TX")), country).toEqual({
+        reading: "not_served",
+        state: null,
+      });
+    }
   });
 });
 

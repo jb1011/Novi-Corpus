@@ -31,7 +31,11 @@ import { buildCli } from "../../src/cli/index";
 import { type Config, loadConfig } from "../../src/config/env";
 import { ApiError } from "../../src/errors";
 import { encryptText, nameHmac, parsePiiKey } from "../../src/formation/pii";
-import { assertResidenceAtIdentityStart, residenceServed } from "../../src/identity/residence";
+import {
+  assertResidenceAtIdentityStart,
+  logPartyAddress,
+  residenceServed,
+} from "../../src/identity/residence";
 import { IDENTITY_SESSION_AAD } from "../../src/identity/sessions";
 import { sweepIdentityNames } from "../../src/identity/sweep";
 import { guardianScopeMode } from "../../src/legalBody/guardianScope";
@@ -39,6 +43,7 @@ import { GUARDIAN_PRIVACY_NOTICE } from "../../src/legalBody/texts/guardianNotic
 import { GUARDIAN_RESIDENCE_DECLARATION } from "../../src/legalBody/texts/residenceDeclaration";
 import { CHARTER_LEGAL_TEXTS } from "../../src/legalBody/texts/sets";
 import { migrate, openDatabase } from "../../src/persistence/db";
+import { SqliteFormationPartyRepository } from "../../src/persistence/formationPartyRepository";
 import {
   type GuardianIdentityCheck,
   type NewGuardianIdentityCheck,
@@ -2738,6 +2743,7 @@ describe("identity:show and where the Guardian lives", () => {
       expectLatest: "none",
       history: [],
       decisions: [],
+      parties: [],
     });
 
     const away = declared(guardian, "FRA");
@@ -2755,6 +2761,7 @@ describe("identity:show and where the Guardian lives", () => {
       expectLatest: String(home.declarationId),
       history: [shownDeclaration(away), shownDeclaration(home)],
       decisions: [],
+      parties: [],
     });
 
     await run(residenceDecisionLine("identity:residence-refuse", guardian, home.declarationId));
@@ -2919,6 +2926,197 @@ describe("identity:residences", () => {
     const ONE_OF = "refusing: identity:residences takes exactly one of --flagged and --held";
     expect(await refusal(["identity:residences"])).toBe(ONE_OF);
     expect(await refusal(["identity:residences", "--flagged", "--held"])).toBe(ONE_OF);
+  });
+});
+
+describe("the addresses given for a filing, read against where the Guardian lives", () => {
+  /** The address fixture's street, city, postal code and contact: none is ever printed. */
+  const STREET = "1 Fixture Way";
+  const SUITE = "Suite 9";
+  const CITY = "Springfield";
+  const POSTAL_CODE = "99999-0001";
+  const EMAIL = "guardian@example.com";
+  /** Every word of an address the commands must not print: the fixture's street, city, postal
+   *  code and contact, the name, and each state as it was typed below. */
+  const NEVER_PRINTED = [STREET, SUITE, CITY, POSTAL_CODE, EMAIL, FIRST, LAST];
+  const TYPED_STATES = ["Texas", "California", "N.C.", "Tejas"];
+
+  interface ShownParty {
+    partyId: string;
+    companyId: string | null;
+    country: string;
+    state: string | null;
+    reading: string;
+  }
+  interface Listed {
+    listed: string;
+    environment: string;
+    tenants: Record<string, unknown>[];
+  }
+
+  let parties: SqliteFormationPartyRepository;
+  beforeEach(() => {
+    parties = new SqliteFormationPartyRepository(db);
+  });
+
+  /** An address the Guardian gave for a filing, as the party door writes it: under the wallet as
+   *  the session spells it, the country upper case as the intake schema leaves it, the state as
+   *  typed. Returns its party id. */
+  function addressOf(
+    tenantId: string,
+    country: string,
+    region: string | null,
+    synthetic = false,
+  ): string {
+    return parties.create({
+      tenantId,
+      legalFirstName: FIRST,
+      legalLastName: LAST,
+      email: EMAIL,
+      phone: "+12125550100",
+      line1: STREET,
+      line2: SUITE,
+      city: CITY,
+      region,
+      postalCode: POSTAL_CODE,
+      country,
+      synthetic,
+    });
+  }
+
+  const partiesOf = async (tenantId: string): Promise<ShownParty[]> => {
+    const { output, ops } = await run<{ residence: { parties: ShownParty[] } }>([
+      "identity:show",
+      tenantId,
+    ]);
+    expect(ops).toEqual([]);
+    return output.residence.parties;
+  };
+
+  const expectNoAddressWords = (output: unknown): void => {
+    const text = JSON.stringify(output);
+    for (const word of [...NEVER_PRINTED, ...TYPED_STATES]) expect(text).not.toContain(word);
+  };
+
+  test("identity:show prints each address with its reading and the state's code, never a street, a city, a postal code or the typed state", async () => {
+    declared(guardian, "USA", "TX");
+    const same = addressOf(guardian, "USA", "Texas");
+    expect(parties.bindToCompany(same, "company-a", guardian)).toBe(true);
+    const otherState = addressOf(guardian, "USA", "California");
+    const leftOut = addressOf(guardian, "USA", "N.C.");
+    const unread = addressOf(guardian, "USA", "Tejas");
+    const london = addressOf(guardian, "GBR", null);
+    const paris = addressOf(guardian, "FRA", null);
+    // Not read: an erased row, a test fixture, and another Guardian's address.
+    expect(parties.erase(addressOf(guardian, "USA", "Tejas"))).toBe(true);
+    addressOf(guardian, "USA", "Tejas", true);
+    addressOf(second, "USA", "Tejas");
+
+    const { output, ops } = await run<{ residence: { parties: ShownParty[] } }>([
+      "identity:show",
+      guardian,
+    ]);
+    expect(ops).toEqual([]);
+    expect(output.residence.parties).toEqual([
+      { partyId: same, companyId: "company-a", country: "USA", state: "TX", reading: "same" },
+      { partyId: otherState, companyId: null, country: "USA", state: "CA", reading: "differs" },
+      { partyId: leftOut, companyId: null, country: "USA", state: "NC", reading: "not_served" },
+      { partyId: unread, companyId: null, country: "USA", state: null, reading: "not_served" },
+      { partyId: london, companyId: null, country: "GBR", state: null, reading: "differs" },
+      { partyId: paris, companyId: null, country: "FRA", state: null, reading: "not_served" },
+    ]);
+    expectNoAddressWords(output);
+  });
+
+  test("identity:show's parties are empty without a current declaration in the scope, and read while the place is served, held or refused", async () => {
+    const otherState = addressOf(guardian, "USA", "California");
+    expect(await partiesOf(guardian)).toEqual([]);
+    declared(guardian, "FRA");
+    expect(await partiesOf(guardian)).toEqual([]);
+
+    // A served place after one out of scope: held, and the address is read against it.
+    const home = declared(guardian, "USA", "TX");
+    const read = [
+      { partyId: otherState, companyId: null, country: "USA", state: "CA", reading: "differs" },
+    ];
+    expect(await partiesOf(guardian)).toEqual(read);
+    await run(residenceDecisionLine("identity:residence-refuse", guardian, home.declarationId));
+    expect(await partiesOf(guardian)).toEqual(read);
+  });
+
+  test("--flagged adds party_address_differs and party_address_not_served, from the rows alone, while the current declaration is of a served place; the listing prints no place", async () => {
+    // same and not_served: party_address_not_served alone.
+    const a = declared(guardian, "USA", "TX");
+    addressOf(guardian, "USA", "Texas");
+    addressOf(guardian, "USA", "Tejas");
+    // differs: party_address_differs.
+    const b = declared(second, "USA", "TX");
+    addressOf(second, "USA", "California");
+    // differs and not_served: both.
+    const c = declared(third, "USA", "TX");
+    addressOf(third, "USA", "California");
+    addressOf(third, "USA", "N.C.");
+    // A current declaration out of the scope: neither flag, whatever the addresses read.
+    declared(invented(4), "USA", "TX");
+    const moved = declared(invented(4), "FRA");
+    addressOf(invented(4), "USA", "California");
+    addressOf(invented(4), "USA", "Tejas");
+    declared(invented(5), "FRA");
+    addressOf(invented(5), "USA", "Tejas");
+    // A held answer is of a served place: its addresses are read.
+    const held = heldAnswer(invented(6));
+    addressOf(invented(6), "USA", "California");
+    // Only the same place, once an erased row and a test fixture are left out: no flag.
+    declared(invented(7), "USA", "TX");
+    addressOf(invented(7), "USA", "Texas");
+    expect(parties.erase(addressOf(invented(7), "USA", "Tejas"))).toBe(true);
+    addressOf(invented(7), "USA", "Tejas", true);
+
+    const { output, ops } = await run<Listed>(["identity:residences", "--flagged"]);
+    expect(ops).toEqual([]);
+    const listedOf = (
+      tenantId: string,
+      d: { declarationId: number; declaredAt: number },
+      flags: string[],
+    ) => ({ tenantId, declarationId: d.declarationId, declaredAt: d.declaredAt, flags });
+    expect(output).toEqual({
+      listed: "flagged",
+      environment: "sandbox",
+      tenants: [
+        listedOf(guardian, a, ["party_address_not_served"]),
+        listedOf(second, b, ["party_address_differs"]),
+        listedOf(third, c, ["party_address_differs", "party_address_not_served"]),
+        listedOf(invented(4), moved, ["not_served_after_served"]),
+        listedOf(invented(6), held, ["served_after_not_served", "party_address_differs"]),
+      ],
+    });
+    // Ids, codes and times: never a place, and no word of an address.
+    expect(JSON.stringify(output)).not.toMatch(/USA|FRA|GBR|"TX"|"CA"|"NC"/);
+    expectNoAddressWords(output);
+  });
+
+  test("a Guardian who declared Texas, typed a Texas address and then declared the United Kingdom is listed party_address_differs, though no line was written", async () => {
+    const texas = declared(guardian, "USA", "TX");
+    const partyId = addressOf(guardian, "USA", "TX");
+    // What the party door wrote then: nothing, the address being in the declared place.
+    const from = printed.length;
+    logPartyAddress(texas, guardian, { partyId, synthetic: false, country: "USA", region: "TX" });
+    expect(printed.slice(from)).toEqual([]);
+
+    const london = declared(guardian, "GBR");
+    const { output, ops } = await run<Listed>(["identity:residences", "--flagged"]);
+    expect(ops).toEqual([]);
+    expect(output.tenants).toEqual([
+      {
+        tenantId: guardian,
+        declarationId: london.declarationId,
+        declaredAt: london.declaredAt,
+        flags: ["party_address_differs"],
+      },
+    ]);
+    expect(await partiesOf(guardian)).toEqual([
+      { partyId, companyId: null, country: "USA", state: "TX", reading: "differs" },
+    ]);
   });
 });
 

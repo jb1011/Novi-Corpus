@@ -838,11 +838,16 @@ country, a state or a name:
   one out of the scope waits for an operator. Answer within two working days (guardian-identity.md, section 9).
 - `guardian_residence_blocked_country` `{"level":"error","severity":"CRITICAL","tenant","declarationId"}`: a declared
   home in a country of `SCREENING_BLOCKED_COUNTRIES`. Read it the same hour (guardian-identity.md, section 9).
-- The API's forwarder posts both CRITICAL lines to the alert channel with the event's name alone: `declarationId`
-  shapes the alert's key, so a second Guardian's line inside the hour is a post of its own, and the id itself is
-  never posted.
+- `guardian_residence_party_not_served` `{"level":"error","severity":"CRITICAL","tenant","partyId"}`: an address
+  given or corrected at a party door is in a place the beta does not serve, or its state could not be read. Read it
+  the same working day (guardian-identity.md, section 9).
+- The API's forwarder posts the three CRITICAL lines to the alert channel with the event's name alone:
+  `declarationId`, or `partyId` for an address, shapes the alert's key, so a second Guardian's line inside the hour
+  is a post of its own, and the id itself is never posted.
 - `guardian_residence_differs` `{"level":"warn","tenant","checkId"}`: an identity row was written whose document
   country is not the declared country. Nothing follows from it.
+- `guardian_residence_party_differs` `{"level":"warn","tenant","partyId"}`: an address given or corrected at a party
+  door is in a served place that is not the declared one. Nothing follows from it.
 - `guardian_residence_accepted` and `guardian_residence_refused` `{"decisionId","declarationId","tenant","operator"}`:
   an operator's decision on a held answer.
 - `legal_body_door_failed` with `door` `guardian_residence_read`, `guardian_residence_declare` or
@@ -1048,9 +1053,10 @@ curl -s https://api.novicorpus.com/transparency | jq -r '.legalBodies[0].links.s
 - The lines of the Guardian's recorded email address, the notice before a grant, its link and the notice at a
   narrowing or a revocation (`guardian_email_recorded`, `grant_notice_*`, `grant_request_cancelled_by_link`, the
   CRITICAL `grant_notice_disputed`, `grant_change_notice_*`): "Before a grant is signed", above.
-- The lines of where the Guardian lives (`guardian_residence_declared`, the CRITICAL `guardian_residence_held` and
-  `guardian_residence_blocked_country`, `guardian_residence_differs`, `guardian_residence_accepted`,
-  `guardian_residence_refused`): "Before the identity check and before the adoption", above.
+- The lines of where the Guardian lives (`guardian_residence_declared`, the CRITICAL `guardian_residence_held`,
+  `guardian_residence_blocked_country` and `guardian_residence_party_not_served`, `guardian_residence_differs`,
+  `guardian_residence_party_differs`, `guardian_residence_accepted`, `guardian_residence_refused`): "Before the
+  identity check and before the adoption", above.
 - `legal_body_charter_text_throttled`: the Charter text route's throttle line
   (`GET /legal-bodies/by-agent/:agentId/charter`), `{"bucket":"client"|"shared"}`, at most once per 60 s.
 - `legal_body_charter_text_db_failed`: `{"errorName"}`, a database read or write failed while the Charter text route

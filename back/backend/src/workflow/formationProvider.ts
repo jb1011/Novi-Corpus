@@ -533,6 +533,9 @@ async function runStep(d: FormationCreateDeps, row: FormationRequestRecord): Pro
             firstName: party.legalFirstName,
             lastName: party.legalLastName,
             email: party.email,
+            // The country of the address as it was typed, never where the Guardian declared they
+            // live: the declared place goes to nobody. The two are compared at the party doors,
+            // when the address is written (`logPartyAddress` in identity/residence.ts).
             countryOfResidence: party.country,
             phoneNumber: party.phone ?? undefined,
           },
