@@ -360,6 +360,82 @@ describe("the choice", () => {
   });
 });
 
+describe("the access list's line, above every screen of the start", () => {
+  const A = LEGAL_BODY_COPY.access;
+  /** The deployment's list on, read from `/config` before sign-in. */
+  const LISTED_ONLY: PublicConfig = { ...MAINNET, legalBodies: lb({ environment: "production", formedDoor: "hidden", accessListRequired: true }) };
+  const BLOCKED = { required: true, listed: false };
+  const NOBODY: WorldIdMe = { verified: false, required: true, realHuman: false };
+
+  /** The sentence is on the page and comes before the given text. */
+  function above(html: string, sentence: string, text: string) {
+    expect(html).toContain(sentence);
+    expect(html).toContain(text);
+    expect(html.indexOf(sentence)).toBeLessThan(html.indexOf(text));
+  }
+
+  test("signed out where the list is on: the line before sign-in, above the sign-in step", () => {
+    given({ session: null, config: LISTED_ONLY });
+    const html = render(StartDestination);
+    above(html, A.byInvitation, S.title);
+    expect(html).not.toContain(A.notListed);
+  });
+
+  test("signed out where the list is off, or the config has no key: no line", () => {
+    for (const config of [MAINNET, TESTNET, { ...TESTNET, legalBodies: lb({ accessListRequired: false }) }]) {
+      given({ session: null, config });
+      const html = render(StartDestination);
+      expect(html).toContain(S.title);
+      expect(html).not.toContain(A.byInvitation);
+      expect(html).not.toContain('role="status"');
+    }
+  });
+
+  test("a blocked account with no World ID: the sentence above the human step, and no Verify", () => {
+    given({ config: LISTED_ONLY, me: { ...NOBODY, access: BLOCKED } });
+    const html = render(StartDestination);
+    above(html, A.notListed, H.titleAsk);
+    expect(buttonWith(html, H.verify)).toBeNull();
+    expect(html).not.toContain(A.byInvitation);
+    expect(html).not.toContain(START_COPY.title);
+  });
+
+  test("a blocked account with its World ID on record: the sentence above the choice of paths", () => {
+    given({ config: LISTED_ONLY, me: { ...ACCEPTED, access: BLOCKED } });
+    const html = render(StartDestination);
+    above(html, A.notListed, START_COPY.title);
+  });
+
+  test("a blocked account on the sign-in step, and where the companies cannot be read: the sentence above each", () => {
+    given({ config: LISTED_ONLY, me: { ...ACCEPTED, access: BLOCKED }, code: { status: "pending", data: undefined } });
+    above(render(StartDestination), A.notListed, S.checking);
+    given({
+      config: LISTED_ONLY,
+      me: { ...ACCEPTED, access: BLOCKED },
+      companies: undefined,
+      companiesError: new ApiError(500, { code: "internal", message: "boom" }),
+    });
+    above(render(StartDestination), A.notListed, START_COPY.companiesUnreadable);
+  });
+
+  test("a listed account, a /me with no block, and a config with no key: no line", () => {
+    const cases: [PublicConfig, WorldIdMe][] = [
+      [LISTED_ONLY, { ...ACCEPTED, access: { required: true, listed: true } }],
+      [LISTED_ONLY, { ...NOBODY, access: { required: true, listed: true } }],
+      [LISTED_ONLY, ACCEPTED],
+      [TESTNET, { ...ACCEPTED, access: { required: false, listed: true } }],
+      [TESTNET, NOBODY],
+    ];
+    for (const [config, me] of cases) {
+      given({ config, me });
+      const html = render(StartDestination);
+      expect(html).not.toContain(A.notListed);
+      expect(html).not.toContain(A.byInvitation);
+      expect(html).not.toContain('role="status"');
+    }
+  });
+});
+
 describe("the header of /start and /legal-body", () => {
   const F = LEGAL_BODY_COPY.frame;
   const link = (html: string, href: string) =>

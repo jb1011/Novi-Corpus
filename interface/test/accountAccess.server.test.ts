@@ -163,13 +163,13 @@ describe("the human step", () => {
   });
 
   test("a blocked account with a required record not verified: no identity card, no promise of a check", () => {
-    for (const state of ["none", "pending"] as const) {
+    for (const record of ["none", "pending"] as const) {
       const html = humanStep({
         verified: false,
         required: true,
         realHuman: false,
         access: BLOCKED,
-        identity: { required: true, state },
+        identity: { required: true, state: record },
       });
       expect(html).not.toContain("An operator sends you the link by email");
       expect(html).not.toContain(G.title);

@@ -129,6 +129,12 @@ export function accessBannerLines(p: {
   return accessBlocks(p.access) ? [A.notListed] : [];
 }
 
+/** The deployment's access list switch, as `/config.legalBodies` says it before sign-in: only an
+ *  available arm that says true. An absent key, a closed door or no field at all: false. */
+export function accessListOn(legalBodies: LegalBodyConfig | null | undefined): boolean {
+  return legalBodies?.available === true && legalBodies.accessListRequired === true;
+}
+
 export function legalBodyGate(p: {
   signIn: SignInStepState;
   human: WorldIdGateState;
@@ -171,11 +177,12 @@ export function humanStepView(
   identity?: GuardianIdentityView | null,
   access?: AccountAccessView | null,
 ): HumanStepView {
+  const blocked = accessBlocks(access);
   const record = identity?.required === true ? identity.state : null;
   const identityOpen = record === null || record === "verified";
   // An account the list blocks sees a verified record, a fact; any other state would promise a
   // check the server refuses it, so the card goes. Continue still keys on the record itself.
-  const guardianIdentity = accessBlocks(access) && record !== "verified" ? null : record;
+  const guardianIdentity = blocked && record !== "verified" ? null : record;
   const none = {
     title: "ask" as const,
     points: false,
@@ -194,10 +201,10 @@ export function humanStepView(
     case "error":
       return { ...none, line: "unreadable", retry: true };
     case "verify":
-      if (accessBlocks(access)) return { ...none, line: null };
+      if (blocked) return { ...none, line: null };
       return { ...none, line: null, points: true, verify: true };
     case "not_accepted":
-      if (accessBlocks(access)) return { ...none, line: null };
+      if (blocked) return { ...none, line: null };
       return { ...none, line: "record", points: true, verify: true };
     case "accepted":
       return { ...none, title: "accepted", line: "record", continue: identityOpen };

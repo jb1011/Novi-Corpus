@@ -58,8 +58,8 @@ function NavLink({ href, children }: { href: string; children: ReactNode }) {
 
 /** The access list's sentence, one line above every page here, for a signed-in account the list
  *  does not hold. It reads `/world-id/me` as the profile menu does, under the same key, so the page
- *  makes one request for both. These pages are behind sign-in: the line before sign-in is the
- *  flow's alone, so the deployment's switch is not read here. */
+ *  makes one request for both. These pages are behind sign-in: the line before sign-in is on the
+ *  sign-in wall in front of them (`SignInWall`), so the deployment's switch is not read here. */
 function AccountAccess() {
   const { session } = useAuth();
   const signedIn = !!session?.token;

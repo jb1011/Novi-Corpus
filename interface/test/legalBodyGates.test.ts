@@ -25,6 +25,7 @@ import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
 import {
   accessBannerLines,
   accessBlocks,
+  accessListOn,
   anySignInRequired,
   bannerLines,
   humanErrorSentence,
@@ -221,6 +222,15 @@ describe("the access list", () => {
     expect(accessBlocks(NOT_REQUIRED)).toBe(false);
     expect(accessBlocks({ required: false, listed: false })).toBe(false);
     expect(accessBlocks(LISTED)).toBe(false);
+  });
+
+  test("accessListOn: the deployment's switch as /config says it, an absent key read as false", () => {
+    expect(accessListOn(available({ accessListRequired: true }))).toBe(true);
+    expect(accessListOn(available({ accessListRequired: false }))).toBe(false);
+    expect(accessListOn(available())).toBe(false);
+    expect(accessListOn({ available: false })).toBe(false);
+    expect(accessListOn(OLDER_CONFIG.legalBodies)).toBe(false);
+    expect(accessListOn(null)).toBe(false);
   });
 
   test("accessBannerLines: notListed for a blocked account, signed in", () => {
