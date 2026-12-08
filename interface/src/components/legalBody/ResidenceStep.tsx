@@ -1,15 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import {
-  AmberPill,
-  Button,
-  Callout,
-  Card,
-  Field,
-  SectionTitle,
-  TextInput,
-} from "@/components/onboarding/primitives";
+import { AmberPill, Button, Callout, Card, Field, SectionTitle } from "@/components/onboarding/primitives";
 import {
   useDeclareGuardianResidenceMutation,
   useGuardianResidenceQuery,
@@ -17,10 +9,8 @@ import {
 import type { DeclaredResidenceAnswer, GuardianNotice, ResidenceWording } from "@/lib/api/types";
 import { LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
 import {
-  OTHER_COUNTRY,
   RESIDENCE_COUNTRIES,
   US_STATES,
-  choiceCountry,
   choiceOf,
   chosenPlace,
   declarationOf,
@@ -44,15 +34,17 @@ const SELECT_CLASS =
  * It renders nothing unless `GET /guardian-residence` answers `required: true` and the person is
  * on record (`accepted`: the door asks for a real human first). Where it asks: the Guardian's
  * notice in a box that scrolls, the question and its help, every country and, for the United
- * States, every state, the statement with the chosen place repeated in words beside it, and
- * Continue, which posts the declaration. Then the answer: served, held with its sentence and no
- * way forward, or not served with its sentence and a way to change it. A refusal of the post shows
- * the door's sentence as served, whatever the door. What it shows is `residencePanel`'s answer.
+ * States, every state, the statement with the chosen place repeated in words beside it, and the
+ * form's button, which posts the declaration. Then the answer: served, held with its sentence and
+ * no way forward, or not served with its sentence and a way to change it. An answer on record
+ * comes back to be confirmed only where an identity check is still to start (`checkAhead`). A
+ * refusal of the post shows the door's sentence as served, whatever the door. After a failed read
+ * it shows nothing. What it shows is `residencePanel`'s answer.
  *
  * The declaration is posted by the click alone, once per click: never on mount, never in an
  * effect. This component has no effect at all.
  */
-export function ResidenceStep({ accepted }: { accepted: boolean }) {
+export function ResidenceStep({ accepted, checkAhead }: { accepted: boolean; checkAhead: boolean }) {
   const read = useGuardianResidenceQuery();
   const declare = useDeclareGuardianResidenceMutation();
   const [posted, setPosted] = useState<DeclaredResidenceAnswer | null>(null);
@@ -65,9 +57,9 @@ export function ResidenceStep({ accepted }: { accepted: boolean }) {
   const panel = residencePanel({
     accepted,
     data: read.data,
-    error: read.error,
     posted,
     changing,
+    checkAhead,
   });
 
   async function onDeclare(place: ResidencePlace) {
@@ -97,7 +89,6 @@ export function ResidenceStep({ accepted }: { accepted: boolean }) {
         setSaid(null);
         setChanging(true);
       }}
-      onRetry={() => void read.refetch()}
     />
   );
 }
@@ -109,7 +100,6 @@ export function ResidencePanelView({
   sending,
   onDeclare,
   onChange,
-  onRetry,
 }: {
   panel: ResidencePanel;
   /** A refusal of the post, as the door served it. */
@@ -117,20 +107,10 @@ export function ResidencePanelView({
   sending: boolean;
   onDeclare: (place: ResidencePlace) => void;
   onChange: () => void;
-  onRetry: () => void;
 }) {
   switch (panel.kind) {
     case "none":
       return null;
-    case "unreadable":
-      return (
-        <Card className="p-6">
-          <p className="text-[12.5px] leading-[1.6] text-muted">{R.unreadable}</p>
-          <Button variant="subtle" className="mt-3" onClick={onRetry}>
-            {R.retry}
-          </Button>
-        </Card>
-      );
     case "answered":
       return <ResidenceAnswer panel={panel} onChange={onChange} />;
     case "form":
@@ -200,7 +180,6 @@ function ResidenceForm({
 }) {
   const [choice, setChoice] = useState<ResidenceChoice>(() => choiceOf(initial));
   const set = (over: Partial<ResidenceChoice>) => setChoice((c) => ({ ...c, ...over }));
-  const country = choiceCountry(choice);
   const place = chosenPlace(choice);
 
   return (
@@ -233,23 +212,10 @@ function ResidenceForm({
                   {c.name}
                 </option>
               ))}
-              <option value={OTHER_COUNTRY}>{R.otherCountry}</option>
             </select>
           </Field>
 
-          {choice.country === OTHER_COUNTRY && (
-            <Field label={R.otherCode} htmlFor="residence-other" hint={R.otherHint}>
-              <TextInput
-                id="residence-other"
-                maxLength={3}
-                className="max-w-[140px] uppercase"
-                value={choice.other}
-                onChange={(e) => set({ other: e.target.value.toUpperCase(), region: "" })}
-              />
-            </Field>
-          )}
-
-          {country === "USA" && (
+          {choice.country === "USA" && (
             <Field label={R.state} htmlFor="residence-state">
               <select
                 id="residence-state"

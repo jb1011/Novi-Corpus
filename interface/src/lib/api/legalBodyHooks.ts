@@ -199,9 +199,9 @@ export function useAdoptOrderMutation(orderId: string) {
 /* ── Where the Guardian lives ────────────────────────────────────────────────────────────── */
 
 /**
- * `GET /guardian-residence`, for the signed-in account. Not retried by itself: a backend without
- * the door answers 404, which the step reads as "not asked", and any other failure is the step's
- * retry to press.
+ * `GET /guardian-residence`, for the signed-in account. Not retried by itself. A backend without
+ * the door answers 404, and the step reads any failed read as not asked: it shows nothing, and the
+ * doors still answer with their own sentences.
  */
 export function useGuardianResidenceQuery() {
   const token = useAuthToken();

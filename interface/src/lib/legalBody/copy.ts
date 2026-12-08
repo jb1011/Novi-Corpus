@@ -180,22 +180,17 @@ export const LEGAL_BODY_COPY = {
     noticeHeading: "The Guardian's notice",
     country: "Country",
     chooseCountry: "Choose a country",
-    otherCountry: "Another country",
-    otherCode: "Country code",
-    otherHint: "Three letters (ISO 3166-1), for example FRA",
     state: "State",
     chooseState: "Choose a state",
-    /** Beside the statement, before Continue: the chosen place in words. */
+    /** Beside the statement, before the button: the chosen place in words. */
     chosen: "You chose: {place}",
     again: "Confirm your answer",
-    confirm: "Continue",
+    confirm: "Confirm where I live",
     answered: "Your answer: {place}",
     /** Read back after a reload, where the server serves no sentence: the state's label. */
     held: "Waiting for a check by hand",
     notServed: "Not offered during the beta",
     change: "Change my answer",
-    unreadable: "Where you live could not be read just now.",
-    retry: "Try again",
     noAnswer: "No answer came back, so whether your answer was recorded is not known. Try again.",
   },
 

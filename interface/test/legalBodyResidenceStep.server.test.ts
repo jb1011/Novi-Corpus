@@ -5,8 +5,8 @@
  * It shows only where `GET /guardian-residence` answers `required: true`, and renders nothing
  * otherwise, so on a deployment that does not ask the human step reads as before. Where it asks:
  * the notice in a scrolling box, the question and its help, every country and, for the United
- * States, every state, the statement with the chosen place repeated in words beside it, and
- * Continue. Every word of the server's is shown as served. A held answer shows its sentence and no
+ * States, every state, the statement with the chosen place repeated in words beside it, and the
+ * form's button. Every word of the server's is shown as served. A held answer shows its sentence and no
  * way forward; an answer the beta does not serve shows its sentence and a way to change it.
  * Rendering posts nothing.
  */
@@ -15,7 +15,6 @@ import { renderToString } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import {
-  ApiError,
   type DeclaredResidence,
   type GuardianIdentityView,
   type GuardianNotice,
@@ -143,9 +142,9 @@ function options(html: string, id: string): [string, string, boolean][] {
   ]);
 }
 
-function step(data: GuardianResidenceView | undefined, accepted = true, error: unknown = null): string {
-  read.current = { data, error };
-  return renderToString(createElement(ResidenceStep, { accepted }));
+function step(data: GuardianResidenceView | undefined, accepted = true): string {
+  read.current = { data, error: null };
+  return renderToString(createElement(ResidenceStep, { accepted, checkAhead: true }));
 }
 
 const panel = (p: ResidencePanel, said: string | null = null) =>
@@ -156,7 +155,6 @@ const panel = (p: ResidencePanel, said: string | null = null) =>
       sending: false,
       onDeclare: () => {},
       onChange: () => {},
-      onRetry: () => {},
     }),
   );
 
@@ -172,9 +170,8 @@ describe("only where the server asks", () => {
     expect(step({ ...NOT_ASKED, guardianNotice: NOTICE })).toBe("");
   });
 
-  test("not read yet, or a backend without the door: nothing at all", () => {
+  test("not read yet, or a read that failed: nothing at all", () => {
     expect(step(undefined)).toBe("");
-    expect(step(undefined, true, new ApiError(404, { code: "not_found", message: "Not found" }))).toBe("");
   });
 
   test("asked, but the person is not on record yet: nothing at all", () => {
@@ -183,7 +180,7 @@ describe("only where the server asks", () => {
 });
 
 describe("asked and not yet answered", () => {
-  test("the notice, the question, its help, the statement and Continue, every word as served", () => {
+  test("the notice, the question, its help, the statement and the form's button, every word as served", () => {
     const html = step(asked());
     const page = textOf(html);
     expect(page).toContain("# Before you sign: what we hold about you");
@@ -195,8 +192,8 @@ describe("asked and not yet answered", () => {
     expect(page).toContain(NOTICE.version);
     expect(page).toContain(WORDING.version);
     expect(buttons(html)).toEqual([R.confirm]);
-    // Nothing chosen: Continue cannot be pressed, and no place is repeated yet.
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>[\s\S]*?Continue/);
+    // Nothing chosen: the form's button cannot be pressed, and no place is repeated yet.
+    expect(html).toMatch(new RegExp(`<button[^>]*disabled=""[^>]*>[\\s\\S]*?${R.confirm}`));
     expect(page).not.toContain(fillCopy(R.chosen, { place: "" }).trim());
   });
 
@@ -205,15 +202,14 @@ describe("asked and not yet answered", () => {
     expect(html).toMatch(/overflow-y-auto[^>]*>(?:(?!<\/div>)[\s\S])*Before you sign/);
   });
 
-  test("every country, in the order of their names, then another country; none chosen", () => {
+  test("every country, in the order of their names; none chosen", () => {
     const html = step(asked());
     const list = options(html, "residence-country");
     // Only the empty choice stands selected: no country is chosen for the person.
     expect(list[0]).toEqual(["", R.chooseCountry, true]);
-    expect(list.slice(1, -1).map(([value, label]) => [value, label])).toEqual(
+    expect(list.slice(1).map(([value, label]) => [value, label])).toEqual(
       RESIDENCE_COUNTRIES.map((c) => [c.code, c.name]),
     );
-    expect(list.at(-1)?.[1]).toBe(R.otherCountry);
     expect(list.slice(1).some(([, , selected]) => selected)).toBe(false);
     // No state is asked before the United States is chosen.
     expect(options(html, "residence-state")).toEqual([]);
@@ -252,12 +248,12 @@ describe("confirming an answer on record (a renewal, or a new notice)", () => {
     expect(html).not.toMatch(/<button[^>]*disabled=""/);
   });
 
-  test("a code the list does not name comes back as another country, its code typed in", () => {
+  test("a code the list does not name comes back with nothing chosen", () => {
     const html = step(asked({ declared: declared({ country: "XKX", region: null, noticeCurrent: false }) }));
-    expect(options(html, "residence-country").find(([, , selected]) => selected)?.[1]).toBe(
-      R.otherCountry,
-    );
-    expect(html).toMatch(/<input[^>]*id="residence-other"[^>]*value="XKX"/);
+    const chosen = options(html, "residence-country").filter(([, , selected]) => selected);
+    expect(chosen).toEqual([["", R.chooseCountry, true]]);
+    expect(html).not.toContain('id="residence-other"');
+    expect(html).toMatch(/<button[^>]*disabled=""/);
   });
 });
 
@@ -313,12 +309,6 @@ describe("the answer, after the post", () => {
     expect(textOf(html)).toContain(sentence);
     expect(textOf(html)).toContain(WORDING.question);
   });
-
-  test("a read that failed: a line and a retry", () => {
-    const html = panel({ kind: "unreadable" });
-    expect(textOf(html)).toContain(R.unreadable);
-    expect(buttons(html)).toEqual([R.retry]);
-  });
 });
 
 describe("rendering posts nothing", () => {
@@ -341,20 +331,29 @@ describe("in the human step", () => {
   });
 
   /** The step's own buttons: the row under the card, from Back on. The residence form's own
-   *  Continue stands in the card, above it. */
+   *  button stands in the card, above it. */
   const nav = (html: string) => {
     const all = buttons(html);
     return all.slice(all.indexOf(`\u2190 ${H.back}`));
   };
 
-  function human(data: GuardianResidenceView | undefined, record: WorldIdMe): string {
+  function human(
+    data: GuardianResidenceView | undefined,
+    record: WorldIdMe,
+    residenceAhead = true,
+  ): string {
     read.current = { data, error: null };
     me.current = record;
     return renderToString(
       createElement(
         QueryClientProvider,
         { client: new QueryClient() },
-        createElement(HumanStep, { onEngage: () => {}, onContinue: () => {}, onBack: () => {} }),
+        createElement(HumanStep, {
+          residenceAhead,
+          onEngage: () => {},
+          onContinue: () => {},
+          onBack: () => {},
+        }),
       ),
     );
   }
@@ -375,6 +374,15 @@ describe("in the human step", () => {
 
   test("a served answer on record: Continue as before", () => {
     const html = human(asked({ declared: declared() }), accepted());
+    expect(nav(html)).toEqual([`\u2190 ${H.back}`, H.continue]);
+  });
+
+  test("a thread that already names an order: Continue as before, whatever the answer", () => {
+    const html = human(
+      asked({ declared: declared({ country: "ESP", region: null, served: false }) }),
+      accepted(),
+      false,
+    );
     expect(nav(html)).toEqual([`\u2190 ${H.back}`, H.continue]);
   });
 

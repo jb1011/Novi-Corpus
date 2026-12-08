@@ -32,10 +32,12 @@ export type ResidencePlace = { country: string; region: string | null };
 export type NamedPlace = { code: string; name: string };
 
 /**
- * Every country a declaration takes: the 249 assigned ISO 3166-1 alpha-3 codes, by name, in the
- * order of their names. Pinned to the server's table by the backend's test of the website's
- * copies (`legalBodyInterfaceTypes.test.ts`). A name is the plain English short name; a code is
- * what is posted.
+ * Every country a declaration takes: the 249 assigned ISO 3166-1 alpha-3 codes, in the order of
+ * their names. The codes are pinned to the server's table by the backend's test of the website's
+ * copies (`legalBodyInterfaceTypes.test.ts`). The names are the English region names of Unicode
+ * CLDR, release 48, word for word: what `Intl.DisplayNames(["en"], { type: "region" })` returns on
+ * Node 22.23.4 and in current browsers. None is our choice, and none is edited: a name changes
+ * only with a new release of the source, as a reviewed change. A code is what is posted.
  */
 export const RESIDENCE_COUNTRIES = [
   { code: "AFG", name: "Afghanistan" },
@@ -47,7 +49,7 @@ export const RESIDENCE_COUNTRIES = [
   { code: "AGO", name: "Angola" },
   { code: "AIA", name: "Anguilla" },
   { code: "ATA", name: "Antarctica" },
-  { code: "ATG", name: "Antigua and Barbuda" },
+  { code: "ATG", name: "Antigua & Barbuda" },
   { code: "ARG", name: "Argentina" },
   { code: "ARM", name: "Armenia" },
   { code: "ABW", name: "Aruba" },
@@ -65,8 +67,7 @@ export const RESIDENCE_COUNTRIES = [
   { code: "BMU", name: "Bermuda" },
   { code: "BTN", name: "Bhutan" },
   { code: "BOL", name: "Bolivia" },
-  { code: "BES", name: "Bonaire, Sint Eustatius and Saba" },
-  { code: "BIH", name: "Bosnia and Herzegovina" },
+  { code: "BIH", name: "Bosnia & Herzegovina" },
   { code: "BWA", name: "Botswana" },
   { code: "BVT", name: "Bouvet Island" },
   { code: "BRA", name: "Brazil" },
@@ -76,10 +77,11 @@ export const RESIDENCE_COUNTRIES = [
   { code: "BGR", name: "Bulgaria" },
   { code: "BFA", name: "Burkina Faso" },
   { code: "BDI", name: "Burundi" },
-  { code: "CPV", name: "Cabo Verde" },
   { code: "KHM", name: "Cambodia" },
   { code: "CMR", name: "Cameroon" },
   { code: "CAN", name: "Canada" },
+  { code: "CPV", name: "Cape Verde" },
+  { code: "BES", name: "Caribbean Netherlands" },
   { code: "CYM", name: "Cayman Islands" },
   { code: "CAF", name: "Central African Republic" },
   { code: "TCD", name: "Chad" },
@@ -89,15 +91,16 @@ export const RESIDENCE_COUNTRIES = [
   { code: "CCK", name: "Cocos (Keeling) Islands" },
   { code: "COL", name: "Colombia" },
   { code: "COM", name: "Comoros" },
+  { code: "COG", name: "Congo - Brazzaville" },
+  { code: "COD", name: "Congo - Kinshasa" },
   { code: "COK", name: "Cook Islands" },
   { code: "CRI", name: "Costa Rica" },
-  { code: "CIV", name: "Côte d'Ivoire" },
+  { code: "CIV", name: "Côte d’Ivoire" },
   { code: "HRV", name: "Croatia" },
   { code: "CUB", name: "Cuba" },
   { code: "CUW", name: "Curaçao" },
   { code: "CYP", name: "Cyprus" },
   { code: "CZE", name: "Czechia" },
-  { code: "COD", name: "Democratic Republic of the Congo" },
   { code: "DNK", name: "Denmark" },
   { code: "DJI", name: "Djibouti" },
   { code: "DMA", name: "Dominica" },
@@ -110,7 +113,7 @@ export const RESIDENCE_COUNTRIES = [
   { code: "EST", name: "Estonia" },
   { code: "SWZ", name: "Eswatini" },
   { code: "ETH", name: "Ethiopia" },
-  { code: "FLK", name: "Falkland Islands (Malvinas)" },
+  { code: "FLK", name: "Falkland Islands" },
   { code: "FRO", name: "Faroe Islands" },
   { code: "FJI", name: "Fiji" },
   { code: "FIN", name: "Finland" },
@@ -135,9 +138,9 @@ export const RESIDENCE_COUNTRIES = [
   { code: "GNB", name: "Guinea-Bissau" },
   { code: "GUY", name: "Guyana" },
   { code: "HTI", name: "Haiti" },
-  { code: "HMD", name: "Heard Island and McDonald Islands" },
+  { code: "HMD", name: "Heard & McDonald Islands" },
   { code: "HND", name: "Honduras" },
-  { code: "HKG", name: "Hong Kong" },
+  { code: "HKG", name: "Hong Kong SAR China" },
   { code: "HUN", name: "Hungary" },
   { code: "ISL", name: "Iceland" },
   { code: "IND", name: "India" },
@@ -166,7 +169,7 @@ export const RESIDENCE_COUNTRIES = [
   { code: "LIE", name: "Liechtenstein" },
   { code: "LTU", name: "Lithuania" },
   { code: "LUX", name: "Luxembourg" },
-  { code: "MAC", name: "Macao" },
+  { code: "MAC", name: "Macao SAR China" },
   { code: "MDG", name: "Madagascar" },
   { code: "MWI", name: "Malawi" },
   { code: "MYS", name: "Malaysia" },
@@ -187,7 +190,7 @@ export const RESIDENCE_COUNTRIES = [
   { code: "MSR", name: "Montserrat" },
   { code: "MAR", name: "Morocco" },
   { code: "MOZ", name: "Mozambique" },
-  { code: "MMR", name: "Myanmar" },
+  { code: "MMR", name: "Myanmar (Burma)" },
   { code: "NAM", name: "Namibia" },
   { code: "NRU", name: "Nauru" },
   { code: "NPL", name: "Nepal" },
@@ -206,52 +209,51 @@ export const RESIDENCE_COUNTRIES = [
   { code: "OMN", name: "Oman" },
   { code: "PAK", name: "Pakistan" },
   { code: "PLW", name: "Palau" },
-  { code: "PSE", name: "Palestine" },
+  { code: "PSE", name: "Palestinian Territories" },
   { code: "PAN", name: "Panama" },
   { code: "PNG", name: "Papua New Guinea" },
   { code: "PRY", name: "Paraguay" },
   { code: "PER", name: "Peru" },
   { code: "PHL", name: "Philippines" },
-  { code: "PCN", name: "Pitcairn" },
+  { code: "PCN", name: "Pitcairn Islands" },
   { code: "POL", name: "Poland" },
   { code: "PRT", name: "Portugal" },
   { code: "PRI", name: "Puerto Rico" },
   { code: "QAT", name: "Qatar" },
-  { code: "COG", name: "Republic of the Congo" },
   { code: "REU", name: "Réunion" },
   { code: "ROU", name: "Romania" },
   { code: "RUS", name: "Russia" },
   { code: "RWA", name: "Rwanda" },
-  { code: "BLM", name: "Saint Barthélemy" },
-  { code: "SHN", name: "Saint Helena, Ascension and Tristan da Cunha" },
-  { code: "KNA", name: "Saint Kitts and Nevis" },
-  { code: "LCA", name: "Saint Lucia" },
-  { code: "MAF", name: "Saint Martin (French part)" },
-  { code: "SPM", name: "Saint Pierre and Miquelon" },
-  { code: "VCT", name: "Saint Vincent and the Grenadines" },
   { code: "WSM", name: "Samoa" },
   { code: "SMR", name: "San Marino" },
-  { code: "STP", name: "Sao Tome and Principe" },
+  { code: "STP", name: "São Tomé & Príncipe" },
   { code: "SAU", name: "Saudi Arabia" },
   { code: "SEN", name: "Senegal" },
   { code: "SRB", name: "Serbia" },
   { code: "SYC", name: "Seychelles" },
   { code: "SLE", name: "Sierra Leone" },
   { code: "SGP", name: "Singapore" },
-  { code: "SXM", name: "Sint Maarten (Dutch part)" },
+  { code: "SXM", name: "Sint Maarten" },
   { code: "SVK", name: "Slovakia" },
   { code: "SVN", name: "Slovenia" },
   { code: "SLB", name: "Solomon Islands" },
   { code: "SOM", name: "Somalia" },
   { code: "ZAF", name: "South Africa" },
-  { code: "SGS", name: "South Georgia and the South Sandwich Islands" },
+  { code: "SGS", name: "South Georgia & South Sandwich Islands" },
   { code: "KOR", name: "South Korea" },
   { code: "SSD", name: "South Sudan" },
   { code: "ESP", name: "Spain" },
   { code: "LKA", name: "Sri Lanka" },
+  { code: "BLM", name: "St. Barthélemy" },
+  { code: "SHN", name: "St. Helena" },
+  { code: "KNA", name: "St. Kitts & Nevis" },
+  { code: "LCA", name: "St. Lucia" },
+  { code: "MAF", name: "St. Martin" },
+  { code: "SPM", name: "St. Pierre & Miquelon" },
+  { code: "VCT", name: "St. Vincent & Grenadines" },
   { code: "SDN", name: "Sudan" },
   { code: "SUR", name: "Suriname" },
-  { code: "SJM", name: "Svalbard and Jan Mayen" },
+  { code: "SJM", name: "Svalbard & Jan Mayen" },
   { code: "SWE", name: "Sweden" },
   { code: "CHE", name: "Switzerland" },
   { code: "SYR", name: "Syria" },
@@ -263,26 +265,26 @@ export const RESIDENCE_COUNTRIES = [
   { code: "TGO", name: "Togo" },
   { code: "TKL", name: "Tokelau" },
   { code: "TON", name: "Tonga" },
-  { code: "TTO", name: "Trinidad and Tobago" },
+  { code: "TTO", name: "Trinidad & Tobago" },
   { code: "TUN", name: "Tunisia" },
   { code: "TUR", name: "Türkiye" },
   { code: "TKM", name: "Turkmenistan" },
-  { code: "TCA", name: "Turks and Caicos Islands" },
+  { code: "TCA", name: "Turks & Caicos Islands" },
   { code: "TUV", name: "Tuvalu" },
+  { code: "UMI", name: "U.S. Outlying Islands" },
+  { code: "VIR", name: "U.S. Virgin Islands" },
   { code: "UGA", name: "Uganda" },
   { code: "UKR", name: "Ukraine" },
   { code: "ARE", name: "United Arab Emirates" },
   { code: "GBR", name: "United Kingdom" },
   { code: "USA", name: "United States" },
-  { code: "UMI", name: "United States Minor Outlying Islands" },
-  { code: "VIR", name: "United States Virgin Islands" },
   { code: "URY", name: "Uruguay" },
   { code: "UZB", name: "Uzbekistan" },
   { code: "VUT", name: "Vanuatu" },
   { code: "VAT", name: "Vatican City" },
   { code: "VEN", name: "Venezuela" },
   { code: "VNM", name: "Vietnam" },
-  { code: "WLF", name: "Wallis and Futuna" },
+  { code: "WLF", name: "Wallis & Futuna" },
   { code: "ESH", name: "Western Sahara" },
   { code: "YEM", name: "Yemen" },
   { code: "ZMB", name: "Zambia" },
@@ -345,9 +347,6 @@ export const US_STATES = [
   { code: "WY", name: "Wyoming" },
 ] as const satisfies readonly NamedPlace[];
 
-/** The country select's value for a country typed by its code. */
-export const OTHER_COUNTRY = "__other";
-
 const COUNTRY_NAMES: ReadonlyMap<string, string> = new Map(
   RESIDENCE_COUNTRIES.map((c): [string, string] => [c.code, c.name]),
 );
@@ -363,38 +362,26 @@ export function placeInWords(country: string, region: string | null): string {
   return `${STATE_NAMES.get(region) ?? region}, ${name}`;
 }
 
-/** The form's fields as the person left them: `country` a listed code, `OTHER_COUNTRY` or "";
- *  `other` the code typed for another country; `region` a state's code or "". */
-export type ResidenceChoice = { country: string; other: string; region: string };
+/** The form's fields as the person left them: `country` a listed code or ""; `region` a state's
+ *  code or "". */
+export type ResidenceChoice = { country: string; region: string };
 
-export const EMPTY_CHOICE: ResidenceChoice = { country: "", other: "", region: "" };
-
-/** The country a choice names, upper case: the listed code, or the code typed for another
- *  country, trimmed. "" when none. */
-export function choiceCountry(choice: ResidenceChoice): string {
-  return choice.country === OTHER_COUNTRY ? choice.other.trim().toUpperCase() : choice.country;
-}
+export const EMPTY_CHOICE: ResidenceChoice = { country: "", region: "" };
 
 /**
- * The place a choice adds up to, or null while it is not one the form can post: a country (three
- * letters, when typed); for `USA` a state, and for any other country none, whatever was left in
- * the state's field. Whether the code is assigned is the server's to say.
+ * The place a choice adds up to, or null while it is not one the form can post: a listed country;
+ * for `USA` a state, and for any other country none, whatever was left in the state's field.
  */
 export function chosenPlace(choice: ResidenceChoice): ResidencePlace | null {
-  const country = choiceCountry(choice);
-  if (!/^[A-Z]{3}$/.test(country)) return null;
-  if (country !== "USA") return { country, region: null };
-  return choice.region === "" ? null : { country, region: choice.region };
+  if (!COUNTRY_NAMES.has(choice.country)) return null;
+  if (choice.country !== "USA") return { country: choice.country, region: null };
+  return choice.region === "" ? null : { country: "USA", region: choice.region };
 }
 
-/** A place on record given back as a choice: a listed country as itself, any other code as
- *  another country, typed in. */
+/** A place on record given back as a choice; a code the list does not name gives none back. */
 export function choiceOf(place: ResidencePlace | null): ResidenceChoice {
-  if (place === null) return EMPTY_CHOICE;
-  const region = place.region ?? "";
-  return COUNTRY_NAMES.has(place.country)
-    ? { country: place.country, other: "", region }
-    : { country: OTHER_COUNTRY, other: place.country, region };
+  if (place === null || !COUNTRY_NAMES.has(place.country)) return EMPTY_CHOICE;
+  return { country: place.country, region: place.region ?? "" };
 }
 
 /** What is posted: the place, the version of the words shown, and the notice's version only where
@@ -415,9 +402,9 @@ export function declarationOf(
 
 /** What the step shows. */
 export type ResidencePanel =
-  /** Not asked, not read yet, a backend without the door, or the person not on record yet. */
+  /** Not asked, not read yet, a read that failed (a backend without the door among them), or the
+   *  person not on record yet. */
   | { kind: "none" }
-  | { kind: "unreadable" }
   | {
       kind: "form";
       wording: ResidenceWording;
@@ -440,30 +427,30 @@ export type ResidencePanel =
 
 const NONE: ResidencePanel = { kind: "none" };
 
-function isNotFound(e: unknown): boolean {
-  return e instanceof ApiError && e.status === 404;
-}
-
 /**
  * The step, from what was read and what was posted on this visit:
  *  - nothing until the person is on record (the door asks for a real human first), while it is
- *    read, from a backend without the door (404), and where the server does not ask;
- *  - a failed read says so, with a retry;
+ *    read, after a read that failed (a backend without the door answers 404), and where the
+ *    server does not ask;
  *  - the answer of this visit's post comes first, with its sentence as served;
- *  - else the declaration on record: none is the form; one made before a passed identity check,
- *    or under another notice, is the form again with its place given back; else its state;
+ *  - else the declaration on record: none is the form; where an identity check is still to start
+ *    (`checkAhead`), one made before a passed identity check, or under another notice, is the form
+ *    again with its place given back; else its state;
  *  - "change" is the form with the current place, except for a held answer: no way forward.
  */
 export function residencePanel(p: {
   accepted: boolean;
   data: GuardianResidenceView | undefined;
-  error: unknown;
   posted: DeclaredResidenceAnswer | null;
   changing: boolean;
+  /** An identity check is still to start here: the record is required and not verified. Only
+   *  the check's start reads `toConfirm` and `noticeCurrent`, and a Guardian already verified is
+   *  never asked. */
+  checkAhead: boolean;
 }): ResidencePanel {
   if (!p.accepted) return NONE;
   const data = p.data;
-  if (data === undefined) return p.error && !isNotFound(p.error) ? { kind: "unreadable" } : NONE;
+  if (data === undefined) return NONE;
   if (!data.required || data.wording === null) return NONE;
   const form = (initial: ResidencePlace | null, again: boolean): ResidencePanel => ({
     kind: "form",
@@ -490,7 +477,7 @@ export function residencePanel(p: {
 
   const d = data.declared;
   if (d === null || place === null || state === null) return form(null, false);
-  if (state === "served" && (d.toConfirm || !d.noticeCurrent)) return form(place, true);
+  if (state === "served" && p.checkAhead && (d.toConfirm || !d.noticeCurrent)) return form(place, true);
   return { kind: "answered", place, state, sentence: null, canChange: state !== "held" };
 }
 
@@ -505,6 +492,22 @@ export function residenceBlocksGate(view: GuardianResidenceView | null | undefin
   if (view?.required !== true || view.wording === null) return false;
   const d = view.declared;
   return d === null || !d.served || d.held;
+}
+
+/**
+ * Whether a door that reads the declaration is still ahead of the thread on screen. The server
+ * reads it where a company or an order is created, and nowhere after: not at the adoption, the
+ * link, the pot or the done page. So a thread that names an order is past it, and what exists
+ * stays usable for a Guardian who moved (plan 3.8, decision 5). `refs` is the thread's
+ * (`threadRefsOf`): null for the chooser, which only picks a thread. Before the lists are read
+ * the answer is yes, as for a thread with no order.
+ */
+export function residenceDoorAhead(
+  listsRead: boolean,
+  refs: { orderId: string | null } | null,
+): boolean {
+  if (!listsRead) return true;
+  return refs !== null && refs.orderId === null;
 }
 
 /** A refused post, in words: the server's sentence as served, or the step's own line when no

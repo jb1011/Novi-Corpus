@@ -18,7 +18,6 @@ import {
 } from "@/lib/api/types";
 import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
 import {
-  OTHER_COUNTRY,
   RESIDENCE_COUNTRIES,
   US_STATES,
   choiceOf,
@@ -26,6 +25,7 @@ import {
   declarationOf,
   placeInWords,
   residenceBlocksGate,
+  residenceDoorAhead,
   residencePanel,
   residenceRefusalSentence,
 } from "@/lib/legalBody/residence";
@@ -83,7 +83,15 @@ const answer = (over: Partial<DeclaredResidenceAnswer> = {}): DeclaredResidenceA
 const panelOf = (
   data: GuardianResidenceView | undefined,
   over: Partial<Parameters<typeof residencePanel>[0]> = {},
-) => residencePanel({ accepted: true, data, error: null, posted: null, changing: false, ...over });
+) =>
+  residencePanel({
+    accepted: true,
+    data,
+    posted: null,
+    changing: false,
+    checkAhead: true,
+    ...over,
+  });
 
 describe("the lists of places", () => {
   test("every country a declaration takes, once each, in the order of their names", () => {
@@ -134,7 +142,7 @@ describe("the place in words", () => {
 });
 
 describe("what a choice adds up to", () => {
-  const empty = { country: "", other: "", region: "" };
+  const empty = { country: "", region: "" };
 
   test.each([
     ["nothing chosen", empty, null],
@@ -142,26 +150,14 @@ describe("what a choice adds up to", () => {
     ["the United States without a state", { ...empty, country: "USA" }, null],
     ["the United States with a state", { ...empty, country: "USA", region: "TX" }, { country: "USA", region: "TX" }],
     ["a state left over from an earlier choice", { ...empty, country: "FRA", region: "TX" }, { country: "FRA", region: null }],
-    ["another country, not three letters", { ...empty, country: OTHER_COUNTRY, other: "fr" }, null],
-    ["another country, not letters", { ...empty, country: OTHER_COUNTRY, other: "F1A" }, null],
-    ["another country, three letters", { ...empty, country: OTHER_COUNTRY, other: " fra " }, { country: "FRA", region: null }],
-    ["another country typed as usa, no state", { ...empty, country: OTHER_COUNTRY, other: "usa" }, null],
-    [
-      "another country typed as usa, with a state",
-      { ...empty, country: OTHER_COUNTRY, other: "usa", region: "NY" },
-      { country: "USA", region: "NY" },
-    ],
+    ["a code the list does not name", { country: "XKX", region: "" }, null],
   ] as const)("%s", (_name, choice, place) => {
     expect(chosenPlace(choice)).toEqual(place);
   });
 
-  test("a place given back as a choice: listed as itself, else as another country", () => {
-    expect(choiceOf({ country: "USA", region: "TX" })).toEqual({ country: "USA", other: "", region: "TX" });
-    expect(choiceOf({ country: "XKX", region: null })).toEqual({
-      country: OTHER_COUNTRY,
-      other: "XKX",
-      region: "",
-    });
+  test("a place given back as a choice: listed as itself, else nothing chosen", () => {
+    expect(choiceOf({ country: "USA", region: "TX" })).toEqual({ country: "USA", region: "TX" });
+    expect(choiceOf({ country: "XKX", region: null })).toEqual(empty);
     expect(choiceOf(null)).toEqual(empty);
   });
 });
@@ -194,16 +190,8 @@ describe("what the step shows", () => {
     expect(panelOf(view(), { accepted: false })).toEqual({ kind: "none" });
   });
 
-  test("nothing while it is read, and nothing from a backend without the door (404)", () => {
+  test("nothing while it is read, or after a read that failed", () => {
     expect(panelOf(undefined)).toEqual({ kind: "none" });
-    const notFound = new ApiError(404, { code: "not_found", message: "Not found" });
-    expect(panelOf(undefined, { error: notFound })).toEqual({ kind: "none" });
-  });
-
-  test("a read that failed otherwise says so", () => {
-    const failed = new ApiError(503, { code: "unavailable", message: "Try again." });
-    expect(panelOf(undefined, { error: failed })).toEqual({ kind: "unreadable" });
-    expect(panelOf(undefined, { error: new Error("network") })).toEqual({ kind: "unreadable" });
   });
 
   test("asked and not yet answered: the form, with the served words and notice, nothing chosen", () => {
@@ -263,6 +251,18 @@ describe("what the step shows", () => {
     }
   });
 
+  test("no identity check ahead (verified, or not required here): the answer as it stands, nothing to confirm", () => {
+    for (const d of [declared({ toConfirm: true }), declared({ noticeCurrent: false })]) {
+      expect(panelOf(view({ declared: d }), { checkAhead: false })).toEqual({
+        kind: "answered",
+        place: { country: "USA", region: "TX" },
+        state: "served",
+        sentence: null,
+        canChange: true,
+      });
+    }
+  });
+
   test("this visit's answer comes first, with its sentence as served", () => {
     const held = "A sentence the server chose, shown as it came.";
     expect(panelOf(view(), { posted: answer({ held: true, sentence: held }) })).toEqual({
@@ -305,6 +305,17 @@ describe("when the human gate holds for it", () => {
     ["a served answer to confirm", view({ declared: declared({ toConfirm: true }) }), false],
   ] as const)("%s: %s", (_name, data, holds) => {
     expect(residenceBlocksGate(data)).toBe(holds);
+  });
+});
+
+describe("whether a door that reads the declaration is still ahead of the thread", () => {
+  test.each([
+    ["the lists not read yet", false, null, true],
+    ["the chooser, which only picks a thread", true, null, false],
+    ["a thread with no order yet", true, { orderId: null }, true],
+    ["a thread that names an order", true, { orderId: "lbo_1" }, false],
+  ] as const)("%s: %s", (_name, listsRead, refs, ahead) => {
+    expect(residenceDoorAhead(listsRead, refs)).toBe(ahead);
   });
 });
 

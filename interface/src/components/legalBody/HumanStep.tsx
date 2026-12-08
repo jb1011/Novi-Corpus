@@ -9,7 +9,7 @@ import { StepNav } from "@/components/onboarding/OnboardingFlow";
 import { Button, Callout, Card, Spinner, StepHeader } from "@/components/onboarding/primitives";
 import { useGuardianResidenceQuery } from "@/lib/api/legalBodyHooks";
 import { LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
-import { humanErrorSentence, humanStepView } from "@/lib/legalBody/gates";
+import { humanErrorSentence, humanStepView, identityBlocksGate } from "@/lib/legalBody/gates";
 import { residenceBlocksGate } from "@/lib/legalBody/residence";
 import { GuardianIdentityCard } from "./GuardianIdentityCard";
 import { ResidenceStep } from "./ResidenceStep";
@@ -26,13 +26,18 @@ const H = LEGAL_BODY_COPY.human;
  * it stays on screen through the verification until Continue.
  *
  * Where the server asks where the Guardian lives, that step stands before the identity card
- * (`ResidenceStep`), and Continue waits for an answer the beta serves (`residenceBlocksGate`).
+ * (`ResidenceStep`), and Continue waits for an answer the beta serves (`residenceBlocksGate`)
+ * while a door that reads it is still ahead of the thread (`residenceAhead`).
  */
 export function HumanStep({
+  residenceAhead = true,
   onEngage,
   onContinue,
   onBack,
 }: {
+  /** Whether a door that reads where the Guardian lives is still ahead of the thread: false once
+   *  the thread names an order, and then Continue is never held for it. */
+  residenceAhead?: boolean;
   onEngage: () => void;
   onContinue: () => void;
   onBack: () => void;
@@ -46,7 +51,7 @@ export function HumanStep({
   const accepted = view.title === "accepted";
   const problem = humanErrorSentence(error);
   const residence = useGuardianResidenceQuery();
-  const residenceHolds = residenceBlocksGate(residence.data);
+  const residenceHolds = residenceAhead && residenceBlocksGate(residence.data);
 
   return (
     <div>
@@ -85,7 +90,7 @@ export function HumanStep({
                 acceptedLine={(credential) => fillCopy(H.verifiedAs, { credential })}
               />
             )}
-            <ResidenceStep accepted={accepted} />
+            <ResidenceStep accepted={accepted} checkAhead={identityBlocksGate(me?.identity)} />
             {me?.identity?.required && view.guardianIdentity && (
               <GuardianIdentityCard
                 state={view.guardianIdentity}
