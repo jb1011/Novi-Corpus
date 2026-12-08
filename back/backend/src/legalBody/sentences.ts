@@ -290,9 +290,9 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   request_too_many:
     "You have sent as many new names and wallet addresses in the last 24 hours as you may, and nothing was changed: try again later.",
   // The gate on where the Guardian lives (`identity/residence.ts`), at the identity check's start
-  // and at the doors that create a company or an order, which writes nothing: a current
-  // declaration of a place the beta does not serve, or a served one an operator refused. The same
-  // at every door; it names no place.
+  // and at the doors that create a company or an order, and at the payment of a formed company,
+  // which writes nothing: a current declaration of a place the beta does not serve, or a served
+  // one an operator refused. The same at every door; it names no place.
   residence_not_served: "During the beta, we do not offer this service where you live.",
   // …a served declaration that follows one that was not, before an operator's decision;
   residence_under_review:

@@ -755,7 +755,8 @@ private, no-store`, its refusals included:
   operator; `noticeCurrent`, the notice it was made with is the one shown now; `toConfirm`, a passed identity check
   is as new as it or newer, so the next check waits for a new declaration. It takes no real-human check: it shows
   public words and the caller's own row.
-- `POST /guardian-residence` with `{ country, region?, wordingVersion, guardianNoticeVersion? }`, in this order:
+- `POST /guardian-residence` with `{ country, region?, wordingVersion, guardianNoticeVersion? }`, in this order, after the
+  access list where it is on (403 `access_by_invitation`, `access-list.md`):
   1. nothing asked on this deployment: 409 `residence_not_asked`;
   2. the real-human check (401 without a session, 403 `guardian_not_verified`, 403 `waiver_not_accepted`);
   3. five declarations of the Guardian in the last 24 hours already: 429 `residence_declared_too_often`;
@@ -795,11 +796,16 @@ latest of the deployment's environment, while the World ID nullifier it was made
   we do not offer this service where you live.", the same at every door, naming no place);
 - a served answer after one out of the scope, with no operator's decision since: 409 `residence_under_review`.
 
+Where the access list is on (`access-list.md`), each of these doors but the party edit and the payment of a formed
+company reads the list first, before the real-human check: an account that is not on it is answered
+`access_by_invitation` and its declaration is never read.
+
 | Door | Where the check sits |
 | --- | --- |
 | The identity check's start, `POST /identity-check/sessions` | after a Guardian already verified is told so, before the names are read. Then 409 `residence_to_confirm` when a passed check is as new as the declaration or newer (a renewal starts with the place confirmed again), and 409 `guardian_notice_outdated` when the declaration was made with a notice no longer shown |
-| The formed door, `POST /companies` for a legal body | after the identity record, before the drafts' 503 and before the invitations line (`formed_door_not_offered`) |
+| The formed door, `POST /companies` for a legal body | after the access list and the identity record, before the drafts' 503 and before the access list's switch, which ends the door with `formed_door_not_offered` on production where the list is not required |
 | The party doors, `POST /formation-party` and `PATCH /companies/:companyId/party`, and the `create_formation_party` and `update_company_party` tools | after the identity gate (at the edit, after the company is found to be the caller's), before the body's own refusals |
+| The payment of a formed company, `POST /companies/:companyId/payment/settle` and `/payment/requote`, and the `submit_company_payment` and `requote_company_payment` tools | first, before the door checks and before anything of the payment is read; the cancel never asks; a company for agents and a customer's own company are never asked |
 | The declared door, `POST /companies/customer/statement-message` and `POST /companies/customer` | after the identity gate |
 | The order door, `POST /legal-body-orders` | after the identity gate |
 

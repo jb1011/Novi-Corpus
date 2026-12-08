@@ -156,7 +156,9 @@ export interface CreateCompanyDeps {
   /** The pair of texts this deployment serves: the formed door's draft gate reads its agreement,
    *  and the formed door and the party doors read its needs to know whether they ask where the
    *  Guardian lives. A company for agents never reads it. Without it the formed door throws: a
-   *  wiring fault; a party door handed none asks nothing, since the formed door it serves refuses. */
+   *  wiring fault; a party door that could ask (a production door, or a test deployment with the
+   *  switch) and is handed none throws too; on a test deployment without the switch it asks
+   *  nothing. */
   legalTexts?: LegalTextSet;
   /**
    * Where the Guardian lives (`identity/residence.ts`): the record of declarations and the switch
@@ -691,11 +693,11 @@ export type FormationPartyIntakeResult = { partyId: string } | { error: string }
  * an unwired World is 503), then the guardian's identity record (`assertIdentityVerified`). Then,
  * on either door, where the Guardian lives, where the pair's needs and the switch ask it
  * (`assertGuardianResidenceAtDoor`): on a sandbox with LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX it is
- * asked while the identity gate stays skipped. A party door handed no pair asks nothing of where
- * the Guardian lives: the formed door it serves refuses without one. Returns the record and the
- * identity deps it was read with, so the intake can write its names; on a sandbox door returns
- * undefined, the identity record never read. Each gate throws its own `ApiError`, which both
- * surfaces answer as it is.
+ * asked while the identity gate stays skipped. A party door that could ask and is handed no pair
+ * throws, a wiring fault, as the formed door does; on a test deployment without the switch it asks
+ * nothing. Returns the record and the identity deps it was read with, so the intake can write its
+ * names; on a sandbox door returns undefined, the identity record never read. Each gate throws its
+ * own `ApiError`, which both surfaces answer as it is.
  */
 function partyDoorGates(
   deps: Pick<
@@ -715,11 +717,19 @@ function partyDoorGates(
       throw new Error("the identity gate passed without a record");
     ofRecord = { identity: deps.identity, record };
   }
-  if (deps.legalTexts !== undefined)
-    assertGuardianResidenceAtDoor(deps.guardianScope, deps.legalTexts, deps.world, tenantId, {
-      door,
-      environment: legalBodyEnvironmentOf(deps),
-    });
+  // A door that could ask (production, or a test deployment with the switch) and holds no pair
+  // cannot know whether it asks: a wiring fault, as at the formed door, never a silent pass.
+  if (deps.legalTexts === undefined) {
+    if (door === "production" || deps.guardianScope?.onSandbox === true)
+      throw new Error(
+        "formation: the party doors need the pair of legal texts this deployment serves",
+      );
+    return ofRecord;
+  }
+  assertGuardianResidenceAtDoor(deps.guardianScope, deps.legalTexts, deps.world, tenantId, {
+    door,
+    environment: legalBodyEnvironmentOf(deps),
+  });
   return ofRecord;
 }
 

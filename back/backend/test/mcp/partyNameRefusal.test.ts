@@ -27,6 +27,7 @@ import { SqliteNonceStore } from "../../src/auth/nonceStore";
 import { DEFAULT_INDUSTRY, companyNameOptions } from "../../src/formation/intake";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
+import { octoberLegalTexts } from "../../src/legalBody/texts/sets";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
@@ -103,6 +104,9 @@ function buildTestApp(environment: "sandbox" | "production" = "production", acce
     dailyCeiling: 10,
     world: worldFor(store),
     identity: identityOver(identityRepo, () => Date.now()),
+    // The October pair, which asks nothing of where the Guardian lives: a party door on
+    // production needs a pair to know it.
+    legalTexts: octoberLegalTexts(),
     access,
   };
   const deps: Partial<ApiDeps> = {

@@ -3022,17 +3022,19 @@ describe("identity:residence-accept and identity:residence-refuse", () => {
       );
       const served = declared(guardian, "USA", "TX");
       expect(await refusal(residenceDecisionLine(command, guardian, served.declarationId))).toBe(
-        `refusing: the answer of where ${guardian} lives is not waiting for a decision (it reads served): only an answer held for an operator, or one an operator refused, is decided`,
+        `refusing: the answer of where ${guardian} lives is not waiting for a decision (it reads served): only an answer held for an operator, one an operator refused, or, to refuse it, one an operator accepted, is decided`,
       );
       const away = declared(second, "FRA");
       expect(await refusal(residenceDecisionLine(command, second, away.declarationId))).toBe(
-        `refusing: the answer of where ${second} lives is not waiting for a decision (it reads not_served): only an answer held for an operator, or one an operator refused, is decided`,
+        `refusing: the answer of where ${second} lives is not waiting for a decision (it reads not_served): only an answer held for an operator, one an operator refused, or, to refuse it, one an operator accepted, is decided`,
       );
+      // One accepted: decided again only to refuse it, which takes the acceptance back (below).
       const accepted = heldAnswer(third);
       decidedBy(third, "accepted");
-      expect(await refusal(residenceDecisionLine(command, third, accepted.declarationId))).toMatch(
-        /it reads served\)/,
-      );
+      if (command === "identity:residence-accept")
+        expect(
+          await refusal(residenceDecisionLine(command, third, accepted.declarationId)),
+        ).toMatch(/it reads served\)/);
 
       // An --expect-latest that is not the latest declaration: the Guardian has answered since.
       const held = heldAnswer(invented(1));
@@ -3072,6 +3074,105 @@ describe("identity:residence-accept and identity:residence-refuse", () => {
       });
     },
   );
+});
+
+describe("a refusal takes back an acceptance", () => {
+  const NC = ["USA", "NC"] as const;
+  const TX = ["USA", "TX"] as const;
+  const standingOf = async (tenantId: string): Promise<string> =>
+    (await run<{ residence: { standing: string } }>(["identity:show", tenantId])).output.residence
+      .standing;
+  /** A Guardian held after NC then TX, whose TX an operator accepted. Returns the TX row. */
+  function accepted(tenantId: string): ResidenceDeclaration {
+    declared(tenantId, ...NC);
+    const home = declared(tenantId, ...TX);
+    decidedBy(tenantId, "accepted");
+    return home;
+  }
+
+  test("a Guardian accepted after NC then TX: the refusal records, identity:show reads refused and the gate answers residence_not_served; an acceptance then records and the standing reads served", async () => {
+    const home = accepted(guardian);
+    expect(await standingOf(guardian)).toBe("served");
+
+    const refused = await run(
+      residenceDecisionLine("identity:residence-refuse", guardian, home.declarationId),
+    );
+    expect(refused.output).toMatchObject({
+      recorded: true,
+      declarationId: home.declarationId,
+      decision: "refused",
+    });
+    expect(refused.ops).toMatchObject([{ opslog: "guardian_residence_refused" }]);
+    expect(await standingOf(guardian)).toBe("refused");
+    expect(startRefusal(guardian)).toEqual(["residence_not_served", 403]);
+
+    const again = await run(
+      residenceDecisionLine("identity:residence-accept", guardian, home.declarationId),
+    );
+    expect(again.output).toMatchObject({ recorded: true, decision: "accepted" });
+    expect(await standingOf(guardian)).toBe("served");
+    expect(residences.decisions(guardian).map((d) => d.decision)).toEqual([
+      "accepted",
+      "refused",
+      "accepted",
+    ]);
+  });
+
+  test("the same Guardian after a later move from TX to GBR: the refusal with the GBR id records", async () => {
+    accepted(guardian);
+    const london = declared(guardian, "GBR");
+    expect(await standingOf(guardian)).toBe("served");
+
+    const { output } = await run(
+      residenceDecisionLine("identity:residence-refuse", guardian, london.declarationId),
+    );
+    expect(output).toMatchObject({
+      recorded: true,
+      declarationId: london.declarationId,
+      decision: "refused",
+    });
+    expect(await standingOf(guardian)).toBe("refused");
+    expect(startRefusal(guardian)).toEqual(["residence_not_served", 403]);
+  });
+
+  test("a Guardian whose first answer is TX was never held: the refusal is refused, and nothing is written", async () => {
+    const home = declared(guardian, ...TX);
+    expect(
+      await refusal(
+        residenceDecisionLine("identity:residence-refuse", guardian, home.declarationId),
+      ),
+    ).toBe(
+      `refusing: the answer of where ${guardian} lives is not waiting for a decision (it reads served): only an answer held for an operator, one an operator refused, or, to refuse it, one an operator accepted, is decided`,
+    );
+    expect(residences.decisions(guardian)).toEqual([]);
+  });
+
+  test("an acceptance of a Guardian already accepted is refused, and nothing is written", async () => {
+    const home = accepted(guardian);
+    expect(
+      await refusal(
+        residenceDecisionLine("identity:residence-accept", guardian, home.declarationId),
+      ),
+    ).toBe(
+      `refusing: the answer of where ${guardian} lives is not waiting for a decision (it reads served): only an answer held for an operator, one an operator refused, or, to refuse it, one an operator accepted, is decided`,
+    );
+    expect(residences.decisions(guardian).map((d) => d.decision)).toEqual(["accepted"]);
+  });
+
+  test("the refusal of an acceptance without --yes prints what it would write and writes nothing", async () => {
+    const home = accepted(guardian);
+    const { output, ops } = await run(
+      residenceDecisionLine("identity:residence-refuse", guardian, home.declarationId, {}, false),
+    );
+    expect(output).toMatchObject({
+      recorded: false,
+      latestDeclarationId: home.declarationId,
+      wouldRecord: { declarationId: home.declarationId, decision: "refused" },
+    });
+    expect(ops).toEqual([]);
+    expect(residences.decisions(guardian).map((d) => d.decision)).toEqual(["accepted"]);
+    expect(await standingOf(guardian)).toBe("served");
+  });
 });
 
 test("no ops line holds where the Guardian declared they live, and the lines of where they live hold no country at all", async () => {

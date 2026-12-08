@@ -9,6 +9,7 @@ import {
   type ResidenceDeps,
   currentDeclaration,
   residenceDiffersFromDocument,
+  residenceHold,
   residenceServed,
   residenceStanding,
 } from "../identity/residence";
@@ -340,8 +341,9 @@ function shapeChecked(row: NewResidenceDecision): NewResidenceDecision {
  * The operator's decision on a held answer (decision 4): in ONE immediate transaction, the
  * tenant's latest declaration against `--expect-latest` (a command typed against a view the
  * Guardian has since changed, or replayed from the shell history, is refused), the tenant's
- * standing (only an answer held for an operator, or one an operator refused, is decided: so an
- * acceptance after a refusal opens the gate), and with `--yes` one row in
+ * standing (an answer held for an operator, or one an operator refused, is decided, and a refusal
+ * also takes one an operator accepted: so an acceptance after a refusal opens the gate, and a
+ * refusal after an acceptance closes it), and with `--yes` one row in
  * `guardian_residence_decisions`, with the operator's name and the OS user. Then one ops line:
  * ids and the operator, never a place or the reason.
  */
@@ -369,10 +371,17 @@ export function decideResidence(
       refuse(
         `the latest declaration of where ${tenantId} lives is ${latest ?? "none"}, not ${expected}: the Guardian has declared since, or this command came from the shell history. Run identity:show ${tenantId} and decide again`,
       );
-    const { state } = residenceStanding(deps, world, tenantId);
-    if (state !== "held" && state !== "refused")
+    const standing = residenceStanding(deps, world, tenantId);
+    const { state } = standing;
+    // A refusal also takes back an acceptance: a served answer that stands on an operator's
+    // acceptance (the hold reads `accepted`). A Guardian who was never held has nothing to decide.
+    const takesBack =
+      decision === "refused" &&
+      standing.state === "served" &&
+      residenceHold(deps, standing.declaration) === "accepted";
+    if (state !== "held" && state !== "refused" && !takesBack)
       refuse(
-        `the answer of where ${tenantId} lives is not waiting for a decision (it reads ${state}): only an answer held for an operator, or one an operator refused, is decided`,
+        `the answer of where ${tenantId} lives is not waiting for a decision (it reads ${state}): only an answer held for an operator, one an operator refused, or, to refuse it, one an operator accepted, is decided`,
       );
     const row = shapeChecked({
       tenantId,
@@ -458,7 +467,7 @@ export function registerResidenceCommands(program: Command): void {
 
   decision(
     "identity:residence-refuse",
-    "refuse a Guardian's answer of where they live that waits for an operator: the gate then answers residence_not_served until an operator accepts",
+    "refuse a Guardian's answer of where they live that waits for an operator, or take back an acceptance: the gate then answers residence_not_served until an operator accepts",
     "record the refusal",
   ).action((tenantId: string, opts: ResidenceDecisionOptions) =>
     withDatabase((db, _docStoreDir, cfg) =>

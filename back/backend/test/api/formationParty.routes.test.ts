@@ -1089,6 +1089,9 @@ function productionApp(opts: { world?: boolean; record?: boolean; blocked?: stri
       ...identityOver(identityRepo, Date.now),
       blockedCountries: new Set(opts.blocked ?? []),
     },
+    // The October pair, which asks nothing of where the Guardian lives: a party door on
+    // production needs a pair to know it.
+    legalTexts: octoberLegalTexts(),
   });
 }
 
