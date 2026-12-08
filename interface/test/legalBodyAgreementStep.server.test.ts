@@ -407,3 +407,59 @@ describe("Continue, when the thread does not name the order yet", () => {
     expect(html(true).replace(/&#x27;/g, "'")).not.toContain(A.cannotContinue);
   });
 });
+
+describe("the Guardian's notice before the signature", () => {
+  const NOTICE = {
+    id: "guardian-privacy-notice",
+    version: "2026-12-draft-2",
+    status: "draft" as const,
+    text: "# Before you sign: what we hold about you\n\nThis notice is for you in person, as the Guardian.",
+  };
+
+  const html = (a: LegalBodyAgreement, order: LegalBodyOrderView) =>
+    renderToString(
+      createElement(CheckedAgreement, { agreement: a, order, canContinue: true, onContinue: vi.fn() }),
+    );
+  const labels = (out: string) =>
+    [...out.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((m) =>
+      m[1].replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim(),
+    );
+
+  test("carried by the answer: the notice in a box that scrolls, and Continue before the signature", () => {
+    const a = agreement(TERMS, { guardianNotice: NOTICE });
+    const out = html(a, draftOf(a, HOUR));
+    const page = out.replace(/<[^>]*>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
+    expect(page).toContain(A.guardianNoticeHeading);
+    expect(page).toContain("# Before you sign: what we hold about you");
+    expect(page).toContain("This notice is for you in person, as the Guardian.");
+    expect(page).toContain("2026-12-draft-2");
+    expect(out).toMatch(/overflow-y-auto[^>]*>(?:(?!<\/div>)[\s\S])*Before you sign/);
+    // One way on: the notice's Continue. The signature is not offered until it is pressed.
+    expect(labels(out)).toEqual([A.guardianNoticeContinue]);
+    expect(labels(out)).not.toContain(A.adopt);
+  });
+
+  test("not carried, or null: no notice, and the signature offered as before", () => {
+    for (const a of [agreement(), agreement(TERMS, { guardianNotice: null })]) {
+      const out = html(a, draftOf(a, HOUR));
+      expect(out).not.toContain("Before you sign");
+      expect(out).not.toContain(A.guardianNoticeHeading.replace(/'/g, "&#x27;"));
+      expect(labels(out)).toEqual([A.adopt, A.continue]);
+    }
+  });
+
+  test("an order already adopted: no notice to read, Continue as before", () => {
+    const a = agreement(TERMS, { guardianNotice: NOTICE });
+    const order = { ...draftOf(a, HOUR), adoptedAt: 1_796_000_000 } as LegalBodyOrderView;
+    const out = html(a, order);
+    expect(out).not.toContain("Before you sign");
+    expect(labels(out)).toEqual([A.continue]);
+  });
+
+  test("rendering asks nothing of the doors", () => {
+    calls.requests = 0;
+    const a = agreement(TERMS, { guardianNotice: NOTICE });
+    html(a, draftOf(a, HOUR));
+    expect(calls.requests).toBe(0);
+  });
+});

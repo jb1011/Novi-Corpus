@@ -41,8 +41,10 @@ import {
   adoptionMessage,
   createCustomerCompany,
   createLegalBodyOrder,
+  declareGuardianResidence,
   declareOrderPot,
   getBinding,
+  getGuardianResidence,
   getLegalBodyAgreement,
   getLegalBodyByAgent,
   getLegalBodyOrder,
@@ -62,6 +64,8 @@ import type {
   Address,
   CustomerCompanyInput,
   CustomerStatementInput,
+  GuardianNoticeEcho,
+  GuardianResidenceDeclaration,
   Hex,
   LegalBodyByAgent,
   LegalBodyConfig,
@@ -169,10 +173,12 @@ export function useCreateCustomerCompanyMutation() {
   });
 }
 
+/** The adoption to sign; `echo` is the version of the Guardian's notice the agreement's answer
+ *  carried, where it carried one. */
 export function useAdoptionMessageMutation(orderId: string) {
   const token = useAuthToken();
   return useMutation({
-    mutationFn: () => adoptionMessage(requireToken(token), orderId),
+    mutationFn: (echo?: GuardianNoticeEcho) => adoptionMessage(requireToken(token), orderId, echo),
   });
 }
 
@@ -180,12 +186,44 @@ export function useAdoptOrderMutation(orderId: string) {
   const queryClient = useQueryClient();
   const token = useAuthToken();
   return useMutation({
-    mutationFn: (body: { issuedAt: string; signature: Hex }) =>
+    mutationFn: (body: { issuedAt: string; signature: Hex; guardianNoticeVersion?: string }) =>
       adoptOrder(requireToken(token), orderId, body),
     onSuccess: async () => {
       if (!token) return;
       await queryClient.invalidateQueries({ queryKey: apiKeys.legalBodyOrder(token, orderId) });
       await queryClient.invalidateQueries({ queryKey: apiKeys.legalBodyOrders(token) });
+    },
+  });
+}
+
+/* ── Where the Guardian lives ────────────────────────────────────────────────────────────── */
+
+/**
+ * `GET /guardian-residence`, for the signed-in account. Not retried by itself: a backend without
+ * the door answers 404, which the step reads as "not asked", and any other failure is the step's
+ * retry to press.
+ */
+export function useGuardianResidenceQuery() {
+  const token = useAuthToken();
+  return useQuery({
+    queryKey: apiKeys.guardianResidence(token ?? ""),
+    queryFn: () => getGuardianResidence(token as string),
+    enabled: !!token,
+    retry: false,
+  });
+}
+
+/** One declaration, by a click. Read again once it settles, taken or refused: a refusal may say
+ *  the words or the notice changed, and the gate reads the new answer. */
+export function useDeclareGuardianResidenceMutation() {
+  const queryClient = useQueryClient();
+  const token = useAuthToken();
+  return useMutation({
+    mutationFn: (body: GuardianResidenceDeclaration) =>
+      declareGuardianResidence(requireToken(token), body),
+    onSettled: async () => {
+      if (!token) return;
+      await queryClient.invalidateQueries({ queryKey: apiKeys.guardianResidence(token) });
     },
   });
 }

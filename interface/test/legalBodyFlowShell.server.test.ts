@@ -79,3 +79,15 @@ describe("the wallet phase", () => {
     expect(wallet).toContain("await refreshAgentWallet();");
   });
 });
+
+describe("where the Guardian lives holds the human gate", () => {
+  test("the shell reads the residence door once, and the gate holds while its answer is not served", () => {
+    expect(code.match(/useGuardianResidenceQuery\(/g)).toHaveLength(1);
+    expect(code).toContain("const residenceQuery = useGuardianResidenceQuery();");
+    // The residence step is the first screen of the identity step: it holds the gate the way the
+    // identity record does, and only where the server asks (`residenceBlocksGate`).
+    expect(between("const gate = legalBodyGate({", "});")).toContain(
+      "identityBlocks: identityBlocksGate(me?.identity) || residenceBlocksGate(residenceQuery.data),",
+    );
+  });
+});

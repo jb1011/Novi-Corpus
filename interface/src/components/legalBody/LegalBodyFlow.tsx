@@ -24,6 +24,7 @@ import {
   useWorldIdMeQuery,
 } from "@/lib/api/hooks";
 import {
+  useGuardianResidenceQuery,
   useLegalBodyConfig,
   useLegalBodyOrderQuery,
   useLegalBodyOrdersQuery,
@@ -67,6 +68,7 @@ import {
 import { afterOrderRefused, linkScreen, type LinkSendBack } from "@/lib/legalBody/link";
 import { closedSentence, noticeSentence } from "@/lib/legalBody/notice";
 import { pointerScreen } from "@/lib/legalBody/paste";
+import { residenceBlocksGate } from "@/lib/legalBody/residence";
 import {
   canJumpTo,
   phaseLabel,
@@ -316,6 +318,7 @@ function LegalBodySession({
   // Reads only.
   const code = useBytecode({ address: tenant, chainId: arcTestnet.id });
   const meQuery = useWorldIdMeQuery();
+  const residenceQuery = useGuardianResidenceQuery();
   const companiesQuery = useCompaniesQuery();
   const ordersQuery = useLegalBodyOrdersQuery();
 
@@ -403,7 +406,9 @@ function LegalBodySession({
     signIn,
     human,
     view,
-    identityBlocks: identityBlocksGate(me?.identity),
+    // Where the Guardian lives is the identity step's first screen: an answer the beta does not
+    // serve yet holds the person on the human step, as the identity record does.
+    identityBlocks: identityBlocksGate(me?.identity) || residenceBlocksGate(residenceQuery.data),
   });
 
   // The address's arrival, once the gates are passed, so the session really used takes it (a
