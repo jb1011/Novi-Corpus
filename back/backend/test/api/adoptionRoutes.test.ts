@@ -19,14 +19,21 @@ import { SqliteEmailOutbox } from "../../src/email/outbox";
 import { ConsoleEmailSender, EmailSendError } from "../../src/email/sender";
 import { grantSignatureNoticeIdempotencyKey } from "../../src/email/templates/grantSignatureNotice";
 import { companyNameOptions } from "../../src/formation/intake";
+import type { GuardianResidenceDoorDeps } from "../../src/identity/residenceDoors";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import { ADOPTION_DOMAIN_NAME, ADOPTION_PRIMARY_TYPE } from "../../src/legalBody/adoption";
-import { agreementDocNames, buildAgreement, storeAgreement } from "../../src/legalBody/agreement";
+import {
+  agreementDocNames,
+  agreementNotice,
+  buildAgreement,
+  storeAgreement,
+} from "../../src/legalBody/agreement";
 import { type LegalBodyOrderDeps, createOrder } from "../../src/legalBody/orders";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { CHARTER_ADOPTION_STATEMENT_2026_11_DRAFT_1 } from "../../src/legalBody/texts/adoptionStatement";
+import { GUARDIAN_PRIVACY_NOTICE } from "../../src/legalBody/texts/guardianNotice";
 import { LEGAL_BODY_OPERATING_AGREEMENT } from "../../src/legalBody/texts/operatingAgreement";
-import { CHARTER_LEGAL_TEXTS } from "../../src/legalBody/texts/sets";
+import { CHARTER_LEGAL_TEXTS, type LegalTextSet } from "../../src/legalBody/texts/sets";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
@@ -34,6 +41,7 @@ import { SqliteFormationRepository } from "../../src/persistence/formationReposi
 import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEmailRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
+import { SqliteResidenceRepository } from "../../src/persistence/residenceRepository";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -62,12 +70,31 @@ import {
   fakeLinkChainMembers,
   grantSafetyDepsOf,
   legalBodyOrderDeps,
+  legalTextsWithStatus,
   linkFor,
   noChain,
   openLegalBodyStores,
   sessionOf,
   signedLink,
 } from "../helpers/legalBodyFixtures";
+
+/**
+ * The Guardian's notice, approved: a production deployment serves it once its words are approved,
+ * so this file's production doors serve a copy marked approved, as `approvedCharterTexts` copies
+ * the Charter. The test of the draft's 503 turns `noticeApproval.approved` off. The rest of the
+ * module is the real one.
+ */
+const noticeApproval = vi.hoisted(() => ({ approved: true }));
+vi.mock("../../src/legalBody/texts/guardianNotice", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../src/legalBody/texts/guardianNotice")>();
+  const approved = Object.freeze({ ...real.GUARDIAN_PRIVACY_NOTICE, status: "approved" as const });
+  return {
+    ...real,
+    get GUARDIAN_PRIVACY_NOTICE() {
+      return noticeApproval.approved ? approved : real.GUARDIAN_PRIVACY_NOTICE;
+    },
+  };
+});
 
 /** anvil's published accounts #2, #3 and #4: test keys, never real wallets. The guardian and a
  *  stranger are verified humans; #4 holds a waiver. */
@@ -100,6 +127,7 @@ beforeEach(() => {
   recordHuman(s.store, waived.address, "3003", Date.now(), "waiver");
 });
 afterEach(() => {
+  noticeApproval.approved = true;
   vi.restoreAllMocks();
   db.close();
 });
@@ -109,7 +137,10 @@ function orderDeps(over: Partial<LegalBodyOrderDeps> = {}): LegalBodyOrderDeps {
   return legalBodyOrderDeps(s, { chain: noChain, now: () => nowMs, ...over });
 }
 
-function makeApp(legalBodyOrders: LegalBodyOrderDeps = orderDeps()) {
+function makeApp(
+  legalBodyOrders: LegalBodyOrderDeps = orderDeps(),
+  guardianResidence?: GuardianResidenceDoorDeps,
+) {
   const requests = new SqliteFormationRepository(db);
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
@@ -125,6 +156,7 @@ function makeApp(legalBodyOrders: LegalBodyOrderDeps = orderDeps()) {
       hasLinkedLegalBody: (companyId) => s.repo.hasLinkedForCompany(companyId),
     },
     legalBodyOrders,
+    ...(guardianResidence === undefined ? {} : { guardianResidence }),
     apiKeys: new SqliteApiKeyStore(db),
     passkeys: new SqlitePasskeyStore(db),
     jobs: new SqliteJobRepository(db),
@@ -153,14 +185,16 @@ async function ordered(app: App, who: Signer = guardian): Promise<LegalBodyRecor
   return row;
 }
 
-/** The served adoption message for the order, signed as it arrives by `signer`. */
+/** The served adoption message for the order, signed as it arrives by `signer`; the message door
+ *  posted `body`. */
 async function servedAndSigned(
   app: App,
   id: string,
   signer: Signer = guardian,
+  body: object = {},
 ): Promise<{ issuedAt: string; signature: Hex; typedData: Json }> {
   const served = await answerOf(
-    await call(app, "POST", messagePath(id), await sessionOf(guardian), {}),
+    await call(app, "POST", messagePath(id), await sessionOf(guardian), body),
   );
   expect(served.status).toBe(200);
   return {
@@ -745,6 +779,10 @@ describe("the notice before a grant is served for signature", () => {
       }),
     );
 
+  /** What a screen posts back to both doors of a production deployment on the Charter pair: the
+   *  version of the Guardian's notice the agreement's answer carried. */
+  const SHOWN = { guardianNoticeVersion: GUARDIAN_PRIVACY_NOTICE.version };
+
   /** A draft of the guardian on the Charter pair with grant `A`, placed through the order door of a
    *  test deployment (the production door needs the identity record). */
   async function charterOrdered(): Promise<string> {
@@ -764,13 +802,14 @@ describe("the notice before a grant is served for signature", () => {
   }
 
   /** Both doors' answers, with their Retry-After: the acting door with a body of the right shape,
-   *  since each of these refusals comes before the signature is read. */
+   *  since each of these refusals comes before the signature is read; both with the version of the
+   *  Guardian's notice the screen showed. */
   async function bothDoors(app: App, id: string) {
     const token = await sessionOf(guardian);
-    const body = { issuedAt: String(seconds()), signature: `0x${"11".repeat(65)}` };
+    const body = { issuedAt: String(seconds()), signature: `0x${"11".repeat(65)}`, ...SHOWN };
     const answers = [];
     for (const res of [
-      await call(app, "POST", messagePath(id), token, {}),
+      await call(app, "POST", messagePath(id), token, SHOWN),
       await call(app, "POST", adoptionPath(id), token, body),
     ])
       answers.push({ retryAfter: res.headers.get("retry-after"), ...(await answerOf(res)) });
@@ -827,13 +866,13 @@ describe("the notice before a grant is served for signature", () => {
     nowMs += 4_000;
     await deliver();
     nowMs += 1_000;
-    const res = await call(app, "POST", messagePath(id), await sessionOf(guardian), {});
+    const res = await call(app, "POST", messagePath(id), await sessionOf(guardian), SHOWN);
     expect(res.headers.get("retry-after")).toBeNull();
     const served = await answerOf(res);
     expect(served.status).toBe(200);
     expect(served.body.issuedAt).toBe(String(seconds()));
     const signature = (await guardian.signTypedData(served.body.typedData)) as Hex;
-    const adopted = await adopt(app, id, { issuedAt: served.body.issuedAt, signature });
+    const adopted = await adopt(app, id, { issuedAt: served.body.issuedAt, signature, ...SHOWN });
     expect(adopted).toMatchObject({ status: 200, body: { adoptedAt: seconds() } });
     expect(adoptionEvents(id)).toHaveLength(1);
     // The notice's lines name the order by its public id, never the address.
@@ -874,7 +913,7 @@ describe("the notice before a grant is served for signature", () => {
     const sentAt = seconds();
     nowMs += 10_000;
     const served = await answerOf(
-      await call(app, "POST", messagePath(id), await sessionOf(guardian), {}),
+      await call(app, "POST", messagePath(id), await sessionOf(guardian), SHOWN),
     );
     /** The served typed data, dated `issuedAt` by the client and signed by the guardian. */
     const datedAt = async (issuedAt: number) => {
@@ -885,6 +924,7 @@ describe("the notice before a grant is served for signature", () => {
       return {
         issuedAt: String(issuedAt),
         signature: (await guardian.signTypedData(typedData)) as Hex,
+        ...SHOWN,
       };
     };
     const before = snapshot();
@@ -944,7 +984,7 @@ describe("the notice before a grant is served for signature", () => {
     });
     nowMs += 5_000;
     const served = await answerOf(
-      await call(app, "POST", messagePath(id), await sessionOf(guardian), {}),
+      await call(app, "POST", messagePath(id), await sessionOf(guardian), SHOWN),
     );
     expect(served.status).toBe(200);
     const datedAt = async (issuedAt: number) => {
@@ -955,6 +995,7 @@ describe("the notice before a grant is served for signature", () => {
       return {
         issuedAt: String(issuedAt),
         signature: (await guardian.signTypedData(typedData)) as Hex,
+        ...SHOWN,
       };
     };
     const before = snapshot();
@@ -991,7 +1032,7 @@ describe("the notice before a grant is served for signature", () => {
       ready: true,
     });
     nowMs += 1_000;
-    const res = await call(app, "POST", messagePath(other), await sessionOf(guardian), {});
+    const res = await call(app, "POST", messagePath(other), await sessionOf(guardian), SHOWN);
     expect(res.status).toBe(200);
     expect(res.headers.get("retry-after")).toBeNull();
   });
@@ -1004,8 +1045,8 @@ describe("the notice before a grant is served for signature", () => {
     nowMs += 2_000;
     await deliver();
     nowMs += 1_000;
-    const { issuedAt, signature } = await servedAndSigned(app, id);
-    expect((await adopt(app, id, { issuedAt, signature })).status).toBe(200);
+    const { issuedAt, signature } = await servedAndSigned(app, id, guardian, SHOWN);
+    expect((await adopt(app, id, { issuedAt, signature, ...SHOWN })).status).toBe(200);
 
     nowMs += 60_000;
     emails.record(guardian.address, "guardian.two@example.test", seconds());
@@ -1154,5 +1195,166 @@ describe("the notice before a grant is served for signature", () => {
       "    ? {\n        emails: guardianEmails,\n        parties: formationParties,\n",
     );
     expect(main.match(/new SqliteGuardianEmailRepository\(/g)).toHaveLength(1);
+  });
+
+  describe("the Guardian's notice, before the adoption", () => {
+    const VERSION = GUARDIAN_PRIVACY_NOTICE.version;
+    const NOTICE_PATH = "/legal-bodies/texts/guardian-notice";
+    const agreementPath = (id: string) => `${orderPath(id)}/agreement`;
+
+    /** The residence doors of the deployment `orders` serves, as main.ts wires them beside the
+     *  order doors: the same environment, pair and switch. The notice's public door reads them. */
+    const residenceDoorsOf = (orders: LegalBodyOrderDeps): GuardianResidenceDoorDeps => ({
+      repo: new SqliteResidenceRepository(db),
+      environment: orders.environment,
+      world: orders.world,
+      texts: orders.texts,
+      onSandbox: orders.guardianScope?.onSandbox ?? false,
+      blockedCountries: new Set(),
+    });
+    /** The order doors of `orders` and the notice's public door of the same deployment. */
+    const appOf = (orders: LegalBodyOrderDeps) => makeApp(orders, residenceDoorsOf(orders));
+    /** The order doors of a deployment that serves `texts`, on `environment`, with the switch. */
+    const deployment = (
+      environment: "sandbox" | "production",
+      texts: LegalTextSet,
+      onSandbox = false,
+    ) =>
+      orderDeps({
+        environment,
+        texts,
+        guardianScope: { residences: new SqliteResidenceRepository(db), onSandbox },
+      });
+
+    test("the agreement's answer carries guardianNotice, the public door's answer, where the deployment shows the notice, and null where it shows none; notice is still the agreement's own first line", async () => {
+      const id = await charterOrdered();
+      const token = await sessionOf(guardian);
+      const cases: [where: string, orders: LegalBodyOrderDeps, shows: boolean][] = [
+        ["production, the Charter pair", deployment("production", approvedCharterTexts()), true],
+        [
+          "a test deployment with the switch",
+          deployment("sandbox", CHARTER_LEGAL_TEXTS, true),
+          true,
+        ],
+        ["a test deployment", deployment("sandbox", CHARTER_LEGAL_TEXTS), false],
+      ];
+      for (const [where, orders, shows] of cases) {
+        const app = appOf(orders);
+        const agreement = await answerOf(await call(app, "GET", agreementPath(id), token));
+        expect(agreement.status, where).toBe(200);
+        const shown = await answerOf(await call(app, "GET", NOTICE_PATH, undefined));
+        if (shows) {
+          expect(shown.status, where).toBe(200);
+          expect(agreement.body.guardianNotice, where).toStrictEqual(shown.body);
+          expect(agreement.body.guardianNotice, where).toStrictEqual({
+            id: "guardian-privacy-notice",
+            version: VERSION,
+            status: GUARDIAN_PRIVACY_NOTICE.status,
+            text: GUARDIAN_PRIVACY_NOTICE.template,
+          });
+        } else {
+          expect(shown.status, where).toBe(404);
+          expect(agreement.body.guardianNotice, where).toBeNull();
+        }
+        // `notice` keeps its meaning: the stored terms' own first line, never the Guardian's.
+        expect(agreement.body.notice, where).toBe(agreementNotice(agreement.body.termsDoc));
+        expect(agreement.body.notice, where).toMatch(/^Notice: this document is a fixed form\./);
+      }
+
+      // The October pair names no notice: none on production either, and its own line unchanged.
+      const october = (await ordered(makeApp())).legalBodyId;
+      const read = await answerOf(
+        await call(
+          appOf(deployment("production", legalTextsWithStatus({ agreement: "approved" }))),
+          "GET",
+          agreementPath(october),
+          token,
+        ),
+      );
+      expect(read.status).toBe(200);
+      expect(read.body.guardianNotice).toBeNull();
+      expect(read.body.notice).toBe(agreementNotice(read.body.termsDoc));
+    });
+
+    test("on production, both doors read the version from their body: none, an empty body, or another version is refused before the steps, and nothing is queued; the version served is taken and the adoption's row keeps it", async () => {
+      const app = production();
+      const id = await charterOrdered();
+      record();
+      const token = await sessionOf(guardian);
+      const signedBody = { issuedAt: String(seconds()), signature: `0x${"11".repeat(65)}` };
+      const before = snapshot();
+      const cases: [body: object | undefined, code: string][] = [
+        [undefined, "guardian_notice_required"],
+        [{}, "guardian_notice_required"],
+        [{ guardianNoticeVersion: null }, "guardian_notice_required"],
+        [{ guardianNoticeVersion: 7 }, "guardian_notice_required"],
+        [{ guardianNoticeVersion: "older" }, "guardian_notice_outdated"],
+      ];
+      for (const [body, code] of cases) {
+        const where = JSON.stringify(body);
+        const message = await answerOf(await call(app, "POST", messagePath(id), token, body));
+        expect(message.status, where).toBe(409);
+        expectRefusal(message, code, 409);
+        expectRefusal(await adopt(app, id, { ...signedBody, ...body }), code, 409);
+      }
+      expect(snapshot()).toEqual(before);
+      expect(outboxCount()).toBe(0);
+      expect(linkCount()).toBe(0);
+
+      // The version served: the notice to the recorded address is queued and waited for, then the
+      // message is served and the adoption stored with the version.
+      for (const res of await bothDoors(app, id)) expectRefusal(res, "grant_notice_pending", 409);
+      nowMs += 2_000;
+      await deliver();
+      nowMs += 1_000;
+      const { issuedAt, signature } = await servedAndSigned(app, id, guardian, SHOWN);
+      const adopted = await adopt(app, id, { issuedAt, signature, ...SHOWN });
+      expect(adopted).toMatchObject({ status: 200, body: { adoptedAt: seconds() } });
+      expect(s.adoptions.find(id)?.guardianNoticeVersion).toBe(VERSION);
+    });
+
+    test("on a test deployment, the message door takes no body at all, as before, and a version posted to either door is ignored: the row holds null", async () => {
+      const app = makeApp(orderDeps({ texts: CHARTER_LEGAL_TEXTS }));
+      const id = await charterOrdered();
+      const token = await sessionOf(guardian);
+      for (const body of [undefined, "  "]) {
+        const bare = await answerOf(await call(app, "POST", messagePath(id), token, body));
+        expect(bare.status, JSON.stringify(body)).toBe(200);
+      }
+      const posted = { guardianNoticeVersion: "older" };
+      const { issuedAt, signature } = await servedAndSigned(app, id, guardian, posted);
+      const adopted = await adopt(app, id, { issuedAt, signature, ...posted });
+      expect(adopted.status).toBe(200);
+      expect(s.adoptions.find(id)?.guardianNoticeVersion).toBeNull();
+    });
+
+    test("a body that is not JSON is a 400 validation_error at the message door, as at every door that reads one, and nothing is written", async () => {
+      const app = makeApp(orderDeps({ texts: CHARTER_LEGAL_TEXTS }));
+      const id = await charterOrdered();
+      const before = snapshot();
+      const res = await answerOf(
+        await call(app, "POST", messagePath(id), await sessionOf(guardian), "{not json"),
+      );
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe("validation_error");
+      expect(snapshot()).toEqual(before);
+    });
+
+    test("on production, a draft notice is 503 legal_text_not_approved at the agreement's read and at both doors, and nothing is queued", async () => {
+      noticeApproval.approved = false;
+      const app = production();
+      const id = await charterOrdered();
+      record();
+      const token = await sessionOf(guardian);
+      expectRefusal(
+        await answerOf(await call(app, "GET", agreementPath(id), token)),
+        "legal_text_not_approved",
+        503,
+      );
+      for (const res of await bothDoors(app, id))
+        expectRefusal(res, "legal_text_not_approved", 503);
+      expect(outboxCount()).toBe(0);
+      expect(s.adoptions.find(id)).toBeUndefined();
+    });
   });
 });

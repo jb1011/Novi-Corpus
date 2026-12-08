@@ -1,0 +1,393 @@
+import { ISO3166_ALPHA2_TO_ALPHA3 } from "../adapters/stripe/countries";
+import type { WorldIdDeps } from "../api/routes/worldId";
+import {
+  type GuardianScopeMode,
+  guardianScopeMode,
+  servedGuardianNotice,
+} from "../legalBody/guardianScope";
+import { refusal } from "../legalBody/sentences";
+import type { LegalTextSet } from "../legalBody/texts/sets";
+import { opsLog } from "../observability/opsLog";
+import type { GuardianIdentityCheck, IdentityRepository } from "../persistence/identityRepository";
+import type { ResidenceDeclaration, ResidenceRepository } from "../persistence/residenceRepository";
+import { agreesWithWorld } from "./state";
+
+/**
+ * WHERE THE GUARDIAN LIVES: the places the beta serves, the Guardian's current declaration, the
+ * hold on a served answer that follows one that was not, and the one gate a door calls. The rows
+ * are the Guardian's declarations and the operator's decisions on a held answer
+ * (`persistence/residenceRepository.ts`; the tables `guardian_residence_declarations` and
+ * `guardian_residence_decisions` in db.ts).
+ *
+ * The gate reads the scope of the running build, never a row's stored `served`: a place this build
+ * does not serve is refused, whatever the build that took the declaration said of it. The stored
+ * flag is what the Guardian was answered when they declared, and the hold reads that.
+ *
+ * Whether a door asks at all is `guardianScopeMode` (`legalBody/guardianScope.ts`): the door hands
+ * the gate its `residence` as `required`. The gate writes nothing and asks no provider; the lines
+ * an operator must read are written by the residence door. The identity check's start reads the
+ * gate and two rules of its own (`assertResidenceAtIdentityStart`), and an identity row written
+ * with a document country is compared with the declaration (`logResidenceDiffers`), one warning
+ * when they differ and nothing else. The doors that create a company or an order call the gate
+ * right after their identity gate (`assertGuardianResidenceAtDoor`).
+ */
+
+export type { ResidenceDeclaration, ResidenceDecision } from "../persistence/residenceRepository";
+
+/**
+ * THE SCOPE OF THE BETA: the countries it serves, and the states of a served country it does not.
+ * Changed only by a reviewed pull request that changes the docs' lines with them; a test pins
+ * both. The territories of the United States, the Crown dependencies and the British overseas
+ * territories each have a country code of their own, and none of them is here.
+ */
+export const RESIDENCE_SERVED_COUNTRIES: ReadonlySet<string> = new Set(["USA", "GBR"]);
+export const RESIDENCE_EXCLUDED_REGIONS: Readonly<Record<string, ReadonlySet<string>>> =
+  Object.freeze({ USA: new Set(["NC"]) });
+
+/**
+ * The fifty states of the United States and the District of Columbia: the regions a declaration
+ * that names `USA` may name, and the only ones. Written out, and pinned by a test that counts
+ * them. The names are comments for a reviewer; nothing reads them.
+ */
+export const US_STATE_CODES: ReadonlySet<string> = new Set([
+  "AK", // Alaska
+  "AL", // Alabama
+  "AR", // Arkansas
+  "AZ", // Arizona
+  "CA", // California
+  "CO", // Colorado
+  "CT", // Connecticut
+  "DC", // District of Columbia
+  "DE", // Delaware
+  "FL", // Florida
+  "GA", // Georgia
+  "HI", // Hawaii
+  "IA", // Iowa
+  "ID", // Idaho
+  "IL", // Illinois
+  "IN", // Indiana
+  "KS", // Kansas
+  "KY", // Kentucky
+  "LA", // Louisiana
+  "MA", // Massachusetts
+  "MD", // Maryland
+  "ME", // Maine
+  "MI", // Michigan
+  "MN", // Minnesota
+  "MO", // Missouri
+  "MS", // Mississippi
+  "MT", // Montana
+  "NC", // North Carolina
+  "ND", // North Dakota
+  "NE", // Nebraska
+  "NH", // New Hampshire
+  "NJ", // New Jersey
+  "NM", // New Mexico
+  "NV", // Nevada
+  "NY", // New York
+  "OH", // Ohio
+  "OK", // Oklahoma
+  "OR", // Oregon
+  "PA", // Pennsylvania
+  "RI", // Rhode Island
+  "SC", // South Carolina
+  "SD", // South Dakota
+  "TN", // Tennessee
+  "TX", // Texas
+  "UT", // Utah
+  "VA", // Virginia
+  "VT", // Vermont
+  "WA", // Washington
+  "WI", // Wisconsin
+  "WV", // West Virginia
+  "WY", // Wyoming
+]);
+
+/** The 249 assigned ISO 3166-1 alpha-3 codes, upper case: the table the identity record reads. */
+const COUNTRY_CODES: ReadonlySet<string> = new Set(Object.values(ISO3166_ALPHA2_TO_ALPHA3));
+
+/** Whether `country` is a country a declaration may name: one of the 249 assigned ISO 3166-1
+ *  alpha-3 codes, upper case. */
+export function isResidenceCountry(country: string): boolean {
+  return COUNTRY_CODES.has(country);
+}
+
+/**
+ * Whether `country` and `region` are a place a declaration may name, spelt as a row stores it: a
+ * country of `isResidenceCountry`; with `USA` a region of `US_STATE_CODES`, and with any other
+ * country no region at all.
+ */
+export function isResidencePlace(country: string, region: string | null): boolean {
+  if (!isResidenceCountry(country)) return false;
+  return country === "USA" ? region !== null && US_STATE_CODES.has(region) : region === null;
+}
+
+/** Whether this build's scope serves the place: one a declaration may name (`isResidencePlace`),
+ *  in a served country, and not in a region of it left out. */
+export function residenceServed(country: string, region: string | null): boolean {
+  if (!isResidencePlace(country, region) || !RESIDENCE_SERVED_COUNTRIES.has(country)) return false;
+  const excluded = Object.hasOwn(RESIDENCE_EXCLUDED_REGIONS, country)
+    ? RESIDENCE_EXCLUDED_REGIONS[country]
+    : undefined;
+  return region === null || excluded === undefined || !excluded.has(region);
+}
+
+/** What the gate reads: the rows, and the deployment they are read on. */
+export interface ResidenceDeps {
+  repo: ResidenceRepository;
+  /** The deployment's environment, the one its rows are written with. Only rows written with it
+   *  are read: a row written on a sandbox reads as none on production, as the identity record
+   *  reads a test record there. The formed door and its party doors pass the network's
+   *  environment here (`legalBodyEnvironmentOf`), never their own mode, which is production on a
+   *  box with the formation provider's production pin on a test network: there the identity gate
+   *  before this one reads every record as a test record and closes the door, so the rows are
+   *  never read under a mode they were not written with. */
+  environment: "sandbox" | "production";
+}
+
+/**
+ * The Guardian's current declaration: the tenant's latest row written on this deployment's
+ * environment, while its nullifier, when it holds one, is that of the tenant's current World row
+ * for the guardian action (`agreesWithWorld`: a second person who verified World ID on the account
+ * since did not make the first person's declaration). Else undefined, and no earlier row stands in
+ * for it. `tenantId` is spelt as the session spells it, the spelling the World row is read under.
+ */
+export function currentDeclaration(
+  deps: ResidenceDeps,
+  world: WorldIdDeps | undefined,
+  tenantId: string,
+): ResidenceDeclaration | undefined {
+  const latest = deps.repo.latestDeclaration(tenantId, deps.environment);
+  return latest !== undefined && agreesWithWorld(latest, world, tenantId) ? latest : undefined;
+}
+
+/**
+ * Where a declaration stands with the hold: `not_held` when no answer that was not served comes
+ * before it; else `held` until an operator decides, then `accepted` or `refused` as the latest
+ * decision since says.
+ */
+export type ResidenceHold = "not_held" | "held" | "accepted" | "refused";
+
+/**
+ * THE HOLD (decided 7 December): a served declaration that follows one that was not served waits
+ * for an operator's decision. Take the tenant's latest declaration before `declaration`, on this
+ * deployment's environment, whose stored `served` is false (what the Guardian was answered then);
+ * the tenant's latest decision taken on a later declaration decides. "Later" is read from the ids,
+ * never from a clock: a decision counts when its declaration id is greater than that answer's. So
+ * a decision taken before the served answer existed decides nothing, and a Guardian accepted, who
+ * then answers a place that is not served and then a served one again, is held again. An
+ * acceptance covers the later moves between served places. A first declaration that is served,
+ * and a tenant with no answer out of scope, are never held.
+ */
+export function residenceHold(
+  deps: ResidenceDeps,
+  declaration: ResidenceDeclaration,
+): ResidenceHold {
+  const notServed = deps.repo.latestNotServed(
+    declaration.tenantId,
+    deps.environment,
+    declaration.declarationId,
+  );
+  if (notServed === undefined) return "not_held";
+  const decision = deps.repo.latestDecisionAfter(declaration.tenantId, notServed.declarationId);
+  return decision === undefined ? "held" : decision.decision;
+}
+
+/**
+ * Whether the Guardian must confirm where they live again before an identity check starts: the
+ * tenant holds a passed identity row completed at or after `declaration` (each identity check
+ * starts with the place confirmed for it, so this bites at a renewal only). Read from the
+ * tenant's latest passed row, whatever came after it; false without the identity record.
+ */
+export function residenceToConfirm(
+  identity: Pick<IdentityRepository, "latestPassed"> | undefined,
+  declaration: ResidenceDeclaration,
+  tenantId: string,
+): boolean {
+  const pass = identity?.latestPassed(tenantId);
+  if (pass === undefined) return false;
+  return (pass.completedAt ?? pass.startedAt) >= declaration.declaredAt;
+}
+
+/** What the Guardian's declarations add up to, as the gate reads them: derived, never stored. */
+export type ResidenceState = "none" | "not_served" | "held" | "refused" | "served";
+
+/** The state, and the current declaration it rests on (none only with `none`). */
+export type ResidenceStanding =
+  | { state: "none"; declaration: undefined }
+  | { state: Exclude<ResidenceState, "none">; declaration: ResidenceDeclaration };
+
+/**
+ * The Guardian's standing: `none` without a current declaration (`currentDeclaration`);
+ * `not_served` when this build's scope does not serve its place (`residenceServed`); else the
+ * hold's (`residenceHold`): `held` while an operator has not decided, `refused` once one refused,
+ * and `served` when not held or accepted.
+ */
+export function residenceStanding(
+  deps: ResidenceDeps,
+  world: WorldIdDeps | undefined,
+  tenantId: string,
+): ResidenceStanding {
+  const declaration = currentDeclaration(deps, world, tenantId);
+  if (declaration === undefined) return { state: "none", declaration };
+  if (!residenceServed(declaration.country, declaration.region))
+    return { state: "not_served", declaration };
+  const hold = residenceHold(deps, declaration);
+  if (hold === "held" || hold === "refused") return { state: hold, declaration };
+  return { state: "served", declaration };
+}
+
+/**
+ * The Guardian's current declaration, in scope. Reads nothing and returns undefined where not
+ * required: `required` is the door's `guardianScopeMode(...).residence`.
+ *
+ * The answers, by the standing (`residenceStanding`): no current declaration is 409
+ * `residence_not_declared`; a place the running build does not serve (read against this build's
+ * scope, not the row's stored flag) is 403 `residence_not_served`; a served declaration held for an
+ * operator is 409 `residence_under_review`, and one an operator refused is 403
+ * `residence_not_served`. Each answer carries its fixed sentence (`legalBody/sentences.ts`). Writes
+ * nothing and asks no provider.
+ */
+export function assertGuardianResidence(
+  deps: ResidenceDeps,
+  world: WorldIdDeps | undefined,
+  tenantId: string,
+  required: boolean,
+): ResidenceDeclaration | undefined {
+  if (!required) return undefined;
+  const standing = residenceStanding(deps, world, tenantId);
+  switch (standing.state) {
+    case "none":
+      throw refusal("residence_not_declared", 409);
+    case "not_served":
+    case "refused":
+      throw refusal("residence_not_served", 403);
+    case "held":
+      throw refusal("residence_under_review", 409);
+    case "served":
+      return standing.declaration;
+    default: {
+      // A state added to the type without its case here stops this line compiling.
+      const unreachable: never = standing;
+      throw new Error(`unhandled residence state ${(unreachable as ResidenceStanding).state}`);
+    }
+  }
+}
+
+/**
+ * Where the Guardian lives, as a door that creates a company or an order holds it: the record of
+ * declarations the residence doors write, and LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX. The pair whose
+ * needs say whether the door asks is the door's own. `main.ts` builds one record and hands the
+ * doors the object it builds for the identity check, so every door reads the same record and the
+ * same switch.
+ */
+export interface GuardianScopeDoorDeps {
+  residences: ResidenceRepository;
+  onSandbox: boolean;
+}
+
+/** The modes a door hands the gate: `door`, the one it hands its identity gate, which says whether
+ *  it asks; `environment`, the deployment's, which the rows are read on (`ResidenceDeps`). */
+export interface ResidenceDoorModes {
+  door: "sandbox" | "production";
+  environment: "sandbox" | "production";
+}
+
+/**
+ * THE GATE AT THE DOORS THAT CREATE A COMPANY OR AN ORDER (the formed door, its two party doors,
+ * the declared door's two entries and the order door), each calling it right after its identity
+ * gate and before the drafts' check and the door checks. It asks where `guardianScopeMode` over
+ * the door's pair (`set`), its mode (`modes.door`) and the switch says the door asks
+ * (`residence`), and then answers as `assertGuardianResidence` does, the rows read on
+ * `modes.environment`. Where the door asks nothing it reads nothing and returns undefined.
+ *
+ * Where the door asks and holds no record of declarations (`scope` absent), a wiring fault: it
+ * throws rather than let anyone through. `main.ts` hands every door the record. Writes nothing and
+ * asks no provider.
+ */
+export function assertGuardianResidenceAtDoor(
+  scope: GuardianScopeDoorDeps | undefined,
+  set: Pick<LegalTextSet, "productionNeeds">,
+  world: WorldIdDeps | undefined,
+  tenantId: string,
+  modes: ResidenceDoorModes,
+): ResidenceDeclaration | undefined {
+  if (!guardianScopeMode(set, modes.door, scope?.onSandbox ?? false).residence) return undefined;
+  if (scope === undefined)
+    throw new Error(
+      "guardian scope: this door asks where the Guardian lives and holds no record of the declarations",
+    );
+  return assertGuardianResidence(
+    { repo: scope.residences, environment: modes.environment },
+    world,
+    tenantId,
+    true,
+  );
+}
+
+/**
+ * RULE 1b OF THE IDENTITY CHECK'S START, read after rule 2's first read (so a Guardian already
+ * verified is told that first) and before the names are read. `mode` is the start's own
+ * (`guardianScopeMode` over the identity check's environment).
+ *
+ * Where `mode.residence`: the gate (`assertGuardianResidence`: 409 `residence_not_declared`, 403
+ * `residence_not_served`, 409 `residence_under_review`); then 409 `residence_to_confirm` when the
+ * tenant holds a passed identity row as new as the declaration or newer (`residenceToConfirm`: each
+ * identity check starts with the place confirmed for it, so this bites at a renewal only). Where
+ * `mode.notice`: the notice the declaration was made with is the one served, else 409
+ * `guardian_notice_outdated`. The notice is read off the declaration the gate took, the row of
+ * what the screen showed, so where no declaration is asked there is none to read. Writes nothing
+ * and asks no provider.
+ */
+export function assertResidenceAtIdentityStart(
+  deps: ResidenceDeps,
+  world: WorldIdDeps | undefined,
+  identity: Pick<IdentityRepository, "latestPassed">,
+  tenantId: string,
+  mode: GuardianScopeMode,
+): void {
+  const declaration = assertGuardianResidence(deps, world, tenantId, mode.residence);
+  if (declaration === undefined) return;
+  if (residenceToConfirm(identity, declaration, tenantId))
+    throw refusal("residence_to_confirm", 409);
+  const notice = servedGuardianNotice(mode);
+  if (notice !== null && declaration.noticeVersion !== notice.version)
+    throw refusal("guardian_notice_outdated", 409);
+}
+
+/**
+ * Whether the declaration names another country than the identity document's: null without a
+ * document country, or without a declaration. Countries only: the document gives its issuing
+ * country and nothing of an address.
+ */
+export function residenceDiffersFromDocument(
+  declaration: Pick<ResidenceDeclaration, "country"> | undefined,
+  documentCountry: string | null,
+): boolean | null {
+  if (declaration === undefined || documentCountry === null) return null;
+  return declaration.country !== documentCountry;
+}
+
+/**
+ * THE DOCUMENT'S COUNTRY COMPARED, once an identity row is written (the automatic completion,
+ * `identity:record`): when the row has a document country and the tenant's current declaration
+ * (`currentDeclaration`) names another, one line, `guardian_residence_differs { level: "warn",
+ * tenant, checkId }`, with no country in it. Nothing else: the row is what it would have been, the
+ * difference is no reason for a review, and no door reads it. A British passport holder who lives
+ * in Texas passes untouched. `tenantId` is spelt as the writer spells it, the spelling the World
+ * row is read under.
+ */
+export function logResidenceDiffers(
+  deps: ResidenceDeps,
+  world: WorldIdDeps | undefined,
+  tenantId: string,
+  row: Pick<GuardianIdentityCheck, "checkId" | "documentCountry">,
+): void {
+  const declaration = currentDeclaration(deps, world, tenantId);
+  if (residenceDiffersFromDocument(declaration, row.documentCountry) !== true) return;
+  opsLog("guardian_residence_differs", {
+    level: "warn",
+    tenant: tenantId.slice(0, 10),
+    checkId: row.checkId,
+  });
+}

@@ -289,6 +289,39 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // count (`DOOR_ASKS_PER_ACCOUNT_PER_DAY`), before anything is asked.
   request_too_many:
     "You have sent as many new names and wallet addresses in the last 24 hours as you may, and nothing was changed: try again later.",
+  // The gate on where the Guardian lives (`identity/residence.ts`), at the identity check's start
+  // and at the doors that create a company or an order, which writes nothing: a current
+  // declaration of a place the beta does not serve, or a served one an operator refused. The same
+  // at every door; it names no place.
+  residence_not_served: "During the beta, we do not offer this service where you live.",
+  // …a served declaration that follows one that was not, before an operator's decision;
+  residence_under_review:
+    "We are checking by hand what you told us about where you live, which can take up to two working days. Nothing was changed.",
+  // …and no current declaration.
+  residence_not_declared:
+    "Tell us where you live before this step. It is asked with the identity check.",
+  // The identity check's start, at a renewal: the current declaration is no newer than the
+  // tenant's pass, and each identity check starts with the place confirmed for it.
+  residence_to_confirm: "Confirm where you live before you start the identity check again.",
+  // The residence door (`identity/residenceDoors.ts`), `POST /guardian-residence`, each before its
+  // row is written: a deployment that does not ask where the Guardian lives…
+  residence_not_asked: "This deployment does not ask where you live.",
+  // …an account that declared five times in the last 24 hours…
+  residence_declared_too_often:
+    "You have told us where you live as often as you may in 24 hours, and nothing was changed: try again tomorrow.",
+  // …a version of the declaration's words that is not the one served…
+  residence_wording_outdated:
+    "The words of this declaration changed: read them again, then confirm.",
+  // …and a country, or a state, that is not one the declaration takes. Never echoes what was sent.
+  residence_not_valid: "Choose a country and, if it is the United States, a state.",
+  // The Guardian's notice, where a deployment shows it: no version of it sent back…
+  guardian_notice_required: "Read the notice about what we hold about you before this step.",
+  // …a version that is not the one served…
+  guardian_notice_outdated:
+    "The notice about what we hold about you changed: read it again before this step.",
+  // …and its public door, `GET /legal-bodies/texts/guardian-notice`, where none is shown.
+  guardian_notice_not_shown:
+    "This deployment does not show the Guardian's notice: the notice is for the production service.",
   // Every door that starts something, first, where the access list is required
   // (`src/access/access.ts`): an account whose sign-in wallet is not on the list.
   access_by_invitation:

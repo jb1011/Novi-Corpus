@@ -1475,6 +1475,21 @@ export const BINDING_VIEW_KEYS = [
   "replacedBy",
 ] as const satisfies readonly (keyof BindingView)[];
 
+/** The Guardian's notice as the server serves it: a screen shows `text` word for word and posts
+ *  `version` back. */
+export type GuardianNotice = {
+  id: string;
+  version: string;
+  status: "draft" | "approved";
+  text: string;
+};
+export const GUARDIAN_NOTICE_KEYS = [
+  "id",
+  "version",
+  "status",
+  "text",
+] as const satisfies readonly (keyof GuardianNotice)[];
+
 /** `GET /legal-body-orders/:id/agreement`: `keccak256(manifest) === manifestHash`. */
 export type LegalBodyAgreement = {
   termsDoc: string;
@@ -1485,6 +1500,10 @@ export type LegalBodyAgreement = {
   textStatus: "draft" | "approved";
   notice?: string | null;
   adoptionStatement?: string | null;
+  /** The Guardian's notice, where the deployment shows it before the adoption; null where it shows
+   *  none. Both adoption doors take back its `version` as `guardianNoticeVersion`. Not `notice`,
+   *  which is the agreement's own first line. */
+  guardianNotice?: GuardianNotice | null;
 };
 export const LEGAL_BODY_AGREEMENT_KEYS = [
   "termsDoc",
@@ -1495,6 +1514,7 @@ export const LEGAL_BODY_AGREEMENT_KEYS = [
   "textStatus",
   "notice",
   "adoptionStatement",
+  "guardianNotice",
 ] as const satisfies readonly (keyof LegalBodyAgreement)[];
 
 /** The five link fields, in the order of the contract's type string. */

@@ -37,12 +37,14 @@ import type { GasSeedDeps } from "../../src/legalBody/gasSeed";
 import type { LegalBodyOrderDeps } from "../../src/legalBody/orders";
 import type { LegalBodyPotDeps } from "../../src/legalBody/pot";
 import type { LegalBodyStatementDeps } from "../../src/legalBody/statements";
+import { legalTextsOf } from "../../src/legalBody/texts/sets";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import { SqliteDocumentIndexRepository } from "../../src/persistence/documentIndexRepository";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
 import { SqliteIdentitySessionRepository } from "../../src/persistence/identitySessionRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
+import { SqliteResidenceRepository } from "../../src/persistence/residenceRepository";
 import { TaskTracker } from "../../src/util/taskTracker";
 import { OPEN_ACCESS, listedOnly } from "../helpers/accessFixtures";
 import {
@@ -329,7 +331,11 @@ describe("/config.legalBodies", () => {
       STRIPE_IDENTITY_WEBHOOK_SECRET: `whsec_${"x".repeat(32)}`,
       WEB_ORIGIN: "https://testnet.example.com",
     });
-    const wired = identityWiringOf(cfg, s.db, undefined, new TaskTracker("identity_webhook_task"));
+    const wired = identityWiringOf(cfg, s.db, undefined, new TaskTracker("identity_webhook_task"), {
+      residences: new SqliteResidenceRepository(s.db),
+      texts: legalTextsOf(cfg.legalBodyAgreementVersion),
+      onSandbox: cfg.legalBodyGuardianScopeOnSandbox ?? false,
+    });
     // The webhook's block too, so the app's build checks the two name one environment.
     const { body } = await configOf({
       legalBodyOrders: orderDeps(),
@@ -579,6 +585,7 @@ describe("each named answer carries exactly the keys of its type", () => {
         textStatus: true,
         notice: true,
         adoptionStatement: true,
+        guardianNotice: true,
       }),
     );
   });

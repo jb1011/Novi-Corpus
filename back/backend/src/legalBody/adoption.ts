@@ -7,8 +7,14 @@ import type {
 } from "../persistence/legalBodyAdoptionRepository";
 import { ECDSA_SIGNATURE } from "../persistence/legalBodyInput";
 import type { LegalBodyRecord } from "../persistence/legalBodyRepository";
+import { assertDraftsServable } from "./draftTextRefusal";
 import type { Grant } from "./grant";
 import { type GrantNoticeSent, assertGrantSafety } from "./grantSafetyDoors";
+import {
+  type ServedGuardianNotice,
+  guardianScopeMode,
+  servedGuardianNotice,
+} from "./guardianScope";
 import { assertOpenDraft } from "./linkDoor";
 import { assertGrantOutlasts } from "./orderGrant";
 import {
@@ -20,6 +26,7 @@ import {
 } from "./orders";
 import { refusal } from "./sentences";
 import { EIP712_DOMAIN_FIELDS } from "./statement";
+import { GUARDIAN_PRIVACY_NOTICE } from "./texts/guardianNotice";
 import { adoptionStatementOfVersion } from "./texts/sets";
 
 /**
@@ -47,6 +54,11 @@ import { adoptionStatementOfVersion } from "./texts/sets";
  *
  * There is no tool for it: the adoption is the guardian's own signature, by the wallet signed in
  * to the web app, and an agent's key signs as the identity's owner, never as the guardian.
+ *
+ * Where the deployment shows the Guardian's notice (`orderGuardianNotice`), both doors take back
+ * the version the screen showed (`guardianNoticeVersion`), and the acting door keeps it in the
+ * adoption's row. It is not signed: the adoption's fields and words are the same with or without
+ * it.
  */
 
 export const ADOPTION_DOMAIN_NAME = "Novi Corpus Operating Agreement Adoption";
@@ -332,6 +344,38 @@ export async function verifyAdoption(input: {
 }
 
 /**
+ * The Guardian's notice the order doors show on this deployment (`servedGuardianNotice`), the same
+ * object the notice's public door serves: where the pair's needs and the mode ask for it, read with
+ * the deployment's environment and LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX (`guardianScopeMode`); else
+ * null. On production a draft notice is 503 `legal_text_not_approved`, as every draft is. The
+ * agreement's answer carries it, and both adoption doors take back its version.
+ */
+export function orderGuardianNotice(
+  deps: Pick<LegalBodyOrderDeps, "texts" | "environment" | "guardianScope">,
+): ServedGuardianNotice | null {
+  const notice = servedGuardianNotice(
+    guardianScopeMode(deps.texts, deps.environment, deps.guardianScope?.onSandbox ?? false),
+  );
+  if (notice !== null) assertDraftsServable(deps.environment, [GUARDIAN_PRIVACY_NOTICE]);
+  return notice;
+}
+
+/**
+ * The version of the Guardian's notice an adoption door takes back, `given` as posted. Where the
+ * deployment shows no notice, null, whatever was posted. Where it shows one, in this order: on
+ * production a draft notice is 503 `legal_text_not_approved`; anything but a string is 409
+ * `guardian_notice_required`; a string other than the version served, 409
+ * `guardian_notice_outdated`. Answers the version the adoption's row keeps.
+ */
+function assertGuardianNoticeShown(deps: LegalBodyOrderDeps, given: unknown): string | null {
+  const notice = orderGuardianNotice(deps);
+  if (notice === null) return null;
+  if (typeof given !== "string") throw refusal("guardian_notice_required", 409);
+  if (given !== notice.version) throw refusal("guardian_notice_outdated", 409);
+  return notice.version;
+}
+
+/**
  * Stores the adoption and its `agreement_adopted` event in one transaction, and answers its time
  * in unix seconds. An order already adopted keeps its first adoption: nothing is written, and the
  * stored time is answered. The event's detail is the digest alone. Given the notice the acting door
@@ -384,20 +428,25 @@ function adoptableDraft(
  * The typed data the guardian signs to adopt its order's agreement, issued now by the server's
  * clock: a real human (never a waiver), then the shared rule (`adoptableDraft`), then the grant's
  * end: from the first second of its last day on, now is a 409 `grant_ends_too_soon`
- * (`assertGrantOutlasts`), then the steps before a grant is served for signature
+ * (`assertGrantOutlasts`), then, where the deployment shows the Guardian's notice, the version the
+ * screen showed (`input.guardianNoticeVersion`, `assertGuardianNoticeShown`: 409
+ * `guardian_notice_required` or `guardian_notice_outdated`, and on production a draft notice the
+ * 503 of every draft; nothing queued), so an honest screen that skipped the notice is stopped
+ * before the wallet is asked to sign; then the steps before a grant is served for signature
  * (`assertGrantSafety`): where the grant needs them, the account's hold of the door checks first
- * (409 `request_under_review`, 403 `request_not_served`, nothing queued); then, where the notice is
- * required, it is served only once the notice to the Guardian's recorded email address was sent. A
- * draft already adopted (its stored adoption over its own frozen agreement) skips those steps: its
- * grant was signed once the notice was sent, and a new notice, after a change of address, would
- * tell of a grant already signed. It takes no token, as the agreement's read takes none, and writes
- * nothing but the notice, which it queues when the order's grant needs one and it is not queued
- * yet.
+ * (409 `request_under_review`, 403 `request_not_served`, nothing queued); then, where the notice
+ * is required, it is served only once the notice to the Guardian's recorded email address was
+ * sent. A draft already adopted (its stored adoption over its own frozen agreement) skips the
+ * version and those steps: its grant was signed once the notice was sent, and a new notice, after
+ * a change of address, would tell of a grant already signed. It takes no token, as the agreement's
+ * read takes none, and writes nothing but the notice, which it queues when the order's grant needs
+ * one and it is not queued yet.
  */
 export function adoptionMessage(
   deps: LegalBodyOrderDeps,
   tenantId: Address,
   id: string,
+  input: { guardianNoticeVersion?: unknown } = {},
 ): AdoptionMessageResult {
   const nowMs = (deps.now ?? Date.now)();
   assertRealHuman(deps.world, tenantId, deps.environment);
@@ -406,8 +455,11 @@ export function adoptionMessage(
   assertGrantOutlasts(grant, issuedAt);
   // A draft already adopted is served its message with no new notice: the acting door answers its
   // stored adoption without reading a signature, so a signature of this message adopts nothing new.
-  if (storedAdoption(deps, row) === undefined)
+  if (storedAdoption(deps, row) === undefined) {
+    // Before the steps, which queue an email: a screen that did not show the notice causes none.
+    assertGuardianNoticeShown(deps, input?.guardianNoticeVersion);
     assertGrantSafety(deps, "message", { row, termsDoc, grant }, Number(issuedAt));
+  }
   const message = buildAdoptionMessage(row, frozen, issuedAt);
   return {
     typedData: adoptionTypedDataWire(deps.deployment.chainId, deps.deployment.factory, message),
@@ -447,23 +499,28 @@ function storedAdoption(deps: LegalBodyOrderDeps, row: LegalBodyRecord): number 
  *  - any other order passes the draft rule (`assertOpenDraft`, each refusal as before), and an
  *    open draft already adopted answers its stored adoption;
  * neither checks the signature or writes anything, so a re-post after the window, or with another
- * signature, or once the grant's last day has begun, answers the stored time. Else the grant's end:
- * from the first second of its last day on, now is a 409 `grant_ends_too_soon`
- * (`assertGrantOutlasts`), then the steps before a grant is served for signature
+ * signature, or with no version of the Guardian's notice, or once the grant's last day has begun,
+ * answers the stored time. Else the grant's end: from the first second of its last day on, now is
+ * a 409 `grant_ends_too_soon` (`assertGrantOutlasts`); then, where the deployment shows the
+ * Guardian's notice, the version the screen showed (`input.guardianNoticeVersion`,
+ * `assertGuardianNoticeShown`: 409 `guardian_notice_required` or `guardian_notice_outdated`, and
+ * on production a draft notice the 503 of every draft), read before the steps so a screen that
+ * forgot the notice causes no email; then the steps before a grant is served for signature
  * (`assertGrantSafety`, which first reads the account's hold of the door checks where the grant
  * needs the steps, 409 `request_under_review` or 403 `request_not_served`, then queues the notice
- * where it is required and not queued yet), both before the signature is read. Then
+ * where it is required and not queued yet), all before the signature is read. Then
  * `verifyAdoption`, on this deployment's chain and factory and within its `adoptionMaxAgeSeconds`,
  * and, where the notice was required, no earlier than the second it was sent; then, under the
  * order's lock and in one transaction, the order read again (one abandoned since is 409
  * `order_closed`) and `recordAdoption`, which keeps a first adoption stored in between and writes
- * the note of the notice beside a new one.
+ * the note of the notice beside a new one. The row keeps the version of the Guardian's notice where
+ * it was asked, and null where it was not, whatever was posted.
  */
 export async function adoptAgreement(
   deps: LegalBodyOrderDeps,
   tenantId: Address,
   id: string,
-  input: { issuedAt: unknown; signature: unknown },
+  input: { issuedAt: unknown; signature: unknown; guardianNoticeVersion?: unknown },
 ): Promise<AdoptionResult> {
   const nowMs = (deps.now ?? Date.now)();
   const nowSec = Math.floor(nowMs / 1000);
@@ -480,6 +537,8 @@ export async function adoptAgreement(
   const adoptedBefore = storedAdoption(deps, row);
   if (adoptedBefore !== undefined) return { adoptedAt: adoptedBefore };
   assertGrantOutlasts(grant, BigInt(nowSec));
+  // Before the steps, which queue an email: a screen that did not show the notice causes none.
+  const guardianNoticeVersion = assertGuardianNoticeShown(deps, input?.guardianNoticeVersion);
   const notice = assertGrantSafety(deps, "adoption", { row, termsDoc, grant }, nowSec);
   const issuedAt = input?.issuedAt as string;
   const { digest } = await verifyAdoption({
@@ -507,6 +566,7 @@ export async function adoptAgreement(
     digest,
     adoptedAt: nowSec,
     statement: message.statement,
+    guardianNoticeVersion,
   };
   return withKeyedLock(orderLockKey(row.legalBodyId), async () =>
     deps.transaction((): AdoptionResult => {

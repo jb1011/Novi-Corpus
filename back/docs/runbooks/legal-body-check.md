@@ -500,8 +500,8 @@ off; any other value refuses the boot):
 A production deployment whose pair of texts names these steps also needs, at start, World ID set for production
 (`WORLD_ENVIRONMENT=production`) and the email system with the provider's sender (`EMAIL_PROVIDER=resend`, its key and
 its webhook secret). Today that start check is never reached: a production deployment that names the Charter is
-refused first by the needs it has not built, with "Not built: the presence check before a grant is served for
-signature; the Guardian's notice shown before the adoption; the check of where the Guardian lives".
+refused first by the one need it has not built, with "Not built: the presence check before a grant is served for
+signature".
 
 **The Guardian's recorded email address.** One per Guardian, by the Guardian Wallet (`guardian_emails`), whatever the
 door the company came through. Two doors, behind sign-in, mounted wherever the order doors are (elsewhere a 404):
@@ -531,8 +531,15 @@ Guardian's own, and no line, holds an address.
 where the notice is required and the order's agreement takes a grant, after the grant's end is checked and before
 the message is built or the signature read, in this order:
 
+Where the deployment shows the Guardian's privacy notice ("Before the identity check and before the adoption",
+below), the version of it the screen showed, posted as `guardianNoticeVersion`, is read first, while the order holds
+no adoption yet, whether or not the grant needs the steps: missing or not a string is 409 `guardian_notice_required`,
+another version 409 `guardian_notice_outdated`, and on production a draft notice is 503 `legal_text_not_approved`. So
+a screen that did not show it causes no email and reads no hold. The acting door keeps the version in the adoption's
+row (`agreement_adoptions.guardian_notice_version`, null where no notice is shown, whatever the client sent).
+
 Where the grant needs the steps and the door checks enforce (production, or a test deployment with
-`SCREENING_ON_SANDBOX`), the account's hold is read first, whatever the notice's mode: an undecided match is 409
+`SCREENING_ON_SANDBOX`), the account's hold is read next, whatever the notice's mode: an undecided match is 409
 `request_under_review`, a confirmed one 403 `request_not_served`, and nothing is queued (screening runbook, section
 2).
 
@@ -683,6 +690,155 @@ what follows is the operator's act.
    section 3: a live company is its own decision); both take `--expect-latest`, the company's latest check id as
    `company:show` prints it (`none` for a company with none, at the revocation). `legal-body:revoke <legalBodyId>`
    is never undone. Each takes `--operator`, a `--reason` with ids and facts and no personal data, and `--yes`.
+
+## Before the identity check and before the adoption: the Guardian's privacy notice and where the Guardian lives
+
+**What it is.** On a deployment that asks (below), the Guardian is shown the Guardian's privacy notice (what Novi
+Corpus holds about them) and says where they live, a country and for the United States a state, before the identity
+check starts; and is shown the notice again before the adoption is signed. A Guardian who lives outside the beta's
+scope is refused at the identity check's start and at every door that creates a company or an order. The declared
+place is never published: no answer but the Guardian's own holds it, and no ops line; the operator reads it on the
+box (`identity:show`). On the October texts, every deployment today, nothing is asked: the residence door answers
+`required: false`, the notice's door is a 404, the two tables stay empty and the adoption's new column stays null.
+The operator's side (reading a Guardian's declarations, the held answers, the commands) is in guardian-identity.md,
+section 9.
+
+**Where it applies: the setting.** Both steps apply only where the deployment's pair of texts names them (the
+Charter names both; the October pair neither), and then by the setting `LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX`
+(`true` or `false`; unset or blank is off; any other value refuses the boot):
+
+- On a production deployment (`ARC_NETWORK=mainnet`) both always apply, and the setting is refused at start whatever
+  its value, `false` included: unset it there.
+- On a test deployment, off: no notice is shown and nothing is asked.
+- On a test deployment, `true`: the notice is shown and the declaration asked at the same doors as production, and a
+  place out of the scope is refused there too, so the whole flow can be rehearsed off mainnet. The identity gate stays
+  skipped, as on every test deployment. It needs no other setting. Set it on a private test deployment only: on one
+  that others use, it would show a notice written for the production service.
+
+The formed door and its party doors read the formed door's own mode (production where the formation provider's
+production pin or the network is production); every other door reads the network. A box with the formation
+provider's production pin on a test network keeps its formed door closed: the identity gate there refuses every
+Guardian before the residence check is read.
+
+These two steps add no start check of their own. A production deployment that names the Charter is refused at start
+by the one need left unbuilt ("Not built: the presence check before a grant is served for signature"); and starting
+is not serving: while the Charter, the declaration of authority, the notice and the declaration's words are drafts,
+every door of the flow answers 503 `legal_text_not_approved` on production, the notice's door and the residence door
+included.
+
+**The notice.** One text the server holds (`legalBody/texts/guardianNotice.ts`): id `guardian-privacy-notice`, a
+version and a status. Its words name every address it gives, so a new address is a new version. Every place that
+shows it reads one builder, so none can show another:
+
+- `GET /legal-bodies/texts/guardian-notice`, public, beside the act form's door, any origin as the lookups:
+  `{ id, version, status, text }` with `Cache-Control: public, max-age=300`. Where the deployment shows no notice, 404
+  `guardian_notice_not_shown`; on production a draft is 503 `legal_text_not_approved`; both `no-store`.
+- `guardianNotice` in the answer of `GET /guardian-residence` (below) and in the agreement's answer (`GET
+  /legal-body-orders/:id/agreement`), beside the agreement's own `notice`, which keeps its meaning (the Charter's first
+  line). Null where no notice is shown. On production a draft notice makes the agreement's read a 503 too.
+- The docs page `docs/src/content/docs/policies/guardian-notice.md`: a status line, then the same text. A backend
+  test holds the page equal to the served text, so a new version fails CI until the page follows.
+
+The version the screen showed is posted back and kept twice: before the identity check, on the declaration's row
+(`notice_version`); before the adoption, on the adoption's row (`agreement_adoptions.guardian_notice_version`; the
+adoption doors' check is under "The adoption doors", above). It is not signed. Where no notice is shown, both are
+null whatever the client sent.
+
+**Where the Guardian lives: the door.** Behind sign-in, mounted on every deployment, every answer `Cache-Control:
+private, no-store`, its refusals included:
+
+- `GET /guardian-residence`: `{ required, wording, guardianNotice, declared }`. Where nothing is asked, exactly
+  `{ required: false, wording: null, guardianNotice: null, declared: null }`. `wording` is the declaration's words, a
+  screen shows them word for word: `{ id, version, status, question, help, statement }`. `declared` is the
+  Guardian's current declaration, `{ country, region, declaredAt, served, held, noticeCurrent, toConfirm }`:
+  `served` is false for a place out of scope and for an account an operator refused; `held`, the answer waits for an
+  operator; `noticeCurrent`, the notice it was made with is the one shown now; `toConfirm`, a passed identity check
+  is as new as it or newer, so the next check waits for a new declaration. It takes no real-human check: it shows
+  public words and the caller's own row.
+- `POST /guardian-residence` with `{ country, region?, wordingVersion, guardianNoticeVersion? }`, in this order:
+  1. nothing asked on this deployment: 409 `residence_not_asked`;
+  2. the real-human check (401 without a session, 403 `guardian_not_verified`, 403 `waiver_not_accepted`);
+  3. five declarations of the Guardian in the last 24 hours already: 429 `residence_declared_too_often`;
+  4. on production, a draft of the declaration's words or of the notice: 503 `legal_text_not_approved`;
+  5. `wordingVersion` not the version served: 409 `residence_wording_outdated`;
+  6. where the notice is shown, `guardianNoticeVersion` missing or not a string: 409 `guardian_notice_required`;
+     another version: 409 `guardian_notice_outdated`;
+  7. the place: `country` three letters, one of the ISO 3166-1 alpha-3 codes, and `region` given exactly when the
+     country is `USA`, one of the fifty states and `DC`, both trimmed and upper-cased; else 400 `residence_not_valid`.
+
+  Then one row in `guardian_residence_declarations`, and 200 `{ country, region, declaredAt, served, held, sentence
+  }`. A body over 8 KiB is 413 `payload_too_large`, one that is not JSON 400 `validation_error`.
+
+Every post the checks take is a row, the same place again included: that is how a Guardian confirms the place at a
+renewal. A place out of the scope is recorded and answered 200, `served: false`, with the sentence of
+`residence_not_served`: it is the Guardian's own statement, kept for the operator, and the refusals proper are at the
+doors that read it. A served place after one out of the scope is answered 200, `served: true`, `held: true`, with
+"We are checking by hand what you told us about where you live, which can take up to two working days." Otherwise
+`sentence` is null. The table takes no update and no delete; each row holds the wallet, the World ID nullifier of the
+moment, the place, whether this build served it, the two versions shown, the environment and the time, and no name.
+
+**The scope.** Two constants in `identity/residence.ts`: the United States and the United Kingdom are served (`USA`,
+`GBR`), North Carolina is not (`NC`). Puerto Rico, Guam, the United States Virgin Islands, American Samoa, the
+Northern Mariana Islands and the United States Minor Outlying Islands, Jersey, Guernsey and the Isle of Man, and the
+British overseas territories (Gibraltar, Bermuda, the Cayman Islands and the others) each have a code of their own,
+and none is in the scope. The doors read the scope of the running build, never the flag stored on a row. The scope
+changes only by a reviewed pull request, which changes the docs' lines with it (`live/guardian.md`,
+`live/bring-your-own-company.mdx`, `live/bring-your-own-agent.mdx`); it is not a setting.
+
+**The gate at the doors.** One check (`assertGuardianResidence`), right after the identity gate, before a draft's 503
+and before every screening check, writing nothing and asking no provider. The Guardian's current declaration is their
+latest of the deployment's environment, while the World ID nullifier it was made under is the account's current one
+(a second person who verified on the account since did not make it):
+
+- none: 409 `residence_not_declared`;
+- a place this build does not serve, or an account an operator refused: 403 `residence_not_served` ("During the beta,
+  we do not offer this service where you live.", the same at every door, naming no place);
+- a served answer after one out of the scope, with no operator's decision since: 409 `residence_under_review`.
+
+| Door | Where the check sits |
+| --- | --- |
+| The identity check's start, `POST /identity-check/sessions` | after a Guardian already verified is told so, before the names are read. Then 409 `residence_to_confirm` when a passed check is as new as the declaration or newer (a renewal starts with the place confirmed again), and 409 `guardian_notice_outdated` when the declaration was made with a notice no longer shown |
+| The formed door, `POST /companies` for a legal body | after the identity record, before the drafts' 503 and before the invitations line (`formed_door_not_offered`) |
+| The party doors, `POST /formation-party` and `PATCH /companies/:companyId/party`, and the `create_formation_party` and `update_company_party` tools | after the identity gate (at the edit, after the company is found to be the caller's), before the body's own refusals |
+| The declared door, `POST /companies/customer/statement-message` and `POST /companies/customer` | after the identity gate |
+| The order door, `POST /legal-body-orders` | after the identity gate |
+
+The `create_company` tool refuses a legal body (`create_company_agents_only`) before any gate: it is no way into the
+formed door. `identity:record` refuses the same Guardians (guardian-identity.md, section 9). Not checked at: the
+adoption doors, the link, the pot, a narrowing or a revocation, the dissolution. A Guardian who moves out of the scope
+keeps everything that exists, and can still adopt and link an order already placed within its 24 hours, narrow,
+revoke and dissolve; nothing new is started while the declared place is out of the scope.
+
+Screening's own rule is unchanged and separate: an address in a country of `SCREENING_BLOCKED_COUNTRIES` at the party
+doors is still 403 `country_not_served` (screening runbook). A Guardian out of the scope is refused before it; a
+Guardian in the scope with such an address meets it.
+
+**After a deploy**, on the October texts, from any machine and on the box:
+
+```bash
+curl -s https://api.novicorpus.com/legal-bodies/texts/guardian-notice | jq -r .error.code
+# guardian_notice_not_shown
+sqlite3 -readonly "$DATA_DIR/legalbody.db" "SELECT count(*) FROM guardian_residence_declarations;"
+# 0
+```
+
+**What to watch.** One JSON line each, with ids, codes and the tenant cut to its first ten characters; never a
+country, a state or a name:
+
+- `guardian_residence_declared` `{"tenant","served"}`: a declaration recorded.
+- `guardian_residence_held` `{"level":"error","severity":"CRITICAL","tenant","declarationId"}`: a served answer after
+  one out of the scope waits for an operator. Answer within two working days (guardian-identity.md, section 9).
+- `guardian_residence_blocked_country` `{"level":"error","severity":"CRITICAL","tenant","declarationId"}`: a declared
+  home in a country of `SCREENING_BLOCKED_COUNTRIES`. Read it the same hour (guardian-identity.md, section 9).
+- The API's forwarder posts both CRITICAL lines to the alert channel with the event's name alone: `declarationId`
+  shapes the alert's key, so a second Guardian's line inside the hour is a post of its own, and the id itself is
+  never posted.
+- `guardian_residence_differs` `{"level":"warn","tenant","checkId"}`: an identity row was written whose document
+  country is not the declared country. Nothing follows from it.
+- `guardian_residence_accepted` and `guardian_residence_refused` `{"decisionId","declarationId","tenant","operator"}`:
+  an operator's decision on a held answer.
+- `legal_body_door_failed` with `door` `guardian_residence_read`, `guardian_residence_declare` or
+  `guardian_notice_read`: an error the door did not expect, answered 500. Report it.
 
 ## The seller policy
 
@@ -884,6 +1040,9 @@ curl -s https://api.novicorpus.com/transparency | jq -r '.legalBodies[0].links.s
 - The lines of the Guardian's recorded email address, the notice before a grant, its link and the notice at a
   narrowing or a revocation (`guardian_email_recorded`, `grant_notice_*`, `grant_request_cancelled_by_link`, the
   CRITICAL `grant_notice_disputed`, `grant_change_notice_*`): "Before a grant is signed", above.
+- The lines of where the Guardian lives (`guardian_residence_declared`, the CRITICAL `guardian_residence_held` and
+  `guardian_residence_blocked_country`, `guardian_residence_differs`, `guardian_residence_accepted`,
+  `guardian_residence_refused`): "Before the identity check and before the adoption", above.
 - `legal_body_charter_text_throttled`: the Charter text route's throttle line
   (`GET /legal-bodies/by-agent/:agentId/charter`), `{"bucket":"client"|"shared"}`, at most once per 60 s.
 - `legal_body_charter_text_db_failed`: `{"errorName"}`, a database read or write failed while the Charter text route
