@@ -85,9 +85,9 @@ the Guardian lives where the pair of texts asks it (`legal-body-check.md`, "Befo
 check and before the adoption"), and the approved operating agreement (on production only).
 Production offers the door only where the access list is on (`ACCESS_LIST_REQUIRED`,
 `access-list.md`); where it is off, production refuses (`formed_door_not_offered`, 403) after
-every gate above. The door runs under production when doola's pin or the network is production. On production, the formed door also
-stops at its lifetime cap, `FORMATION_MAX_TOTAL` (`formation_cap_reached`, 409; see "Spend
-controls" in `doola-deploy.md`).
+every gate above. The door runs under production when doola's pin or the network is production.
+On production, the formed door also stops at its lifetime cap, `FORMATION_MAX_TOTAL`
+(`formation_cap_reached`, 409; see "Spend controls" in `doola-deploy.md`).
 
 ## 2. company:filed-name
 

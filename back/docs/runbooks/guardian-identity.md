@@ -1156,7 +1156,8 @@ order: the doors answer `residence_not_served`.
 
 - **A company formed and not yet paid for**: its payment and a new quote are refused the same way
   (`residence_not_served`, or `residence_under_review` while an answer is held). The quote ends unpaid
-  and nothing is filed. The cancel of a payment in flight still works.
+  and nothing is filed. A payment already sent to the chain is not stopped: it ends as it would have,
+  and its cancel still works.
 - **A company formed and paid for, with no order placed**: no order can be placed on it while the
   Guardian lives out of the scope. Write to the Guardian; what Novi Corpus does for them is an
   operator's decision, case by case.

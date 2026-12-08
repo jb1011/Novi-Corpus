@@ -1454,8 +1454,9 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
             requoteFormationPayment(runner, company),
           );
         } catch (err) {
-          // The total cap (`formation_cap_reached`): the code's fixed sentence, built from the
-          // code and never read off the error, as REST answers it. Anything else is rethrown.
+          // The total cap (`formation_cap_reached`), or where the Guardian lives (the residence
+          // codes): the code's fixed sentence, built from the code and never read off the error,
+          // as REST answers it. Anything else is rethrown.
           if (err instanceof ApiError && Object.hasOwn(LEGAL_BODY_SENTENCES, err.code))
             return refuse(sentenceFor(err.code));
           throw err;

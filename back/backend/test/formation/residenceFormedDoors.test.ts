@@ -1,5 +1,6 @@
 /**
- * Where the Guardian lives, at the formed door and its two party doors.
+ * Where the Guardian lives, at the formed door, its two party doors and the payment of a formed
+ * company.
  *
  * Each of the three asks the Guardian's current declaration right after the identity gate
  * (`assertGuardianResidenceAtDoor`): the formed door at step 0, after the access list and the
@@ -11,6 +12,9 @@
  * identity gate stays skipped. The rows are read on the deployment's own environment, so a box with
  * the formation provider's production pin on a test network is refused at the identity gate, and the
  * record of declarations is never read there.
+ *
+ * The payment of a formed company (its settle and its re-quote) asks the same gate first, with the
+ * formed door's mode and pair; the cancel never asks.
  *
  * The database is real (in memory). Every name, address and nullifier is an invention, the PII key
  * a constant test key, every place a code and every reason a made-up one.
