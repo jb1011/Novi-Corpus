@@ -194,6 +194,7 @@ const LEGAL_BODY_CONFIG_KEYS: Record<keyof AvailableLegalBodyConfig, true> = {
   paymentRequired: true,
   identityRequired: true,
   identityCheckAutomatic: true,
+  accessListRequired: true,
   pot: true,
   formedDoor: true,
   filingWorkingDays: true,

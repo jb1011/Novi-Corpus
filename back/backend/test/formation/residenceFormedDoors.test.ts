@@ -41,6 +41,7 @@ import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import { type FormationPartyInput, FormationPartySchema } from "../../src/policy/agentSpec";
 import { withScreening } from "../../src/screening/screen";
 import type { ScreeningDeps } from "../../src/screening/wiring";
+import { OPEN_ACCESS } from "../helpers/accessFixtures";
 import {
   identityOver,
   passedIdentityRow,
@@ -398,7 +399,7 @@ describe("the formed door on production, on the Charter pair", () => {
     nothingFormed(partyId);
   });
 
-  test("declared TX, or GBR: the next check answers, the draft's 503; with the Charter approved the door still ends formed_door_not_offered; with invitations required, the company is created", () => {
+  test("declared TX, or GBR: the next check answers, the draft's 503; with the Charter approved the door still ends formed_door_not_offered; with the access list required, the company is created", () => {
     verified();
     for (const place of [TX, GBR]) {
       declare(place);
@@ -409,8 +410,8 @@ describe("the formed door on production, on the Charter pair", () => {
       ).toMatchObject(NOT_OFFERED);
       nothingFormed(partyId);
     }
-    // Every gate met and the invitations placeholder required (a test's deps only), the door
-    // checks' verdicts on the wallet and the names clear: created.
+    // Every gate met and the access list required with the tenant on it, the door checks'
+    // verdicts on the wallet and the names clear: created.
     clearedAtDoor(
       clearScreening(db, () => NOW),
       TENANT,
@@ -418,7 +419,7 @@ describe("the formed door on production, on the Charter pair", () => {
     );
     const partyId = newParty();
     const created = createCompany(
-      prodOn(approvedCharterTexts(), { invites: { required: true } }),
+      prodOn(approvedCharterTexts(), { access: OPEN_ACCESS }),
       TENANT,
       intake(partyId),
     );
@@ -455,7 +456,7 @@ describe("the formed door on production, on the Charter pair", () => {
       withScreening(screening, TENANT, () => createCompany(deps, TENANT, intake(partyId)));
     await expect(run(prodDeps({ screening }))).rejects.toMatchObject(NOT_DECLARED);
     await expect(
-      run(prodOn(approvedCharterTexts(), { screening, invites: { required: true } })),
+      run(prodOn(approvedCharterTexts(), { screening, access: OPEN_ACCESS })),
     ).rejects.toMatchObject(NOT_DECLARED);
     expect(screenName).not.toHaveBeenCalled();
     expect(screenWallet).not.toHaveBeenCalled();
@@ -463,9 +464,7 @@ describe("the formed door on production, on the Charter pair", () => {
 
     // Declared: the same call goes on to the checks, which ask the screeners, and creates.
     declare(TX);
-    const created = await run(
-      prodOn(approvedCharterTexts(), { screening, invites: { required: true } }),
-    );
+    const created = await run(prodOn(approvedCharterTexts(), { screening, access: OPEN_ACCESS }));
     expect(companies.find(idOf(created))?.purposeKind).toBe("legal_body");
     expect(screenWallet).toHaveBeenCalled();
     expect(screenName).toHaveBeenCalled();

@@ -5,8 +5,9 @@
  * The door runs under production when doola is pinned to production OR the network is the
  * production one (`formedDoorEnvironment`). There, in this order and before anything is written:
  * a real human (a waiver is refused), the per-human company cap, the guardian identity record, the
- * approved operating agreement, and last the invite gate, a placeholder that refuses with
- * `formed_door_not_offered` until the invite codes are built. A sandbox runs the same World gate
+ * approved operating agreement, and last the access list's switch: where the list is not required
+ * or not wired, the door refuses with `formed_door_not_offered`. The list's own gate, first at the
+ * door, is tested in test/access/doors.test.ts. A sandbox runs the same World gate
  * (a waiver is refused there too, and a box with no World block answers 503), skips the identity
  * record and serves a draft agreement. A company for agents keeps its own gate.
  *
@@ -47,6 +48,7 @@ import { SqliteFormationPaymentRepository } from "../../src/persistence/formatio
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
+import { OPEN_ACCESS } from "../helpers/accessFixtures";
 import {
   identityOver,
   recordHuman,
@@ -123,7 +125,7 @@ function sandboxDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
 }
 
 /** A production deployment that charges, with World, the identity record and the door checks
- *  (always clear) wired. The invite placeholder is absent unless a test passes it. */
+ *  (always clear) wired. The access list is absent unless a test passes it. */
 function prodDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
   return sandboxDeps({
     pin: { provider: "doola", environment: "production" },
@@ -176,7 +178,7 @@ const identified = (): void => {
   });
 };
 
-/** Every gate before the invite placeholder met, and the door checks' verdicts on the Guardian's
+/** Every gate before the access list's switch met, and the door checks' verdicts on the Guardian's
  *  wallet and the names clear, as the create's checks would leave them. */
 const everyGateMet = (): void => {
   human();
@@ -298,7 +300,7 @@ describe("formedDoorEnvironment", () => {
 
 describe("the formed door on production, gate by gate", () => {
   test("1. no World row: guardian_not_verified", () => {
-    // Every later gate would refuse too: no identity record, a draft agreement, no invite.
+    // Every later gate would refuse too: no identity record, a draft agreement, no access list.
     agreement = "draft";
     const partyId = newParty();
     const err = thrown(() => createCompany(prodDeps(), TENANT, intake(partyId)));
@@ -359,11 +361,11 @@ describe("the formed door on production, gate by gate", () => {
     nothingWritten(partyId);
   });
 
-  test("6. every gate met, the invite placeholder absent: formed_door_not_offered, 403, nothing written", () => {
+  test("6. every gate met, the access list not required or not wired: formed_door_not_offered, 403, nothing written", () => {
     everyGateMet();
     const partyId = newParty();
-    for (const invites of [undefined, { required: false }]) {
-      const err = thrown(() => createCompany(prodDeps({ invites }), TENANT, intake(partyId)));
+    for (const access of [undefined, { required: false, isListed: () => true }]) {
+      const err = thrown(() => createCompany(prodDeps({ access }), TENANT, intake(partyId)));
       expect(err).toMatchObject({
         code: "formed_door_not_offered",
         status: 403,
@@ -373,14 +375,10 @@ describe("the formed door on production, gate by gate", () => {
     nothingWritten(partyId);
   });
 
-  test("7. every gate met and invites required: the company is created on production", () => {
+  test("7. every gate met and the access list required: the company is created on production", () => {
     everyGateMet();
     const partyId = newParty();
-    const result = createCompany(
-      prodDeps({ invites: { required: true } }),
-      TENANT,
-      intake(partyId),
-    );
+    const result = createCompany(prodDeps({ access: OPEN_ACCESS }), TENANT, intake(partyId));
     const company = companies.find(idOf(result))!;
     expect(company).toMatchObject({
       purposeKind: "legal_body",
@@ -400,7 +398,7 @@ describe("a deployment without the full product", () => {
     everyGateMet();
     const partyId = newParty();
     const result = createCompany(
-      prodDeps({ invites: { required: true }, fullProductAvailable: false }),
+      prodDeps({ access: OPEN_ACCESS, fullProductAvailable: false }),
       TENANT,
       intake(partyId),
     );
@@ -478,7 +476,7 @@ describe("the pair of texts the formed door reads", () => {
     everyGateMet();
     for (const deps of [
       sandboxDeps({ world: worldFor(store), legalTexts: undefined }),
-      prodDeps({ invites: { required: true }, legalTexts: undefined }),
+      prodDeps({ access: OPEN_ACCESS, legalTexts: undefined }),
     ]) {
       const partyId = newParty();
       expect(() => createCompany(deps, TENANT, intake(partyId))).toThrow(

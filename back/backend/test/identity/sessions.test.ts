@@ -40,6 +40,7 @@ import {
 } from "../../src/identity/sessions";
 import { currentRecord, identityState } from "../../src/identity/state";
 import type { ReviewReasonCode } from "../../src/identity/types";
+import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { GUARDIAN_PRIVACY_NOTICE } from "../../src/legalBody/texts/guardianNotice";
 import { GUARDIAN_RESIDENCE_DECLARATION } from "../../src/legalBody/texts/residenceDeclaration";
 import { CHARTER_LEGAL_TEXTS, octoberLegalTexts } from "../../src/legalBody/texts/sets";
@@ -63,6 +64,7 @@ import {
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import type { PersonScreener } from "../../src/screening/personScreener";
 import { TaskTracker } from "../../src/util/taskTracker";
+import { listedOnly } from "../helpers/accessFixtures";
 import {
   TEST_PII_RING,
   passedIdentityRow,
@@ -464,6 +466,53 @@ function operatorRefuses(tenantId: string = GUARDIAN): void {
 // ── start ───────────────────────────────────────────────────────────────────────────────────
 
 describe("startSession", () => {
+  test("startSession for an unlisted account throws access_by_invitation before the provider is called and before any session row is written", async () => {
+    const asked = vi.fn();
+    const never = (member: string) => async (): Promise<never> => {
+      asked(member);
+      throw new Error(`the provider was asked for ${member}`);
+    };
+    const refusing: IdentityProviderClient = {
+      createSession: never("createSession"),
+      retrieveSession: never("retrieveSession"),
+      retrieveStatus: never("retrieveStatus"),
+      cancelSession: never("cancelSession"),
+      redactSession: never("redactSession"),
+    };
+    const list = listedOnly([tenant(2)]);
+    // A guardian with a World row, and a stranger with none: the list is read first for both.
+    for (const tenantId of [GUARDIAN, tenant(9)]) {
+      const refused = await refusal(
+        startSession(deps({ access: list, provider: refusing }), tenantId, TYPED),
+      );
+      expect([refused.code, refused.status, refused.message], tenantId).toEqual([
+        "access_by_invitation",
+        403,
+        LEGAL_BODY_SENTENCES.access_by_invitation,
+      ]);
+    }
+    expect(asked).not.toHaveBeenCalled();
+    expect(
+      (db.prepare("SELECT COUNT(*) AS n FROM identity_sessions").get() as { n: number }).n,
+    ).toBe(0);
+    expect(repo.list(GUARDIAN)).toEqual([]);
+
+    // The listed account starts, on the same list.
+    const listed = await started(deps({ access: list }), tenant(2));
+    expect(listed.sessionId).toMatch(/^[0-9a-f]{32}$/);
+    expect(provider.created).toHaveLength(1);
+  });
+
+  test("startSession with a list that is not required never reads it: an account on no list starts", async () => {
+    const isListed = vi.fn((_address: string): boolean => {
+      throw new Error("the list was read");
+    });
+    const s = await started(deps({ access: { required: false, isListed } }), GUARDIAN);
+    expect(s.sessionId).toMatch(/^[0-9a-f]{32}$/);
+    expect(provider.created).toHaveLength(1);
+    expect(isListed).not.toHaveBeenCalled();
+  });
+
   test("rule 1: without a World ID row the start is refused 403 guardian_not_verified; on production a waiver row is refused too, on a sandbox any row is taken", async () => {
     const stranger = tenant(9);
     const noRow = await refusal(startSession(deps(), stranger, TYPED));
@@ -2227,6 +2276,26 @@ describe("sessionView", () => {
     provider.update(s.ref, { status: "processing", lastErrorCode: null });
     await syncSession(deps(), s.sessionId);
     expect(sessionView(deps(), GUARDIAN)).toMatchObject({ reading: true });
+  });
+
+  test("sessionView and syncSession do not read the list", async () => {
+    const s = await started(deps({ access: listedOnly([GUARDIAN]) }));
+    // Removed from the list since: a check already started is read to its end, and the list is
+    // not read on the way.
+    const isListed = vi.fn((_address: string): boolean => {
+      throw new Error("the list was read");
+    });
+    const removed = deps({ access: { required: true, isListed } });
+    expect(sessionView(removed, GUARDIAN)).toMatchObject({
+      status: "open",
+      sessionId: s.sessionId,
+    });
+    provider.verify(s.ref, { createdMs: T0 + MINUTE });
+    now = T0 + 2 * MINUTE;
+    expect(await syncSession(removed, s.sessionId)).toBe("completed");
+    expect(sessionView(removed, GUARDIAN)).toEqual({ status: "none" });
+    expect(latestRow().status).toBe("passed");
+    expect(isListed).not.toHaveBeenCalled();
   });
 });
 

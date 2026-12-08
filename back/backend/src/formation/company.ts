@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { type AccessDeps, assertListed } from "../access/access";
 import {
   assertGuardianAllowed,
   assertHumanCompanyCap,
@@ -165,15 +166,13 @@ export interface CreateCompanyDeps {
    */
   guardianScope?: GuardianScopeDoorDeps;
   /**
-   * PLACEHOLDER, the shape of `ApiDeps.invites`: PR 2b replaces it with its InviteDeps and
-   * `assertInvited`. The composition root passes nothing until then, so a production formed door
-   * refuses with `formed_door_not_offered` after every other gate.
-   *
-   * ⚠ `required: true` here checks no invite. Never pass it outside tests until `assertInvited`
-   * replaces the line in step 0; passing it on production would open the formed door to anyone who
-   * passes World, identity and the texts.
+   * The access list (`src/access/access.ts`), the same object as `ApiDeps.access`. Where it is
+   * required, the formed door and the party intake refuse an account not on it, first (step 0a,
+   * `createFormationParty`). Its switch is also the formed door's last gate on production: where
+   * the list is not required or not wired, a production formed door refuses with
+   * `formed_door_not_offered` after every other gate, so the door is never open to everyone.
    */
-  invites?: { required: boolean };
+  access?: AccessDeps;
   /**
    * FORMATION PAYMENTS (§6.1). Present on every deployment that can quote; `required` inside it
    * is the switch.
@@ -284,17 +283,20 @@ export function createCompany(
   //    and before anything is written. It runs under production when the doola pin OR the network
   //    is production (`formedDoorEnvironment`, the rule `/config.legalBodies.formedDoor` reads
   //    too).
-  //     a. A REAL human, whatever the enforcement switch says: a waiver is refused on both
+  //     a. The access list, first (`assertListed`): where it is required, an account not on it is
+  //        refused before World ID or anything else is read. Not required: nothing is read.
+  //     b. A REAL human, whatever the enforcement switch says: a waiver is refused on both
   //        environments, and a box with no World block answers 503 rather than filing.
-  //     b. The per-human company cap, counted as the agent door counts it.
-  //     c. The guardian identity record (production only: a sandbox returns at once).
-  //    c2. Where the Guardian lives, where the pair's needs and the switch ask it
+  //     c. The per-human company cap, counted as the agent door counts it.
+  //     d. The guardian identity record (production only: a sandbox returns at once).
+  //    d2. Where the Guardian lives, where the pair's needs and the switch ask it
   //        (`assertGuardianResidenceAtDoor`: on production, and on a sandbox with the switch,
   //        while the identity gate above stays skipped there), the rows read on the network's
   //        environment.
-  //     d. The agreement of the pair this deployment serves (`deps.legalTexts`) approved
+  //     e. The agreement of the pair this deployment serves (`deps.legalTexts`) approved
   //        (production only: a sandbox serves a draft).
-  //     e. The invite gate, last, so every gate above runs and is tested in its final order.
+  //     f. On production, the list's switch, last: where the list is not required or not wired,
+  //        the door is not offered (`formed_door_not_offered`), after every gate above.
   //    A company for agents keeps step 1, the agent door's own gate, unchanged. The formed door's
   //    total cap is step 4b, after the per-tenant quota. Where the full product is off
   //    (`deps.fullProductAvailable === false`), a company for agents is refused first, before
@@ -302,6 +304,7 @@ export function createCompany(
   const formed = intake.for === "legal_body";
   const door = formedDoorEnvironmentOf(deps);
   if (formed) {
+    assertListed(deps.access, tenantId);
     const verification = assertRealHuman(deps.world, tenantId, door);
     assertHumanCompanyCap(deps.world, verification);
     assertIdentityVerified(deps.identity, deps.world, tenantId, door);
@@ -314,8 +317,7 @@ export function createCompany(
       environment: legalBodyEnvironmentOf(deps),
     });
     assertDraftsServable(door, [deps.legalTexts.agreement.text]);
-    // PR 2b replaces this line with assertInvited.
-    if (door === "production" && deps.invites?.required !== true)
+    if (door === "production" && deps.access?.required !== true)
       throw refusal("formed_door_not_offered", 403);
   } else {
     if (deps.fullProductAvailable === false) return { error: companyForAgentsUnavailableMessage() };
@@ -663,8 +665,9 @@ export function updateCompanyIntake(
 // ── THE PARTY DOORS: the intake and the edit of the responsible person (design §3/§5/§7) ────
 
 /**
- * What the intake reads: the party store, the synthetic rule, and the formed door's environment
- * and its two gates. The composition root's `companyDeps` is one, so both doors pass it as it is.
+ * What the intake reads: the party store, the synthetic rule, the access list, and the formed
+ * door's environment and its two gates. The composition root's `companyDeps` is one, so both doors
+ * pass it as it is.
  */
 export type FormationPartyIntakeDeps = Pick<
   CreateCompanyDeps,
@@ -676,6 +679,7 @@ export type FormationPartyIntakeDeps = Pick<
   | "legalBodyEnvironment"
   | "legalTexts"
   | "guardianScope"
+  | "access"
   | "now"
 >;
 
@@ -746,6 +750,9 @@ export function refuseTypedPartyNames(
  * Shared by `POST /formation-party` and the `create_formation_party` MCP tool so the two intake
  * surfaces cannot accept different things — the same reason the door gate is one function.
  *
+ * ON EVERY DOOR, first: where the access list is required, an account not on it is refused
+ * (`assertListed`), before anything is read or written. Not required: nothing is read.
+ *
  * ON A PRODUCTION DOOR (`formedDoorEnvironment`: doola's pin or the network production), before
  * anything is read of the body: the strict World gate, then the identity record, then where the
  * Guardian lives where the pair asks it (`partyDoorGates`).
@@ -778,8 +785,9 @@ export function createFormationParty(
   tenantId: string,
   body: { synthetic?: unknown; parsed?: FormationPartyInput },
 ): FormationPartyIntakeResult {
-  // The gates first, before the body is read: a production intake is a legal identity, and only
-  // a verified guardian may give one.
+  // The gates first, before the body is read: the access list, then, on production, the guardian
+  // checks, since a production intake is a legal identity and only a verified guardian may give one.
+  assertListed(deps.access, tenantId);
   const ofRecord = partyDoorGates(deps, tenantId);
   if (body.synthetic === true) {
     if (!deps.sandboxSyntheticPii) return { error: syntheticPiiRefusedMessage() };

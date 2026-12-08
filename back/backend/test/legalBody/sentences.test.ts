@@ -55,6 +55,7 @@ const ANSWERING_MODULES = [
   "identity/residence.ts",
   "identity/residenceDoors.ts",
   "api/routes/guardianResidence.ts",
+  "access/access.ts",
 ];
 
 /** Every member of `LinkRefusalCode`: a member missing here, or a key that is not one, does not

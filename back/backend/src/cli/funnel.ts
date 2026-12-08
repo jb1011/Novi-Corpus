@@ -19,7 +19,10 @@ import { operatorConfig, print, refuse } from "./operator";
  * The nine stages and what each counts, in the window `--since` to `--until` (whole UTC days):
  *  - signed_in: accounts whose first sign-in (`tenant_first_seen`) falls in the week. The table
  *    has no environment of its own: a sign-in is of the deployment it happened on, so it counts on
- *    a production deployment, or with --include-sandbox;
+ *    a production deployment, or with --include-sandbox. Where the access list is required, a
+ *    wallet not on it is not noted, so the stage counts listed accounts only, each from its first
+ *    sign-in once listed; the others are the journal's `sign_in_not_listed` lines, one per
+ *    sign-in, not per wallet;
  *  - world_verified: accounts whose LATEST World ID verification with an accepted credential
  *    (`ACCEPTED_CREDENTIALS`, the set the guardian gate takes) falls in the week, a production row
  *    unless --include-sandbox. Latest, not first: a row is one World ID's, and a re-verification

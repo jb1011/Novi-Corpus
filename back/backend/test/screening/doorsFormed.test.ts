@@ -64,6 +64,7 @@ import {
 } from "../../src/workflow/formationPayment";
 import { runFormationCreateProvider } from "../../src/workflow/formationProvider";
 import { FormationSweeper } from "../../src/workflow/formationSweeper";
+import { OPEN_ACCESS } from "../helpers/accessFixtures";
 import {
   identityOver,
   recordHuman,
@@ -211,7 +212,7 @@ function deps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
     pii: RING,
     world: worldFor(store),
     identity,
-    invites: { required: true },
+    access: OPEN_ACCESS,
     payment,
     screening,
     transaction: (fn) => db.transaction(fn)(),
@@ -227,7 +228,7 @@ function sandboxDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
     legalBodyEnvironment: "sandbox",
     pii: undefined,
     world: undefined,
-    invites: undefined,
+    access: undefined,
     payment: undefined,
     ...over,
   });
@@ -643,6 +644,8 @@ describe("the routes and the payment tool", () => {
       formationSteps: (id: string) => requests.stepsOf(id),
       company: (id: string) => companies.find(id),
       companyAgents: companies,
+      // The access list, the same object the create door's deps carry.
+      access: companyDeps.access,
       formation: {
         environment: "production",
         required: true,

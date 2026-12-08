@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import type { AccessDeps } from "../access/access";
 import { StripeIdentityClient } from "../adapters/stripe/identityClient";
 import type { StripeIdentityWebhookDeps } from "../api/routes/stripeIdentityWebhook";
 import type { WorldIdDeps } from "../api/routes/worldId";
@@ -33,6 +34,8 @@ import type { IdentityDeps } from "./state";
  * - The check asks where the Guardian lives as the residence doors ask it (`guardianScope`): over
  *   the one record of declarations `main.ts` builds for them, with the same pair of texts and the
  *   same switch, read with the check's own environment, which is theirs.
+ * - The check holds the access list the process built, the same object the app and the doors
+ *   hold: where it is required, an account not on it starts no check.
  *
  * Nothing here reveals a secret: the provider client and the screener hold the config's
  * wrappers, and the webhook is handed them as they are.
@@ -61,7 +64,8 @@ type WiringConfig = Pick<
  * Build the identity record, the identity check and its webhook's deps from `cfg`, over `db`.
  * `world` is the World deps the process already built (or none); `tasks` is the tracker the
  * webhook's reads run on, which the process drains on SIGTERM; `guardianScope` is where the
- * Guardian lives, which the check carries as it is handed.
+ * Guardian lives, which the check carries as it is handed; `access` is the access list the
+ * process built (or none), handed to the check as it is.
  */
 export function identityWiringOf(
   cfg: WiringConfig,
@@ -69,6 +73,7 @@ export function identityWiringOf(
   world: WorldIdDeps | undefined,
   tasks: TaskTracker,
   guardianScope: IdentityGuardianScopeDeps,
+  access?: AccessDeps,
 ): IdentityWiring {
   const stripe = cfg.stripeIdentity;
   if (!cfg.pii) {
@@ -124,6 +129,7 @@ export function identityWiringOf(
       redactAfterDays: cfg.identity.redactAfterDays,
     },
     tasks,
+    access,
   };
   const stripeIdentity: StripeIdentityWebhookDeps = {
     webhookSecret: stripe.webhookSecret,
