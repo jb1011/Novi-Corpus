@@ -228,10 +228,10 @@ describe("the address typed for a filing, read against where the Guardian lives"
     expect(readUsState("Ж TX")).toBeUndefined();
     // "TéX", precomposed (U+00E9) and decomposed (e, then U+0301): its accent dropped, it is "TEX",
     // which is no state.
-    expect(readUsState("TéX")).toBeUndefined();
-    expect(readUsState("TéX")).toBeUndefined();
+    expect(readUsState("T\u00e9X")).toBeUndefined();
+    expect(readUsState("Te\u0301X")).toBeUndefined();
     // Read against a declaration, each is not served.
-    for (const region of ["ＮＣ TX", "Ж TX", "TéX"])
+    for (const region of ["ＮＣ TX", "Ж TX", "T\u00e9X"])
       expect(readPartyAddress(TEXAS, typed("USA", region)), region).toEqual({
         reading: "not_served",
         state: null,
