@@ -162,16 +162,20 @@ export type HumanStepView = {
  * record the real-human check refuses offers Verify and never Continue; a deployment without World
  * ID says so and offers no button at all. An account the access list blocks is offered no
  * verification (the server refuses it, and the line above the flow says why): where it would be
- * asked to verify, the step shows nothing to do. Every other state is as it is, so a removed person
- * whose World ID is on record goes on to what they made.
+ * asked to verify, the step shows nothing to do, and its identity card shows only a verified
+ * record. Every other state is as it is, so a removed person whose World ID is on record goes on
+ * to what they made.
  */
 export function humanStepView(
   state: WorldIdGateState,
   identity?: GuardianIdentityView | null,
   access?: AccountAccessView | null,
 ): HumanStepView {
-  const guardianIdentity = identity?.required === true ? identity.state : null;
-  const identityOpen = guardianIdentity === null || guardianIdentity === "verified";
+  const record = identity?.required === true ? identity.state : null;
+  const identityOpen = record === null || record === "verified";
+  // An account the list blocks sees a verified record, a fact; any other state would promise a
+  // check the server refuses it, so the card goes. Continue still keys on the record itself.
+  const guardianIdentity = accessBlocks(access) && record !== "verified" ? null : record;
   const none = {
     title: "ask" as const,
     points: false,

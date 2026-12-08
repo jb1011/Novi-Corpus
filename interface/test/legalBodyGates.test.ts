@@ -17,6 +17,7 @@ import { apiKeys } from "@/lib/api/keys";
 import {
   ApiError,
   type AccountAccessView,
+  type GuardianIdentityView,
   type LegalBodyConfig,
   type PublicConfig,
 } from "@/lib/api/types";
@@ -358,6 +359,52 @@ describe("humanStepView", () => {
         humanStepView({ kind: "not_accepted", credential: "waiver" }),
       );
     }
+  });
+
+  describe("the identity card for an account the list blocks", () => {
+    const blocked: AccountAccessView = { required: true, listed: false };
+    const listed: AccountAccessView = { required: true, listed: true };
+    const STATES: WorldIdGateState[] = [
+      { kind: "verify", required: true },
+      { kind: "not_accepted", credential: "waiver" },
+      { kind: "accepted", credential: "orb" },
+    ];
+    const record = (state: GuardianIdentityView["state"]): GuardianIdentityView => ({
+      required: true,
+      state,
+    });
+
+    test.each(["none", "pending"] as const)(
+      "a record in state %s: no card, since the server refuses the check it would promise",
+      (state) => {
+        for (const human of STATES)
+          expect(humanStepView(human, record(state), blocked).guardianIdentity).toBeNull();
+      },
+    );
+
+    test("a record that is not verified still holds Continue on an accepted World ID", () => {
+      const accepted: WorldIdGateState = { kind: "accepted", credential: "orb" };
+      const before = humanStepView(accepted, record("none"));
+      const view = humanStepView(accepted, record("none"), blocked);
+      // Only the card goes; the rest is the view as it was, Continue held by the record.
+      expect(view).toEqual({ ...before, guardianIdentity: null });
+      expect(view.continue).toBe(false);
+    });
+
+    test("a verified record is a fact: it stays, and Continue with it", () => {
+      for (const human of STATES)
+        expect(humanStepView(human, record("verified"), blocked).guardianIdentity).toBe("verified");
+      expect(
+        humanStepView({ kind: "accepted", credential: "orb" }, record("verified"), blocked).continue,
+      ).toBe(true);
+    });
+
+    test("a listed account keeps the card as before", () => {
+      for (const human of STATES) {
+        expect(humanStepView(human, record("none"), listed).guardianIdentity).toBe("none");
+        expect(humanStepView(human, record("none"), listed)).toEqual(humanStepView(human, record("none")));
+      }
+    });
   });
 });
 

@@ -48,6 +48,7 @@ import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
 
 const A = LEGAL_BODY_COPY.access;
 const H = LEGAL_BODY_COPY.human;
+const G = LEGAL_BODY_COPY.human.guardianIdentity;
 
 const SESSION: AuthSession = {
   token: "t",
@@ -159,6 +160,32 @@ describe("the human step", () => {
   test("the same account with its World ID on record goes on to what it made: Continue", () => {
     const html = humanStep({ verified: true, required: true, credential: "orb", realHuman: true, access: BLOCKED });
     expect(html).toMatch(button(H.continue));
+  });
+
+  test("a blocked account with a required record not verified: no identity card, no promise of a check", () => {
+    for (const state of ["none", "pending"] as const) {
+      const html = humanStep({
+        verified: false,
+        required: true,
+        realHuman: false,
+        access: BLOCKED,
+        identity: { required: true, state },
+      });
+      expect(html).not.toContain("An operator sends you the link by email");
+      expect(html).not.toContain(G.title);
+    }
+  });
+
+  test("a listed account with the same record: the identity card, as before", () => {
+    const html = humanStep({
+      verified: false,
+      required: true,
+      realHuman: false,
+      access: { required: true, listed: true },
+      identity: { required: true, state: "none" },
+    });
+    expect(html).toContain(G.title);
+    expect(html).toContain("An operator sends you the link by email");
   });
 
   test("a listed account with no World ID: Verify, as before", () => {
