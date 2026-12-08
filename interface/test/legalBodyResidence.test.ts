@@ -251,6 +251,15 @@ describe("what the step shows", () => {
     });
   });
 
+  test("an answer read from a backend that serves no sentence on the read: no sentence, never an empty box", () => {
+    const before = { ...declared({ held: true }), sentence: undefined } as unknown as DeclaredResidence;
+    expect(panelOf(view({ declared: before }))).toMatchObject({
+      kind: "answered",
+      state: "held",
+      sentence: null,
+    });
+  });
+
   test("to confirm before an identity check, or made under another notice: the form again, the place given back", () => {
     for (const d of [declared({ toConfirm: true }), declared({ noticeCurrent: false })]) {
       expect(panelOf(view({ declared: d }))).toEqual({

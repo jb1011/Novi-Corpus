@@ -479,7 +479,8 @@ export function residencePanel(p: {
   const d = data.declared;
   if (d === null || place === null || state === null) return form(null, false);
   if (state === "served" && p.checkAhead && (d.toConfirm || !d.noticeCurrent)) return form(place, true);
-  return { kind: "answered", place, state, sentence: d.sentence, canChange: state !== "held" };
+  // A backend from before the read carried the sentence serves none: no sentence, never an empty box.
+  return { kind: "answered", place, state, sentence: d.sentence ?? null, canChange: state !== "held" };
 }
 
 /**

@@ -353,7 +353,7 @@ describe("GET /guardian-residence", () => {
     });
     expect(await readsAsPosted(declaring("USA", "CA"))).toMatchObject({ sentence: NOT_SERVED });
 
-    // Accepted: no sentence, on the read and on the next post.
+    // Accepted: no sentence on the read. No post follows: the day's five declarations are taken.
     residences.appendDecision({
       tenantId: owner.address,
       declarationId: 5,
