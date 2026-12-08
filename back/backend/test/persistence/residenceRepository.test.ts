@@ -1,6 +1,7 @@
 /**
- * The Guardian's declarations of where they live and the operator's decisions on a held answer:
- * the two append-only tables, the guards the database holds, and the repository's shape check.
+ * The Guardian's declarations of where they live, the operator's decisions on a held answer and
+ * the operator's exceptions for a named account: the three append-only tables, the guards the
+ * database holds, and the repository's shape check.
  *
  * The database is real (in memory). Every tenant is an invented address.
  */
@@ -11,6 +12,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import {
   type NewResidenceDecision,
   type NewResidenceDeclaration,
+  type NewResidenceException,
   SqliteResidenceRepository,
 } from "../../src/persistence/residenceRepository";
 
@@ -64,6 +66,24 @@ function decision(
   };
 }
 
+function exception(
+  tenantId: string,
+  over: Partial<NewResidenceException> = {},
+): NewResidenceException {
+  return {
+    tenantId,
+    country: "ESP",
+    region: null,
+    act: "granted",
+    reason: "an account the operators let through for this place",
+    operator: "ops.example",
+    operatorOsUser: "ops",
+    environment: "production",
+    decidedAt: T0,
+    ...over,
+  };
+}
+
 const count = (table: string) =>
   (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
 
@@ -110,6 +130,31 @@ function rawDecision(over: Record<string, unknown> = {}, verb = "INSERT") {
       reason: "a slip in the first answer",
       operator: "ops.example",
       operator_os_user: null,
+      decided_at: T0,
+      ...over,
+    });
+}
+
+/** An exception's row as raw SQL writes it. */
+function rawException(over: Record<string, unknown> = {}, verb = "INSERT") {
+  return db
+    .prepare(
+      `${verb} INTO guardian_residence_exceptions
+         (exception_id, tenant_id, country, region, act, reason, operator, operator_os_user,
+          environment, decided_at)
+       VALUES (@exception_id, @tenant_id, @country, @region, @act, @reason, @operator,
+               @operator_os_user, @environment, @decided_at)`,
+    )
+    .run({
+      exception_id: null,
+      tenant_id: "0xabc",
+      country: "ESP",
+      region: null,
+      act: "granted",
+      reason: "an account the operators let through for this place",
+      operator: "ops.example",
+      operator_os_user: null,
+      environment: "production",
       decided_at: T0,
       ...over,
     });
@@ -403,25 +448,256 @@ describe("the database guards the decisions against raw SQL", () => {
   });
 });
 
+describe("exceptions", () => {
+  test("an exception appends and reads back, its wallet in lower case; the tenant's rows read oldest first, of every environment, under any spelling of it", () => {
+    const granted = repo.appendException(exception(tenant(1)));
+    expect(granted).toEqual({ ...exception(tenant(1).toLowerCase()), exceptionId: 1 });
+    repo.appendException(exception(tenant(2)));
+    const withdrawn = repo.appendException(
+      exception(tenant(1), { act: "withdrawn", reason: "the account no longer needs it" }),
+    );
+    const sandbox = repo.appendException(exception(tenant(1), { environment: "sandbox" }));
+    const nc = repo.appendException(
+      exception(tenant(1), { country: "USA", region: "NC", operatorOsUser: null }),
+    );
+    expect(nc).toEqual({
+      ...exception(tenant(1).toLowerCase(), { country: "USA", region: "NC", operatorOsUser: null }),
+      exceptionId: 5,
+    });
+    expect(repo.exceptions(tenant(1))).toEqual([granted, withdrawn, sandbox, nc]);
+    expect(repo.exceptions(tenant(1).toLowerCase())).toEqual([granted, withdrawn, sandbox, nc]);
+    expect(repo.exceptions(tenant(3))).toEqual([]);
+  });
+
+  test("the latest exception is read for the exact place and the environment asked, and is the highest id there", () => {
+    const esp = repo.appendException(exception(tenant(1)));
+    const nc = repo.appendException(exception(tenant(1), { country: "USA", region: "NC" }));
+    const ita = repo.appendException(
+      exception(tenant(1), { country: "ITA", environment: "sandbox" }),
+    );
+    repo.appendException(exception(tenant(2), { country: "FRA" }));
+
+    expect(repo.latestException(tenant(1), "production", "ESP", null)).toEqual(esp);
+    expect(repo.latestException(tenant(1).toLowerCase(), "production", "ESP", null)).toEqual(esp);
+    // Another country, another state, another environment, another account: none.
+    expect(repo.latestException(tenant(1), "production", "FRA", null)).toBeUndefined();
+    expect(repo.latestException(tenant(1), "production", "USA", "NC")).toEqual(nc);
+    expect(repo.latestException(tenant(1), "production", "USA", "TX")).toBeUndefined();
+    expect(repo.latestException(tenant(1), "production", "ITA", null)).toBeUndefined();
+    expect(repo.latestException(tenant(1), "sandbox", "ITA", null)).toEqual(ita);
+    expect(repo.latestException(tenant(1), "sandbox", "ESP", null)).toBeUndefined();
+    expect(repo.latestException(tenant(3), "production", "ESP", null)).toBeUndefined();
+
+    const withdrawn = repo.appendException(exception(tenant(1), { act: "withdrawn" }));
+    expect(repo.latestException(tenant(1), "production", "ESP", null)).toEqual(withdrawn);
+  });
+
+  test("a grant only where none is live, a withdrawal only of a live one, for each account, environment and place; a refusal writes nothing", () => {
+    const first = repo.appendException(exception(tenant(1)));
+    expect(() => repo.appendException(exception(tenant(1), { reason: "again" }))).toThrow(
+      "residence exception: act must not repeat a live exception",
+    );
+    expect(count("guardian_residence_exceptions")).toBe(1);
+
+    // No live exception for another place, another account, another environment.
+    for (const over of [
+      { country: "FRA" },
+      { country: "USA", region: "NC" },
+      { tenantId: tenant(2) },
+      { environment: "sandbox" as const },
+    ])
+      expect(
+        () => repo.appendException(exception(tenant(1), { act: "withdrawn", ...over })),
+        JSON.stringify(over),
+      ).toThrow("residence exception: act must withdraw a live exception");
+    expect(count("guardian_residence_exceptions")).toBe(1);
+
+    const withdrawn = repo.appendException(exception(tenant(1), { act: "withdrawn" }));
+    expect(() => repo.appendException(exception(tenant(1), { act: "withdrawn" }))).toThrow(
+      "residence exception: act must withdraw a live exception",
+    );
+    const again = repo.appendException(exception(tenant(1)));
+    expect(repo.exceptions(tenant(1))).toEqual([first, withdrawn, again]);
+
+    // The same place on the other environment, and another place, are pairs of their own.
+    repo.appendException(exception(tenant(1), { environment: "sandbox" }));
+    repo.appendException(exception(tenant(1), { country: "FRA" }));
+    expect(count("guardian_residence_exceptions")).toBe(5);
+  });
+
+  test("the pair rule reads the rows the caller's transaction wrote, and a throw there takes them with it", () => {
+    expect(() =>
+      repo.transaction(() => {
+        repo.appendException(exception(tenant(1)));
+        expect(() => repo.appendException(exception(tenant(1)))).toThrow(/must not repeat/);
+        repo.appendException(exception(tenant(1), { act: "withdrawn" }));
+        throw new Error("the caller's rule failed");
+      }),
+    ).toThrow("the caller's rule failed");
+    expect(count("guardian_residence_exceptions")).toBe(0);
+  });
+
+  test("the shape check refuses an exception no row may hold, names the field and the rule and never the value, and writes nothing", () => {
+    const notServed =
+      /^residence exception: country must be a place this build's scope does not serve$/;
+    const cases: [Partial<NewResidenceException>, RegExp][] = [
+      [{ tenantId: "not-a-wallet" }, /^residence exception: tenantId /],
+      [{ country: "XXX" }, /^residence exception: country /],
+      [{ country: "esp" }, /^residence exception: country /],
+      [{ country: "ES" }, /^residence exception: country /],
+      // A region with a country that is not USA, and USA with no state or an unknown one.
+      [{ country: "FRA", region: "TX" }, /^residence exception: region /],
+      [{ country: "USA", region: null }, /^residence exception: region /],
+      [{ country: "USA", region: "ZZ" }, /^residence exception: region /],
+      [{ country: "USA", region: "nc" }, /^residence exception: region /],
+      // A place this build serves needs no exception.
+      [{ country: "GBR" }, notServed],
+      [{ country: "USA", region: "TX" }, notServed],
+      [{ act: "revoked" as "granted" }, /^residence exception: act /],
+      [{ reason: "" }, /^residence exception: reason /],
+      [{ reason: "r".repeat(501) }, /^residence exception: reason must be at most 500 characters$/],
+      [{ reason: "line one\nline two" }, /^residence exception: reason must not hold a control/],
+      [{ reason: "a bell\u0007 here" }, /^residence exception: reason must not hold a control/],
+      [{ operator: "Ops Example" }, /^residence exception: operator must match /],
+      [{ operator: "" }, /^residence exception: operator /],
+      [{ operatorOsUser: "" }, /^residence exception: operatorOsUser /],
+      [{ environment: "staging" as "production" }, /^residence exception: environment /],
+      // Seconds, not milliseconds.
+      [{ decidedAt: Math.floor(T0 / 1000) }, /^residence exception: decidedAt /],
+      [{ decidedAt: T0 + 0.5 }, /^residence exception: decidedAt /],
+    ];
+    for (const [over, refusal] of cases) {
+      let message = "";
+      try {
+        repo.appendException(exception(tenant(1), over));
+      } catch (err) {
+        message = (err as Error).message;
+      }
+      expect(message, JSON.stringify(over)).toMatch(refusal);
+      // `USA` is named by the region's rule itself; every other value stays out of the message.
+      for (const value of Object.values(over))
+        if (typeof value === "string" && value.length > 2 && value !== "USA")
+          expect(message, JSON.stringify(over)).not.toContain(value);
+    }
+    expect(count("guardian_residence_exceptions")).toBe(0);
+    // The edges are taken: a reason of 500 characters, no OS user, a state the build leaves out.
+    expect(
+      repo.appendException(
+        exception(tenant(1), {
+          reason: "r".repeat(500),
+          operatorOsUser: null,
+          country: "USA",
+          region: "NC",
+        }),
+      ).exceptionId,
+    ).toBe(1);
+  });
+
+  test("a withdrawal is not refused for a place the build serves: a grant an earlier build wrote can still be withdrawn", () => {
+    // A grant for GBR, as a build whose scope did not serve it would have written it.
+    rawException({ tenant_id: tenant(1).toLowerCase(), country: "GBR" });
+    const withdrawn = repo.appendException(
+      exception(tenant(1), { country: "GBR", act: "withdrawn" }),
+    );
+    expect(withdrawn).toMatchObject({ exceptionId: 2, country: "GBR", act: "withdrawn" });
+    // With none live, the pair rule answers, never the scope.
+    expect(() =>
+      repo.appendException(
+        exception(tenant(1), { country: "USA", region: "TX", act: "withdrawn" }),
+      ),
+    ).toThrow("residence exception: act must withdraw a live exception");
+  });
+
+  test("the tenants with an exception's row on an environment, a withdrawn one included, each once, in lower case, in the order of their first row there", () => {
+    repo.appendException(exception(tenant(2)));
+    repo.appendException(exception(tenant(3), { environment: "sandbox" }));
+    repo.appendException(exception(tenant(1)));
+    repo.appendException(exception(tenant(2), { act: "withdrawn" }));
+    repo.appendException(exception(tenant(2), { country: "FRA" }));
+    repo.appendException(exception(tenant(3)));
+
+    expect(repo.exceptedTenants("production")).toEqual([
+      tenant(2).toLowerCase(),
+      tenant(1).toLowerCase(),
+      tenant(3).toLowerCase(),
+    ]);
+    expect(repo.exceptedTenants("sandbox")).toEqual([tenant(3).toLowerCase()]);
+  });
+});
+
+describe("the database guards the exceptions against raw SQL", () => {
+  test("its CHECKs: the place's shapes, the act, the reason's length, the environment, a positive id", () => {
+    expect(rawException().changes).toBe(1);
+    expect(() => rawException({ country: "esp" })).toThrow(/CHECK/);
+    expect(() => rawException({ country: "ES" })).toThrow(/CHECK/);
+    expect(() => rawException({ region: "TX" })).toThrow(/CHECK/);
+    expect(() => rawException({ country: "USA", region: null })).toThrow(/CHECK/);
+    expect(() => rawException({ country: "USA", region: "nc" })).toThrow(/CHECK/);
+    expect(() => rawException({ country: "USA", region: "NCX" })).toThrow(/CHECK/);
+    expect(() => rawException({ act: "revoked" })).toThrow(/CHECK/);
+    expect(() => rawException({ reason: "" })).toThrow(/CHECK/);
+    expect(() => rawException({ reason: "r".repeat(501) })).toThrow(/CHECK/);
+    expect(() => rawException({ environment: "staging" })).toThrow(/CHECK/);
+    expect(() => rawException({ operator: null })).toThrow(/NOT NULL/);
+    expect(() => rawException({ decided_at: null })).toThrow(/NOT NULL/);
+    for (const id of [-1, 0]) expect(() => rawException({ exception_id: id })).toThrow(/CHECK/);
+    expect(rawException({ country: "USA", region: "NC" }).changes).toBe(1);
+    expect(count("guardian_residence_exceptions")).toBe(2);
+  });
+
+  test("an update, a delete and an insert over an existing id abort", () => {
+    rawException();
+    const before = db.prepare("SELECT * FROM guardian_residence_exceptions").all();
+    expect(() =>
+      db.prepare("UPDATE guardian_residence_exceptions SET act = 'withdrawn'").run(),
+    ).toThrow("guardian_residence_exceptions is append-only");
+    expect(() => db.prepare("DELETE FROM guardian_residence_exceptions").run()).toThrow(
+      "guardian_residence_exceptions is append-only",
+    );
+    for (const verb of ["INSERT OR REPLACE", "REPLACE", "INSERT OR IGNORE", "INSERT"])
+      expect(() => rawException({ exception_id: 1, act: "withdrawn" }, verb), verb).toThrow(
+        "guardian_residence_exceptions is append-only",
+      );
+    expect(db.prepare("SELECT * FROM guardian_residence_exceptions").all()).toEqual(before);
+  });
+
+  test("an id written out by hand is at most the next one", () => {
+    rawException();
+    for (const id of [3, 1000])
+      for (const verb of ["INSERT", "INSERT OR REPLACE", "INSERT OR IGNORE"])
+        expect(() => rawException({ exception_id: id }, verb), `${verb} ${id}`).toThrow(
+          /ids are assigned in order/,
+        );
+    expect(rawException({ exception_id: 2 }).changes).toBe(1);
+  });
+});
+
 test("migrate run twice keeps the rows and the guards, and adds nothing", () => {
   const objects = () =>
     db
       .prepare(
         `SELECT type, name FROM sqlite_master
-          WHERE tbl_name IN ('guardian_residence_declarations', 'guardian_residence_decisions')
+          WHERE tbl_name IN ('guardian_residence_declarations', 'guardian_residence_decisions',
+                             'guardian_residence_exceptions')
           ORDER BY type, name`,
       )
       .all();
   const before = objects();
-  // Two tables, their two indexes, and four triggers each.
-  expect(before.filter((o) => (o as { type: string }).type === "table")).toHaveLength(2);
-  expect(before.filter((o) => (o as { type: string }).type === "trigger")).toHaveLength(8);
+  // Three tables, their three indexes, and four triggers each.
+  expect(before.filter((o) => (o as { type: string }).type === "table")).toHaveLength(3);
+  expect(before.filter((o) => (o as { type: string }).type === "index")).toHaveLength(3);
+  expect(before.filter((o) => (o as { type: string }).type === "trigger")).toHaveLength(12);
   const row = repo.appendDeclaration(declaration(tenant(1)));
   repo.appendDecision(decision(tenant(1), row.declarationId));
+  repo.appendException(exception(tenant(1)));
   migrate(db);
   migrate(db);
   expect(objects()).toEqual(before);
   expect(count("guardian_residence_declarations")).toBe(1);
   expect(count("guardian_residence_decisions")).toBe(1);
+  expect(count("guardian_residence_exceptions")).toBe(1);
   expect(() => db.prepare("DELETE FROM guardian_residence_decisions").run()).toThrow(/append-only/);
+  expect(() => db.prepare("DELETE FROM guardian_residence_exceptions").run()).toThrow(
+    /append-only/,
+  );
 });

@@ -1,7 +1,8 @@
 /**
  * WHERE THE GUARDIAN LIVES, for the tests of the doors that check it: a declaration written as the
- * residence door writes one, an operator's decision on the tenant's latest declaration, and a
- * record every read of which throws, to show that a door never read it.
+ * residence door writes one, an operator's decision on the tenant's latest declaration, an
+ * operator's exception for a named account and its withdrawal, and a record every read of which
+ * throws, to show that a door never read it.
  *
  * Every place is a code, every reason a made-up one that names nobody.
  */
@@ -11,6 +12,7 @@ import { GUARDIAN_RESIDENCE_DECLARATION } from "../../src/legalBody/texts/reside
 import type {
   ResidenceDecision,
   ResidenceDeclaration,
+  ResidenceException,
   ResidenceRepository,
 } from "../../src/persistence/residenceRepository";
 
@@ -65,8 +67,33 @@ export function decideResidence(
   });
 }
 
-/** A record of declarations every member of which throws when read: a door handed it and never
- *  reading it passes. */
+/**
+ * An operator's exception for the tenant and exactly `place`, or with `act` "withdrawn" its
+ * withdrawal, as the two commands write them: on `environment` (production unless told otherwise),
+ * at `at` (8 December 2026, 12:00 UTC, unless told otherwise).
+ */
+export function recordException(
+  repo: ResidenceRepository,
+  tenantId: string,
+  place: DeclaredPlace,
+  act: "granted" | "withdrawn" = "granted",
+  o: { at?: number; environment?: "sandbox" | "production" } = {},
+): ResidenceException {
+  return repo.appendException({
+    tenantId,
+    country: place.country,
+    region: place.region ?? null,
+    act,
+    reason: act === "granted" ? "an account let through for this place" : "no longer needed",
+    operator: "ops.example",
+    operatorOsUser: "ops",
+    environment: o.environment ?? "production",
+    decidedAt: o.at ?? Date.UTC(2026, 11, 8, 12),
+  });
+}
+
+/** A record of where the Guardian lives every member of which throws when read, the methods of
+ *  the exceptions included: a door handed it and never reading it passes. */
 export function unreadResidences(): ResidenceRepository {
   return new Proxy({} as ResidenceRepository, {
     get: (_target, member) => {
