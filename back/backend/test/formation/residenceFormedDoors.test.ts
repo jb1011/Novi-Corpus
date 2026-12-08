@@ -2,15 +2,15 @@
  * Where the Guardian lives, at the formed door and its two party doors.
  *
  * Each of the three asks the Guardian's current declaration right after the identity gate
- * (`assertGuardianResidenceAtDoor`): the formed door at step 0, after the identity record and before
- * the agreement's draft check and the invitations line; the party doors in their gates, before the
- * body is read. Whether a door asks is `guardianScopeMode` over the pair it serves, the mode it hands
- * the identity gate (`formedDoorEnvironmentOf`) and the switch: on production with the Charter pair
- * it asks; with the October pair, or on a test deployment without the switch, it reads nothing. On a
- * test deployment with the switch the three ask, while the identity gate stays skipped. The rows are
- * read on the deployment's own environment, so a box with the formation provider's production pin on
- * a test network is refused at the identity gate, and the record of declarations is never read
- * there.
+ * (`assertGuardianResidenceAtDoor`): the formed door at step 0, after the access list and the
+ * identity record and before the agreement's draft check and the access list's switch; the party
+ * doors in their gates, before the body is read. Whether a door asks is `guardianScopeMode` over the
+ * pair it serves, the mode it hands the identity gate (`formedDoorEnvironmentOf`) and the switch: on
+ * production with the Charter pair it asks; with the October pair, or on a test deployment without
+ * the switch, it reads nothing. On a test deployment with the switch the three ask, while the
+ * identity gate stays skipped. The rows are read on the deployment's own environment, so a box with
+ * the formation provider's production pin on a test network is refused at the identity gate, and the
+ * record of declarations is never read there.
  *
  * The database is real (in memory). Every name, address and nullifier is an invention, the PII key
  * a constant test key, every place a code and every reason a made-up one.
@@ -141,8 +141,9 @@ function sandboxDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
 }
 
 /** A production deployment that charges, on the Charter pair (its agreement a draft, as built),
- *  with World, the identity record, the record of declarations and the door checks wired. The
- *  invitations placeholder is absent unless a test passes it. */
+ *  with World, the identity record, the record of declarations and the door checks wired. No
+ *  access list is wired unless a test passes one, so the formed door ends
+ *  `formed_door_not_offered`. */
 function prodDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
   return sandboxDeps({
     pin: { provider: "doola", environment: "production" },

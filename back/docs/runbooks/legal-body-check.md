@@ -796,10 +796,14 @@ latest of the deployment's environment, while the World ID nullifier it was made
   we do not offer this service where you live.", the same at every door, naming no place);
 - a served answer after one out of the scope, with no operator's decision since: 409 `residence_under_review`.
 
+Where the access list is on (`access-list.md`), each of these doors but the party edit and the payment of a formed
+company reads the list first, before the real-human check: an account that is not on it is answered
+`access_by_invitation` and its declaration is never read.
+
 | Door | Where the check sits |
 | --- | --- |
 | The identity check's start, `POST /identity-check/sessions` | after a Guardian already verified is told so, before the names are read. Then 409 `residence_to_confirm` when a passed check is as new as the declaration or newer (a renewal starts with the place confirmed again), and 409 `guardian_notice_outdated` when the declaration was made with a notice no longer shown |
-| The formed door, `POST /companies` for a legal body | after the identity record, before the drafts' 503 and before the invitations line (`formed_door_not_offered`) |
+| The formed door, `POST /companies` for a legal body | after the access list and the identity record, before the drafts' 503 and before the access list's switch, which ends the door with `formed_door_not_offered` on production where the list is not required |
 | The party doors, `POST /formation-party` and `PATCH /companies/:companyId/party`, and the `create_formation_party` and `update_company_party` tools | after the identity gate (at the edit, after the company is found to be the caller's), before the body's own refusals |
 | The payment of a formed company, `POST /companies/:companyId/payment/settle` and `/payment/requote`, and the `submit_company_payment` and `requote_company_payment` tools | first, before the door checks and before anything is read; the cancel never asks; a company for agents and a customer's own company are never asked |
 | The declared door, `POST /companies/customer/statement-message` and `POST /companies/customer` | after the identity gate |
