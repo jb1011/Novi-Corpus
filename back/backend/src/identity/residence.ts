@@ -31,7 +31,8 @@ import { agreesWithWorld } from "./state";
  * when they differ and nothing else. The doors that create a company or an order call the gate
  * right after their identity gate (`assertGuardianResidenceAtDoor`). The address typed for a
  * filing is read against the declaration by `readPartyAddress`, a pure reading that changes
- * nothing of what was typed.
+ * nothing of what was typed; the two party doors read it once the party is written and write one
+ * line, ids only, when it is not in the declared place (`logPartyAddress`).
  */
 
 export type { ResidenceDeclaration, ResidenceDecision } from "../persistence/residenceRepository";
@@ -498,6 +499,30 @@ export function readPartyAddress(
     address.country !== declaration.country ||
     (address.country === "USA" && state !== declaration.region);
   return { reading: differs ? "differs" : "same", state };
+}
+
+/**
+ * THE ADDRESS TYPED FOR A FILING, READ once a party door has written it (`createFormationParty`,
+ * `updateCompanyParty`): only where the door's gate asked where the Guardian lives and returned
+ * the declaration (else undefined, and nothing is read), and never for a test fixture party. The
+ * reading (`readPartyAddress`) writes one line, ids only: `differs` writes
+ * `guardian_residence_party_differs { level: "warn", tenant, partyId }`, `not_served` writes
+ * `guardian_residence_party_not_served { level: "error", severity: "CRITICAL", tenant, partyId }`,
+ * and `same` writes nothing. No line holds a country, a state or any word of the address. Nothing
+ * is stored, the address stays as typed, and the door answers as it would without the reading.
+ */
+export function logPartyAddress(
+  declaration: Pick<ResidenceDeclaration, "country" | "region"> | undefined,
+  tenantId: string,
+  party: { partyId: string; synthetic: boolean; country: string; region: string | null },
+): void {
+  if (declaration === undefined || party.synthetic) return;
+  const { reading } = readPartyAddress(declaration, party);
+  if (reading === "same") return;
+  const ids = { tenant: tenantId.slice(0, 10), partyId: party.partyId };
+  if (reading === "differs") opsLog("guardian_residence_party_differs", { level: "warn", ...ids });
+  else
+    opsLog("guardian_residence_party_not_served", { level: "error", severity: "CRITICAL", ...ids });
 }
 
 /**

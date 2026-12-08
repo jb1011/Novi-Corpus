@@ -12,6 +12,10 @@
  * charges, the `submit_company_payment` and `requote_company_payment` tools answer the gate's
  * sentence for a formed company whose Guardian has since declared a place out of scope.
  *
+ * The `create_formation_party` and `update_company_party` tools write the party doors' line once
+ * the party is written: none for an address in the declared place, the warning for another served
+ * place, the CRITICAL line for a place not served, ids only, and the answer is the handle.
+ *
  * Every tenant, name and id here is an invention, the PII key a constant test key, every place a
  * code.
  */
@@ -399,5 +403,74 @@ describe("the payment of a formed company", () => {
     }
     expect(payments.findLive(companyId, FORMATION_PRODUCT)?.status).toBe("quoted");
     expect(companies.find(companyId)?.status).toBe("draft");
+  });
+});
+
+describe("the address typed for a filing", () => {
+  /** The ops lines written since the `from`-th, that name the party's address. */
+  const readingLinesFrom = (from: number): Record<string, unknown>[] =>
+    vi
+      .mocked(console.log)
+      .mock.calls.slice(from)
+      .map((args) => String(args[0]))
+      .filter((line) => line.startsWith('{"opslog":"guardian_residence_party'))
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+
+  /** The line of a reading, as the party doors write it: ids only. */
+  const lineOf = (reading: "same" | "differs" | "not_served", partyId: string) => {
+    const tenant = TENANT.slice(0, 10);
+    if (reading === "same") return [];
+    if (reading === "differs")
+      return [
+        {
+          opslog: "guardian_residence_party_differs",
+          at: expect.any(String),
+          level: "warn",
+          tenant,
+          partyId,
+        },
+      ];
+    return [
+      {
+        opslog: "guardian_residence_party_not_served",
+        at: expect.any(String),
+        level: "error",
+        severity: "CRITICAL",
+        tenant,
+        partyId,
+      },
+    ];
+  };
+
+  test("create_formation_party and update_company_party, for a Guardian who declared TX, write the party doors' line: none for TX, the warning for WY, the CRITICAL line for NC; the answer is the handle", async () => {
+    verified();
+    declare(TX);
+    const app = buildTestApp();
+    const typed = {
+      same: { ...PARTY.address, city: "Austin", region: "tx", postalCode: "73301" },
+      differs: PARTY.address,
+      not_served: { ...PARTY.address, city: "Raleigh", region: "North Carolina" },
+    };
+    for (const reading of ["same", "differs", "not_served"] as const) {
+      const address = typed[reading];
+      let from = vi.mocked(console.log).mock.calls.length;
+      const created = await tool(app, "create_formation_party", { ...PARTY, address });
+      expect(isError(created), reading).toBe(false);
+      const { partyId } = JSON.parse(textOf(created)) as { partyId: string };
+      expect(JSON.parse(textOf(created))).toEqual({ partyId });
+      expect(readingLinesFrom(from), reading).toEqual(lineOf(reading, partyId));
+
+      const bound = formedCompany();
+      from = vi.mocked(console.log).mock.calls.length;
+      const edited = await tool(app, "update_company_party", {
+        companyId: bound.companyId,
+        ...EDIT,
+        address,
+      });
+      expect(isError(edited), reading).toBe(false);
+      expect(JSON.parse(textOf(edited))).toEqual({ partyId: bound.partyId });
+      expect(parties.findOwned(TENANT, bound.partyId)!.region).toBe(address.region);
+      expect(readingLinesFrom(from), reading).toEqual(lineOf(reading, bound.partyId));
+    }
   });
 });

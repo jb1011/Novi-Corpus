@@ -39,7 +39,12 @@ import {
   truncateTenant,
   warnIfNearLimit,
 } from "../formation";
-import { type GuardianScopeDoorDeps, assertGuardianResidenceAtDoor } from "../identity/residence";
+import {
+  type GuardianScopeDoorDeps,
+  type ResidenceDeclaration,
+  assertGuardianResidenceAtDoor,
+  logPartyAddress,
+} from "../identity/residence";
 import { type IdentityDeps, assertIdentityVerified, namesOfRecordAtDoor } from "../identity/state";
 import { assertDraftsServable } from "../legalBody/draftTextRefusal";
 import { refusal } from "../legalBody/sentences";
@@ -695,9 +700,11 @@ export type FormationPartyIntakeResult = { partyId: string } | { error: string }
  * (`assertGuardianResidenceAtDoor`): on a sandbox with LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX it is
  * asked while the identity gate stays skipped. A party door that could ask and is handed no pair
  * throws, a wiring fault, as the formed door does; on a test deployment without the switch it asks
- * nothing. Returns the record and the identity deps it was read with, so the intake can write its
- * names; on a sandbox door returns undefined, the identity record never read. Each gate throws its
- * own `ApiError`, which both surfaces answer as it is.
+ * nothing. Returns, as `ofRecord`, the record and the identity deps it was read with, so the intake
+ * can write its names (on a sandbox door undefined, the identity record never read); and, as
+ * `declaration`, the Guardian's current declaration where the door asked where they live (else
+ * undefined), so both doors read the address they write against it (`logPartyAddress`). Each gate
+ * throws its own `ApiError`, which both surfaces answer as it is.
  */
 function partyDoorGates(
   deps: Pick<
@@ -705,7 +712,10 @@ function partyDoorGates(
     "world" | "identity" | "pin" | "legalBodyEnvironment" | "legalTexts" | "guardianScope"
   >,
   tenantId: string,
-): { identity: IdentityDeps; record: GuardianIdentityCheck } | undefined {
+): {
+  ofRecord: { identity: IdentityDeps; record: GuardianIdentityCheck } | undefined;
+  declaration: ResidenceDeclaration | undefined;
+} {
   const door = formedDoorEnvironmentOf(deps);
   let ofRecord: { identity: IdentityDeps; record: GuardianIdentityCheck } | undefined;
   if (door === "production") {
@@ -724,13 +734,16 @@ function partyDoorGates(
       throw new Error(
         "formation: the party doors need the pair of legal texts this deployment serves",
       );
-    return ofRecord;
+    return { ofRecord, declaration: undefined };
   }
-  assertGuardianResidenceAtDoor(deps.guardianScope, deps.legalTexts, deps.world, tenantId, {
-    door,
-    environment: legalBodyEnvironmentOf(deps),
-  });
-  return ofRecord;
+  const declaration = assertGuardianResidenceAtDoor(
+    deps.guardianScope,
+    deps.legalTexts,
+    deps.world,
+    tenantId,
+    { door, environment: legalBodyEnvironmentOf(deps) },
+  );
+  return { ofRecord, declaration };
 }
 
 /**
@@ -783,6 +796,11 @@ export function refuseTypedPartyNames(
  * bodies), no consent stored. With LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX and a pair that asks it,
  * where the Guardian lives is asked first, as on production.
  *
+ * ONCE THE PARTY IS WRITTEN, on either door where the gates asked where the Guardian lives, the
+ * address typed is read against the declaration (`logPartyAddress`): one line, ids only, when it
+ * is in another place than the declared one or in a place not served. The address stays as typed,
+ * the answer is the same, and the sandbox shortcut's test fixture is never read.
+ *
  * The synthetic rule is a REFUSAL in both directions, never a substitution (§3, audit H7):
  *  - on a sandbox deployment, real names and addresses are refused outright and never reach
  *    doola's development environment. Quietly swapping in a fixture would leave the caller
@@ -798,12 +816,13 @@ export function createFormationParty(
   // The gates first, before the body is read: the access list, then, on production, the guardian
   // checks, since a production intake is a legal identity and only a verified guardian may give one.
   assertListed(deps.access, tenantId);
-  const ofRecord = partyDoorGates(deps, tenantId);
+  const { ofRecord, declaration } = partyDoorGates(deps, tenantId);
   if (body.synthetic === true) {
     if (!deps.sandboxSyntheticPii) return { error: syntheticPiiRefusedMessage() };
     // The id is minted HERE rather than by the repository because the fixture's email embeds it
     // (`sandbox+<partyId>@novicorpus.com`) — which is what keeps each sandbox filing
-    // distinguishable in doola's portal, and unmistakably ours.
+    // distinguishable in doola's portal, and unmistakably ours. A test fixture's address is ours,
+    // so it is never read against where the Guardian lives.
     const partyId = randomUUID();
     deps.parties.create({
       tenantId,
@@ -819,36 +838,45 @@ export function createFormationParty(
 
   // The SAME mapping the edit doors use — see `partyFieldsOf`. `synthetic` is the deployment's,
   // never the caller's, which is why it is added here rather than being part of the shape.
+  const fields = partyFieldsOf(parsed);
+  let partyId: string;
   if (ofRecord !== undefined) {
     if (partyBodyNamesThePerson(parsed)) throw refusal("party_name_is_written_by_novi", 400);
     // The country rule, before the party is written: an address in a country this deployment
     // does not serve is refused (403 `country_not_served`).
     assertCountryServed(ofRecord.identity.blockedCountries, parsed.address.country);
     const names = namesOfRecordAtDoor(ofRecord.identity, ofRecord.record);
-    return {
-      partyId: deps.parties.create({
-        tenantId,
-        legalFirstName: names.first,
-        legalLastName: names.last,
-        ...partyFieldsOf(parsed),
-        synthetic: false,
-        marketingConsentAt: parsed.marketingConsent === true ? (deps.now ?? Date.now)() : null,
-      }),
-    };
-  }
-  if (parsed.legalFirstName === undefined || parsed.legalLastName === undefined)
-    return { error: partyNamesRequiredMessage() };
-  return {
-    partyId: deps.parties.create({
+    partyId = deps.parties.create({
+      tenantId,
+      legalFirstName: names.first,
+      legalLastName: names.last,
+      ...fields,
+      synthetic: false,
+      marketingConsentAt: parsed.marketingConsent === true ? (deps.now ?? Date.now)() : null,
+    });
+  } else {
+    if (parsed.legalFirstName === undefined || parsed.legalLastName === undefined)
+      return { error: partyNamesRequiredMessage() };
+    partyId = deps.parties.create({
       tenantId,
       legalFirstName: parsed.legalFirstName,
       legalLastName: parsed.legalLastName,
-      ...partyFieldsOf(parsed),
+      ...fields,
       synthetic: false,
       // A sandbox stores no consent: nobody there is a contact of ours.
       marketingConsentAt: null,
-    }),
-  };
+    });
+  }
+  // The party is written: its address is read against where the Guardian lives, where the gates
+  // asked it, and one line written when it is not the declared place. Ids only; the answer is
+  // the same.
+  logPartyAddress(declaration, tenantId, {
+    partyId,
+    synthetic: false,
+    country: fields.country,
+    region: fields.region,
+  });
+  return { partyId };
 }
 
 /**
@@ -898,7 +926,8 @@ export function createFormationParty(
  * them, by type, and the two doors refuse a body that does, with
  * `party_name_is_written_by_novi` on production. The repository's UPDATE does not name them.
  * An address in a country this deployment does not serve is refused there too, 403
- * `country_not_served`, before anything is written.
+ * `country_not_served`, before anything is written. Once the party is rewritten, its address is
+ * read against where the Guardian lives as the intake reads it (`logPartyAddress`).
  */
 export function updateCompanyParty(
   deps: Pick<
@@ -932,7 +961,7 @@ export function updateCompanyParty(
   // The intake's gates, on a production door: the person behind this edit is the verified guardian,
   // who lives where the beta is offered. Then the intake's country rule on the address the edit
   // would write.
-  const ofRecord = partyDoorGates(deps, tenantId);
+  const { ofRecord, declaration } = partyDoorGates(deps, tenantId);
   if (ofRecord) assertCountryServed(ofRecord.identity.blockedCountries, fields.country);
   // The party is RESOLVED from the company, never named by the caller — `company_id` is UNIQUE on
   // `formation_parties`, so this is the one identity that filing was opened with.
@@ -984,6 +1013,14 @@ export function updateCompanyParty(
     tenantId: truncateTenant(tenantId),
     partyId: party.partyId,
     companyId,
+  });
+  // The party is rewritten: the address it now holds is read against where the Guardian lives,
+  // as the intake reads it (`logPartyAddress`). Ids only; the answer is the same.
+  logPartyAddress(declaration, tenantId, {
+    partyId: party.partyId,
+    synthetic: party.synthetic,
+    country: fields.country,
+    region: fields.region,
   });
   return { partyId: party.partyId };
 }
