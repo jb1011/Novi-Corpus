@@ -56,6 +56,7 @@ const declared = (over: Partial<DeclaredResidence> = {}): DeclaredResidence => (
   declaredAt: 1_796_000_000_000,
   served: true,
   held: false,
+  sentence: null,
   noticeCurrent: true,
   toConfirm: false,
   ...over,
@@ -219,22 +220,33 @@ describe("what the step shows", () => {
     });
   });
 
-  test("a held answer on record: no way forward, not even a change", () => {
-    const panel = panelOf(view({ declared: declared({ held: true }) }));
-    expect(panel).toMatchObject({ kind: "answered", state: "held", canChange: false });
-    expect(panelOf(view({ declared: declared({ held: true }) }), { changing: true })).toMatchObject({
+  test("a held answer on record: its sentence as the read served it, and no way forward, not even a change", () => {
+    const sentence = "A sentence the server chose, shown as it came.";
+    const held = view({ declared: declared({ held: true, sentence }) });
+    expect(panelOf(held)).toEqual({
+      kind: "answered",
+      place: { country: "USA", region: "TX" },
+      state: "held",
+      sentence,
+      canChange: false,
+    });
+    expect(panelOf(held, { changing: true })).toMatchObject({
       kind: "answered",
       state: "held",
+      sentence,
     });
   });
 
-  test("an answer the beta does not serve: the place, and a way to change it", () => {
-    const panel = panelOf(view({ declared: declared({ country: "ESP", region: null, served: false }) }));
+  test("an answer the beta does not serve: the place, its sentence as the read served it, and a way to change it", () => {
+    const sentence = "Another sentence the server chose.";
+    const panel = panelOf(
+      view({ declared: declared({ country: "ESP", region: null, served: false, sentence }) }),
+    );
     expect(panel).toEqual({
       kind: "answered",
       place: { country: "ESP", region: null },
       state: "not_served",
-      sentence: null,
+      sentence,
       canChange: true,
     });
   });
@@ -277,6 +289,11 @@ describe("what the step shows", () => {
       panelOf(view(), { posted: answer({ country: "ESP", region: null, served: false, sentence: notServed }) }),
     ).toMatchObject({ state: "not_served", sentence: notServed, canChange: true });
     expect(panelOf(view(), { posted: answer() })).toMatchObject({ state: "served", sentence: null });
+    // The read's sentence is the one of the answer it read: this visit's post replaces both.
+    const read = view({
+      declared: declared({ country: "ESP", region: null, served: false, sentence: notServed }),
+    });
+    expect(panelOf(read, { posted: answer() })).toMatchObject({ state: "served", sentence: null });
   });
 
   test("changing an answer: the form, the current place given back", () => {
@@ -335,5 +352,10 @@ describe("the step's own words", () => {
     const words = JSON.stringify(R);
     for (const place of ["United States", "United Kingdom", "North Carolina", "Britain", "America"])
       expect(words).not.toContain(place);
+  });
+
+  test("hold no label of an answer's standing: the server's sentence says it, after the post and after a reload", () => {
+    expect(Object.keys(R)).not.toContain("held");
+    expect(Object.keys(R)).not.toContain("notServed");
   });
 });

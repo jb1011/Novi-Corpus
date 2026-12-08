@@ -263,6 +263,7 @@ const DECLARED_RESIDENCE_KEYS: Record<keyof DeclaredResidence, true> = {
   declaredAt: true,
   served: true,
   held: true,
+  sentence: true,
   noticeCurrent: true,
   toConfirm: true,
 };

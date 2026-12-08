@@ -266,6 +266,7 @@ describe("GET /guardian-residence", () => {
       declaredAt: T0,
       served: true,
       held: false,
+      sentence: null,
       noticeCurrent: true,
       toConfirm: false,
     });
@@ -311,6 +312,62 @@ describe("GET /guardian-residence", () => {
       declaredAt: T0,
     });
     expect((await read(app)).body.declared).toBeNull();
+  });
+
+  test("the current declaration's sentence is the one the post answered for the same standing: not served, refused, held, accepted or served", async () => {
+    const app = makeApp(residenceDeps());
+    /** After each post, the read says what the post said. */
+    const readsAsPosted = async (body: unknown) => {
+      clock += 60_000;
+      const answer = await post(app, body);
+      expect(answer.status).toBe(200);
+      const { served, held, sentence } = answer.body;
+      expect((await read(app)).body.declared).toMatchObject({ served, held, sentence });
+      return answer.body;
+    };
+
+    // Served and not held: no sentence.
+    expect(await readsAsPosted(declaring("USA", "TX"))).toMatchObject({ sentence: null });
+    // A place out of scope, a country and a state the beta does not serve.
+    expect(await readsAsPosted(declaring("ESP"))).toMatchObject({ sentence: NOT_SERVED });
+    expect(await readsAsPosted(declaring("USA", "NC"))).toMatchObject({ sentence: NOT_SERVED });
+    // Served after one out of scope: held.
+    expect(await readsAsPosted(declaring("GBR"))).toMatchObject({
+      sentence: GUARDIAN_RESIDENCE_HELD_SENTENCE,
+    });
+
+    // Refused by an operator: the read says not served at once, as the next post does.
+    residences.appendDecision({
+      tenantId: owner.address,
+      declarationId: 4,
+      decision: "refused",
+      reason: "the answers do not agree",
+      operator: "ops.example",
+      operatorOsUser: "ops",
+      decidedAt: clock,
+    });
+    expect((await read(app)).body.declared).toMatchObject({
+      served: false,
+      held: false,
+      sentence: NOT_SERVED,
+    });
+    expect(await readsAsPosted(declaring("USA", "CA"))).toMatchObject({ sentence: NOT_SERVED });
+
+    // Accepted: no sentence, on the read and on the next post.
+    residences.appendDecision({
+      tenantId: owner.address,
+      declarationId: 5,
+      decision: "accepted",
+      reason: "a slip in the first answer",
+      operator: "ops.example",
+      operatorOsUser: "ops",
+      decidedAt: clock,
+    });
+    expect((await read(app)).body.declared).toMatchObject({
+      served: true,
+      held: false,
+      sentence: null,
+    });
   });
 });
 
