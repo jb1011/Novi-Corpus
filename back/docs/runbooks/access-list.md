@@ -137,9 +137,10 @@ the allowance and take the pot off the record. A removal never closes a way out.
 - `legal-body:revoke <legalBodyId>` stops an order or a legal body, for good
   (`legal-body-check.md`).
 - `company:revoke <companyId>` records the revocation of a company of any provider: it takes no
-  new order, and its legal body's signed statement reads revoked. A filing already sent to the
-  provider goes on. It takes `--expect-latest`, the company's latest check id as `company:show`
-  prints it (`legal-body-check.md`, `screening.md` section 5).
+  new order, and its legal body's signed statement reads revoked. It stops neither the payment nor
+  the filing of a company Novi Corpus forms, sent or not. It takes `--expect-latest`, the
+  company's latest check id as `company:show` prints it (`legal-body-check.md`, `screening.md`
+  section 5).
 - `formation:abandon <entityKey>` clears only a filing parked before it reached the provider, and
   refuses one that reached it (`doola-deploy.md`).
 - The screening decisions (`screening.md`).
