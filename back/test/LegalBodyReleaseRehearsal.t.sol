@@ -274,6 +274,11 @@ contract LegalBodyReleaseRehearsalTest is LegalBodyReleaseRehearsal {
         }
 
         vm.createSelectFork(vm.envString("REHEARSAL_RPC_URL"));
+        // The live identity registry's code uses PUSH0, which the project's paris pin lacks, and
+        // the fork does not take the chain's own EVM version. This sets how code runs, not how it
+        // was built: the rehearsal still deploys and calls the paris build that ships, and
+        // FOUNDRY_EVM_VERSION (which would rebuild the whole project) is not needed.
+        vm.setEvmVersion("shanghai");
         factory_ = vm.parseAddress(factoryVar);
         require(factory_.code.length > 0, "REHEARSAL_FACTORY is not a contract on this chain");
         executor_ = vm.envAddress("REHEARSAL_EXECUTOR");
