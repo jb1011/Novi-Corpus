@@ -17,7 +17,8 @@ import { LEGAL_BODY_DOOR_MAX_BODY_BYTES, door } from "./legalBodyOrders";
  * WHERE THE GUARDIAN LIVES, and the Guardian's notice:
  *
  *  - `GET /guardian-residence` reads the declaration's words, the notice and the Guardian's current
- *    declaration: `{ required, wording, guardianNotice, declared }`;
+ *    declaration, with the sentence the post answers for its standing: `{ required, wording,
+ *    guardianNotice, declared }`;
  *  - `POST /guardian-residence` with `{ country, region?, wordingVersion, guardianNoticeVersion? }`
  *    declares where the Guardian lives: 200 with `{ country, region, declaredAt, served, held,
  *    sentence }`, a place out of scope included;

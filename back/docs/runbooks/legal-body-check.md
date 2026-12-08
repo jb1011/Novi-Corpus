@@ -750,11 +750,13 @@ private, no-store`, its refusals included:
 - `GET /guardian-residence`: `{ required, wording, guardianNotice, declared }`. Where nothing is asked, exactly
   `{ required: false, wording: null, guardianNotice: null, declared: null }`. `wording` is the declaration's words, a
   screen shows them word for word: `{ id, version, status, question, help, statement }`. `declared` is the
-  Guardian's current declaration, `{ country, region, declaredAt, served, held, noticeCurrent, toConfirm }`:
-  `served` is false for a place out of scope and for an account an operator refused; `held`, the answer waits for an
-  operator; `noticeCurrent`, the notice it was made with is the one shown now; `toConfirm`, a passed identity check
-  is as new as it or newer, so the next check waits for a new declaration. It takes no real-human check: it shows
-  public words and the caller's own row.
+  Guardian's current declaration, `{ country, region, declaredAt, served, held, sentence, noticeCurrent, toConfirm
+  }`: `served` is false for a place out of scope and for an account an operator refused; `held`, the answer waits for
+  an operator; `sentence`, the same sentence the post answers for the same standing (the sentence of
+  `residence_not_served` when `served` is false, the held sentence below when `held`, else null); `noticeCurrent`, the
+  notice it was made with is the one shown now; `toConfirm`, a passed identity check is as new as it or newer, so the
+  next check waits for a new declaration. It takes no real-human check: it shows public words and the caller's own
+  row.
 - `POST /guardian-residence` with `{ country, region?, wordingVersion, guardianNoticeVersion? }`, in this order, after the
   access list where it is on (403 `access_by_invitation`, `access-list.md`):
   1. nothing asked on this deployment: 409 `residence_not_asked`;

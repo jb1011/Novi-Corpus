@@ -1521,6 +1521,9 @@ export type DeclaredResidence = {
   declaredAt: number;
   served: boolean;
   held: boolean;
+  /** For the Guardian to read, as served: the same sentence the post answers for the same
+   *  standing, null when served and not held. */
+  sentence: string | null;
   /** Made under the notice served now, or no notice is shown here. */
   noticeCurrent: boolean;
   /** An identity check passed since: the next one starts with the place confirmed again. */
@@ -1532,6 +1535,7 @@ export const DECLARED_RESIDENCE_KEYS = [
   "declaredAt",
   "served",
   "held",
+  "sentence",
   "noticeCurrent",
   "toConfirm",
 ] as const satisfies readonly (keyof DeclaredResidence)[];

@@ -138,14 +138,10 @@ function ResidenceAnswer({
   onChange: () => void;
 }) {
   const words = placeInWords(panel.place.country, panel.place.region);
-  // A sentence served by this visit's post; read back after a reload, the state's own label.
-  const label = panel.state === "held" ? R.held : panel.state === "not_served" ? R.notServed : null;
+  // The sentence is the server's, served by this visit's post or by the read after a reload.
   return (
     <Card className="p-6">
-      <div className="flex flex-wrap items-center gap-3">
-        <SectionTitle>{R.heading}</SectionTitle>
-        {panel.sentence === null && label !== null && <AmberPill size="sm">{label}</AmberPill>}
-      </div>
+      <SectionTitle>{R.heading}</SectionTitle>
       <p className="mt-3 text-[13px] leading-[1.6] text-ink">{fillCopy(R.answered, { place: words })}</p>
       {panel.sentence !== null && (
         <Callout tone="warn" className="mt-3">

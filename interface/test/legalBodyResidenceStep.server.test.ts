@@ -92,10 +92,17 @@ const declared = (over: Partial<DeclaredResidence> = {}): DeclaredResidence => (
   declaredAt: 1_796_000_000_000,
   served: true,
   held: false,
+  sentence: null,
   noticeCurrent: true,
   toConfirm: false,
   ...over,
 });
+
+/** The two sentences the server serves beside an answer, as it serves them today: fixtures, never
+ *  the website's copy. */
+const HELD =
+  "We are checking by hand what you told us about where you live, which can take up to two working days.";
+const NOT_SERVED = "During the beta, we do not offer this service where you live.";
 
 const asked = (over: Partial<GuardianResidenceView> = {}): GuardianResidenceView => ({
   required: true,
@@ -291,13 +298,21 @@ describe("the answer, after the post", () => {
     expect(buttons(html)).toEqual([R.change]);
   });
 
-  test("read back after a reload, where no sentence is served: the state's own label", () => {
-    const held = textOf(panel({ kind: "answered", place, state: "held", sentence: null, canChange: false }));
-    expect(held).toContain(R.held);
-    const notServed = textOf(
-      panel({ kind: "answered", place, state: "not_served", sentence: null, canChange: true }),
+  test("read back after a reload: the read's sentence as served, and no label of ours", () => {
+    const held = step(asked({ declared: declared({ held: true, sentence: HELD }) }));
+    expect(textOf(held)).toContain(HELD);
+    expect(buttons(held)).toEqual([]);
+    const notServed = step(
+      asked({ declared: declared({ country: "ESP", region: null, served: false, sentence: NOT_SERVED }) }),
     );
-    expect(notServed).toContain(R.notServed);
+    expect(textOf(notServed)).toContain(NOT_SERVED);
+    expect(textOf(notServed)).toContain(fillCopy(R.answered, { place: "Spain" }));
+    expect(buttons(notServed)).toEqual([R.change]);
+    // The two labels the step showed before the read carried the sentence.
+    for (const html of [held, notServed]) {
+      expect(textOf(html)).not.toContain("Waiting for a check by hand");
+      expect(textOf(html)).not.toContain("Not offered during the beta");
+    }
   });
 
   test("a refusal of the post: the door's sentence as served, the form kept", () => {
@@ -316,7 +331,7 @@ describe("rendering posts nothing", () => {
     step(NOT_ASKED);
     step(asked());
     step(asked({ declared: declared({ toConfirm: true }) }));
-    step(asked({ declared: declared({ held: true }) }));
+    step(asked({ declared: declared({ held: true, sentence: HELD }) }));
     expect(calls.posts).toBe(0);
   });
 });
@@ -366,9 +381,9 @@ describe("in the human step", () => {
     expect(nav(html)).toEqual([`\u2190 ${H.back}`]);
   });
 
-  test("a held answer on record: Continue is not offered", () => {
-    const html = human(asked({ declared: declared({ held: true }) }), accepted());
-    expect(textOf(html)).toContain(R.held);
+  test("a held answer on record: its sentence as served, and Continue is not offered", () => {
+    const html = human(asked({ declared: declared({ held: true, sentence: HELD }) }), accepted());
+    expect(textOf(html)).toContain(HELD);
     expect(buttons(html)).toEqual([`\u2190 ${H.back}`]);
   });
 
@@ -379,7 +394,7 @@ describe("in the human step", () => {
 
   test("a thread that already names an order: Continue as before, whatever the answer", () => {
     const html = human(
-      asked({ declared: declared({ country: "ESP", region: null, served: false }) }),
+      asked({ declared: declared({ country: "ESP", region: null, served: false, sentence: NOT_SERVED }) }),
       accepted(),
       false,
     );
