@@ -16,7 +16,10 @@ import { apiKeys } from "@/lib/api/keys";
 import type { PublicRead } from "@/lib/api/legalBodyClient";
 import type {
   Address,
+  AdoptionMessageResult,
   BindingView,
+  DeclaredResidenceAnswer,
+  GuardianResidenceView,
   Hex,
   LegalBodyAgreement,
   LegalBodyByAgent,
@@ -225,6 +228,35 @@ const GRANT: OrderGrantView = {
   ended: false,
 };
 
+/** Where the Guardian lives, as the residence doors answer it. */
+const RESIDENCE: GuardianResidenceView = {
+  required: true,
+  wording: {
+    id: "guardian-residence-declaration",
+    version: "2026-12-draft-1",
+    status: "draft",
+    question: "Where do you live?",
+    help: "Choose the country where you have your home.",
+    statement: "I live in the country that I have chosen here.",
+  },
+  guardianNotice: { id: "guardian-privacy-notice", version: "2026-12-draft-2", status: "draft", text: "Notice." },
+  declared: null,
+};
+const DECLARED: DeclaredResidenceAnswer = {
+  country: "USA",
+  region: "TX",
+  declaredAt: 1_796_000_000_000,
+  served: true,
+  held: false,
+  sentence: null,
+};
+const DECLARATION = { country: "USA", region: "TX", wordingVersion: "2026-12-draft-1" };
+const ADOPTION = { issuedAt: "1796000000", signature: SIGNATURE };
+const ADOPTION_MESSAGE = {
+  typedData: { primaryType: "OperatingAgreementAdoption" },
+  issuedAt: "1796000000",
+} as unknown as AdoptionMessageResult;
+
 type Calls = Awaited<ReturnType<typeof load>>["calls"];
 
 /** One row per authenticated door: what is called, what must leave, and what comes back. */
@@ -399,6 +431,83 @@ const DOORS: DoorCase[] = [
     body: undefined,
     answer: () => json(200, { ...POT_VIEW, onRecord: false }),
     result: { ...POT_VIEW, onRecord: false },
+  },
+  {
+    name: "getGuardianResidence",
+    call: (c) => c.getGuardianResidence(TOKEN),
+    method: "GET",
+    path: "/guardian-residence",
+    body: undefined,
+    answer: () => json(200, RESIDENCE),
+    result: RESIDENCE,
+  },
+  {
+    name: "declareGuardianResidence where the notice is shown: the four fields and no other",
+    call: (c) =>
+      c.declareGuardianResidence(TOKEN, {
+        ...DECLARATION,
+        guardianNoticeVersion: "2026-12-draft-2",
+        extra: "x",
+      } as Parameters<Calls["declareGuardianResidence"]>[1]),
+    method: "POST",
+    path: "/guardian-residence",
+    body: { ...DECLARATION, guardianNoticeVersion: "2026-12-draft-2" },
+    answer: () => json(200, DECLARED),
+    result: DECLARED,
+  },
+  {
+    name: "declareGuardianResidence where it is not: no notice version",
+    call: (c) => c.declareGuardianResidence(TOKEN, { country: "GBR", region: null, wordingVersion: "2026-12-draft-1" }),
+    method: "POST",
+    path: "/guardian-residence",
+    body: { country: "GBR", region: null, wordingVersion: "2026-12-draft-1" },
+    answer: () => json(200, { ...DECLARED, country: "GBR", region: null }),
+    result: { ...DECLARED, country: "GBR", region: null },
+  },
+  {
+    name: "adoptionMessage without the notice: no body, as before",
+    call: (c) => c.adoptionMessage(TOKEN, "ord_1"),
+    method: "POST",
+    path: "/legal-body-orders/ord_1/adoption-message",
+    body: undefined,
+    answer: () => json(200, ADOPTION_MESSAGE),
+    result: ADOPTION_MESSAGE,
+  },
+  {
+    name: "adoptionMessage with the notice: its version and nothing else",
+    call: (c) =>
+      c.adoptionMessage(TOKEN, "ord_1", {
+        guardianNoticeVersion: "2026-12-draft-2",
+        extra: "x",
+      } as { guardianNoticeVersion: string }),
+    method: "POST",
+    path: "/legal-body-orders/ord_1/adoption-message",
+    body: { guardianNoticeVersion: "2026-12-draft-2" },
+    answer: () => json(200, ADOPTION_MESSAGE),
+    result: ADOPTION_MESSAGE,
+  },
+  {
+    name: "adoptOrder without the notice: the two fields",
+    call: (c) => c.adoptOrder(TOKEN, "ord_1", ADOPTION),
+    method: "POST",
+    path: "/legal-body-orders/ord_1/adoption",
+    body: ADOPTION,
+    answer: () => json(200, { adoptedAt: 1_796_000_001 }),
+    result: { adoptedAt: 1_796_000_001 },
+  },
+  {
+    name: "adoptOrder with the notice: the three fields and no other",
+    call: (c) =>
+      c.adoptOrder(TOKEN, "ord_1", {
+        ...ADOPTION,
+        guardianNoticeVersion: "2026-12-draft-2",
+        extra: "x",
+      } as Parameters<Calls["adoptOrder"]>[2]),
+    method: "POST",
+    path: "/legal-body-orders/ord_1/adoption",
+    body: { ...ADOPTION, guardianNoticeVersion: "2026-12-draft-2" },
+    answer: () => json(200, { adoptedAt: 1_796_000_001 }),
+    result: { adoptedAt: 1_796_000_001 },
   },
   {
     name: "getOrderGrant",
@@ -654,6 +763,7 @@ describe("the query keys", () => {
       (t: string) => apiKeys.legalBodyBinding(t, "ord_1"),
       (t: string) => apiKeys.legalBodyOrderPot(t, "ord_1"),
       (t: string) => apiKeys.legalBodyOrderGrant(t, "ord_1"),
+      (t: string) => apiKeys.guardianResidence(t),
     ];
     for (const key of keys) {
       expect(key("token-a")).toContain("token-a");
@@ -671,6 +781,7 @@ describe("the query keys", () => {
       apiKeys.legalBodyBinding(TOKEN, "ord_1"),
       apiKeys.legalBodyOrderPot(TOKEN, "ord_1"),
       apiKeys.legalBodyOrderGrant(TOKEN, "ord_1"),
+      apiKeys.guardianResidence(TOKEN),
       apiKeys.legalBodyByAgent(AGENT),
       apiKeys.transparency(),
     ].map((k) => k[1]);

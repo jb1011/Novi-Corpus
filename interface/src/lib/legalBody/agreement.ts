@@ -13,6 +13,11 @@ import { keccak256, stringToBytes, type Hex } from "viem";
 import {
   ApiError,
   type Address,
+  type AdoptionMessageResult,
+  type AdoptionResult,
+  type AdoptionTypedDataWire,
+  type GuardianNotice,
+  type GuardianNoticeEcho,
   type LegalBodyAgreement,
   type LegalBodyOrderView,
 } from "@/lib/api/types";
@@ -381,4 +386,47 @@ export function sentenceOnArrival(
   current: LegalBodyRailPhase,
 ): string | null {
   return carried !== null && carried.to === current ? carried.sentence : null;
+}
+
+/* ── The Guardian's notice before the adoption ─────────────────────────────────────────────── */
+
+/**
+ * The Guardian's notice the agreement's answer carried, where the deployment shows it before the
+ * adoption: shown word for word before the signature. Null where the answer carries none, or
+ * something that is not a notice (then nothing is sent back, and the doors say what they need).
+ */
+export function guardianNoticeOf(a: Pick<LegalBodyAgreement, "guardianNotice">): GuardianNotice | null {
+  const n: unknown = a.guardianNotice;
+  if (typeof n !== "object" || n === null) return null;
+  const { version, text } = n as { version?: unknown; text?: unknown };
+  return typeof version === "string" && typeof text === "string" ? (n as GuardianNotice) : null;
+}
+
+/** What both adoption doors are sent back: the version of the notice the answer carried, and only
+ *  it; nothing where it carried none. */
+export function guardianNoticeEcho(
+  a: Pick<LegalBodyAgreement, "guardianNotice">,
+): GuardianNoticeEcho | undefined {
+  const notice = guardianNoticeOf(a);
+  return notice === null ? undefined : { guardianNoticeVersion: notice.version };
+}
+
+/**
+ * The adoption, in order: the message to sign (sent the notice's version, where the answer
+ * carried one), the wallet moved to the message's chain, the signature, then the signed adoption
+ * (sent the same version). A step that throws stops it there: nothing is signed after a refused
+ * message. The four steps are the caller's, so the order and what each is sent are tested here.
+ */
+export async function adoptWithWallet(p: {
+  agreement: Pick<LegalBodyAgreement, "guardianNotice">;
+  message: (echo: GuardianNoticeEcho | undefined) => Promise<AdoptionMessageResult>;
+  switchChain: (chainId: number) => Promise<unknown>;
+  sign: (typedData: AdoptionTypedDataWire) => Promise<Hex>;
+  adopt: (body: { issuedAt: string; signature: Hex; guardianNoticeVersion?: string }) => Promise<AdoptionResult>;
+}): Promise<AdoptionResult> {
+  const echo = guardianNoticeEcho(p.agreement);
+  const message = await p.message(echo);
+  await p.switchChain(message.typedData.domain.chainId);
+  const signature = await p.sign(message.typedData);
+  return p.adopt({ issuedAt: message.issuedAt, signature, ...echo });
 }

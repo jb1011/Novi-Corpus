@@ -24,9 +24,13 @@ import type {
   AdoptionResult,
   CustomerCompanyInput,
   CustomerStatementInput,
+  DeclaredResidenceAnswer,
   GrantNoticeReported,
   GrantNoticeView,
   GrantRequestCancelled,
+  GuardianNoticeEcho,
+  GuardianResidenceDeclaration,
+  GuardianResidenceView,
   Hex,
   LegalBodyAgreement,
   LegalBodyByAgent,
@@ -122,18 +126,62 @@ export function getLegalBodyAgreement(token: string, id: string): Promise<LegalB
   return request(`${orderPath(id)}/agreement`, { token });
 }
 
-/** `POST /legal-body-orders/:id/adoption-message`: the adoption to sign. Writes nothing. */
-export function adoptionMessage(token: string, id: string): Promise<AdoptionMessageResult> {
-  return request(`${orderPath(id)}/adoption-message`, { method: "POST", token });
+/**
+ * `POST /legal-body-orders/:id/adoption-message`: the adoption to sign. Writes nothing. Where the
+ * agreement's answer carried the Guardian's notice, the version it carried is sent and nothing
+ * else; otherwise no body, as the door takes a message request without one.
+ */
+export function adoptionMessage(
+  token: string,
+  id: string,
+  echo?: GuardianNoticeEcho,
+): Promise<AdoptionMessageResult> {
+  const path = `${orderPath(id)}/adoption-message`;
+  if (echo === undefined) return request(path, { method: "POST", token });
+  return request(path, {
+    method: "POST",
+    token,
+    body: { guardianNoticeVersion: echo.guardianNoticeVersion },
+  });
 }
 
-/** `POST /legal-body-orders/:id/adoption`: the guardian's signature. A repeat answers the stored time. */
+/** `POST /legal-body-orders/:id/adoption`: the guardian's signature. A repeat answers the stored
+ *  time. The two fields, and the notice's version only where it is given. */
 export function adoptOrder(
   token: string,
   id: string,
-  body: { issuedAt: string; signature: Hex },
+  body: { issuedAt: string; signature: Hex; guardianNoticeVersion?: string },
 ): Promise<AdoptionResult> {
-  return request(`${orderPath(id)}/adoption`, { method: "POST", token, body });
+  const sent: { issuedAt: string; signature: Hex; guardianNoticeVersion?: string } = {
+    issuedAt: body.issuedAt,
+    signature: body.signature,
+  };
+  if (body.guardianNoticeVersion !== undefined) sent.guardianNoticeVersion = body.guardianNoticeVersion;
+  return request(`${orderPath(id)}/adoption`, { method: "POST", token, body: sent });
+}
+
+/* ── Where the Guardian lives ────────────────────────────────────────────────────────────── */
+
+/** `GET /guardian-residence`: whether the deployment asks, its words, the Guardian's notice and
+ *  the current declaration. Writes nothing. */
+export function getGuardianResidence(token: string): Promise<GuardianResidenceView> {
+  return request("/guardian-residence", { token });
+}
+
+/** `POST /guardian-residence`: one declaration. The door reads these four fields and no other, so
+ *  exactly these leave, the notice's version only where it is given. A place the beta does not
+ *  serve is an answer too (200, `served: false`, with its sentence). */
+export function declareGuardianResidence(
+  token: string,
+  body: GuardianResidenceDeclaration,
+): Promise<DeclaredResidenceAnswer> {
+  const sent: GuardianResidenceDeclaration = {
+    country: body.country,
+    region: body.region,
+    wordingVersion: body.wordingVersion,
+  };
+  if (body.guardianNoticeVersion !== undefined) sent.guardianNoticeVersion = body.guardianNoticeVersion;
+  return request("/guardian-residence", { method: "POST", token, body: sent });
 }
 
 /** `POST /legal-body-orders/:id/abandon`: the order as abandoned. Reads no body. */
