@@ -154,6 +154,7 @@ the allowance and take the pot off the record. A removal never closes a way out.
    `previous`, the dates it was added and removed; for one never added, `previous` is `null`.
    `access:list --all` shows the whole list.
 3. Add it, or not, with `access:add`. It counts from the write: no restart, they reload the page.
+   Answer in the words of the sentence above, and never say who else is on the list.
 4. **A World ID verification belongs to one wallet.** A person who already verified on this server
    with one wallet is refused at World ID with any other: the person is already the Guardian of
    that first account. Ask which wallet they verified with, and list that one.
@@ -161,6 +162,5 @@ the allowance and take the pot off the record. A removal never closes a way out.
    by the website at the human step, and the Guardian's ways out (narrow or revoke a grant, stop
    the allowance, the pot) are past that step. The server refuses the renewal of the record for an
    account not on the list. To let them reach what they made: add them again with `access:add`,
-   let them renew the record, then remove them again with `access:remove` and the same reason.
-
-Answer in the words of the sentence above, and never say who else is on the list.
+   let them renew the record, then remove them again with `access:remove` and the same reason as
+   soon as the renewal is done: while they are on the list, they can start new things too.
