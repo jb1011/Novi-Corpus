@@ -1059,9 +1059,9 @@ curl -s https://api.novicorpus.com/transparency | jq -r '.legalBodies[0].links.s
   CRITICAL `grant_notice_disputed`, `grant_change_notice_*`): "Before a grant is signed", above.
 - The lines of where the Guardian lives (`guardian_residence_declared`, the CRITICAL `guardian_residence_held`,
   `guardian_residence_blocked_country` and `guardian_residence_party_not_served`, `guardian_residence_differs`,
-  `guardian_residence_party_differs`, `guardian_residence_accepted`, `guardian_residence_refused`, `guardian_residence_exception_granted`,
-  `guardian_residence_exception_withdrawn`): "Before the
-  identity check and before the adoption", above.
+  `guardian_residence_party_differs`, `guardian_residence_accepted`, `guardian_residence_refused`,
+  `guardian_residence_exception_granted`, `guardian_residence_exception_withdrawn`): "Before the identity check and
+  before the adoption", above.
 - `legal_body_charter_text_throttled`: the Charter text route's throttle line
   (`GET /legal-bodies/by-agent/:agentId/charter`), `{"bucket":"client"|"shared"}`, at most once per 60 s.
 - `legal_body_charter_text_db_failed`: `{"errorName"}`, a database read or write failed while the Charter text route
