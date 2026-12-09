@@ -32,12 +32,12 @@ import {
   guardianNoticeOf,
   orderRefusalOutcome,
   placedOrder,
-  termsParagraphs,
 } from "@/lib/legalBody/agreement";
 import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
 import { toWagmiAdoptionTypedData } from "@/lib/legalBody/typedData";
 import { flowNowMs } from "@/lib/legalBody/resume";
 import { GuardianNoticeBox } from "./GuardianNoticeBox";
+import { LegalText } from "./LegalText";
 import type { LegalBodyStepKit } from "./LegalBodyFlow";
 
 const A = LEGAL_BODY_COPY.agreement;
@@ -56,8 +56,8 @@ const NO_REFUSED: readonly string[] = [];
  * Once the order exists, its agreement is read and checked in the browser before a word of it is
  * shown (`agreementProblem`): against its own hashes, and against the hash this order froze, so an
  * agreement that is consistent but another order's is refused too. One that does not check is a
- * stop, with no Continue. The terms are shown as text, with the hash the link will sign, the draft badge, the
- * amendment delay and the draft's expiry. "I have read this draft" gates Continue, which records
+ * stop, with no Continue. The terms are shown formatted by `LegalText`, never as HTML, with the
+ * hash the link will sign, the draft badge, the amendment delay and the draft's expiry. "I have read this draft" gates Continue, which records
  * nothing: it tells the shell, in memory, that this order's agreement was read (`onRead`), and the
  * shell moves on to the identity step. A reload shows the agreement again.
  *
@@ -306,7 +306,6 @@ export function CheckedAgreement({
   const shown = agreementOnScreen(agreement);
   const facts = agreementFacts(order, nowMs);
   const expiry = expiryLine(facts);
-  const paragraphs = termsParagraphs(agreement.termsDoc);
   const adoptedNow = adopted || order.adoptedAt != null;
   // The Guardian's notice, before the signature, until its Continue is pressed. An order already
   // adopted is answered its stored time by both doors: no notice to read.
@@ -342,13 +341,8 @@ export function CheckedAgreement({
           <span className="font-mono text-[11px] text-muted-2">{shown.wordingVersion}</span>
           {shown.draft && <AmberPill size="sm">{A.draftWording}</AmberPill>}
         </div>
-        <div className="mt-4 flex max-h-[28rem] flex-col gap-3 overflow-y-auto pr-2">
-          {paragraphs.map((p, i) => (
-            // The terms never change for this order: a paragraph's place is its identity.
-            <p key={i} className="whitespace-pre-wrap text-[13px] leading-[1.6] text-ink">
-              {p}
-            </p>
-          ))}
+        <div className="mt-4 max-h-[28rem] overflow-y-auto pr-2">
+          <LegalText text={agreement.termsDoc} />
         </div>
       </Card>
 
