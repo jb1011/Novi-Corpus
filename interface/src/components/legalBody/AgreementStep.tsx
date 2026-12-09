@@ -13,9 +13,11 @@ import {
   StepHeader,
 } from "@/components/onboarding/primitives";
 import {
+  useAbandonLegalBodyOrderMutation,
   useAdoptOrderMutation,
   useAdoptionMessageMutation,
   useCreateLegalBodyOrderMutation,
+  useGrantFormQuery,
   useLegalBodyAgreementQuery,
   useLegalBodyOrdersQuery,
 } from "@/lib/api/legalBodyHooks";
@@ -35,15 +37,20 @@ import {
   agreementOnScreen,
   agreementProblem,
   agreementReadSentence,
+  canChooseAgain,
   delayLine,
   draftOffer,
   expiryLine,
   guardianNoticeOf,
+  orderEntry,
+  orderGrantRefusal,
   orderRefusalOutcome,
   placedOrder,
 } from "@/lib/legalBody/agreement";
 import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
+import { grantKey } from "@/lib/legalBody/grantForm";
 import { flowNowMs } from "@/lib/legalBody/resume";
+import { GrantOrderPanel, type HeldProblems } from "./GrantFormCard";
 import { GuardianNoticeBox } from "./GuardianNoticeBox";
 import { LegalText } from "./LegalText";
 import type { LegalBodyStepKit } from "./LegalBodyFlow";
@@ -56,10 +63,13 @@ const NO_REFUSED: readonly string[] = [];
  * The agreement: the order is placed, and its frozen operating agreement is read.
  *
  * Before the order exists the step offers one thing: the live draft of this company when there is
- * one ("Continue with the order placed N hours ago"), else "Place the order and read the
- * agreement". The order is placed by that click alone, once per click: never on mount and never
- * in an effect, since React runs effects twice in development and an effect would place two
- * orders against a cap. This component has no effect at all.
+ * one ("Continue with the order placed N hours ago"); else, by the grant's form the server serves
+ * (`orderEntry`), "Place the order and read the agreement" where the agreement takes no grant, or
+ * the grant's form, where the Guardian chooses the grant and reads its Schedule A before the
+ * order. A form that cannot be read is a stop with a retry, never the order without a grant. The
+ * order is placed by a click alone, once per click: never on mount and never in an effect, since
+ * React runs effects twice in development and an effect would place two orders against a cap.
+ * This component has no effect at all.
  *
  * Once the order exists, its agreement is read and checked in the browser before a word of it is
  * shown (`agreementProblem`): against its own hashes, and against the hash this order froze, so an
@@ -79,8 +89,9 @@ const NO_REFUSED: readonly string[] = [];
  * against this order, this agreement and the wallet in session (`adoptWithWallet`): the wallet is
  * asked to change network and to sign only for an open gate. Where the agreement's answer serves
  * words of adoption (`adoptedInWords`), the step is framed for the Charter, the Charter's notice
- * stands above the terms and the words stand above the adopt button, each as served. Each side of
- * the order renders the step's header, since only it knows what it has read.
+ * stands above the terms and the words stand above the adopt button, each as served. Until such
+ * an order is adopted, the Guardian may abandon it to choose the grant again, in two clicks. Each
+ * side of the order renders the step's header, since only it knows what it has read.
  */
 export function AgreementStep({
   kit,
@@ -112,6 +123,7 @@ export function AgreementStep({
           order={order}
           canContinue={kit.order !== null && kit.order.id === order.id}
           onRead={onRead}
+          onAbandoned={() => setPlaced(null)}
         />
       ) : (
         <PlaceOrder
@@ -146,8 +158,12 @@ function PlaceOrder({
   const { config, companyId } = kit;
   const createOrder = useCreateLegalBodyOrderMutation();
   const ordersQuery = useLegalBodyOrdersQuery();
+  const formQuery = useGrantFormQuery();
   const [said, setSaid] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  // The order door's own refusal of a grant: its problems, with the key of the grant placed. The
+  // form shows them only while it holds that grant.
+  const [grantProblems, setGrantProblems] = useState<HeldProblems | null>(null);
   // Set and cleared inside the click: a second click before the first settles places nothing.
   const inFlight = useRef(false);
   const [mountedAt] = useState(() => Date.now());
@@ -165,23 +181,41 @@ function PlaceOrder({
           refused: refusedDraftIds,
         });
 
+  const entry = orderEntry({
+    draftOffered: offer !== null,
+    form: { data: formQuery.data, error: formQuery.error, pending: formQuery.isPending },
+  });
+
   /** The live draft, continued: the memory names it, with no owner chosen for it yet. */
   function continueWith(draft: LegalBodyOrderView) {
     kit.remember({ companyId: draft.companyId, orderId: draft.id, ownerChoice: null, agentId: null });
   }
 
-  /** The click: one order, once. */
-  async function onPlace() {
+  /** The click: one order, once. With a grant where the form was served; with none, the order
+   *  is sent exactly as today, with no `grant` key. */
+  async function onPlace(grant?: Record<string, unknown>) {
     if (companyId === null || inFlight.current) return;
     inFlight.current = true;
     setSubmitting(true);
     setSaid(null);
+    setGrantProblems(null);
     try {
       let answer: unknown;
       try {
-        answer = await createOrder.mutateAsync({ companyId });
+        answer = await createOrder.mutateAsync(
+          grant === undefined ? { companyId } : { companyId, grant },
+        );
       } catch (e) {
         if (kit.routeSignIn(e)) return;
+        // The door's two refusals of a grant: nothing was written, so the list is not read again.
+        const refused = orderGrantRefusal(e);
+        if (refused !== null) {
+          setSaid(refused.sentence);
+          if (refused.kind === "grant_not_valid" && grant !== undefined)
+            setGrantProblems({ key: grantKey(grant), problems: refused.problems });
+          if (refused.kind === "grant_not_taken") void formQuery.refetch();
+          return;
+        }
         const outcome = orderRefusalOutcome(e);
         if (outcome.kind === "company") {
           setSaid(outcome.sentence);
@@ -207,6 +241,58 @@ function PlaceOrder({
     }
   }
 
+  if (entry.kind === "grant") {
+    return (
+      <>
+        <AgreementHeader title={A.inWords.titleBefore} intro={A.inWords.introBefore} />
+        <GrantOrderPanel
+          form={entry.form}
+          companyId={companyId}
+          busy={submitting}
+          problems={grantProblems}
+          onPlace={(grant) => void onPlace(grant)}
+          routeSignIn={kit.routeSignIn}
+        />
+        {said && (
+          <Callout tone="warn" className="mt-6">
+            {said}
+          </Callout>
+        )}
+      </>
+    );
+  }
+
+  if (entry.kind === "reading") {
+    return (
+      <>
+        <AgreementHeader title={A.title} intro={A.introBefore} />
+        <div className="flex items-center gap-2 py-8 text-[13px] text-muted">
+          <Spinner className="h-3.5 w-3.5" />
+        </div>
+      </>
+    );
+  }
+
+  if (entry.kind === "unreadable") {
+    return (
+      <>
+        <AgreementHeader title={A.title} intro={A.introBefore} />
+        <Callout tone="warn">{entry.sentence}</Callout>
+        <StepNav>
+          <Button
+            onClick={() => {
+              if (kit.routeSignIn(formQuery.error)) return;
+              void formQuery.refetch();
+            }}
+          >
+            {A.retry}
+          </Button>
+        </StepNav>
+      </>
+    );
+  }
+
+  // A live draft, or an agreement that takes no grant: today's screen.
   return (
     <>
       <AgreementHeader title={A.title} intro={A.introBefore} />
@@ -242,12 +328,15 @@ function OrderAgreement({
   order,
   canContinue,
   onRead,
+  onAbandoned,
 }: {
   kit: LegalBodyStepKit;
   order: LegalBodyOrderView;
   /** Whether the thread names this order yet: Continue moves the thread's order. */
   canContinue: boolean;
   onRead: (orderId: string) => void;
+  /** The step forgets the order it placed on this visit. */
+  onAbandoned: () => void;
 }) {
   const agreementQuery = useLegalBodyAgreementQuery(order.id);
   const { data, error } = agreementQuery;
@@ -284,6 +373,10 @@ function OrderAgreement({
           sessionAddress={kit.tenant}
           canContinue={canContinue}
           onContinue={() => onRead(order.id)}
+          onAbandoned={() => {
+            onAbandoned();
+            kit.startAnother("new_order");
+          }}
         />
       </>
     );
@@ -326,6 +419,7 @@ export function CheckedAgreement({
   sessionAddress,
   canContinue,
   onContinue,
+  onAbandoned,
 }: {
   agreement: LegalBodyAgreement;
   order: LegalBodyOrderView;
@@ -333,6 +427,8 @@ export function CheckedAgreement({
   sessionAddress: Address;
   canContinue: boolean;
   onContinue: () => void;
+  /** This draft was abandoned to choose the grant again: a new order, from the step's start. */
+  onAbandoned: () => void;
 }) {
   const [read, setRead] = useState(false);
   const [adopted, setAdopted] = useState(order.adoptedAt != null);
@@ -475,6 +571,66 @@ export function CheckedAgreement({
         {inWords ? A.inWords.adoptSentence : A.adoptSentence}
       </p>
       {!canContinue && <p className="mt-3 text-right text-[12px] text-muted-2">{A.cannotContinue}</p>}
+      {canChooseAgain({ inWords, adopted: adoptedNow }) && (
+        <ChooseAgain orderId={order.id} onAbandoned={onAbandoned} />
+      )}
     </>
+  );
+}
+
+/**
+ * Abandon this draft to choose the grant again: its choices are frozen with it. Two clicks: the
+ * first turns the button into its confirmation, the second abandons. A refusal shows the server's
+ * sentence and changes nothing. On success the orders have been read again (the hook reads them
+ * when it settles), so the abandoned draft is not offered back, and the step starts a new order.
+ */
+function ChooseAgain({ orderId, onAbandoned }: { orderId: string; onAbandoned: () => void }) {
+  const abandon = useAbandonLegalBodyOrderMutation(orderId);
+  const [confirming, setConfirming] = useState(false);
+  const [abandoning, setAbandoning] = useState(false);
+  const [said, setSaid] = useState<string | null>(null);
+  // Set and cleared inside the click: a second click before the first settles sends nothing.
+  const inFlight = useRef(false);
+
+  async function onClick() {
+    if (!confirming) {
+      setConfirming(true);
+      return;
+    }
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setAbandoning(true);
+    setSaid(null);
+    try {
+      await abandon.mutateAsync();
+    } catch (e) {
+      // The server's sentence, as served. No answer of the API's leaves the draft as it stands
+      // on screen: the orders read again when the click settled show it if it moved.
+      if (e instanceof ApiError) setSaid(e.message);
+      return;
+    } finally {
+      inFlight.current = false;
+      setAbandoning(false);
+    }
+    onAbandoned();
+  }
+
+  return (
+    <div className="mt-10 border-t hairline pt-6">
+      <p className="text-[13px] leading-[1.6] text-muted">{A.grant.chooseAgainIntro}</p>
+      {said && (
+        <Callout tone="warn" className="mt-4">
+          {said}
+        </Callout>
+      )}
+      <Button
+        variant={confirming ? "danger" : "ghost"}
+        className="mt-4"
+        onClick={() => void onClick()}
+        loading={abandoning}
+      >
+        {confirming ? A.grant.chooseAgainConfirm : A.grant.chooseAgain}
+      </Button>
+    </div>
   );
 }

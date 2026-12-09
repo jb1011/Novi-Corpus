@@ -268,7 +268,7 @@ export function useAbandonLegalBodyOrderMutation(id: string) {
   const token = useAuthToken();
   return useMutation({
     mutationFn: () => abandonLegalBodyOrder(requireToken(token), id),
-    onSuccess: async () => {
+    onSettled: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: apiKeys.legalBodyOrder(token ?? "", id) }),
         queryClient.invalidateQueries({ queryKey: apiKeys.legalBodyOrders(token ?? "") }),

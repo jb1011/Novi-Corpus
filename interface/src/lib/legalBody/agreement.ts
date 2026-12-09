@@ -2,9 +2,10 @@
  * The agreement step's decisions, each pure: which live draft is offered instead of a second
  * order, whether the frozen agreement served is the one its hash commits to, the facts shown
  * beside it (the draft's expiry and the amendment delay, in words), the terms as paragraphs, what
- * the screen does after the order door answered, and the two hand-offs to the shell (the
- * in-memory flag that moves an order whose agreement was read on to the identity step, and a
- * door's sentence carried back to the company step).
+ * the step offers before the order (`orderEntry`), what the screen does after the order door
+ * answered, when a draft adopted in words may be abandoned to choose again, and the two hand-offs
+ * to the shell (the in-memory flag that moves an order whose agreement was read on to the
+ * identity step, and a door's sentence carried back to the company step).
  *
  * Nothing here reads a clock: the time comes in as `nowMs`. Nothing here writes: the order is
  * placed by a click, never on mount, and reading the agreement records nothing.
@@ -26,6 +27,12 @@ import {
   type LegalBodyDerivation,
 } from "./flow";
 import { isSignInRequired } from "./gates";
+import {
+  fieldProblems,
+  readGrantForm,
+  type FieldProblem,
+  type ServedGrantForm,
+} from "./grantForm";
 import type { LegalBodyRailPhase } from "./phases";
 
 const A = LEGAL_BODY_COPY.agreement;
@@ -334,12 +341,83 @@ export function orderRefusalOutcome(e: unknown): OrderRefusalOutcome {
   return { kind: "sentence", sentence: e.message };
 }
 
+export type OrderGrantRefusal =
+  /** The grant breaks a rule: the server's sentence, and each field it named with its problem,
+   *  for the form to show beside its line. */
+  | { kind: "grant_not_valid"; sentence: string; problems: FieldProblem[] }
+  /** This deployment's agreement takes no grant: the server's sentence, and the form is read
+   *  again. */
+  | { kind: "grant_not_taken"; sentence: string };
+
+/**
+ * The order door's two refusals of a grant, or null for any other refusal, which the screen
+ * handles as `orderRefusalOutcome` says. A refusal that means "sign in" is routed by the shell
+ * before this is asked. The code is matched by equality.
+ */
+export function orderGrantRefusal(e: unknown): OrderGrantRefusal | null {
+  if (!(e instanceof ApiError)) return null;
+  if (e.code === "grant_not_valid")
+    return { kind: "grant_not_valid", sentence: e.message, problems: fieldProblems(e.details) };
+  if (e.code === "grant_not_taken") return { kind: "grant_not_taken", sentence: e.message };
+  return null;
+}
+
 /**
  * A read of the agreement that failed: the API's sentence as served, else the step's own. A
  * refusal that means "sign in" is never shown: the retry routes it to the sign-in step.
  */
 export function agreementReadSentence(e: unknown): string {
   return e instanceof ApiError && !isSignInRequired(e) ? e.message : A.unreadable;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Before the order: today's button, a draft, or the grant's form
+// ---------------------------------------------------------------------------------------------
+
+export type OrderEntry =
+  /** A live draft is offered, as today. */
+  | { kind: "draft" }
+  /** The grant's form is being read. */
+  | { kind: "reading" }
+  /** The form's read failed, or its answer cannot be drawn: no order can be placed. */
+  | { kind: "unreadable"; sentence: string }
+  /** The server said this deployment's agreement takes no grant: today's button. */
+  | { kind: "plain" }
+  /** The grant's form, to choose from before the order. */
+  | { kind: "grant"; form: ServedGrantForm };
+
+/**
+ * What the step offers before the order. A live draft wins, and the form is not drawn. A failed
+ * read gives the API's sentence where there is one, built as `agreementReadSentence` builds the
+ * agreement's, so a refusal that means "sign in" is never shown; else, and for an answer the form
+ * cannot draw, the step's own sentence. A failure is never today's button: an order without a
+ * grant is placed only where the server said `takesGrant: false`.
+ */
+export function orderEntry(p: {
+  draftOffered: boolean;
+  form: { data: unknown; error: unknown; pending: boolean };
+}): OrderEntry {
+  if (p.draftOffered) return { kind: "draft" };
+  const { data, error, pending } = p.form;
+  if (error !== null && error !== undefined) {
+    const sentence =
+      error instanceof ApiError && !isSignInRequired(error) ? error.message : A.grant.formUnreadable;
+    return { kind: "unreadable", sentence };
+  }
+  if (pending) return { kind: "reading" };
+  const read = readGrantForm(data);
+  if (read.kind === "none") return { kind: "plain" };
+  if (read.kind === "form") return { kind: "grant", form: read.form };
+  return { kind: "unreadable", sentence: A.grant.formUnreadable };
+}
+
+/**
+ * Whether the Guardian may abandon this draft to choose the grant again: only for an agreement
+ * adopted in words, before it is adopted. The choices are frozen with the order, so another
+ * choice is another order.
+ */
+export function canChooseAgain(p: { inWords: boolean; adopted: boolean }): boolean {
+  return p.inWords && !p.adopted;
 }
 
 // ---------------------------------------------------------------------------------------------

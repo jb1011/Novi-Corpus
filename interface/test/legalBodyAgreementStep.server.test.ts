@@ -12,6 +12,12 @@
  * adoption, every label is today's, before and after the order. Where it serves them, the step is
  * titled for the Charter once the agreement has checked, the Charter's notice and the words of
  * adoption stand as served, and today's sentence about the agreement filed at formation is gone.
+ *
+ * Before the order the step follows the grant's form as served: `takesGrant: false` is today's
+ * button and today's words; a served form is the form, its preview and an order button that is
+ * closed until the Schedule A of the choices on the form is on screen; a read that failed or an
+ * answer the form cannot draw is a sentence and a retry, with no order button of either kind. A
+ * draft adopted in words and not yet adopted can be abandoned to choose again; nothing else can.
  */
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
@@ -28,6 +34,14 @@ const calls = vi.hoisted(() => ({ requests: 0, effects: 0 }));
 const read = vi.hoisted(() => ({
   id: undefined as string | null | undefined,
   current: { data: undefined, error: null } as { data: unknown; error: unknown },
+}));
+/** The grant form's read, as the hook reports it: today's answer unless a test says otherwise. */
+const grantForm = vi.hoisted(() => ({
+  current: { data: { takesGrant: false }, error: null, isPending: false } as {
+    data: unknown;
+    error: unknown;
+    isPending: boolean;
+  },
 }));
 
 vi.mock("react", async (importOriginal) => {
@@ -88,6 +102,27 @@ vi.mock("@/lib/api/legalBodyHooks", () => ({
       },
     };
   },
+  useGrantFormQuery: () => ({
+    ...grantForm.current,
+    refetch: async () => {
+      calls.requests += 1;
+      return {};
+    },
+  }),
+  useGrantPreviewMutation: () => ({
+    mutateAsync: async () => {
+      calls.requests += 1;
+      throw new Error("not in this test");
+    },
+    isPending: false,
+  }),
+  useAbandonLegalBodyOrderMutation: () => ({
+    mutateAsync: async () => {
+      calls.requests += 1;
+      throw new Error("not in this test");
+    },
+    isPending: false,
+  }),
 }));
 
 import { AgreementStep, CheckedAgreement } from "@/components/legalBody/AgreementStep";
@@ -225,6 +260,22 @@ const inWords = (over: Partial<LegalBodyAgreement> = {}): LegalBodyAgreement =>
     ...over,
   });
 
+/** The grant form door's answer where the agreement takes a grant. Made up for this test. */
+const FORM_NOTICE = 'A made-up notice served with the form, with "quotes" & <angle> brackets.';
+const SERVED_FORM = {
+  takesGrant: true,
+  text: { id: "legal-body-charter", version: "2026-11-draft-6", status: "draft" },
+  schema: "novi.legal-body-grant/1",
+  amountMax: 1_000_000_000,
+  heavyActModes: {
+    employ: ["not_allowed", "guardian_signature"],
+    borrow: ["not_allowed", "guardian_signature", "alone"],
+    guarantee: ["not_allowed", "guardian_signature", "alone"],
+    transferProperty: ["not_allowed", "guardian_signature"],
+  },
+  notice: FORM_NOTICE,
+};
+
 /** A text as React writes it into the markup. */
 const escaped = (s: string): string =>
   s
@@ -288,6 +339,7 @@ function buttonAttributes(html: string, label: string): string | null {
 beforeEach(() => {
   read.id = undefined;
   read.current = { data: undefined, error: null };
+  grantForm.current = { data: { takesGrant: false }, error: null, isPending: false };
 });
 
 describe("before the click", () => {
@@ -539,8 +591,166 @@ describe("rendering writes nothing", () => {
       read.current = { data: a, error: null };
       text(kit(draftOf(a, HOUR)));
     }
+    // Before the order, on every read of the grant's form.
+    for (const form of [
+      { data: SERVED_FORM, error: null, isPending: false },
+      { data: undefined, error: null, isPending: true },
+      { data: undefined, error: new ApiError(503, { code: "x", message: "Not now." }), isPending: false },
+    ]) {
+      grantForm.current = form;
+      text(kit(null));
+    }
     expect(calls.requests).toBe(0);
     expect(calls.effects).toBe(0);
+  });
+});
+
+describe("before the order, the grant's form as served", () => {
+  const G = A.grant;
+  const W = A.inWords;
+  const formLabels = [G.preview, G.place, G.allowed, G.counterparties, G.end, W.titleBefore, W.introBefore];
+
+  test("takesGrant false: today's button and today's words, and nothing of the form", () => {
+    const html = markup(kit(null));
+    const page = text(kit(null));
+    expect(count(page, A.title)).toBe(1);
+    expect(page).toContain(A.introBefore);
+    const place = buttonAttributes(html, A.placeOrder);
+    expect(place).not.toBeNull();
+    expect(place).not.toMatch(/\sdisabled=""/);
+    for (const label of formLabels) expect(page).not.toContain(label);
+  });
+
+  test("a served form: the Charter's notice, the form, the preview, and an order button that is closed", () => {
+    grantForm.current = { data: SERVED_FORM, error: null, isPending: false };
+    const html = markup(kit(null));
+    const page = text(kit(null));
+    expect(page).toContain(W.titleBefore);
+    expect(page).toContain(W.introBefore);
+    expect(page).not.toContain(A.title);
+    expect(page).not.toContain(A.introBefore);
+    expect(html).toContain(`>${escaped(FORM_NOTICE)}<`);
+    expect(page).toContain("acts.buy");
+    expect(page).toContain(G.allowed);
+    expect(buttonAttributes(html, G.preview)).not.toMatch(/\sdisabled=""/);
+    expect(buttonAttributes(html, G.place)).toMatch(/\sdisabled=""/);
+    expect(buttonAttributes(html, A.placeOrder)).toBeNull();
+    expect(page).not.toContain(G.scheduleAHeading);
+  });
+
+  test("while the form is read: a spinner, today's words, and no order button of either kind", () => {
+    grantForm.current = { data: undefined, error: null, isPending: true };
+    const html = markup(kit(null));
+    expect(html).toContain("animate-spin");
+    expect(count(text(kit(null)), A.title)).toBe(1);
+    expect(buttonAttributes(html, A.placeOrder)).toBeNull();
+    expect(buttonAttributes(html, G.place)).toBeNull();
+  });
+
+  test("a read that failed: the server's sentence and a retry, and no order button of either kind", () => {
+    grantForm.current = {
+      data: undefined,
+      error: new ApiError(503, { code: "legal_text_not_approved", message: "A made-up sentence of the server's." }),
+      isPending: false,
+    };
+    const html = markup(kit(null));
+    const page = text(kit(null));
+    expect(page).toContain("A made-up sentence of the server's.");
+    expect(buttonAttributes(html, A.retry)).not.toBeNull();
+    expect(buttonAttributes(html, A.placeOrder)).toBeNull();
+    expect(buttonAttributes(html, G.place)).toBeNull();
+    expect(count(page, A.title)).toBe(1);
+    expect(page).toContain(A.introBefore);
+  });
+
+  test("a read refused for sign-in, or with no answer: the step's sentence, never the refusal's", () => {
+    for (const error of [
+      new ApiError(401, { code: "unauthorized", message: "sign-in required" }),
+      new TypeError("Failed to fetch"),
+    ]) {
+      grantForm.current = { data: undefined, error, isPending: false };
+      const html = markup(kit(null));
+      const page = text(kit(null));
+      expect(page).toContain(G.formUnreadable);
+      expect(page).not.toContain("sign-in required");
+      expect(buttonAttributes(html, A.retry)).not.toBeNull();
+      expect(buttonAttributes(html, A.placeOrder)).toBeNull();
+    }
+  });
+
+  test("an answer the form cannot draw: the step's sentence and a retry, never today's button", () => {
+    grantForm.current = { data: { ...SERVED_FORM, schema: "another" }, error: null, isPending: false };
+    const html = markup(kit(null));
+    expect(text(kit(null))).toContain(G.formUnreadable);
+    expect(buttonAttributes(html, A.placeOrder)).toBeNull();
+    expect(buttonAttributes(html, G.place)).toBeNull();
+  });
+
+  test("a live draft wins over a served form: it is offered, with today's words, and the form is not drawn", () => {
+    grantForm.current = { data: SERVED_FORM, error: null, isPending: false };
+    const page = text(kit(null, [draft(2 * HOUR + 60_000)]));
+    expect(page).toContain("Continue with the order placed 2 hours ago");
+    expect(count(page, A.title)).toBe(1);
+    for (const label of formLabels) expect(page).not.toContain(label);
+  });
+});
+
+describe("the October agreement's header, before and after the order (A4)", () => {
+  test("takesGrant false and today's agreement: today's title once, introBefore before the order, introAfter after it", () => {
+    const before = text(kit(null));
+    expect(count(before, A.title)).toBe(1);
+    expect(before).toContain(A.introBefore);
+    expect(before).not.toContain(A.introAfter);
+    const a = agreement();
+    read.current = { data: a, error: null };
+    const after = text(kit(draftOf(a, HOUR)));
+    expect(count(after, A.title)).toBe(1);
+    expect(after).toContain(A.introAfter);
+    expect(after).not.toContain(A.introBefore);
+  });
+});
+
+describe("choose again: a draft adopted in words, not yet adopted", () => {
+  const G = A.grant;
+
+  test("shown under the agreement: the line, then the button; its confirmation not yet", () => {
+    const a = inWords({ guardianNotice: null });
+    read.current = { data: a, error: null };
+    const html = markup(kit(draftOf(a, HOUR)));
+    const page = text(kit(draftOf(a, HOUR)));
+    expect(page).toContain(G.chooseAgainIntro);
+    expect(buttonAttributes(html, G.chooseAgain)).not.toBeNull();
+    expect(page).not.toContain(G.chooseAgainConfirm);
+    expect(html.indexOf(G.chooseAgainIntro)).toBeGreaterThan(html.indexOf(`>${A.adopt}<`));
+    expect(html.indexOf(`>${G.chooseAgain}<`)).toBeGreaterThan(html.indexOf(G.chooseAgainIntro));
+  });
+
+  test("not for an order already adopted", () => {
+    const a = inWords();
+    read.current = { data: a, error: null };
+    const order = { ...draftOf(a, HOUR), adoptedAt: 1_796_000_000 } as LegalBodyOrderView;
+    const page = text(kit(order));
+    expect(page).not.toContain(G.chooseAgainIntro);
+    expect(page).not.toContain(G.chooseAgain);
+  });
+
+  test("never for an agreement of today's kind", () => {
+    for (const a of [agreement(), agreement(TERMS, { guardianNotice: GUARDIAN_NOTICE })]) {
+      read.current = { data: a, error: null };
+      const page = text(kit(draftOf(a, HOUR)));
+      expect(page).not.toContain(G.chooseAgainIntro);
+      expect(page).not.toContain(G.chooseAgain);
+    }
+  });
+
+  test("not while the agreement is read, or for one that does not check", () => {
+    for (const state of [
+      { data: undefined, error: null },
+      { data: { ...inWords(), termsDoc: `${CHARTER_TERMS}!` }, error: null },
+    ]) {
+      read.current = state;
+      expect(text(kit(draftOf(inWords(), HOUR)))).not.toContain(G.chooseAgain);
+    }
   });
 });
 
@@ -554,6 +764,7 @@ describe("Continue, when the thread does not name the order yet", () => {
         sessionAddress: GUARDIAN,
         canContinue,
         onContinue: vi.fn(),
+        onAbandoned: vi.fn(),
       }),
     );
   };
@@ -585,6 +796,7 @@ describe("the Guardian's notice before the signature", () => {
         sessionAddress: GUARDIAN,
         canContinue: true,
         onContinue: vi.fn(),
+        onAbandoned: vi.fn(),
       }),
     );
   const labels = (out: string) =>

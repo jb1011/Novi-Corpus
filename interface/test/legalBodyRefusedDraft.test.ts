@@ -19,6 +19,25 @@ vi.mock("@/lib/api/legalBodyHooks", () => ({
   }),
   useLegalBodyOrdersQuery: () => ({ dataUpdatedAt: 0, refetch: async () => ({}) }),
   useLegalBodyAgreementQuery: () => ({ data: undefined, error: null, refetch: async () => ({}) }),
+  // This deployment's agreement takes no grant: today's button.
+  useGrantFormQuery: () => ({
+    data: { takesGrant: false },
+    error: null,
+    isPending: false,
+    refetch: async () => ({}),
+  }),
+  useGrantPreviewMutation: () => ({
+    mutateAsync: async () => {
+      throw new Error("not in this test");
+    },
+    isPending: false,
+  }),
+  useAbandonLegalBodyOrderMutation: () => ({
+    mutateAsync: async () => {
+      throw new Error("not in this test");
+    },
+    isPending: false,
+  }),
 }));
 
 import { AgreementStep } from "@/components/legalBody/AgreementStep";

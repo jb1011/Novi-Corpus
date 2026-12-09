@@ -492,6 +492,37 @@ export const LEGAL_BODY_COPY = {
       /** Under the adopt button, in place of `adoptSentence`. */
       adoptSentence:
         "Your wallet will show these words and this order's details. Signing sends nothing from your wallet.",
+      /** Before the order, where the agreement takes a grant. */
+      titleBefore: "Choose what the agent may do",
+      introBefore:
+        "This company's agreement states what the agent may do in the company's name. Make your choices, read them as the agreement will state them, then place the order. Placing it freezes the text, and sends nothing from your wallet.",
+    },
+    /** The grant's form before the order. A line is named by the server's words for it, or by its
+     *  path in the grant; these are the form's own labels beside them. What a choice means is said
+     *  by Schedule A, as served. */
+    grant: {
+      allowed: "Allowed",
+      perAct: "Amount per act (USD)",
+      per30Days: "Amount per thirty days (USD)",
+      above: "Above these amounts",
+      /** The first option of a select: nothing chosen yet. */
+      notChosen: "Choose",
+      counterparties: "Who the agent may deal with",
+      end: "How long the grant lasts",
+      untilRevoked: "Until revoked",
+      untilDay: "Until the end of this day (UTC)",
+      /** `{max}` is the served greatest amount, its digits grouped in threes. */
+      amounts: "Amounts are whole US dollars, up to {max}.",
+      preview: "Show Schedule A for these choices",
+      scheduleAHeading: "Schedule A, as the agreement would state it",
+      place: "Place the order and read the Charter",
+      formUnreadable: "The form could not be read just now, so no order can be placed.",
+      /** Under the agreement of an order adopted in words and not yet adopted. */
+      chooseAgainIntro:
+        "These choices are frozen with the order. To change them, abandon this draft and choose again.",
+      chooseAgain: "Abandon this draft and choose again",
+      /** The same button after its first click: the second abandons the draft. */
+      chooseAgainConfirm: "Abandon it: this cannot be undone",
     },
   },
 

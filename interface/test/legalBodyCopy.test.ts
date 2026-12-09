@@ -361,9 +361,14 @@ describe("the company's pot", () => {
 
   test("'per thirty days' is said only of the grant's own amounts, never of the pot's ceiling", () => {
     // The pot counts fixed periods: "in each thirty-day period". A grant's amounts are counted
-    // back from each act, so they keep "per thirty days".
+    // back from each act, so they keep "per thirty days": the grant form's own field for that
+    // amount, and the pot's two sentences that compare its ceiling with it.
     const saying = ALL.filter((s) => /per thirty days/i.test(s));
-    expect(saying).toEqual([POT.ceilingProblems.above_grant, POT.ceilingAboveGrantNow]);
+    expect(saying).toEqual([
+      LEGAL_BODY_COPY.agreement.grant.per30Days,
+      POT.ceilingProblems.above_grant,
+      POT.ceilingAboveGrantNow,
+    ]);
     expect(section.filter((s) => /in each thirty-day period/.test(s)).length).toBeGreaterThan(4);
   });
 
