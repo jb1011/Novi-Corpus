@@ -12,6 +12,8 @@ import { renderToString } from "react-dom/server";
 import { describe, expect, test } from "vitest";
 import { WorldIdStatusRow } from "@/components/guardian/WorldIdGate";
 import {
+  attemptErrorShown,
+  dialogOpen,
   worldIdGateState,
   worldIdMeStatus,
   type WorldIdGateInput,
@@ -202,5 +204,28 @@ describe("WorldIdStatusRow", () => {
     ] as WorldIdGateState[]) {
       expect(html(state)).toBe("");
     }
+  });
+});
+
+describe("an attempt stands only under the record it was made under", () => {
+  const verify = { kind: "verify", required: true } as const;
+  const accepted = { kind: "accepted", credential: "proof_of_human" } as const;
+
+  test("an error raised while no person was on record is not shown once one is accepted", () => {
+    expect(attemptErrorShown({ text: "world:timeout", under: "verify" }, accepted)).toBeNull();
+  });
+  test("it is shown while the record is as it was", () => {
+    expect(attemptErrorShown({ text: "world:timeout", under: "verify" }, verify)).toBe("world:timeout");
+  });
+  test("an attempt made under an accepted record (a waiver, in the wizard) keeps its error", () => {
+    expect(attemptErrorShown({ text: "world:user_rejected", under: "accepted" }, accepted)).toBe("world:user_rejected");
+  });
+  test("no attempt, no error", () => {
+    expect(attemptErrorShown(null, verify)).toBeNull();
+  });
+  test("the dialog is open only under the record it was opened under", () => {
+    expect(dialogOpen({ open: true, under: "verify" }, verify)).toBe(true);
+    expect(dialogOpen({ open: true, under: "verify" }, accepted)).toBe(false);
+    expect(dialogOpen({ open: false, under: "verify" }, verify)).toBe(false);
   });
 });
