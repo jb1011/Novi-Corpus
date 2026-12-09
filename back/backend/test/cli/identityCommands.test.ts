@@ -3651,6 +3651,8 @@ describe("identity:residence-exception and identity:residence-exception-withdraw
     reason: EXCEPTION_REASON,
     operator: OPERATOR,
     operatorOsUser: userInfo().username,
+    // The environment the row counts on, the only one that reads it: this deployment's.
+    environment: "sandbox",
   });
 
   test("a grant without --yes prints what it would write, whether the deployment asks and the account's standing now; it writes nothing and no ops line", async () => {
@@ -3708,6 +3710,8 @@ describe("identity:residence-exception and identity:residence-exception-withdraw
       act: "granted",
       country: "ESP",
       region: null,
+      // The row's environment, the only one that reads it.
+      environment: "sandbox",
       asked: true,
       standing: "served",
     });
@@ -3854,6 +3858,7 @@ describe("identity:residence-exception and identity:residence-exception-withdraw
       act: "withdrawn",
       country: "ESP",
       region: null,
+      environment: "sandbox",
       asked: true,
       standing: "not_served",
       note: WITHDRAWAL_NOTE,
@@ -3937,6 +3942,7 @@ describe("identity:residence-exception and identity:residence-exception-withdraw
       act: "granted",
       country: "ESP",
       region: null,
+      environment: "sandbox",
       asked: false,
       standing: "none",
     });
@@ -3950,6 +3956,30 @@ describe("identity:residence-exception and identity:residence-exception-withdraw
     expect(withdrawn.output).toMatchObject({ recorded: true, act: "withdrawn", asked: false });
     expect(withdrawn.ops).toMatchObject([{ opslog: "guardian_residence_exception_withdrawn" }]);
     expect(residences.exceptions(guardian).map((e) => e.act)).toEqual(["granted", "withdrawn"]);
+  });
+
+  test("on a database the API of this build has not started on, both commands refuse with the sentence, with --yes or without, and nothing is written; the reads refuse the same", async () => {
+    const NOT_HERE =
+      "refusing: the tables of where the Guardian lives are not here yet: start the API of this build once, then run this again";
+    // Each of the three tables missing in turn: the exceptions' alone is a box between a pull of
+    // this build and the API's start, the three a new box before its first start.
+    for (const table of [
+      "guardian_residence_declarations",
+      "guardian_residence_decisions",
+      "guardian_residence_exceptions",
+    ]) {
+      db.exec(`ALTER TABLE ${table} RENAME TO moved_aside`);
+      for (const yes of [false, true]) {
+        expect(await refusal(exceptionLine(GRANT, guardian, {}, yes)), table).toBe(NOT_HERE);
+        expect(await refusal(exceptionLine(WITHDRAW, guardian, {}, yes)), table).toBe(NOT_HERE);
+      }
+      expect(await refusal(["identity:residences", "--excepted"]), table).toBe(NOT_HERE);
+      expect(await refusal(["identity:show", guardian]), table).toBe(NOT_HERE);
+      // No command migrates.
+      expect(db.prepare("SELECT name FROM sqlite_master WHERE name = ?").all(table)).toEqual([]);
+      db.exec(`ALTER TABLE moved_aside RENAME TO ${table}`);
+    }
+    expect(exceptionRows()).toEqual({ n: 0 });
   });
 });
 

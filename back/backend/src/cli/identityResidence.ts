@@ -39,6 +39,7 @@ import {
 import { SqliteWorldStore } from "../persistence/worldStore";
 import {
   OPERATOR_NAME,
+  hasTables,
   osUser,
   parseOperator,
   parseReason,
@@ -104,8 +105,25 @@ export function guardianScopeModeOf(cfg: Config): GuardianScopeMode {
   );
 }
 
-/** The Guardian's declarations on `db`, read with the deployment's environment. */
+/** The tables the record of where the Guardian lives reads and writes, which the API's migration
+ *  creates. */
+const RESIDENCE_TABLES = [
+  "guardian_residence_declarations",
+  "guardian_residence_decisions",
+  "guardian_residence_exceptions",
+] as const;
+
+/**
+ * The Guardian's declarations on `db`, read with the deployment's environment. The repository
+ * prepares every statement when built, so on a database the API of this build has not started on
+ * (it migrates at its start; a command never does) this refuses first and says so, instead of
+ * failing on a SQLite error.
+ */
 export function residenceDepsOf(db: Database.Database, cfg: Config): ResidenceDeps {
+  if (!hasTables(db, RESIDENCE_TABLES))
+    refuse(
+      "the tables of where the Guardian lives are not here yet: start the API of this build once, then run this again",
+    );
   return { repo: new SqliteResidenceRepository(db), environment: legalBodyEnvironment(cfg) };
 }
 
@@ -635,11 +653,13 @@ const utcMinute = (ms: number): string =>
  * environment. Then one ops line: the id, the tenant's first ten characters and the operator,
  * never the place or the reason.
  *
- * The output prints `asked`, whether this deployment asks where the Guardian lives (the row is
- * written either way, so it can be ready before the deployment asks), and `standing`, the
- * account's standing as the doors read it once the transaction ends: with `--yes`, after the row.
- * A withdrawal's output also carries what it leaves as it is. The rule the row feeds is
- * `declarationStanding`'s: it counts from the account's next request, with no restart.
+ * The output prints `environment`, the row's: only a deployment of that environment reads it, so
+ * a row written on a test deployment is never read on production; `asked`, whether this
+ * deployment asks where the Guardian lives (the row is written either way, so it can be ready
+ * before this deployment asks); and `standing`, the account's standing as the doors read it once
+ * the transaction ends: with `--yes`, after the row. A withdrawal's output also carries what it
+ * leaves as it is. The rule the row feeds is `declarationStanding`'s: it counts from the
+ * account's next request, with no restart.
  */
 export function exceptResidence(
   db: Database.Database,
@@ -719,6 +739,7 @@ export function exceptResidence(
         reason: row.reason,
         operator: row.operator,
         operatorOsUser: row.operatorOsUser,
+        environment: row.environment,
       },
       standing,
       ...note,
@@ -737,6 +758,7 @@ export function exceptResidence(
     act: written.act,
     country: written.country,
     region: written.region,
+    environment: written.environment,
     asked,
     standing,
     ...note,
