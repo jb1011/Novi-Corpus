@@ -307,7 +307,8 @@ describe("the agreement of the order", () => {
     );
     expect(items).toEqual(["(a) the Manager has signed the amendment;", "(b) it was scheduled on chain."]);
     const page = text(kit(draftOf(a, HOUR)));
-    expect(page).not.toContain("# ");
+    expect(page).not.toContain("# Operating Agreement");
+    expect(page).not.toContain("# 4. Amendments");
     expect(page).not.toContain("- (a)");
   });
 

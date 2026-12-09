@@ -194,6 +194,28 @@ test.each(FIXTURES)("no character is lost or added: %s", (_name, typed) => {
   expect(bare(legalTextWords(legalTextBlocks(typed)))).toBe(bare(typed));
 });
 
+/** The marks put back: the inverse of the reading, so a lost "#", "*" or "-" is seen too. */
+const inlineTyped = (inlines: readonly LegalInline[]) =>
+  inlines
+    .map((i) => (i.kind === "strong" ? `**${i.text}**` : i.kind === "link" ? i.href : i.text))
+    .join("");
+const typedAgain = (blocks: readonly LegalBlock[]) =>
+  blocks
+    .map((b) =>
+      b.kind === "heading"
+        ? `${"#".repeat(b.level)} ${inlineTyped(b.inlines)}`
+        : b.kind === "list"
+          ? b.items.map((item) => `- ${inlineTyped(item)}`).join("\n")
+          : inlineTyped(b.inlines),
+    )
+    .join("\n");
+/** Runs of white space as one space: the reading trims blocks and drops blank lines. */
+const spaced = (s: string) => s.replace(/\s+/g, " ").trim();
+
+test.each(FIXTURES)("with its marks put back, the text is the one typed: %s", (_name, typed) => {
+  expect(spaced(typedAgain(legalTextBlocks(typed)))).toBe(spaced(typed));
+});
+
 test("the shaped texts read as the blocks they look like", () => {
   expect(legalTextBlocks(NOTICE_SHAPED).map((b) => b.kind)).toEqual([
     "heading",

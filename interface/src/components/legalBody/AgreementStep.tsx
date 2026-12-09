@@ -57,9 +57,10 @@ const NO_REFUSED: readonly string[] = [];
  * shown (`agreementProblem`): against its own hashes, and against the hash this order froze, so an
  * agreement that is consistent but another order's is refused too. One that does not check is a
  * stop, with no Continue. The terms are shown formatted by `LegalText`, never as HTML, with the
- * hash the link will sign, the draft badge, the amendment delay and the draft's expiry. "I have read this draft" gates Continue, which records
- * nothing: it tells the shell, in memory, that this order's agreement was read (`onRead`), and the
- * shell moves on to the identity step. A reload shows the agreement again.
+ * hash the link will sign, the draft badge, the amendment delay and the draft's expiry. "I have
+ * read this draft" gates Continue, which records nothing: it tells the shell, in memory, that this
+ * order's agreement was read (`onRead`), and the shell moves on to the identity step. A reload
+ * shows the agreement again.
  *
  * Where the agreement's answer carries the Guardian's notice (`guardianNotice`), the notice stands
  * before the signature, in a box that scrolls, with its own Continue: the signature is offered

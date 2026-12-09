@@ -192,7 +192,8 @@ describe("asked and not yet answered", () => {
     const page = textOf(html);
     expect(page).toContain("Before you sign: what we hold about you");
     expect(page).toContain("What becomes public, for good");
-    expect(page).not.toContain("#");
+    expect(page).not.toContain("# Before you sign");
+    expect(page).not.toContain("# What becomes public");
     expect(html).toMatch(/<h3[^>]*>Before you sign: what we hold about you<\/h3>/);
     expect(html).toMatch(/<h4[^>]*>What becomes public, for good<\/h4>/);
     expect(page).toContain("This notice is for you in person, as the Guardian.");

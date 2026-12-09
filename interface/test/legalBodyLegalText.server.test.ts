@@ -1,7 +1,7 @@
 /**
- * A served legal text, rendered as the server renders it: each block an element of its own, the
- * marks it reads not shown, and every other character shown as text, never as HTML. The texts are
- * made up for these tests.
+ * A served legal text, rendered to static markup: each block an element of its own, the marks it
+ * reads not shown, and every other character shown as text, never as HTML. The texts are made up
+ * for these tests.
  */
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
