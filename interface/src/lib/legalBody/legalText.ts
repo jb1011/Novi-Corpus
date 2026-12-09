@@ -16,9 +16,9 @@ export type LegalBlock =
   | { kind: "paragraph"; inlines: LegalInline[] }
   | { kind: "list"; items: LegalInline[][] };
 
-/** One line: one to three marks, one space, then text that ends in a character that is not white
- *  space (the block is trimmed). `.` stops at a line break, so a block of two lines never matches. */
-const HEADING = /^(#{1,3}) (.*\S)$/;
+/** A heading line: one to three marks, one space, then text that holds a character that is not
+ *  white space. It is matched against one line at a time. */
+const HEADING_LINE = /^(#{1,3}) (.*\S.*)$/;
 const LIST_MARK = "- ";
 /** Two marks, one or more characters on one line with no `*` among them, two marks. */
 const STRONG = /\*\*([^*\n]+)\*\*/g;
@@ -27,22 +27,27 @@ const LINK = /https:\/\/\S+/g;
 const LINK_TAIL = /[.,;:)]+$/;
 const SCHEME = "https://";
 
-/** A served legal text as blocks. Never throws; reads nothing as HTML. */
+/**
+ * A served legal text as blocks. Never throws; reads nothing as HTML. A block whose every line is a
+ * heading line gives one heading per line, in order (a title and its subtitle on two lines); a
+ * block whose every line starts with `- ` gives a list; any other block, one that mixes these lines
+ * with others included, is a paragraph shown as typed.
+ */
 export function legalTextBlocks(text: string): LegalBlock[] {
-  return termsParagraphs(text).map((block): LegalBlock => {
-    const heading = HEADING.exec(block);
-    if (heading) {
-      return {
-        kind: "heading",
-        level: heading[1].length as 1 | 2 | 3,
-        inlines: inlinesOf(heading[2]),
-      };
-    }
+  return termsParagraphs(text).flatMap((block): LegalBlock[] => {
     const lines = block.split("\n");
-    if (lines.every((line) => line.startsWith(LIST_MARK))) {
-      return { kind: "list", items: lines.map((line) => inlinesOf(line.slice(LIST_MARK.length))) };
+    const headings = lines.map((line) => HEADING_LINE.exec(line));
+    if (headings.every((h) => h !== null)) {
+      return headings.map((h) => ({
+        kind: "heading",
+        level: h[1].length as 1 | 2 | 3,
+        inlines: inlinesOf(h[2]),
+      }));
     }
-    return { kind: "paragraph", inlines: inlinesOf(block) };
+    if (lines.every((line) => line.startsWith(LIST_MARK))) {
+      return [{ kind: "list", items: lines.map((line) => inlinesOf(line.slice(LIST_MARK.length))) }];
+    }
+    return [{ kind: "paragraph", inlines: inlinesOf(block) }];
   });
 }
 

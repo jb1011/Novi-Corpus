@@ -34,7 +34,7 @@ describe("rule 1: blocks between blank lines, each trimmed", () => {
   });
 });
 
-describe("rule 2: a heading is one line with its mark, a space and text", () => {
+describe("rule 2: a heading line is its mark, a space and text", () => {
   test("#, ## and ### give levels 1, 2 and 3, the mark and its space not shown", () => {
     expect(legalTextBlocks("# One\n\n## Two\n\n### Three")).toEqual([
       { kind: "heading", level: 1, inlines: [text("One")] },
@@ -43,12 +43,26 @@ describe("rule 2: a heading is one line with its mark, a space and text", () => 
     ]);
   });
 
-  test("four marks, no space, no text after the mark, or two lines: a paragraph as typed", () => {
+  test("a block whose every line is a heading line: one heading per line, in order", () => {
+    expect(legalTextBlocks('# A made-up title of "Example"\n## Its made-up subtitle\n\nA paragraph.')).toEqual([
+      { kind: "heading", level: 1, inlines: [text('A made-up title of "Example"')] },
+      { kind: "heading", level: 2, inlines: [text("Its made-up subtitle")] },
+      paragraph(text("A paragraph.")),
+    ]);
+  });
+
+  test("a block that mixes heading lines with other lines is a paragraph, as typed", () => {
+    expect(legalTextBlocks("# A title\nA plain line.")).toEqual([paragraph(text("# A title\nA plain line."))]);
+    expect(legalTextBlocks("# A title\n#tag")).toEqual([paragraph(text("# A title\n#tag"))]);
+    expect(legalTextBlocks("# A title\n- an item")).toEqual([paragraph(text("# A title\n- an item"))]);
+  });
+
+  test("four marks, no space, or no text after the mark: a paragraph as typed", () => {
     expect(legalTextBlocks("#### Four")).toEqual([paragraph(text("#### Four"))]);
     expect(legalTextBlocks("#tag")).toEqual([paragraph(text("#tag"))]);
     expect(legalTextBlocks("#  ")).toEqual([paragraph(text("#"))]);
-    expect(legalTextBlocks("# A title\n## Its subtitle")).toEqual([
-      paragraph(text("# A title\n## Its subtitle")),
+    expect(legalTextBlocks("# A title\n##  \n## Another")).toEqual([
+      paragraph(text("# A title\n##  \n## Another")),
     ]);
   });
 });
@@ -166,6 +180,7 @@ const SCHEDULE_SHAPED = [
 const FIXTURES: [string, string][] = [
   ["a notice-shaped text", NOTICE_SHAPED],
   ["a Schedule A-shaped text", SCHEDULE_SHAPED],
+  ["a title and a subtitle on two lines", "# A made-up title\n## A made-up subtitle\n\nA paragraph."],
   ["a text of only marks", "# \n\n**\n\n- "],
   ["a text with CRLF line ends", "# A title\r\n\r\nOne line,\r\nanother.\r\n\r\n- one\r\n- two\r\n"],
   ["the empty text", ""],
