@@ -1142,8 +1142,10 @@ operator), with no place and no reason. The rows take no update and no delete.
 
 **A grant refuses**: a place the build already serves (no exception is needed); a country of
 `SCREENING_BLOCKED_COUNTRIES`, never excepted; an account that already holds a live exception for that
-place; and anything that is not a place (an unassigned country code, a state with a country other
-than the United States, the United States without a state, a territory with a code of its own).
+place; and anything that is not a place: a country code that is not one of the 249 assigned ones,
+`--region` with any country but `USA`, `USA` without a `--region`, and a `--region` that is not one
+of the 51 state codes (`--country USA --region PR` is refused). A territory with a code of its own
+(`PRI`, for one) is a place, and an exception can name it.
 The exception covers its exact place only: one for Spain does not cover a later move to France, which
 is a new command. It has no end date: it lasts until withdrawn.
 
