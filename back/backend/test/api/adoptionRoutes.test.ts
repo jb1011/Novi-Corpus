@@ -593,8 +593,8 @@ describe("the adoption doors accept no draft the link would refuse", () => {
     const app = makeApp();
     const id = (await ordered(app)).legalBodyId;
     // A day and a second after the draft was placed, read from the real clock AFTER placing it:
-    // its createdAt is stamped by the real clock at the insert, so a clock read in beforeEach can
-    // trail it by the setup's time, which under load passes a second.
+    // its createdAt is stamped by the real clock, cut to the second, at the insert, so a clock read
+    // in beforeEach can fall in the second before it.
     nowMs = Date.now() + DAY_MS + 1_000;
     await refusedOnBoth(app, id, "order_expired", 409);
   });
