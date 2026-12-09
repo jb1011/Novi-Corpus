@@ -3,18 +3,22 @@ import { isResidenceCountry, isResidencePlace, residenceServed } from "../identi
 import { checksummed } from "./legalBodyInput";
 
 /**
- * THE GUARDIAN'S DECLARATIONS OF WHERE THEY LIVE, AND THE OPERATOR'S DECISIONS ON A HELD ANSWER,
- * both append-only: every answer the Guardian gives is a new declaration, a repeat of the same
- * place included, and every decision is a new row; nothing is changed or deleted. What they add up
- * to is the rule of `identity/residence.ts`. The tables, and the guards the database itself holds
- * (no update, no delete, no replace, ids in order, the shapes of a place), are
- * `guardian_residence_declarations` and `guardian_residence_decisions` in db.ts.
+ * THE GUARDIAN'S DECLARATIONS OF WHERE THEY LIVE, THE OPERATOR'S DECISIONS ON A HELD ANSWER, AND
+ * THE OPERATOR'S EXCEPTIONS FOR A NAMED ACCOUNT, all three append-only: every answer the Guardian
+ * gives is a new declaration, a repeat of the same place included; every decision is a new row;
+ * every exception, and every withdrawal of one, is a new row. Nothing is changed or deleted. What
+ * they add up to is the rule of `identity/residence.ts`. The tables, and the guards the database
+ * itself holds (no update, no delete, no replace, ids in order, the shapes of a place), are
+ * `guardian_residence_declarations`, `guardian_residence_decisions` and
+ * `guardian_residence_exceptions` in db.ts.
  *
- * The wallet is stored in lower case and read under any spelling of it. `appendDeclaration` and
- * `appendDecision` check the SHAPE of a row before writing it and throw on a bad one, naming the
- * field and the rule, never the value: a bug in the caller. Whether a row may be written at all
- * (the door's limits, the command's `--expect-latest`) is the caller's decision, but for one rule
- * held here, in the write's own transaction: a decision names the tenant's latest declaration.
+ * The wallet is stored in lower case and read under any spelling of it. `appendDeclaration`,
+ * `appendDecision` and `appendException` check the SHAPE of a row before writing it and throw on a
+ * bad one, naming the field and the rule, never the value: a bug in the caller. Whether a row may
+ * be written at all (the door's limits, the command's `--expect-latest`) is the caller's decision,
+ * but for two rules held here, each in the write's own transaction: a decision names the tenant's
+ * latest declaration; and for one account, one environment and one exact place, a grant is
+ * written only where no exception is live and a withdrawal only where one is.
  */
 
 /** One answer of the Guardian to where they live, as stored. */
@@ -61,6 +65,30 @@ export interface ResidenceDecision {
 
 export type NewResidenceDecision = Omit<ResidenceDecision, "decisionId">;
 
+/** An operator's exception for one account and one exact place, or its withdrawal, as stored. */
+export interface ResidenceException {
+  exceptionId: number;
+  /** The Guardian Wallet, in lower case. */
+  tenantId: string;
+  /** ISO 3166-1 alpha-3, upper case. */
+  country: string;
+  /** With `USA`, the state (or `DC`), two upper-case letters; null with any other country. */
+  region: string | null;
+  /** An exception is live while the latest row of its account, environment and place is
+   *  `granted`. */
+  act: "granted" | "withdrawn";
+  /** 1 to 500 characters: ids and facts, never a person's data. */
+  reason: string;
+  operator: string;
+  operatorOsUser: string | null;
+  /** The environment the exception is read on, and only there. */
+  environment: "sandbox" | "production";
+  /** Unix milliseconds. */
+  decidedAt: number;
+}
+
+export type NewResidenceException = Omit<ResidenceException, "exceptionId">;
+
 export interface ResidenceRepository {
   /** Checks the shape of the declaration and throws on a bad one, before writing anything; then
    *  appends it. Returns the stored row. */
@@ -96,6 +124,27 @@ export interface ResidenceRepository {
   declaredTenants(environment: "sandbox" | "production"): string[];
   /** Every decision on the tenant's declarations, oldest first. */
   decisions(tenantId: string): ResidenceDecision[];
+  /**
+   * Checks the shape of the exception and throws on a bad one, before writing anything; then, in
+   * one IMMEDIATE transaction, reads the latest row of the same tenant, environment and place, and
+   * appends a `granted` only where that row is not `granted`, a `withdrawn` only where it is; else
+   * throws and writes nothing. Returns the stored row.
+   */
+  appendException(exception: NewResidenceException): ResidenceException;
+  /** The tenant's exception with the highest id among those written on `environment` for exactly
+   *  this place, `granted` or `withdrawn`: the exception is live when it is `granted`. */
+  latestException(
+    tenantId: string,
+    environment: "sandbox" | "production",
+    country: string,
+    region: string | null,
+  ): ResidenceException | undefined;
+  /** Every exception of the tenant and every withdrawal, of every environment, oldest first. */
+  exceptions(tenantId: string): ResidenceException[];
+  /** Every tenant with an exception's row written on `environment`, a withdrawn one included, each
+   *  once, in lower case, in the order of their first row there: the operator's listing walks
+   *  them and reads which hold a live one. */
+  exceptedTenants(environment: "sandbox" | "production"): string[];
   /** An IMMEDIATE transaction; the appends inside it join it. */
   transaction<T>(fn: () => T): T;
 }
@@ -121,6 +170,19 @@ interface DecisionRow {
   reason: string;
   operator: string;
   operator_os_user: string | null;
+  decided_at: number;
+}
+
+interface ExceptionRow {
+  exception_id: number;
+  tenant_id: string;
+  country: string;
+  region: string | null;
+  act: "granted" | "withdrawn";
+  reason: string;
+  operator: string;
+  operator_os_user: string | null;
+  environment: "sandbox" | "production";
   decided_at: number;
 }
 
@@ -152,7 +214,22 @@ function toDecision(r: DecisionRow): ResidenceDecision {
   };
 }
 
-type RowKind = "declaration" | "decision";
+function toException(r: ExceptionRow): ResidenceException {
+  return {
+    exceptionId: r.exception_id,
+    tenantId: r.tenant_id,
+    country: r.country,
+    region: r.region,
+    act: r.act,
+    reason: r.reason,
+    operator: r.operator,
+    operatorOsUser: r.operator_os_user,
+    environment: r.environment,
+    decidedAt: r.decided_at,
+  };
+}
+
+type RowKind = "declaration" | "decision" | "exception";
 
 /** A refusal names the field and the rule, never the value: a row ties a wallet to a place. */
 function refuse(kind: RowKind, field: string, rule: string): never {
@@ -161,6 +238,7 @@ function refuse(kind: RowKind, field: string, rule: string): never {
 
 const ENVIRONMENTS: readonly string[] = ["sandbox", "production"];
 const DECISIONS: readonly string[] = ["accepted", "refused"];
+const ACTS: readonly string[] = ["granted", "withdrawn"];
 /** The identity record's operator names. */
 const OPERATOR_NAME = /^[a-z0-9._-]{2,40}$/;
 /** The longest version the tables take, and the longest reason. */
@@ -248,6 +326,47 @@ export function validateResidenceDeclaration(d: NewResidenceDeclaration): NewRes
   };
 }
 
+/**
+ * The exception as it is stored: every field checked, and nothing a caller added besides. The
+ * place by the rule of the values (`isResidencePlace`). A grant is for a place this build's scope
+ * does not serve (`residenceServed`), since a served place needs no exception; a withdrawal is not
+ * read against the scope, so a grant an earlier build wrote for a place a later build serves can
+ * still be withdrawn.
+ */
+export function validateResidenceException(e: NewResidenceException): NewResidenceException {
+  const kind = "exception";
+  const tenantId = storedTenant(kind, e.tenantId);
+  // A set's lookup answers false for a value that is not text, so these two refuse it too.
+  const { country, region } = e;
+  if (!isResidenceCountry(country))
+    refuse(kind, "country", "must be one of the 249 assigned ISO 3166-1 alpha-3 codes, upper case");
+  if (!isResidencePlace(country, region))
+    refuse(
+      kind,
+      "region",
+      "must be one of the 51 codes of the states and DC when the country is USA, and null for any other country",
+    );
+  if (!ACTS.includes(e.act)) refuse(kind, "act", `must be one of ${ACTS.join(", ")}`);
+  if (e.act === "granted" && residenceServed(country, region))
+    refuse(kind, "country", "must be a place this build's scope does not serve");
+  const reason = text(kind, "reason", e.reason, MAX_REASON);
+  if (typeof e.operator !== "string" || !OPERATOR_NAME.test(e.operator))
+    refuse(kind, "operator", `must match ${OPERATOR_NAME.source}`);
+  if (!ENVIRONMENTS.includes(e.environment))
+    refuse(kind, "environment", `must be one of ${ENVIRONMENTS.join(", ")}`);
+  return {
+    tenantId,
+    country,
+    region,
+    act: e.act,
+    reason,
+    operator: e.operator,
+    operatorOsUser: optionalText(kind, "operatorOsUser", e.operatorOsUser, MAX_TEXT),
+    environment: e.environment,
+    decidedAt: unixMs(kind, "decidedAt", e.decidedAt),
+  };
+}
+
 /** The decision as it is stored: every field checked, and nothing a caller added besides. */
 export function validateResidenceDecision(d: NewResidenceDecision): NewResidenceDecision {
   const kind = "decision";
@@ -322,6 +441,28 @@ export class SqliteResidenceRepository implements ResidenceRepository {
       declaredTenants: db.prepare(
         `SELECT tenant_id FROM guardian_residence_declarations WHERE environment = ?
           GROUP BY tenant_id ORDER BY MIN(declaration_id)`,
+      ),
+      appendException: db.prepare(
+        `INSERT INTO guardian_residence_exceptions
+           (tenant_id, country, region, act, reason, operator, operator_os_user, environment,
+            decided_at)
+         VALUES (@tenant_id, @country, @region, @act, @reason, @operator, @operator_os_user,
+                 @environment, @decided_at)
+         RETURNING *`,
+      ),
+      // `IS` and not `=` for the region: null with any country but the United States.
+      latestException: db.prepare(
+        `SELECT * FROM guardian_residence_exceptions
+          WHERE tenant_id = @tenant_id AND environment = @environment
+            AND country = @country AND region IS @region
+          ORDER BY exception_id DESC LIMIT 1`,
+      ),
+      exceptions: db.prepare(
+        "SELECT * FROM guardian_residence_exceptions WHERE tenant_id = ? ORDER BY exception_id",
+      ),
+      exceptedTenants: db.prepare(
+        `SELECT tenant_id FROM guardian_residence_exceptions WHERE environment = ?
+          GROUP BY tenant_id ORDER BY MIN(exception_id)`,
       ),
     };
   }
@@ -424,6 +565,67 @@ export class SqliteResidenceRepository implements ResidenceRepository {
   decisions(tenantId: string): ResidenceDecision[] {
     return (this.stmts.decisions.all(storedTenant("decision", tenantId)) as DecisionRow[]).map(
       toDecision,
+    );
+  }
+
+  appendException(exception: NewResidenceException): ResidenceException {
+    const v = validateResidenceException(exception);
+    // IMMEDIATE: the write lock is held from the read of the latest row of the place, so no grant
+    // or withdrawal lands between the rule and the append.
+    return this.db
+      .transaction((): ResidenceException => {
+        const latest = this.stmts.latestException.get({
+          tenant_id: v.tenantId,
+          environment: v.environment,
+          country: v.country,
+          region: v.region,
+        }) as ExceptionRow | undefined;
+        const live = latest?.act === "granted";
+        if (v.act === "granted" && live)
+          refuse("exception", "act", "must not repeat a live exception");
+        if (v.act === "withdrawn" && !live)
+          refuse("exception", "act", "must withdraw a live exception");
+        return toException(
+          this.stmts.appendException.get({
+            tenant_id: v.tenantId,
+            country: v.country,
+            region: v.region,
+            act: v.act,
+            reason: v.reason,
+            operator: v.operator,
+            operator_os_user: v.operatorOsUser,
+            environment: v.environment,
+            decided_at: v.decidedAt,
+          }) as ExceptionRow,
+        );
+      })
+      .immediate();
+  }
+
+  latestException(
+    tenantId: string,
+    environment: "sandbox" | "production",
+    country: string,
+    region: string | null,
+  ): ResidenceException | undefined {
+    const r = this.stmts.latestException.get({
+      tenant_id: storedTenant("exception", tenantId),
+      environment,
+      country,
+      region,
+    }) as ExceptionRow | undefined;
+    return r ? toException(r) : undefined;
+  }
+
+  exceptions(tenantId: string): ResidenceException[] {
+    return (this.stmts.exceptions.all(storedTenant("exception", tenantId)) as ExceptionRow[]).map(
+      toException,
+    );
+  }
+
+  exceptedTenants(environment: "sandbox" | "production"): string[] {
+    return (this.stmts.exceptedTenants.all(environment) as { tenant_id: string }[]).map(
+      (r) => r.tenant_id,
     );
   }
 

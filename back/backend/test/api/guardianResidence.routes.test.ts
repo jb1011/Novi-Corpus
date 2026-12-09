@@ -7,8 +7,10 @@
  * The two residence doors sit under a session protection of their own, with `Cache-Control:
  * private, no-store`. A declaration out of the beta's scope is recorded and answered 200 with the
  * one sentence of `residence_not_served`; a served one that follows it waits for an operator, and
- * the door writes the CRITICAL line that says so. A declared home in a country of the blocked list
- * writes its own CRITICAL line. No ops line holds a country or a state.
+ * the door writes the CRITICAL line that says so. An account with an operator's live exception for
+ * exactly the place declared is answered served, while the row keeps the build's own answer for
+ * the place. A declared home in a country of the blocked list writes its own CRITICAL line. No ops
+ * line holds a country or a state.
  *
  * The database is real (in memory) and no provider or chain is called. Every key is one of anvil's
  * published test accounts, and every reason a made-up one that names nobody.
@@ -53,6 +55,7 @@ import {
   openLegalBodyStores,
   sessionOf,
 } from "../helpers/legalBodyFixtures";
+import { recordException } from "../helpers/residenceFixtures";
 
 /** anvil's published accounts #2 and #3, both verified humans; #4 holds no World row. Test keys,
  *  never real wallets. */
@@ -693,6 +696,110 @@ describe("POST /guardian-residence, what it writes and answers", () => {
     // The row records the place's own flag; no held line is written for a refused account.
     expect(rows().at(-1)?.served).toBe(true);
     expect(opsLines("guardian_residence_held")).toHaveLength(1);
+  });
+
+  test("with an operator's live exception for Spain: the post answers served, not held, with no sentence; the row keeps served false; the line says excepted; GET reads it served", async () => {
+    // The deployment's environment: the doors read only the rows written with it.
+    recordException(residences, owner.address, { country: "ESP" }, "granted", {
+      environment: "sandbox",
+    });
+    const app = makeApp(residenceDeps());
+    const answer = await post(app, declaring("ESP"));
+    expect(answer.status).toBe(200);
+    expect(answer.body).toEqual({
+      country: "ESP",
+      region: null,
+      declaredAt: T0,
+      served: true,
+      held: false,
+      sentence: null,
+    });
+    expect(rows()).toMatchObject([{ country: "ESP", region: null, served: false }]);
+    expect(opsLines("guardian_residence_declared")).toStrictEqual([
+      { tenant: owner.address.slice(0, 10), served: false, excepted: true },
+    ]);
+    expect(opsLines("guardian_residence_held")).toEqual([]);
+    expect((await read(app)).body.declared).toMatchObject({
+      country: "ESP",
+      region: null,
+      served: true,
+      held: false,
+      sentence: null,
+    });
+    // No line holds the place.
+    for (const line of printed.filter((l) => l.includes('"opslog"')))
+      for (const place of PLACES) expect(line, line).not.toMatch(new RegExp(`\\b${place}\\b`, "i"));
+  });
+
+  test("Spain declared before the exception, then the exception, then Spain again: served, never held", async () => {
+    const app = makeApp(residenceDeps());
+    expect((await post(app, declaring("ESP"))).body).toMatchObject({
+      served: false,
+      held: false,
+      sentence: NOT_SERVED,
+    });
+    recordException(residences, owner.address, { country: "ESP" }, "granted", {
+      environment: "sandbox",
+    });
+    clock += 60_000;
+    expect((await post(app, declaring("ESP"))).body).toMatchObject({
+      served: true,
+      held: false,
+      sentence: null,
+    });
+    expect(rows().map((r) => r.served)).toEqual([false, false]);
+    expect(opsLines("guardian_residence_declared")).toStrictEqual([
+      { tenant: owner.address.slice(0, 10), served: false },
+      { tenant: owner.address.slice(0, 10), served: false, excepted: true },
+    ]);
+    expect(opsLines("guardian_residence_held")).toEqual([]);
+  });
+
+  test("without a live exception for the place declared, on this environment, the post and the read answer as before, and the line carries no excepted key", async () => {
+    // One for another place, one withdrawn, one written on another environment.
+    recordException(residences, owner.address, { country: "FRA" }, "granted", {
+      environment: "sandbox",
+    });
+    recordException(residences, owner.address, { country: "ESP" }, "granted", {
+      environment: "production",
+    });
+    recordException(residences, other.address, { country: "ESP" }, "granted", {
+      environment: "sandbox",
+    });
+    recordException(residences, other.address, { country: "ESP" }, "withdrawn", {
+      environment: "sandbox",
+    });
+    const app = makeApp(residenceDeps());
+    for (const who of [owner, other]) {
+      const answer = await post(app, declaring("ESP"), who);
+      expect(answer.body).toEqual({
+        country: "ESP",
+        region: null,
+        declaredAt: T0,
+        served: false,
+        held: false,
+        sentence: NOT_SERVED,
+      });
+      expect((await read(app, who)).body.declared).toMatchObject({
+        served: false,
+        held: false,
+        sentence: NOT_SERVED,
+      });
+    }
+    expect(opsLines("guardian_residence_declared")).toStrictEqual([
+      { tenant: owner.address.slice(0, 10), served: false },
+      { tenant: other.address.slice(0, 10), served: false },
+    ]);
+    // A served place, with an exception for another place: as before, no key.
+    clock += 60_000;
+    expect((await post(app, declaring("USA", "TX"), other)).body).toMatchObject({
+      served: true,
+      held: true,
+    });
+    expect(opsLines("guardian_residence_declared").at(-1)).toStrictEqual({
+      tenant: other.address.slice(0, 10),
+      served: true,
+    });
   });
 
   test("a home in a country of the default blocked list writes its CRITICAL line, with no place; Spain writes neither line", async () => {

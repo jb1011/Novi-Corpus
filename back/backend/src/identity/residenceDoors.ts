@@ -21,10 +21,9 @@ import { opsLog } from "../observability/opsLog";
 import type { IdentityRepository } from "../persistence/identityRepository";
 import {
   type ResidenceDeps,
-  type ResidenceHold,
+  declarationStanding,
   isResidenceCountry,
   isResidencePlace,
-  residenceHold,
   residenceServed,
   residenceStanding,
   residenceToConfirm,
@@ -44,7 +43,9 @@ import {
  *    Every declaration taken is a row, a repeat of the same place included (that is how a
  *    Guardian confirms at a renewal). A place out of the beta's scope is recorded and answered 200,
  *    not served, with the sentence of `residence_not_served`: it is the Guardian's own statement,
- *    and the refusals proper are at the doors that use it;
+ *    and the refusals proper are at the doors that use it. An account with an operator's live
+ *    exception for exactly that place is answered served, as the gate will read it, and its row
+ *    keeps the build's own answer for the place;
  *  - `shownGuardianNotice` (`GET /legal-bodies/texts/guardian-notice`): the notice the residence
  *    door shows, or 404 `guardian_notice_not_shown` where it shows none.
  *
@@ -53,10 +54,11 @@ import {
  * a draft of a text a door would show or take is 503 `legal_text_not_approved`, as every draft is.
  *
  * No ops line holds a country or a state: `guardian_residence_declared { tenant, served }` for each
- * row, and two CRITICAL lines an operator acts on the same hour, `guardian_residence_held` and
- * `guardian_residence_blocked_country`, each `{ level, severity, tenant, declarationId }`. The
- * tenant is shortened to ten characters, as the identity lines shorten it. Nothing here is read by
- * `/world-id/me`.
+ * row, `served` the row's stored flag, with `excepted: true` added only when the account's live
+ * exception lets the place through; and two CRITICAL lines an operator acts on the same hour,
+ * `guardian_residence_held` and `guardian_residence_blocked_country`, each `{ level, severity,
+ * tenant, declarationId }`. The tenant is shortened to ten characters, as the identity lines
+ * shorten it. Nothing here is read by `/world-id/me`.
  */
 
 /** The declarations one Guardian may make in 24 hours, out of scope or not. */
@@ -101,9 +103,10 @@ export interface DeclaredResidence {
   region: string | null;
   /** Unix milliseconds. */
   declaredAt: number;
-  /** This build's scope serves the place and no operator refused the account. True also while the
-   *  answer is held (`held`), when the gate answers `residence_under_review`. False is what the
-   *  gate answers `residence_not_served` to. */
+  /** This build's scope serves the place and no operator refused the account, or the account holds
+   *  an operator's live exception for exactly the place. True also while the answer is held
+   *  (`held`), when the gate answers `residence_under_review`. False is what the gate answers
+   *  `residence_not_served` to. */
   served: boolean;
   /** Served, and waiting for an operator's decision: the gate answers `residence_under_review`. */
   held: boolean;
@@ -255,10 +258,12 @@ export function residencePlaceOf(
  * 409 `guardian_notice_required`, and the version served, else 409 `guardian_notice_outdated`; the
  * place by `residencePlaceOf`, else 400 `residence_not_valid`. Then one row, with the nullifier of
  * the tenant's World row, the place's flag by this build's scope, the two versions (the notice's
- * null where none is shown, whatever was sent) and the deployment's environment.
+ * null where none is shown, whatever was sent) and the deployment's environment. The answer is
+ * the row's standing as the gate reads it (`declarationStanding`): the scope, the account's
+ * exception and the hold.
  *
- * From the count to the row, one IMMEDIATE transaction, so two posts at once cannot both take the
- * day's last place. The lines are written once the row is.
+ * From the count to the row and its standing, one IMMEDIATE transaction, so two posts at once
+ * cannot both take the day's last place. The lines are written once the row is.
  */
 export function declareGuardianResidence(
   deps: GuardianResidenceDoorDeps,
@@ -271,7 +276,7 @@ export function declareGuardianResidence(
   const nowMs = (deps.now ?? Date.now)();
   const given = fieldsOf(body);
 
-  const { row, hold } = deps.repo.transaction(() => {
+  const { row, standing } = deps.repo.transaction(() => {
     if (deps.repo.countDeclaredSince(tenantId, nowMs - DAY_MS) >= RESIDENCE_DECLARATIONS_PER_DAY)
       throw refusal("residence_declared_too_often", 429);
     assertDraftsServable(deps.environment, textsShown(mode));
@@ -297,13 +302,17 @@ export function declareGuardianResidence(
       environment: deps.environment,
       declaredAt: nowMs,
     });
-    // A place out of scope is never held: the hold is on a served answer after one that was not.
-    const held: ResidenceHold = written.served ? residenceHold(deps, written) : "not_held";
-    return { row: written, hold: held };
+    // As the gate will read it: a place out of scope is never held, and one the account's
+    // exception lets through is served with the hold not read.
+    return { row: written, standing: declarationStanding(deps, written) };
   });
 
   const tenant = tenantId.slice(0, 10);
-  opsLog("guardian_residence_declared", { tenant, served: row.served });
+  opsLog("guardian_residence_declared", {
+    tenant,
+    served: row.served,
+    ...(standing.excepted ? { excepted: true } : {}),
+  });
   if (deps.blockedCountries.has(row.country))
     opsLog("guardian_residence_blocked_country", {
       level: "error",
@@ -311,7 +320,7 @@ export function declareGuardianResidence(
       tenant,
       declarationId: row.declarationId,
     });
-  if (hold === "held")
+  if (standing.state === "held")
     opsLog("guardian_residence_held", {
       level: "error",
       severity: "CRITICAL",
@@ -319,9 +328,10 @@ export function declareGuardianResidence(
       declarationId: row.declarationId,
     });
 
-  // As the gate will read it: an account an operator refused is not served, whatever the place.
-  const served = row.served && hold !== "refused";
-  const held = hold === "held";
+  // As the gate will read it: the standing decides. An account an operator refused is not served,
+  // except at the place its live exception names, where the hold is not read.
+  const served = standing.state === "served" || standing.state === "held";
+  const held = standing.state === "held";
   return {
     country: row.country,
     region: row.region,

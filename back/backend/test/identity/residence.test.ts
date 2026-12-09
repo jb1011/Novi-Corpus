@@ -1,7 +1,8 @@
 /**
  * Where the Guardian lives: the places the beta serves, the Guardian's current declaration, the
- * hold on a served answer that follows one that was not, the one gate the doors call, and the
- * address typed for a filing read against the declaration.
+ * hold on a served answer that follows one that was not, an operator's exception for a named
+ * account and its exact place, the one gate the doors call, and the address typed for a filing
+ * read against the declaration.
  *
  * The database is real (in memory), and so is the World store the declarations are held to. Every
  * tenant is an invented address, and every reason a made-up one that names nobody.
@@ -18,13 +19,17 @@ import {
   US_STATE_CODES,
   US_STATE_CODE_BY_NAME,
   assertGuardianResidence,
+  assertResidenceAtIdentityStart,
   currentDeclaration,
+  declarationStanding,
   readPartyAddress,
   readUsState,
+  residenceException,
   residenceServed,
   residenceStanding,
   residenceToConfirm,
 } from "../../src/identity/residence";
+import { GUARDIAN_PRIVACY_NOTICE } from "../../src/legalBody/texts/guardianNotice";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import type { GuardianIdentityCheck } from "../../src/persistence/identityRepository";
 import {
@@ -34,6 +39,7 @@ import {
 } from "../../src/persistence/residenceRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import { recordHuman, worldFor } from "../helpers/customerCompanyFixtures";
+import { recordException } from "../helpers/residenceFixtures";
 
 const DAY = 86_400_000;
 /** 7 December 2026, 12:00 UTC. */
@@ -78,7 +84,11 @@ function declare(
   tenantId: string,
   country: string,
   region: string | null = null,
-  over: { environment?: "sandbox" | "production"; nullifier?: string | null } = {},
+  over: {
+    environment?: "sandbox" | "production";
+    nullifier?: string | null;
+    noticeVersion?: string;
+  } = {},
 ): ResidenceDeclaration {
   clock += 60_000;
   return repo.appendDeclaration({
@@ -88,7 +98,7 @@ function declare(
     region,
     served: residenceServed(country, region),
     wordingVersion: "wording-1",
-    noticeVersion: "notice-1",
+    noticeVersion: over.noticeVersion ?? "notice-1",
     environment: over.environment ?? "production",
     declaredAt: clock,
   });
@@ -134,6 +144,18 @@ function expectRefused(tenantId: string, code: string, status: number, message: 
 
 const count = (table: string) =>
   (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
+
+/** The identity record's one read here: the tenant's latest passed row, completed at `at`, or
+ *  none. */
+const passedAt = (at: number | undefined) => ({
+  latestPassed: (tenantId: string) =>
+    at === undefined
+      ? undefined
+      : ({ tenantId, status: "passed", startedAt: at - 60_000, completedAt: at } as Pick<
+          GuardianIdentityCheck,
+          "tenantId" | "status" | "startedAt" | "completedAt"
+        > as GuardianIdentityCheck),
+});
 
 describe("the scope", () => {
   test("the beta serves the United States but North Carolina, and the United Kingdom", () => {
@@ -308,6 +330,48 @@ describe("the address typed for a filing, read against where the Guardian lives"
       state: null,
     });
     expect(readPartyAddress(TEXAS, typed("PRI"))).toEqual({ reading: "not_served", state: null });
+  });
+
+  test("an address in the declared place reads same, whatever the place: a declared Spain reads a Spanish address same, a French one not served, a British one differs", () => {
+    // A declaration of a place the build does not serve reaches the reading only once the gate let
+    // it through: an account's exception for exactly that place.
+    const SPAIN = Object.freeze({ country: "ESP", region: null });
+    for (const region of [null, "Madrid"])
+      expect(readPartyAddress(SPAIN, typed("ESP", region)), String(region)).toEqual({
+        reading: "same",
+        state: null,
+      });
+    expect(readPartyAddress(SPAIN, typed("FRA", "Paris"))).toEqual({
+      reading: "not_served",
+      state: null,
+    });
+    expect(readPartyAddress(SPAIN, typed("GBR"))).toEqual({ reading: "differs", state: null });
+    expect(readPartyAddress(SPAIN, typed("USA", "Texas"))).toEqual({
+      reading: "differs",
+      state: "TX",
+    });
+  });
+
+  test("declared North Carolina: an address there reads same with its state; one whose state cannot be read is not served; Texas differs", () => {
+    const NORTH_CAROLINA = Object.freeze({ country: "USA", region: "NC" });
+    for (const region of ["North Carolina", "NC", "n.c."])
+      expect(readPartyAddress(NORTH_CAROLINA, typed("USA", region)), region).toEqual({
+        reading: "same",
+        state: "NC",
+      });
+    for (const region of ["Ontario", "PR", "", null])
+      expect(readPartyAddress(NORTH_CAROLINA, typed("USA", region)), String(region)).toEqual({
+        reading: "not_served",
+        state: null,
+      });
+    expect(readPartyAddress(NORTH_CAROLINA, typed("USA", "Texas"))).toEqual({
+      reading: "differs",
+      state: "TX",
+    });
+    expect(readPartyAddress(NORTH_CAROLINA, typed("ESP"))).toEqual({
+      reading: "not_served",
+      state: null,
+    });
   });
 
   test("a country of three letters that is no country is not served", () => {
@@ -517,42 +581,263 @@ describe("the hold", () => {
     expect(residenceStanding(production, world, tenant(3)).state).toBe("served");
   });
 
-  test("the standing names each state the gate answers", () => {
-    expect(residenceStanding(production, world, tenant(1))).toEqual({
+  test("the standing names each state the gate answers, and with no exception none is excepted", () => {
+    expect(residenceStanding(production, world, tenant(1))).toStrictEqual({
       state: "none",
       declaration: undefined,
     });
     const esp = declare(tenant(1), "ESP");
-    expect(residenceStanding(production, world, tenant(1))).toEqual({
+    expect(residenceStanding(production, world, tenant(1))).toStrictEqual({
       state: "not_served",
       declaration: esp,
+      excepted: false,
     });
     const tx = declare(tenant(1), "USA", "TX");
-    expect(residenceStanding(production, world, tenant(1))).toEqual({
+    expect(residenceStanding(production, world, tenant(1))).toStrictEqual({
       state: "held",
       declaration: tx,
+      excepted: false,
     });
     decide(tenant(1), "accepted");
-    expect(residenceStanding(production, world, tenant(1))).toEqual({
+    expect(residenceStanding(production, world, tenant(1))).toStrictEqual({
       state: "served",
       declaration: tx,
+      excepted: false,
     });
   });
 });
 
-describe("a declaration to confirm before the identity check starts again", () => {
-  /** The identity record's one read here: the tenant's latest passed row, completed at `at`, or
-   *  none. */
-  const passedAt = (at: number | undefined) => ({
-    latestPassed: (tenantId: string) =>
-      at === undefined
-        ? undefined
-        : ({ tenantId, status: "passed", startedAt: at - 60_000, completedAt: at } as Pick<
-            GuardianIdentityCheck,
-            "tenantId" | "status" | "startedAt" | "completedAt"
-          > as GuardianIdentityCheck),
+describe("an operator's exception for a named account and its exact place", () => {
+  const SPAIN = { country: "ESP" };
+  const FRANCE = { country: "FRA" };
+  const NORTH_CAROLINA = { country: "USA", region: "NC" };
+
+  /** The standing of the tenant's latest declaration, read with `declarationStanding`. */
+  const standingOf = (tenantId: string) => {
+    const latest = repo.declarations(tenantId).at(-1);
+    if (latest === undefined) throw new Error("no declaration");
+    return declarationStanding(production, latest);
+  };
+
+  test("residenceException: the latest row for exactly the place on this environment, only while it is granted", () => {
+    expect(
+      residenceException(production, tenant(1), { country: "ESP", region: null }),
+    ).toBeUndefined();
+    const granted = recordException(repo, tenant(1), SPAIN);
+    expect(residenceException(production, tenant(1), { country: "ESP", region: null })).toEqual(
+      granted,
+    );
+    // Read under any spelling of the wallet, and only for its own place and its own account.
+    expect(
+      residenceException(production, tenant(1).toLowerCase(), { country: "ESP", region: null }),
+    ).toEqual(granted);
+    expect(
+      residenceException(production, tenant(1), { country: "FRA", region: null }),
+    ).toBeUndefined();
+    expect(
+      residenceException(production, tenant(2), { country: "ESP", region: null }),
+    ).toBeUndefined();
+    // Not on another environment.
+    expect(
+      residenceException(sandbox, tenant(1), { country: "ESP", region: null }),
+    ).toBeUndefined();
+    recordException(repo, tenant(1), SPAIN, "withdrawn");
+    expect(
+      residenceException(production, tenant(1), { country: "ESP", region: null }),
+    ).toBeUndefined();
+    const again = recordException(repo, tenant(1), SPAIN);
+    expect(residenceException(production, tenant(1), { country: "ESP", region: null })).toEqual(
+      again,
+    );
   });
 
+  test("declarationStanding: a place in scope reads as the hold says, never excepted", () => {
+    const tx = declare(tenant(1), "USA", "TX");
+    expect(declarationStanding(production, tx)).toStrictEqual({
+      state: "served",
+      excepted: false,
+    });
+    declare(tenant(2), "USA", "NC");
+    declare(tenant(2), "USA", "TX");
+    expect(standingOf(tenant(2))).toStrictEqual({ state: "held", excepted: false });
+    decide(tenant(2), "accepted");
+    expect(standingOf(tenant(2))).toStrictEqual({ state: "served", excepted: false });
+    decide(tenant(2), "refused");
+    expect(standingOf(tenant(2))).toStrictEqual({ state: "refused", excepted: false });
+  });
+
+  test("declarationStanding: Spain is not served with no exception, served and excepted with one, not served once withdrawn, served again once granted again", () => {
+    declare(tenant(1), "ESP");
+    expect(standingOf(tenant(1))).toStrictEqual({ state: "not_served", excepted: false });
+    recordException(repo, tenant(1), SPAIN);
+    expect(standingOf(tenant(1))).toStrictEqual({ state: "served", excepted: true });
+    recordException(repo, tenant(1), SPAIN, "withdrawn");
+    expect(standingOf(tenant(1))).toStrictEqual({ state: "not_served", excepted: false });
+    recordException(repo, tenant(1), SPAIN);
+    expect(standingOf(tenant(1))).toStrictEqual({ state: "served", excepted: true });
+  });
+
+  test("declarationStanding: an exception for France only does not let Spain through; one for North Carolina lets North Carolina through", () => {
+    declare(tenant(1), "ESP");
+    recordException(repo, tenant(1), FRANCE);
+    expect(standingOf(tenant(1))).toStrictEqual({ state: "not_served", excepted: false });
+    declare(tenant(2), "USA", "NC");
+    recordException(repo, tenant(2), NORTH_CAROLINA);
+    expect(standingOf(tenant(2))).toStrictEqual({ state: "served", excepted: true });
+  });
+
+  test("an exception for Spain and a declaration of France: not served, and the gate answers residence_not_served", () => {
+    recordException(repo, tenant(1), SPAIN);
+    const fra = declare(tenant(1), "FRA");
+    expect(residenceStanding(production, world, tenant(1))).toStrictEqual({
+      state: "not_served",
+      declaration: fra,
+      excepted: false,
+    });
+    expectRefused(tenant(1), "residence_not_served", 403, NOT_SERVED);
+  });
+
+  test("Spain declared before the exception, then the exception, then Spain again: served and excepted, never held", () => {
+    const first = declare(tenant(1), "ESP");
+    expect(first.served).toBe(false);
+    recordException(repo, tenant(1), SPAIN);
+    const again = declare(tenant(1), "ESP");
+    expect(again.served).toBe(false);
+    expect(residenceStanding(production, world, tenant(1))).toStrictEqual({
+      state: "served",
+      declaration: again,
+      excepted: true,
+    });
+    expect(gate(tenant(1))).toEqual(again);
+  });
+
+  test("an operator's refusal recorded earlier on the account does not close an excepted place: the hold is not read", () => {
+    declare(tenant(1), "USA", "NC");
+    declare(tenant(1), "USA", "TX");
+    decide(tenant(1), "refused");
+    expect(residenceStanding(production, world, tenant(1)).state).toBe("refused");
+    recordException(repo, tenant(1), SPAIN);
+    const esp = declare(tenant(1), "ESP");
+    expect(residenceStanding(production, world, tenant(1))).toStrictEqual({
+      state: "served",
+      declaration: esp,
+      excepted: true,
+    });
+    expect(gate(tenant(1))).toEqual(esp);
+  });
+
+  test("an exception written on a sandbox is not read by production deps, and is read by a sandbox's", () => {
+    const esp = declare(tenant(1), "ESP");
+    recordException(repo, tenant(1), SPAIN, "granted", { environment: "sandbox" });
+    expect(residenceStanding(production, world, tenant(1))).toStrictEqual({
+      state: "not_served",
+      declaration: esp,
+      excepted: false,
+    });
+    expectRefused(tenant(1), "residence_not_served", 403, NOT_SERVED);
+    const onSandbox = declare(tenant(1), "ESP", null, { environment: "sandbox" });
+    expect(residenceStanding(sandbox, world, tenant(1))).toStrictEqual({
+      state: "served",
+      declaration: onSandbox,
+      excepted: true,
+    });
+  });
+
+  test("a second person who verified World ID on the account: none, exception or not", () => {
+    declare(tenant(1), "ESP");
+    recordException(repo, tenant(1), SPAIN);
+    expect(residenceStanding(production, world, tenant(1)).state).toBe("served");
+    recordHuman(store, tenant(1), "0xnullifier-second-human", T0 + DAY);
+    expect(residenceStanding(production, world, tenant(1))).toStrictEqual({
+      state: "none",
+      declaration: undefined,
+    });
+    expectRefused(tenant(1), "residence_not_declared", 409, NOT_DECLARED);
+    // A declaration that holds another person's nullifier is no declaration of the account's either.
+    declare(tenant(2), "ESP", null, { nullifier: "0xnullifier-someone-else" });
+    recordException(repo, tenant(2), SPAIN);
+    expect(residenceStanding(production, world, tenant(2)).state).toBe("none");
+  });
+
+  test("the exception follows the wallet, not the person: a second person who verified World ID on the account reads none, then declares Spain themselves and is served and excepted", () => {
+    recordException(repo, tenant(1), SPAIN);
+    declare(tenant(1), "ESP");
+    recordHuman(store, tenant(1), "0xnullifier-second-human", T0 + DAY);
+    expect(residenceStanding(production, world, tenant(1))).toStrictEqual({
+      state: "none",
+      declaration: undefined,
+    });
+    // Their own declaration of the excepted place, under their own nullifier.
+    const theirs = declare(tenant(1), "ESP", null, { nullifier: "0xnullifier-second-human" });
+    expect(residenceStanding(production, world, tenant(1))).toStrictEqual({
+      state: "served",
+      declaration: theirs,
+      excepted: true,
+    });
+    expect(gate(tenant(1))).toEqual(theirs);
+  });
+
+  test("the gate returns an excepted declaration, and answers residence_not_served, 403, once the exception is withdrawn", () => {
+    const esp = declare(tenant(1), "ESP");
+    recordException(repo, tenant(1), SPAIN);
+    expect(gate(tenant(1))).toEqual(esp);
+    recordException(repo, tenant(1), SPAIN, "withdrawn");
+    expectRefused(tenant(1), "residence_not_served", 403, NOT_SERVED);
+  });
+
+  test("a served declaration that follows an excepted Spain is held: the hold's rule is unchanged", () => {
+    declare(tenant(1), "ESP");
+    recordException(repo, tenant(1), SPAIN);
+    expect(residenceStanding(production, world, tenant(1)).state).toBe("served");
+    const tx = declare(tenant(1), "USA", "TX");
+    expect(residenceStanding(production, world, tenant(1))).toStrictEqual({
+      state: "held",
+      declaration: tx,
+      excepted: false,
+    });
+    expectRefused(tenant(1), "residence_under_review", 409, UNDER_REVIEW);
+  });
+
+  test("the identity check's start: an excepted declaration with the served notice passes; residence_to_confirm and guardian_notice_outdated by their own rules", () => {
+    const mode = { residence: true, notice: true };
+    const start = (identity: ReturnType<typeof passedAt>) =>
+      assertResidenceAtIdentityStart(production, world, identity, tenant(1), mode);
+    recordException(repo, tenant(1), SPAIN);
+    const esp = declare(tenant(1), "ESP", null, { noticeVersion: GUARDIAN_PRIVACY_NOTICE.version });
+    expect(start(passedAt(undefined))).toBeUndefined();
+    expect(start(passedAt(esp.declaredAt - 1))).toBeUndefined();
+
+    // A pass as new as the declaration: confirm again.
+    const toConfirm = refusalOf(() => start(passedAt(esp.declaredAt)));
+    expect([toConfirm.code, toConfirm.status]).toEqual(["residence_to_confirm", 409]);
+
+    // Declared with a notice no longer served.
+    declare(tenant(1), "ESP", null, { noticeVersion: "an-earlier-notice" });
+    const outdated = refusalOf(() => start(passedAt(undefined)));
+    expect([outdated.code, outdated.status]).toEqual(["guardian_notice_outdated", 409]);
+
+    // Withdrawn: the gate answers first.
+    recordException(repo, tenant(1), SPAIN, "withdrawn");
+    const notServed = refusalOf(() => start(passedAt(undefined)));
+    expect([notServed.code, notServed.status]).toEqual(["residence_not_served", 403]);
+  });
+
+  test("the gate writes nothing", () => {
+    declare(tenant(1), "ESP");
+    recordException(repo, tenant(1), SPAIN);
+    const tables = [
+      "guardian_residence_declarations",
+      "guardian_residence_decisions",
+      "guardian_residence_exceptions",
+    ];
+    const before = tables.map(count);
+    gate(tenant(1));
+    residenceStanding(production, world, tenant(1));
+    expect(tables.map(count)).toEqual(before);
+  });
+});
+
+describe("a declaration to confirm before the identity check starts again", () => {
   test("only when the tenant holds a passed check completed at or after the declaration", () => {
     const tx = declare(tenant(1), "USA", "TX");
     expect(residenceToConfirm(undefined, tx, tenant(1))).toBe(false);

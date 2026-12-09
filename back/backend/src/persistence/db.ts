@@ -1580,8 +1580,9 @@ const IDENTITY_SESSIONS_DDL = `
 
 /**
  * WHERE THE GUARDIAN LIVES (see `residenceRepository.ts` and `identity/residence.ts`): one row for
- * each answer the Guardian gives to where they live, a repeat of the same place included, and one
- * row for each operator's decision on a held answer. Beside the identity record, in its database.
+ * each answer the Guardian gives to where they live, a repeat of the same place included, one row
+ * for each operator's decision on a held answer, and one row for each operator's exception for a
+ * named account and each withdrawal of one. Beside the identity record, in its database.
  *
  * A declaration ties a wallet (in lower case) to a country and, for the United States, a state; no
  * personal name is in it. `served` is what the scope of the build that took it said of the place,
@@ -1595,9 +1596,15 @@ const IDENTITY_SESSIONS_DDL = `
  * `--expect-latest`), so whether it is newer than an answer is read from the ids, never from a
  * clock. Its reason holds ids and facts, never a person's data.
  *
- * Both tables are append-only, because a record an operator relies on must keep what was said and
- * decided, by whom and when. The four triggers of each are those of `company_checks`: no UPDATE, no
- * DELETE, no INSERT over an existing id, and an id written out by hand is at most the next one.
+ * An exception lets one wallet through for one exact place (a country and, for the United States,
+ * a state) on one environment, a place the build's scope does not serve. It is live while the
+ * latest row of that wallet, environment and place is `granted`; a `withdrawn` row ends it, and a
+ * later `granted` row starts it again. Its reason holds ids and facts, never a person's data.
+ *
+ * The three tables are append-only, because a record an operator relies on must keep what was said
+ * and decided, by whom and when. The four triggers of each are those of `company_checks`: no
+ * UPDATE, no DELETE, no INSERT over an existing id, and an id written out by hand is at most the
+ * next one.
  * The no-replace guard relies on `CHECK (… > 0)` for the reason given there; the id is the rowid,
  * and no other index is unique.
  */
@@ -1680,6 +1687,47 @@ const GUARDIAN_RESIDENCE_DDL = `
     (SELECT IFNULL(MAX(decision_id), 0) FROM guardian_residence_decisions) + 1
   BEGIN
     SELECT RAISE(ABORT, 'guardian_residence_decisions: ids are assigned in order');
+  END;
+
+  CREATE TABLE IF NOT EXISTS guardian_residence_exceptions (
+    exception_id     INTEGER PRIMARY KEY AUTOINCREMENT CHECK (exception_id > 0),
+    tenant_id        TEXT NOT NULL,                 -- the Guardian Wallet, lower case
+    country          TEXT NOT NULL CHECK (length(country) = 3 AND country = upper(country)),   -- ISO 3166-1 alpha-3
+    region           TEXT CHECK (region IS NULL OR (length(region) = 2 AND region = upper(region))),
+    act              TEXT NOT NULL CHECK (act IN ('granted', 'withdrawn')),
+    reason           TEXT NOT NULL CHECK (length(reason) BETWEEN 1 AND 500),
+    operator         TEXT NOT NULL,
+    operator_os_user TEXT,
+    environment      TEXT NOT NULL CHECK (environment IN ('sandbox', 'production')),
+    decided_at       INTEGER NOT NULL,              -- unix MILLISECONDS
+    created_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK ((country = 'USA') = (region IS NOT NULL))
+  );
+  CREATE INDEX IF NOT EXISTS idx_guardian_residence_exceptions_tenant
+    ON guardian_residence_exceptions(tenant_id, exception_id);
+
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_exceptions_no_update
+  BEFORE UPDATE ON guardian_residence_exceptions
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_exceptions is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_exceptions_no_delete
+  BEFORE DELETE ON guardian_residence_exceptions
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_exceptions is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_exceptions_no_replace
+  BEFORE INSERT ON guardian_residence_exceptions FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM guardian_residence_exceptions WHERE exception_id = NEW.exception_id)
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_exceptions is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_exceptions_next_id
+  BEFORE INSERT ON guardian_residence_exceptions FOR EACH ROW
+  WHEN NEW.exception_id >
+    (SELECT IFNULL(MAX(exception_id), 0) FROM guardian_residence_exceptions) + 1
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_exceptions: ids are assigned in order');
   END;
 `;
 
@@ -3044,7 +3092,8 @@ export function migrate(db: Database.Database): void {
     ${IDENTITY_CHECK_EVENTS_DDL}
     -- The provider sessions of the automatic identity check.
     ${IDENTITY_SESSIONS_DDL}
-    -- The Guardian's declarations of where they live, and the operator's decisions on a held one.
+    -- The Guardian's declarations of where they live, the operator's decisions on a held one, and
+    -- the operator's exceptions for a named account.
     ${GUARDIAN_RESIDENCE_DDL}
     -- The in-process scheduler's last run of each job.
     ${SCHEDULED_JOB_RUNS_DDL}

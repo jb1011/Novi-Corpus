@@ -952,7 +952,8 @@ sqlite3 -readonly "$DATA_DIR/legalbody.db" "SELECT count(*) FROM guardian_reside
 **What to watch.** One JSON line each, with ids, codes and the tenant cut to its first ten characters; never a
 country, a state or a name:
 
-- `guardian_residence_declared` `{"tenant","served"}`: a declaration recorded.
+- `guardian_residence_declared` `{"tenant","served"}`: a declaration recorded. The key `excepted` (`true`) is there only
+  when an operator's exception lets the account through for that place; `served` is then the build's own answer.
 - `guardian_residence_held` `{"level":"error","severity":"CRITICAL","tenant","declarationId"}`: a served answer after
   one out of the scope waits for an operator. Answer within two working days (guardian-identity.md, section 9).
 - `guardian_residence_blocked_country` `{"level":"error","severity":"CRITICAL","tenant","declarationId"}`: a declared
@@ -969,6 +970,9 @@ country, a state or a name:
   door is in a served place that is not the declared one. Nothing follows from it.
 - `guardian_residence_accepted` and `guardian_residence_refused` `{"decisionId","declarationId","tenant","operator"}`:
   an operator's decision on a held answer.
+- `guardian_residence_exception_granted` and `guardian_residence_exception_withdrawn`
+  `{"exceptionId","tenant","operator"}`: an operator's exception for a named account, or its withdrawal
+  (guardian-identity.md, section 9).
 - `legal_body_door_failed` with `door` `guardian_residence_read`, `guardian_residence_declare` or
   `guardian_notice_read`: an error the door did not expect, answered 500. Report it.
 
@@ -1174,8 +1178,9 @@ curl -s https://api.novicorpus.com/transparency | jq -r '.legalBodies[0].links.s
   CRITICAL `grant_notice_disputed`, `grant_change_notice_*`): "Before a grant is signed", above.
 - The lines of where the Guardian lives (`guardian_residence_declared`, the CRITICAL `guardian_residence_held`,
   `guardian_residence_blocked_country` and `guardian_residence_party_not_served`, `guardian_residence_differs`,
-  `guardian_residence_party_differs`, `guardian_residence_accepted`, `guardian_residence_refused`): "Before the
-  identity check and before the adoption", above.
+  `guardian_residence_party_differs`, `guardian_residence_accepted`, `guardian_residence_refused`,
+  `guardian_residence_exception_granted`, `guardian_residence_exception_withdrawn`): "Before the identity check and
+  before the adoption", above.
 - `legal_body_charter_text_throttled`: the Charter text route's throttle line
   (`GET /legal-bodies/by-agent/:agentId/charter`), `{"bucket":"client"|"shared"}`, at most once per 60 s.
 - `legal_body_charter_text_db_failed`: `{"errorName"}`, a database read or write failed while the Charter text route

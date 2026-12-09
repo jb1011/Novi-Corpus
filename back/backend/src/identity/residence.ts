@@ -9,19 +9,26 @@ import { refusal } from "../legalBody/sentences";
 import type { LegalTextSet } from "../legalBody/texts/sets";
 import { opsLog } from "../observability/opsLog";
 import type { GuardianIdentityCheck, IdentityRepository } from "../persistence/identityRepository";
-import type { ResidenceDeclaration, ResidenceRepository } from "../persistence/residenceRepository";
+import type {
+  ResidenceDeclaration,
+  ResidenceException,
+  ResidenceRepository,
+} from "../persistence/residenceRepository";
 import { agreesWithWorld } from "./state";
 
 /**
  * WHERE THE GUARDIAN LIVES: the places the beta serves, the Guardian's current declaration, the
- * hold on a served answer that follows one that was not, and the one gate a door calls. The rows
- * are the Guardian's declarations and the operator's decisions on a held answer
- * (`persistence/residenceRepository.ts`; the tables `guardian_residence_declarations` and
- * `guardian_residence_decisions` in db.ts).
+ * hold on a served answer that follows one that was not, an operator's exception for a named
+ * account and its exact place, and the one gate a door calls. The rows are the Guardian's
+ * declarations, the operator's decisions on a held answer, and the operator's exceptions and their
+ * withdrawals (`persistence/residenceRepository.ts`; the tables `guardian_residence_declarations`,
+ * `guardian_residence_decisions` and `guardian_residence_exceptions` in db.ts).
  *
- * The gate reads the scope of the running build, never a row's stored `served`: a place this build
- * does not serve is refused, whatever the build that took the declaration said of it. The stored
- * flag is what the Guardian was answered when they declared, and the hold reads that.
+ * The gate reads the scope of the running build and the account's exception, never a row's stored
+ * `served`: a place this build does not serve is refused, whatever the build that took the
+ * declaration said of it, unless the account holds a live exception for exactly that place
+ * (`declarationStanding`). The stored flag is what the build answered for the place when the
+ * Guardian declared, and the hold reads that.
  *
  * Whether a door asks at all is `guardianScopeMode` (`legalBody/guardianScope.ts`): the door hands
  * the gate its `residence` as `required`. The gate writes nothing and asks no provider; the lines
@@ -306,16 +313,61 @@ export function residenceToConfirm(
 /** What the Guardian's declarations add up to, as the gate reads them: derived, never stored. */
 export type ResidenceState = "none" | "not_served" | "held" | "refused" | "served";
 
-/** The state, and the current declaration it rests on (none only with `none`). */
+/**
+ * The state, and the current declaration it rests on (none only with `none`). `excepted` is true
+ * only with `served`, when this build's scope does not serve the place and the account's live
+ * exception for it lets it through (`declarationStanding`).
+ */
 export type ResidenceStanding =
   | { state: "none"; declaration: undefined }
-  | { state: Exclude<ResidenceState, "none">; declaration: ResidenceDeclaration };
+  | {
+      state: Exclude<ResidenceState, "none">;
+      declaration: ResidenceDeclaration;
+      excepted: boolean;
+    };
 
 /**
- * The Guardian's standing: `none` without a current declaration (`currentDeclaration`);
- * `not_served` when this build's scope does not serve its place (`residenceServed`); else the
- * hold's (`residenceHold`): `held` while an operator has not decided, `refused` once one refused,
- * and `served` when not held or accepted.
+ * The account's live exception for exactly this place, on this deployment's environment: the
+ * tenant's latest exception row for the place (`latestException`, the region compared as stored,
+ * so `USA` with `NC` is not `USA` with another state), only while its act is `granted`. A
+ * withdrawal, a row for another place, and a row written on another environment let nothing
+ * through.
+ */
+export function residenceException(
+  deps: ResidenceDeps,
+  tenantId: string,
+  place: Pick<ResidenceDeclaration, "country" | "region">,
+): ResidenceException | undefined {
+  const latest = deps.repo.latestException(tenantId, deps.environment, place.country, place.region);
+  return latest?.act === "granted" ? latest : undefined;
+}
+
+/**
+ * A declaration read against the scope, the account's exception and the hold. A place this
+ * build's scope serves (`residenceServed`): the hold decides (`residenceHold`), `held` while an
+ * operator has not decided, `refused` once one refused, and `served` when not held or accepted;
+ * never excepted. Else, a live exception for exactly the declared place (`residenceException`):
+ * `served` and excepted, and the hold is not read, since the exception is itself an operator's
+ * decision on that account and that place. Else `not_served`.
+ */
+export function declarationStanding(
+  deps: ResidenceDeps,
+  declaration: ResidenceDeclaration,
+): { state: Exclude<ResidenceState, "none">; excepted: boolean } {
+  if (residenceServed(declaration.country, declaration.region)) {
+    const hold = residenceHold(deps, declaration);
+    if (hold === "held" || hold === "refused") return { state: hold, excepted: false };
+    return { state: "served", excepted: false };
+  }
+  if (residenceException(deps, declaration.tenantId, declaration) !== undefined)
+    return { state: "served", excepted: true };
+  return { state: "not_served", excepted: false };
+}
+
+/**
+ * The Guardian's standing: `none` without a current declaration (`currentDeclaration`, so a second
+ * person on the account is `none`, exception or not); else the current declaration's
+ * (`declarationStanding`).
  */
 export function residenceStanding(
   deps: ResidenceDeps,
@@ -324,11 +376,7 @@ export function residenceStanding(
 ): ResidenceStanding {
   const declaration = currentDeclaration(deps, world, tenantId);
   if (declaration === undefined) return { state: "none", declaration };
-  if (!residenceServed(declaration.country, declaration.region))
-    return { state: "not_served", declaration };
-  const hold = residenceHold(deps, declaration);
-  if (hold === "held" || hold === "refused") return { state: hold, declaration };
-  return { state: "served", declaration };
+  return { ...declarationStanding(deps, declaration), declaration };
 }
 
 /**
@@ -337,10 +385,11 @@ export function residenceStanding(
  *
  * The answers, by the standing (`residenceStanding`): no current declaration is 409
  * `residence_not_declared`; a place the running build does not serve (read against this build's
- * scope, not the row's stored flag) is 403 `residence_not_served`; a served declaration held for an
- * operator is 409 `residence_under_review`, and one an operator refused is 403
- * `residence_not_served`. Each answer carries its fixed sentence (`legalBody/sentences.ts`). Writes
- * nothing and asks no provider.
+ * scope, not the row's stored flag) is 403 `residence_not_served`, unless the account holds a live
+ * exception for exactly that place, when the declaration is returned as a served one is; a served
+ * declaration held for an operator is 409 `residence_under_review`, and one an operator refused is
+ * 403 `residence_not_served`. Each answer carries its fixed sentence (`legalBody/sentences.ts`).
+ * Writes nothing and asks no provider.
  */
 export function assertGuardianResidence(
   deps: ResidenceDeps,
@@ -484,11 +533,17 @@ export type PartyAddressReading = "same" | "differs" | "not_served";
 
 /** A filing's address read against the Guardian's declaration. `state` is the code read, or null.
  *
- *  `not_served` when the address is not in a place this build serves (`residenceServed`): a
+ *  `same` first, when the address is in the declared place, whatever the place: the same country
+ *  and, both being the United States, the state read (`readUsState`) equal to the declared one.
+ *  Else `not_served` when the address is not in a place this build serves (`residenceServed`): a
  *  country outside the scope, a state left out of it, or a United States address whose state
- *  cannot be read (`readUsState`), which the build cannot say is in a served place. Else `differs`
- *  when it is in another place than the declared one: another country or, both being the United
- *  States, another state. Else `same`. `not_served` wins over `differs`. For an address outside
+ *  cannot be read, which the build cannot say is in a served place. Else `differs`: another
+ *  country or, both being the United States, another state. `not_served` wins over `differs`.
+ *
+ *  Reading `same` first is safe because a door hands this only a declaration its gate let
+ *  through: one of a place the build serves, where an address in that place is served anyway and
+ *  the order changes nothing; or one of a place the account's live exception lets through, where
+ *  an address in that place is the Guardian's own answer and no alert. For an address outside
  *  the United States the typed region is not read, and `state` is null: a declaration names no
  *  region there. Pure: it reads only what it is given and changes none of it. */
 export function readPartyAddress(
@@ -496,11 +551,12 @@ export function readPartyAddress(
   address: { country: string; region: string | null },
 ): { reading: PartyAddressReading; state: string | null } {
   const state = address.country === "USA" ? (readUsState(address.region) ?? null) : null;
+  const inDeclaredPlace =
+    address.country === declaration.country &&
+    (address.country !== "USA" || (state !== null && state === declaration.region));
+  if (inDeclaredPlace) return { reading: "same", state };
   if (!residenceServed(address.country, state)) return { reading: "not_served", state };
-  const differs =
-    address.country !== declaration.country ||
-    (address.country === "USA" && state !== declaration.region);
-  return { reading: differs ? "differs" : "same", state };
+  return { reading: "differs", state };
 }
 
 /**

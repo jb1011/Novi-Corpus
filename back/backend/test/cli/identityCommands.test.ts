@@ -1,7 +1,9 @@
 /**
  * The operator's commands over the guardian's identity record: `identity:record`, `identity:accept`,
  * `identity:refuse`, `identity:revoke`, `identity:correct-name`, `identity:show`, `identity:sweep`
- * and `identity:session` (the automatic check's session, read only).
+ * and `identity:session` (the automatic check's session, read only); and the commands of where the
+ * Guardian lives: `identity:residences`, the decisions on a held answer, and an operator's
+ * exception for a named account and its withdrawal.
  *
  * Each command opens the database through the configuration, so every test works in a temporary
  * data directory and writes its World rows through its own connection over the same file. With
@@ -27,6 +29,7 @@ import {
   reviewIdentity,
   showIdentity,
 } from "../../src/cli/identity";
+import { exceptResidence } from "../../src/cli/identityResidence";
 import { buildCli } from "../../src/cli/index";
 import { type Config, loadConfig } from "../../src/config/env";
 import { ApiError } from "../../src/errors";
@@ -65,6 +68,7 @@ import {
   ANVIL_ACCOUNT_4,
   recordHuman,
 } from "../helpers/customerCompanyFixtures";
+import { recordException } from "../helpers/residenceFixtures";
 
 const DAY = 86_400_000;
 const OPERATOR = "ops.example";
@@ -2572,6 +2576,39 @@ function residenceDecisionLine(
   ];
 }
 
+/** The reason an operator gives for an exception in these tests: no name, no place. */
+const EXCEPTION_REASON = "Let through for its own place by the operators' decision.";
+const NOTHING_WRITTEN = "nothing was written: run the same command with --yes to record this";
+/** What a withdrawal's output says of what stays. */
+const WITHDRAWAL_NOTE =
+  "what this account already made stays as it is; from its next request it starts nothing new from that place";
+/** The refusal of a place that is not one, as `residencePlaceOf` reads it. */
+const NOT_A_PLACE =
+  "refusing: --country and --region must name a place: --country one of the 249 assigned ISO 3166-1 alpha-3 codes, and --region one of the 51 codes of the states and DC, given with USA and only with USA";
+const SERVED_PLACE = "refusing: this build already serves that place: no exception is needed";
+const BLOCKED_COUNTRY =
+  "refusing: that country is on the blocked list: no exception is recorded for it";
+
+/** An operator's exception's command line, or its withdrawal's: for ESP unless told otherwise. */
+function exceptionLine(
+  command: "identity:residence-exception" | "identity:residence-exception-withdraw",
+  tenantId: string,
+  over: Options = {},
+  yes = true,
+): string[] {
+  return [
+    command,
+    tenantId,
+    ...flags({
+      "--country": "ESP",
+      "--operator": OPERATOR,
+      "--reason": EXCEPTION_REASON,
+      ...over,
+    }),
+    ...(yes ? ["--yes"] : []),
+  ];
+}
+
 /** A command line commander itself refuses (a required option missing): its message. */
 async function commanderRefusal(args: string[]): Promise<string> {
   const program = new Command();
@@ -2716,6 +2753,35 @@ describe("identity:record and where the Guardian lives", () => {
     );
     expect(none.ops.map((line) => line.opslog)).toEqual(["identity_recorded"]);
   });
+
+  test("on a deployment that asks, a Guardian an operator's exception lets through is recordable; once it is withdrawn a pass is refused with the out-of-scope line", async () => {
+    human(guardian, "1001");
+    const cfg = asking();
+    const spain = declared(guardian, "ESP");
+    expect(thrownBy(() => recordIdentity(db, cfg, guardian, recordOpts({ yes: false })))).toBe(
+      NOT_DECLARED_LINE,
+    );
+
+    await run(exceptionLine("identity:residence-exception", guardian));
+    expect(recordIdentity(db, cfg, guardian, recordOpts({ yes: false }))).toMatchObject({
+      recorded: false,
+      residence: shownDeclaration(spain),
+    });
+
+    await run(exceptionLine("identity:residence-exception-withdraw", guardian));
+    for (const yes of [false, true])
+      expect(thrownBy(() => recordIdentity(db, cfg, guardian, recordOpts({ yes })))).toBe(
+        NOT_DECLARED_LINE,
+      );
+    expect(repo.list(guardian)).toEqual([]);
+
+    // Granted again: the pass is recorded.
+    await run(exceptionLine("identity:residence-exception", guardian));
+    expect(recordIdentity(db, cfg, guardian, recordOpts())).toMatchObject({
+      recorded: true,
+      status: "passed",
+    });
+  });
 });
 
 describe("identity:show and where the Guardian lives", () => {
@@ -2723,10 +2789,12 @@ describe("identity:show and where the Guardian lives", () => {
     declaration: Record<string, unknown> | null;
     standing: string;
     held: boolean;
+    excepted: boolean;
     differsFromDocument: boolean | null;
     expectLatest: string;
     history: Record<string, unknown>[];
     decisions: Record<string, unknown>[];
+    exceptions: Record<string, unknown>[];
   }
   const residenceOf = async (tenantId: string): Promise<ShownResidence> => {
     const { output, ops } = await run<{ residence: ShownResidence }>(["identity:show", tenantId]);
@@ -2739,10 +2807,12 @@ describe("identity:show and where the Guardian lives", () => {
       declaration: null,
       standing: "none",
       held: false,
+      excepted: false,
       differsFromDocument: null,
       expectLatest: "none",
       history: [],
       decisions: [],
+      exceptions: [],
       parties: [],
     });
 
@@ -2757,10 +2827,12 @@ describe("identity:show and where the Guardian lives", () => {
       declaration: shownDeclaration(home),
       standing: "held",
       held: true,
+      excepted: false,
       differsFromDocument: null,
       expectLatest: String(home.declarationId),
       history: [shownDeclaration(away), shownDeclaration(home)],
       decisions: [],
+      exceptions: [],
       parties: [],
     });
 
@@ -2811,6 +2883,64 @@ describe("identity:show and where the Guardian lives", () => {
     declared(second, "GBR");
     await recorded(second, { "--country": "GBR", "--provider-ref": "vs_test_0002" });
     expect((await residenceOf(second)).differsFromDocument).toBe(false);
+  });
+
+  test("prints excepted, as the standing says it, and every exception of the tenant and every withdrawal, of every environment, oldest first, with its place, act, reason, operator, OS user and time", async () => {
+    const spain = declared(guardian, "ESP");
+    // Written on another environment: shown, and not read on this one.
+    const elsewhere = recordException(residences, guardian, { country: "ESP" });
+    expect(await residenceOf(guardian)).toMatchObject({
+      declaration: shownDeclaration(spain),
+      standing: "not_served",
+      excepted: false,
+    });
+
+    await run(exceptionLine("identity:residence-exception", guardian));
+    expect(await residenceOf(guardian)).toMatchObject({
+      declaration: shownDeclaration(spain),
+      standing: "served",
+      held: false,
+      excepted: true,
+    });
+
+    await run(exceptionLine("identity:residence-exception-withdraw", guardian));
+    const shown = await residenceOf(guardian);
+    expect(shown).toMatchObject({ standing: "not_served", excepted: false });
+    const ours = {
+      country: "ESP",
+      region: null,
+      reason: EXCEPTION_REASON,
+      operator: OPERATOR,
+      operatorOsUser: userInfo().username,
+      environment: "sandbox",
+      decidedAt: expect.any(Number),
+    };
+    expect(shown.exceptions).toEqual([
+      {
+        exceptionId: elsewhere.exceptionId,
+        country: "ESP",
+        region: null,
+        act: "granted",
+        reason: elsewhere.reason,
+        operator: elsewhere.operator,
+        operatorOsUser: elsewhere.operatorOsUser,
+        environment: "production",
+        decidedAt: elsewhere.decidedAt,
+      },
+      { exceptionId: elsewhere.exceptionId + 1, act: "granted", ...ours },
+      { exceptionId: elsewhere.exceptionId + 2, act: "withdrawn", ...ours },
+    ]);
+
+    // A place the build leaves out of a served country: its state is shown.
+    recordException(residences, second, { country: "USA", region: "NC" }, "granted", {
+      environment: "sandbox",
+    });
+    declared(second, "USA", "NC");
+    expect(await residenceOf(second)).toMatchObject({
+      standing: "served",
+      excepted: true,
+      exceptions: [{ country: "USA", region: "NC", act: "granted", environment: "sandbox" }],
+    });
   });
 });
 
@@ -2922,10 +3052,83 @@ describe("identity:residences", () => {
     });
   });
 
-  test("it takes exactly one of --flagged and --held", async () => {
-    const ONE_OF = "refusing: identity:residences takes exactly one of --flagged and --held";
-    expect(await refusal(["identity:residences"])).toBe(ONE_OF);
-    expect(await refusal(["identity:residences", "--flagged", "--held"])).toBe(ONE_OF);
+  test("--excepted lists each live exception of this environment with its id, time and operator, never a place; covers says whether it lets the account's current declaration through", async () => {
+    const sandbox = { environment: "sandbox" } as const;
+    // Covers: the current declaration is of the excepted place.
+    declared(guardian, "ESP");
+    const a = recordException(residences, guardian, { country: "ESP" }, "granted", sandbox);
+    // Covers nothing: the current declaration is of another place.
+    const b = recordException(residences, second, { country: "FRA" }, "granted", sandbox);
+    declared(second, "ESP");
+    // Withdrawn: not listed.
+    recordException(residences, third, { country: "ESP" }, "granted", sandbox);
+    recordException(residences, third, { country: "ESP" }, "withdrawn", sandbox);
+    declared(third, "ESP");
+    // Written on another environment: not listed.
+    recordException(residences, invented(4), { country: "ESP" });
+    declared(invented(4), "ESP");
+    // Two live ones: each listed, and the one of the declared place covers.
+    const e1 = recordException(residences, invented(5), { country: "ESP" }, "granted", sandbox);
+    const e2 = recordException(residences, invented(5), { country: "FRA" }, "granted", sandbox);
+    declared(invented(5), "FRA");
+    // A state the build leaves out of a served country.
+    const nc = recordException(
+      residences,
+      invented(6),
+      { country: "USA", region: "NC" },
+      "granted",
+      sandbox,
+    );
+    declared(invented(6), "USA", "NC");
+    // Granted, withdrawn and granted again: the last grant is the live one.
+    recordException(residences, invented(7), { country: "ESP" }, "granted", sandbox);
+    recordException(residences, invented(7), { country: "ESP" }, "withdrawn", sandbox);
+    const again = recordException(residences, invented(7), { country: "ESP" }, "granted", sandbox);
+    declared(invented(7), "ESP");
+    // No declaration yet: listed, covering nothing.
+    const early = recordException(residences, invented(8), { country: "ESP" }, "granted", sandbox);
+
+    const { output, ops } = await run<Listed>(["identity:residences", "--excepted"]);
+    expect(ops).toEqual([]);
+    const entry = (
+      tenantId: string,
+      e: { exceptionId: number; decidedAt: number; operator: string },
+      covers: boolean,
+    ) => ({
+      tenantId,
+      exceptionId: e.exceptionId,
+      decidedAt: e.decidedAt,
+      operator: e.operator,
+      covers,
+    });
+    expect(output).toEqual({
+      listed: "excepted",
+      environment: "sandbox",
+      tenants: [
+        entry(guardian, a, true),
+        entry(second, b, false),
+        entry(invented(5), e1, false),
+        entry(invented(5), e2, true),
+        entry(invented(6), nc, true),
+        entry(invented(7), again, true),
+        entry(invented(8), early, false),
+      ],
+    });
+    // Ids, times and the operator: never a place.
+    expect(JSON.stringify(output)).not.toMatch(/ESP|FRA|USA|"NC"/);
+  });
+
+  test("it takes exactly one of --flagged, --held and --excepted", async () => {
+    const ONE_OF =
+      "refusing: identity:residences takes exactly one of --flagged, --held and --excepted";
+    for (const given of [
+      [],
+      ["--flagged", "--held"],
+      ["--flagged", "--excepted"],
+      ["--held", "--excepted"],
+      ["--flagged", "--held", "--excepted"],
+    ])
+      expect(await refusal(["identity:residences", ...given]), given.join(" ")).toBe(ONE_OF);
   });
 });
 
@@ -3117,6 +3320,42 @@ describe("the addresses given for a filing, read against where the Guardian live
     expect(await partiesOf(guardian)).toEqual([
       { partyId, companyId: null, country: "USA", state: "TX", reading: "differs" },
     ]);
+  });
+
+  test("the addresses are read against a declaration an operator's exception lets through, an address in the declared place reading same, and --flagged reads them so; none once the exception is withdrawn", async () => {
+    const spain = declared(guardian, "ESP");
+    const madrid = addressOf(guardian, "ESP", null);
+    const paris = addressOf(guardian, "FRA", null);
+    const texas = addressOf(guardian, "USA", "Texas");
+    const flaggedTenants = async (): Promise<Record<string, unknown>[]> => {
+      const { output, ops } = await run<Listed>(["identity:residences", "--flagged"]);
+      expect(ops).toEqual([]);
+      expectNoAddressWords(output);
+      expect(JSON.stringify(output)).not.toMatch(/ESP|FRA|USA|"TX"/);
+      return output.tenants;
+    };
+    // Out of the scope, and no exception: not read, and no flag.
+    expect(await partiesOf(guardian)).toEqual([]);
+    expect(await flaggedTenants()).toEqual([]);
+
+    await run(exceptionLine("identity:residence-exception", guardian));
+    expect(await partiesOf(guardian)).toEqual([
+      { partyId: madrid, companyId: null, country: "ESP", state: null, reading: "same" },
+      { partyId: paris, companyId: null, country: "FRA", state: null, reading: "not_served" },
+      { partyId: texas, companyId: null, country: "USA", state: "TX", reading: "differs" },
+    ]);
+    expect(await flaggedTenants()).toEqual([
+      {
+        tenantId: guardian,
+        declarationId: spain.declarationId,
+        declaredAt: spain.declaredAt,
+        flags: ["party_address_differs", "party_address_not_served"],
+      },
+    ]);
+
+    await run(exceptionLine("identity:residence-exception-withdraw", guardian));
+    expect(await partiesOf(guardian)).toEqual([]);
+    expect(await flaggedTenants()).toEqual([]);
   });
 });
 
@@ -3357,6 +3596,31 @@ describe("a refusal takes back an acceptance", () => {
     expect(residences.decisions(guardian).map((d) => d.decision)).toEqual(["accepted"]);
   });
 
+  test("an account let through by an operator's exception is decided by neither command: each refuses, with --yes or without, naming the withdrawal, and nothing is written", async () => {
+    // TX, then ESP (not served), then TX held and accepted; then an exception for ESP, and ESP. The
+    // hold of the last answer reads the acceptance, and the gate never reads it.
+    declared(guardian, ...TX);
+    declared(guardian, "ESP");
+    declared(guardian, ...TX);
+    decidedBy(guardian, "accepted");
+    recordException(residences, guardian, { country: "ESP" }, "granted", {
+      environment: "sandbox",
+    });
+    const spain = declared(guardian, "ESP");
+    expect(await standingOf(guardian)).toBe("served");
+
+    for (const command of ["identity:residence-refuse", "identity:residence-accept"] as const)
+      for (const yes of [true, false])
+        expect(
+          await refusal(residenceDecisionLine(command, guardian, spain.declarationId, {}, yes)),
+          `${command}${yes ? " --yes" : ""}`,
+        ).toBe(
+          `refusing: the place where ${guardian} lives is let through by an operator's exception, so a decision on a held answer changes nothing the doors read: identity:residence-exception-withdraw is the command that closes it`,
+        );
+    expect(residences.decisions(guardian).map((d) => d.decision)).toEqual(["accepted"]);
+    expect(await standingOf(guardian)).toBe("served");
+  });
+
   test("the refusal of an acceptance without --yes prints what it would write and writes nothing", async () => {
     const home = accepted(guardian);
     const { output, ops } = await run(
@@ -3373,14 +3637,364 @@ describe("a refusal takes back an acceptance", () => {
   });
 });
 
+describe("identity:residence-exception and identity:residence-exception-withdraw", () => {
+  const GRANT = "identity:residence-exception";
+  const WITHDRAW = "identity:residence-exception-withdraw";
+  const sandbox = { environment: "sandbox" } as const;
+  const exceptionRows = () =>
+    db.prepare("SELECT COUNT(*) AS n FROM guardian_residence_exceptions").get();
+  const wouldRecord = (tenantId: string, act: "granted" | "withdrawn") => ({
+    tenantId,
+    country: "ESP",
+    region: null,
+    act,
+    reason: EXCEPTION_REASON,
+    operator: OPERATOR,
+    operatorOsUser: userInfo().username,
+    // The environment the row counts on, the only one that reads it: this deployment's.
+    environment: "sandbox",
+  });
+
+  test("a grant without --yes prints what it would write, whether the deployment asks and the account's standing now; it writes nothing and no ops line", async () => {
+    askingFromTheEnvironment();
+    const { output, ops } = await run(exceptionLine(GRANT, guardian, {}, false));
+    expect(output).toEqual({
+      recorded: false,
+      asked: true,
+      tenantId: guardian,
+      wouldRecord: wouldRecord(guardian, "granted"),
+      standing: "none",
+      next: NOTHING_WRITTEN,
+    });
+    expect(ops).toEqual([]);
+    expect(residences.exceptions(guardian)).toEqual([]);
+
+    // A state the build leaves out of a served country, typed in lower case: the place as stored.
+    declared(second, "USA", "NC");
+    const nc = await run(
+      exceptionLine(GRANT, second, { "--country": "usa", "--region": "nc" }, false),
+    );
+    expect(nc.output).toMatchObject({
+      recorded: false,
+      wouldRecord: { country: "USA", region: "NC", act: "granted" },
+      standing: "not_served",
+    });
+    expect(exceptionRows()).toEqual({ n: 0 });
+  });
+
+  test("with --yes a grant writes one row with the operator and the OS user, and one ops line of ids; the account's declaration of that place then reads served and the start passes", async () => {
+    askingFromTheEnvironment();
+    const spain = declared(guardian, "ESP");
+    expect(startRefusal(guardian)).toEqual(["residence_not_served", 403]);
+
+    const { output, ops } = await run(exceptionLine(GRANT, guardian));
+
+    expect(residences.exceptions(guardian)).toEqual([
+      {
+        exceptionId: 1,
+        tenantId: guardian.toLowerCase(),
+        country: "ESP",
+        region: null,
+        act: "granted",
+        reason: EXCEPTION_REASON,
+        operator: OPERATOR,
+        operatorOsUser: userInfo().username,
+        environment: "sandbox",
+        decidedAt: expect.any(Number),
+      },
+    ]);
+    expect(output).toEqual({
+      recorded: true,
+      exceptionId: 1,
+      tenantId: guardian,
+      act: "granted",
+      country: "ESP",
+      region: null,
+      // The row's environment, the only one that reads it.
+      environment: "sandbox",
+      asked: true,
+      standing: "served",
+    });
+    expect(ops).toEqual([
+      {
+        opslog: "guardian_residence_exception_granted",
+        at: expect.any(String),
+        exceptionId: 1,
+        tenant: guardian.slice(0, 10),
+        operator: OPERATOR,
+      },
+    ]);
+    // No country, no region, no reason and no full wallet in the line.
+    expect(JSON.stringify(ops)).not.toMatch(/ESP|own place/);
+    expect(JSON.stringify(ops)).not.toContain(guardian);
+    expect(() => startRule(guardian)).not.toThrow();
+    // The declaration is as it was: the row keeps what the build answered for the place.
+    expect(residences.declarations(guardian)).toEqual([spain]);
+  });
+
+  test("a grant refuses a missing --country, a place that is not one, a place the build serves, a country on the blocked list, a live exception for that place, the reserved operator name, and a missing reason or operator; nothing is written", async () => {
+    // A missing --country: commander's refusal on the command line, the command's own in the
+    // function.
+    expect(await commanderRefusal(exceptionLine(GRANT, guardian, { "--country": null }))).toBe(
+      "error: required option '--country <code>' not specified",
+    );
+    expect(
+      thrownBy(() =>
+        exceptResidence(db, config(), "granted", guardian, {
+          reason: EXCEPTION_REASON,
+          operator: OPERATOR,
+          yes: true,
+        }),
+      ),
+    ).toBe("refusing: --country is required");
+
+    // Not a place: a code that is no country, a region with another country than USA, USA alone,
+    // and a territory's code as a state.
+    for (const place of [
+      { "--country": "XYZ" },
+      { "--country": "SPAIN" },
+      { "--country": "esp ", "--region": "" },
+      { "--country": "ESP", "--region": "TX" },
+      { "--country": "USA" },
+      { "--country": "USA", "--region": "PR" },
+    ] as Options[])
+      expect(await refusal(exceptionLine(GRANT, guardian, place)), JSON.stringify(place)).toBe(
+        NOT_A_PLACE,
+      );
+
+    // A place the build serves needs none.
+    const served: Options[] = [{ "--country": "GBR" }, { "--country": "USA", "--region": "TX" }];
+    for (const place of served)
+      for (const yes of [false, true])
+        expect(await refusal(exceptionLine(GRANT, guardian, place, yes))).toBe(SERVED_PLACE);
+
+    // The blocked list is the deployment's (CUB, IRN, PRK unless configured), read as configured.
+    expect(await refusal(exceptionLine(GRANT, guardian, { "--country": "PRK" }))).toBe(
+      BLOCKED_COUNTRY,
+    );
+    process.env.SCREENING_BLOCKED_COUNTRIES = "CUB,IRN,PRK,ESP";
+    for (const yes of [false, true])
+      expect(await refusal(exceptionLine(GRANT, guardian, {}, yes))).toBe(BLOCKED_COUNTRY);
+    Reflect.deleteProperty(process.env, "SCREENING_BLOCKED_COUNTRIES");
+
+    // A live exception for that place on this environment: its date in UTC and its operator.
+    const live = recordException(residences, guardian, { country: "ESP" }, "granted", sandbox);
+    for (const yes of [false, true])
+      expect(await refusal(exceptionLine(GRANT, guardian, {}, yes))).toBe(
+        `refusing: ${guardian} already holds a live exception for that place, granted 2026-12-08 12:00 UTC by ops.example (exception ${live.exceptionId}): a second one is not recorded`,
+      );
+    // One written on another environment is not this one's: a grant here is taken.
+    recordException(residences, second, { country: "ESP" });
+    expect((await run(exceptionLine(GRANT, second, {}, false))).output).toMatchObject({
+      recorded: false,
+      wouldRecord: { act: "granted" },
+    });
+
+    // The operator and the reason.
+    expect(await refusal(exceptionLine(GRANT, third, { "--operator": "system" }))).toBe(
+      "refusing: --operator system is reserved for the system's own rows, and a decision is an operator's",
+    );
+    expect(await refusal(exceptionLine(GRANT, third, { "--operator": "Ops Example" }))).toBe(
+      "refusing: --operator must match ^[a-z0-9._-]{2,40}$",
+    );
+    expect(await refusal(exceptionLine(GRANT, third, { "--reason": "" }))).toBe(
+      "refusing: --reason must not be empty",
+    );
+    expect(await commanderRefusal(exceptionLine(GRANT, third, { "--reason": null }))).toBe(
+      "error: required option '--reason <text>' not specified",
+    );
+    expect(await commanderRefusal(exceptionLine(GRANT, third, { "--operator": null }))).toBe(
+      "error: required option '--operator <name>' not specified",
+    );
+    expect(
+      thrownBy(() =>
+        exceptResidence(db, config(), "granted", third, {
+          country: "ESP",
+          reason: EXCEPTION_REASON,
+          yes: true,
+        }),
+      ),
+    ).toBe("refusing: --operator is required");
+    expect(
+      thrownBy(() =>
+        exceptResidence(db, config(), "granted", third, {
+          country: "ESP",
+          operator: OPERATOR,
+          yes: true,
+        }),
+      ),
+    ).toBe("refusing: --reason is required");
+    expect(await refusal(exceptionLine(GRANT, "0x1234"))).toBe(
+      "refusing: <tenantId> must be a wallet address",
+    );
+
+    // The two fixture rows, and nothing else.
+    expect(exceptionRows()).toEqual({ n: 2 });
+  });
+
+  test("a withdrawal: without --yes it writes nothing; with --yes one withdrawn row, one ops line of ids and a note of what stays, and the start then answers residence_not_served; granted again, served", async () => {
+    askingFromTheEnvironment();
+    declared(guardian, "ESP");
+    await run(exceptionLine(GRANT, guardian));
+
+    const dry = await run(exceptionLine(WITHDRAW, guardian, {}, false));
+    expect(dry.output).toEqual({
+      recorded: false,
+      asked: true,
+      tenantId: guardian,
+      wouldRecord: wouldRecord(guardian, "withdrawn"),
+      standing: "served",
+      note: WITHDRAWAL_NOTE,
+      next: NOTHING_WRITTEN,
+    });
+    expect(dry.ops).toEqual([]);
+    expect(residences.exceptions(guardian).map((e) => e.act)).toEqual(["granted"]);
+
+    const { output, ops } = await run(exceptionLine(WITHDRAW, guardian));
+    expect(output).toEqual({
+      recorded: true,
+      exceptionId: 2,
+      tenantId: guardian,
+      act: "withdrawn",
+      country: "ESP",
+      region: null,
+      environment: "sandbox",
+      asked: true,
+      standing: "not_served",
+      note: WITHDRAWAL_NOTE,
+    });
+    expect(ops).toEqual([
+      {
+        opslog: "guardian_residence_exception_withdrawn",
+        at: expect.any(String),
+        exceptionId: 2,
+        tenant: guardian.slice(0, 10),
+        operator: OPERATOR,
+      },
+    ]);
+    expect(JSON.stringify(ops)).not.toMatch(/ESP|own place/);
+    expect(residences.exceptions(guardian)).toMatchObject([
+      { exceptionId: 1, act: "granted" },
+      {
+        exceptionId: 2,
+        act: "withdrawn",
+        country: "ESP",
+        region: null,
+        reason: EXCEPTION_REASON,
+        operator: OPERATOR,
+        operatorOsUser: userInfo().username,
+        environment: "sandbox",
+      },
+    ]);
+    expect(startRefusal(guardian)).toEqual(["residence_not_served", 403]);
+
+    // Granted again: let through again.
+    expect((await run(exceptionLine(GRANT, guardian))).output).toMatchObject({
+      recorded: true,
+      exceptionId: 3,
+      standing: "served",
+    });
+    expect(() => startRule(guardian)).not.toThrow();
+  });
+
+  test("a withdrawal refuses where no exception is live for that place, saying whether one was withdrawn before, when and by whom; a country put on the blocked list since its grant is withdrawn", async () => {
+    // None on this environment for that place: one on another environment, and one for another
+    // place, do not count.
+    recordException(residences, guardian, { country: "ESP" });
+    recordException(residences, guardian, { country: "FRA" }, "granted", sandbox);
+    for (const yes of [false, true])
+      expect(await refusal(exceptionLine(WITHDRAW, guardian, {}, yes))).toBe(
+        `refusing: ${guardian} has never held an exception for that place on sandbox: there is nothing to withdraw`,
+      );
+
+    // Granted, then withdrawn: the withdrawal is named.
+    recordException(residences, guardian, { country: "ESP" }, "granted", sandbox);
+    const gone = recordException(residences, guardian, { country: "ESP" }, "withdrawn", {
+      ...sandbox,
+      at: Date.UTC(2026, 11, 9, 9, 30),
+    });
+    for (const yes of [false, true])
+      expect(await refusal(exceptionLine(WITHDRAW, guardian, {}, yes))).toBe(
+        `refusing: ${guardian} holds no live exception for that place: the last one was withdrawn 2026-12-09 09:30 UTC by ops.example (exception ${gone.exceptionId})`,
+      );
+
+    // A place that is not one is refused as a grant refuses it.
+    expect(await refusal(exceptionLine(WITHDRAW, guardian, { "--country": "USA" }))).toBe(
+      NOT_A_PLACE,
+    );
+    expect(exceptionRows()).toEqual({ n: 4 });
+
+    // The scope and the blocked list are a grant's checks: a country put on the list since its
+    // grant is withdrawn.
+    process.env.SCREENING_BLOCKED_COUNTRIES = "CUB,IRN,PRK,FRA";
+    const { output } = await run(exceptionLine(WITHDRAW, guardian, { "--country": "FRA" }));
+    expect(output).toMatchObject({ recorded: true, act: "withdrawn", country: "FRA" });
+    expect(exceptionRows()).toEqual({ n: 5 });
+  });
+
+  test("where the deployment does not ask where the Guardian lives, both commands still write, and print asked: false", async () => {
+    // A sandbox with the switch off: the row can be ready before the deployment asks.
+    const granted = await run(exceptionLine(GRANT, guardian));
+    expect(granted.output).toEqual({
+      recorded: true,
+      exceptionId: 1,
+      tenantId: guardian,
+      act: "granted",
+      country: "ESP",
+      region: null,
+      environment: "sandbox",
+      asked: false,
+      standing: "none",
+    });
+    expect(granted.ops).toMatchObject([{ opslog: "guardian_residence_exception_granted" }]);
+
+    expect((await run(exceptionLine(WITHDRAW, guardian, {}, false))).output).toMatchObject({
+      recorded: false,
+      asked: false,
+    });
+    const withdrawn = await run(exceptionLine(WITHDRAW, guardian));
+    expect(withdrawn.output).toMatchObject({ recorded: true, act: "withdrawn", asked: false });
+    expect(withdrawn.ops).toMatchObject([{ opslog: "guardian_residence_exception_withdrawn" }]);
+    expect(residences.exceptions(guardian).map((e) => e.act)).toEqual(["granted", "withdrawn"]);
+  });
+
+  test("on a database the API of this build has not started on, both commands refuse with the sentence, with --yes or without, and nothing is written; the reads refuse the same", async () => {
+    const NOT_HERE =
+      "refusing: the tables of where the Guardian lives are not here yet: start the API of this build once, then run this again";
+    // Each of the three tables missing in turn: the exceptions' alone is a box between a pull of
+    // this build and the API's start, the three a new box before its first start.
+    for (const table of [
+      "guardian_residence_declarations",
+      "guardian_residence_decisions",
+      "guardian_residence_exceptions",
+    ]) {
+      db.exec(`ALTER TABLE ${table} RENAME TO moved_aside`);
+      for (const yes of [false, true]) {
+        expect(await refusal(exceptionLine(GRANT, guardian, {}, yes)), table).toBe(NOT_HERE);
+        expect(await refusal(exceptionLine(WITHDRAW, guardian, {}, yes)), table).toBe(NOT_HERE);
+      }
+      expect(await refusal(["identity:residences", "--excepted"]), table).toBe(NOT_HERE);
+      expect(await refusal(["identity:show", guardian]), table).toBe(NOT_HERE);
+      // No command migrates.
+      expect(db.prepare("SELECT name FROM sqlite_master WHERE name = ?").all(table)).toEqual([]);
+      db.exec(`ALTER TABLE moved_aside RENAME TO ${table}`);
+    }
+    expect(exceptionRows()).toEqual({ n: 0 });
+  });
+});
+
 test("no ops line holds where the Guardian declared they live, and the lines of where they live hold no country at all", async () => {
   askingFromTheEnvironment();
   human(guardian, "1001");
   const held = heldAnswer(guardian);
   await run(residenceDecisionLine("identity:residence-refuse", guardian, held.declarationId));
   await run(residenceDecisionLine("identity:residence-accept", guardian, held.declarationId));
+  // An operator's exception for another place, and its withdrawal: ids and the operator only.
+  await run(exceptionLine("identity:residence-exception", guardian));
+  await run(exceptionLine("identity:residence-exception-withdraw", guardian));
   await run(["identity:residences", "--flagged"]);
   await run(["identity:residences", "--held"]);
+  await run(["identity:residences", "--excepted"]);
   await run(["identity:show", guardian]);
   // A document of another country than the one declared: the line says so, and names neither.
   await recorded(guardian, { "--country": "GBR" });
@@ -3389,12 +4003,18 @@ test("no ops line holds where the Guardian declared they live, and the lines of 
   expect(ops.map((line) => line.opslog)).toEqual([
     "guardian_residence_refused",
     "guardian_residence_accepted",
+    "guardian_residence_exception_granted",
+    "guardian_residence_exception_withdrawn",
     "identity_recorded",
     "guardian_residence_differs",
   ]);
-  // The declared places, in any line. (`identity_recorded` names the document's country, GBR
-  // here, as it always has: the document, not where the Guardian lives.)
-  for (const line of ops) expect(JSON.stringify(line)).not.toMatch(/USA|FRA|"TX"/);
+  // The declared places and the excepted one, in any line, and the exception's reason.
+  // (`identity_recorded` names the document's country, GBR here, as it always has: the document,
+  // not where the Guardian lives.)
+  for (const line of ops) {
+    expect(JSON.stringify(line)).not.toMatch(/USA|FRA|ESP|"TX"/);
+    expect(JSON.stringify(line)).not.toContain(EXCEPTION_REASON);
+  }
   for (const line of ops.filter((l) => String(l.opslog).startsWith("guardian_residence_")))
     for (const value of Object.values(line))
       expect(String(value), JSON.stringify(line)).not.toMatch(/^[A-Z]{2,3}$/);

@@ -588,16 +588,17 @@ async function main() {
   // production. The webhook's reads run on their own tracker, drained on SIGTERM with doola's.
   const identityTasks = new TaskTracker("identity_webhook_task");
   /**
-   * WHERE THE GUARDIAN LIVES: the Guardian's declarations and the operator's decisions on a held
-   * answer, one record over this db handle, beside the identity record. The residence doors are
-   * wired on every deployment and read the mode with the deployment's environment, the one rows
-   * are written with: a production deployment asks what its pair of texts names, a test one only
-   * with LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX. A declared home in a country of the blocked set the
-   * identity record reads is told on the alert channel. The identity check reads the same record,
-   * pair and switch: its start asks for the declaration, and its completion compares the
-   * document's country with it. The doors that create a company or an order are handed the same
-   * object (`guardianScope` below: the formed door and its party doors, the declared door and the
-   * order door), and each reads the mode with its own pair and the mode it hands its identity gate.
+   * WHERE THE GUARDIAN LIVES: the Guardian's declarations, the operator's decisions on a held
+   * answer and the operator's exceptions for a named account, one record over this db handle,
+   * beside the identity record. The residence doors are wired on every deployment and read the mode
+   * with the deployment's environment, the one rows are written with: a production deployment asks
+   * what its pair of texts names, a test one only with LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX. A
+   * declared home in a country of the blocked set the identity record reads is told on the alert
+   * channel. The identity check reads the same record, pair and switch: its start asks for the
+   * declaration, and its completion compares the document's country with it. The doors that create
+   * a company or an order are handed the same object (`guardianScope` below: the formed door and
+   * its party doors, the declared door and the order door), and each reads the mode with its own
+   * pair and the mode it hands its identity gate.
    */
   const residences = new SqliteResidenceRepository(db);
   const identityGuardianScope: IdentityGuardianScopeDeps = {

@@ -71,8 +71,9 @@ import {
  * provider's dashboard and records what it shows, from the box): show a tenant's record, record a
  * check, decide a review (accept or refuse it), revoke a passed check, correct the name of record,
  * and erase the names the retention rules say are due. `identity:session` shows the automatic
- * check's session of a tenant, read only. Where the Guardian lives (the declarations, their flags
- * and the operator's decision on a held answer) is `cli/identityResidence.ts`'s, registered here.
+ * check's session of a tenant, read only. Where the Guardian lives (the declarations, their flags,
+ * the operator's decision on a held answer, and the operator's exception for a named account and
+ * its withdrawal) is `cli/identityResidence.ts`'s, registered here.
  *
  * World ID proves one real person; the identity check says who.
  *
@@ -380,9 +381,10 @@ const REASON_FLAGS: OptionTable = [
  * expiry never moves back; and no pass is recorded that would already be expired.
  *
  * On a deployment that asks where the Guardian lives, a result that is not a failure needs the
- * Guardian's current declaration, in scope and not held for an operator
- * (`assertResidenceRecordable`); the dry run prints it. A row written with a document country
- * that is not the declared one adds one warning, `guardian_residence_differs`, with no country.
+ * Guardian's current declaration, in scope and not held for an operator, or let through by an
+ * operator's exception (`assertResidenceRecordable`); the dry run prints it. A row written with a
+ * document country that is not the declared one adds one warning, `guardian_residence_differs`,
+ * with no country.
  */
 export function recordIdentity(
   db: Database.Database,
@@ -928,8 +930,10 @@ function shownNames(
  *    `names: null` with the key id and a note when the row's key is missing);
  *  - every row with its events;
  *  - `residence`, where the Guardian declared they live (`shownResidence`): the current
- *    declaration, whether it waits for an operator, whether it names another country than the
- *    document, every declaration, every operator's decision on a held answer, and each address
+ *    declaration, whether it waits for an operator, whether an operator's exception lets it
+ *    through (`excepted`), whether it names another country than the document, every
+ *    declaration, every operator's decision on a held answer, every operator's exception and
+ *    every withdrawal, of every environment, with its place (`exceptions`), and each address
  *    given for a filing with how it reads against the declaration (its country and the state's
  *    code, never the street, the city, the postal code or the state as typed).
  */
@@ -1245,6 +1249,7 @@ export function registerIdentityCommands(program: Command): void {
       withDatabase((db, _docStoreDir, cfg) => print(sweepIdentityNames(db, cfg, opts))),
     );
 
-  // identity:residences, identity:residence-accept and identity:residence-refuse.
+  // identity:residences, identity:residence-accept, identity:residence-refuse,
+  // identity:residence-exception and identity:residence-exception-withdraw.
   registerResidenceCommands(program);
 }
