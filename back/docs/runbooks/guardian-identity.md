@@ -1143,9 +1143,9 @@ through on mainnet, record the exception on the mainnet server itself.
 
 ```bash
 npm run cli -- identity:residence-exception 0xacce550000000000000000000000000000a0001a \
-  --country ESP --reason 'operator decision 2026-12-09' --operator martin
+  --country CAN --reason 'operator decision 2026-12-09' --operator <your operator name>
 npm run cli -- identity:residence-exception-withdraw 0xacce550000000000000000000000000000a0001a \
-  --country ESP --reason 'operator decision 2026-12-09' --operator martin
+  --country CAN --reason 'operator decision 2026-12-09' --operator <your operator name>
 ```
 
 Add `--region <state>` with `--country USA` (the two-letter code, or `DC`), and only then. Without
@@ -1168,7 +1168,7 @@ place; and anything that is not a place: a country code that is not one of the 2
 `--region` with any country but `USA`, `USA` without a `--region`, and a `--region` that is not one
 of the 51 state codes (`--country USA --region PR` is refused). A territory with a code of its own
 (`PRI`, for one) is a place, and an exception can name it.
-The exception covers its exact place only: one for Spain does not cover a later move to France, which
+The exception covers its exact place only: one for Canada does not cover a later move to Mexico, which
 is a new command. It has no end date: it lasts until withdrawn.
 
 **A withdrawal** refuses a place the account holds no live exception for. From the account's next
