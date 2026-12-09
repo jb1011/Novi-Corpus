@@ -976,7 +976,7 @@ describe("the hooks over the grant's doors and the Guardian's email address", ()
     });
   });
 
-  test("the steps are read under the order's id: never retried, read again on focus, on no timer", () => {
+  test("the steps are read under the order's id: never retried, read again on focus, on no timer without a wait", () => {
     const { client } = renderHookOnce(() =>
       useGrantSafetyQuery("lb_1", { enabled: true, pollUntilMs: null }),
     );
@@ -985,8 +985,14 @@ describe("the hooks over the grant's doors and the Guardian's email address", ()
       enabled: true,
       retry: false,
       refetchOnWindowFocus: true,
-      refetchInterval: false,
     });
+    // The timer is the wait's (`noticePollInterval`, tested with the polling rules): none here.
+    // The query keeps its observer's options, though its own type names only the query's.
+    const interval = (query?.options as unknown as { refetchInterval?: unknown } | undefined)
+      ?.refetchInterval;
+    expect(typeof interval).toBe("function");
+    if (query === undefined || typeof interval !== "function") return;
+    expect((interval as (q: typeof query) => number | false | undefined)(query)).toBe(false);
   });
 
   test("the steps are not read while the screen says not to", () => {

@@ -530,6 +530,30 @@ export const LEGAL_BODY_COPY = {
       chooseAgainNoAnswer:
         "No answer came back, so whether the draft was abandoned is not known yet. Your orders are read again; if nothing changes, try again.",
     },
+    /** The notice by email, before the signature, where the order's steps ask for it. The doors'
+     *  sentences are the server's, shown as served. A `{time}` is `utcMinute`'s, which names UTC. */
+    email: {
+      heading: "The notice by email",
+      intro:
+        "The notice above is also sent to you by email before you sign. Later notices about this grant go to the same address.",
+      fieldLabel: "Email address for your notices",
+      record: "Record this address",
+      /** The address the server proposes: shown beside its own button, never put in the field. */
+      proposedIntro: "An address is on record for this company's formation: {email}",
+      useProposed: "Use this address",
+      onRecord: "Notices go to {email}",
+      change: "Change the address",
+      alsoUntil: "Until {time}, notices also go to your earlier address.",
+      send: "Send the notice to this address",
+      checksItself: "This page checks again by itself.",
+      notYet: "The notice has not been sent yet.",
+      checkAgain: "Check again",
+      sent: "The notice was sent on {time}. You can sign now.",
+      sentNoTime: "The notice was sent. You can sign now.",
+      failed: "The notice could not be sent.",
+      /** A click or a read on this card with no answer of the API's. */
+      noAnswer: "No answer came back. Check again.",
+    },
   },
 
   identity: {

@@ -28,7 +28,12 @@ import { readRecordUntilWallet, recordNamesWallet } from "@/lib/legalBody/agentW
 import { sendAllowedCall, type CallContext, type WriteRequest } from "@/lib/legalBody/chain";
 import { sameAddress } from "@/lib/legalBody/flow";
 import { stepLifetime } from "@/lib/legalBody/lifetime";
-import { orderPollInterval, retryRead } from "@/lib/legalBody/polling";
+import {
+  lastReadAtMs,
+  noticePollInterval,
+  orderPollInterval,
+  retryRead,
+} from "@/lib/legalBody/polling";
 import { type PotAddresses, potAddresses } from "@/lib/legalBody/safePot";
 import { type PotRaw, readPotRaw, readPotRawAfter } from "@/lib/legalBody/safePotRules";
 import { getTransparency } from "./client";
@@ -517,9 +522,10 @@ export function useGrantPreviewMutation() {
 /**
  * One order's steps before its grant is served for signature. Never retried: a failure is shown
  * with its retry. Read again on focus, as the notice is sent by a job on the server while the page
- * may be in the background. `pollUntilMs` is the end of a wait the screen started, in milliseconds
- * since the epoch, or null for none. It is not read here: the steps are read on no timer
- * (`refetchInterval: false`).
+ * may be in the background. `pollUntilMs` is the end of a wait a click started, in milliseconds
+ * since the epoch, or null for none: during it the steps are read every `NOTICE_POLL_MS` while the
+ * notice is neither sent nor failed (`noticePollInterval`), judged by the query's own last read
+ * (`lastReadAtMs`), the same read the screen judges the wait by. No clock is read here.
  */
 export function useGrantSafetyQuery(
   id: string,
@@ -532,7 +538,8 @@ export function useGrantSafetyQuery(
     enabled: options.enabled && !!token && !!id,
     retry: false,
     refetchOnWindowFocus: true,
-    refetchInterval: false,
+    refetchInterval: (query) =>
+      noticePollInterval(query.state.data, options.pollUntilMs, lastReadAtMs(query.state)),
   });
 }
 

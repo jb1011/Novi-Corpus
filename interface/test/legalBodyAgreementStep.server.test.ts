@@ -18,6 +18,12 @@
  * closed until the Schedule A of the choices on the form is on screen; a read that failed or an
  * answer the form cannot draw is a sentence and a retry, with no order button of either kind. A
  * draft adopted in words and not yet adopted can be abandoned to choose again; nothing else can.
+ *
+ * The notice by email before the signature is read only for a draft adopted in words and not yet
+ * adopted: for any other order its two reads are not enabled and no card is drawn. The card waits
+ * for the draft to be read, so a first render never shows it; which step opens the adopt button is
+ * `beforeSignature`'s, with its own table. A new version of the Guardian's notice asks its
+ * Continue again.
  */
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
@@ -42,6 +48,19 @@ const grantForm = vi.hoisted(() => ({
     error: unknown;
     isPending: boolean;
   },
+}));
+
+/** The order's steps before the signature and the address on record, as the two hooks report
+ *  them, with every call's arguments. Unless a test says otherwise: not read (a disabled query). */
+const safety = vi.hoisted(() => ({
+  calls: [] as { id: string; options: { enabled: boolean; pollUntilMs: number | null } }[],
+  emailCalls: [] as { orderId: string; enabled: boolean }[],
+  current: { data: undefined, error: null, isPending: true } as {
+    data: unknown;
+    error: unknown;
+    isPending: boolean;
+  },
+  email: undefined as unknown,
 }));
 
 vi.mock("react", async (importOriginal) => {
@@ -123,6 +142,37 @@ vi.mock("@/lib/api/legalBodyHooks", () => ({
     },
     isPending: false,
   }),
+  useGrantSafetyQuery: (id: string, options: { enabled: boolean; pollUntilMs: number | null }) => {
+    safety.calls.push({ id, options });
+    return {
+      ...safety.current,
+      dataUpdatedAt: 0,
+      errorUpdatedAt: 0,
+      refetch: async () => {
+        calls.requests += 1;
+        return {};
+      },
+    };
+  },
+  useGuardianEmailQuery: (orderId: string, enabled: boolean) => {
+    safety.emailCalls.push({ orderId, enabled });
+    return {
+      data: safety.email,
+      error: null,
+      isPending: safety.email === undefined,
+      refetch: async () => {
+        calls.requests += 1;
+        return {};
+      },
+    };
+  },
+  useRecordGuardianEmailMutation: () => ({
+    mutateAsync: async () => {
+      calls.requests += 1;
+      throw new Error("not in this test");
+    },
+    isPending: false,
+  }),
 }));
 
 import { AgreementStep, CheckedAgreement } from "@/components/legalBody/AgreementStep";
@@ -130,6 +180,7 @@ import type { LegalBodyStepKit } from "@/components/legalBody/LegalBodyFlow";
 import {
   ApiError,
   type CompanyView,
+  type GrantSafetyView,
   type LegalBodyAgreement,
   type LegalBodyConfig,
   type LegalBodyOrderView,
@@ -276,6 +327,19 @@ const SERVED_FORM = {
   notice: FORM_NOTICE,
 };
 
+/** The order's steps as the server answers them for a grant that needs the notice, where the
+ *  deployment requires it: an address on record, nothing queued yet. */
+function safetyView(
+  over: Partial<Omit<GrantSafetyView, "notice">> & { notice?: Partial<GrantSafetyView["notice"]> } = {},
+): GrantSafetyView {
+  return {
+    needed: over.needed ?? true,
+    presence: { required: false, enrolled: false, status: "none", passedAt: null, validUntil: null },
+    notice: { required: true, address: "recorded", status: "none", sentAt: null, delivery: null, ...over.notice },
+    ready: over.ready ?? false,
+  };
+}
+
 /** A text as React writes it into the markup. */
 const escaped = (s: string): string =>
   s
@@ -340,6 +404,10 @@ beforeEach(() => {
   read.id = undefined;
   read.current = { data: undefined, error: null };
   grantForm.current = { data: { takesGrant: false }, error: null, isPending: false };
+  safety.calls = [];
+  safety.emailCalls = [];
+  safety.current = { data: undefined, error: null, isPending: true };
+  safety.email = undefined;
 });
 
 describe("before the click", () => {
@@ -591,6 +659,21 @@ describe("rendering writes nothing", () => {
       read.current = { data: a, error: null };
       text(kit(draftOf(a, HOUR)));
     }
+    // An agreement adopted in words, on every answer of its steps before the signature.
+    for (const current of [
+      { data: undefined, error: null, isPending: true },
+      { data: undefined, error: new ApiError(503, { code: "x", message: "Not now." }), isPending: false },
+      { data: safetyView({ notice: { address: "missing" } }), error: null, isPending: false },
+      { data: safetyView(), error: null, isPending: false },
+      { data: safetyView({ notice: { status: "queued" } }), error: null, isPending: false },
+      { data: safetyView({ ready: true, notice: { status: "sent", sentAt: 1_796_000_000 } }), error: null, isPending: false },
+    ]) {
+      safety.current = current;
+      safety.email = { email: null, recordedAt: null, alsoNotifiedUntil: null, proposed: "made-up@example.test" };
+      const a = inWords({ guardianNotice: null });
+      read.current = { data: a, error: null };
+      text(kit(draftOf(a, HOUR)));
+    }
     // Before the order, on every read of the grant's form.
     for (const form of [
       { data: SERVED_FORM, error: null, isPending: false },
@@ -765,6 +848,8 @@ describe("Continue, when the thread does not name the order yet", () => {
         canContinue,
         onContinue: vi.fn(),
         onAbandoned: vi.fn(),
+        onNoticeOutdated: vi.fn(),
+        onNoticeContinued: vi.fn(),
       }),
     );
   };
@@ -797,6 +882,8 @@ describe("the Guardian's notice before the signature", () => {
         canContinue: true,
         onContinue: vi.fn(),
         onAbandoned: vi.fn(),
+        onNoticeOutdated: vi.fn(),
+        onNoticeContinued: vi.fn(),
       }),
     );
   const labels = (out: string) =>
@@ -842,5 +929,119 @@ describe("the Guardian's notice before the signature", () => {
     const a = agreement(TERMS, { guardianNotice: NOTICE });
     html(a, draftOf(a, HOUR));
     expect(calls.requests).toBe(0);
+  });
+});
+
+describe("the notice by email before the signature", () => {
+  const E = A.email;
+  const cardLabels = [E.heading, E.intro, E.fieldLabel, E.record, E.send, E.checksItself, E.notYet];
+  const answered = (data: GrantSafetyView) => ({ data, error: null, isPending: false });
+
+  test("an order of today's kind: the two reads are called with enabled false, and no card is in the markup", () => {
+    for (const a of [agreement(), agreement(TERMS, { guardianNotice: GUARDIAN_NOTICE })]) {
+      safety.calls = [];
+      safety.emailCalls = [];
+      read.current = { data: a, error: null };
+      const order = draftOf(a, HOUR);
+      const html = markup(kit(order));
+      expect(safety.calls.length).toBeGreaterThan(0);
+      for (const call of safety.calls)
+        expect(call).toEqual({ id: order.id, options: { enabled: false, pollUntilMs: null } });
+      expect(safety.emailCalls.length).toBeGreaterThan(0);
+      for (const call of safety.emailCalls) expect(call).toEqual({ orderId: order.id, enabled: false });
+      const page = text(kit(order));
+      for (const label of cardLabels) expect(page).not.toContain(label);
+      expect(html).not.toContain('type="email"');
+    }
+  });
+
+  test("an order of today's kind: the adopt button as today, closed until the draft is read", () => {
+    const a = agreement();
+    read.current = { data: a, error: null };
+    const adopt = buttonAttributes(markup(kit(draftOf(a, HOUR))), A.adopt);
+    expect(adopt).not.toBeNull();
+    expect(adopt).toMatch(/\sdisabled=""/);
+  });
+
+  test("in words, not yet adopted: both reads are enabled for this order, with no wait started", () => {
+    const a = inWords({ guardianNotice: null });
+    read.current = { data: a, error: null };
+    const order = draftOf(a, HOUR);
+    markup(kit(order));
+    expect(safety.calls.length).toBeGreaterThan(0);
+    for (const call of safety.calls)
+      expect(call).toEqual({ id: order.id, options: { enabled: true, pollUntilMs: null } });
+    for (const call of safety.emailCalls) expect(call).toEqual({ orderId: order.id, enabled: true });
+  });
+
+  test("in words, already adopted: neither read is enabled", () => {
+    const a = inWords();
+    read.current = { data: a, error: null };
+    markup(kit({ ...draftOf(a, HOUR), adoptedAt: 1_796_000_000 } as LegalBodyOrderView));
+    for (const call of safety.calls) expect(call.options.enabled).toBe(false);
+    for (const call of safety.emailCalls) expect(call.enabled).toBe(false);
+  });
+
+  test("in words with ready false: the adopt button is disabled", () => {
+    const a = inWords({ guardianNotice: null });
+    read.current = { data: a, error: null };
+    for (const data of [
+      safetyView({ notice: { address: "missing" } }),
+      safetyView(),
+      safetyView({ notice: { status: "queued" } }),
+      safetyView({ notice: { status: "failed" } }),
+    ]) {
+      safety.current = answered(data);
+      const adopt = buttonAttributes(markup(kit(draftOf(a, HOUR))), A.adopt);
+      expect(adopt).not.toBeNull();
+      expect(adopt).toMatch(/\sdisabled=""/);
+    }
+  });
+
+  test("in words with ready true: the adopt button follows today's conditions, the same as today's agreement's", () => {
+    const today = agreement();
+    read.current = { data: today, error: null };
+    const todays = buttonAttributes(markup(kit(draftOf(today, HOUR))), A.adopt);
+    const a = inWords({ guardianNotice: null });
+    read.current = { data: a, error: null };
+    safety.current = answered(safetyView({ ready: true, notice: { status: "sent", sentAt: 1_796_000_000 } }));
+    expect(buttonAttributes(markup(kit(draftOf(a, HOUR))), A.adopt)).toBe(todays);
+  });
+
+  test("in words on a deployment that does not require the notice: no card, the button as today", () => {
+    const today = agreement();
+    read.current = { data: today, error: null };
+    const todays = buttonAttributes(markup(kit(draftOf(today, HOUR))), A.adopt);
+    const a = inWords({ guardianNotice: null });
+    read.current = { data: a, error: null };
+    safety.current = answered(safetyView({ ready: true, notice: { required: false, status: "skipped" } }));
+    const page = text(kit(draftOf(a, HOUR)));
+    for (const label of cardLabels) expect(page).not.toContain(label);
+    expect(buttonAttributes(markup(kit(draftOf(a, HOUR))), A.adopt)).toBe(todays);
+  });
+
+  test("the card waits for the draft to be read: not in the first markup, whatever the steps say", () => {
+    const a = inWords({ guardianNotice: null });
+    read.current = { data: a, error: null };
+    safety.email = { email: null, recordedAt: null, alsoNotifiedUntil: null, proposed: "made-up@example.test" };
+    for (const data of [safetyView({ notice: { address: "missing" } }), safetyView(), safetyView({ notice: { status: "queued" } })]) {
+      safety.current = answered(data);
+      const html = markup(kit(draftOf(a, HOUR)));
+      expect(html).not.toContain('type="email"');
+      for (const label of cardLabels) expect(text(kit(draftOf(a, HOUR)))).not.toContain(label);
+      expect(html).not.toContain("made-up@example.test");
+    }
+  });
+
+  test("a second version of the Guardian's notice, rendered through the order: its Continue is asked again", () => {
+    for (const version of [GUARDIAN_NOTICE.version, "2026-12-draft-3"]) {
+      const a = inWords({ guardianNotice: { ...GUARDIAN_NOTICE, version, text: `A made-up notice, ${version}.` } });
+      read.current = { data: a, error: null };
+      safety.current = answered(safetyView({ ready: true, notice: { status: "sent", sentAt: 1_796_000_000 } }));
+      const html = markup(kit(draftOf(a, HOUR)));
+      expect(html).toContain(`A made-up notice, ${version}.`);
+      expect(buttonAttributes(html, A.guardianNoticeContinue)).not.toBeNull();
+      expect(buttonAttributes(html, A.adopt)).toBeNull();
+    }
   });
 });

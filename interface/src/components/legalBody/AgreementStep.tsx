@@ -18,8 +18,11 @@ import {
   useAdoptionMessageMutation,
   useCreateLegalBodyOrderMutation,
   useGrantFormQuery,
+  useGrantSafetyQuery,
+  useGuardianEmailQuery,
   useLegalBodyAgreementQuery,
   useLegalBodyOrdersQuery,
+  useRecordGuardianEmailMutation,
 } from "@/lib/api/legalBodyHooks";
 import {
   ApiError,
@@ -42,6 +45,7 @@ import {
   delayLine,
   draftOffer,
   expiryLine,
+  guardianNoticeEcho,
   guardianNoticeOf,
   orderEntry,
   orderGrantRefusal,
@@ -50,10 +54,19 @@ import {
 } from "@/lib/legalBody/agreement";
 import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
 import { grantKey } from "@/lib/legalBody/grantForm";
+import {
+  beforeSignature,
+  noticeDoorOutcome,
+  noticeEmailStep,
+  noticeSentenceOf,
+  type NoticeDoorOutcome,
+} from "@/lib/legalBody/grantSafetyStep";
+import { NOTICE_WAIT_MS, lastReadAtMs, noticeWaiting } from "@/lib/legalBody/polling";
 import { flowNowMs } from "@/lib/legalBody/resume";
 import { GrantOrderPanel, type HeldProblems } from "./GrantFormCard";
 import { GuardianNoticeBox } from "./GuardianNoticeBox";
 import { LegalText } from "./LegalText";
+import { NoticeEmailCard } from "./NoticeEmailCard";
 import type { LegalBodyStepKit } from "./LegalBodyFlow";
 
 const A = LEGAL_BODY_COPY.agreement;
@@ -93,6 +106,13 @@ const NO_REFUSED: readonly string[] = [];
  * stands above the terms and the words stand above the adopt button, each as served. Until such
  * an order is adopted, the Guardian may abandon it to choose the grant again, in two clicks. Each
  * side of the order renders the step's header, since only it knows what it has read.
+ *
+ * For such an order, where the server's steps ask for it, the Guardian's notice is also sent by
+ * email before the signature (`NoticeEmailCard`): an address recorded by a click, the notice asked
+ * for by a click, and a wait the click starts, read on a timer by the steps' query (never a write).
+ * The signature is offered once the notice was sent. A notice that changed under the Guardian is
+ * read again: the agreement is read again, and the checked agreement is keyed by the notice's
+ * version, so its ticks and its Continue are asked again, without an effect.
  */
 export function AgreementStep({
   kit,
@@ -341,6 +361,9 @@ function OrderAgreement({
 }) {
   const agreementQuery = useLegalBodyAgreementQuery(order.id);
   const { data, error } = agreementQuery;
+  // The server's sentence of a notice that changed under the Guardian, until the new notice's
+  // Continue is pressed.
+  const [outdatedSaid, setOutdatedSaid] = useState<string | null>(null);
   // Consistent in itself, and this order's own: anything else is a stop, before a word is shown.
   const problem = data === undefined ? null : agreementProblem(order, data);
   // The Charter's words frame the step only for an agreement that checked and is adopted in
@@ -368,7 +391,14 @@ function OrderAgreement({
     return (
       <>
         {header}
+        {outdatedSaid !== null && (
+          <Callout tone="warn" className="mb-6">
+            {outdatedSaid}
+          </Callout>
+        )}
         <CheckedAgreement
+          // A new notice is a new reading: its Continue, the ticks and the wait start again.
+          key={guardianNoticeOf(data)?.version ?? "none"}
           agreement={data}
           order={order}
           sessionAddress={kit.tenant}
@@ -378,6 +408,12 @@ function OrderAgreement({
             onAbandoned();
             kit.startAnother("new_order");
           }}
+          onNoticeOutdated={(sentence) => {
+            setOutdatedSaid(sentence);
+            // Never stale by itself: read again, so the notice the doors now ask for is shown.
+            void agreementQuery.refetch();
+          }}
+          onNoticeContinued={() => setOutdatedSaid(null)}
         />
       </>
     );
@@ -421,6 +457,8 @@ export function CheckedAgreement({
   canContinue,
   onContinue,
   onAbandoned,
+  onNoticeOutdated,
+  onNoticeContinued,
 }: {
   agreement: LegalBodyAgreement;
   order: LegalBodyOrderView;
@@ -430,6 +468,10 @@ export function CheckedAgreement({
   onContinue: () => void;
   /** This draft was abandoned to choose the grant again: a new order, from the step's start. */
   onAbandoned: () => void;
+  /** A door said the Guardian's notice on screen is not the one it asks for: its sentence. */
+  onNoticeOutdated: (sentence: string) => void;
+  /** The Guardian's notice's Continue was pressed. */
+  onNoticeContinued: () => void;
 }) {
   const [read, setRead] = useState(false);
   const [adopted, setAdopted] = useState(order.adoptedAt != null);
@@ -457,10 +499,95 @@ export function CheckedAgreement({
   const inWords = adoptedInWords(agreement);
   const charterNotice = typeof agreement.notice === "string" ? agreement.notice : null;
 
+  // The notice by email, before the signature: read only for an order adopted in words and not
+  // adopted. `pollUntilMs` is the end of a wait a click started, set in that click only.
+  const asked = inWords && !adoptedNow;
+  const [pollUntilMs, setPollUntilMs] = useState<number | null>(null);
+  const safetyQuery = useGrantSafetyQuery(order.id, { enabled: asked, pollUntilMs });
+  const emailQuery = useGuardianEmailQuery(order.id, asked);
+  const recordEmail = useRecordGuardianEmailMutation(order.id);
+  const [noticeSaid, setNoticeSaid] = useState<NoticeDoorOutcome | null>(null);
+  const [addressSaid, setAddressSaid] = useState<string | null>(null);
+  const [noticeBusy, setNoticeBusy] = useState(false);
+  // Set and cleared inside a click: a second click before the first settles sends nothing.
+  const noticeInFlight = useRef(false);
+  const step = noticeEmailStep({
+    inWords,
+    adopted: adoptedNow,
+    safety: { data: safetyQuery.data, error: safetyQuery.error, pending: safetyQuery.isPending },
+    email: emailQuery.data,
+  });
+  // Judged by the query's own last read, as its poll is: never by a clock read here.
+  const waiting = noticeWaiting(pollUntilMs, lastReadAtMs(safetyQuery));
+  const gate = beforeSignature({ read, noticePending, step });
+
+  /** A refusal at an adoption door, as the notice reads it: a changed notice goes to the step,
+   *  a pending notice starts the wait, a missing address reads the address again. */
+  function noticeRefused(outcome: NoticeDoorOutcome) {
+    if (outcome.kind === "notice_again") {
+      onNoticeOutdated(outcome.sentence);
+      return;
+    }
+    if (outcome.kind === "wait") setPollUntilMs(Date.now() + NOTICE_WAIT_MS);
+    if (outcome.kind === "address") void emailQuery.refetch();
+    setNoticeSaid(outcome);
+  }
+
+  /** The address typed, or the one proposed, recorded: a click each. Answers whether it was. */
+  async function recordAddress(email: string): Promise<boolean> {
+    if (noticeInFlight.current) return false;
+    noticeInFlight.current = true;
+    setNoticeBusy(true);
+    setAddressSaid(null);
+    setNoticeSaid(null);
+    try {
+      // The hook reads the address and this order's steps again as it settles.
+      await recordEmail.mutateAsync(email);
+      return true;
+    } catch (e) {
+      setAddressSaid(noticeSentenceOf(e));
+      return false;
+    } finally {
+      noticeInFlight.current = false;
+      setNoticeBusy(false);
+    }
+  }
+
+  function recordProposed() {
+    if (step.kind === "address" && step.proposed !== null) void recordAddress(step.proposed);
+  }
+
+  /** The notice asked for at the adoption-message door, with the version of the Guardian's notice
+   *  on screen. An answer of 200 is thrown away: the message signed is always one the adopt click
+   *  asked for. The steps are then read again, on every answer. */
+  async function sendNotice() {
+    if (noticeInFlight.current) return;
+    noticeInFlight.current = true;
+    setNoticeBusy(true);
+    setNoticeSaid(null);
+    setAddressSaid(null);
+    try {
+      await adoptionMessage.mutateAsync(guardianNoticeEcho(agreement));
+    } catch (e) {
+      noticeRefused(noticeDoorOutcome(e));
+    } finally {
+      noticeInFlight.current = false;
+      setNoticeBusy(false);
+      void safetyQuery.refetch();
+    }
+  }
+
+  /** The steps read again, and the wait started again. */
+  function checkAgain() {
+    setPollUntilMs(Date.now() + NOTICE_WAIT_MS);
+    void safetyQuery.refetch();
+  }
+
   async function signAdoption() {
-    if (!read || adopting || adoptedNow || noticePending) return;
+    if (!gate.adopt || adopting || adoptedNow || noticePending) return;
     setAdopting(true);
     setAdoptSaid(null);
+    setNoticeSaid(null);
     try {
       const outcome = await adoptWithWallet({
         order,
@@ -481,6 +608,14 @@ export function CheckedAgreement({
         setAdoptSaid({ sentence: A.adoptRefused, problem: outcome.problem });
       else setAdoptSaid({ sentence: A.adoptDeclined, problem: null });
     } catch (e) {
+      // Under the Charter, a refusal of the notice's goes to the card first: a notice pending
+      // (an address changed after the notice went) starts the wait again.
+      const outcome = inWords ? noticeDoorOutcome(e) : null;
+      if (outcome !== null && outcome.kind !== "said") {
+        noticeRefused(outcome);
+        void safetyQuery.refetch();
+        return;
+      }
       setAdoptSaid({
         sentence: e instanceof ApiError ? e.message : "The agreement was not adopted.",
         problem: null,
@@ -532,6 +667,21 @@ export function CheckedAgreement({
         <GuardianNoticeBox notice={notice} heading={A.guardianNoticeHeading} className="mt-6" />
       )}
 
+      {gate.card && (
+        <NoticeEmailCard
+          step={step}
+          said={noticeSaid}
+          addressSaid={addressSaid}
+          waiting={waiting}
+          busy={noticeBusy}
+          onRecord={recordAddress}
+          onUseProposed={recordProposed}
+          onSend={() => void sendNotice()}
+          onCheckAgain={checkAgain}
+          onRetry={() => void safetyQuery.refetch()}
+        />
+      )}
+
       {inWords && (
         <Card className="mt-6 p-6">
           <SectionTitle>{A.inWords.statementHeading}</SectionTitle>
@@ -554,11 +704,18 @@ export function CheckedAgreement({
       )}
       <StepNav>
         {noticePending ? (
-          <Button onClick={() => setNoticeRead(true)}>{A.guardianNoticeContinue}</Button>
+          <Button
+            onClick={() => {
+              setNoticeRead(true);
+              onNoticeContinued();
+            }}
+          >
+            {A.guardianNoticeContinue}
+          </Button>
         ) : (
           <>
             {!adoptedNow && (
-              <Button onClick={() => void signAdoption()} disabled={!read} loading={adopting}>
+              <Button onClick={() => void signAdoption()} disabled={!gate.adopt} loading={adopting}>
                 {A.adopt}
               </Button>
             )}

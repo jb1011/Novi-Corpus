@@ -38,6 +38,22 @@ vi.mock("@/lib/api/legalBodyHooks", () => ({
     },
     isPending: false,
   }),
+  // The notice by email before the signature: not read for an order of today's kind.
+  useGrantSafetyQuery: () => ({
+    data: undefined,
+    error: null,
+    isPending: true,
+    dataUpdatedAt: 0,
+    errorUpdatedAt: 0,
+    refetch: async () => ({}),
+  }),
+  useGuardianEmailQuery: () => ({ data: undefined, error: null, isPending: true, refetch: async () => ({}) }),
+  useRecordGuardianEmailMutation: () => ({
+    mutateAsync: async () => {
+      throw new Error("not in this test");
+    },
+    isPending: false,
+  }),
 }));
 
 import { AgreementStep } from "@/components/legalBody/AgreementStep";
