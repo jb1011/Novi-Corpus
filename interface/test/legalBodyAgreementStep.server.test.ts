@@ -277,9 +277,9 @@ describe("the agreement of the order", () => {
 
     expect(read.id).toBe(order.id);
     expect(page).toContain(A.introAfter);
-    expect(page).toContain('# Operating Agreement of "Example Test Holdings LLC"');
+    expect(page).toContain('Operating Agreement of "Example Test Holdings LLC"');
     expect(page).toContain("Status: draft. This wording is not yet approved for use with a real company.");
-    expect(page).toContain("- (a) the Manager has signed the amendment;");
+    expect(page).toContain("(a) the Manager has signed the amendment;");
     expect(page).toContain(a.manifestHash);
     expect(page).toContain(A.hashNote);
     expect(page).toContain(A.draftWording);
@@ -296,11 +296,20 @@ describe("the agreement of the order", () => {
     expect(continueButton).toContain("disabled");
   });
 
-  test("each paragraph is its own block, its line breaks kept", () => {
+  test("the terms formatted: headings and a list without their marks, every word as served", () => {
     const a = agreement();
     read.current = { data: a, error: null };
     const html = markup(kit(draftOf(a, HOUR)));
-    expect(html).toContain("- (a) the Manager has signed the amendment;\n- (b) it was scheduled on chain.");
+    expect(html).toMatch(/<h3[^>]*>Operating Agreement of &quot;Example Test Holdings LLC&quot;<\/h3>/);
+    expect(html).toMatch(/<h4[^>]*>4\. Amendments<\/h4>/);
+    const items = [...html.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/g)].map((m) =>
+      (m[1] ?? "").replace(/<[^>]*>/g, ""),
+    );
+    expect(items).toEqual(["(a) the Manager has signed the amendment;", "(b) it was scheduled on chain."]);
+    const page = text(kit(draftOf(a, HOUR)));
+    expect(page).not.toContain("# Operating Agreement");
+    expect(page).not.toContain("# 4. Amendments");
+    expect(page).not.toContain("- (a)");
   });
 
   test("an approved wording goes without the draft badge", () => {
@@ -430,7 +439,9 @@ describe("the Guardian's notice before the signature", () => {
     const out = html(a, draftOf(a, HOUR));
     const page = out.replace(/<[^>]*>/g, " ").replace(/&#x27;/g, "'").replace(/\s+/g, " ");
     expect(page).toContain(A.guardianNoticeHeading);
-    expect(page).toContain("# Before you sign: what we hold about you");
+    expect(page).toContain("Before you sign: what we hold about you");
+    expect(page).not.toContain("# Before you sign");
+    expect(out).toMatch(/<h3[^>]*>Before you sign: what we hold about you<\/h3>/);
     expect(page).toContain("This notice is for you in person, as the Guardian.");
     expect(page).toContain("2026-12-draft-2");
     expect(out).toMatch(/overflow-y-auto[^>]*>(?:(?!<\/div>)[\s\S])*Before you sign/);

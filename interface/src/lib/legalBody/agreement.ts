@@ -222,8 +222,9 @@ export function agreementOnScreen(a: LegalBodyAgreement): { wordingVersion: stri
 /**
  * The terms as paragraphs: split on blank lines (a blank line may hold spaces or tabs, and line
  * ends may be CRLF), each paragraph trimmed, none empty. A single line break stays inside its
- * paragraph. The paragraphs are text: nothing is parsed as markup, and the screen renders them as
- * text, never as HTML.
+ * paragraph. The paragraphs are text: this split reads no markup. `legalTextBlocks` reads the few
+ * marks of the served texts from these paragraphs, and the screen renders every string as text,
+ * never as HTML.
  */
 export function termsParagraphs(termsDoc: string): string[] {
   return termsDoc

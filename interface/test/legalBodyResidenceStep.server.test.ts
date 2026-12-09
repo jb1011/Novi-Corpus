@@ -190,7 +190,12 @@ describe("asked and not yet answered", () => {
   test("the notice, the question, its help, the statement and the form's button, every word as served", () => {
     const html = step(asked());
     const page = textOf(html);
-    expect(page).toContain("# Before you sign: what we hold about you");
+    expect(page).toContain("Before you sign: what we hold about you");
+    expect(page).toContain("What becomes public, for good");
+    expect(page).not.toContain("# Before you sign");
+    expect(page).not.toContain("# What becomes public");
+    expect(html).toMatch(/<h3[^>]*>Before you sign: what we hold about you<\/h3>/);
+    expect(html).toMatch(/<h4[^>]*>What becomes public, for good<\/h4>/);
     expect(page).toContain("This notice is for you in person, as the Guardian.");
     expect(page).toContain("The address of your Guardian Wallet.");
     expect(page).toContain(WORDING.question);

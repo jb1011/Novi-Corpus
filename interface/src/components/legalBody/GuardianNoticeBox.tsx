@@ -2,14 +2,14 @@
 
 import { AmberPill, Card, SectionTitle, cx } from "@/components/onboarding/primitives";
 import type { GuardianNotice } from "@/lib/api/types";
-import { termsParagraphs } from "@/lib/legalBody/agreement";
 import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
+import { LegalText } from "./LegalText";
 
 /**
  * The Guardian's notice, as the server served it, in a box of its own that scrolls: before the
  * declaration of where the Guardian lives, and before the adoption's signature. Its text is shown
- * word for word, as text, never parsed as markup; its version beside it, and the draft badge for a
- * wording that is not approved.
+ * word for word and formatted by `LegalText`, never read as HTML; its version beside it, and the
+ * draft badge for a wording that is not approved.
  */
 export function GuardianNoticeBox({
   notice,
@@ -29,13 +29,8 @@ export function GuardianNoticeBox({
           <AmberPill size="sm">{LEGAL_BODY_COPY.agreement.draftWording}</AmberPill>
         )}
       </div>
-      <div className="mt-4 flex max-h-[20rem] flex-col gap-3 overflow-y-auto pr-2">
-        {termsParagraphs(notice.text).map((p, i) => (
-          // The notice of one version never changes: a paragraph's place is its identity.
-          <p key={i} className="whitespace-pre-wrap text-[13px] leading-[1.6] text-ink">
-            {p}
-          </p>
-        ))}
+      <div className="mt-4 max-h-[20rem] overflow-y-auto pr-2">
+        <LegalText text={notice.text} />
       </div>
     </Card>
   );
