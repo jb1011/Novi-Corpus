@@ -342,6 +342,20 @@ describe("the agent's wallet step", () => {
   });
 });
 
+describe("the grant form's two sentences for a click with no answer", () => {
+  const G = LEGAL_BODY_COPY.agreement.grant;
+  test.each([
+    ["previewNoAnswer", G.previewNoAnswer, "No answer came back for the preview. Try again."],
+    [
+      "chooseAgainNoAnswer",
+      G.chooseAgainNoAnswer,
+      "No answer came back, so whether the draft was abandoned is not known yet. Your orders are read again; if nothing changes, try again.",
+    ],
+  ])("%s, word for word", (_key, actual, expected) => {
+    expect(actual).toBe(expected);
+  });
+});
+
 describe("the company's pot", () => {
   const POT = LEGAL_BODY_COPY.pot;
   const section = stringsOf(POT);

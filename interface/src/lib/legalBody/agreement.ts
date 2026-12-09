@@ -420,6 +420,13 @@ export function canChooseAgain(p: { inWords: boolean; adopted: boolean }): boole
   return p.inWords && !p.adopted;
 }
 
+/** What an abandon that did not come back as done says: the API's sentence as served, or, with no
+ *  answer of the API's (the order door's own test, `orderRefusalOutcome`), the step's own. */
+export function chooseAgainRefusalSentence(e: unknown): string {
+  const outcome = orderRefusalOutcome(e);
+  return outcome.kind === "no_answer" ? A.grant.chooseAgainNoAnswer : outcome.sentence;
+}
+
 // ---------------------------------------------------------------------------------------------
 // The hand-offs to the shell
 // ---------------------------------------------------------------------------------------------

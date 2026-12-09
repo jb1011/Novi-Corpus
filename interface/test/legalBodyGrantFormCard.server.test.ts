@@ -413,7 +413,7 @@ describe("the panel's rules for what stands on screen", () => {
     expect(heldProblemsFor(null, "k")).toEqual([]);
   });
 
-  test("previewRefusalOf: the server's sentence, with the fields of grant_not_valid; nothing made up", () => {
+  test("previewRefusalOf: the server's sentence, with the fields of grant_not_valid; no answer says so", () => {
     const details = [{ field: "acts.buy.perAct", problem: "a made-up problem" }];
     expect(
       previewRefusalOf(
@@ -429,7 +429,9 @@ describe("the panel's rules for what stands on screen", () => {
       sentence: "Made-up wait.",
       problems: [],
     });
-    expect(previewRefusalOf(new TypeError("Failed to fetch"))).toBeNull();
+    // No answer of the API's, by the order's own test: the step's sentence, and no problem made up.
+    for (const e of [new TypeError("Failed to fetch"), "lost"])
+      expect(previewRefusalOf(e)).toEqual({ sentence: G.previewNoAnswer, problems: [] });
   });
 });
 

@@ -38,6 +38,7 @@ import {
   agreementProblem,
   agreementReadSentence,
   canChooseAgain,
+  chooseAgainRefusalSentence,
   delayLine,
   draftOffer,
   expiryLine,
@@ -604,9 +605,9 @@ function ChooseAgain({ orderId, onAbandoned }: { orderId: string; onAbandoned: (
     try {
       await abandon.mutateAsync();
     } catch (e) {
-      // The server's sentence, as served. No answer of the API's leaves the draft as it stands
-      // on screen: the orders read again when the click settled show it if it moved.
-      if (e instanceof ApiError) setSaid(e.message);
+      // The server's sentence, as served; with no answer of the API's, the step's own. The draft
+      // stays on screen: the orders read again as the click settled show it if it moved.
+      setSaid(chooseAgainRefusalSentence(e));
       return;
     } finally {
       inFlight.current = false;

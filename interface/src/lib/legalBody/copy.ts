@@ -523,6 +523,12 @@ export const LEGAL_BODY_COPY = {
       chooseAgain: "Abandon this draft and choose again",
       /** The same button after its first click: the second abandons the draft. */
       chooseAgainConfirm: "Abandon it: this cannot be undone",
+      /** The preview's click, with no answer of the API's: nothing was written. */
+      previewNoAnswer: "No answer came back for the preview. Try again.",
+      /** The abandon's click, with no answer of the API's: the orders are read again as it
+       *  settles, so a draft that was abandoned shows as such. */
+      chooseAgainNoAnswer:
+        "No answer came back, so whether the draft was abandoned is not known yet. Your orders are read again; if nothing changes, try again.",
     },
   },
 

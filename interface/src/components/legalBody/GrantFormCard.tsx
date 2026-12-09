@@ -4,8 +4,7 @@ import { useId, useRef, useState, type ReactNode } from "react";
 import { StepNav } from "@/components/onboarding/OnboardingFlow";
 import { Button, Callout, Card, SectionTitle } from "@/components/onboarding/primitives";
 import { useGrantPreviewMutation } from "@/lib/api/legalBodyHooks";
-import { ApiError } from "@/lib/api/types";
-import { orderGrantRefusal } from "@/lib/legalBody/agreement";
+import { orderGrantRefusal, orderRefusalOutcome } from "@/lib/legalBody/agreement";
 import { LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
 import {
   ABOVE_VALUES,
@@ -465,12 +464,17 @@ export function heldProblemsFor(held: HeldProblems | null, key: string): readonl
   return held !== null && held.key === key ? held.problems : [];
 }
 
-/** A refused preview: the server's sentence, with each field of `grant_not_valid`. Null where no
- *  answer of the API's came back: there is no sentence of the server's to show. */
-export function previewRefusalOf(e: unknown): PreviewRefusal | null {
+/** A preview that did not come back as a grant: the server's sentence, with each field of
+ *  `grant_not_valid`; or, with no answer of the API's (the order door's own test,
+ *  `orderRefusalOutcome`), the step's own sentence. */
+export function previewRefusalOf(e: unknown): PreviewRefusal {
   const grant = orderGrantRefusal(e);
   if (grant?.kind === "grant_not_valid") return { sentence: grant.sentence, problems: grant.problems };
-  return e instanceof ApiError ? { sentence: e.message, problems: [] } : null;
+  const outcome = orderRefusalOutcome(e);
+  return {
+    sentence: outcome.kind === "no_answer" ? G.previewNoAnswer : outcome.sentence,
+    problems: [],
+  };
 }
 
 /**

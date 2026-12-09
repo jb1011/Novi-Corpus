@@ -27,6 +27,7 @@ import {
   agreementReadAfterJump,
   agreementReadSentence,
   canChooseAgain,
+  chooseAgainRefusalSentence,
   continueDraftLabel,
   delayLine,
   draftOffer,
@@ -733,6 +734,20 @@ describe("canChooseAgain: an order adopted in words and not yet adopted", () => 
     [false, true, false],
   ])("inWords %s, adopted %s: %s", (inWords, adopted, expected) => {
     expect(canChooseAgain({ inWords, adopted })).toBe(expected);
+  });
+});
+
+describe("chooseAgainRefusalSentence: an abandon that did not come back as done", () => {
+  test("a refusal of the API's: its sentence, as served", () => {
+    const e = new ApiError(409, { code: "order_not_abandonable", message: "A made-up sentence." });
+    expect(chooseAgainRefusalSentence(e)).toBe("A made-up sentence.");
+  });
+
+  test("no answer of the API's, by the order's own test: the step's sentence", () => {
+    for (const e of [new TypeError("Failed to fetch"), "lost", undefined]) {
+      expect(orderRefusalOutcome(e).kind).toBe("no_answer");
+      expect(chooseAgainRefusalSentence(e)).toBe(A.grant.chooseAgainNoAnswer);
+    }
   });
 });
 
