@@ -17,6 +17,7 @@ import {
 import { CHECK_REASON_SENTENCES, LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
 import {
   abandonRefusalSentence,
+  adoptionRuleOf,
   ALREADY_DECLARED,
   CHECK_REASON_SENTENCES as REEXPORTED_REASONS,
   companyScreen,
@@ -27,6 +28,8 @@ import {
   isAlreadyDeclared,
   filingKeyOf,
   ownCompanyWithNumber,
+  signLabelOf,
+  signsOnThisClick,
   statementOnScreen,
   statementSubmitOutcome,
   stopSentence,
@@ -672,6 +675,48 @@ describe("statementOnScreen", () => {
   test("no badge on an approved wording only: a status this build does not know reads as a draft", () => {
     expect(statementOnScreen(answer("approved")).draft).toBe(false);
     expect(statementOnScreen(answer("pending_counsel")).draft).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// The rule the agreement sets on its adoption
+// ---------------------------------------------------------------------------------------------
+
+/** An invented rule, with spaces at its ends and the characters a page escapes. */
+const RULE = '  An invented rule for this test: "quoted words", an apostrophe\'s mark, <brackets> & more.\n';
+
+describe("adoptionRuleOf: the rule as served, or none", () => {
+  test("a text is the rule, untrimmed, character for character", () => {
+    expect(adoptionRuleOf({ adoptionRule: RULE })).toBe(RULE);
+  });
+
+  test("null, a missing key and the empty text are no rule", () => {
+    expect(adoptionRuleOf({ adoptionRule: null })).toBeNull();
+    expect(adoptionRuleOf({})).toBeNull();
+    expect(adoptionRuleOf({ adoptionRule: "" })).toBeNull();
+  });
+
+  test("a value that is not a text is no rule", () => {
+    expect(adoptionRuleOf({ adoptionRule: 7 } as unknown as { adoptionRule: string })).toBeNull();
+  });
+});
+
+describe("signsOnThisClick: the wallet opens only once the rule was on screen", () => {
+  test("no rule served: this click opens the wallet, as today", () => {
+    expect(signsOnThisClick(null, false)).toBe(true);
+    expect(signsOnThisClick(null, true)).toBe(true);
+  });
+
+  test("a rule served: the click that shows it opens nothing, the next one opens the wallet", () => {
+    expect(signsOnThisClick(RULE, false)).toBe(false);
+    expect(signsOnThisClick(RULE, true)).toBe(true);
+  });
+});
+
+describe("signLabelOf: the button once a statement is on screen", () => {
+  test("under a rule it signs the declaration shown; without one it reads as today", () => {
+    expect(signLabelOf(RULE)).toBe(C.signShown);
+    expect(signLabelOf(null)).toBe(C.sign);
   });
 });
 

@@ -51,10 +51,11 @@ vi.mock("wagmi", async (importOriginal) => ({
   useConnection: () => ({ chainId: 5042002 }),
 }));
 
-import { CompanyStep } from "@/components/legalBody/CompanyStep";
+import { CompanyStep, StatementToSign } from "@/components/legalBody/CompanyStep";
 import type { LegalBodyStepKit } from "@/components/legalBody/LegalBodyFlow";
-import type { CompanyView, LegalBodyConfig } from "@/lib/api/types";
+import type { CompanyView, LegalBodyConfig, StatementMessageAnswer } from "@/lib/api/types";
 import { CHECK_REASON_SENTENCES, LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
+import { adoptionRuleOf, signLabelOf, statementOnScreen } from "@/lib/legalBody/declaration";
 import type { LegalBodyDerivation } from "@/lib/legalBody/flow";
 
 const C = LEGAL_BODY_COPY.company;
@@ -166,6 +167,82 @@ describe("the form", () => {
     const page = text(kit("sandbox", FORM));
     expect(page).not.toContain(C.statementHeading);
     expect(page).not.toContain(C.draftWording);
+    // Nor a rule of the adoption, and the button reads as today.
+    expect(page).not.toContain(C.adoptionRuleHeading);
+    expect(page).not.toContain(C.signShown);
+  });
+});
+
+/**
+ * The statement on screen is state a click sets, which a server render cannot reach: the card it
+ * is rendered through is rendered here, with the step's own reading of the served answer.
+ */
+describe("the statement on screen, under the rule its agreement sets on the adoption", () => {
+  const STATEMENT = 'I declare, for "Example Test Holdings LLC", an invented test company, what this test says.';
+  /** An invented rule, with spaces at its ends and the characters a page escapes. */
+  const RULE =
+    '  An invented rule for this test: "quoted words", an apostrophe\'s mark, <brackets> & more.\n';
+
+  /** The served answer, as far as the card reads it. */
+  const served = (adoptionRule?: string | null): StatementMessageAnswer =>
+    ({
+      typedData: { message: { statement: STATEMENT, wordingVersion: "2026-10-draft-1" } },
+      wordingVersion: "2026-10-draft-1",
+      textStatus: "draft",
+      ...(adoptionRule === undefined ? {} : { adoptionRule }),
+    }) as unknown as StatementMessageAnswer;
+
+  const card = (answer: StatementMessageAnswer): string => {
+    const rule = adoptionRuleOf(answer);
+    return renderToString(
+      createElement(StatementToSign, {
+        shown: statementOnScreen(answer),
+        rule,
+        signLabel: signLabelOf(rule),
+        said: null,
+        onContinueWith: null,
+        busy: false,
+        signDisabled: false,
+        onSign: vi.fn(),
+      }),
+    );
+  };
+
+  /** The markup's escapes undone, every space and line break kept. */
+  const unescaped = (html: string) =>
+    html
+      .replace(/&#x27;/g, "'")
+      .replace(/&quot;/g, '"')
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&amp;/g, "&");
+  const labels = (html: string) =>
+    [...html.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((m) =>
+      m[1].replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim(),
+    );
+
+  test("with a rule: the rule as served, character for character, under its heading and above the statement; the button signs the declaration shown", () => {
+    const html = card(served(RULE));
+    const out = unescaped(html);
+    const heading = out.indexOf(C.adoptionRuleHeading);
+    const rule = out.indexOf(RULE);
+    const statement = out.indexOf(STATEMENT);
+    expect(rule).toBeGreaterThan(-1);
+    expect(heading).toBeGreaterThan(-1);
+    expect(heading).toBeLessThan(rule);
+    expect(rule).toBeLessThan(statement);
+    expect(labels(html)).toEqual([C.signShown]);
+  });
+
+  test("without one, served null or not served: neither the heading nor that label; the statement and today's button", () => {
+    for (const answer of [served(null), served(undefined), served("")]) {
+      const html = card(answer);
+      const out = unescaped(html);
+      expect(out).toContain(STATEMENT);
+      expect(out).not.toContain(C.adoptionRuleHeading);
+      expect(out).not.toContain(C.signShown);
+      expect(labels(html)).toEqual([C.sign]);
+    }
   });
 });
 

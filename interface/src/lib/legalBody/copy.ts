@@ -388,6 +388,10 @@ export const LEGAL_BODY_COPY = {
     wordingVersion: "wording {version}",
     renewed:
       "The statement was issued too long ago to be accepted, so a new one was asked for. Read it and sign again.",
+    /** Where the agreement served sets a rule on its adoption: the heading above that rule, shown
+     *  as served, and the button once the statement and the rule are on screen. */
+    adoptionRuleHeading: "Before you sign",
+    signShown: "Sign the declaration shown",
     declined: "Your wallet did not sign, so nothing was sent.",
     declinedOtherNetwork:
       "Your wallet did not sign, so nothing was sent. It is on another network than {network}, and a wallet may refuse to sign this statement until it is switched there.",

@@ -308,6 +308,28 @@ export function statementOnScreen(served: StatementMessageAnswer): {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The rule the agreement sets on its adoption
+// ---------------------------------------------------------------------------------------------
+
+/** The rule the served agreement sets on who can adopt it, as served, or null where it sets none. */
+export function adoptionRuleOf(served: Pick<StatementMessageAnswer, "adoptionRule">): string | null {
+  const rule: unknown = served.adoptionRule;
+  return typeof rule === "string" && rule !== "" ? rule : null;
+}
+
+/** Whether this click opens the wallet: always where no rule is served; where one is, only once
+ *  the statement and its rule were on screen before the click. */
+export function signsOnThisClick(rule: string | null, alreadyOnScreen: boolean): boolean {
+  return rule === null || alreadyOnScreen;
+}
+
+/** The sign button's label: under a rule on screen it signs the declaration shown; otherwise it
+ *  reads as it always has. */
+export function signLabelOf(rule: string | null): string {
+  return rule === null ? C.sign : C.signShown;
+}
+
+// ---------------------------------------------------------------------------------------------
 // A number one of the tenant's own companies already declared
 // ---------------------------------------------------------------------------------------------
 

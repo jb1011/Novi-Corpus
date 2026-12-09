@@ -99,6 +99,16 @@ describe("statementSignGate", () => {
     expect(Object.keys(gate.typedData.types)).toEqual(["StatementOfAuthority"]);
   });
 
+  test("an answer that carries the adoption's rule, or null for it, passes as one without it", () => {
+    for (const adoptionRule of ["An invented rule for this test.", null]) {
+      const answer = served(({ served: out }) => (out.adoptionRule = adoptionRule));
+      expect(statementSignGate(answer, ctx)).toEqual({
+        ok: true,
+        typedData: toWagmiStatementTypedData(answer.typedData),
+      });
+    }
+  });
+
   test("a statement the check refuses comes out as the refusal, with no typed data", () => {
     const gate = statementSignGate(served(({ domain }) => (domain.verifyingContract = ANOTHER_FACTORY)), ctx);
     expect(gate).toEqual({ ok: false, problem: "domain_factory" });
