@@ -13,9 +13,6 @@ import { keccak256, stringToBytes, type Hex } from "viem";
 import {
   ApiError,
   type Address,
-  type AdoptionMessageResult,
-  type AdoptionResult,
-  type AdoptionTypedDataWire,
   type GuardianNotice,
   type GuardianNoticeEcho,
   type LegalBodyAgreement,
@@ -410,24 +407,4 @@ export function guardianNoticeEcho(
 ): GuardianNoticeEcho | undefined {
   const notice = guardianNoticeOf(a);
   return notice === null ? undefined : { guardianNoticeVersion: notice.version };
-}
-
-/**
- * The adoption, in order: the message to sign (sent the notice's version, where the answer
- * carried one), the wallet moved to the message's chain, the signature, then the signed adoption
- * (sent the same version). A step that throws stops it there: nothing is signed after a refused
- * message. The four steps are the caller's, so the order and what each is sent are tested here.
- */
-export async function adoptWithWallet(p: {
-  agreement: Pick<LegalBodyAgreement, "guardianNotice">;
-  message: (echo: GuardianNoticeEcho | undefined) => Promise<AdoptionMessageResult>;
-  switchChain: (chainId: number) => Promise<unknown>;
-  sign: (typedData: AdoptionTypedDataWire) => Promise<Hex>;
-  adopt: (body: { issuedAt: string; signature: Hex; guardianNoticeVersion?: string }) => Promise<AdoptionResult>;
-}): Promise<AdoptionResult> {
-  const echo = guardianNoticeEcho(p.agreement);
-  const message = await p.message(echo);
-  await p.switchChain(message.typedData.domain.chainId);
-  const signature = await p.sign(message.typedData);
-  return p.adopt({ issuedAt: message.issuedAt, signature, ...echo });
 }

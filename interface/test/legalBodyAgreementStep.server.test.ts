@@ -7,6 +7,11 @@
  * exists, its frozen agreement is shown only if it checks against its hash: the terms as text,
  * the hash with what it is for, the draft badge, the delay and the expiry, and a Continue that
  * the checkbox gates. An agreement that does not check is a stop.
+ *
+ * The words that frame the step follow the agreement's answer. Where it serves no words of
+ * adoption, every label is today's, before and after the order. Where it serves them, the step is
+ * titled for the Charter once the agreement has checked, the Charter's notice and the words of
+ * adoption stand as served, and today's sentence about the agreement filed at formation is gone.
  */
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
@@ -184,6 +189,53 @@ function agreement(termsDoc = TERMS, over: Partial<LegalBodyAgreement> = {}): Le
 /** A draft whose frozen hash is the served agreement's: the agreement is this order's own. */
 const draftOf = (a: LegalBodyAgreement, ageMs: number): LegalBodyOrderView =>
   draft(ageMs, { agreement: { hash: a.manifestHash, version: 1 } });
+
+/**
+ * An agreement adopted in words, as the server serves a Charter: its terms open with the
+ * Charter's notice line, and its answer carries that line, the words of adoption and the
+ * Guardian's notice. Every word here is made up for this test; the marks that need escaping and
+ * the double space are there to show that nothing is changed on the way to the screen.
+ */
+const CHARTER_NOTICE = 'Notice: a made-up line for this test, with "quotes", an apostrophe\'s mark & <angle> brackets.';
+const WORDS =
+  'I adopt the made-up "Charter" & its Schedule A, as the company\'s <own> words.  Two spaces stay.\nA second line stays too.';
+const CHARTER_TERMS = [
+  '# Legal Body Charter of "Example Test Holdings DAO LLC"',
+  "",
+  CHARTER_NOTICE,
+  "",
+  "## 1. A made-up section",
+  "",
+  "Made-up terms.",
+  "",
+].join("\n");
+const GUARDIAN_NOTICE = {
+  id: "guardian-privacy-notice",
+  version: "2026-12-draft-2",
+  status: "draft" as const,
+  text: "A made-up notice for the Guardian.",
+};
+const inWords = (over: Partial<LegalBodyAgreement> = {}): LegalBodyAgreement =>
+  agreement(CHARTER_TERMS, {
+    textId: "legal-body-charter",
+    textVersion: "2026-11-draft-6",
+    notice: CHARTER_NOTICE,
+    adoptionStatement: WORDS,
+    guardianNotice: GUARDIAN_NOTICE,
+    ...over,
+  });
+
+/** A text as React writes it into the markup. */
+const escaped = (s: string): string =>
+  s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#x27;");
+
+/** How many times `part` stands in `whole`. */
+const count = (whole: string, part: string): number => whole.split(part).length - 1;
 
 const AGREEMENT: LegalBodyDerivation = { phase: "agreement" };
 
@@ -378,6 +430,101 @@ describe("the agreement of the order", () => {
   });
 });
 
+describe("the words that frame the step, where the agreement serves no words of adoption", () => {
+  const W = A.inWords;
+  const charterLabels = [W.titleAfter, W.introAfter, W.termsHeading, W.statementHeading, W.adoptSentence];
+
+  test("before the order: today's title once, with today's intro", () => {
+    const page = text(kit(null));
+    expect(count(page, A.title)).toBe(1);
+    expect(page).toContain(A.introBefore);
+    expect(page).not.toContain(A.introAfter);
+  });
+
+  test("after the order: today's title once, today's intro, heading and sentence, and none of the Charter's", () => {
+    const a = agreement();
+    read.current = { data: a, error: null };
+    const page = text(kit(draftOf(a, HOUR)));
+    expect(count(page, A.title)).toBe(1);
+    expect(page).toContain(A.introAfter);
+    expect(page).not.toContain(A.introBefore);
+    expect(page).toContain(A.termsHeading);
+    expect(page).toContain(A.adoptSentence);
+    for (const label of charterLabels) expect(page).not.toContain(label);
+  });
+
+  test("while the agreement is read, after a failed read, and for one that does not check: today's title and intro", () => {
+    const states: { data: unknown; error: unknown }[] = [
+      { data: undefined, error: null },
+      { data: undefined, error: new ApiError(503, { code: "agreement_unreadable", message: "Not now." }) },
+      { data: { ...inWords(), termsDoc: `${CHARTER_TERMS}!` }, error: null },
+    ];
+    for (const state of states) {
+      read.current = state;
+      const page = text(kit(draftOf(inWords(), HOUR)));
+      expect(count(page, A.title)).toBe(1);
+      expect(page).toContain(A.introAfter);
+      expect(page).not.toContain(W.titleAfter);
+      expect(page).not.toContain(W.introAfter);
+    }
+  });
+});
+
+describe("an agreement adopted in words", () => {
+  const W = A.inWords;
+
+  test("the Charter's title, intro, heading and sentence; today's are gone", () => {
+    const a = inWords();
+    read.current = { data: a, error: null };
+    const page = text(kit(draftOf(a, HOUR)));
+    for (const label of [W.titleAfter, W.introAfter, W.termsHeading, W.statementHeading, W.adoptSentence])
+      expect(page).toContain(label);
+    expect(page).not.toContain(A.title);
+    expect(page).not.toContain(A.introAfter);
+    expect(page).not.toContain(A.termsHeading);
+    expect(page).not.toContain(A.adoptSentence);
+  });
+
+  test("the words of adoption and the Charter's notice stand character for character", () => {
+    const a = inWords();
+    read.current = { data: a, error: null };
+    const html = markup(kit(draftOf(a, HOUR)));
+    // The whole text of one element, with nothing trimmed, joined or formatted.
+    expect(html).toContain(`>${escaped(WORDS)}<`);
+    expect(html).toMatch(/whitespace-pre-wrap[^>]*>I adopt the made-up/);
+    expect(html).toContain(`>${escaped(CHARTER_NOTICE)}<`);
+  });
+
+  test("the Charter's notice stands above the terms, and the words above the place of the adopt button", () => {
+    const a = inWords();
+    read.current = { data: a, error: null };
+    const html = markup(kit(draftOf(a, HOUR)));
+    const notice = html.indexOf(escaped(CHARTER_NOTICE));
+    const heading = html.indexOf(escaped(W.termsHeading));
+    const words = html.indexOf(escaped(WORDS));
+    const guardianNotice = html.indexOf(GUARDIAN_NOTICE.text);
+    const firstButton = html.indexOf("<button");
+    expect(notice).toBeGreaterThan(-1);
+    expect(notice).toBeLessThan(heading);
+    // The Guardian's notice is still to be read: the words already stand, after it and before
+    // its Continue.
+    expect(guardianNotice).toBeGreaterThan(-1);
+    expect(words).toBeGreaterThan(guardianNotice);
+    expect(words).toBeLessThan(firstButton);
+  });
+
+  test("with no Guardian's notice, the adopt button is offered under the words", () => {
+    const a = inWords({ guardianNotice: null });
+    read.current = { data: a, error: null };
+    const html = markup(kit(draftOf(a, HOUR)));
+    const adopt = buttonAttributes(html, A.adopt);
+    expect(adopt).not.toBeNull();
+    const words = html.indexOf(escaped(WORDS));
+    expect(words).toBeGreaterThan(-1);
+    expect(words).toBeLessThan(html.indexOf(`>${A.adopt}<`));
+  });
+});
+
 describe("rendering writes nothing", () => {
   test("no order is placed, nothing is read again, and no effect is registered, in any state", () => {
     calls.requests = 0;
@@ -388,6 +535,10 @@ describe("rendering writes nothing", () => {
     text(kit(draftOf(agreement(), HOUR)));
     read.current = { data: { ...agreement(), manifestHash: utf8Hash("other") }, error: null };
     text(kit(draft(HOUR)));
+    for (const a of [inWords(), inWords({ guardianNotice: null })]) {
+      read.current = { data: a, error: null };
+      text(kit(draftOf(a, HOUR)));
+    }
     expect(calls.requests).toBe(0);
     expect(calls.effects).toBe(0);
   });
@@ -400,6 +551,7 @@ describe("Continue, when the thread does not name the order yet", () => {
       createElement(CheckedAgreement, {
         agreement: a,
         order: draftOf(a, HOUR),
+        sessionAddress: GUARDIAN,
         canContinue,
         onContinue: vi.fn(),
       }),
@@ -427,7 +579,13 @@ describe("the Guardian's notice before the signature", () => {
 
   const html = (a: LegalBodyAgreement, order: LegalBodyOrderView) =>
     renderToString(
-      createElement(CheckedAgreement, { agreement: a, order, canContinue: true, onContinue: vi.fn() }),
+      createElement(CheckedAgreement, {
+        agreement: a,
+        order,
+        sessionAddress: GUARDIAN,
+        canContinue: true,
+        onContinue: vi.fn(),
+      }),
     );
   const labels = (out: string) =>
     [...out.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((m) =>

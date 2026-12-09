@@ -32,7 +32,7 @@ import type {
   GuardianResidenceView,
   ResidenceWording,
 } from "../../src/identity/residenceDoors";
-import { ADOPTION_FIELDS } from "../../src/legalBody/adoption";
+import { ADOPTION_FIELDS, CHARTER_ADOPTION_FIELDS } from "../../src/legalBody/adoption";
 import type { VerificationState } from "../../src/legalBody/attestation";
 import type { BindingView } from "../../src/legalBody/binding";
 import type { FilingStatus } from "../../src/legalBody/filings";
@@ -533,6 +533,13 @@ test("the interface's adoption fields are this backend's, by name and type, in o
   // The six fields of the adoption a text without words is adopted with.
   expect(interfaceFields("ADOPTION_FIELDS")).toEqual(
     ADOPTION_FIELDS.map(({ name, type }) => ({ name, type })),
+  );
+});
+
+test("the interface's Charter adoption fields are this backend's, by name and type, in order", () => {
+  // The seven fields of the adoption in words: the words first, then the six above.
+  expect(interfaceFields("CHARTER_ADOPTION_FIELDS")).toEqual(
+    CHARTER_ADOPTION_FIELDS.map(({ name, type }) => ({ name, type })),
   );
 });
 

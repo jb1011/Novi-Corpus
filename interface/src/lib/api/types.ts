@@ -1661,23 +1661,55 @@ export const ADOPTION_FIELDS = [
   { name: "issuedAt", type: "uint256" },
 ] as const;
 
-/** The adoption typed data as served. `issuedAt` is a decimal string. */
-export type AdoptionTypedDataWire = {
-  domain: { name: string; version: string; chainId: number; verifyingContract: Address };
-  types: {
-    EIP712Domain: typeof EIP712_DOMAIN_FIELDS;
-    OperatingAgreementAdoption: typeof ADOPTION_FIELDS;
-  };
-  primaryType: "OperatingAgreementAdoption";
-  message: {
-    orderId: string;
-    manifestHash: Hex;
-    textId: string;
-    textVersion: string;
-    guardian: Address;
-    issuedAt: string;
-  };
-};
+/** The adoption in words: `statement`, then the six fields of `ADOPTION_FIELDS`, in this order. */
+export const CHARTER_ADOPTION_FIELDS = [
+  { name: "statement", type: "string" },
+  { name: "orderId", type: "string" },
+  { name: "manifestHash", type: "bytes32" },
+  { name: "textId", type: "string" },
+  { name: "textVersion", type: "string" },
+  { name: "guardian", type: "address" },
+  { name: "issuedAt", type: "uint256" },
+] as const;
+
+/** The adoption typed data as served, in one of its two forms under one domain, told apart by
+ *  `primaryType`: `OperatingAgreementAdoption`, the six fields alone, or
+ *  `LegalBodyCharterAdoption`, the words of adoption first and then the same six. `issuedAt` is a
+ *  decimal string. */
+export type AdoptionTypedDataWire =
+  | {
+      domain: { name: string; version: string; chainId: number; verifyingContract: Address };
+      types: {
+        EIP712Domain: typeof EIP712_DOMAIN_FIELDS;
+        OperatingAgreementAdoption: typeof ADOPTION_FIELDS;
+      };
+      primaryType: "OperatingAgreementAdoption";
+      message: {
+        orderId: string;
+        manifestHash: Hex;
+        textId: string;
+        textVersion: string;
+        guardian: Address;
+        issuedAt: string;
+      };
+    }
+  | {
+      domain: { name: string; version: string; chainId: number; verifyingContract: Address };
+      types: {
+        EIP712Domain: typeof EIP712_DOMAIN_FIELDS;
+        LegalBodyCharterAdoption: typeof CHARTER_ADOPTION_FIELDS;
+      };
+      primaryType: "LegalBodyCharterAdoption";
+      message: {
+        statement: string;
+        orderId: string;
+        manifestHash: Hex;
+        textId: string;
+        textVersion: string;
+        guardian: Address;
+        issuedAt: string;
+      };
+    };
 
 /** `POST /legal-body-orders/:id/adoption-message`. */
 export type AdoptionMessageResult = {

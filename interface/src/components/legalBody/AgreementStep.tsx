@@ -19,9 +19,18 @@ import {
   useLegalBodyAgreementQuery,
   useLegalBodyOrdersQuery,
 } from "@/lib/api/legalBodyHooks";
-import { ApiError, type LegalBodyAgreement, type LegalBodyOrderView } from "@/lib/api/types";
 import {
+  ApiError,
+  type Address,
+  type LegalBodyAgreement,
+  type LegalBodyOrderView,
+} from "@/lib/api/types";
+import {
+  CHARTER_ADOPTION_TYPE,
   adoptWithWallet,
+  adoptedInWords,
+} from "@/lib/legalBody/adoptionGate";
+import {
   agreementFacts,
   agreementOnScreen,
   agreementProblem,
@@ -34,7 +43,6 @@ import {
   placedOrder,
 } from "@/lib/legalBody/agreement";
 import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
-import { toWagmiAdoptionTypedData } from "@/lib/legalBody/typedData";
 import { flowNowMs } from "@/lib/legalBody/resume";
 import { GuardianNoticeBox } from "./GuardianNoticeBox";
 import { LegalText } from "./LegalText";
@@ -66,6 +74,13 @@ const NO_REFUSED: readonly string[] = [];
  * before the signature, in a box that scrolls, with its own Continue: the signature is offered
  * once that is pressed, and both adoption doors are sent the version the answer carried
  * (`adoptWithWallet`). An order already adopted shows no notice.
+ *
+ * The adoption is signed in the form the server served, and only after the gate checked it
+ * against this order, this agreement and the wallet in session (`adoptWithWallet`): the wallet is
+ * asked to change network and to sign only for an open gate. Where the agreement's answer serves
+ * words of adoption (`adoptedInWords`), the step is framed for the Charter, the Charter's notice
+ * stands above the terms and the words stand above the adopt button, each as served. Each side of
+ * the order renders the step's header, since only it knows what it has read.
  */
 export function AgreementStep({
   kit,
@@ -90,11 +105,6 @@ export function AgreementStep({
 
   return (
     <div>
-      <StepHeader
-        eyebrow={LEGAL_BODY_COPY.rail.labels.agreement}
-        title={A.title}
-        intro={order ? A.introAfter : A.introBefore}
-      />
       {order ? (
         <OrderAgreement
           key={order.id}
@@ -113,6 +123,11 @@ export function AgreementStep({
       )}
     </div>
   );
+}
+
+/** The step's header, rendered by each side of the order with the words it has read. */
+function AgreementHeader({ title, intro }: { title: string; intro: string }) {
+  return <StepHeader eyebrow={LEGAL_BODY_COPY.rail.labels.agreement} title={title} intro={intro} />;
 }
 
 /* ── Before the order ─────────────────────────────────────────────────────────────────────── */
@@ -194,6 +209,7 @@ function PlaceOrder({
 
   return (
     <>
+      <AgreementHeader title={A.title} intro={A.introBefore} />
       {offer && (
         <Card className="p-6">
           <p className="text-[13.5px] leading-[1.6] text-muted">{A.draftOffered}</p>
@@ -235,31 +251,48 @@ function OrderAgreement({
 }) {
   const agreementQuery = useLegalBodyAgreementQuery(order.id);
   const { data, error } = agreementQuery;
+  // Consistent in itself, and this order's own: anything else is a stop, before a word is shown.
+  const problem = data === undefined ? null : agreementProblem(order, data);
+  // The Charter's words frame the step only for an agreement that checked and is adopted in
+  // words; today's frame it in every other state, the read in flight included.
+  const inWords = data !== undefined && problem === null && adoptedInWords(data);
+  const header = (
+    <AgreementHeader
+      title={inWords ? A.inWords.titleAfter : A.title}
+      intro={inWords ? A.inWords.introAfter : A.introAfter}
+    />
+  );
 
   if (data !== undefined) {
-    // Consistent in itself, and this order's own: anything else is a stop, before a word is shown.
-    const problem = agreementProblem(order, data);
     if (problem !== null) {
       return (
-        <Callout tone="warn">
-          {A.unverifiable}{" "}
-          <span className="font-mono text-[11px] text-muted-2">({problem})</span>
-        </Callout>
+        <>
+          {header}
+          <Callout tone="warn">
+            {A.unverifiable}{" "}
+            <span className="font-mono text-[11px] text-muted-2">({problem})</span>
+          </Callout>
+        </>
       );
     }
     return (
-      <CheckedAgreement
-        agreement={data}
-        order={order}
-        canContinue={canContinue}
-        onContinue={() => onRead(order.id)}
-      />
+      <>
+        {header}
+        <CheckedAgreement
+          agreement={data}
+          order={order}
+          sessionAddress={kit.tenant}
+          canContinue={canContinue}
+          onContinue={() => onRead(order.id)}
+        />
+      </>
     );
   }
 
   if (error) {
     return (
       <>
+        {header}
         <Callout tone="warn">{agreementReadSentence(error)}</Callout>
         <StepNav>
           <Button
@@ -276,9 +309,12 @@ function OrderAgreement({
   }
 
   return (
-    <div className="flex items-center gap-2 py-8 text-[13px] text-muted">
-      <Spinner className="h-3.5 w-3.5" /> {A.reading}
-    </div>
+    <>
+      {header}
+      <div className="flex items-center gap-2 py-8 text-[13px] text-muted">
+        <Spinner className="h-3.5 w-3.5" /> {A.reading}
+      </div>
+    </>
   );
 }
 
@@ -287,18 +323,25 @@ function OrderAgreement({
 export function CheckedAgreement({
   agreement,
   order,
+  sessionAddress,
   canContinue,
   onContinue,
 }: {
   agreement: LegalBodyAgreement;
   order: LegalBodyOrderView;
+  /** The wallet in session, which the gate holds the adoption's Guardian to. */
+  sessionAddress: Address;
   canContinue: boolean;
   onContinue: () => void;
 }) {
   const [read, setRead] = useState(false);
   const [adopted, setAdopted] = useState(order.adoptedAt != null);
   const [adopting, setAdopting] = useState(false);
-  const [adoptError, setAdoptError] = useState<string | null>(null);
+  // What the last adopt click came to, when it did not adopt: a sentence, and the gate's problem
+  // after it where the gate refused.
+  const [adoptSaid, setAdoptSaid] = useState<{ sentence: string; problem: string | null } | null>(
+    null,
+  );
   const [nowMs] = useState(() => Date.now());
   const adoptionMessage = useAdoptionMessageMutation(order.id);
   const adopt = useAdoptOrderMutation(order.id);
@@ -313,22 +356,38 @@ export function CheckedAgreement({
   const [noticeRead, setNoticeRead] = useState(false);
   const notice = adoptedNow ? null : guardianNoticeOf(agreement);
   const noticePending = notice !== null && !noticeRead;
+  // Served words of adoption: the Charter's labels, and the words above the adopt button.
+  const inWords = adoptedInWords(agreement);
+  const charterNotice = typeof agreement.notice === "string" ? agreement.notice : null;
 
   async function signAdoption() {
     if (!read || adopting || adoptedNow || noticePending) return;
     setAdopting(true);
-    setAdoptError(null);
+    setAdoptSaid(null);
     try {
-      await adoptWithWallet({
+      const outcome = await adoptWithWallet({
+        order,
         agreement,
+        sessionAddress,
         message: (echo) => adoptionMessage.mutateAsync(echo),
         switchChain: (chainId) => switchChainAsync({ chainId }),
-        sign: (typedData) => signTypedDataAsync(toWagmiAdoptionTypedData(typedData)),
+        // Both branches are the same call, written twice so wagmi infers each form's own types
+        // from the narrowed argument.
+        sign: (typedData) =>
+          typedData.primaryType === CHARTER_ADOPTION_TYPE
+            ? signTypedDataAsync(typedData)
+            : signTypedDataAsync(typedData),
         adopt: (body) => adopt.mutateAsync(body),
       });
-      setAdopted(true);
+      if (outcome.kind === "adopted") setAdopted(true);
+      else if (outcome.kind === "refused")
+        setAdoptSaid({ sentence: A.adoptRefused, problem: outcome.problem });
+      else setAdoptSaid({ sentence: A.adoptDeclined, problem: null });
     } catch (e) {
-      setAdoptError(e instanceof ApiError ? e.message : "The agreement was not adopted.");
+      setAdoptSaid({
+        sentence: e instanceof ApiError ? e.message : "The agreement was not adopted.",
+        problem: null,
+      });
     } finally {
       setAdopting(false);
     }
@@ -336,9 +395,14 @@ export function CheckedAgreement({
 
   return (
     <>
+      {charterNotice !== null && (
+        <Callout tone="info" className="mb-6">
+          {charterNotice}
+        </Callout>
+      )}
       <Card className="p-6">
         <div className="flex flex-wrap items-center gap-3">
-          <SectionTitle>{A.termsHeading}</SectionTitle>
+          <SectionTitle>{inWords ? A.inWords.termsHeading : A.termsHeading}</SectionTitle>
           <span className="font-mono text-[11px] text-muted-2">{shown.wordingVersion}</span>
           {shown.draft && <AmberPill size="sm">{A.draftWording}</AmberPill>}
         </div>
@@ -371,9 +435,24 @@ export function CheckedAgreement({
         <GuardianNoticeBox notice={notice} heading={A.guardianNoticeHeading} className="mt-6" />
       )}
 
-      {adoptError && (
+      {inWords && (
+        <Card className="mt-6 p-6">
+          <SectionTitle>{A.inWords.statementHeading}</SectionTitle>
+          <p className="mt-3 whitespace-pre-wrap text-[13.5px] leading-[1.6] text-ink">
+            {agreement.adoptionStatement}
+          </p>
+        </Card>
+      )}
+
+      {adoptSaid && (
         <Callout tone="warn" className="mt-6">
-          {adoptError}
+          {adoptSaid.sentence}
+          {adoptSaid.problem !== null && (
+            <>
+              {" "}
+              <span className="font-mono text-[11px] text-muted-2">({adoptSaid.problem})</span>
+            </>
+          )}
         </Callout>
       )}
       <StepNav>
@@ -392,7 +471,9 @@ export function CheckedAgreement({
           </>
         )}
       </StepNav>
-      <p className="mt-3 text-right text-[12px] text-muted-2">{A.adoptSentence}</p>
+      <p className="mt-3 text-right text-[12px] text-muted-2">
+        {inWords ? A.inWords.adoptSentence : A.adoptSentence}
+      </p>
       {!canContinue && <p className="mt-3 text-right text-[12px] text-muted-2">{A.cannotContinue}</p>}
     </>
   );

@@ -474,6 +474,25 @@ export const LEGAL_BODY_COPY = {
       second: "1 second",
       seconds: "{n} seconds",
     },
+    /** The gate refused the served adoption message, so the wallet was not opened. The refusal's
+     *  code follows in small type. */
+    adoptRefused:
+      "The adoption message could not be checked against this order, so your wallet was not asked to sign it.",
+    /** The wallet did not change network, or did not sign: nothing was sent. */
+    adoptDeclined: "The wallet did not sign. Nothing was sent.",
+    /** Where the agreement's answer serves words of adoption. Today's labels above stay where it
+     *  serves none. */
+    inWords: {
+      titleAfter: "Read the Legal Body Charter",
+      introAfter:
+        "This is the Legal Body Charter of your order, with your choices in its Schedule A, frozen when the order was placed. Read it, then sign to adopt it.",
+      termsHeading: "The Legal Body Charter",
+      /** Above the words of adoption, which are the server's, shown as served. */
+      statementHeading: "The words you sign",
+      /** Under the adopt button, in place of `adoptSentence`. */
+      adoptSentence:
+        "Your wallet will show these words and this order's details. Signing sends nothing from your wallet.",
+    },
   },
 
   identity: {
