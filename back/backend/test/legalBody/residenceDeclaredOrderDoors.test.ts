@@ -11,7 +11,8 @@
  * Everything that exists stays when the Guardian moves out of the beta's scope: a Guardian with a
  * company, an order and a legal body who then declares another country is refused a new order,
  * while the narrowing and the revocation of the legal body's grant, the adoption of the open order
- * and its link go on.
+ * and its link go on. An operator's exception lets the account through at the three for its exact
+ * place, and its withdrawal acts as a move out does.
  *
  * The database is real (in memory); the chain is a fake one where a link needs it. Every name,
  * company and filing number is an invention, the PII key a constant test key, every key one of
@@ -78,6 +79,7 @@ import {
   type DeclaredPlace,
   decideResidence,
   declareResidence,
+  recordException,
   unreadResidences,
 } from "../helpers/residenceFixtures";
 import { clearScreening } from "../helpers/screeningFixtures";
@@ -421,6 +423,29 @@ describe("the declared door's two entries and the order door on production, on t
   });
 });
 
+// ── an operator's exception ──────────────────────────────────────────────────────────────────
+
+describe("an operator's exception for a named account, on production, on the Charter pair", () => {
+  test("declared ESP: 403 residence_not_served at the three; let through for ESP, the three go on to the next check, the drafts' 503; nothing written", async () => {
+    verified();
+    const companyId = company();
+    declare(ESP);
+    expect(await atTheThreeEntries(declaredDoors(), orderDoors(), companyId)).toEqual({
+      statement: NOT_SERVED,
+      create: NOT_SERVED,
+      order: NOT_SERVED,
+    });
+
+    recordException(residences, guardian.address, ESP);
+    expect(await atTheThreeEntries(declaredDoors(), orderDoors(), companyId)).toEqual({
+      statement: DRAFT,
+      create: DRAFT,
+      order: DRAFT,
+    });
+    nothingWritten(1);
+  });
+});
+
 // ── where nothing is asked ───────────────────────────────────────────────────────────────────
 
 describe("where the door asks nothing, the record of declarations is never read", () => {
@@ -625,6 +650,73 @@ describe("a Guardian with a company, an order and a legal body who then declares
 
     // And the declaration stands as written: nothing above wrote a row of it.
     expect(residences.declarations(guardian.address).map((d) => d.country)).toEqual(["USA", "ESP"]);
+  });
+
+  test("let through for ESP by an operator's exception, then withdrawn: a new order is refused, and the narrowing, the adoption of the open order and its link still pass", async () => {
+    const app = makeApp();
+    // A test deployment with the switch: the declaration and the exception are its environment's.
+    declare(ESP, "sandbox");
+    recordException(residences, guardian.address, ESP, "granted", { environment: "sandbox" });
+    // The order placed under the exception, and a legal body created on the Charter with grant A.
+    const placed = await post(app, ORDERS, orderOn(company()));
+    expect(placed.status, JSON.stringify(placed.body)).toBe(201);
+    const open = placed.body.id as string;
+    const body = potBody(s, { tenant: guardian.address, grant: structuredClone(A), nowMs });
+    const another = company();
+
+    recordException(residences, guardian.address, ESP, "withdrawn", { environment: "sandbox" });
+    const before = countRows("legal_bodies");
+    const refused = await post(app, ORDERS, orderOn(another));
+    expect(refused.status).toBe(403);
+    expect(refused.body).toEqual({
+      error: { code: "residence_not_served", message: LEGAL_BODY_SENTENCES.residence_not_served },
+    });
+    expect(countRows("legal_bodies")).toBe(before);
+
+    // The narrowing of the legal body's grant: only counterparties with an active legal body.
+    const narrowing = await post(app, `${ORDERS}/${body.legalBodyId}/grant/narrowing-message`, {
+      grant: { ...A, counterparties: "active_legal_body" },
+    });
+    expect(narrowing.status, JSON.stringify(narrowing.body)).toBe(200);
+    const narrowed = await post(app, `${ORDERS}/${body.legalBodyId}/grant/narrowing`, {
+      grant: { ...A, counterparties: "active_legal_body" },
+      issuedAt: narrowing.body.issuedAt,
+      signature: await signed(narrowing.body.typedData),
+    });
+    expect(narrowed.status, JSON.stringify(narrowed.body)).toBe(200);
+
+    // The adoption of the open order, the screen posting back the version of the Guardian's notice
+    // the agreement's answer carried.
+    const agreement = await answerOf(
+      await call(app, "GET", `${ORDERS}/${open}/agreement`, await sessionOf(guardian)),
+    );
+    expect(agreement.status, JSON.stringify(agreement.body)).toBe(200);
+    const shown = { guardianNoticeVersion: agreement.body.guardianNotice.version };
+    const adoption = await post(app, `${ORDERS}/${open}/adoption-message`, shown);
+    expect(adoption.status, JSON.stringify(adoption.body)).toBe(200);
+    const adopted = await post(app, `${ORDERS}/${open}/adoption`, {
+      issuedAt: adoption.body.issuedAt,
+      signature: await signed(adoption.body.typedData),
+      ...shown,
+    });
+    expect(adopted.status, JSON.stringify(adopted.body)).toBe(200);
+
+    // Its link.
+    const served = await post(app, `${ORDERS}/${open}/link-message`, { agentId: "42" });
+    expect(served.status, JSON.stringify(served.body)).toBe(200);
+    const row = s.repo.findById(open);
+    if (row === undefined) throw new Error("the open order is not stored");
+    const link = await signedLink(linkFor(row, { deadline: BigInt(served.body.deadline) }));
+    const linked = await post(app, `${ORDERS}/${open}/link`, link);
+    expect(linked.status, JSON.stringify(linked.body)).toBe(202);
+    expect(s.repo.findById(open)?.bindingState).toBe("reserved");
+
+    // The record stands as written: the declaration, the grant and its withdrawal.
+    expect(residences.declarations(guardian.address).map((d) => d.country)).toEqual(["ESP"]);
+    expect(residences.exceptions(guardian.address).map((e) => e.act)).toEqual([
+      "granted",
+      "withdrawn",
+    ]);
   });
 });
 

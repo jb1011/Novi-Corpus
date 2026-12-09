@@ -759,6 +759,24 @@ describe("an operator's exception for a named account and its exact place", () =
     expect(residenceStanding(production, world, tenant(2)).state).toBe("none");
   });
 
+  test("the exception follows the wallet, not the person: a second person who verified World ID on the account reads none, then declares Spain themselves and is served and excepted", () => {
+    recordException(repo, tenant(1), SPAIN);
+    declare(tenant(1), "ESP");
+    recordHuman(store, tenant(1), "0xnullifier-second-human", T0 + DAY);
+    expect(residenceStanding(production, world, tenant(1))).toStrictEqual({
+      state: "none",
+      declaration: undefined,
+    });
+    // Their own declaration of the excepted place, under their own nullifier.
+    const theirs = declare(tenant(1), "ESP", null, { nullifier: "0xnullifier-second-human" });
+    expect(residenceStanding(production, world, tenant(1))).toStrictEqual({
+      state: "served",
+      declaration: theirs,
+      excepted: true,
+    });
+    expect(gate(tenant(1))).toEqual(theirs);
+  });
+
   test("the gate returns an excepted declaration, and answers residence_not_served, 403, once the exception is withdrawn", () => {
     const esp = declare(tenant(1), "ESP");
     recordException(repo, tenant(1), SPAIN);

@@ -919,6 +919,33 @@ describe("the payment of a formed company", () => {
     expect(chain.sent).toHaveLength(0);
   });
 
+  test("a Guardian who created the company in scope and has since declared ESP, let through for ESP by an operator's exception: the settle goes on to the door checks and its next answer, and the re-quote to its own; once withdrawn, 403 residence_not_served at both", async () => {
+    const company = createdInScope();
+    declare(ESP);
+    recordException(residences, TENANT, ESP);
+    const { screening, asked } = countedScreening();
+    const { runner, chain } = payer(charterDeps({ screening }));
+
+    // The door checks ask the wallet again (its verdict is two days old), then the quote's own
+    // clock answers: no residence code.
+    await expect(settleFormationPayment(runner, company, SIGNED)).resolves.toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("this quote has expired"),
+    });
+    expect(asked()).toBeGreaterThan(0);
+    expect(requoteFormationPayment(runner, company)).toEqual({
+      ok: false,
+      reason: "this company already has a live quote",
+    });
+
+    // Withdrawn: from the next request, neither settles nor takes a new quote.
+    recordException(residences, TENANT, ESP, "withdrawn");
+    await expect(settleFormationPayment(runner, company, SIGNED)).rejects.toMatchObject(NOT_SERVED);
+    expect(thrown(() => requoteFormationPayment(runner, company))).toMatchObject(NOT_SERVED);
+    expect(payments.findLive(company.companyId, FORMATION_PRODUCT)?.status).toBe("quoted");
+    expect(chain.sent).toHaveLength(0);
+  });
+
   test("no declaration at all, a company row written by the fixture: both answer 409 residence_not_declared", async () => {
     verified();
     const company = writtenCompany();
