@@ -25,6 +25,7 @@ import { ISO3166_ALPHA2_TO_ALPHA3 } from "../../src/adapters/stripe/countries";
 import type { LegalBodyConfig } from "../../src/api/app";
 import type { StatementMessageAnswer } from "../../src/api/routes/customerCompanies";
 import type { LegalBodyAgreementAnswer } from "../../src/api/routes/legalBodyOrders";
+import { ApiError } from "../../src/errors";
 import { US_STATE_CODES } from "../../src/identity/residence";
 import type {
   DeclaredResidence,
@@ -47,6 +48,7 @@ import type { GuardianEmailView, RecordedGuardianEmail } from "../../src/legalBo
 import type { ServedGuardianNotice } from "../../src/legalBody/guardianScope";
 import { LINK_FIELDS } from "../../src/legalBody/link";
 import type { LinkMessageResult } from "../../src/legalBody/linkDoor";
+import { grantOfNewOrder } from "../../src/legalBody/orderGrant";
 import type { LegalBodyOrderView } from "../../src/legalBody/orders";
 import {
   type OrderPotView,
@@ -65,6 +67,7 @@ import type {
   BrokenReason,
   LapseReason,
 } from "../../src/persistence/legalBodyRepository";
+import { A } from "../helpers/grantFixtures";
 
 const INTERFACE_SRC = join(import.meta.dirname, "..", "..", "..", "..", "interface", "src", "lib");
 const INTERFACE_TYPES = join(INTERFACE_SRC, "api", "types.ts");
@@ -602,4 +605,86 @@ test("the website's lists of places are the ones a declaration takes: the 249 co
   ].map((m) => m[1] ?? "");
   expect(states).toHaveLength(51);
   expect(sorted(states)).toEqual(sorted(US_STATE_CODES));
+});
+
+// ---------------------------------------------------------------------------------------------
+// The grant form's three fixed rules, against this backend's own check of a new order's grant.
+// ---------------------------------------------------------------------------------------------
+
+/** The website's grant form, which holds the three rules as `FIXED_RULES`. */
+const INTERFACE_GRANT_FORM = join(INTERFACE_SRC, "legalBody", "grantForm.ts");
+
+/**
+ * The grant form shows three rules of a grant beside the fields they concern, in the words this
+ * backend answers when one is broken: the server does not serve them. Each is read from the
+ * website's `FIXED_RULES` as text (one `key: "words",` per line) and compared with the problem this
+ * backend's own check of a new order's grant answers, at the field the website shows it beside,
+ * for a grant that breaks that rule and no other. The amounts and the day are made up.
+ */
+describe("the grant form's fixed rules are this backend's words, at their fields (interface/src/lib/legalBody/grantForm.ts)", () => {
+  /** A fixed clock: noon (UTC) on a made-up day. */
+  const NOW_MS = Date.UTC(2026, 10, 11, 12, 0, 0);
+  const TODAY = "2026-11-11";
+
+  /** The `key: "words",` entries of the website's `FIXED_RULES`, in their order. */
+  function websiteFixedRules(): Record<string, string> {
+    const source = readFileSync(INTERFACE_GRANT_FORM, "utf8");
+    const opening = "export const FIXED_RULES = {";
+    const start = source.indexOf(opening);
+    expect(start, "FIXED_RULES must exist in grantForm.ts").toBeGreaterThan(-1);
+    expect(source.indexOf(opening, start + 1), "FIXED_RULES must be declared once").toBe(-1);
+    const end = source.indexOf("} as const;", start);
+    expect(end, 'FIXED_RULES must close with "} as const;"').toBeGreaterThan(start);
+    const body = source.slice(start + opening.length, end);
+    return Object.fromEntries(
+      [...body.matchAll(/^\s*([A-Za-z0-9_]+): "([^"]*)",$/gm)].map((m) => [m[1] ?? "", m[2] ?? ""]),
+    );
+  }
+
+  /** The refusal this backend's check answers for `raw`, read at the fixed clock. */
+  function refusalOf(raw: unknown): ApiError {
+    try {
+      grantOfNewOrder(raw, NOW_MS);
+    } catch (e) {
+      if (e instanceof ApiError) return e;
+      throw e;
+    }
+    throw new Error("the grant was not refused");
+  }
+
+  test("the website holds exactly three, and the grant each is broken from is valid", () => {
+    expect(Object.keys(websiteFixedRules())).toEqual(["receivePayment", "per30Days", "endsOn"]);
+    expect(() => grantOfNewOrder(structuredClone(A), NOW_MS)).not.toThrow();
+  });
+
+  const breaks: [rule: string, field: string, grant: unknown][] = [
+    [
+      "receivePayment",
+      "acts.receivePayment.allowed",
+      { ...A, acts: { ...A.acts, receivePayment: { allowed: false } } },
+    ],
+    [
+      "per30Days",
+      "acts.buy.per30Days",
+      {
+        ...A,
+        acts: {
+          ...A.acts,
+          buy: { allowed: true, perAct: 200, per30Days: 199, above: "guardian_signature" },
+        },
+      },
+    ],
+    ["endsOn", "endsOn", { ...A, endsOn: TODAY }],
+  ];
+
+  test.each(breaks)(
+    "%s: a grant that breaks it alone is refused at %s, in the website's words",
+    (rule, field, grant) => {
+      const words = websiteFixedRules()[rule];
+      expect(words, `FIXED_RULES.${rule}`).toBeDefined();
+      const e = refusalOf(grant);
+      expect(e.code).toBe("grant_not_valid");
+      expect(e.details).toEqual([{ field, problem: words }]);
+    },
+  );
 });
