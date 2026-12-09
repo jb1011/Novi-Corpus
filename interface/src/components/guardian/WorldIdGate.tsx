@@ -98,6 +98,10 @@ export function useWorldIdGate({
 
   async function handleVerify(proof: unknown) {
     await worldIdVerifyMutation.mutateAsync(proof);
+    // The server accepted the proof, and the mutation re-read the record before resolving. That
+    // read can close the dialog (`dialogOpen`) before the widget calls `onSuccess`, so the seal is
+    // struck here, and again in `onSuccess`.
+    setStruck(true);
   }
 
   const widget = ctx ? (

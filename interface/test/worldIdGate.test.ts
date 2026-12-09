@@ -7,6 +7,8 @@
  * real-human check accepts, and treats a deployment without World ID as a stop. The rows below
  * pin both readings, and the one that a screen keys its title on: "accepted", never "verified".
  */
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { describe, expect, test } from "vitest";
@@ -227,5 +229,27 @@ describe("an attempt stands only under the record it was made under", () => {
     expect(dialogOpen({ open: true, under: "verify" }, verify)).toBe(true);
     expect(dialogOpen({ open: true, under: "verify" }, accepted)).toBe(false);
     expect(dialogOpen({ open: false, under: "verify" }, verify)).toBe(false);
+  });
+});
+
+describe("the seal, struck by the dialog's own proof", () => {
+  // The hook's wiring, read from its source: the widget needs a live bridge, so it is not rendered.
+  const code = readFileSync(
+    fileURLToPath(new URL("../src/components/guardian/WorldIdGate.tsx", import.meta.url)),
+    "utf8",
+  );
+
+  test("struck once the server accepts the proof, and again when the widget reports success", () => {
+    // The verify mutation re-reads the record before it resolves, and that read can close the
+    // dialog before the widget calls onSuccess: the seal must not wait for onSuccess.
+    const at = code.indexOf("async function handleVerify(");
+    expect(at).toBeGreaterThan(-1);
+    const handleVerify = code.slice(at, code.indexOf("\n  }\n", at));
+    const accepted = handleVerify.indexOf("await worldIdVerifyMutation.mutateAsync(proof);");
+    expect(accepted).toBeGreaterThan(-1);
+    expect(handleVerify.indexOf("setStruck(true);")).toBeGreaterThan(accepted);
+
+    const onSuccess = code.slice(code.indexOf("onSuccess={() => {"), code.indexOf("onError={"));
+    expect(onSuccess).toContain("setStruck(true);");
   });
 });
