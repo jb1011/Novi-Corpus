@@ -9,12 +9,15 @@ import {
   type ResidenceDeclaration,
   type ResidenceDeps,
   currentDeclaration,
+  declarationStanding,
   readPartyAddress,
   residenceDiffersFromDocument,
+  residenceException,
   residenceHold,
   residenceServed,
   residenceStanding,
 } from "../identity/residence";
+import { residencePlaceOf } from "../identity/residenceDoors";
 import { SYSTEM_ACTOR } from "../identity/sweep";
 import { type GuardianScopeMode, guardianScopeMode } from "../legalBody/guardianScope";
 import { legalTextsOf } from "../legalBody/texts/sets";
@@ -28,9 +31,10 @@ import {
   SqliteIdentityRepository,
 } from "../persistence/identityRepository";
 import {
-  type NewResidenceDecision,
+  type ResidenceException,
   SqliteResidenceRepository,
   validateResidenceDecision,
+  validateResidenceException,
 } from "../persistence/residenceRepository";
 import { SqliteWorldStore } from "../persistence/worldStore";
 import {
@@ -47,20 +51,24 @@ import {
 /**
  * THE OPERATOR'S SIDE OF WHERE THE GUARDIAN LIVES: what `identity:record` and `identity:show` read
  * of the Guardian's declarations, the listing of the Guardians an operator should look at
- * (`identity:residences --flagged` and `--held`), and the operator's decision on a held answer
- * (`identity:residence-accept` and `identity:residence-refuse`). What the declarations add up to
- * is `identity/residence.ts`'s; the rows are the residence doors' (`identity/residenceDoors.ts`).
- * `identity:show` and `--flagged` also read the addresses the Guardian gave for a filing against
- * the current declaration, through one narrow read of the party rows (`addressesOf`: four
- * columns, never a name or a contact).
+ * (`identity:residences --flagged`, `--held` and `--excepted`), the operator's decision on a held
+ * answer (`identity:residence-accept` and `identity:residence-refuse`), and the operator's
+ * exception for a named account and one exact place this build does not serve, and its withdrawal
+ * (`identity:residence-exception` and `identity:residence-exception-withdraw`). What the
+ * declarations, the decisions and the exceptions add up to is `identity/residence.ts`'s; the
+ * declarations are the residence doors' rows (`identity/residenceDoors.ts`), the decisions and the
+ * exceptions these commands'. `identity:show` and `--flagged` also read the addresses the Guardian
+ * gave for a filing against the current declaration, through one narrow read of the party rows
+ * (`addressesOf`: four columns, never a name or a contact).
  *
  * The commands follow the identity commands' rules (`cli/identity.ts`): each opens the database
- * through the configuration and prints one JSON object; the two decisions print what they would
- * write and write nothing without `--yes`, hold `--expect-latest` to the tenant's latest
- * declaration, read and write in one immediate transaction, and write the operator's name and the
- * OS user on the row, with one ops line of ids and the operator. No ops line holds a country or a
- * state; the listing prints ids, codes and times only. A reason is kept for ever: it holds no
- * personal data, as the screening's reasons hold none.
+ * through the configuration and prints one JSON object; the two decisions and the exception's two
+ * commands print what they would write and write nothing without `--yes`, read and write in one
+ * immediate transaction, and write the operator's name and the OS user on the row, with one ops
+ * line of ids and the operator. The decisions also hold `--expect-latest` to the tenant's latest
+ * declaration. No ops line holds a country, a state or a reason; the listing prints ids, codes and
+ * times only, and the place of an exception is printed on the operator's terminal alone. A reason
+ * is kept for ever: it holds no personal data, as the screening's reasons hold none.
  */
 
 const TENANT_HELP = "the guardian's account: its wallet address";
@@ -120,6 +128,21 @@ export function shownDeclaration(d: ResidenceDeclaration): Record<string, unknow
   };
 }
 
+/** An operator's exception, or its withdrawal, as the operator reads it: the row's own fields. */
+function shownException(e: ResidenceException): Record<string, unknown> {
+  return {
+    exceptionId: e.exceptionId,
+    country: e.country,
+    region: e.region,
+    act: e.act,
+    reason: e.reason,
+    operator: e.operator,
+    operatorOsUser: e.operatorOsUser,
+    environment: e.environment,
+    decidedAt: e.decidedAt,
+  };
+}
+
 function shownDecision(d: ResidenceDecision): Record<string, unknown> {
   return {
     decisionId: d.decisionId,
@@ -173,15 +196,22 @@ export interface ShownPartyAddress {
  * The addresses the tenant gave for a filing that we still hold, each read against the current
  * declaration (`readPartyAddress`, which changes nothing of what was typed). Read only while the
  * declaration is of a place this build serves (`residenceServed`), a held or refused answer
- * included; else none, and the rows are not read. Never the street, the city, the postal code or
- * the text typed for the state: the state is the code read, or null.
+ * included, or of a place the account's live exception lets through (the standing's `excepted`,
+ * `declarationStanding`); else none, and the rows are not read. Never the street, the city, the
+ * postal code or the text typed for the state: the state is the code read, or null.
  */
 function readPartyAddresses(
+  deps: ResidenceDeps,
   parties: PartyAddresses,
   current: ResidenceDeclaration | undefined,
   tenantId: string,
 ): ShownPartyAddress[] {
-  if (current === undefined || !residenceServed(current.country, current.region)) return [];
+  if (current === undefined) return [];
+  if (
+    !residenceServed(current.country, current.region) &&
+    !declarationStanding(deps, current).excepted
+  )
+    return [];
   return parties.addressesOf(tenantId).map((address) => {
     const { reading, state } = readPartyAddress(current, address);
     return {
@@ -199,11 +229,12 @@ function readPartyAddresses(
 /**
  * `identity:record`'s rule on where the Guardian lives, read inside its transaction: on a
  * deployment that asks (`required`), a result that is not a failure needs the Guardian's current
- * declaration, of a place this build serves, with no operator's refusal on it, else refused (the
- * declaration comes first, in the browser); one that waits for an operator's decision is refused
- * with its own line. So the operator's path writes no identity record for a Guardian out of scope,
- * or for one whose answer is held, as the start opens no check for them. Returns the declaration,
- * which the dry run prints; undefined where nothing is asked.
+ * declaration, of a place this build serves with no operator's refusal on it, or of a place the
+ * account's live exception lets through, else refused (the declaration comes first, in the
+ * browser); one that waits for an operator's decision is refused with its own line. So the
+ * operator's path writes no identity record for a Guardian out of scope, or for one whose answer
+ * is held, as the start opens no check for them. Returns the declaration, which the dry run
+ * prints; undefined where nothing is asked.
  */
 export function assertResidenceRecordable(
   deps: ResidenceDeps,
@@ -223,14 +254,17 @@ export function assertResidenceRecordable(
 /**
  * `identity:show`'s `residence`: the current declaration (`currentDeclaration`, or null),
  * `standing` (what the doors read: `none`, `not_served`, `held`, `refused` or `served`), `held`
- * (it waits for an operator's decision), `differsFromDocument` (the declaration names another
+ * (it waits for an operator's decision), `excepted` (the standing's: served because the account's
+ * live exception lets its place through), `differsFromDocument` (the declaration names another
  * country than the document of the latest identity row that names one; null without either),
  * `expectLatest` (what the two decisions take), `history` (every declaration, of every
- * environment, oldest first), `decisions` (every operator's decision on a held answer) and
- * `parties` (each address the Guardian gave for a filing that we still hold, read against the
- * current declaration, as `{ partyId, companyId, country, state, reading }`; empty without a
- * current declaration in the scope: `readPartyAddresses`). The only output of these commands that
- * prints a place: the operator's terminal, never an ops line.
+ * environment, oldest first), `decisions` (every operator's decision on a held answer),
+ * `exceptions` (every operator's exception of the tenant and every withdrawal, of every
+ * environment, oldest first, each with its place) and `parties` (each address the Guardian gave
+ * for a filing that we still hold, read against the current declaration, as `{ partyId,
+ * companyId, country, state, reading }`; empty without a current declaration in the scope or let
+ * through by an exception: `readPartyAddresses`). With the exception's two commands, the only
+ * output of these commands that prints a place: the operator's terminal, never an ops line.
  */
 export function shownResidence(
   deps: ResidenceDeps,
@@ -245,6 +279,7 @@ export function shownResidence(
     declaration: standing.declaration === undefined ? null : shownDeclaration(standing.declaration),
     standing: standing.state,
     held: standing.state === "held",
+    excepted: standing.state !== "none" && standing.excepted,
     differsFromDocument: residenceDiffersFromDocument(
       standing.declaration,
       documentCountryOf(identityRows, deps.environment),
@@ -252,7 +287,8 @@ export function shownResidence(
     expectLatest: latest === undefined ? "none" : String(latest),
     history: deps.repo.declarations(tenantId).map(shownDeclaration),
     decisions: deps.repo.decisions(tenantId).map(shownDecision),
-    parties: readPartyAddresses(parties, standing.declaration, tenantId),
+    exceptions: deps.repo.exceptions(tenantId).map(shownException),
+    parties: readPartyAddresses(deps, parties, standing.declaration, tenantId),
   };
 }
 
@@ -273,9 +309,11 @@ export type ResidenceFlag =
  * in this build's scope and the one before it was not, as the Guardian was answered then or as
  * this build reads its place (a place a later build dropped: the hold does not catch that case,
  * this list shows it); `not_served_after_served`, the reverse, the current declaration out of
- * scope after one the Guardian was answered served (the Guardian moved out);
- * `declared_blocked_country`, any declaration of the tenant names a country of the blocked set the
- * identity record reads; and, while the current declaration is of a place this build serves
+ * scope after one the Guardian was answered served (the Guardian moved out; a place an
+ * exception lets through is out of the scope here, so an account that moved from a served place to
+ * its excepted one is flagged so); `declared_blocked_country`, any declaration of the tenant names
+ * a country of the blocked set the identity record reads; and, while the current declaration is of
+ * a place this build serves or one the account's live exception lets through
  * (`readPartyAddresses`), `party_address_differs` and `party_address_not_served`, any address the
  * Guardian gave for a filing that we still hold reads so against it (both when both occur). The
  * two are read from the rows against the CURRENT declaration, not from the lines the party doors
@@ -306,7 +344,7 @@ function flagsOf(
     }
   }
   if (rows.some((d) => blockedCountries.has(d.country))) flags.push("declared_blocked_country");
-  const readings = readPartyAddresses(parties, current, tenantId).map((a) => a.reading);
+  const readings = readPartyAddresses(deps, parties, current, tenantId).map((a) => a.reading);
   if (readings.includes("differs")) flags.push("party_address_differs");
   if (readings.includes("not_served")) flags.push("party_address_not_served");
   return { current, flags };
@@ -315,24 +353,81 @@ function flagsOf(
 export interface ListResidencesOptions {
   flagged?: boolean;
   held?: boolean;
+  excepted?: boolean;
+}
+
+/**
+ * The tenant's live exceptions on this deployment's environment, in the order of their ids: for
+ * each place the tenant holds a row of there, the latest row while it is a grant
+ * (`residenceException`).
+ */
+function liveExceptions(deps: ResidenceDeps, tenantId: string): ResidenceException[] {
+  const places = new Set<string>();
+  const live: ResidenceException[] = [];
+  for (const row of deps.repo.exceptions(tenantId)) {
+    const place = `${row.country}/${row.region ?? ""}`;
+    if (row.environment !== deps.environment || places.has(place)) continue;
+    places.add(place);
+    const granted = residenceException(deps, tenantId, row);
+    if (granted !== undefined) live.push(granted);
+  }
+  return live.sort((a, b) => a.exceptionId - b.exceptionId);
+}
+
+/**
+ * `--excepted`'s entries: one for each live exception of this deployment's environment
+ * (`liveExceptions`), its tenant's first, with the grant's id, time and operator, and `covers`,
+ * whether it is the exception that lets the tenant's current declaration through (the standing is
+ * excepted, by the exception of exactly its place). Tenants in the order of their first
+ * exception's row on this environment, a withdrawn one included. Never the place.
+ */
+function exceptedEntries(
+  deps: ResidenceDeps,
+  world: WorldIdDeps | undefined,
+): Record<string, unknown>[] {
+  return deps.repo.exceptedTenants(deps.environment).flatMap((stored) => {
+    // The rows keep the wallet in lower case; the World row is read under its checksummed spelling.
+    const tenantId = getAddress(stored);
+    const standing = residenceStanding(deps, world, tenantId);
+    const covering =
+      standing.state !== "none" && standing.excepted
+        ? residenceException(deps, tenantId, standing.declaration)
+        : undefined;
+    return liveExceptions(deps, tenantId).map((e) => ({
+      tenantId,
+      exceptionId: e.exceptionId,
+      decidedAt: e.decidedAt,
+      operator: e.operator,
+      covers: e.exceptionId === covering?.exceptionId,
+    }));
+  });
 }
 
 /**
  * `identity:residences`: with `--flagged`, each tenant of this deployment's environment with at
  * least one flag (`flagsOf`), with its current declaration's id and time; with `--held`, each
  * tenant whose answer waits for an operator's decision, with the answer out of scope before it and
- * what the decisions take as `--expect-latest`. Ids, codes and times, never a place. Tenants in the
- * order of their first declaration. Writes nothing and no ops line.
+ * what the decisions take as `--expect-latest`; with `--excepted`, each live operator's exception
+ * of this environment (`exceptedEntries`). Ids, codes and times, never a place. Tenants in the
+ * order of their first declaration (with `--excepted`, of their first exception). Writes nothing
+ * and no ops line.
  */
 export function listResidences(
   db: Database.Database,
   cfg: Config,
   opts: ListResidencesOptions,
 ): Record<string, unknown> {
-  if ((opts.flagged === true) === (opts.held === true))
-    refuse("identity:residences takes exactly one of --flagged and --held");
+  const chosen = [opts.flagged, opts.held, opts.excepted].filter((given) => given === true);
+  if (chosen.length !== 1)
+    refuse("identity:residences takes exactly one of --flagged, --held and --excepted");
   const deps = residenceDepsOf(db, cfg);
   const world = worldOf(db, cfg);
+  if (opts.excepted === true)
+    return {
+      listed: "excepted",
+      environment: deps.environment,
+      tenants: exceptedEntries(deps, world),
+    };
   const identity = new SqliteIdentityRepository(db);
   const parties = partyAddressesOf(db);
   // The rows keep the wallet in lower case; the World row is read under its checksummed spelling.
@@ -400,9 +495,9 @@ function parseDeclarationId(value: string | undefined): number {
 }
 
 /** The repository's shape check, as a refusal: a dry run refuses whatever the append would. */
-function shapeChecked(row: NewResidenceDecision): NewResidenceDecision {
+function shapeChecked<T>(validate: (row: T) => T, row: T): T {
   try {
-    return validateResidenceDecision(row);
+    return validate(row);
   } catch (err) {
     return refuse(err instanceof Error ? err.message : String(err));
   }
@@ -464,7 +559,7 @@ export function decideResidence(
       refuse(
         `the answer of where ${tenantId} lives is not waiting for a decision (it reads ${state}): only an answer held for an operator, one an operator refused, or, to refuse it, one an operator accepted, is decided`,
       );
-    const row = shapeChecked({
+    const row = shapeChecked(validateResidenceDecision, {
       tenantId,
       declarationId: expected,
       decision,
@@ -508,19 +603,163 @@ export function decideResidence(
   };
 }
 
+// ── identity:residence-exception and identity:residence-exception-withdraw ──────────────────
+
+export interface ResidenceExceptionOptions {
+  country?: string;
+  region?: string;
+  reason?: string;
+  operator?: string;
+  yes?: boolean;
+}
+
+/** What a withdrawal leaves as it is, and what it stops: printed with its output. */
+const WITHDRAWAL_NOTE =
+  "what this account already made stays as it is; from its next request it starts nothing new from that place";
+
+/** A row's time as the refusals print it: to the minute, in UTC. */
+const utcMinute = (ms: number): string =>
+  `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+
+/**
+ * THE OPERATOR'S EXCEPTION FOR A NAMED ACCOUNT, `granted`, or its withdrawal, `withdrawn`: one
+ * wallet and one exact place (`--country`, and with `USA` the state as `--region`), by the rule of
+ * the values (`residencePlaceOf`). Then in ONE immediate transaction: a grant refuses a place this
+ * build already serves (no exception is needed), a country on the blocked list the deployment
+ * reads, and a place the account already holds a live exception for on this environment, naming
+ * when and by whom; a withdrawal refuses a place with no live exception there, saying whether one
+ * was withdrawn before, when and by whom. A withdrawal reads neither the scope nor the blocked
+ * list, so an exception for a country put on the list since its grant is withdrawn. Then the
+ * repository's shape check, as a refusal, and with `--yes` one row in
+ * `guardian_residence_exceptions`, with the operator's name and the OS user, on this deployment's
+ * environment. Then one ops line: the id, the tenant's first ten characters and the operator,
+ * never the place or the reason.
+ *
+ * The output prints `asked`, whether this deployment asks where the Guardian lives (the row is
+ * written either way, so it can be ready before the deployment asks), and `standing`, the
+ * account's standing as the doors read it once the transaction ends: with `--yes`, after the row.
+ * A withdrawal's output also carries what it leaves as it is. The rule the row feeds is
+ * `declarationStanding`'s: it counts from the account's next request, with no restart.
+ */
+export function exceptResidence(
+  db: Database.Database,
+  cfg: Config,
+  act: "granted" | "withdrawn",
+  tenantArg: string,
+  opts: ResidenceExceptionOptions,
+): Record<string, unknown> {
+  const tenantId = parseTenant(tenantArg);
+  if (opts.country === undefined) refuse("--country is required");
+  const place = residencePlaceOf(opts.country, opts.region);
+  if (place === undefined)
+    refuse(
+      "--country and --region must name a place: --country one of the 249 assigned ISO 3166-1 alpha-3 codes, and --region one of the 51 codes of the states and DC, given with USA and only with USA",
+    );
+  if (opts.operator === undefined) refuse("--operator is required");
+  const operator = parseOperator(opts.operator, RESERVED_OPERATOR);
+  if (opts.reason === undefined) refuse("--reason is required");
+  const reason = parseReason(opts.reason);
+  const operatorOsUser = osUser();
+  const nowMs = Date.now();
+  const asked = guardianScopeModeOf(cfg).residence;
+  const deps = residenceDepsOf(db, cfg);
+  const world = worldOf(db, cfg);
+
+  const found = deps.repo.transaction(() => {
+    const latest = deps.repo.latestException(
+      tenantId,
+      deps.environment,
+      place.country,
+      place.region,
+    );
+    if (act === "granted") {
+      if (residenceServed(place.country, place.region))
+        refuse("this build already serves that place: no exception is needed");
+      if (cfg.identity.blockedCountries.has(place.country))
+        refuse("that country is on the blocked list: no exception is recorded for it");
+      if (latest?.act === "granted")
+        refuse(
+          `${tenantId} already holds a live exception for that place, granted ${utcMinute(latest.decidedAt)} by ${latest.operator} (exception ${latest.exceptionId}): a second one is not recorded`,
+        );
+    } else if (latest === undefined)
+      refuse(
+        `${tenantId} has never held an exception for that place on ${deps.environment}: there is nothing to withdraw`,
+      );
+    else if (latest.act === "withdrawn")
+      refuse(
+        `${tenantId} holds no live exception for that place: the last one was withdrawn ${utcMinute(latest.decidedAt)} by ${latest.operator} (exception ${latest.exceptionId})`,
+      );
+    const row = shapeChecked(validateResidenceException, {
+      tenantId,
+      country: place.country,
+      region: place.region,
+      act,
+      reason,
+      operator,
+      operatorOsUser,
+      environment: deps.environment,
+      decidedAt: nowMs,
+    });
+    const written = opts.yes === true ? deps.repo.appendException(row) : undefined;
+    return { row, written, standing: residenceStanding(deps, world, tenantId).state };
+  });
+
+  const note = act === "withdrawn" ? { note: WITHDRAWAL_NOTE } : {};
+  const { row, written, standing } = found;
+  if (written === undefined)
+    return {
+      recorded: false,
+      asked,
+      tenantId,
+      wouldRecord: {
+        tenantId,
+        country: row.country,
+        region: row.region,
+        act: row.act,
+        reason: row.reason,
+        operator: row.operator,
+        operatorOsUser: row.operatorOsUser,
+      },
+      standing,
+      ...note,
+      next: NEXT,
+    };
+  opsLog(
+    act === "granted"
+      ? "guardian_residence_exception_granted"
+      : "guardian_residence_exception_withdrawn",
+    { exceptionId: written.exceptionId, tenant: tenantId.slice(0, 10), operator },
+  );
+  return {
+    recorded: true,
+    exceptionId: written.exceptionId,
+    tenantId,
+    act: written.act,
+    country: written.country,
+    region: written.region,
+    asked,
+    standing,
+    ...note,
+  };
+}
+
 // ── Registration ─────────────────────────────────────────────────────────────────────────────
 
-/** The three commands, registered beside the identity commands (`registerIdentityCommands`). */
+/** The five commands, registered beside the identity commands (`registerIdentityCommands`). */
 export function registerResidenceCommands(program: Command): void {
   program
     .command("identity:residences")
     .description(
-      "list the Guardians whose declarations of where they live carry a flag (--flagged: differs_from_document, served_after_not_served, not_served_after_served, declared_blocked_country, party_address_differs, party_address_not_served), or whose answer waits for an operator's decision (--held). Ids, codes and times, never a place. Writes nothing and no ops line",
+      "list the Guardians whose declarations of where they live carry a flag (--flagged: differs_from_document, served_after_not_served, not_served_after_served, declared_blocked_country, party_address_differs, party_address_not_served), whose answer waits for an operator's decision (--held), or who hold a live operator's exception for a place (--excepted). Ids, codes and times, never a place. Writes nothing and no ops line",
     )
     .option("--flagged", "each Guardian with at least one flag, from the rows alone")
     .option(
       "--held",
       "each Guardian whose served answer, after one out of scope, waits for identity:residence-accept or identity:residence-refuse",
+    )
+    .option(
+      "--excepted",
+      "each live exception of this environment: the Guardian's account, the exception's id, time and operator, and whether it lets the account's current declaration through (covers). Read it at each review",
     )
     .action((opts: ListResidencesOptions) =>
       withDatabase((db, _docStoreDir, cfg) => print(listResidences(db, cfg, opts))),
@@ -553,6 +792,42 @@ export function registerResidenceCommands(program: Command): void {
   ).action((tenantId: string, opts: ResidenceDecisionOptions) =>
     withDatabase((db, _docStoreDir, cfg) =>
       print(decideResidence(db, cfg, "refused", tenantId, opts)),
+    ),
+  );
+
+  const exception = (name: string, description: string, confirm: string): Command =>
+    program
+      .command(name)
+      .argument("<tenantId>", TENANT_HELP)
+      .description(
+        `${description}. The place is printed on the operator's terminal only, never in an ops line. Rows are kept for ever: no personal data in the reason`,
+      )
+      .requiredOption(
+        "--country <code>",
+        "the place's country: one of the 249 assigned ISO 3166-1 alpha-3 codes",
+      )
+      .option("--region <code>", "with USA and only with USA: the state's two-letter code, or DC")
+      .requiredOption("--reason <text>", REASON_HELP)
+      .requiredOption("--operator <name>", `who decides: ${OPERATOR_NAME.source}`)
+      .option("--yes", `confirm: ${confirm}`);
+
+  exception(
+    "identity:residence-exception",
+    "let one Guardian's account through for one exact place this build does not serve: from the account's next request, a declaration of that place reads served at every door that asks where the Guardian lives. With --yes, writes one granted row in guardian_residence_exceptions and one ops line of ids; without, prints what it would write and writes nothing. Refuses a place the build serves, a country on the blocked list, and a place the account already holds a live exception for",
+    "record the exception",
+  ).action((tenantId: string, opts: ResidenceExceptionOptions) =>
+    withDatabase((db, _docStoreDir, cfg) =>
+      print(exceptResidence(db, cfg, "granted", tenantId, opts)),
+    ),
+  );
+
+  exception(
+    "identity:residence-exception-withdraw",
+    "withdraw an account's live exception for one exact place: from its next request the account starts nothing new from that place, and what it already made stays as it is. With --yes, writes one withdrawn row in guardian_residence_exceptions and one ops line of ids; without, prints what it would write and writes nothing. Refuses a place the account holds no live exception for",
+    "record the withdrawal",
+  ).action((tenantId: string, opts: ResidenceExceptionOptions) =>
+    withDatabase((db, _docStoreDir, cfg) =>
+      print(exceptResidence(db, cfg, "withdrawn", tenantId, opts)),
     ),
   );
 }
