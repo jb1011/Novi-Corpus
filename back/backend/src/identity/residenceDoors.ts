@@ -328,7 +328,8 @@ export function declareGuardianResidence(
       declarationId: row.declarationId,
     });
 
-  // As the gate will read it: an account an operator refused is not served, whatever the place.
+  // As the gate will read it: the standing decides. An account an operator refused is not served,
+  // except at the place its live exception names, where the hold is not read.
   const served = standing.state === "served" || standing.state === "held";
   const held = standing.state === "held";
   return {
