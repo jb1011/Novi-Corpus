@@ -164,7 +164,7 @@ function PlaceOrder({
     try {
       let answer: unknown;
       try {
-        answer = await createOrder.mutateAsync(companyId);
+        answer = await createOrder.mutateAsync({ companyId });
       } catch (e) {
         if (kit.routeSignIn(e)) return;
         const outcome = orderRefusalOutcome(e);

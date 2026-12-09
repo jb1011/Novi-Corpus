@@ -28,6 +28,8 @@ import type {
   GrantNoticeReported,
   GrantNoticeView,
   GrantRequestCancelled,
+  GrantSafetyView,
+  GuardianEmailView,
   GuardianNoticeEcho,
   GuardianResidenceDeclaration,
   GuardianResidenceView,
@@ -42,6 +44,7 @@ import type {
   OrderGrantView,
   OrderPotView,
   PublicRefusal,
+  RecordedGuardianEmail,
   StatementMessageAnswer,
 } from "./types";
 import { ApiError } from "./types";
@@ -114,8 +117,15 @@ export function listLegalBodyOrders(token: string): Promise<{ orders: LegalBodyO
   return request("/legal-body-orders", { token });
 }
 
-export function createLegalBodyOrder(token: string, companyId: string): Promise<LegalBodyOrderView> {
-  return request("/legal-body-orders", { method: "POST", token, body: { companyId } });
+/** `POST /legal-body-orders`: the order, with its grant where the agreement takes one. No `grant`
+ *  key is sent without one: a deployment whose agreement takes none refuses the key. */
+export function createLegalBodyOrder(
+  token: string,
+  companyId: string,
+  grant?: Record<string, unknown>,
+): Promise<LegalBodyOrderView> {
+  const body = grant === undefined ? { companyId } : { companyId, grant };
+  return request("/legal-body-orders", { method: "POST", token, body });
 }
 
 export function getLegalBodyOrder(token: string, id: string): Promise<LegalBodyOrderView> {
@@ -306,6 +316,37 @@ export function takePotOffRecord(token: string, id: string): Promise<OrderPotVie
  *  none. */
 export function getOrderGrant(token: string, id: string): Promise<OrderGrantView> {
   return request(`${orderPath(id)}/grant`, { token });
+}
+
+/* ── The grant at the order, and the steps before its signature ──────────────────────────── */
+
+/** `GET /legal-body-orders/grant-form`: whether this deployment's agreement takes a grant, and the
+ *  form's rules. Read as untrusted JSON by `readGrantForm`. Writes nothing. */
+export function getGrantForm(token: string): Promise<unknown> {
+  return request("/legal-body-orders/grant-form", { token });
+}
+
+/** `POST /legal-body-orders/grant-preview`: the grant as the agreement would state it. Writes
+ *  nothing. Read by `readServedGrant`. */
+export function previewGrant(token: string, grant: Record<string, unknown>): Promise<unknown> {
+  return request("/legal-body-orders/grant-preview", { method: "POST", token, body: { grant } });
+}
+
+/** `GET /legal-body-orders/:id/grant-safety`: the steps before the grant is served for signature,
+ *  as they stand. Writes nothing and never names the address. */
+export function getGrantSafety(token: string, id: string): Promise<GrantSafetyView> {
+  return request(`${orderPath(id)}/grant-safety`, { token });
+}
+
+/** `GET /guardian-email?orderId=<id>`: the address for the Guardian's notices, and one the server
+ *  offers while none is recorded. */
+export function getGuardianEmail(token: string, orderId: string): Promise<GuardianEmailView> {
+  return request(`/guardian-email?orderId=${encodeURIComponent(orderId)}`, { token });
+}
+
+/** `PUT /guardian-email`: the address recorded. The door reads `email` and nothing else. */
+export function recordGuardianEmail(token: string, email: string): Promise<RecordedGuardianEmail> {
+  return request("/guardian-email", { method: "PUT", token, body: { email } });
 }
 
 /** A public read: the answer as served, or why it could not be made. There is no third case, and

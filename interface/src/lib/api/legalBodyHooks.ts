@@ -44,6 +44,9 @@ import {
   declareGuardianResidence,
   declareOrderPot,
   getBinding,
+  getGrantForm,
+  getGrantSafety,
+  getGuardianEmail,
   getGuardianResidence,
   getLegalBodyAgreement,
   getLegalBodyByAgent,
@@ -51,6 +54,8 @@ import {
   getOrderGrant,
   getOrderPot,
   listLegalBodyOrders,
+  previewGrant,
+  recordGuardianEmail,
   refreshBinding,
   requestGasSeed,
   requestLinkMessage,
@@ -244,11 +249,14 @@ export function useAbandonCompanyMutation() {
 
 /* ── Orders: writes ──────────────────────────────────────────────────────────────────────── */
 
+/** The order, with its grant where the agreement takes one: with none, no `grant` key is sent
+ *  (`createLegalBodyOrder`). The list is read again once the order is placed. */
 export function useCreateLegalBodyOrderMutation() {
   const queryClient = useQueryClient();
   const token = useAuthToken();
   return useMutation({
-    mutationFn: (companyId: string) => createLegalBodyOrder(requireToken(token), companyId),
+    mutationFn: ({ companyId, grant }: { companyId: string; grant?: Record<string, unknown> }) =>
+      createLegalBodyOrder(requireToken(token), companyId, grant),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: apiKeys.legalBodyOrders(token ?? "") });
     },
@@ -477,6 +485,83 @@ export function useTakePotOffRecordMutation(id: string) {
     mutationFn: () => takePotOffRecord(requireToken(token), id),
     onSuccess: (pot) => {
       queryClient.setQueryData(apiKeys.legalBodyOrderPot(token ?? "", id), { pot });
+    },
+  });
+}
+
+/* ── The grant at the order, and the steps before its signature ──────────────────────────── */
+
+/** The grant's form on this deployment: whether its agreement takes a grant, and the form's rules,
+ *  read as untrusted JSON by `readGrantForm`. The same for the whole visit, so read once: never
+ *  stale, never read again on focus, and never retried (a failure is shown with its retry). */
+export function useGrantFormQuery() {
+  const token = useAuthToken();
+  return useQuery({
+    queryKey: apiKeys.grantForm(token ?? ""),
+    queryFn: () => getGrantForm(token!),
+    enabled: !!token,
+    retry: false,
+    staleTime: Number.POSITIVE_INFINITY,
+    refetchOnWindowFocus: false,
+  });
+}
+
+/** The grant as the agreement would state it. Writes nothing, so it invalidates nothing. */
+export function useGrantPreviewMutation() {
+  const token = useAuthToken();
+  return useMutation({
+    mutationFn: (grant: Record<string, unknown>) => previewGrant(requireToken(token), grant),
+  });
+}
+
+/**
+ * One order's steps before its grant is served for signature. Never retried: a failure is shown
+ * with its retry. Read again on focus, as the notice is sent by a job on the server while the page
+ * may be in the background. `pollUntilMs` is the end of a wait the screen started, in milliseconds
+ * since the epoch, or null for none. It is not read here: the steps are read on no timer
+ * (`refetchInterval: false`).
+ */
+export function useGrantSafetyQuery(
+  id: string,
+  options: { enabled: boolean; pollUntilMs: number | null },
+) {
+  const token = useAuthToken();
+  return useQuery({
+    queryKey: apiKeys.grantSafety(token ?? "", id),
+    queryFn: () => getGrantSafety(token!, id),
+    enabled: options.enabled && !!token && !!id,
+    retry: false,
+    refetchOnWindowFocus: true,
+    refetchInterval: false,
+  });
+}
+
+/** The address for the Guardian's notices, read under the order whose company may offer one while
+ *  none is recorded. Never retried: a failure is shown with its retry. */
+export function useGuardianEmailQuery(orderId: string, enabled: boolean) {
+  const token = useAuthToken();
+  return useQuery({
+    queryKey: apiKeys.guardianEmail(token ?? "", orderId),
+    queryFn: () => getGuardianEmail(token!, orderId),
+    enabled: enabled && !!token && !!orderId,
+    retry: false,
+  });
+}
+
+/** The address recorded, by a click. Read again once it settles, recorded or refused: every order's
+ *  read of the address, which is the tenant's (the key's prefix without the order), and this
+ *  order's steps, whose notice goes to the address recorded. */
+export function useRecordGuardianEmailMutation(orderId: string) {
+  const queryClient = useQueryClient();
+  const token = useAuthToken();
+  return useMutation({
+    mutationFn: (email: string) => recordGuardianEmail(requireToken(token), email),
+    onSettled: async () => {
+      if (!token) return;
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: [...apiKeys.all, "guardianEmail", token] }),
+        queryClient.invalidateQueries({ queryKey: apiKeys.grantSafety(token, orderId) }),
+      ]);
     },
   });
 }

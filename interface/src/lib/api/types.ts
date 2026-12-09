@@ -2053,6 +2053,108 @@ export const TRANSPARENCY_LEGAL_BODY_KEYS = [
   "links",
 ] as const satisfies readonly (keyof TransparencyLegalBody)[];
 
+/** `GET /legal-body-orders/grant-form`, where the agreement takes a grant. Read as untrusted JSON
+ *  by `readGrantForm`; this type is for the key list the backend's test compares. */
+export type GrantFormTaken = {
+  takesGrant: true;
+  text: { id: string; version: string; status: "draft" | "approved" };
+  schema: string;
+  amountMax: number;
+  heavyActModes: Record<string, readonly string[]>;
+  notice: string | null;
+};
+export const GRANT_FORM_KEYS = [
+  "takesGrant",
+  "text",
+  "schema",
+  "amountMax",
+  "heavyActModes",
+  "notice",
+] as const satisfies readonly (keyof GrantFormTaken)[];
+
+/** A grant as a door shows it: the preview's and the order's. `scheduleA` is shown word for word. */
+export type GrantView = {
+  number: number;
+  version: number;
+  digest: Hex;
+  wording: string;
+  choices: unknown;
+  scheduleA: string;
+};
+export const GRANT_VIEW_KEYS = [
+  "number",
+  "version",
+  "digest",
+  "wording",
+  "choices",
+  "scheduleA",
+] as const satisfies readonly (keyof GrantView)[];
+
+/** `GET /legal-body-orders/:id/grant-safety`. Times are unix seconds. */
+export type GrantSafetyView = {
+  needed: boolean;
+  presence: {
+    required: boolean;
+    enrolled: boolean;
+    status: string;
+    passedAt: number | null;
+    validUntil: number | null;
+  };
+  notice: {
+    required: boolean;
+    address: "recorded" | "missing";
+    status: "none" | "queued" | "sent" | "failed" | "skipped";
+    sentAt: number | null;
+    delivery: string | null;
+  };
+  ready: boolean;
+};
+export const GRANT_SAFETY_VIEW_KEYS = [
+  "needed",
+  "presence",
+  "notice",
+  "ready",
+] as const satisfies readonly (keyof GrantSafetyView)[];
+export const GRANT_SAFETY_NOTICE_KEYS = [
+  "required",
+  "address",
+  "status",
+  "sentAt",
+  "delivery",
+] as const satisfies readonly (keyof GrantSafetyView["notice"])[];
+export const GRANT_SAFETY_NOTICE_STATUSES = [
+  "none",
+  "queued",
+  "sent",
+  "failed",
+  "skipped",
+] as const satisfies readonly GrantSafetyView["notice"]["status"][];
+
+/** `GET /guardian-email?orderId=<id>`. */
+export type GuardianEmailView = {
+  email: string | null;
+  recordedAt: number | null;
+  alsoNotifiedUntil: number | null;
+  proposed: string | null;
+};
+export const GUARDIAN_EMAIL_VIEW_KEYS = [
+  "email",
+  "recordedAt",
+  "alsoNotifiedUntil",
+  "proposed",
+] as const satisfies readonly (keyof GuardianEmailView)[];
+/** `PUT /guardian-email`. */
+export type RecordedGuardianEmail = {
+  email: string;
+  recordedAt: number;
+  alsoNotifiedUntil: number | null;
+};
+export const RECORDED_GUARDIAN_EMAIL_KEYS = [
+  "email",
+  "recordedAt",
+  "alsoNotifiedUntil",
+] as const satisfies readonly (keyof RecordedGuardianEmail)[];
+
 /** Fails `tsc` when a view has a key its runtime list leaves out (`satisfies` checks the other way). */
 type Exhaustive<Missing extends never> = Missing;
 export type LegalBodyKeyListsAreExhaustive = [
@@ -2071,4 +2173,11 @@ export type LegalBodyKeyListsAreExhaustive = [
   Exhaustive<Exclude<keyof GrantNoticeView, (typeof GRANT_NOTICE_VIEW_KEYS)[number]>>,
   Exhaustive<Exclude<keyof GrantNoticeGrant, (typeof GRANT_NOTICE_GRANT_KEYS)[number]>>,
   Exhaustive<Exclude<GrantNoticeState, (typeof GRANT_NOTICE_STATES)[number]>>,
+  Exhaustive<Exclude<keyof GrantFormTaken, (typeof GRANT_FORM_KEYS)[number]>>,
+  Exhaustive<Exclude<keyof GrantView, (typeof GRANT_VIEW_KEYS)[number]>>,
+  Exhaustive<Exclude<keyof GrantSafetyView, (typeof GRANT_SAFETY_VIEW_KEYS)[number]>>,
+  Exhaustive<Exclude<keyof GrantSafetyView["notice"], (typeof GRANT_SAFETY_NOTICE_KEYS)[number]>>,
+  Exhaustive<Exclude<GrantSafetyView["notice"]["status"], (typeof GRANT_SAFETY_NOTICE_STATUSES)[number]>>,
+  Exhaustive<Exclude<keyof GuardianEmailView, (typeof GUARDIAN_EMAIL_VIEW_KEYS)[number]>>,
+  Exhaustive<Exclude<keyof RecordedGuardianEmail, (typeof RECORDED_GUARDIAN_EMAIL_KEYS)[number]>>,
 ];
