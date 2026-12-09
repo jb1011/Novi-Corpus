@@ -1,6 +1,6 @@
 /**
  * The grant form's rules: the served form read, the form's state, the grant the state sends, a
- * grant as a door shows it, and the fields of a refusal.
+ * grant as a door shows it and as the done page shows it, and the fields of a refusal.
  *
  * The form is written for one schema of a grant, named by `GRANT_SCHEMA`. A served form under any
  * other name is not drawn. What the server serves is used as served: the greatest amount, the
@@ -18,7 +18,7 @@
  * schema. What a choice means is said by the server alone, in the Schedule A text the preview
  * serves.
  */
-import type { GrantView, Hex } from "@/lib/api/types";
+import type { GrantView, Hex, OrderGrantView } from "@/lib/api/types";
 
 /** The one schema the form draws. */
 export const GRANT_SCHEMA = "novi.legal-body-grant/1";
@@ -390,6 +390,42 @@ export function readServedGrant(answer: unknown): ServedGrant | null | "unreadab
     wording: g.wording,
     choices: g.choices,
     scheduleA: g.scheduleA,
+  };
+}
+
+/** The grant on record, as the done page shows it: none, or its Schedule A as served and where it
+ *  stands. `revokedAt` is the server's, in unix seconds. */
+export type GrantOnRecord =
+  | { kind: "none" }
+  | {
+      kind: "grant";
+      scheduleA: string;
+      state: "in_force" | "revoked" | "ended";
+      revokedAt: number | null;
+    };
+
+const NO_GRANT_ON_RECORD: GrantOnRecord = { kind: "none" };
+
+/**
+ * An order's grant door's answer, read for the done page. `none` while there is no answer, for an
+ * order whose agreement takes no grant (`grant: null`), and for an answer that does not read: a
+ * grant `readServedGrant` cannot read, a `revokedAt` that is neither a number nor null, or an
+ * `ended` that is not true or false. Otherwise the grant's Schedule A, revoked when `revokedAt` is
+ * a number (whatever `ended` says), else ended when the server says its last day has passed, else
+ * in force. The end is the server's: nothing here reads a clock.
+ */
+export function grantOnRecord(view: OrderGrantView | undefined): GrantOnRecord {
+  const grant = readServedGrant(view);
+  if (grant === null || grant === "unreadable") return NO_GRANT_ON_RECORD;
+  // `readServedGrant` read the answer as an object: its two other keys are read here.
+  const { revokedAt, ended } = view as unknown as { revokedAt?: unknown; ended?: unknown };
+  if (revokedAt !== null && typeof revokedAt !== "number") return NO_GRANT_ON_RECORD;
+  if (typeof ended !== "boolean") return NO_GRANT_ON_RECORD;
+  return {
+    kind: "grant",
+    scheduleA: grant.scheduleA,
+    state: revokedAt !== null ? "revoked" : ended ? "ended" : "in_force",
+    revokedAt,
   };
 }
 

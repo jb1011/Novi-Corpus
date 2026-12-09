@@ -22,6 +22,7 @@ import {
   afterClick,
   pressed,
 } from "@/components/legalBody/GrantNoticePage";
+import { LegalText } from "@/components/legalBody/LegalText";
 import type { GrantNoticeState, GrantNoticeView } from "@/lib/api/types";
 import { ApiError, GRANT_NOTICE_STATES } from "@/lib/api/types";
 import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
@@ -34,7 +35,21 @@ import {
 } from "@/lib/legalBody/grantNotice";
 
 const TOKEN = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE";
-const SCHEDULE_A = "Grant 1, version 1.\nThe agent may provide services up to 2000 USDC per act.";
+/** In the shape the server writes a Schedule A: a line, a blank, a list, a blank, a line. */
+const SCHEDULE_A = [
+  "Grant 1, version 1.",
+  "",
+  "- The agent may provide services up to 2000 USDC per act;",
+  "- The agent may not pay.",
+  "",
+  "A closing line.",
+].join("\n");
+/** Schedule A's lines as the page shows them: every word, each list line without its mark. */
+const GRANT_LINES = SCHEDULE_A.split("\n")
+  .filter((line) => line !== "")
+  .map((line) => (line.startsWith("- ") ? line.slice(2) : line));
+/** The grant as `LegalText` renders it, so the panel's own paragraphs are read without it. */
+const GRANT_MARKUP = renderToString(createElement(LegalText, { text: SCHEDULE_A }));
 
 /** A notice as the read door answers it, in `state`, with room to cancel where it may. */
 function view(state: GrantNoticeState, over: Partial<GrantNoticeView> = {}): GrantNoticeView {
@@ -79,15 +94,33 @@ const decode = (html: string) =>
     .replace(/&gt;/g, ">")
     .replace(/&amp;/g, "&");
 
-/** The paragraphs' text, in order. */
-const paragraphs = (html: string) => [...html.matchAll(/<p(?:\s[^>]*)?>([\s\S]*?)<\/p>/g)].map((m) => decode(m[1] ?? ""));
+/** The panel's own paragraphs' text, in order: the grant's are read by `textLines`. */
+const paragraphs = (html: string) =>
+  [...html.replace(GRANT_MARKUP, "").matchAll(/<p(?:\s[^>]*)?>([\s\S]*?)<\/p>/g)].map((m) => decode(m[1] ?? ""));
+/** Every line of text in the markup, in order: each text between tags, its escapes undone, split
+ *  at its line breaks. A mark the page kept would start a line of its own. */
+const textLines = (html: string) =>
+  html
+    .split(/<[^>]*>/)
+    .flatMap((t) => decode(t).split("\n"))
+    .filter((line) => line !== "");
 /** The buttons' and the links' words, in order, with where a link leads. */
 const controls = (html: string) =>
   [...html.matchAll(/<(button|a)\b([^>]*)>([\s\S]*?)<\/\1>/g)].map((m) => {
     const href = /href="([^"]*)"/.exec(m[2] ?? "")?.[1];
     return href === undefined ? decode(m[3] ?? "") : `${decode(m[3] ?? "")} -> ${href}`;
   });
-const grantShown = (html: string) => html.includes("<pre");
+/** Whether the grant is on the page: a line of its words is. */
+const grantShown = (html: string) => textLines(html).includes(GRANT_LINES[0] ?? "");
+/** The grant as the page shows it: every line of its words, in order, and no line starting with
+ *  a list's mark. */
+function expectGrant(html: string) {
+  const lines = textLines(html);
+  const at = lines.indexOf(GRANT_LINES[0] ?? "");
+  expect(at).toBeGreaterThanOrEqual(0);
+  expect(lines.slice(at, at + GRANT_LINES.length)).toEqual(GRANT_LINES);
+  expect(lines.filter((line) => line.startsWith("- "))).toEqual([]);
+}
 
 describe("the words, character for character", () => {
   test("each state's sentence and each button, as the design sets them", () => {
@@ -175,7 +208,7 @@ describe("each state, rendered: its words and only its buttons", () => {
     expect(paragraphs(html)).toEqual(words);
     expect(controls(html)).toEqual(buttons);
     expect(grantShown(html)).toBe(withGrant);
-    if (withGrant) expect(decode(html)).toContain(SCHEDULE_A);
+    if (withGrant) expectGrant(html);
   });
 
   test("created, the grant since revoked: its words with the revocation's time, the grant below, and the one button to tell Novi Corpus", () => {
@@ -189,7 +222,7 @@ describe("each state, rendered: its words and only its buttons", () => {
     ]);
     expect(controls(html)).toEqual(["Tell Novi Corpus"]);
     expect(grantShown(html)).toBe(true);
-    expect(decode(html)).toContain(SCHEDULE_A);
+    expectGrant(html);
     expect(decode(html)).not.toContain("Sign in and revoke the grant");
     // Once told: the report's sentence, and nothing to click.
     const told = render(

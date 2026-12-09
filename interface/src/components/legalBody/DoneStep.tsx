@@ -28,6 +28,7 @@ import {
 import { notedPotChecked, potCard, potOfferHeld } from "@/lib/legalBody/safePotStep";
 import { publicReadAllowed, publicRecordOf } from "@/lib/legalBody/standing";
 import { AgentWalletStep } from "./AgentWalletStep";
+import { GrantOnRecordCard } from "./GrantOnRecordCard";
 import { LegalBodyRecord } from "./LegalBodyRecord";
 import { PotManage, PotTakeOffCard, usePotCardLock } from "./PotManage";
 import { PotCardView } from "./PotPanels";
@@ -66,6 +67,9 @@ const CARD_LINES: Record<DoneWalletCard, string> = {
  * it (`useRecordAfterWallet`, bounded), and meanwhile the pot is drawn from no record, as before the
  * record's first read (so neither the offer's absence nor an exit card comes from a record known
  * stale).
+ *
+ * Under it, the grant on record where the order's agreement takes one (`GrantOnRecordCard`): its
+ * Schedule A, as served. An order whose agreement takes none answers no grant, and nothing shows.
  *
  * Under it, the company's pot (`DonePot`): its card where `/config.legalBodies.pot` is true, and
  * wherever the server says a pot is on the record, at least the way to take it off (Ruling R24).
@@ -110,6 +114,7 @@ export function DoneStep({ kit }: { kit: LegalBodyStepKit }) {
         ) : (
           walletCard && <WalletCard card={walletCard} onOpen={() => setWalletOpen(true)} />
         ))}
+      {order !== null && <GrantOnRecordCard orderId={order.id} />}
       {order !== null && (
         <DonePot
           kit={kit}

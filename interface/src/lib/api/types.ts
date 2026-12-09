@@ -1949,17 +1949,20 @@ export const POT_BLOCK_STATES = [
   "unavailable",
 ] as const satisfies readonly PotBlock["state"][];
 
-/** `GET /legal-body-orders/:id/grant`, as far as the pot reads it: the grant as it stands (its
- *  three spending kinds and its last day; null for an order whose agreement takes no grant), when
- *  the Guardian revoked it or null, and whether its last day (UTC) is over at the server's clock,
- *  false where `grant` is null. A revoked grant past its last day answers both. */
+/** `GET /legal-body-orders/:id/grant`: the grant as it stands, as a door shows it (`GrantView`; null
+ *  for an order whose agreement takes no grant), its `choices` read as far as the pot reads them
+ *  (its three spending kinds and its last day), when the Guardian revoked it or null, and whether
+ *  its last day (UTC) is over at the server's clock, false where `grant` is null. A revoked grant
+ *  past its last day answers both. The done page shows the grant through `grantOnRecord`. */
 export type OrderGrantView = {
-  grant: {
-    choices: {
-      acts: { buy: GrantSpend; pay: GrantSpend; engageContractor: GrantSpend };
-      endsOn: string | null;
-    };
-  } | null;
+  grant:
+    | (Omit<GrantView, "choices"> & {
+        choices: {
+          acts: { buy: GrantSpend; pay: GrantSpend; engageContractor: GrantSpend };
+          endsOn: string | null;
+        };
+      })
+    | null;
   revokedAt: number | null;
   ended: boolean;
 };
@@ -1968,6 +1971,10 @@ export const ORDER_GRANT_VIEW_KEYS = [
   "revokedAt",
   "ended",
 ] as const satisfies readonly (keyof OrderGrantView)[];
+/** Fails `tsc` when the server's grant view has a key the order's grant leaves out. */
+export type OrderGrantIsTheWholeGrantView = Exhaustive<
+  Exclude<keyof GrantView, keyof NonNullable<OrderGrantView["grant"]>>
+>;
 
 /**
  * Where a notice to the Guardian's recorded email address stands, as its link's read door answers

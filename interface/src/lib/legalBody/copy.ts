@@ -1358,6 +1358,15 @@ export const LEGAL_BODY_COPY = {
     sayTest: "A sandbox statement is a test: say so, and never present it as a filing.",
     sayWithSandbox:
       "Say it with the word sandbox: a sandbox statement is a test, and nothing in it is a filing.",
+    /** The grant on record, where the order's agreement takes one: the title above its Schedule A,
+     *  shown as served, and one line where it stands. A `{time}` is `utcMinute`'s, which names UTC. */
+    grant: {
+      title: "What this agent may do in the company's name",
+      revoked: "This grant was revoked on {time}.",
+      /** A revocation whose time cannot be read. */
+      revokedNoTime: "This grant was revoked.",
+      ended: "This grant's last day has passed.",
+    },
   },
 
   /** "My agents": the account's legal bodies beside its agents with a treasury. */

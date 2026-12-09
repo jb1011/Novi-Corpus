@@ -239,8 +239,14 @@ const POT_NOTE = {
   agentWallet: POT_VIEW.birth.agentWallet,
   declarationVersion: "pot-declaration-1",
 };
+/** The order's grant, as its door answers. The Schedule A is made up: the call passes it through. */
 const GRANT: OrderGrantView = {
   grant: {
+    number: 1,
+    version: 1,
+    digest: `0x${"9a".repeat(32)}`,
+    wording: "wording-for-tests",
+    scheduleA: "Grant 1, version 1. A made-up Schedule A for this test.",
     choices: {
       acts: {
         buy: { allowed: true, perAct: 50, per30Days: 200, above: "not_allowed" },

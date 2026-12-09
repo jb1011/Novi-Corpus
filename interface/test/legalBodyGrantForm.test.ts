@@ -5,6 +5,7 @@
  * The amounts in these tests are made up: they are not proposals. So are the names of the lines.
  */
 import { describe, expect, test } from "vitest";
+import type { OrderGrantView } from "@/lib/api/types";
 import {
   ABOVE_VALUES,
   ACT_LINES,
@@ -19,6 +20,7 @@ import {
   fieldProblems,
   grantFromState,
   grantKey,
+  grantOnRecord,
   lineName,
   orderCanBePlaced,
   problemsAt,
@@ -467,6 +469,96 @@ describe("a grant as a door shows it", () => {
       expect(readServedGrant(answer)).toBe("unreadable");
     },
   );
+});
+
+describe("the grant on record, for the done page", () => {
+  /** A made-up Schedule A, in the shape the server writes one. */
+  const SCHEDULE_A = "Grant 3, version 2.\n\nActs of section 5.2:\n\n- (a) a made-up act: not allowed.";
+  /** An order's grant door's answer: the grant as a door shows it, in force. */
+  const onRecord = (over: Partial<OrderGrantView> = {}): OrderGrantView => ({
+    grant: {
+      number: 3,
+      version: 2,
+      digest: `0x${"cd".repeat(32)}`,
+      wording: "wording-for-tests",
+      choices: {
+        acts: { buy: { allowed: false }, pay: { allowed: false }, engageContractor: { allowed: false } },
+        endsOn: null,
+      },
+      scheduleA: SCHEDULE_A,
+    },
+    revokedAt: null,
+    ended: false,
+    ...over,
+  });
+
+  test("no answer yet, and an order whose agreement takes no grant: none", () => {
+    expect(grantOnRecord(undefined)).toEqual({ kind: "none" });
+    expect(grantOnRecord(onRecord({ grant: null }))).toEqual({ kind: "none" });
+    // Today's order answers no grant whatever else it says.
+    expect(grantOnRecord(onRecord({ grant: null, revokedAt: 1_796_000_000, ended: true }))).toEqual({
+      kind: "none",
+    });
+  });
+
+  test("a grant in force: its Schedule A as served, character for character", () => {
+    expect(grantOnRecord(onRecord())).toEqual({
+      kind: "grant",
+      scheduleA: SCHEDULE_A,
+      state: "in_force",
+      revokedAt: null,
+    });
+  });
+
+  test("revoked, with the server's time in seconds, whatever ended says", () => {
+    for (const ended of [false, true])
+      expect(grantOnRecord(onRecord({ revokedAt: 1_796_472_180, ended }))).toEqual({
+        kind: "grant",
+        scheduleA: SCHEDULE_A,
+        state: "revoked",
+        revokedAt: 1_796_472_180,
+      });
+  });
+
+  test("ended, once the server says its last day has passed", () => {
+    expect(grantOnRecord(onRecord({ ended: true }))).toEqual({
+      kind: "grant",
+      scheduleA: SCHEDULE_A,
+      state: "ended",
+      revokedAt: null,
+    });
+  });
+
+  test("a grant that does not read is none: nothing is shown that was not read as text", () => {
+    const broken = (v: unknown) => v as OrderGrantView;
+    const g = onRecord().grant as Record<string, unknown>;
+    for (const grant of [
+      { ...g, scheduleA: 7 },
+      { ...g, scheduleA: undefined },
+      { ...g, digest: "0x12" },
+      { ...g, number: "3" },
+      "Grant 3, version 2.",
+      [],
+    ])
+      expect(grantOnRecord(broken({ grant, revokedAt: null, ended: false })), JSON.stringify(grant)).toEqual({
+        kind: "none",
+      });
+    for (const v of [null, "text", 7, [], {}, { revokedAt: null, ended: false }])
+      expect(grantOnRecord(broken(v)), JSON.stringify(v)).toEqual({ kind: "none" });
+  });
+
+  test("a revocation or an end that does not read is none, never a grant shown in force", () => {
+    const broken = (over: Record<string, unknown>) => ({ ...onRecord(), ...over }) as unknown as OrderGrantView;
+    for (const over of [
+      { revokedAt: "1796472180" },
+      { revokedAt: undefined },
+      { revokedAt: true },
+      { ended: "true" },
+      { ended: null },
+      { ended: undefined },
+    ])
+      expect(grantOnRecord(broken(over)), JSON.stringify(over)).toEqual({ kind: "none" });
+  });
 });
 
 describe("when the order can be placed", () => {
