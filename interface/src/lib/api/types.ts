@@ -1261,6 +1261,11 @@ export type LegalBodyConfig =
       gasSeedOffered: boolean;
       /** A new customer company lands `draft` and owes a payment. */
       paymentRequired: boolean;
+      /** What a declared company costs, in whole USDC, served whether or not the deployment
+       *  charges (`paymentRequired` says whether it is owed). Null where no price is set, and
+       *  where the server has no formation provider set up. Absent from a backend before this
+       *  field, read as null. */
+      declaredCompanyFeeUsdc?: number | null;
       /** The guardian must pass the identity check first (production). Absent from a backend
        *  before PR 1, read as false. */
       identityRequired?: boolean;
@@ -1296,6 +1301,7 @@ export const LEGAL_BODY_CONFIG_KEYS = [
   "factory",
   "gasSeedOffered",
   "paymentRequired",
+  "declaredCompanyFeeUsdc",
   "identityRequired",
   "identityCheckAutomatic",
   "accessListRequired",

@@ -3,7 +3,7 @@
  * identities. A client reads it before sign-in to learn the chain, the identity registry and the
  * factory it will sign for, the link window it may ask for, and which doors are mounted. Public
  * facts only: the chain id and the two contract addresses every manifest and signed statement
- * already carries, and booleans.
+ * already carries, booleans, and one price.
  *
  * Also the named answers of three routes: the statement to sign, the agreement and the public
  * statement by agent. Each answers exactly the keys of its exported type, and the keys a test
@@ -279,6 +279,8 @@ describe("/config.legalBodies", () => {
       factory: ORDERS_FACTORY,
       gasSeedOffered: false,
       paymentRequired: false,
+      // No payment config on this deployment: no price.
+      declaredCompanyFeeUsdc: null,
       identityRequired: false,
       identityCheckAutomatic: false,
       accessListRequired: false,
@@ -456,7 +458,7 @@ describe("/config.legalBodies", () => {
     });
   });
 
-  test("the offered answer has exactly the sixteen keys of its type, and the link window exactly three", async () => {
+  test("the offered answer has exactly the seventeen keys of its type, and the link window exactly three", async () => {
     const orders = orderDeps();
     const { body } = await configOf({
       legalBodyOrders: orders,
@@ -478,6 +480,7 @@ describe("/config.legalBodies", () => {
         factory: true,
         gasSeedOffered: true,
         paymentRequired: true,
+        declaredCompanyFeeUsdc: true,
         identityRequired: true,
         identityCheckAutomatic: true,
         accessListRequired: true,
@@ -487,7 +490,7 @@ describe("/config.legalBodies", () => {
         linkTtl: true,
       }),
     );
-    expect(keys).toHaveLength(16);
+    expect(keys).toHaveLength(17);
     expect(Object.keys(body.legalBodies.linkTtl).sort()).toEqual(
       keysOf<OfferedConfig["linkTtl"]>({ min: true, max: true, default: true }),
     );

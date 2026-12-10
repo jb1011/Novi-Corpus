@@ -218,6 +218,7 @@ const LEGAL_BODY_CONFIG_KEYS: Record<keyof AvailableLegalBodyConfig, true> = {
   factory: true,
   gasSeedOffered: true,
   paymentRequired: true,
+  declaredCompanyFeeUsdc: true,
   identityRequired: true,
   identityCheckAutomatic: true,
   accessListRequired: true,

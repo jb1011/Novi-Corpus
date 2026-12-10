@@ -647,6 +647,23 @@ describe("a customer company is quoted and settled only once one of its legal bo
     expect(companies.find(companyId)?.status).toBe("draft");
   });
 
+  test("the price /config names is the amount the declared company's quote asks", async () => {
+    const app = makeApp({ legalBodyOrders: orderDeps(), charging: true });
+    const config = await answerOf(await app.request("/config", { method: "GET" }));
+    expect(config.status).toBe(200);
+    const price = config.body.legalBodies.declaredCompanyFeeUsdc;
+    expect(typeof price).toBe("number");
+
+    const token = await sessionOf(owner);
+    const companyId = checkedCompany(owner.address, "draft");
+    const view = await ordered(app, token, companyId);
+    link(view.id);
+    const quoted = await answerOf(await call(app, "POST", requotePath(companyId), token));
+    expect(quoted.status).toBe(201);
+    expect(quoted.body.amountDisplayUsdc).toBe(price);
+    expect(BigInt(quoted.body.amountUsdc)).toBe(BigInt(price) * 1_000_000n);
+  });
+
   test("formationPaymentDeps passes the linked-body read on; without it a customer company is never quoted", () => {
     const companyId = checkedCompany(owner.address, "draft");
     const view = legalBodies.create({
