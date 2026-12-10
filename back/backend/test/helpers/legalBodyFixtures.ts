@@ -9,6 +9,7 @@ import { readVerifiedAgreement } from "../../src/legalBody/agreement";
 import { type BindingView, toBindingView } from "../../src/legalBody/binding";
 import type { LinkChainPort } from "../../src/legalBody/checkLink";
 import { CUSTOMER_COMPANY_PLACEHOLDER } from "../../src/legalBody/customerCompany";
+import { GrantPresenceRequests, type GrantPresenceWorld } from "../../src/legalBody/grantPresence";
 import type { GrantSafetyDeps } from "../../src/legalBody/grantSafety";
 import {
   type LegalBodyLink,
@@ -46,7 +47,9 @@ import {
 } from "../../src/persistence/companyRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import { SqliteGrantNoticeLinkRepository } from "../../src/persistence/grantNoticeLinkRepository";
+import { SqliteGrantPresenceCheckRepository } from "../../src/persistence/grantPresenceCheckRepository";
 import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEmailRepository";
+import { SqliteGuardianWorldSessionRepository } from "../../src/persistence/guardianWorldSessionRepository";
 import { SqliteLegalBodyAdoptionRepository } from "../../src/persistence/legalBodyAdoptionRepository";
 import {
   type LegalBodyRecord,
@@ -207,16 +210,26 @@ export const NOTICE_POSTAL_ADDRESS = "1 Example Street, Suite 100, Dover, DE 199
 /** The steps' deps over the test database, as the composition root builds them: the Guardians'
  *  addresses, and the notice's queue over `outbox`, with the links and the transaction of the same
  *  database (no outbox: a deployment with no email system). `onSandbox` is the setting that
- *  requires the steps on a test deployment. */
+ *  requires the steps on a test deployment. The presence check's deps are over the same database,
+ *  with no request held yet and World behind `world`'s two seams (none: World cannot be reached).
+ *  Unlike the composition root (`startGrantPresence`), building them fails no pending check, so a
+ *  test may build several deps over one database; a test of the start calls it itself. */
 export function grantSafetyDepsOf(
   db: Database.Database,
   outbox: EmailOutbox | undefined,
   onSandbox = false,
+  world: GrantPresenceWorld | undefined = undefined,
 ): GrantSafetyDeps {
   const emails = new SqliteGuardianEmailRepository(db);
   return {
     onSandbox,
     emails,
+    presence: {
+      sessions: new SqliteGuardianWorldSessionRepository(db),
+      checks: new SqliteGrantPresenceCheckRepository(db),
+      requests: new GrantPresenceRequests(),
+      world,
+    },
     notice:
       outbox === undefined
         ? undefined

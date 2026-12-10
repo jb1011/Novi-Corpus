@@ -365,9 +365,10 @@ export function orderGuardianNotice(
  * deployment shows no notice, null, whatever was posted. Where it shows one, in this order: on
  * production a draft notice is 503 `legal_text_not_approved`; anything but a string is 409
  * `guardian_notice_required`; a string other than the version served, 409
- * `guardian_notice_outdated`. Answers the version the adoption's row keeps.
+ * `guardian_notice_outdated`. Answers the version the adoption's row keeps. The presence check's
+ * request door takes it back too, before it queues the notice (`grantPresenceDoors.ts`).
  */
-function assertGuardianNoticeShown(deps: LegalBodyOrderDeps, given: unknown): string | null {
+export function assertGuardianNoticeShown(deps: LegalBodyOrderDeps, given: unknown): string | null {
   const notice = orderGuardianNotice(deps);
   if (notice === null) return null;
   if (typeof given !== "string") throw refusal("guardian_notice_required", 409);

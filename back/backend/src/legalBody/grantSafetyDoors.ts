@@ -65,9 +65,39 @@ export interface GrantSafetyDraft {
   grant: Grant | null;
 }
 
-/** How this deployment takes the notice (`grantSafetyMode`, its notice half). */
-function noticeMode(deps: LegalBodyOrderDeps): "required" | "when_possible" {
+/** How this deployment takes the notice (`grantSafetyMode`, its notice half). The presence check's
+ *  request door reads it too. */
+export function noticeMode(deps: LegalBodyOrderDeps): "required" | "when_possible" {
   return grantSafetyMode(deps.environment, deps.grantSafety?.onSandbox ?? false).notice;
+}
+
+/**
+ * Queues the notice of the draft's grant where the notice is required, at `nowSec`, if it is not
+ * queued yet, and answers the address's version it is keyed on and its outbox row: the one queue
+ * both adoption doors (`assertGrantSafety`) and the presence check's request door
+ * (`grantPresenceDoors.ts`) go through, so the notice is written the same way whichever door comes
+ * first, and once per version of the address. In this order: a recorded email address, else 409
+ * `guardian_email_missing`; then the queue, whose skip for no address is the same 409, and whose
+ * other skip or failure (no email system, or a queue that failed and wrote its error line) is the
+ * 500 `internal_error`. It reads nothing of the email's delivery: each caller does what it needs.
+ */
+export function queueRequiredNotice(
+  deps: LegalBodyOrderDeps,
+  draft: GrantSafetyDraft & { grant: Grant },
+  nowSec: number,
+): { version: number; email: OutboxRow } {
+  const { row, termsDoc, grant } = draft;
+  const safety = deps.grantSafety;
+  // Without the record, no address can be read: as none recorded.
+  if (safety === undefined || safety.emails.find(row.tenantId) === undefined)
+    throw refusal("guardian_email_missing", 409);
+  const queued = queueGrantSignatureNotice(safety.notice, { order: row, termsDoc, grant }, nowSec);
+  if (queued.status === "skipped") {
+    if (queued.reason === "no_address") throw refusal("guardian_email_missing", 409);
+    throw refusal("internal_error", 500);
+  }
+  if (queued.status === "failed") throw refusal("internal_error", 500);
+  return { version: queued.version, email: queued.email };
 }
 
 /**
@@ -87,29 +117,20 @@ export function assertGrantSafety(
   // A held account gets no notice and no grant served for signature, so the notice's "within
   // minutes" stays true: the account's hold only, as the gas seed reads it (`screening/screen.ts`).
   assertScreeningClear(deps.screening, deps.environment, row.tenantId, []);
-  const request = { order: row, termsDoc, grant };
   const safety = deps.grantSafety;
   if (noticeMode(deps) === "when_possible") {
     // Sent when it can be, and waited for by no one. The queue writes its own line for a skip.
-    if (door === "message") queueGrantSignatureNotice(safety?.notice, request, nowSec);
+    if (door === "message")
+      queueGrantSignatureNotice(safety?.notice, { order: row, termsDoc, grant }, nowSec);
     return null;
   }
-  // Without the record, no address can be read: as none recorded.
-  if (safety === undefined || safety.emails.find(row.tenantId) === undefined)
-    throw refusal("guardian_email_missing", 409);
-  const queued = queueGrantSignatureNotice(safety.notice, request, nowSec);
-  if (queued.status === "skipped") {
-    if (queued.reason === "no_address") throw refusal("guardian_email_missing", 409);
-    throw refusal("internal_error", 500);
-  }
-  if (queued.status === "failed") throw refusal("internal_error", 500);
-  const { email } = queued;
+  const { version, email } = queueRequiredNotice(deps, { row, termsDoc, grant }, nowSec);
   if (email.status === "failed") throw refusal("grant_notice_failed", 409);
   if (email.status !== "sent" || email.sentAt === null) throw refusal("grant_notice_pending", 409);
   // The email to the replaced address of the same version, inside its seven days: while it is on
   // its way the doors wait for it too, since in the case the seven days exist for, the recorded
   // address is the taker's own. Failed for good, or never written, it does not hold them.
-  const sent = laterSend(email.sentAt, previousNotice(safety, row.publicId, queued.version));
+  const sent = laterSend(email.sentAt, previousNotice(safety, row.publicId, version));
   if (sent === "pending") throw refusal("grant_notice_pending", 409);
   return { emailId: email.emailId, sentAt: Math.floor(sent / 1000) };
 }
@@ -232,9 +253,10 @@ export function grantSafetyView(
 /**
  * True when an adoption is stored for `row` over its own frozen agreement (the manifest hash the
  * link door compares too): the rule `storedAdoption` applies at the adoption doors, read here
- * through the adoptions' record itself, since `adoption.ts` imports this module.
+ * through the adoptions' record itself, since `adoption.ts` imports this module. The presence
+ * check's request door reads it too.
  */
-function adoptedOwnAgreement(deps: LegalBodyOrderDeps, row: LegalBodyRecord): boolean {
+export function adoptedOwnAgreement(deps: LegalBodyOrderDeps, row: LegalBodyRecord): boolean {
   const stored = deps.adoptions.find(row.legalBodyId);
   return (
     stored !== undefined &&

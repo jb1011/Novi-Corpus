@@ -14,6 +14,7 @@ import {
   revokeGrant,
 } from "../../legalBody/grantChangeDoors";
 import { grantForm, orderGrant, previewGrant } from "../../legalBody/grantDoors";
+import { presenceCheckStatus, requestPresenceCheck } from "../../legalBody/grantPresenceDoors";
 import {
   GRANT_NOTICE_RETRY_AFTER_SECONDS,
   grantSafetyView,
@@ -102,6 +103,17 @@ import { assertRealHuman } from "./worldId";
  *  - `GET /legal-body-orders/:id/grant-safety` reads the steps before the draft's grant is served
  *    for signature, as they stand: `{ needed, presence, notice, ready }` (`grantSafetyView`). It
  *    writes nothing, never names the address, and takes no token;
+ *  - `POST /legal-body-orders/:id/presence` with `{ guardianNoticeVersion? }`, or no body, opens
+ *    the presence check of the draft's grant with World, in World App: 200 with
+ *    `{ checkId, connectorURI, expiresAt }`, the link World App opens and the check's end. While
+ *    the order's check is open, it answers that same check. An order with no grant to sign, or
+ *    adopted, is 409 `presence_not_needed`; a Guardian whose World ID check holds no session, 409
+ *    `presence_not_enrolled`; World not reachable, 503 `presence_unavailable`. Where the notice to
+ *    the recorded address is required, it queues the notice first, as the adoption doors do
+ *    (`legalBody/grantPresenceDoors.ts`);
+ *  - `GET /legal-body-orders/:id/presence/:checkId` reads that check, settled once World answered:
+ *    `{ status, code, message, passedAt, validUntil }`, `status` one of pending, passed, failed and
+ *    expired, `message` the sentence of a failed check's `code`. It takes no token;
  *  - `POST /legal-body-orders/:id/grant/narrowing-message` with `{ grant }` serves
  *    `{ typedData, issuedAt, from, to, narrower }`: the EIP-712 message by which the Guardian of a
  *    created legal body narrows its grant into those choices (section 5.8 of the Charter), issued
@@ -155,15 +167,16 @@ import { assertRealHuman } from "./worldId";
  *    a: a guardian may always withdraw a claim).
  *
  * Every rule lives in the domain (`legalBody/orders.ts`, `legalBody/grantDoors.ts`,
- * `legalBody/adoption.ts`, `legalBody/grantSafetyDoors.ts`, `legalBody/grantChangeDoors.ts`,
- * `legalBody/linkDoor.ts`, `legalBody/resolver.ts`, `legalBody/binding.ts`, `legalBody/gasSeed.ts`,
- * `legalBody/treasury.ts`, `legalBody/pot.ts`); these handlers decide only what is a well-formed
- * request, the refresh which of the domain's two passes to run, and the adoption doors the
- * `Retry-After` of a notice still on its way. Every door starts with the real-human check (a
- * verified credential, never a waiver), the reads included; the domain functions of the order door,
- * the three grant doors, the two adoption doors and the view of their steps, the four doors of a
- * grant's changes, the two link doors and the binding door (`readBinding`, which the `get_binding`
- * tool calls too) make that check first themselves.
+ * `legalBody/adoption.ts`, `legalBody/grantSafetyDoors.ts`, `legalBody/grantPresenceDoors.ts`,
+ * `legalBody/grantChangeDoors.ts`, `legalBody/linkDoor.ts`, `legalBody/resolver.ts`,
+ * `legalBody/binding.ts`, `legalBody/gasSeed.ts`, `legalBody/treasury.ts`, `legalBody/pot.ts`);
+ * these handlers decide only what is a well-formed request, the refresh which of the domain's two
+ * passes to run, and the adoption doors the `Retry-After` of a notice still on its way. Every door
+ * starts with the real-human check (a verified credential, never a waiver), the reads included;
+ * the domain functions of the order door, the three grant doors, the two adoption doors and the
+ * view of their steps, the presence check's two doors, the four doors of a grant's changes, the
+ * two link doors and the binding door (`readBinding`, which the `get_binding` tool calls too) make
+ * that check first themselves.
  * The exceptions are the gas seed and the pot's note door: while either is off, it answers before
  * that check, reading nothing and spending no token; on, `requestGasSeed` makes the check first,
  * and the note door makes it right after the off check. The pot's read and its off-record door
@@ -422,6 +435,33 @@ export function mountLegalBodyOrderRoutes(
   // first itself, writes nothing and takes no token, as the order's own read takes none.
   app.get("/legal-body-orders/:id/grant-safety", (c) =>
     door("grant_safety", () => c.json(grantSafetyView(deps, c.get("tenantId"), c.req.param("id")))),
+  );
+
+  // The presence check's two doors check the real human first themselves. The request door reads
+  // anything but the version of the Guardian's notice, and its body may be absent (a screen that
+  // shows no notice posts none). The status door takes no token: the screen asks every few seconds.
+  app.post("/legal-body-orders/:id/presence", limit, (c) =>
+    door("grant_presence", async () => {
+      const body = (await readOptionalJson(c)) as { guardianNoticeVersion?: unknown } | null;
+      return c.json(
+        await requestPresenceCheck(deps, c.get("tenantId"), c.req.param("id"), {
+          guardianNoticeVersion: body?.guardianNoticeVersion,
+        }),
+      );
+    }),
+  );
+
+  app.get("/legal-body-orders/:id/presence/:checkId", (c) =>
+    door("grant_presence_status", async () =>
+      c.json(
+        await presenceCheckStatus(
+          deps,
+          c.get("tenantId"),
+          c.req.param("id"),
+          c.req.param("checkId"),
+        ),
+      ),
+    ),
   );
 
   // The four doors of the Guardian's changes of a grant check the real human first themselves; the

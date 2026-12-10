@@ -73,6 +73,7 @@ import type { CharterRecordDeps } from "../legalBody/charterRecord";
 import { expireStaleCustomerCompanies } from "../legalBody/customerCompany";
 import { expireEvidenceBytes } from "../legalBody/evidence";
 import type { GasSeedDeps } from "../legalBody/gasSeed";
+import { startGrantPresence } from "../legalBody/grantPresence";
 import { assertGrantSafetyWiring } from "../legalBody/grantSafety";
 import type { GuardianEmailDeps } from "../legalBody/guardianEmail";
 import type { LegalBodyPotDeps } from "../legalBody/pot";
@@ -126,7 +127,9 @@ import { SqliteFormationPartyRepository } from "../persistence/formationPartyRep
 import { SqliteFormationPaymentRepository } from "../persistence/formationPaymentRepository";
 import { SqliteFormationRepository } from "../persistence/formationRepository";
 import { SqliteGrantNoticeLinkRepository } from "../persistence/grantNoticeLinkRepository";
+import { SqliteGrantPresenceCheckRepository } from "../persistence/grantPresenceCheckRepository";
 import { SqliteGuardianEmailRepository } from "../persistence/guardianEmailRepository";
+import { SqliteGuardianWorldSessionRepository } from "../persistence/guardianWorldSessionRepository";
 import { SqliteLegalBodyAdoptionRepository } from "../persistence/legalBodyAdoptionRepository";
 import { SqliteLegalBodyPotRepository } from "../persistence/legalBodyPotRepository";
 import { SqliteLegalBodyRepository } from "../persistence/legalBodyRepository";
@@ -901,6 +904,17 @@ async function main() {
               links: grantNoticeLinks,
               transaction: <T>(fn: () => T) => legalBodies.transaction(fn),
             }),
+            // The presence check, in World App: the Guardians' World ID sessions and the checks,
+            // over the one database. Every check left pending by the last process is failed here,
+            // as its request with World is gone. No opener or settler is wired yet, so the request
+            // door answers 503 presence_unavailable once its other steps pass.
+            presence: startGrantPresence(
+              {
+                sessions: new SqliteGuardianWorldSessionRepository(db),
+                checks: new SqliteGrantPresenceCheckRepository(db),
+              },
+              undefined,
+            ),
           },
           doorBudget: new TokenBucket(20, 1),
           tenantBucket: bucketsByKey(5, 1 / 10),
