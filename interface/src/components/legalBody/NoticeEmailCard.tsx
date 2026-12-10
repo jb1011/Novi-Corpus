@@ -25,7 +25,8 @@ function minuteOf(seconds: number | null): string | null {
  * one piece of state of its own: the text typed in the address field, which starts empty, and
  * whether "Change the address" opened that field. Nothing is filled in for the Guardian: an
  * address the server proposes stands beside a button of its own and is never put in the field.
- * Every click calls its handler; rendering calls nothing.
+ * While that field is open, the notice cannot be sent. Every click calls its handler; rendering
+ * calls nothing.
  *
  * `said` is what the last click on the notice came to, the server's sentence as served; a
  * refusal of an address (`addressSaid`) stands under the field.
@@ -41,6 +42,7 @@ export function NoticeEmailCard({
   onSend,
   onCheckAgain,
   onRetry,
+  initiallyChanging = false,
 }: {
   step: NoticeEmailStep;
   said: NoticeDoorOutcome | null;
@@ -56,10 +58,13 @@ export function NoticeEmailCard({
   onCheckAgain: () => void;
   /** The steps' read, again. */
   onRetry: () => void;
+  /** For the card's render test only, which cannot click: the field of "Change the address"
+   *  starts open. The screens do not pass it. */
+  initiallyChanging?: boolean;
 }) {
   const fieldId = useId();
   const [text, setText] = useState("");
-  const [changing, setChanging] = useState(false);
+  const [changing, setChanging] = useState(initiallyChanging);
 
   async function record() {
     if (await onRecord(text)) {
@@ -116,25 +121,32 @@ export function NoticeEmailCard({
     "email" in step && step.email !== null ? (
       <p className={`mt-4 ${LINE}`}>{fillCopy(E.onRecord, { email: step.email })}</p>
     ) : null;
+  // While the field is open, the notice cannot be sent: it would go to the address on record, the
+  // one being replaced. "Record this address" is then the one action; a second press of "Change
+  // the address" closes the field, clears it, and gives the send back.
   const changeAndSend = (
     <>
       <button
         type="button"
         className="mt-3 text-[12.5px] text-accent underline underline-offset-2 hover:text-ink disabled:opacity-45"
+        aria-expanded={changing}
         onClick={() => {
           setText("");
-          setChanging(true);
+          setChanging((open) => !open);
         }}
         disabled={busy}
       >
         {E.change}
       </button>
-      {changing && field}
-      <div>
-        <Button className="mt-5" onClick={onSend} disabled={busy}>
-          {E.send}
-        </Button>
-      </div>
+      {changing ? (
+        field
+      ) : (
+        <div>
+          <Button className="mt-5" onClick={onSend} disabled={busy}>
+            {E.send}
+          </Button>
+        </div>
+      )}
     </>
   );
 

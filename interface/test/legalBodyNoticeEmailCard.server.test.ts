@@ -36,7 +36,13 @@ const handlers = () => ({
 
 function card(
   step: NoticeEmailStep,
-  p: { said?: NoticeDoorOutcome | null; addressSaid?: string | null; waiting?: boolean; busy?: boolean } = {},
+  p: {
+    said?: NoticeDoorOutcome | null;
+    addressSaid?: string | null;
+    waiting?: boolean;
+    busy?: boolean;
+    initiallyChanging?: boolean;
+  } = {},
 ): { html: string; calls: ReturnType<typeof handlers> } {
   const calls = handlers();
   const html = renderToString(
@@ -46,6 +52,7 @@ function card(
       addressSaid: p.addressSaid ?? null,
       waiting: p.waiting ?? false,
       busy: p.busy ?? false,
+      initiallyChanging: p.initiallyChanging,
       ...calls,
     }),
   );
@@ -251,6 +258,38 @@ describe("failed: the notice could not be sent", () => {
       expect(textOf(html)).toContain(E.failed);
       expect(html).not.toContain(escaped(SENTENCE));
     }
+  });
+});
+
+/**
+ * "Change the address" opens the field, and a second press closes it and clears it. A render
+ * cannot click, so the card is rendered with its field open (`initiallyChanging`) and closed.
+ */
+describe("Change the address: while its field is open, the notice cannot be sent", () => {
+  const SENDABLE: NoticeEmailStep[] = [
+    { kind: "to_send", email: RECORDED, alsoUntil: null },
+    { kind: "failed", email: RECORDED },
+  ];
+
+  test.each(SENDABLE)("$kind, open: the empty field and its record button, and no button that sends", (step) => {
+    const { html } = card(step, { initiallyChanging: true });
+    const [field, ...others] = inputs(html);
+    expect(field).toMatch(/\stype="email"/);
+    expect(field).toMatch(/\svalue=""/);
+    expect(others).toEqual([]);
+    expect(buttonAttributes(html, E.record)).not.toBeNull();
+    expect(buttonAttributes(html, E.send)).toBeNull();
+    expect(textOf(html)).not.toContain(E.send);
+    // The same button, pressed again, closes the field: no new label.
+    expect(buttonAttributes(html, E.change)).toMatch(/\saria-expanded="true"/);
+  });
+
+  test.each(SENDABLE)("$kind, closed: the send, and no field", (step) => {
+    const { html } = card(step, { initiallyChanging: false });
+    expect(buttonAttributes(html, E.send)).not.toBeNull();
+    expect(html).not.toContain("<input");
+    expect(buttonAttributes(html, E.record)).toBeNull();
+    expect(buttonAttributes(html, E.change)).toMatch(/\saria-expanded="false"/);
   });
 });
 
