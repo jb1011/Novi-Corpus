@@ -13,6 +13,7 @@ import {
   prepareCustomerStatement,
 } from "../../src/legalBody/customerCompany";
 import type { LegalText } from "../../src/legalBody/texts/index";
+import { octoberLegalTexts } from "../../src/legalBody/texts/sets";
 import {
   STATEMENT_OF_AUTHORITY,
   type StatementFields,
@@ -263,6 +264,8 @@ export function customerCompanyDeps(
     environment: "production",
     identity: everyGuardianVerified(now),
     text: APPROVED,
+    // The October pair's needs: none, so the doors ask nothing of where the Guardian lives.
+    productionNeeds: octoberLegalTexts().productionNeeds,
     maxOpenPerTenant: 3,
     paymentRequired: true,
     hasOpenLegalBody: () => false,

@@ -2,6 +2,7 @@ import "dotenv/config";
 import { serve } from "@hono/node-server";
 import { getAddress, parseEther } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import { accessDepsOf, accessListBootWarning } from "../access/access";
 import { ArcAdapter } from "../adapters/arc/arcAdapter";
 import {
   CONTROLLER_GRANTED_SELECTORS,
@@ -64,6 +65,8 @@ import { newChainHeadCache } from "../formation/payment";
 import { formationSummary } from "../formation/status";
 import { foundingFromEnv, foundingLimiter } from "../founding/config";
 import { HederaMirror } from "../hedera/mirror";
+import type { GuardianResidenceDoorDeps } from "../identity/residenceDoors";
+import type { IdentityGuardianScopeDeps } from "../identity/sessions";
 import { identityCheckBootLine, identityWiringOf } from "../identity/wiring";
 import { buildJobDeps } from "../jobs/composition";
 import type { CharterRecordDeps } from "../legalBody/charterRecord";
@@ -102,6 +105,7 @@ import { buildOutflowMeter } from "../payments/outflowMeter";
 import { buildPocketFunding } from "../payments/pocketFunding";
 import { buildSellerTrust } from "../payments/sellerTrust";
 import { buildReadExposure } from "../payments/standingExposure";
+import { SqliteAccessListRepository } from "../persistence/accessListRepository";
 import { SqliteAgentBookRepository } from "../persistence/agentBookRepository";
 import { SqliteAgentRunStore } from "../persistence/agentRunStore";
 import { SqliteApiKeyStore } from "../persistence/apiKeyStore";
@@ -132,6 +136,7 @@ import { SqliteLinkCodeStore } from "../persistence/linkCodeStore";
 import { SqliteOaAnchorRepository } from "../persistence/oaAnchorRepository";
 import { SqlitePasskeyStore } from "../persistence/passkeyStore";
 import { SqlitePaymentIdempotencyStore } from "../persistence/paymentIdempotencyStore";
+import { SqliteResidenceRepository } from "../persistence/residenceRepository";
 import { SqliteScheduledJobRunRepository } from "../persistence/scheduledJobRunRepository";
 import { SqliteStatementReadRepository } from "../persistence/statementReadRepository";
 import { SqliteTenantFirstSeenRepository } from "../persistence/tenantFirstSeenRepository";
@@ -564,6 +569,14 @@ async function main() {
     console.warn(
       `⚠ Identity attestation step-up ENABLED (action ${worldId.cfg.attestAction}, min age ${worldId.attestMinAge})`,
     );
+  // The access list, built once and handed, as this one object, to every door that holds its gate
+  // (the declared company, the order, the formed company and its party, the identity check) and to
+  // the app, which refuses to build if a mounted door holds another: where it is required
+  // (ACCESS_LIST_REQUIRED, on for mainnet unless set), only an account on the list starts anything.
+  const access = accessDepsOf(cfg.accessList.required, new SqliteAccessListRepository(db));
+  opsLog("access_list_configured", { required: access.required });
+  const accessWarning = accessListBootWarning(legalBodyEnvironment(cfg), access.required);
+  if (accessWarning) console.warn(accessWarning);
   // The guardian identity record: World ID proves one real person; the identity check says who.
   // Built wherever the PII key is set, since the names of record are encrypted under it. A box
   // whose doola block is in sandbox may hold the key only with the Stripe Identity block
@@ -574,14 +587,44 @@ async function main() {
   // (`identity/wiring.ts`): offered on a sandbox, where the gate stays skipped; required on
   // production. The webhook's reads run on their own tracker, drained on SIGTERM with doola's.
   const identityTasks = new TaskTracker("identity_webhook_task");
+  /**
+   * WHERE THE GUARDIAN LIVES: the Guardian's declarations, the operator's decisions on a held
+   * answer and the operator's exceptions for a named account, one record over this db handle,
+   * beside the identity record. The residence doors are wired on every deployment and read the mode
+   * with the deployment's environment, the one rows are written with: a production deployment asks
+   * what its pair of texts names, a test one only with LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX. A
+   * declared home in a country of the blocked set the identity record reads is told on the alert
+   * channel. The identity check reads the same record, pair and switch: its start asks for the
+   * declaration, and its completion compares the document's country with it. The doors that create
+   * a company or an order are handed the same object (`guardianScope` below: the formed door and
+   * its party doors, the declared door and the order door), and each reads the mode with its own
+   * pair and the mode it hands its identity gate.
+   */
+  const residences = new SqliteResidenceRepository(db);
+  const identityGuardianScope: IdentityGuardianScopeDeps = {
+    residences,
+    texts: legalTexts,
+    onSandbox: cfg.legalBodyGuardianScopeOnSandbox ?? false,
+  };
   const { identity, identityCheck, stripeIdentity } = identityWiringOf(
     cfg,
     db,
     worldId,
     identityTasks,
+    identityGuardianScope,
+    access,
   );
   const identityLine = identityCheckBootLine(cfg);
   if (identityLine) console.warn(identityLine);
+  const guardianResidence: GuardianResidenceDoorDeps = {
+    repo: residences,
+    environment: legalBodyEnvironment(cfg),
+    world: worldId,
+    identity,
+    texts: legalTexts,
+    onSandbox: cfg.legalBodyGuardianScopeOnSandbox ?? false,
+    blockedCountries: cfg.identity.blockedCountries,
+  };
   // The door checks of company names and wallets, built once (`screening/wiring.ts`) and read by
   // every gated door; the filers ask it for the account's hold. A sandbox with the switch off
   // enforces nothing, so `filingHeld` answers false there.
@@ -729,11 +772,17 @@ async function main() {
         world: worldId,
         // The formed door's gates (`createCompany` step 0): the guardian identity record built
         // above, and the network's environment, which with doola's pin decides the door's own
-        // (`formedDoorEnvironment`). No `invites` until PR 2b: a production formed door refuses.
+        // (`formedDoorEnvironment`). The access list built above is its first gate and the party
+        // intake's; where it is not required, a production formed door refuses.
         identity,
+        access,
         legalBodyEnvironment: legalBodyEnvironment(cfg),
-        // The formed door's draft gate reads the agreement of the pair the order doors serve.
+        // The formed door's draft gate reads the agreement of the pair the order doors serve, and
+        // the formed door and the party doors its needs.
         legalTexts,
+        // Where the Guardian lives: the record and the switch the identity check reads. The formed
+        // door and the party doors ask the declaration where the pair's needs and the switch say.
+        guardianScope: identityGuardianScope,
         // With payment on, `createCompany` lands the company `draft` and writes its quote in the
         // same transaction. Absent = the beta shape, where every company lands `ready`.
         payment: formationPayment,
@@ -828,6 +877,11 @@ async function main() {
           identityRegistry: cfg.identityRegistry,
           texts: legalTexts,
           environment: legalBodyEnvironment(cfg),
+          // Where the Guardian lives: the record and the switch the identity check reads. The order
+          // door asks the declaration where the pair's needs and the switch say; no other door of
+          // an order does. The agreement's answer and the two adoption doors read the same switch
+          // for the Guardian's notice, as the residence doors and the notice's public door do.
+          guardianScope: identityGuardianScope,
           amendmentDelaySeconds: legalBodyFlow.amendmentDelaySeconds,
           maxOpenPerTenant: legalBodyFlow.maxOpenPerTenant,
           maxOrdersPerTenantPerDay: legalBodyFlow.maxOrdersPerTenantPerDay,
@@ -855,6 +909,8 @@ async function main() {
           // The door checks built above: the order gates on the wallet and the name it prints; the
           // two adoption doors read the account's hold, where the grant needs the steps.
           screening,
+          // The access list built above: the order's first gate.
+          access,
         }
       : undefined;
 
@@ -1002,6 +1058,10 @@ async function main() {
           // one and write the declarant's name from it; a sandbox never reads it.
           identity,
           text: legalTexts.declaration,
+          // Where the Guardian lives: the pair's needs, and the record and the switch the identity
+          // check reads. Both doors ask the declaration where the needs and the switch say.
+          productionNeeds: legalTexts.productionNeeds,
+          guardianScope: identityGuardianScope,
           // What the adoption of the agreement served asks of the company, said with the statement
           // to sign: null where its adoption asks nothing in words.
           adoptionRule: adoptionRuleOfVersion(legalTexts.agreement.text.version),
@@ -1022,6 +1082,8 @@ async function main() {
           // The door checks built above: the statement and the create gate on the wallet and the
           // declared name.
           screening,
+          // The access list built above: the statement's and the create's first gate.
+          access,
         }
       : undefined;
 
@@ -1662,6 +1724,9 @@ async function main() {
     ens,
     worldId,
     identity,
+    // The access list, the one object built above and handed to the doors: the app refuses to
+    // build where it is required and a mounted door holds another.
+    access,
     // The door checks, the one object built above: `/world-id/me` reads the account's hold off it.
     screening,
     email,
@@ -1669,6 +1734,8 @@ async function main() {
     // record is `identity` above, and the two name one environment (the app's build refuses two).
     identityCheck,
     stripeIdentity,
+    // Where the Guardian lives: its two doors with the identity step, and the notice's public door.
+    guardianResidence,
     agentBook,
     /**
      * The public legal-body lookup, `GET /legal-bodies/:address` (design 2026-09-10 D3).

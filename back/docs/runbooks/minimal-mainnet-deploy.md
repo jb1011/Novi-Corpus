@@ -380,6 +380,10 @@ curl -s -o /dev/null -w "%{http_code}\n" "$EXPLORER/api/v2/smart-contracts/<lega
    the boot line `screening_configured` says `enforce: true` and names both providers, and that
    `npm run cli -- scheduler:list` names `screening_recheck`, the hourly re-check.
 
+   The access list is on by default with `ARC_NETWORK=mainnet` (`ACCESS_LIST_REQUIRED` unset): add
+   the first addresses with `access:add` before the opening, and check that the boot line
+   `access_list_configured` says `required: true` (`docs/runbooks/access-list.md`).
+
    `CONTROLLER_EXECUTOR` from the deploy must be the address derived from the box's
    `PLATFORM_PRIVATE_KEY`; otherwise the box relays from a key the controller does not recognize.
 

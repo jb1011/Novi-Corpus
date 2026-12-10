@@ -19,6 +19,7 @@
 import type DatabaseType from "better-sqlite3";
 import { getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccessDeps } from "../../src/access/access";
 import { type ApiDeps, legalBodyConfigOf } from "../../src/api/app";
 import { ApiError } from "../../src/api/errors";
 import { formationQuotaExhaustedMessage } from "../../src/formation";
@@ -40,6 +41,7 @@ import { SqliteFormationRepository } from "../../src/persistence/formationReposi
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
 import type { Address } from "../../src/types";
 import { formationPaymentDeps, requoteFormationPayment } from "../../src/workflow/formationPayment";
+import { OPEN_ACCESS } from "../helpers/accessFixtures";
 import {
   TEST_PII_RING,
   identityOver,
@@ -124,8 +126,8 @@ function sandboxDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
 }
 
 /** A production deployment with every gate of the formed door passing (World, the identity
- *  record, the approved agreement, invites required, the door checks always clear) and a total cap
- *  of two. No payment unless a test passes it: each company then lands `ready`. */
+ *  record, the approved agreement, the access list required, the door checks always clear) and a
+ *  total cap of two. No payment unless a test passes it: each company then lands `ready`. */
 function prodDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
   return sandboxDeps({
     pin: { provider: "doola", environment: "production" },
@@ -133,7 +135,7 @@ function prodDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
     pii: TEST_PII_RING,
     world: worldFor(s.store),
     identity,
-    invites: { required: true },
+    access: OPEN_ACCESS,
     maxTotal: 2,
     screening: clearScreening(db, () => NOW),
     ...over,
@@ -328,7 +330,7 @@ function refusedWithNothingWritten(
  *  wired as the composition root wires it: the cap is read from those deps, nowhere else. */
 function formedDoorServed(
   companyDeps: CreateCompanyDeps,
-  extra: { identity?: IdentityDeps; invites?: { required: boolean } } = {},
+  extra: { identity?: IdentityDeps; access?: AccessDeps } = {},
 ): string | undefined {
   const { transaction: _transaction, ...rest } = companyDeps;
   const environment = companyDeps.pin.environment as "sandbox" | "production";
@@ -354,7 +356,7 @@ function formedDoorServed(
     }),
     formation,
     identity: extra.identity,
-    invites: extra.invites,
+    access: extra.access,
   });
   return config.available ? config.formedDoor : undefined;
 }
@@ -560,7 +562,7 @@ describe("the create door and /config.formedDoor read one rule", () => {
     for (const g of [ADA, BEA, CAL]) verified(g);
     // The deployment the door is offered on: every gate, a deployment that charges.
     const deps = prodDeps({ payment: paymentCfg(payments) });
-    const served = () => formedDoorServed(deps, { identity, invites: { required: true } });
+    const served = () => formedDoorServed(deps, { identity, access: OPEN_ACCESS });
 
     expect(served()).toBe("offered");
     const first = idOf(formLegalBody(deps, ADA));

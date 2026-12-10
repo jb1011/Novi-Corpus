@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { IDKitRequestWidget, type RpContext } from "@worldcoin/idkit";
 import { guardianConstraints } from "@/lib/worldid";
 import {
@@ -10,8 +10,11 @@ import {
 } from "@/lib/api/hooks";
 import { ApiError, type WorldIdContext, type WorldIdMe } from "@/lib/api/types";
 import {
+  attemptErrorShown,
+  dialogOpen,
   worldIdGateState,
   worldIdMeStatus,
+  type GateAttemptError,
   type WorldIdGateState,
 } from "@/lib/legalBody/worldIdGate";
 import { CheckIcon, cx } from "@/components/onboarding/primitives";
@@ -23,8 +26,10 @@ import { CheckIcon, cx } from "@/components/onboarding/primitives";
  * Whether the step BLOCKS comes from the server (`me.required`) or from the flow
  * (`forceRequired`), never from a screen alone; what counts as accepted is decided by
  * `worldIdGateState`. The widget is an element the screen places; it mounts once a context
- * exists, and a successful verification refetches the record. `struck` turns true the moment a
- * verification lands, for the seal's one-shot animation.
+ * exists, and a successful verification refetches the record. The dialog and the last attempt's
+ * error stand only while the record keeps the kind it had when the attempt began (`dialogOpen`,
+ * `attemptErrorShown`). `struck` turns true the moment a verification lands, for the seal's
+ * one-shot animation.
  */
 export function useWorldIdGate({
   requireRealHuman = false,
@@ -46,9 +51,27 @@ export function useWorldIdGate({
   const worldIdContextMutation = useWorldIdContextMutation();
   const worldIdVerifyMutation = useWorldIdVerifyMutation();
   const [ctx, setCtx] = useState<WorldIdContext | null>(null);
-  const [open, setOpen] = useState(false);
+  // `under` is the record's kind when `begin()` opened the dialog; while closed it is not read.
+  const [dialog, setDialog] = useState<{ open: boolean; under: WorldIdGateState["kind"] }>({
+    open: false,
+    under: "loading",
+  });
   const [struck, setStruck] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<GateAttemptError | null>(null);
+
+  // The widget's effects depend on this function, so it keeps one identity across renders, and it
+  // leaves the state as it is when the open flag does not change.
+  const setDialogOpen = useCallback(
+    (open: boolean) => setDialog((d) => (d.open === open ? d : { ...d, open })),
+    [],
+  );
+
+  const state = worldIdGateState({
+    me,
+    meStatus: worldIdMeStatus(me, meError),
+    requireRealHuman,
+    forceRequired,
+  });
 
   const queryError =
     meError instanceof ApiError && meError.status === 404
@@ -58,35 +81,33 @@ export function useWorldIdGate({
         : meError
           ? "Could not check the guardian record."
           : null;
-  const displayError = error ?? queryError;
+  const displayError = attemptErrorShown(error, state) ?? queryError;
 
   const busy = worldIdContextMutation.isPending;
 
   async function begin() {
+    const under = state.kind;
     setError(null);
     try {
       setCtx(await worldIdContextMutation.mutateAsync());
-      setOpen(true);
+      setDialog({ open: true, under });
     } catch (e) {
-      setError((e as Error).message || "Could not start verification.");
+      setError({ text: (e as Error).message || "Could not start verification.", under });
     }
   }
 
   async function handleVerify(proof: unknown) {
     await worldIdVerifyMutation.mutateAsync(proof);
+    // The server accepted the proof, and the mutation re-read the record before resolving. That
+    // read can close the dialog (`dialogOpen`) before the widget calls `onSuccess`, so the seal is
+    // struck here, and again in `onSuccess`.
+    setStruck(true);
   }
-
-  const state = worldIdGateState({
-    me,
-    meStatus: worldIdMeStatus(me, meError),
-    requireRealHuman,
-    forceRequired,
-  });
 
   const widget = ctx ? (
     <IDKitRequestWidget
-      open={open}
-      onOpenChange={setOpen}
+      open={dialogOpen(dialog, state)}
+      onOpenChange={setDialogOpen}
       app_id={ctx.appId as `app_${string}`}
       action={ctx.action}
       rp_context={ctx.rpContext as RpContext}
@@ -95,15 +116,15 @@ export function useWorldIdGate({
       constraints={guardianConstraints(ctx.signal)}
       handleVerify={handleVerify}
       onSuccess={() => {
-        setOpen(false);
+        setDialogOpen(false);
         setError(null);
         setStruck(true);
         void refetch();
       }}
       onError={(e: unknown) => {
         const code = typeof e === "string" ? e : ((e as { code?: string })?.code ?? String(e));
-        setOpen(false);
-        setError(`world:${code}`);
+        setDialogOpen(false);
+        setError({ text: `world:${code}`, under: dialog.under });
       }}
     />
   ) : null;

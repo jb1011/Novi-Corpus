@@ -472,6 +472,125 @@ which refuses; neither is ever read as an acceptance). `--rpc` is https too (pla
 check believes the node about an account that holds code, and it is never printed: a node's address may hold a key. Each
 read is an ordinary public request, counted against the lookups' rate limits like any other.
 
+## A contract wallet as the agent's wallet: the recorded run
+
+**What it proves.** A Safe, a wallet that is a contract account, is the agent's wallet on Arc testnet: the identity
+registry accepts its signature of the wallet message, and the act check accepts its signature of one act, by asking
+the Safe through a node (`Signed by: the Agent Key, an account that holds code, which accepted the signature under
+ERC-1271 at block N`). The script is `back/backend/scripts/contract-wallet-act.mts`. It runs on Arc testnet only
+(chain id 5042002, read from the node) and refuses any other chain before it creates or sends anything. Run it from
+`back/backend`; `--rpc` is given every time. `--state` is the folder for its files and defaults to
+`~/.cache/novi-contract-wallet-act`.
+
+**Keys.** The Safe's owner key is made by `create-safe` into `<state>/owner.key`, mode 600 (the folder 700). It stays
+there. Never paste it, send it or print it; the script never shows it, and refuses a key file other users can read.
+Whoever holds the file controls the Safe. This is a testnet Safe that holds no money.
+
+**1. The rehearsal, before the live run.** On a local fork of Arc testnet, with a fresh key funded by the fork itself.
+It creates a Safe, sets it as a new identity's wallet, signs a wallet message and one act as the Safe, and checks both
+through the same reader `act:check --rpc` uses. Paste the four lines as they are: the fork runs in the background on
+port 8558 (no chain test uses it), the second line waits until it answers, and the last stops it (`$!` is the fork's
+process, whatever other jobs the shell has):
+
+```bash
+anvil --fork-url https://rpc.testnet.arc.io --port 8558 --silent &
+until cast chain-id --rpc-url http://127.0.0.1:8558 >/dev/null 2>&1; do sleep 1; done
+npx tsx scripts/contract-wallet-act.mts rehearse --rpc http://127.0.0.1:8558
+kill $!
+```
+
+It takes a few seconds and ends with one JSON object and exit 0. What must read: `"ok": true`, `"chainId": 5042002`;
+`walletMessage.ownerPlainSignatureAccepted` and `act.ownerPlainSignature.accepted` both `false` (the owner's own plain
+signature of the digest is not what the Safe accepts: it signs the Safe's message over the digest); `act.reader`
+with `"hasCode": true, "accepted": true`; and `walletMessage.registryWallet` equal to `safe`. A node that is not an
+anvil fork is refused, and the rehearsal works in its own folder under `<state>`, never touching the live
+`owner.key`. The rehearsal does not use `build-act`: no legal body exists on the fork, so its act names placeholders
+and only the Safe's signature is under test there.
+
+**2. The live run.** It needs a deployment whose Charter block reads `published` (the act form exists only there), a
+person with World ID and a browser, and an RPC for Arc testnet. Keep the same `--state` for all steps.
+
+1. Make the Safe:
+
+   ```bash
+   npx tsx scripts/contract-wallet-act.mts create-safe --rpc https://rpc.testnet.arc.io
+   ```
+
+   The first run makes the owner key and, with no fee money, prints `"state": "fund"`, the owner's address and
+   `needUsdc`, and exits 2. Send at least that much USDC to the owner on Arc testnet. The amount moves with the base
+   fee, and each run checks again; if it is still short, it says so again. Then run the same command again: it
+   prints `"state": "created"` with the Safe's address and the creation's transaction (a run after that prints
+   `"state": "found"`). Keep the address.
+2. In the website, on the deployment, create a legal body as usual. At the step "Your agent's wallet", choose "My
+   agent has a wallet with a provider", give the Safe's address and press "Prepare the message". The page then shows
+   the message to copy and how many seconds it stays valid. Save the copy to a file, `wallet-message.json`, in the
+   state folder.
+3. The message lives about 270 seconds, and the page offers the send only while at least 30 seconds are left: under
+   that, it reads the message as expired. Run, at once:
+
+   ```bash
+   npx tsx scripts/contract-wallet-act.mts sign-message --rpc https://rpc.testnet.arc.io --file <state>/wallet-message.json
+   ```
+
+   It refuses any file that is not the page's message as copied, a message that does not name this Safe, and a
+   deadline that has passed. It asks the Safe itself and simulates the registry's `setAgentWallet` before it prints,
+   so a `signature` is printed only if both accept, with the `registry` it was made for. Paste that `signature` in
+   the page's field "The signature" and press "Write the wallet on the identity" while at least 30 seconds are left.
+   If the time runs out, press "Prepare the message" again, save the new copy over `wallet-message.json`, and run the
+   command again. The page checks the signature against the Safe once more before it sends.
+4. Finish the legal body as usual. When it is active, read `GET /legal-bodies/by-agent/<agentId>` on the
+   deployment: the statement must name the Safe as `agentWallet` with `agentWalletIsContract` true, and the `charter`
+   block must read `published`.
+5. Write what the act is about to a file, for example one line in `<state>/act-content.txt` ("purchase order 1: two
+   hours of compute"). Then build the act from the live record, and sign it as the Safe:
+
+   ```bash
+   npx tsx scripts/contract-wallet-act.mts build-act --rpc https://rpc.testnet.arc.io \
+     --record-base <the deployment's API address> --agent <agentId> --kind buy --amount 150.00 \
+     --content <state>/act-content.txt --out <state>/act-typed-data.json
+   npx tsx scripts/contract-wallet-act.mts sign-act --rpc https://rpc.testnet.arc.io \
+     --file <state>/act-typed-data.json --out <state>/act.json
+   ```
+
+   `build-act` reads `<record-base>/legal-bodies/by-agent/<agentId>` (https; plain http only for localhost, as
+   `act:check` takes it) and refuses unless the statement is for Arc testnet and names this Safe as the agent's wallet,
+   and the Charter block reads `published`, shows the Agent Key `separate` at the Safe, and names its lookup at the
+   very address read: give `--record-base` exactly as step 6 gives it. Every other value comes from that record (the
+   chain and the factory, the legal name, the filing number, the agent and the legal body, the record's address, the
+   grant's digest). Only the act's own choices are given: a kind and an amount the grant lets the agent make alone
+   (`buy` and `150.00` here; step 6's line "What the grant says" reads it), and the content's file, whose keccak256
+   the act carries. The act is issued at this machine's clock and is to be signed within the hour
+   (`--sign-within <seconds>`, at most 259200). `--counterparty <address>` names a counterparty's own legal body, and
+   `--with-guardian` names the record's Guardian Wallet, whose signature must then sit beside the agent's. It prints
+   the act's digest and writes its typed data, never over a file that exists; nothing is signed or sent.
+
+   `sign-act` takes the act's `typedData` alone (not the wire form), as `build-act` writes it. It refuses a chain, a
+   form or a primary type that is not the act's, and an `--out` that already exists. It signs as the Safe, asks the
+   Safe, and writes the wire form to `act.json` with `guardianWallet: null`. An act that names a Guardian Wallet still
+   needs the Guardian's signature beside it.
+6. Check the act, with the node and the content, from `back/backend`:
+
+   ```bash
+   npm run act:check -- --act <state>/act.json --record-base <the deployment's API address> \
+     --attestor <attestor address> --rpc https://rpc.testnet.arc.io --content <state>/act-content.txt
+   ```
+
+   The line that must be printed is `Result: PASSES`, with `Signed by: the Agent Key, an account that holds code,
+   which accepted the signature under ERC-1271 at block N.` and exit 0. `Result: CANNOT TELL` with `node_needed` means
+   `--rpc` was missing; `FAILS (agent_signature_not_valid)` means the Safe refused.
+
+**What to keep as the record.** The agent id; the Safe's address; the transaction of `setAgentWallet` (on the
+explorer, the last transaction of the wallet that owns the identity, to the identity registry); the Safe's creation
+transaction and block; `act.json` and the content's file; and the check's whole output with its date. `owner.key` is
+not part of the record: it stays in the state folder.
+
+**What the run does not prove.** Only a Safe 1.4.1 with the compatibility fallback handler. A provider's own wallet may
+encode its signatures another way, or wrap them (a signature wrapped under ERC-6492 is refused as
+`agent_signature_wrapped`, and the node is not asked). Each kind of wallet a customer brings is asked by the website
+before anything is sent, and by the check at every act: the answer is for the block read, and who controls a
+contract account can change it later. The run also does not prove that a Guardian Wallet's signature sits beside the
+agent's.
+
 ## Before a grant is signed: the Guardian's notice by email
 
 **What it is.** Before a Charter order's adoption message is served for the Guardian Wallet's signature, and before
@@ -500,8 +619,8 @@ off; any other value refuses the boot):
 A production deployment whose pair of texts names these steps also needs, at start, World ID set for production
 (`WORLD_ENVIRONMENT=production`) and the email system with the provider's sender (`EMAIL_PROVIDER=resend`, its key and
 its webhook secret). Today that start check is never reached: a production deployment that names the Charter is
-refused first by the needs it has not built, with "Not built: the presence check before a grant is served for
-signature; the Guardian's notice shown before the adoption; the check of where the Guardian lives".
+refused first by the one need it has not built, with "Not built: the presence check before a grant is served for
+signature".
 
 **The Guardian's recorded email address.** One per Guardian, by the Guardian Wallet (`guardian_emails`), whatever the
 door the company came through. Two doors, behind sign-in, mounted wherever the order doors are (elsewhere a 404):
@@ -531,8 +650,15 @@ Guardian's own, and no line, holds an address.
 where the notice is required and the order's agreement takes a grant, after the grant's end is checked and before
 the message is built or the signature read, in this order:
 
+Where the deployment shows the Guardian's privacy notice ("Before the identity check and before the adoption",
+below), the version of it the screen showed, posted as `guardianNoticeVersion`, is read first, while the order holds
+no adoption yet, whether or not the grant needs the steps: missing or not a string is 409 `guardian_notice_required`,
+another version 409 `guardian_notice_outdated`, and on production a draft notice is 503 `legal_text_not_approved`. So
+a screen that did not show it causes no email and reads no hold. The acting door keeps the version in the adoption's
+row (`agreement_adoptions.guardian_notice_version`, null where no notice is shown, whatever the client sent).
+
 Where the grant needs the steps and the door checks enforce (production, or a test deployment with
-`SCREENING_ON_SANDBOX`), the account's hold is read first, whatever the notice's mode: an undecided match is 409
+`SCREENING_ON_SANDBOX`), the account's hold is read next, whatever the notice's mode: an undecided match is 409
 `request_under_review`, a confirmed one 403 `request_not_served`, and nothing is queued (screening runbook, section
 2).
 
@@ -683,6 +809,172 @@ what follows is the operator's act.
    section 3: a live company is its own decision); both take `--expect-latest`, the company's latest check id as
    `company:show` prints it (`none` for a company with none, at the revocation). `legal-body:revoke <legalBodyId>`
    is never undone. Each takes `--operator`, a `--reason` with ids and facts and no personal data, and `--yes`.
+
+## Before the identity check and before the adoption: the Guardian's privacy notice and where the Guardian lives
+
+**What it is.** On a deployment that asks (below), the Guardian is shown the Guardian's privacy notice (what Novi
+Corpus holds about them) and says where they live, a country and for the United States a state, before the identity
+check starts; and is shown the notice again before the adoption is signed. A Guardian who lives outside the beta's
+scope is refused at the identity check's start and at every door that creates a company or an order. The declared
+place is never published: no answer but the Guardian's own holds it, and no ops line; the operator reads it on the
+box (`identity:show`). On the October texts, every deployment today, nothing is asked: the residence door answers
+`required: false`, the notice's door is a 404, the two tables stay empty and the adoption's new column stays null.
+The operator's side (reading a Guardian's declarations, the held answers, the commands) is in guardian-identity.md,
+section 9.
+
+**Where it applies: the setting.** Both steps apply only where the deployment's pair of texts names them (the
+Charter names both; the October pair neither), and then by the setting `LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX`
+(`true` or `false`; unset or blank is off; any other value refuses the boot):
+
+- On a production deployment (`ARC_NETWORK=mainnet`) both always apply, and the setting is refused at start whatever
+  its value, `false` included: unset it there.
+- On a test deployment, off: no notice is shown and nothing is asked.
+- On a test deployment, `true`: the notice is shown and the declaration asked at the same doors as production, and a
+  place out of the scope is refused there too, so the whole flow can be rehearsed off mainnet. The identity gate stays
+  skipped, as on every test deployment. It needs no other setting. Set it on a private test deployment only: on one
+  that others use, it would show a notice written for the production service.
+
+The formed door and its party doors read the formed door's own mode (production where the formation provider's
+production pin or the network is production); every other door reads the network. A box with the formation
+provider's production pin on a test network keeps its formed door closed: the identity gate there refuses every
+Guardian before the residence check is read.
+
+These two steps add no start check of their own. A production deployment that names the Charter is refused at start
+by the one need left unbuilt ("Not built: the presence check before a grant is served for signature"); and starting
+is not serving: while the Charter, the declaration of authority, the notice and the declaration's words are drafts,
+every door of the flow answers 503 `legal_text_not_approved` on production, the notice's door and the residence door
+included.
+
+**The notice.** One text the server holds (`legalBody/texts/guardianNotice.ts`): id `guardian-privacy-notice`, a
+version and a status. Its words name every address it gives, so a new address is a new version. Every place that
+shows it reads one builder, so none can show another:
+
+- `GET /legal-bodies/texts/guardian-notice`, public, beside the act form's door, any origin as the lookups:
+  `{ id, version, status, text }` with `Cache-Control: public, max-age=300`. Where the deployment shows no notice, 404
+  `guardian_notice_not_shown`; on production a draft is 503 `legal_text_not_approved`; both `no-store`.
+- `guardianNotice` in the answer of `GET /guardian-residence` (below) and in the agreement's answer (`GET
+  /legal-body-orders/:id/agreement`), beside the agreement's own `notice`, which keeps its meaning (the Charter's first
+  line). Null where no notice is shown. On production a draft notice makes the agreement's read a 503 too.
+- The docs page `docs/src/content/docs/policies/guardian-notice.md`: a status line, then the same text. A backend
+  test holds the page equal to the served text, so a new version fails CI until the page follows.
+
+The version the screen showed is posted back and kept twice: before the identity check, on the declaration's row
+(`notice_version`); before the adoption, on the adoption's row (`agreement_adoptions.guardian_notice_version`; the
+adoption doors' check is under "The adoption doors", above). It is not signed. Where no notice is shown, both are
+null whatever the client sent.
+
+**Where the Guardian lives: the door.** Behind sign-in, mounted on every deployment, every answer `Cache-Control:
+private, no-store`, its refusals included:
+
+- `GET /guardian-residence`: `{ required, wording, guardianNotice, declared }`. Where nothing is asked, exactly
+  `{ required: false, wording: null, guardianNotice: null, declared: null }`. `wording` is the declaration's words, a
+  screen shows them word for word: `{ id, version, status, question, help, statement }`. `declared` is the
+  Guardian's current declaration, `{ country, region, declaredAt, served, held, sentence, noticeCurrent, toConfirm
+  }`: `served` is false for a place out of scope and for an account an operator refused; `held`, the answer waits for
+  an operator; `sentence`, the same sentence the post answers for the same standing (the sentence of
+  `residence_not_served` when `served` is false, the held sentence below when `held`, else null); `noticeCurrent`, the
+  notice it was made with is the one shown now; `toConfirm`, a passed identity check is as new as it or newer, so the
+  next check waits for a new declaration. It takes no real-human check: it shows public words and the caller's own
+  row.
+- `POST /guardian-residence` with `{ country, region?, wordingVersion, guardianNoticeVersion? }`, in this order, after the
+  access list where it is on (403 `access_by_invitation`, `access-list.md`):
+  1. nothing asked on this deployment: 409 `residence_not_asked`;
+  2. the real-human check (401 without a session, 403 `guardian_not_verified`, 403 `waiver_not_accepted`);
+  3. five declarations of the Guardian in the last 24 hours already: 429 `residence_declared_too_often`;
+  4. on production, a draft of the declaration's words or of the notice: 503 `legal_text_not_approved`;
+  5. `wordingVersion` not the version served: 409 `residence_wording_outdated`;
+  6. where the notice is shown, `guardianNoticeVersion` missing or not a string: 409 `guardian_notice_required`;
+     another version: 409 `guardian_notice_outdated`;
+  7. the place: `country` three letters, one of the ISO 3166-1 alpha-3 codes, and `region` given exactly when the
+     country is `USA`, one of the fifty states and `DC`, both trimmed and upper-cased; else 400 `residence_not_valid`.
+
+  Then one row in `guardian_residence_declarations`, and 200 `{ country, region, declaredAt, served, held, sentence
+  }`. A body over 8 KiB is 413 `payload_too_large`, one that is not JSON 400 `validation_error`.
+
+Every post the checks take is a row, the same place again included: that is how a Guardian confirms the place at a
+renewal. A place out of the scope is recorded and answered 200, `served: false`, with the sentence of
+`residence_not_served`: it is the Guardian's own statement, kept for the operator, and the refusals proper are at the
+doors that read it. A served place after one out of the scope is answered 200, `served: true`, `held: true`, with
+"We are checking by hand what you told us about where you live, which can take up to two working days." Otherwise
+`sentence` is null. The table takes no update and no delete; each row holds the wallet, the World ID nullifier of the
+moment, the place, whether this build served it, the two versions shown, the environment and the time, and no name.
+
+**The scope.** Two constants in `identity/residence.ts`: the United States and the United Kingdom are served (`USA`,
+`GBR`), North Carolina is not (`NC`). Puerto Rico, Guam, the United States Virgin Islands, American Samoa, the
+Northern Mariana Islands and the United States Minor Outlying Islands, Jersey, Guernsey and the Isle of Man, and the
+British overseas territories (Gibraltar, Bermuda, the Cayman Islands and the others) each have a code of their own,
+and none is in the scope. The doors read the scope of the running build, never the flag stored on a row. The scope
+changes only by a reviewed pull request, which changes the docs' lines with it (`live/guardian.md`,
+`live/bring-your-own-company.mdx`, `live/bring-your-own-agent.mdx`); it is not a setting.
+
+**The gate at the doors.** One check (`assertGuardianResidence`), right after the identity gate, before a draft's 503
+and before every screening check, writing nothing and asking no provider. The Guardian's current declaration is their
+latest of the deployment's environment, while the World ID nullifier it was made under is the account's current one
+(a second person who verified on the account since did not make it):
+
+- none: 409 `residence_not_declared`;
+- a place this build does not serve, or an account an operator refused: 403 `residence_not_served` ("During the beta,
+  we do not offer this service where you live.", the same at every door, naming no place);
+- a served answer after one out of the scope, with no operator's decision since: 409 `residence_under_review`.
+
+Where the access list is on (`access-list.md`), each of these doors but the party edit and the payment of a formed
+company reads the list first, before the real-human check: an account that is not on it is answered
+`access_by_invitation` and its declaration is never read.
+
+| Door | Where the check sits |
+| --- | --- |
+| The identity check's start, `POST /identity-check/sessions` | after a Guardian already verified is told so, before the names are read. Then 409 `residence_to_confirm` when a passed check is as new as the declaration or newer (a renewal starts with the place confirmed again), and 409 `guardian_notice_outdated` when the declaration was made with a notice no longer shown |
+| The formed door, `POST /companies` for a legal body | after the access list and the identity record, before the drafts' 503 and before the access list's switch, which ends the door with `formed_door_not_offered` on production where the list is not required |
+| The party doors, `POST /formation-party` and `PATCH /companies/:companyId/party`, and the `create_formation_party` and `update_company_party` tools | after the identity gate (at the edit, after the company is found to be the caller's), before the body's own refusals |
+| The payment of a formed company, `POST /companies/:companyId/payment/settle` and `/payment/requote`, and the `submit_company_payment` and `requote_company_payment` tools | first, before the door checks and before anything of the payment is read; the cancel never asks; a company for agents and a customer's own company are never asked |
+| The declared door, `POST /companies/customer/statement-message` and `POST /companies/customer` | after the identity gate |
+| The order door, `POST /legal-body-orders` | after the identity gate |
+
+The `create_company` tool refuses a legal body (`create_company_agents_only`) before any gate: it is no way into the
+formed door. `identity:record` refuses the same Guardians (guardian-identity.md, section 9). Not checked at: the
+adoption doors, the link, the pot, a narrowing or a revocation, the dissolution. A Guardian who moves out of the scope
+keeps everything that exists, and can still adopt and link an order already placed within its 24 hours, narrow,
+revoke and dissolve; nothing new is started while the declared place is out of the scope.
+
+Screening's own rule is unchanged and separate: an address in a country of `SCREENING_BLOCKED_COUNTRIES` at the party
+doors is still 403 `country_not_served` (screening runbook). A Guardian out of the scope is refused before it; a
+Guardian in the scope with such an address meets it.
+
+**After a deploy**, on the October texts, from any machine and on the box:
+
+```bash
+curl -s https://api.novicorpus.com/legal-bodies/texts/guardian-notice | jq -r .error.code
+# guardian_notice_not_shown
+sqlite3 -readonly "$DATA_DIR/legalbody.db" "SELECT count(*) FROM guardian_residence_declarations;"
+# 0
+```
+
+**What to watch.** One JSON line each, with ids, codes and the tenant cut to its first ten characters; never a
+country, a state or a name:
+
+- `guardian_residence_declared` `{"tenant","served"}`: a declaration recorded. The key `excepted` (`true`) is there only
+  when an operator's exception lets the account through for that place; `served` is then the build's own answer.
+- `guardian_residence_held` `{"level":"error","severity":"CRITICAL","tenant","declarationId"}`: a served answer after
+  one out of the scope waits for an operator. Answer within two working days (guardian-identity.md, section 9).
+- `guardian_residence_blocked_country` `{"level":"error","severity":"CRITICAL","tenant","declarationId"}`: a declared
+  home in a country of `SCREENING_BLOCKED_COUNTRIES`. Read it the same hour (guardian-identity.md, section 9).
+- `guardian_residence_party_not_served` `{"level":"error","severity":"CRITICAL","tenant","partyId"}`: an address
+  given or corrected at a party door is in a place the beta does not serve, or its state could not be read. Read it
+  the same working day (guardian-identity.md, section 9).
+- The API's forwarder posts the three CRITICAL lines to the alert channel with the event's name alone:
+  `declarationId`, or `partyId` for an address, shapes the alert's key, so a second Guardian's line inside the hour
+  is a post of its own, and the id itself is never posted.
+- `guardian_residence_differs` `{"level":"warn","tenant","checkId"}`: an identity row was written whose document
+  country is not the declared country. Nothing follows from it.
+- `guardian_residence_party_differs` `{"level":"warn","tenant","partyId"}`: an address given or corrected at a party
+  door is in a served place that is not the declared one. Nothing follows from it.
+- `guardian_residence_accepted` and `guardian_residence_refused` `{"decisionId","declarationId","tenant","operator"}`:
+  an operator's decision on a held answer.
+- `guardian_residence_exception_granted` and `guardian_residence_exception_withdrawn`
+  `{"exceptionId","tenant","operator"}`: an operator's exception for a named account, or its withdrawal
+  (guardian-identity.md, section 9).
+- `legal_body_door_failed` with `door` `guardian_residence_read`, `guardian_residence_declare` or
+  `guardian_notice_read`: an error the door did not expect, answered 500. Report it.
 
 ## The seller policy
 
@@ -884,6 +1176,11 @@ curl -s https://api.novicorpus.com/transparency | jq -r '.legalBodies[0].links.s
 - The lines of the Guardian's recorded email address, the notice before a grant, its link and the notice at a
   narrowing or a revocation (`guardian_email_recorded`, `grant_notice_*`, `grant_request_cancelled_by_link`, the
   CRITICAL `grant_notice_disputed`, `grant_change_notice_*`): "Before a grant is signed", above.
+- The lines of where the Guardian lives (`guardian_residence_declared`, the CRITICAL `guardian_residence_held`,
+  `guardian_residence_blocked_country` and `guardian_residence_party_not_served`, `guardian_residence_differs`,
+  `guardian_residence_party_differs`, `guardian_residence_accepted`, `guardian_residence_refused`,
+  `guardian_residence_exception_granted`, `guardian_residence_exception_withdrawn`): "Before the identity check and
+  before the adoption", above.
 - `legal_body_charter_text_throttled`: the Charter text route's throttle line
   (`GET /legal-bodies/by-agent/:agentId/charter`), `{"bucket":"client"|"shared"}`, at most once per 60 s.
 - `legal_body_charter_text_db_failed`: `{"errorName"}`, a database read or write failed while the Charter text route

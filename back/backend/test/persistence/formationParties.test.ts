@@ -109,3 +109,28 @@ test("nullable by design: region and phone (most countries have neither shape)",
   expect([rec.region, rec.phone]).toEqual([null, null]);
   expect(rec.country).toBe("FRA");
 });
+
+test("the operator's read of a tenant's addresses: four columns, under any spelling of the wallet, never an erased row or a test fixture", () => {
+  // anvil's published account #2, stored as the session spells it (EIP-55, mixed case).
+  const mixed = "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC";
+  const lower = mixed.toLowerCase();
+  const kept = parties.create(party(mixed, { region: "Texas" }));
+  parties.bindToCompany(kept, "company-a", mixed);
+  const abroad = parties.create(party(mixed, { region: null, country: "GBR" }));
+  const erased = parties.create(party(mixed));
+  expect(parties.erase(erased)).toBe(true);
+  parties.create(party(mixed, { synthetic: true }));
+  parties.create(party(TENANT_A));
+
+  const expected = [
+    { partyId: kept, companyId: "company-a", country: "USA", region: "Texas" },
+    { partyId: abroad, companyId: null, country: "GBR", region: null },
+  ];
+  // toEqual holds the keys to exactly these four: no name, email, phone, street, city or postal
+  // code is loaded.
+  expect(parties.addressesOf(lower)).toEqual(expected);
+  expect(parties.addressesOf(mixed)).toEqual(expected);
+  for (const row of parties.addressesOf(lower))
+    expect(Object.keys(row).sort()).toEqual(["companyId", "country", "partyId", "region"]);
+  expect(parties.addressesOf(TENANT_B)).toEqual([]);
+});

@@ -1,8 +1,10 @@
 import type { Address, Hex } from "viem";
+import { type AccessDeps, assertListed } from "../access/access";
 import type { LegalBodyChainPort } from "../adapters/arc/legalBodyChain";
 import { type WorldIdDeps, assertRealHuman } from "../api/routes/worldId";
 import { ApiError } from "../errors";
 import { companyFiled } from "../formation/status";
+import { type GuardianScopeDoorDeps, assertGuardianResidenceAtDoor } from "../identity/residence";
 import { type IdentityDeps, assertIdentityVerified } from "../identity/state";
 import { opsLog } from "../observability/opsLog";
 import { withKeyedLock } from "../payments/keyedMutex";
@@ -92,6 +94,16 @@ export interface LegalBodyOrderDeps {
   /** The pair of texts this deployment serves: every door reads this one, never a constant. */
   texts: LegalTextSet;
   environment: "sandbox" | "production";
+  /**
+   * Where the Guardian lives (`identity/residence.ts`): the record of declarations and the switch
+   * LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX. The order door asks the Guardian's declaration at step
+   * 1c where the pair's needs and the switch say so; asked and absent, a wiring fault. No other
+   * door of an order reads the declarations: the adoption, the link, the pot, a narrowing, a
+   * revocation and the abandon go on wherever the Guardian has moved. The agreement's answer and
+   * the two adoption doors read the switch alone, for the Guardian's notice
+   * (`orderGuardianNotice`); absent, it is off.
+   */
+  guardianScope?: GuardianScopeDoorDeps;
   /** Seconds: the amendment delay of every new order. */
   amendmentDelaySeconds: number;
   maxOpenPerTenant: number;
@@ -122,6 +134,10 @@ export interface LegalBodyOrderDeps {
    * answers 503 rather than going on.
    */
   screening?: ScreeningDeps;
+  /** The access list (`src/access/access.ts`): where it is required, a new order is refused for an
+   *  account not on it, first. Only the order reads it: the later steps of an order never do.
+   *  Absent or not required: nothing is read. */
+  access?: AccessDeps;
 }
 
 /** The key of an order's lock: the doors and the sweeper take this one, so each order has one
@@ -395,10 +411,15 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Orders a legal body for a company of the tenant, in this order:
+ *  0. where the access list is required, the account is on it (`assertListed`), before anything
+ *     else is read;
  *  1. a real human: a verified credential, never a waiver;
  *  1b. on production, a verified guardian identity record (`assertIdentityVerified`), the record
  *     the declared door holds the guardian to: World ID proves one real person; the identity
  *     check says who. A sandbox reads nothing here;
+ *  1c. where the Guardian lives, where the pair's needs and the switch ask it
+ *     (`assertGuardianResidenceAtDoor`): a current declaration of a place the beta serves, not
+ *     held for an operator;
  *  2. the agreement's wording, the one of the pair this deployment serves (`deps.texts`), can be
  *     served (a production deployment refuses a draft);
  *  3. the company is the tenant's (one 404 for unknown and not-yours) and eligible;
@@ -436,11 +457,20 @@ export function createOrder(
 ): LegalBodyOrderView {
   const nowMs = (deps.now ?? Date.now)();
 
+  // 0.
+  assertListed(deps.access, tenantId);
+
   // 1.
   assertRealHuman(deps.world, tenantId, deps.environment);
 
   // 1b.
   assertIdentityVerified(deps.identity, deps.world, tenantId, deps.environment);
+
+  // 1c. On this deployment's own environment, before the wording's check and the door checks.
+  assertGuardianResidenceAtDoor(deps.guardianScope, deps.texts, deps.world, tenantId, {
+    door: deps.environment,
+    environment: deps.environment,
+  });
 
   // 2.
   assertDraftsServable(deps.environment, [deps.texts.agreement.text]);

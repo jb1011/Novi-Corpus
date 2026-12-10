@@ -177,6 +177,28 @@ export const LEGAL_BODY_COPY = {
     },
   },
 
+  /**
+   * Where the Guardian lives: the rough step before the identity card, shown only where the
+   * server asks. Labels and buttons only. The question, its help, the statement, the Guardian's
+   * notice and every sentence of an answer or a refusal are the server's, shown as served. No
+   * word here names a place: the screen does not say beforehand which places are served.
+   */
+  residence: {
+    heading: "Where you live",
+    noticeHeading: "The Guardian's notice",
+    country: "Country",
+    chooseCountry: "Choose a country",
+    state: "State",
+    chooseState: "Choose a state",
+    /** Beside the statement, before the button: the chosen place in words. */
+    chosen: "You chose: {place}",
+    again: "Confirm your answer",
+    confirm: "Confirm where I live",
+    answered: "Your answer: {place}",
+    change: "Change my answer",
+    noAnswer: "No answer came back, so whether your answer was recorded is not known. Try again.",
+  },
+
   thread: {
     loading: "Reading your companies and orders…",
     unreadable: "Your companies and orders could not be read just now.",
@@ -374,6 +396,10 @@ export const LEGAL_BODY_COPY = {
     wordingVersion: "wording {version}",
     renewed:
       "The statement was issued too long ago to be accepted, so a new one was asked for. Read it and sign again.",
+    /** Where the agreement served sets a rule on its adoption: the heading above that rule, shown
+     *  as served, and the button once the statement and the rule are on screen. */
+    adoptionRuleHeading: "Before you sign",
+    signShown: "Sign the declaration shown",
     declined: "Your wallet did not sign, so nothing was sent.",
     declinedOtherNetwork:
       "Your wallet did not sign, so nothing was sent. It is on another network than {network}, and a wallet may refuse to sign this statement until it is switched there.",
@@ -423,6 +449,11 @@ export const LEGAL_BODY_COPY = {
     introAfter:
       "This is the operating agreement of your order, frozen when the order was placed. Read it, then sign to adopt it for the company.",
     adopt: "Adopt this agreement: sign",
+    /** Above the Guardian's notice, where the agreement's answer carries it. The notice itself is
+     *  the server's, shown as served. */
+    guardianNoticeHeading: "The Guardian's notice",
+    /** Under the notice: pressed before the signature is offered. */
+    guardianNoticeContinue: "Continue",
     adoptSentence:
       "Your signature adopts this agreement for the company in place of the one filed at formation.",
     adoptWorking: "Asking your wallet to adopt the agreement…",
@@ -454,6 +485,86 @@ export const LEGAL_BODY_COPY = {
       minutes: "{n} minutes",
       second: "1 second",
       seconds: "{n} seconds",
+    },
+    /** The gate refused the served adoption message, so the wallet was not opened. The refusal's
+     *  code follows in small type. */
+    adoptRefused:
+      "The adoption message could not be checked against this order, so your wallet was not asked to sign it.",
+    /** The wallet did not change network, or did not sign: nothing was sent. */
+    adoptDeclined: "The wallet did not sign. Nothing was sent.",
+    /** Where the agreement's answer serves words of adoption. Today's labels above stay where it
+     *  serves none. */
+    inWords: {
+      titleAfter: "Read the Legal Body Charter",
+      introAfter:
+        "This is the Legal Body Charter of your order, with your choices in its Schedule A, frozen when the order was placed. Read it, then sign to adopt it.",
+      termsHeading: "The Legal Body Charter",
+      /** Above the words of adoption, which are the server's, shown as served. */
+      statementHeading: "The words you sign",
+      /** Under the adopt button, in place of `adoptSentence`. */
+      adoptSentence:
+        "Your wallet will show these words and this order's details. Signing sends nothing from your wallet.",
+      /** Before the order, where the agreement takes a grant. */
+      titleBefore: "Choose what the agent may do",
+      introBefore:
+        "This company's agreement states what the agent may do in the company's name. Make your choices, read them as the agreement will state them, then place the order. Placing it freezes the text, and sends nothing from your wallet.",
+    },
+    /** The grant's form before the order. A line is named by the server's words for it, or by its
+     *  path in the grant; these are the form's own labels beside them. What a choice means is said
+     *  by Schedule A, as served. */
+    grant: {
+      allowed: "Allowed",
+      perAct: "Amount per act (USD)",
+      per30Days: "Amount per thirty days (USD)",
+      above: "Above these amounts",
+      /** The first option of a select: nothing chosen yet. */
+      notChosen: "Choose",
+      counterparties: "Who the agent may deal with",
+      end: "How long the grant lasts",
+      untilRevoked: "Until revoked",
+      untilDay: "Until the end of this day (UTC)",
+      /** `{max}` is the served greatest amount, its digits grouped in threes. */
+      amounts: "Amounts are whole US dollars, up to {max}.",
+      preview: "Show Schedule A for these choices",
+      scheduleAHeading: "Schedule A, as the agreement would state it",
+      place: "Place the order and read the Charter",
+      formUnreadable: "The form could not be read just now, so no order can be placed.",
+      /** Under the agreement of an order adopted in words and not yet adopted. */
+      chooseAgainIntro:
+        "These choices are frozen with the order. To change them, abandon this draft and choose again.",
+      chooseAgain: "Abandon this draft and choose again",
+      /** The same button after its first click: the second abandons the draft. */
+      chooseAgainConfirm: "Abandon it: this cannot be undone",
+      /** The preview's click, with no answer of the API's: nothing was written. */
+      previewNoAnswer: "No answer came back for the preview. Try again.",
+      /** The abandon's click, with no answer of the API's: the orders are read again as it
+       *  settles, so a draft that was abandoned shows as such. */
+      chooseAgainNoAnswer:
+        "No answer came back, so whether the draft was abandoned is not known yet. Your orders are read again; if nothing changes, try again.",
+    },
+    /** The notice by email, before the signature, where the order's steps ask for it. The doors'
+     *  sentences are the server's, shown as served. A `{time}` is `utcMinute`'s, which names UTC. */
+    email: {
+      heading: "The notice by email",
+      intro:
+        "Before you sign, a notice about this grant is sent to you by email. Later notices about this grant go to the same address.",
+      fieldLabel: "Email address for your notices",
+      record: "Record this address",
+      /** The address the server proposes: shown beside its own button, never put in the field. */
+      proposedIntro: "An address is on record for this company's formation: {email}",
+      useProposed: "Use this address",
+      onRecord: "Notices go to {email}",
+      change: "Change the address",
+      alsoUntil: "Until {time}, notices also go to your earlier address.",
+      send: "Send the notice to this address",
+      checksItself: "This page checks again by itself.",
+      notYet: "The notice has not been sent yet.",
+      checkAgain: "Check again",
+      sent: "The notice was sent on {time}. You can sign now.",
+      sentNoTime: "The notice was sent. You can sign now.",
+      failed: "The notice could not be sent.",
+      /** A click or a read on this card with no answer of the API's. */
+      noAnswer: "No answer came back. Check again.",
     },
   },
 
@@ -1255,6 +1366,15 @@ export const LEGAL_BODY_COPY = {
     sayTest: "A sandbox statement is a test: say so, and never present it as a filing.",
     sayWithSandbox:
       "Say it with the word sandbox: a sandbox statement is a test, and nothing in it is a filing.",
+    /** The grant on record, where the order's agreement takes one: the title above its Schedule A,
+     *  shown as served, and one line where it stands. A `{time}` is `utcMinute`'s, which names UTC. */
+    grant: {
+      title: "What this agent may do in the company's name",
+      revoked: "This grant was revoked on {time}.",
+      /** A revocation whose time cannot be read. */
+      revokedNoTime: "This grant was revoked.",
+      ended: "This grant's last day has passed.",
+    },
   },
 
   /** "My agents": the account's legal bodies beside its agents with a treasury. */

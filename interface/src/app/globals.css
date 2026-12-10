@@ -1,6 +1,9 @@
 @import "tailwindcss";
 
 :root {
+  /* The page is dark by its own colours: the browser is told too, so what it draws itself
+     (an open list, a date field, a scrollbar) is dark as well. */
+  color-scheme: dark;
   /* Primary surfaces — dark */
   --paper: #090909;
   --paper-2: #111111;

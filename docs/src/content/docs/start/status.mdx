@@ -3,7 +3,7 @@ title: Status
 description: "Where each part of Novi Corpus stands, grouped by product."
 section: overview
 register: plain
-reviewed: 2026-11-06
+reviewed: 2026-12-09
 ---
 
 {/* Sources: design 3.3 (start/status.md), 3.5 (the status table, regrouped by product section), decision 8 (the security sentence, verbatim), 2.6 (the step-1 condition: MAINNET_LIVE in src/sections.mjs), 4.6 D6. */}
@@ -15,8 +15,8 @@ Minimal Novi is a limited beta: invite only, for people in the US and the UK, up
 
 <Figure
 	name="d6"
-	caption="Minimal Novi says who stands behind the agent; Novi Managed what it holds and pays; Novi 2.0 what it may do in the company's name."
-	text={`Three products in a row. Minimal Novi, ${SECTIONS['minimal-novi'].badge}: who stands behind the agent. Novi Managed, ${SECTIONS['novi-managed'].badge.toLowerCase()}: what it holds and pays. Novi 2.0, ${SECTIONS['novi-2'].badge.toLowerCase()}: what it may do in the company's name.`}
+	caption="Minimal Novi says who answers for the agent and what it may do in the company's name; Novi Managed what it holds and pays; Novi 2.0 how its limits are applied to the money."
+	text={`Three products in a row. Minimal Novi, ${SECTIONS['minimal-novi'].badge}: who answers for the agent, and what it may do in the company's name. Novi Managed, ${SECTIONS['novi-managed'].badge.toLowerCase()}: what it holds and pays. Novi 2.0, ${SECTIONS['novi-2'].badge.toLowerCase()}: how its limits are applied to the money.`}
 />
 
 ## Minimal Novi
@@ -28,6 +28,8 @@ Minimal Novi is a limited beta: invite only, for people in the US and the UK, up
 | A Wyoming DAO LLC formed for your agent | By invite, up to ten; our filing provider files it and adds the DAO statement. |
 | Declare a Wyoming company you own | By invite; our team checks it. |
 | One person behind it | World ID and an identity check. |
+| What the agent may do | A grant the guardian chooses when the legal body is created, and can narrow or revoke. Its limits are declared. |
+| Acts in the company's name | Signed by the agent's own key, in one published form anyone can check. |
 | Public lookup and signed answer | Yes. |
 
 ## Novi Managed
@@ -46,7 +48,8 @@ Minimal Novi is a limited beta: invite only, for people in the US and the UK, up
 
 | Piece | In Novi 2.0 |
 | --- | --- |
-| Permissions | Sign, invoice and get paid in the company's name. |
+| Limits on the money | A grant's limits, applied by the company's pot. |
+| Invoices and receipts | Numbered invoices matched to their payment; a signed receipt of a check. |
 | The agent asks first | It requests a legal body over MCP. |
 | Checks | Automatic, and carried in the signed answer. |
 | The DAO LLC features | Once the DAO statement is recorded and counsel has reviewed them. |

@@ -486,11 +486,12 @@ describe("a refresh of the binding", () => {
     );
 
     // The door reads the order once before it asks for the lock: once that read is made, a door
-    // that took no lock would already have asked the chain for its head.
+    // that took no lock would already have asked the chain for its head. The wait is for the read
+    // itself, in real time, not a count of event-loop turns: a count of 200 ran out once on a
+    // loaded CI machine before the read was made.
     const ownedRead = vi.spyOn(s.repo, "findOwned");
     const refreshing = call(app, "POST", refreshPath(row.legalBodyId), await sessionOf(guardian));
-    for (let i = 0; i < 200 && ownedRead.mock.calls.length === 0; i++) await settle();
-    expect(ownedRead).toHaveBeenCalled();
+    await vi.waitFor(() => expect(ownedRead).toHaveBeenCalled(), { timeout: 5_000, interval: 5 });
     for (let i = 0; i < 10; i++) await settle();
     expect(chain.head).not.toHaveBeenCalled();
     expect(rowOf(row.legalBodyId).bindingState).toBe("deployed");

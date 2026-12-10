@@ -1,8 +1,10 @@
 /**
  * The agreement step's decisions, each pure: the live draft offered instead of a second order, the
  * frozen agreement checked against its hash, the facts beside it (the draft's expiry, the
- * amendment delay) in words, the terms as paragraphs, what a refusal of the order door means, and
- * the in-memory flag that moves an order whose agreement was read on to the identity step.
+ * amendment delay) in words, the terms as paragraphs, what a refusal of the order door means, what
+ * the step offers before the order (today's button, a draft, or the grant's form), when a draft
+ * adopted in words can be abandoned to choose again, and the in-memory flag that moves an order
+ * whose agreement was read on to the identity step.
  *
  * The manifests here are built with viem's own `keccak256` over UTF-8 bytes, never with the code
  * under test. Every view is built from one fixed `NOW`: nothing here reads a clock.
@@ -24,6 +26,8 @@ import {
   agreementProblem,
   agreementReadAfterJump,
   agreementReadSentence,
+  canChooseAgain,
+  chooseAgainRefusalSentence,
   continueDraftLabel,
   delayLine,
   draftOffer,
@@ -31,6 +35,8 @@ import {
   expiryLine,
   hoursWords,
   liveDraftFor,
+  orderEntry,
+  orderGrantRefusal,
   orderRefusalOutcome,
   placedOrder,
   sentenceOnArrival,
@@ -41,6 +47,7 @@ import {
 } from "@/lib/legalBody/agreement";
 import { LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
 import { deriveLegalBodyPhase, type LegalBodyDerivation } from "@/lib/legalBody/flow";
+import { readGrantForm } from "@/lib/legalBody/grantForm";
 
 const A = LEGAL_BODY_COPY.agreement;
 
@@ -586,6 +593,161 @@ describe("orderRefusalOutcome: what the screen does after the order door refused
   test("anything that is not the API's answer: whether the order was placed is not known", () => {
     expect(orderRefusalOutcome(new TypeError("Failed to fetch"))).toEqual({ kind: "no_answer" });
     expect(orderRefusalOutcome("lost")).toEqual({ kind: "no_answer" });
+  });
+});
+
+describe("orderGrantRefusal: the order door's two refusals of a grant", () => {
+  const VALID_SENTENCE = "A made-up sentence for a grant that is not valid.";
+  const TAKEN_SENTENCE = "A made-up sentence for an agreement that takes no grant.";
+
+  test("grant_not_valid: the server's sentence, and each field with its problem, in order", () => {
+    const e = new ApiError(400, {
+      code: "grant_not_valid",
+      message: VALID_SENTENCE,
+      // The server's rows for a grant: not one of the client's typed shapes of `details`.
+      details: [
+        { field: "acts.buy.per30Days", problem: "a made-up problem" },
+        { field: "acts", problem: "another made-up problem" },
+      ] as unknown as ApiError["details"],
+    });
+    expect(orderGrantRefusal(e)).toEqual({
+      kind: "grant_not_valid",
+      sentence: VALID_SENTENCE,
+      problems: [
+        { field: "acts.buy.per30Days", problem: "a made-up problem" },
+        { field: "acts", problem: "another made-up problem" },
+      ],
+    });
+  });
+
+  test("grant_not_valid with no rows in its details: the sentence, and no problem made up", () => {
+    const e = new ApiError(400, { code: "grant_not_valid", message: VALID_SENTENCE });
+    expect(orderGrantRefusal(e)).toEqual({ kind: "grant_not_valid", sentence: VALID_SENTENCE, problems: [] });
+  });
+
+  test("grant_not_taken: the server's sentence, and the form is read again", () => {
+    const e = new ApiError(400, { code: "grant_not_taken", message: TAKEN_SENTENCE });
+    expect(orderGrantRefusal(e)).toEqual({ kind: "grant_not_taken", sentence: TAKEN_SENTENCE });
+  });
+
+  test.each([
+    ["company_not_eligible", new ApiError(409, { code: "company_not_eligible", message: "Not this one." })],
+    ["legal_body_cap", new ApiError(409, { code: "legal_body_cap", message: "Too many." })],
+    ["a code that only starts like a grant's", new ApiError(400, { code: "grant_not_valid_later", message: "x" })],
+    ["no answer of the API's", new TypeError("Failed to fetch")],
+    ["a plain object carrying the code", { code: "grant_not_valid", message: "x" }],
+  ])("%s is not one of them: everything else is handled as today", (_name, e) => {
+    expect(orderGrantRefusal(e)).toBeNull();
+  });
+});
+
+describe("orderEntry: what the step offers before the order", () => {
+  const SERVED = {
+    takesGrant: true,
+    text: { id: "legal-body-charter", version: "2026-11-draft-6", status: "draft" },
+    schema: "novi.legal-body-grant/1",
+    amountMax: 1_000_000_000,
+    heavyActModes: {
+      employ: ["not_allowed", "guardian_signature"],
+      borrow: ["not_allowed", "guardian_signature", "alone"],
+      guarantee: ["not_allowed", "guardian_signature", "alone"],
+      transferProperty: ["not_allowed", "guardian_signature"],
+    },
+    notice: "A made-up notice for this test.",
+  };
+  const read = (data: unknown) => ({ data, error: null, pending: false });
+  const failed = (error: unknown) => ({ data: undefined, error, pending: false });
+  const pending = { data: undefined, error: null, pending: true };
+  const unreadable = { kind: "unreadable", sentence: A.grant.formUnreadable };
+
+  test("a live draft wins, whatever the form's read", () => {
+    for (const form of [
+      pending,
+      read({ takesGrant: false }),
+      read(SERVED),
+      read({ takesGrant: "yes" }),
+      failed(new ApiError(503, { code: "x", message: "Not now." })),
+    ])
+      expect(orderEntry({ draftOffered: true, form })).toEqual({ kind: "draft" });
+  });
+
+  test("while the form is read: reading", () => {
+    expect(orderEntry({ draftOffered: false, form: pending })).toEqual({ kind: "reading" });
+  });
+
+  test("takesGrant false: today's button", () => {
+    expect(orderEntry({ draftOffered: false, form: read({ takesGrant: false }) })).toEqual({ kind: "plain" });
+  });
+
+  test("a served form: the form, as readGrantForm reads it", () => {
+    const expected = readGrantForm(SERVED);
+    expect(expected.kind).toBe("form");
+    expect(orderEntry({ draftOffered: false, form: read(SERVED) })).toEqual({
+      kind: "grant",
+      form: expected.kind === "form" ? expected.form : null,
+    });
+  });
+
+  test("a failed read: the API's sentence as served", () => {
+    const e = new ApiError(503, { code: "legal_text_not_approved", message: "A made-up sentence." });
+    expect(orderEntry({ draftOffered: false, form: failed(e) })).toEqual({
+      kind: "unreadable",
+      sentence: "A made-up sentence.",
+    });
+  });
+
+  test("a failed read with no answer of the API's, or one that means sign in: the step's sentence", () => {
+    for (const e of [
+      new TypeError("Failed to fetch"),
+      new ApiError(401, { code: "unauthorized", message: "sign-in required" }),
+    ])
+      expect(orderEntry({ draftOffered: false, form: failed(e) })).toEqual(unreadable);
+  });
+
+  test("an answer the form cannot draw: the step's sentence", () => {
+    for (const data of [
+      { takesGrant: "yes" },
+      { ...SERVED, schema: "another" },
+      { ...SERVED, amountMax: 0 },
+      null,
+      "takesGrant: false",
+    ])
+      expect(orderEntry({ draftOffered: false, form: read(data) })).toEqual(unreadable);
+  });
+
+  test("never today's button on a failure: an order without a grant only where the server said takesGrant false", () => {
+    // A read that failed after an earlier answer: the failure stands.
+    const e = new ApiError(503, { code: "x", message: "Not now." });
+    expect(
+      orderEntry({ draftOffered: false, form: { data: { takesGrant: false }, error: e, pending: false } }).kind,
+    ).toBe("unreadable");
+    // No answer and no failure, not in flight: nothing said takesGrant false.
+    expect(orderEntry({ draftOffered: false, form: read(undefined) })).toEqual(unreadable);
+  });
+});
+
+describe("canChooseAgain: an order adopted in words and not yet adopted", () => {
+  test.each([
+    [true, false, true],
+    [true, true, false],
+    [false, false, false],
+    [false, true, false],
+  ])("inWords %s, adopted %s: %s", (inWords, adopted, expected) => {
+    expect(canChooseAgain({ inWords, adopted })).toBe(expected);
+  });
+});
+
+describe("chooseAgainRefusalSentence: an abandon that did not come back as done", () => {
+  test("a refusal of the API's: its sentence, as served", () => {
+    const e = new ApiError(409, { code: "order_not_abandonable", message: "A made-up sentence." });
+    expect(chooseAgainRefusalSentence(e)).toBe("A made-up sentence.");
+  });
+
+  test("no answer of the API's, by the order's own test: the step's sentence", () => {
+    for (const e of [new TypeError("Failed to fetch"), "lost", undefined]) {
+      expect(orderRefusalOutcome(e).kind).toBe("no_answer");
+      expect(chooseAgainRefusalSentence(e)).toBe(A.grant.chooseAgainNoAnswer);
+    }
   });
 });
 

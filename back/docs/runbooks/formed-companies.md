@@ -79,12 +79,21 @@ writes it.
   test number". Production takes it as any other string.
 
 Creating one (`POST /companies` with `for: "legal_body"`) runs the formed door's gates first, in
-this order: a real human (a waiver is refused), the per-human company cap, the guardian identity
-record and the approved operating agreement (these two on production only). Production then
-refuses (`formed_door_not_offered`, 403) until the invite codes ship. The door runs under
-production when doola's pin or the network is production. On production, the formed door also
-stops at its lifetime cap, `FORMATION_MAX_TOTAL` (`formation_cap_reached`, 409; see "Spend
-controls" in `doola-deploy.md`).
+this order: the access list where it is on (`access_by_invitation`, 403), a real human (a waiver
+is refused), the per-human company cap, the Guardian identity record (on production only), where
+the Guardian lives where the pair of texts asks it (`legal-body-check.md`, "Before the identity
+check and before the adoption"), and the approved operating agreement (on production only).
+Production offers the door only where the access list is on (`ACCESS_LIST_REQUIRED`,
+`access-list.md`); where it is off, production refuses (`formed_door_not_offered`, 403) after
+every gate above. The door runs under production when doola's pin or the network is production.
+On production, the formed door also stops at its lifetime cap, `FORMATION_MAX_TOTAL`
+(`formation_cap_reached`, 409; see "Spend controls" in `doola-deploy.md`).
+
+The address typed at the first screen is sent to the formation provider as it was typed, and its
+country as the responsible person's country of residence. Where the door asks where the Guardian
+lives, the address is read against that answer when it is given or corrected: a difference writes
+one line and refuses nothing (`guardian-identity.md`, "The address a Guardian gave for a company is
+in another place").
 
 ## 2. company:filed-name
 

@@ -1579,6 +1579,159 @@ const IDENTITY_SESSIONS_DDL = `
 `;
 
 /**
+ * WHERE THE GUARDIAN LIVES (see `residenceRepository.ts` and `identity/residence.ts`): one row for
+ * each answer the Guardian gives to where they live, a repeat of the same place included, one row
+ * for each operator's decision on a held answer, and one row for each operator's exception for a
+ * named account and each withdrawal of one. Beside the identity record, in its database.
+ *
+ * A declaration ties a wallet (in lower case) to a country and, for the United States, a state; no
+ * personal name is in it. `served` is what the scope of the build that took it said of the place,
+ * so what the Guardian was answered; the gate reads the scope of the running build, never the
+ * flag. `nullifier` is the one of the tenant's World row when the Guardian declared, and a row
+ * counts only while it is the current World row's. `notice_version` is the notice the screen
+ * showed with the question, and `wording_version` the words the Guardian confirmed. Times are unix
+ * MILLISECONDS, as the identity rows' are.
+ *
+ * A decision names the tenant's latest declaration when the operator decided (the command's
+ * `--expect-latest`), so whether it is newer than an answer is read from the ids, never from a
+ * clock. Its reason holds ids and facts, never a person's data.
+ *
+ * An exception lets one wallet through for one exact place (a country and, for the United States,
+ * a state) on one environment, a place the build's scope does not serve. It is live while the
+ * latest row of that wallet, environment and place is `granted`; a `withdrawn` row ends it, and a
+ * later `granted` row starts it again. Its reason holds ids and facts, never a person's data.
+ *
+ * The three tables are append-only, because a record an operator relies on must keep what was said
+ * and decided, by whom and when. The four triggers of each are those of `company_checks`: no
+ * UPDATE, no DELETE, no INSERT over an existing id, and an id written out by hand is at most the
+ * next one.
+ * The no-replace guard relies on `CHECK (… > 0)` for the reason given there; the id is the rowid,
+ * and no other index is unique.
+ */
+const GUARDIAN_RESIDENCE_DDL = `
+  CREATE TABLE IF NOT EXISTS guardian_residence_declarations (
+    declaration_id  INTEGER PRIMARY KEY AUTOINCREMENT CHECK (declaration_id > 0),
+    tenant_id       TEXT NOT NULL,                 -- the Guardian Wallet, lower case
+    nullifier       TEXT,                          -- of the tenant's World row for the guardian action, at that moment
+    country         TEXT NOT NULL CHECK (length(country) = 3 AND country = upper(country)),   -- ISO 3166-1 alpha-3
+    region          TEXT CHECK (region IS NULL OR (length(region) = 2 AND region = upper(region))),
+    served          INTEGER NOT NULL CHECK (served IN (0, 1)),   -- by the scope of the build that took it
+    wording_version TEXT NOT NULL CHECK (length(wording_version) BETWEEN 1 AND 100),
+    notice_version  TEXT CHECK (notice_version IS NULL OR length(notice_version) BETWEEN 1 AND 100),
+    environment     TEXT NOT NULL CHECK (environment IN ('sandbox', 'production')),
+    declared_at     INTEGER NOT NULL,              -- unix MILLISECONDS, as the identity rows
+    created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK ((country = 'USA') = (region IS NOT NULL))
+  );
+  CREATE INDEX IF NOT EXISTS idx_guardian_residence_tenant
+    ON guardian_residence_declarations(tenant_id, declaration_id);
+
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_declarations_no_update
+  BEFORE UPDATE ON guardian_residence_declarations
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_declarations is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_declarations_no_delete
+  BEFORE DELETE ON guardian_residence_declarations
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_declarations is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_declarations_no_replace
+  BEFORE INSERT ON guardian_residence_declarations FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM guardian_residence_declarations
+                WHERE declaration_id = NEW.declaration_id)
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_declarations is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_declarations_next_id
+  BEFORE INSERT ON guardian_residence_declarations FOR EACH ROW
+  WHEN NEW.declaration_id >
+    (SELECT IFNULL(MAX(declaration_id), 0) FROM guardian_residence_declarations) + 1
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_declarations: ids are assigned in order');
+  END;
+
+  CREATE TABLE IF NOT EXISTS guardian_residence_decisions (
+    decision_id      INTEGER PRIMARY KEY AUTOINCREMENT CHECK (decision_id > 0),
+    tenant_id        TEXT NOT NULL,
+    declaration_id   INTEGER NOT NULL,              -- the tenant's latest declaration when the operator decided (--expect-latest)
+    decision         TEXT NOT NULL CHECK (decision IN ('accepted', 'refused')),
+    reason           TEXT NOT NULL CHECK (length(reason) BETWEEN 1 AND 500),
+    operator         TEXT NOT NULL,
+    operator_os_user TEXT,
+    decided_at       INTEGER NOT NULL,              -- unix MILLISECONDS
+    created_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE INDEX IF NOT EXISTS idx_guardian_residence_decisions_tenant
+    ON guardian_residence_decisions(tenant_id, decision_id);
+
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_decisions_no_update
+  BEFORE UPDATE ON guardian_residence_decisions
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_decisions is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_decisions_no_delete
+  BEFORE DELETE ON guardian_residence_decisions
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_decisions is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_decisions_no_replace
+  BEFORE INSERT ON guardian_residence_decisions FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM guardian_residence_decisions WHERE decision_id = NEW.decision_id)
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_decisions is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_decisions_next_id
+  BEFORE INSERT ON guardian_residence_decisions FOR EACH ROW
+  WHEN NEW.decision_id >
+    (SELECT IFNULL(MAX(decision_id), 0) FROM guardian_residence_decisions) + 1
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_decisions: ids are assigned in order');
+  END;
+
+  CREATE TABLE IF NOT EXISTS guardian_residence_exceptions (
+    exception_id     INTEGER PRIMARY KEY AUTOINCREMENT CHECK (exception_id > 0),
+    tenant_id        TEXT NOT NULL,                 -- the Guardian Wallet, lower case
+    country          TEXT NOT NULL CHECK (length(country) = 3 AND country = upper(country)),   -- ISO 3166-1 alpha-3
+    region           TEXT CHECK (region IS NULL OR (length(region) = 2 AND region = upper(region))),
+    act              TEXT NOT NULL CHECK (act IN ('granted', 'withdrawn')),
+    reason           TEXT NOT NULL CHECK (length(reason) BETWEEN 1 AND 500),
+    operator         TEXT NOT NULL,
+    operator_os_user TEXT,
+    environment      TEXT NOT NULL CHECK (environment IN ('sandbox', 'production')),
+    decided_at       INTEGER NOT NULL,              -- unix MILLISECONDS
+    created_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK ((country = 'USA') = (region IS NOT NULL))
+  );
+  CREATE INDEX IF NOT EXISTS idx_guardian_residence_exceptions_tenant
+    ON guardian_residence_exceptions(tenant_id, exception_id);
+
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_exceptions_no_update
+  BEFORE UPDATE ON guardian_residence_exceptions
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_exceptions is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_exceptions_no_delete
+  BEFORE DELETE ON guardian_residence_exceptions
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_exceptions is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_exceptions_no_replace
+  BEFORE INSERT ON guardian_residence_exceptions FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM guardian_residence_exceptions WHERE exception_id = NEW.exception_id)
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_exceptions is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_exceptions_next_id
+  BEFORE INSERT ON guardian_residence_exceptions FOR EACH ROW
+  WHEN NEW.exception_id >
+    (SELECT IFNULL(MAX(exception_id), 0) FROM guardian_residence_exceptions) + 1
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_exceptions: ids are assigned in order');
+  END;
+`;
+
+/**
  * An agentId in the one spelling `legal_bodies` stores it (whose CHECK writes the same rule
  * inline): TEXT with no hidden bytes, decimal digits only, no leading zero except '0' itself, at
  * most 78 digits (the width of a uint256).
@@ -1667,6 +1820,12 @@ const STATEMENT_LOG_DDL = `
 const AGREEMENT_ADOPTION_STATEMENT_COLUMN =
   "statement TEXT CHECK (statement IS NULL OR (typeof(statement) = 'text' AND length(statement) BETWEEN 1 AND 2000))";
 
+/** The column of the version of the Guardian's notice the adoption's screen named: the table's DDL
+ *  and the step that adds it to a table made before it (`addAdoptionNoticeColumn`) both use this
+ *  one definition. */
+const AGREEMENT_ADOPTION_NOTICE_COLUMN =
+  "guardian_notice_version TEXT CHECK (guardian_notice_version IS NULL OR length(guardian_notice_version) BETWEEN 1 AND 100)";
+
 /**
  * THE ADOPTIONS OF AN ORDER'S OPERATING AGREEMENT (see `legalBodyAdoptionRepository.ts`): one row
  * per order, written when its guardian signs the adoption of the agreement frozen for it, and
@@ -1687,7 +1846,10 @@ const AGREEMENT_ADOPTION_STATEMENT_COLUMN =
  * The shapes are those of the legal-body tables: hashes `0x` and 64 LOWER-CASE hex digits, the
  * guardian an address, the times unix SECONDS, and the signature 65 bytes of lower-case hex (r, s
  * and v: the only form the adoption accepts). `statement` holds the words, when the adoption was
- * signed in the form that carries them, and is null otherwise.
+ * signed in the form that carries them, and is null otherwise. `guardian_notice_version` holds the
+ * version of the Guardian's notice the screen named at the adoption, where the deployment shows
+ * that notice, and is null otherwise. Both came after the table's first rows were written, so a
+ * table made before them gains each by its own step, in this order.
  */
 const AGREEMENT_ADOPTIONS_DDL = `
   CREATE TABLE IF NOT EXISTS agreement_adoptions (
@@ -1704,6 +1866,7 @@ const AGREEMENT_ADOPTIONS_DDL = `
     adopted_at    INTEGER NOT NULL CHECK (${sqlIsSeconds("adopted_at")}),
     created_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     ${AGREEMENT_ADOPTION_STATEMENT_COLUMN},
+    ${AGREEMENT_ADOPTION_NOTICE_COLUMN},
     CHECK (rowid > 0)
   );
 
@@ -1727,23 +1890,36 @@ const AGREEMENT_ADOPTIONS_DDL = `
 `;
 
 /**
- * Adds the column of an adoption's words to an `agreement_adoptions` made before it, once. As the
- * funnel's tables are made in `migrate`: a look first, which takes no write lock, so a start that
- * finds the column in place never waits for another process's write; and when it is missing, an
- * IMMEDIATE transaction that looks again under the write lock. Two processes may migrate on the
+ * Adds the column `name`, defined by `column`, to an `agreement_adoptions` made before it, once. As
+ * the funnel's tables are made in `migrate`: a look first, which takes no write lock, so a start
+ * that finds the column in place never waits for another process's write; and when it is missing,
+ * an IMMEDIATE transaction that looks again under the write lock. Two processes may migrate on the
  * same first start: the second waits for the first's commit, then finds the column and adds
- * nothing. The rows already stored read back with no words.
+ * nothing. The rows already stored read back with null in it.
  */
-export function addAdoptionStatementColumn(db: Database.Database): void {
-  const hasStatement = () =>
+function addAdoptionColumn(db: Database.Database, name: string, column: string): void {
+  const hasColumn = () =>
     (db.prepare("PRAGMA table_info(agreement_adoptions)").all() as { name: string }[]).some(
-      (c) => c.name === "statement",
+      (c) => c.name === name,
     );
-  if (hasStatement()) return;
+  if (hasColumn()) return;
   db.transaction(() => {
-    if (hasStatement()) return;
-    db.exec(`ALTER TABLE agreement_adoptions ADD COLUMN ${AGREEMENT_ADOPTION_STATEMENT_COLUMN}`);
+    if (hasColumn()) return;
+    db.exec(`ALTER TABLE agreement_adoptions ADD COLUMN ${column}`);
   }).immediate();
+}
+
+/** Adds the column of an adoption's words to an `agreement_adoptions` made before it, once
+ *  (`addAdoptionColumn`). The rows already stored read back with no words. */
+export function addAdoptionStatementColumn(db: Database.Database): void {
+  addAdoptionColumn(db, "statement", AGREEMENT_ADOPTION_STATEMENT_COLUMN);
+}
+
+/** Adds the column of the version of the Guardian's notice to an `agreement_adoptions` made before
+ *  it, once (`addAdoptionColumn`), after the words' column, which `migrate` adds first. The rows
+ *  already stored read back with no version: no notice was shown before them. */
+export function addAdoptionNoticeColumn(db: Database.Database): void {
+  addAdoptionColumn(db, "guardian_notice_version", AGREEMENT_ADOPTION_NOTICE_COLUMN);
 }
 
 /**
@@ -2268,6 +2444,35 @@ const SCREENINGS_DDL = `
   BEGIN
     SELECT RAISE(ABORT, 'screenings: ids are assigned in order');
   END;
+`;
+
+/**
+ * THE ACCESS LIST (see `accessListRepository.ts`, read by `src/access/access.ts`): the sign-in
+ * wallets an operator put on the list, one row per account, keyed by the account id (the wallet,
+ * EIP-55 checksummed, as a session spells it). `label` is the operator's short note, `added_by`
+ * and `added_os_user` who added it. A removal is kept, not deleted: its four fields are set
+ * together or not at all, and a row is on the list while they are unset. An address added again
+ * reuses its row. Times are unix MILLISECONDS.
+ *
+ * Once a database holds this table, an edit of this text changes nothing there
+ * (`CREATE TABLE IF NOT EXISTS`): a change of a column or of the CHECK then needs a step of
+ * `migrate` that rebuilds the table.
+ */
+const ACCESS_LIST_DDL = `
+  CREATE TABLE IF NOT EXISTS access_list (
+    address          TEXT PRIMARY KEY,     -- the account id: the sign-in wallet, EIP-55 checksummed
+    label            TEXT NOT NULL,
+    added_at         INTEGER NOT NULL,     -- unix milliseconds, as are the other times
+    added_by         TEXT NOT NULL,
+    added_os_user    TEXT NOT NULL,
+    removed_at       INTEGER,
+    removed_by       TEXT,
+    removed_os_user  TEXT,
+    removed_reason   TEXT,
+    CHECK ((removed_at IS NULL) = (removed_by IS NULL)
+       AND (removed_at IS NULL) = (removed_os_user IS NULL)
+       AND (removed_at IS NULL) = (removed_reason IS NULL))
+  );
 `;
 
 /**
@@ -2887,6 +3092,9 @@ export function migrate(db: Database.Database): void {
     ${IDENTITY_CHECK_EVENTS_DDL}
     -- The provider sessions of the automatic identity check.
     ${IDENTITY_SESSIONS_DDL}
+    -- The Guardian's declarations of where they live, the operator's decisions on a held one, and
+    -- the operator's exceptions for a named account.
+    ${GUARDIAN_RESIDENCE_DDL}
     -- The in-process scheduler's last run of each job.
     ${SCHEDULED_JOB_RUNS_DDL}
     -- Every email the product sends, until the delivery job has sent it.
@@ -3312,6 +3520,7 @@ export function migrate(db: Database.Database): void {
   // The agreement adoptions reference `legal_bodies` too, and stand outside that step alike.
   db.exec(AGREEMENT_ADOPTIONS_DDL);
   addAdoptionStatementColumn(db);
+  addAdoptionNoticeColumn(db);
   // The grants of an order reference `legal_bodies` as well, and stand outside that step alike.
   db.exec(CHARTER_GRANTS_DDL);
   // The first publications of a Charter reference `legal_bodies` too, and stand outside that step
@@ -3369,6 +3578,8 @@ export function migrate(db: Database.Database): void {
   db.exec(POT_DECLARATIONS_DDL);
   // The screenings reference only their own rows.
   db.exec(SCREENINGS_DDL);
+  // The access list references nothing.
+  db.exec(ACCESS_LIST_DDL);
   // The sealed names reference the screenings, and a clearance erases its hit's. No write lock
   // when every object of the DDL is in place (`applyScreeningNamesSchema`).
   applyScreeningNamesSchema(db);

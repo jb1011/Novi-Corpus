@@ -2,6 +2,7 @@ import type { Hono } from "hono";
 import { z } from "zod";
 import type { AuthVars } from "../../auth/middleware";
 import type { ApiDeps } from "../app";
+import { requireListed } from "../requireListed";
 
 const BodySchema = z.object({
   label: z.string().optional(),
@@ -9,7 +10,9 @@ const BodySchema = z.object({
 });
 
 export function mountApiKeyRoutes(app: Hono<{ Variables: AuthVars }>, deps: ApiDeps) {
-  app.post("/api-keys", async (c) => {
+  // Where the access list is required, an account not on it mints no key (`requireListed`, after
+  // the session that `protect("/api-keys")` in app.ts checks). Listing and revoking stay open.
+  app.post("/api-keys", requireListed(deps.access), async (c) => {
     let raw: unknown = {};
     try {
       raw = await c.req.json();

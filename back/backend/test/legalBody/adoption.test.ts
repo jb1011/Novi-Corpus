@@ -7,9 +7,12 @@
  * The database is real (in memory). Every name, company and filing number is an invention, and
  * every key is one of anvil's published test accounts.
  */
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import Database from "better-sqlite3";
 import { type Address, type Hex, getAddress, hashTypedData } from "viem";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type EmailOutbox, SqliteEmailOutbox } from "../../src/email/outbox";
 import { ConsoleEmailSender, EmailSendError, type EmailSender } from "../../src/email/sender";
 import { grantSignatureNoticeIdempotencyKey } from "../../src/email/templates/grantSignatureNotice";
@@ -27,19 +30,27 @@ import {
   adoptionMessage,
   adoptionTypedDataWire,
   buildAdoptionMessage,
+  orderGuardianNotice,
   storedAdoptionChecks,
   verifyAdoption,
 } from "../../src/legalBody/adoption";
 import { readVerifiedAgreement } from "../../src/legalBody/agreement";
+import { utcDay } from "../../src/legalBody/grant";
 import type { GrantSafetyDeps } from "../../src/legalBody/grantSafety";
 import { grantSafetyView } from "../../src/legalBody/grantSafetyDoors";
 import { type LegalBodyOrderDeps, createOrder } from "../../src/legalBody/orders";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { STATEMENT_DOMAIN_NAME } from "../../src/legalBody/statement";
 import { CHARTER_ADOPTION_STATEMENT_2026_11_DRAFT_1 } from "../../src/legalBody/texts/adoptionStatement";
+import { GUARDIAN_PRIVACY_NOTICE } from "../../src/legalBody/texts/guardianNotice";
 import { LEGAL_BODY_OPERATING_AGREEMENT } from "../../src/legalBody/texts/operatingAgreement";
 import { CHARTER_LEGAL_TEXTS } from "../../src/legalBody/texts/sets";
-import { addAdoptionStatementColumn, migrate, openDatabase } from "../../src/persistence/db";
+import {
+  addAdoptionNoticeColumn,
+  addAdoptionStatementColumn,
+  migrate,
+  openDatabase,
+} from "../../src/persistence/db";
 import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEmailRepository";
 import {
   type AgreementAdoption,
@@ -47,6 +58,7 @@ import {
 } from "../../src/persistence/legalBodyAdoptionRepository";
 import { LegalBodyInputError } from "../../src/persistence/legalBodyInput";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
+import { SqliteResidenceRepository } from "../../src/persistence/residenceRepository";
 import { SqliteScreeningRepository } from "../../src/persistence/screeningRepository";
 import {
   ANVIL_ACCOUNT_2,
@@ -72,6 +84,24 @@ import {
 } from "../helpers/legalBodyFixtures";
 import { clearScreening } from "../helpers/screeningFixtures";
 
+/**
+ * The Guardian's notice, approved: a production deployment serves it once its words are approved,
+ * so this file's production doors serve a copy marked approved, as `approvedCharterTexts` copies
+ * the Charter. The test of the draft's 503 turns `noticeApproval.approved` off. The rest of the
+ * module is the real one.
+ */
+const noticeApproval = vi.hoisted(() => ({ approved: true }));
+vi.mock("../../src/legalBody/texts/guardianNotice", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../src/legalBody/texts/guardianNotice")>();
+  const approved = Object.freeze({ ...real.GUARDIAN_PRIVACY_NOTICE, status: "approved" as const });
+  return {
+    ...real,
+    get GUARDIAN_PRIVACY_NOTICE() {
+      return noticeApproval.approved ? approved : real.GUARDIAN_PRIVACY_NOTICE;
+    },
+  };
+});
+
 /** The guardian, and a second verified human who is not its signer. */
 const guardian = ANVIL_ACCOUNT_2;
 const stranger = ANVIL_ACCOUNT_3;
@@ -90,7 +120,10 @@ beforeEach(() => {
   recordHuman(s.store, guardian.address, "3001", Date.now());
   recordHuman(s.store, stranger.address, "3002", Date.now());
 });
-afterEach(() => db.close());
+afterEach(() => {
+  noticeApproval.approved = true;
+  db.close();
+});
 
 function rowOf(id: string): LegalBodyRecord {
   const row = s.repo.findById(id);
@@ -488,7 +521,7 @@ describe("the stored adoption is written once", () => {
     expect(() =>
       db
         .prepare(
-          "INSERT INTO agreement_adoptions VALUES (?, ?, 't', 'v', ?, 1, '0x01', ?, 1, 'x', NULL)",
+          "INSERT INTO agreement_adoptions VALUES (?, ?, 't', 'v', ?, 1, '0x01', ?, 1, 'x', NULL, NULL)",
         )
         .run(draft().legalBodyId, H("a"), guardian.address, H("b")),
     ).toThrow(/CHECK/);
@@ -839,6 +872,8 @@ describe("the adoption in words", () => {
 
       addAdoptionStatementColumn(old);
       addAdoptionStatementColumn(old);
+      // And the column `migrate` adds next, which the repository writes too.
+      addAdoptionNoticeColumn(old);
 
       const columns = (
         old.prepare("PRAGMA table_info(agreement_adoptions)").all() as { name: string }[]
@@ -868,6 +903,164 @@ describe("the adoption in words", () => {
     } finally {
       old.close();
     }
+  });
+});
+
+describe("the version of the Guardian's notice in the adoption's row", () => {
+  /** The table as it was before the version: its ten columns, then the words, without the foreign
+   *  key. */
+  const BEFORE_THE_VERSION = `
+    CREATE TABLE agreement_adoptions (
+      legal_body_id TEXT PRIMARY KEY NOT NULL,
+      manifest_hash TEXT NOT NULL,
+      text_id       TEXT NOT NULL,
+      text_version  TEXT NOT NULL,
+      guardian      TEXT NOT NULL,
+      issued_at     INTEGER NOT NULL,
+      signature     TEXT NOT NULL,
+      digest        TEXT NOT NULL,
+      adopted_at    INTEGER NOT NULL,
+      created_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      statement     TEXT
+    )
+  `;
+  const columnsOf = (handle: Database.Database) =>
+    (handle.prepare("PRAGMA table_info(agreement_adoptions)").all() as { name: string }[]).map(
+      (c) => c.name,
+    );
+  /** One adoption row of `id`, written by hand with the version `version`. */
+  const insertWith = (handle: Database.Database, id: string, version: unknown) => () =>
+    handle
+      .prepare(
+        `INSERT INTO agreement_adoptions
+           (legal_body_id, manifest_hash, text_id, text_version, guardian, issued_at, signature,
+            digest, adopted_at, guardian_notice_version)
+         VALUES (?, ?, 't', 'v', ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, H("a"), guardian.address, NOW, PLACEHOLDER_ADOPTION_SIGNATURE, H("b"), NOW, version);
+
+  test("a database made fresh holds the column last, after the words", () => {
+    expect(columnsOf(db).slice(-2)).toEqual(["statement", "guardian_notice_version"]);
+  });
+
+  test("a database made before the version gains the column once, twice in a row, and its rows read back with none", () => {
+    const old = new Database(":memory:");
+    try {
+      old.exec(BEFORE_THE_VERSION);
+      old
+        .prepare(
+          `INSERT INTO agreement_adoptions
+             (legal_body_id, manifest_hash, text_id, text_version, guardian, issued_at, signature,
+              digest, adopted_at)
+           VALUES (?, ?, 't', 'v', ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          "lb_before",
+          H("a"),
+          guardian.address,
+          NOW,
+          PLACEHOLDER_ADOPTION_SIGNATURE,
+          H("b"),
+          NOW,
+        );
+
+      addAdoptionNoticeColumn(old);
+      addAdoptionNoticeColumn(old);
+
+      expect(columnsOf(old).filter((name) => name === "guardian_notice_version")).toEqual([
+        "guardian_notice_version",
+      ]);
+      expect(columnsOf(old).slice(-2)).toEqual(["statement", "guardian_notice_version"]);
+      const before = new SqliteLegalBodyAdoptionRepository(old).find("lb_before");
+      expect(before?.guardianNoticeVersion).toBeNull();
+      expect(before?.statement).toBeNull();
+
+      // The column's own rule: null, or 1 to 100 characters.
+      expect(insertWith(old, "lb_empty", "")).toThrow(/CHECK/);
+      expect(insertWith(old, "lb_long", "v".repeat(101))).toThrow(/CHECK/);
+      insertWith(old, "lb_longest", "v".repeat(100))();
+      insertWith(old, "lb_none", null)();
+      expect(
+        new SqliteLegalBodyAdoptionRepository(old).find("lb_none")?.guardianNoticeVersion,
+      ).toBe(null);
+    } finally {
+      old.close();
+    }
+  });
+
+  test("two connections to one database add it once: the one that looked before the other added it looks again under the write lock, and adds nothing", () => {
+    const dir = mkdtempSync(join(tmpdir(), "adoption-notice-column-"));
+    const file = join(dir, "novi.db");
+    const first = new Database(file);
+    const second = new Database(file);
+    try {
+      first.exec(BEFORE_THE_VERSION);
+      // The second looks, and finds no column; the first adds it before the second's transaction
+      // opens. Without the second look, the second's ALTER would fail on a duplicate column.
+      let raced = false;
+      const racing = new Proxy(second, {
+        get(target, prop) {
+          if (prop === "transaction" && !raced) {
+            raced = true;
+            addAdoptionNoticeColumn(first);
+          }
+          const value = Reflect.get(target, prop);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      addAdoptionNoticeColumn(racing);
+      expect(raced).toBe(true);
+      // And one more start of each, which finds the column at the first look.
+      addAdoptionNoticeColumn(second);
+      addAdoptionNoticeColumn(first);
+
+      for (const handle of [first, second])
+        expect(columnsOf(handle).filter((name) => name === "guardian_notice_version")).toEqual([
+          "guardian_notice_version",
+        ]);
+    } finally {
+      first.close();
+      second.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the repository writes the version given, or null, and refuses any other value before writing", () => {
+    const row = draft();
+    const valid = {
+      legalBodyId: row.legalBodyId,
+      manifestHash: row.oaManifestHash as Hex,
+      textId: LEGAL_BODY_OPERATING_AGREEMENT.id,
+      textVersion: LEGAL_BODY_OPERATING_AGREEMENT.version,
+      guardian: guardian.address,
+      issuedAt: NOW,
+      signature: PLACEHOLDER_ADOPTION_SIGNATURE,
+      digest: `0x${"d".repeat(64)}` as Hex,
+      adoptedAt: NOW,
+      statement: null,
+    };
+    for (const guardianNoticeVersion of ["", "v".repeat(101), 7, ["v"]]) {
+      const insert = () =>
+        s.adoptions.insert({ ...valid, guardianNoticeVersion } as unknown as typeof valid);
+      expect(insert, JSON.stringify(guardianNoticeVersion)).toThrow(LegalBodyInputError);
+      expect(insert, JSON.stringify(guardianNoticeVersion)).toThrow(
+        "guardianNoticeVersion must be null or 1 to 100 characters of text",
+      );
+    }
+    expect(s.adoptions.find(row.legalBodyId)).toBeUndefined();
+    // Absent, it is null: an adoption no notice was shown before.
+    s.adoptions.insert(valid);
+    expect(s.adoptions.find(row.legalBodyId)?.guardianNoticeVersion).toBeNull();
+    const other = draft();
+    s.adoptions.insert({
+      ...valid,
+      legalBodyId: other.legalBodyId,
+      manifestHash: other.oaManifestHash as Hex,
+      guardianNoticeVersion: GUARDIAN_PRIVACY_NOTICE.version,
+    });
+    expect(s.adoptions.find(other.legalBodyId)?.guardianNoticeVersion).toBe(
+      GUARDIAN_PRIVACY_NOTICE.version,
+    );
   });
 });
 
@@ -912,6 +1105,15 @@ describe("the notice before a grant is served for signature", () => {
       ...over,
     });
 
+  /** What a screen posts back to both doors of `deps`: the version of the Guardian's notice the
+   *  agreement's answer carried, and nothing where it carried none. */
+  const shown = (deps: LegalBodyOrderDeps): { guardianNoticeVersion?: string } => {
+    const notice = orderGuardianNotice(deps);
+    return notice === null ? {} : { guardianNoticeVersion: notice.version };
+  };
+  /** What a screen posts back to both doors of a production deployment on the Charter pair. */
+  const SHOWN = { guardianNoticeVersion: GUARDIAN_PRIVACY_NOTICE.version };
+
   /** A draft of the guardian on the Charter pair with grant `A`, placed through the order door of
    *  a test deployment (the production door needs the identity record), for its own company, with
    *  room for a few open orders. */
@@ -945,6 +1147,10 @@ describe("the notice before a grant is served for signature", () => {
     const { signature } = await signed(row, BigInt(issuedAt));
     return { issuedAt: String(issuedAt), signature };
   }
+  /** The same, with what a screen of a production deployment posts back of the Guardian's notice. */
+  async function signedShownAt(row: LegalBodyRecord, issuedAt: number) {
+    return { ...(await signedAt(row, issuedAt)), ...SHOWN };
+  }
 
   async function refusedAs(run: () => unknown, code: string, status: number): Promise<void> {
     let caught: unknown;
@@ -963,15 +1169,19 @@ describe("the notice before a grant is served for signature", () => {
   }
 
   /** Both doors on `row` with `deps`, each refused with `code`; the acting door with a signature
-   *  of a message issued now. */
+   *  of a message issued now; each with what a screen posts back of the Guardian's notice. */
   async function bothRefuse(
     deps: LegalBodyOrderDeps,
     row: LegalBodyRecord,
     code: string,
     status = 409,
   ): Promise<void> {
-    await refusedAs(() => adoptionMessage(deps, guardian.address, row.legalBodyId), code, status);
-    const posted = await signedAt(row, seconds());
+    await refusedAs(
+      () => adoptionMessage(deps, guardian.address, row.legalBodyId, shown(deps)),
+      code,
+      status,
+    );
+    const posted = { ...(await signedAt(row, seconds())), ...shown(deps) };
     await refusedAs(
       () => adoptAgreement(deps, guardian.address, row.legalBodyId, posted),
       code,
@@ -1002,7 +1212,7 @@ describe("the notice before a grant is served for signature", () => {
     const row = charterDraft();
     record();
     // The acting door first: it queues the notice as the message door does.
-    const early = await signedAt(row, seconds());
+    const early = { ...(await signedAt(row, seconds())), ...SHOWN };
     await refusedAs(
       () => adoptAgreement(production(), guardian.address, row.legalBodyId, early),
       "grant_notice_pending",
@@ -1023,12 +1233,13 @@ describe("the notice before a grant is served for signature", () => {
     const sentAt = Math.floor(sentRow.sentAt / 1000);
 
     clock += 2_000;
-    const served = adoptionMessage(production(), guardian.address, row.legalBodyId);
+    const served = adoptionMessage(production(), guardian.address, row.legalBodyId, SHOWN);
     expect(served.issuedAt).toBe(String(seconds()));
     const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
     const answer = await adoptAgreement(production(), guardian.address, row.legalBodyId, {
       issuedAt: served.issuedAt,
       signature,
+      ...SHOWN,
     });
     expect(answer).toEqual({ adoptedAt: seconds() });
     expect(s.adoptions.find(row.legalBodyId)?.adoptedAt).toBe(seconds());
@@ -1090,12 +1301,17 @@ describe("the notice before a grant is served for signature", () => {
     expect(view.notice).toMatchObject({ required: true, status: "sent", sentAt });
     expect(view.ready).toBe(true);
     clock += 1_000;
-    expect(adoptionMessage(production(), guardian.address, row.legalBodyId).issuedAt).toBe(
+    expect(adoptionMessage(production(), guardian.address, row.legalBodyId, SHOWN).issuedAt).toBe(
       String(seconds()),
     );
     // The acting door holds the time to that send, and stores the adoption with its note.
     await expect(
-      adoptAgreement(production(), guardian.address, row.legalBodyId, await signedAt(row, sentAt)),
+      adoptAgreement(
+        production(),
+        guardian.address,
+        row.legalBodyId,
+        await signedShownAt(row, sentAt),
+      ),
     ).resolves.toEqual({ adoptedAt: seconds() });
     expect(safetyNotes(row.legalBodyId).map((e) => e.detail)).toEqual([
       { act: "grant_safety", noticeEmailId: sentRow.emailId, noticeSentAt: sentAt },
@@ -1151,7 +1367,7 @@ describe("the notice before a grant is served for signature", () => {
     expect(view().notice).toMatchObject({ status: "sent", sentAt: laterAt });
     expect(view().ready).toBe(true);
     clock += 2_000;
-    expect(adoptionMessage(production(), guardian.address, row.legalBodyId).issuedAt).toBe(
+    expect(adoptionMessage(production(), guardian.address, row.legalBodyId, SHOWN).issuedAt).toBe(
       String(seconds()),
     );
     // An issuedAt one second before the later send is stale, though after the first; the same
@@ -1162,13 +1378,18 @@ describe("the notice before a grant is served for signature", () => {
           production(),
           guardian.address,
           row.legalBodyId,
-          await signedAt(row, laterAt - 1),
+          await signedShownAt(row, laterAt - 1),
         ),
       "adoption_stale",
     );
     expect(s.adoptions.find(row.legalBodyId)).toBeUndefined();
     await expect(
-      adoptAgreement(production(), guardian.address, row.legalBodyId, await signedAt(row, laterAt)),
+      adoptAgreement(
+        production(),
+        guardian.address,
+        row.legalBodyId,
+        await signedShownAt(row, laterAt),
+      ),
     ).resolves.toEqual({ adoptedAt: seconds() });
     expect(s.adoptions.find(row.legalBodyId)?.issuedAt).toBe(laterAt);
     expect(safetyNotes(row.legalBodyId).map((e) => e.detail)).toEqual([
@@ -1195,7 +1416,7 @@ describe("the notice before a grant is served for signature", () => {
           production(),
           guardian.address,
           row.legalBodyId,
-          await signedAt(row, sentAt - 1),
+          await signedShownAt(row, sentAt - 1),
         ),
       "adoption_stale",
     );
@@ -1206,7 +1427,7 @@ describe("the notice before a grant is served for signature", () => {
       production(),
       guardian.address,
       row.legalBodyId,
-      await signedAt(row, sentAt),
+      await signedShownAt(row, sentAt),
     );
     expect(answer).toEqual({ adoptedAt: seconds() });
     expect(s.adoptions.find(row.legalBodyId)?.issuedAt).toBe(sentAt);
@@ -1222,12 +1443,13 @@ describe("the notice before a grant is served for signature", () => {
     clock += 1_000;
     await deliver();
     clock += 1_000;
-    const served = adoptionMessage(production(), guardian.address, row.legalBodyId);
+    const served = adoptionMessage(production(), guardian.address, row.legalBodyId, SHOWN);
     const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
     await expect(
       adoptAgreement(production(), guardian.address, row.legalBodyId, {
         issuedAt: served.issuedAt,
         signature,
+        ...SHOWN,
       }),
     ).resolves.toEqual({ adoptedAt: seconds() });
 
@@ -1258,7 +1480,12 @@ describe("the notice before a grant is served for signature", () => {
     ).toBe(false);
     await refusedAs(
       () =>
-        adoptionMessage(production({ adoptions: otherHash }), guardian.address, row.legalBodyId),
+        adoptionMessage(
+          production({ adoptions: otherHash }),
+          guardian.address,
+          row.legalBodyId,
+          SHOWN,
+        ),
       "grant_notice_pending",
       409,
     );
@@ -1430,7 +1657,7 @@ describe("the notice before a grant is served for signature", () => {
     expect(outboxRows()).toEqual([{ idempotency_key: key, status: "pending" }]);
     clock += 1_000;
     await deliver();
-    expect(adoptionMessage(production(), guardian.address, row.legalBodyId).issuedAt).toBe(
+    expect(adoptionMessage(production(), guardian.address, row.legalBodyId, SHOWN).issuedAt).toBe(
       String(seconds()),
     );
   });
@@ -1499,5 +1726,280 @@ describe("the notice before a grant is served for signature", () => {
       }),
     ).resolves.toEqual({ adoptedAt: seconds() });
     expect(outboxRows()).toEqual([]);
+  });
+
+  describe("the Guardian's notice, read before the steps", () => {
+    const VERSION = GUARDIAN_PRIVACY_NOTICE.version;
+    /** What the acting door's column holds for `row`, read as written. */
+    const storedVersion = (row: LegalBodyRecord) =>
+      (
+        db
+          .prepare(
+            "SELECT guardian_notice_version FROM agreement_adoptions WHERE legal_body_id = ?",
+          )
+          .get(row.legalBodyId) as { guardian_notice_version: string | null } | undefined
+      )?.guardian_notice_version;
+
+    /** Both doors on `row` with `deps`, each with `posted` (the acting door with a signature of a
+     *  message issued now too), each refused with `code`, and no adoption stored. */
+    async function bothRefuseWith(
+      deps: LegalBodyOrderDeps,
+      row: LegalBodyRecord,
+      posted: { guardianNoticeVersion?: unknown },
+      code: string,
+      status = 409,
+    ): Promise<void> {
+      await refusedAs(
+        () => adoptionMessage(deps, guardian.address, row.legalBodyId, posted),
+        code,
+        status,
+      );
+      const signedNow = await signedAt(row, seconds());
+      await refusedAs(
+        () => adoptAgreement(deps, guardian.address, row.legalBodyId, { ...signedNow, ...posted }),
+        code,
+        status,
+      );
+      expect(s.adoptions.find(row.legalBodyId)).toBeUndefined();
+    }
+
+    test("the sentences of the two refusals, word for word", () => {
+      expect(LEGAL_BODY_SENTENCES.guardian_notice_required).toBe(
+        "Read the notice about what we hold about you before this step.",
+      );
+      expect(LEGAL_BODY_SENTENCES.guardian_notice_outdated).toBe(
+        "The notice about what we hold about you changed: read it again before this step.",
+      );
+    });
+
+    test("on production, no version is 409 guardian_notice_required and another one 409 guardian_notice_outdated at both doors, before the steps: no notice email is queued and nothing is stored", async () => {
+      const row = charterDraft();
+      // An address recorded: past the version, the doors would queue the email to it.
+      record();
+      // A message door asked as before, with nothing posted.
+      await refusedAs(
+        () => adoptionMessage(production(), guardian.address, row.legalBodyId),
+        "guardian_notice_required",
+        409,
+      );
+      for (const posted of [
+        {},
+        { guardianNoticeVersion: undefined },
+        { guardianNoticeVersion: null },
+        { guardianNoticeVersion: 2 },
+        { guardianNoticeVersion: [VERSION] },
+        { guardianNoticeVersion: { version: VERSION } },
+      ])
+        await bothRefuseWith(production(), row, posted, "guardian_notice_required");
+      for (const version of [
+        "",
+        "an earlier version",
+        `${VERSION}-earlier`,
+        ` ${VERSION}`,
+        `${VERSION} `,
+        VERSION.toUpperCase(),
+      ])
+        await bothRefuseWith(
+          production(),
+          row,
+          { guardianNoticeVersion: version },
+          "guardian_notice_outdated",
+        );
+      expect(outboxRows()).toEqual([]);
+      expect(linkCount()).toBe(0);
+      expect(safetyNotes(row.legalBodyId)).toEqual([]);
+    });
+
+    test("an account the screening holds reads guardian_notice_required with no version, and request_under_review with the right one, at both doors; nothing is queued", async () => {
+      const row = charterDraft();
+      record();
+      holdUnderReview();
+      await bothRefuseWith(production(), row, {}, "guardian_notice_required");
+      await bothRefuseWith(
+        production(),
+        row,
+        { guardianNoticeVersion: "older" },
+        "guardian_notice_outdated",
+      );
+      await bothRefuseWith(
+        production(),
+        row,
+        { guardianNoticeVersion: VERSION },
+        "request_under_review",
+      );
+      expect(outboxRows()).toEqual([]);
+      expect(linkCount()).toBe(0);
+    });
+
+    test("with the right version, the notice email is queued and waited for, then the message is served and the adoption stored, its row holding the version", async () => {
+      const row = charterDraft();
+      record();
+      const posted = { guardianNoticeVersion: VERSION };
+      await bothRefuseWith(production(), row, posted, "grant_notice_pending");
+      expect(outboxRows()).toEqual([
+        { idempotency_key: grantSignatureNoticeIdempotencyKey(row.publicId, 1), status: "pending" },
+      ]);
+      clock += 1_000;
+      await deliver();
+      clock += 1_000;
+      const served = adoptionMessage(production(), guardian.address, row.legalBodyId, posted);
+      expect(served.issuedAt).toBe(String(seconds()));
+      const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
+      await expect(
+        adoptAgreement(production(), guardian.address, row.legalBodyId, {
+          issuedAt: served.issuedAt,
+          signature,
+          ...posted,
+        }),
+      ).resolves.toEqual({ adoptedAt: seconds() });
+      expect(s.adoptions.find(row.legalBodyId)?.guardianNoticeVersion).toBe(VERSION);
+      expect(storedVersion(row)).toBe(VERSION);
+      // The adoption's signed fields and words are as before: the version is not among them.
+      expect(Object.keys(served.typedData.message)).not.toContain("guardianNoticeVersion");
+      expect(
+        await storedAdoptionChecks(s.adoptions.find(row.legalBodyId) as AgreementAdoption, {
+          chainId: CHAIN_ID,
+          factory: FACTORY,
+        }),
+      ).toBe(true);
+    });
+
+    test("an order already adopted answers its stored time with no version, and its row keeps the version it was adopted with", async () => {
+      const row = charterDraft();
+      record();
+      const posted = { guardianNoticeVersion: VERSION };
+      await bothRefuseWith(production(), row, posted, "grant_notice_pending");
+      clock += 1_000;
+      await deliver();
+      clock += 1_000;
+      const served = adoptionMessage(production(), guardian.address, row.legalBodyId, posted);
+      const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
+      const { adoptedAt } = await adoptAgreement(production(), guardian.address, row.legalBodyId, {
+        issuedAt: served.issuedAt,
+        signature,
+        ...posted,
+      });
+
+      clock += 60_000;
+      // Nothing posted, or another version: the stored time, and the message, with no check.
+      for (const again of [{}, { guardianNoticeVersion: "older" }]) {
+        await expect(
+          adoptAgreement(production(), guardian.address, row.legalBodyId, {
+            ...(await signedAt(row, seconds())),
+            ...again,
+          }),
+        ).resolves.toEqual({ adoptedAt });
+        expect(
+          adoptionMessage(production(), guardian.address, row.legalBodyId, again).issuedAt,
+        ).toBe(String(seconds()));
+      }
+      expect(storedVersion(row)).toBe(VERSION);
+    });
+
+    test("the version is read after the draft rule and the grant's end: an order abandoned is order_closed, and one whose grant's last day has begun grant_ends_too_soon, with no version", async () => {
+      const closed = charterDraft();
+      expect(s.repo.abandon(closed.legalBodyId, "tenant_request", "tenant")).toBe(true);
+      await bothRefuseWith(production(), closed, {}, "order_closed");
+
+      // A grant whose last day is tomorrow (UTC), asked at the first second of that day.
+      const lastDay = utcDay(Date.now() + 24 * 60 * 60 * 1000);
+      const companyId = customerCompany(s, guardian.address, {
+        filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
+        wordingVersion: "2026-11-draft-3",
+      });
+      const ending = rowOf(
+        createOrder(
+          legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS, maxOpenPerTenant: 10 }),
+          guardian.address,
+          { companyId, grant: { ...structuredClone(A), endsOn: lastDay } },
+        ).id,
+      );
+      clock = Date.parse(`${lastDay}T00:00:00Z`);
+      await bothRefuseWith(production(), ending, {}, "grant_ends_too_soon");
+      expect(outboxRows()).toEqual([]);
+    });
+
+    test("on a test deployment, a posted version is ignored, whatever it is, and the row holds null", async () => {
+      expect(orderGuardianNotice(sandbox())).toBeNull();
+      for (const posted of [
+        { guardianNoticeVersion: VERSION },
+        { guardianNoticeVersion: "older" },
+        { guardianNoticeVersion: 2 },
+      ]) {
+        const row = charterDraft();
+        const served = adoptionMessage(sandbox(), guardian.address, row.legalBodyId, posted);
+        const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
+        await expect(
+          adoptAgreement(sandbox(), guardian.address, row.legalBodyId, {
+            issuedAt: served.issuedAt,
+            signature,
+            ...posted,
+          }),
+        ).resolves.toEqual({ adoptedAt: seconds() });
+        expect(
+          s.adoptions.find(row.legalBodyId)?.guardianNoticeVersion,
+          JSON.stringify(posted),
+        ).toBeNull();
+        expect(storedVersion(row)).toBeNull();
+      }
+    });
+
+    test("a test deployment with LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX asks for the version as production does, and serves the draft notice", async () => {
+      noticeApproval.approved = false;
+      const on = sandbox({
+        guardianScope: { residences: new SqliteResidenceRepository(db), onSandbox: true },
+      });
+      expect(orderGuardianNotice(on)).toMatchObject({
+        id: "guardian-privacy-notice",
+        version: VERSION,
+      });
+      const row = charterDraft();
+      await bothRefuseWith(on, row, {}, "guardian_notice_required");
+      await bothRefuseWith(on, row, { guardianNoticeVersion: "older" }, "guardian_notice_outdated");
+      const posted = { guardianNoticeVersion: VERSION };
+      const served = adoptionMessage(on, guardian.address, row.legalBodyId, posted);
+      const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
+      await expect(
+        adoptAgreement(on, guardian.address, row.legalBodyId, {
+          issuedAt: served.issuedAt,
+          signature,
+          ...posted,
+        }),
+      ).resolves.toEqual({ adoptedAt: seconds() });
+      expect(storedVersion(row)).toBe(VERSION);
+    });
+
+    test("on production, a draft notice is 503 legal_text_not_approved at both doors, with the version or without it, before the steps", async () => {
+      noticeApproval.approved = false;
+      const row = charterDraft();
+      record();
+      for (const posted of [{}, { guardianNoticeVersion: VERSION }])
+        await bothRefuseWith(production(), row, posted, "legal_text_not_approved", 503);
+      await refusedAs(() => orderGuardianNotice(production()), "legal_text_not_approved", 503);
+      expect(outboxRows()).toEqual([]);
+      expect(linkCount()).toBe(0);
+    });
+
+    test("the October pair asks for no version on production: none is needed, and one posted is not kept", async () => {
+      const october = legalBodyOrderDeps(s, {
+        environment: "production",
+        texts: legalTextsWithStatus({ agreement: "approved" }),
+        grantSafety: safety,
+        now: () => clock,
+      });
+      expect(orderGuardianNotice(october)).toBeNull();
+      const row = draft();
+      const posted = { guardianNoticeVersion: VERSION };
+      const served = adoptionMessage(october, guardian.address, row.legalBodyId, posted);
+      const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
+      await expect(
+        adoptAgreement(october, guardian.address, row.legalBodyId, {
+          issuedAt: served.issuedAt,
+          signature,
+          ...posted,
+        }),
+      ).resolves.toEqual({ adoptedAt: seconds() });
+      expect(storedVersion(row)).toBeNull();
+    });
   });
 });

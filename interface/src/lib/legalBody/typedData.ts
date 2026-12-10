@@ -13,10 +13,12 @@
  * The converters translate a served form the checks accepted into wagmi's typed form and construct
  * nothing: a wallet that signs the converted form signs the served form's digest, which a test
  * checks for both.
+ *
+ * The adoption's gate (`adoptionGate.ts`) checks the third typed data with the same shape checks
+ * and helpers, exported for it from here, under the third domain name pinned here.
  */
 import type {
   Address,
-  AdoptionTypedDataWire,
   CustomerStatementInput,
   Hex,
   LegalBodyAgreement,
@@ -27,7 +29,7 @@ import type {
   StatementMessageAnswer,
   StatementTypedDataWire,
 } from "@/lib/api/types";
-import { ADOPTION_FIELDS, EIP712_DOMAIN_FIELDS, LINK_FIELDS } from "@/lib/api/types";
+import { EIP712_DOMAIN_FIELDS, LINK_FIELDS } from "@/lib/api/types";
 import type { Refusal } from "./chain";
 import { sameAddress } from "./flow";
 
@@ -37,8 +39,9 @@ import { sameAddress } from "./flow";
 
 export const LINK_DOMAIN_NAME = "Novi LegalBodyFactory";
 export const STATEMENT_DOMAIN_NAME = "Novi Corpus Statement of Authority";
-/** Both domains' version. */
-const DOMAIN_VERSION = "1";
+export const ADOPTION_DOMAIN_NAME = "Novi Corpus Operating Agreement Adoption";
+/** The three domains' version. */
+export const DOMAIN_VERSION = "1";
 
 /** The nine fields of the `StatementOfAuthority` type string, in its order. */
 export const STATEMENT_FIELDS = [
@@ -67,8 +70,8 @@ const TYPED_DATA_KEYS = ["domain", "types", "primaryType", "message"] as const;
 const DOMAIN_KEYS = ["name", "version", "chainId", "verifyingContract"] as const;
 const FIELD_KEYS = ["name", "type"] as const;
 /** A uint256 in decimal as the backend writes it: no sign, no leading zero, at most 78 digits. */
-const CANONICAL_DECIMAL = /^(?:0|[1-9][0-9]{0,77})$/;
-const BYTES32 = /^0x[0-9a-fA-F]{64}$/;
+export const CANONICAL_DECIMAL = /^(?:0|[1-9][0-9]{0,77})$/;
+export const BYTES32 = /^0x[0-9a-fA-F]{64}$/;
 /** The plain spaces at either end, and runs of them. */
 const SPACES_AT_THE_ENDS = /^ +| +$/g;
 const SPACE_RUNS = / {2,}/g;
@@ -92,12 +95,12 @@ type Loose = Record<string, unknown>;
 
 const refuse = (problem: string): Refusal => ({ ok: false, problem });
 
-function isRecord(v: unknown): v is Loose {
+export function isRecord(v: unknown): v is Loose {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
 /** An object with exactly these own keys, in any order. */
-function hasExactKeys(v: unknown, keys: readonly string[]): v is Loose {
+export function hasExactKeys(v: unknown, keys: readonly string[]): v is Loose {
   if (!isRecord(v)) return false;
   const own = Object.keys(v);
   return own.length === keys.length && keys.every((k) => own.includes(k));
@@ -120,7 +123,7 @@ function isCanonical(v: unknown): v is string {
 }
 
 /** Two hex values equal in any case. */
-const sameHex = (a: unknown, b: unknown): boolean =>
+export const sameHex = (a: unknown, b: unknown): boolean =>
   typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
 
 /**
@@ -128,7 +131,7 @@ const sameHex = (a: unknown, b: unknown): boolean =>
  * of its types and of its domain; the two field lists; the domain's name, version, chain and
  * verifying contract; the message's keys. Returns the domain and the message to check further.
  */
-function checkShape(
+export function checkShape(
   td: unknown,
   pin: {
     primaryType: string;
@@ -302,7 +305,12 @@ export function assertStatementTypedData(
 // The form wagmi signs
 // ---------------------------------------------------------------------------------------------
 
-type WagmiDomain = { name: string; version: string; chainId: number; verifyingContract: Address };
+export type WagmiDomain = {
+  name: string;
+  version: string;
+  chainId: number;
+  verifyingContract: Address;
+};
 
 /** The link as wagmi's `signTypedDataAsync` types it. */
 export type WagmiLinkTypedData = {
@@ -387,24 +395,6 @@ export function toWagmiStatementTypedData(td: StatementTypedDataWire): WagmiStat
       filingNumber: m.filingNumber,
       guardian: m.guardian,
       wordingVersion: m.wordingVersion,
-      issuedAt: BigInt(m.issuedAt),
-    },
-  };
-}
-
-/** The adoption in the form wagmi signs. `issuedAt` becomes a bigint. `EIP712Domain` is left out. */
-export function toWagmiAdoptionTypedData(td: AdoptionTypedDataWire) {
-  const m = td.message;
-  return {
-    domain: copyDomain(td.domain),
-    types: { OperatingAgreementAdoption: ADOPTION_FIELDS },
-    primaryType: "OperatingAgreementAdoption" as const,
-    message: {
-      orderId: m.orderId,
-      manifestHash: m.manifestHash,
-      textId: m.textId,
-      textVersion: m.textVersion,
-      guardian: m.guardian,
       issuedAt: BigInt(m.issuedAt),
     },
   };

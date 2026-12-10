@@ -36,6 +36,7 @@ import { DEFAULT_INDUSTRY, companyNameOptions } from "../../src/formation/intake
 import { type PiiKeyring, parsePiiKey } from "../../src/formation/pii";
 import type { IdentityDeps } from "../../src/identity/state";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
+import { octoberLegalTexts } from "../../src/legalBody/texts/sets";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import {
@@ -120,11 +121,13 @@ type PartyDoorDeps = Pick<
   | "identity"
   | "pin"
   | "legalBodyEnvironment"
+  | "legalTexts"
   | "now"
 >;
 
 /** A production deployment: doola's production pin, the mainnet network, World wired, the
- *  identity record read with the test key. */
+ *  identity record read with the test key, the October pair (which asks nothing of where the
+ *  Guardian lives). */
 function prodDeps(over: Partial<PartyDoorDeps> = {}): PartyDoorDeps {
   return {
     companies,
@@ -136,6 +139,7 @@ function prodDeps(over: Partial<PartyDoorDeps> = {}): PartyDoorDeps {
     identity: identityOver(identityRepo, () => NOW),
     pin: { provider: "doola", environment: "production" },
     legalBodyEnvironment: "production",
+    legalTexts: octoberLegalTexts(),
     now: () => NOW,
     ...over,
   };

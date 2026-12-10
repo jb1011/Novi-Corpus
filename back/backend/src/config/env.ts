@@ -480,6 +480,9 @@ const EnvSchema = z.object({
    * a sandbox forms demo companies without number. Companies for agents are never counted.
    */
   FORMATION_MAX_TOTAL: z.coerce.number().int().min(1).default(10),
+  /** Tri-state: the access list is required (`src/access/access.ts`). Unset: on for
+   *  ARC_NETWORK=mainnet, off elsewhere. */
+  ACCESS_LIST_REQUIRED: z.string().optional(),
   /**
    * How many days after a paid company is abandoned its refund may wait before the sweeper writes
    * a CRITICAL `formation_refund_overdue` line, once a day until `formation:refund` records it:
@@ -899,6 +902,11 @@ const EnvSchema = z.object({
    *  blank, off. Refused on a production deployment, where the steps always apply. Read as a
    *  boolean in loadConfig. */
   LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX: z.preprocess(blankAsUnset, z.string().trim().optional()),
+  /** The Guardian's notice shown and the declaration of where the Guardian lives, the two steps a
+   *  production deployment takes where its pair of texts names them, turned on for a test
+   *  deployment (`legalBody/guardianScope.ts`). true|false; unset or blank, off. Refused on a
+   *  production deployment, where the steps always apply. Read as a boolean in loadConfig. */
+  LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX: z.preprocess(blankAsUnset, z.string().trim().optional()),
 
   // --- THE FUNNEL (funnel:export, design 6.14). Both optional; parsed in loadConfig, whose
   // refusals never repeat a value. ---
@@ -1159,6 +1167,12 @@ export interface Config {
    *  which refuses the setting. Optional in the TYPE only, like `legalBodyFlow`: loadConfig always
    *  sets it, and absent reads as false. */
   legalBodyGrantSafetyOnSandbox?: boolean;
+  /** LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX: on a test deployment, the Guardian's notice and the
+   *  declaration of where the Guardian lives are asked where the pair names them
+   *  (`guardianScopeMode`). Never true on a production deployment, which refuses the setting.
+   *  Optional in the TYPE only, like `legalBodyFlow`: loadConfig always sets it, and absent reads as
+   *  false. */
+  legalBodyGuardianScopeOnSandbox?: boolean;
   /**
    * The funnel (`funnel:export`, design 6.14). `excludeTenants`: the accounts it never counts,
    * checksummed (FUNNEL_EXCLUDE_TENANTS). `salt`: the salt of a statement read's caller hash, 64
@@ -1460,6 +1474,9 @@ export interface Config {
     walletRecheckDays: number;
     onSandbox: boolean;
   };
+  /** ACCESS_LIST_REQUIRED: only the accounts on the access list start anything
+   *  (`src/access/access.ts`). Unset: on for mainnet, off elsewhere. */
+  accessList: { required: boolean };
 }
 
 /**
@@ -1995,6 +2012,11 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       false,
       "LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX",
     ),
+    legalBodyGuardianScopeOnSandbox: boolWithDerivedDefault(
+      e.LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX,
+      false,
+      "LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX",
+    ),
     funnel: {
       excludeTenants: parseFunnelTenants(e.FUNNEL_EXCLUDE_TENANTS),
       salt: parseFunnelSalt(e.FUNNEL_SALT),
@@ -2241,6 +2263,13 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
         e.SCREENING_WALLET_RECHECK_DAYS ??
         (e.SCREENING_WALLET_PROVIDER === "opensanctions" ? e.SCREENING_NAME_RECHECK_DAYS : 1),
       onSandbox: e.SCREENING_ON_SANDBOX === "true",
+    },
+    accessList: {
+      required: boolWithDerivedDefault(
+        e.ACCESS_LIST_REQUIRED,
+        e.ARC_NETWORK === "mainnet",
+        "ACCESS_LIST_REQUIRED",
+      ),
     },
   };
 
@@ -2823,6 +2852,17 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
         "Invalid config: LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX is on, so this deployment needs an email system (PUBLIC_APP_URL, EMAIL_FROM, EMAIL_POSTAL_ADDRESS): a notice is sent before a grant is served",
       );
   }
+  // The Guardian's notice and the declaration of where the Guardian lives
+  // (`legalBody/guardianScope.ts`). A production deployment always takes them where its pair names
+  // them, so the setting that turns them on for a test deployment is a stray there, written on or
+  // off. With it on, a test deployment needs nothing more: the notice is a text the server holds.
+  if (
+    legalBodyEnvironment(cfg) === "production" &&
+    e.LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX !== undefined
+  )
+    throw new Error(
+      "Invalid config: LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX is set on a production deployment (ARC_NETWORK=mainnet): there the Guardian's notice and the check of where the Guardian lives always apply (unset it)",
+    );
 
   // NoviController (design §5), the ENS half. With no explicit apex the gateway resolves the apex
   // to the platform SIGNING KEY — which, in controller mode, is exactly the address the design

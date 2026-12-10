@@ -172,7 +172,9 @@ test("on the Charter, the same production deployment is refused first for the ne
       PRODUCTION_NEEDS_BUILT,
     ),
   ).toThrow(
-    /^Invalid config: LEGAL_BODY_AGREEMENT_VERSION 2026-11-draft-6 cannot be served on a production deployment yet\. Not built: /,
+    new Error(
+      "Invalid config: LEGAL_BODY_AGREEMENT_VERSION 2026-11-draft-6 cannot be served on a production deployment yet. Not built: the presence check before a grant is served for signature",
+    ),
   );
 });
 

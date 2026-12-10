@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
+import type { AccessDeps } from "../access/access";
 import type { DoolaEnvironment } from "../adapters/doola/types";
 import type { AuthVars } from "../auth/middleware";
 import { requireAuth } from "../auth/middleware";
@@ -8,6 +9,7 @@ import type { EmailDeps } from "../email/outbox";
 import { COMPANY_REUSE_DISCLOSURE, PARK_COPY, SSN_COPY } from "../formation";
 import { formedCapReached, formedDoorEnvironment } from "../formation/formedDoor";
 import type { FoundingDeps } from "../founding/config";
+import type { GuardianResidenceDoorDeps } from "../identity/residenceDoors";
 import type { IdentitySessionDeps } from "../identity/sessions";
 import type { IdentityDeps } from "../identity/state";
 import type { CharterRecordDeps } from "../legalBody/charterRecord";
@@ -40,6 +42,10 @@ import { type ExternalRecordDeps, mountExternalRecordRoutes } from "./routes/ext
 import { mountFormationRulesRoutes } from "./routes/formationRules";
 import { mountFoundingRoutes } from "./routes/founding";
 import { mountGuardianEmailRoutes } from "./routes/guardianEmail";
+import {
+  mountGuardianNoticeRoutes,
+  mountGuardianResidenceRoutes,
+} from "./routes/guardianResidence";
 import { mountIdentityCheckRoutes } from "./routes/identityCheck";
 import { mountJobRoutes } from "./routes/jobs";
 import { mountLegalBodyRoutes } from "./routes/legalBodies";
@@ -392,22 +398,29 @@ export interface ApiDeps extends EntityViewDeps {
    */
   identityCheck?: IdentitySessionDeps;
   /**
+   * Where the Guardian lives: the Guardian's declarations, the World deps and the identity record
+   * they are read with, the pair's needs and the switch that decide whether anything is asked, and
+   * the blocked set the identity record reads. Wired on every deployment: where nothing is asked,
+   * `GET /guardian-residence` says so and `POST` answers 409 `residence_not_asked`. Its two doors
+   * are mounted under a session protection of their own, and the notice's public door
+   * (`GET /legal-bodies/texts/guardian-notice`) beside the act form's. Absent (a test app), all
+   * three are a 404.
+   */
+  guardianResidence?: GuardianResidenceDoorDeps;
+  /**
    * The Stripe Identity webhook's signing secrets (`cfg.stripeIdentity`) and this deployment's
    * environment, which must be the identity check's. The route is mounted only where this and
    * `identityCheck` are both set; the secrets are revealed only for the HMAC.
    */
   stripeIdentity?: StripeIdentityWebhookDeps;
   /**
-   * The beta's invite codes (trust-and-access PR 2b), with `required`, the BETA_INVITES_REQUIRED
-   * switch. Not wired yet: PR 2b adds the repository and wires the object. Absent, a production
-   * deployment never offers the formed door (`/config.legalBodies.formedDoor` reads `hidden`), so
-   * the door cannot open on mainnet without invite codes.
-   *
-   * ⚠ `required: true` here checks no invite. Never pass it outside tests until PR 2b wires the
-   * repository and `assertInvited`; passing it on production would advertise the formed door as
-   * offered to anyone who passes World, identity and the texts.
+   * The access list (`src/access/access.ts`), with `required`, the ACCESS_LIST_REQUIRED switch:
+   * built once by the composition root and handed, as this same object, to every mounted door that
+   * holds its gate (`assertAccessWired` refuses to build the app otherwise). Where it is not
+   * required or absent, a production deployment never offers the formed door
+   * (`/config.legalBodies.formedDoor` reads `hidden`), as the create door refuses it.
    */
-  invites?: { required: boolean };
+  access?: AccessDeps;
   /** AgentBook (design 2026-08-25 v3). Present wherever the World Chain READ config is, which is
    *  everywhere — reading "is this agent human-backed?" needs nothing but an RPC URL. Its
    *  `registrar` is the optional WRITE half, present iff `canRegisterAgentBook(cfg)`; that
@@ -512,6 +525,12 @@ export type LegalBodyConfig =
        */
       identityCheckAutomatic: boolean;
       /**
+       * The access list is required on this deployment: only an account on it starts anything,
+       * and every other account is answered `access_by_invitation`. Readable before sign-in, so
+       * the web app can say which wallet to sign in with.
+       */
+      accessListRequired: boolean;
+      /**
        * The company's pot is offered: its doors are mounted and this process has verified the code
        * of its seven contracts. The web app offers nothing of the pot unless this is true.
        */
@@ -532,7 +551,7 @@ export type LegalBodyConfig =
 export type FormedDoor = "offered" | "cap_reached" | "hidden";
 
 /** What the formed door's answer reads off the deps. */
-type FormedDoorDeps = Pick<ApiDeps, "formation" | "identity" | "invites">;
+type FormedDoorDeps = Pick<ApiDeps, "formation" | "identity" | "access">;
 
 /**
  * Whether the formed door is offered on a deployment of this legal-body environment.
@@ -543,8 +562,8 @@ type FormedDoorDeps = Pick<ApiDeps, "formation" | "identity" | "invites">;
  * on a box without World every create answers 503. It reads the World deps the create door is
  * given (`formation.companyDeps.world`), so the two cannot disagree. Under production it is offered
  * only when every gate holds: doola pinned to production, a deployment that charges, both texts
- * of the pair the order doors serve (`texts`) approved, the guardian identity record wired, invite
- * codes required, and the formed legal-body companies below the total cap (World is a boot
+ * of the pair the order doors serve (`texts`) approved, the guardian identity record wired, the
+ * access list required, and the formed legal-body companies below the total cap (World is a boot
  * invariant of production formation).
  * It reads `cap_reached` when the cap is the only gate that fails, and `hidden` otherwise. The
  * cap is `formedCapReached` over the create door's own deps (`companyDeps.companies` and
@@ -566,7 +585,7 @@ function formedDoorOf(
     texts.agreement.text.status === "approved" &&
     texts.declaration.status === "approved" &&
     deps.identity !== undefined &&
-    deps.invites?.required === true;
+    deps.access?.required === true;
   if (!gated) return "hidden";
   const create = formation.companyDeps;
   return formedCapReached(create.companies, create.maxTotal, door) ? "cap_reached" : "offered";
@@ -599,6 +618,7 @@ export function legalBodyConfigOf(
     paymentRequired: deps.customerCompanies?.paymentRequired ?? false,
     identityRequired: orders.environment === "production",
     identityCheckAutomatic: deps.identityCheck !== undefined,
+    accessListRequired: deps.access?.required === true,
     // Read on every answer: the flag turns on once the check resolves, and never before.
     pot: deps.legalBodyPot?.offered() === true,
     formedDoor: formedDoorOf(deps, orders.environment, orders.texts),
@@ -611,8 +631,35 @@ export function legalBodyConfigOf(
   };
 }
 
+/** Where the access list is on, the app's or a mounted door's, every mounted door that holds its
+ *  gate was built with the app's own list: throws otherwise, naming the door, so a wiring slip
+ *  cannot leave a door open, nor a list the app does not hold go unseen. */
+function assertAccessWired(
+  deps: Pick<
+    ApiDeps,
+    "access" | "customerCompanies" | "legalBodyOrders" | "formation" | "identityCheck"
+  >,
+): void {
+  // Each door that holds the gate, by name, with the list it was built with; an absent door is
+  // not mounted and asks nothing.
+  const doors: [name: string, door: { access?: AccessDeps } | undefined][] = [
+    ["customerCompanies", deps.customerCompanies],
+    ["legalBodyOrders", deps.legalBodyOrders],
+    ["formation.companyDeps", deps.formation?.companyDeps],
+    ["identityCheck", deps.identityCheck],
+  ];
+  for (const [name, door] of doors) {
+    if (door === undefined || door.access === deps.access) continue;
+    if (deps.access?.required === true || door.access?.required === true)
+      throw new Error(
+        `access list: the list is required, and the door ${name} was built without this list`,
+      );
+  }
+}
+
 /** Build the wizard REST API app: CORS + error envelope + /healthz. Routes mounted by later tasks. */
 export function buildApiApp(deps: ApiDeps) {
+  assertAccessWired(deps);
   const app = new Hono<{ Variables: AuthVars }>();
   app.use(
     "*",
@@ -764,6 +811,10 @@ export function buildApiApp(deps: ApiDeps) {
   // The form of an agent's signed act, at the address the Charter block names: one fixed document,
   // public for the same reason, and mounted wherever the Charter record is wired.
   mountLegalBodyActFormRoutes(app, deps);
+  // The Guardian's notice, beside the act form and public for the same reason: the words a
+  // residence door shows, served to anyone, whatever the origin. Mounted wherever the residence
+  // doors' deps are wired.
+  mountGuardianNoticeRoutes(app, deps.guardianResidence);
   // The PAID standing check, settled on Hedera (task 6). Public and unauthenticated for the same
   // reason the free lookup above is, and mounted beside it so both sit outside `protect()`.
   mountVerifyRoutes(app, deps);
@@ -811,6 +862,12 @@ export function buildApiApp(deps: ApiDeps) {
   // answers its own 404 `identity_check_not_offered`, and only to a signed-in caller.
   protect("/identity-check");
   mountIdentityCheckRoutes(app, deps);
+  // Where the Guardian lives, asked with the identity step: its protection and its two doors
+  // together, wherever the deployment wires them.
+  if (deps.guardianResidence) {
+    protect("/guardian-residence");
+    mountGuardianResidenceRoutes(app, deps.guardianResidence, deps.access);
+  }
   mountWorldIdRoutes(app, deps); // routes carry their own requireAuth (like /passkey)
   // AgentBook session/register/status. Mounted only where `agentBook` is wired, which is the same
   // boolean `/config` advertises above.

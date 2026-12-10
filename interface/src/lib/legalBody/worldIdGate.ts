@@ -68,3 +68,27 @@ export function worldIdMeStatus(me: WorldIdMe | null, error: unknown): WorldIdGa
   if (error) return "error";
   return "loading";
 }
+
+/** An attempt to put a person on record, and the record's state when it was made. */
+export type GateAttemptError = { text: string; under: WorldIdGateState["kind"] };
+
+/**
+ * The error of the last attempt, while the record is still in the state the attempt was made
+ * under. Once the record moved (a person accepted since, by this dialog or by any other way), the
+ * error describes an attempt that no longer matters, and it is not shown.
+ */
+export function attemptErrorShown(
+  error: GateAttemptError | null,
+  state: WorldIdGateState,
+): string | null {
+  return error !== null && error.under === state.kind ? error.text : null;
+}
+
+/** Whether the World ID dialog is open: opened, and the record still in the state it was opened
+ *  under. A record that moved closes it, and the dialog's own timer with it. */
+export function dialogOpen(
+  dialog: { open: boolean; under: WorldIdGateState["kind"] },
+  state: WorldIdGateState,
+): boolean {
+  return dialog.open && dialog.under === state.kind;
+}

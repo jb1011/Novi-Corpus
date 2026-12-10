@@ -15,6 +15,7 @@
  */
 import type { Address } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccessDeps } from "../../src/access/access";
 import type { IdentityProviderClient } from "../../src/adapters/stripe/identityClient";
 import {
   type ApiDeps,
@@ -36,13 +37,16 @@ import type { GasSeedDeps } from "../../src/legalBody/gasSeed";
 import type { LegalBodyOrderDeps } from "../../src/legalBody/orders";
 import type { LegalBodyPotDeps } from "../../src/legalBody/pot";
 import type { LegalBodyStatementDeps } from "../../src/legalBody/statements";
+import { legalTextsOf } from "../../src/legalBody/texts/sets";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import { SqliteDocumentIndexRepository } from "../../src/persistence/documentIndexRepository";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
 import { SqliteIdentitySessionRepository } from "../../src/persistence/identitySessionRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
+import { SqliteResidenceRepository } from "../../src/persistence/residenceRepository";
 import { TaskTracker } from "../../src/util/taskTracker";
+import { OPEN_ACCESS, listedOnly } from "../helpers/accessFixtures";
 import {
   ANVIL_ACCOUNT_3,
   SANDBOX_TYPED,
@@ -207,6 +211,7 @@ interface AppOptions {
   legalBodyPot?: LegalBodyPotDeps;
   identityCheck?: IdentitySessionDeps;
   stripeIdentity?: StripeIdentityWebhookDeps;
+  access?: AccessDeps;
   now?: () => number;
 }
 
@@ -232,6 +237,7 @@ function makeApp(o: AppOptions = {}) {
     legalBodyStatements: o.legalBodyStatements,
     identityCheck: o.identityCheck,
     stripeIdentity: o.stripeIdentity,
+    access: o.access,
     apiKeys: new SqliteApiKeyStore(s.db),
     passkeys: new SqlitePasskeyStore(s.db),
     jobs: new SqliteJobRepository(s.db),
@@ -275,6 +281,7 @@ describe("/config.legalBodies", () => {
       paymentRequired: false,
       identityRequired: false,
       identityCheckAutomatic: false,
+      accessListRequired: false,
       pot: false,
       // No doola on this deployment: no formed door, and the waiting screen's default.
       formedDoor: "hidden",
@@ -324,7 +331,11 @@ describe("/config.legalBodies", () => {
       STRIPE_IDENTITY_WEBHOOK_SECRET: `whsec_${"x".repeat(32)}`,
       WEB_ORIGIN: "https://testnet.example.com",
     });
-    const wired = identityWiringOf(cfg, s.db, undefined, new TaskTracker("identity_webhook_task"));
+    const wired = identityWiringOf(cfg, s.db, undefined, new TaskTracker("identity_webhook_task"), {
+      residences: new SqliteResidenceRepository(s.db),
+      texts: legalTextsOf(cfg.legalBodyAgreementVersion),
+      onSandbox: cfg.legalBodyGuardianScopeOnSandbox ?? false,
+    });
     // The webhook's block too, so the app's build checks the two name one environment.
     const { body } = await configOf({
       legalBodyOrders: orderDeps(),
@@ -335,6 +346,40 @@ describe("/config.legalBodies", () => {
       environment: "sandbox",
       identityCheckAutomatic: true,
       identityRequired: false,
+    });
+  });
+
+  test("accessListRequired is true only with a required list, read before sign-in without reading the list, and changes nothing else", async () => {
+    const isListed = vi.fn((_address: string): boolean => {
+      throw new Error("the list was read");
+    });
+    const notRequired: AccessDeps = { required: false, isListed };
+    const orders = orderDeps({ environment: "production" });
+    const without = (await configOf({ legalBodyOrders: orders })).body.legalBodies;
+    expect(without.accessListRequired).toBe(false);
+    const off = (await configOf({ legalBodyOrders: orders, access: notRequired })).body.legalBodies;
+    expect(off).toEqual(without);
+    for (const list of [OPEN_ACCESS, listedOnly([]), { required: true, isListed }]) {
+      // The order door holds the app's own list, as main.ts hands it.
+      const on = (
+        await configOf({
+          legalBodyOrders: orderDeps({ environment: "production", access: list }),
+          access: list,
+        })
+      ).body.legalBodies;
+      expect(on.accessListRequired).toBe(true);
+      expect({ ...on, accessListRequired: false }).toEqual(without);
+    }
+    expect(isListed).not.toHaveBeenCalled();
+    // The same answer off the deps, and none without the order doors.
+    expect(legalBodyConfigOf({ legalBodyOrders: orders, access: OPEN_ACCESS })).toMatchObject({
+      accessListRequired: true,
+    });
+    expect(legalBodyConfigOf({ legalBodyOrders: orders, access: notRequired })).toMatchObject({
+      accessListRequired: false,
+    });
+    expect((await configOf({ access: OPEN_ACCESS })).body.legalBodies).toEqual({
+      available: false,
     });
   });
 
@@ -411,7 +456,7 @@ describe("/config.legalBodies", () => {
     });
   });
 
-  test("the offered answer has exactly the fifteen keys of its type, and the link window exactly three", async () => {
+  test("the offered answer has exactly the sixteen keys of its type, and the link window exactly three", async () => {
     const orders = orderDeps();
     const { body } = await configOf({
       legalBodyOrders: orders,
@@ -435,13 +480,14 @@ describe("/config.legalBodies", () => {
         paymentRequired: true,
         identityRequired: true,
         identityCheckAutomatic: true,
+        accessListRequired: true,
         pot: true,
         formedDoor: true,
         filingWorkingDays: true,
         linkTtl: true,
       }),
     );
-    expect(keys).toHaveLength(15);
+    expect(keys).toHaveLength(16);
     expect(Object.keys(body.legalBodies.linkTtl).sort()).toEqual(
       keysOf<OfferedConfig["linkTtl"]>({ min: true, max: true, default: true }),
     );
@@ -539,6 +585,7 @@ describe("each named answer carries exactly the keys of its type", () => {
         textStatus: true,
         notice: true,
         adoptionStatement: true,
+        guardianNotice: true,
       }),
     );
   });

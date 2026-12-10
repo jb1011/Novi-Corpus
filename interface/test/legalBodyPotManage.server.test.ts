@@ -237,9 +237,19 @@ const NOTED: OrderPotView = {
   birth: { saltNonce: "1", agentWallet: A, ceilingUnits: "50000000" },
 };
 
+/** What the order's grant door shows of a grant beside its choices. The Schedule A is made up:
+ *  the server writes the real one. */
+const GRANT_RECORD = {
+  number: 1,
+  version: 1,
+  digest: `0x${"9a".repeat(32)}` as Hex,
+  wording: "wording-for-tests",
+  scheduleA: "Grant 1, version 1. A made-up Schedule A for this test.",
+};
 /** A grant of 200 + 150 USDC per thirty days for buying and paying. */
 const GRANT: OrderGrantView = {
   grant: {
+    ...GRANT_RECORD,
     choices: {
       acts: {
         buy: { allowed: true, perAct: 50, per30Days: 200, above: "ask" },
@@ -256,12 +266,16 @@ const GRANT: OrderGrantView = {
  *  to no spending: each holds the pot (design 3.5). */
 const REVOKED: OrderGrantView = { ...GRANT, revokedAt: NOW_S - 60 };
 const ENDED: OrderGrantView = {
-  grant: { choices: { ...(GRANT.grant as NonNullable<OrderGrantView["grant"]>).choices, endsOn: "2026-11-19" } },
+  grant: {
+    ...GRANT_RECORD,
+    choices: { ...(GRANT.grant as NonNullable<OrderGrantView["grant"]>).choices, endsOn: "2026-11-19" },
+  },
   revokedAt: null,
   ended: true,
 };
 const NO_SPENDING: OrderGrantView = {
   grant: {
+    ...GRANT_RECORD,
     choices: {
       acts: { buy: { allowed: false }, pay: { allowed: false }, engageContractor: { allowed: false } },
       endsOn: null,

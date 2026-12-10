@@ -7,10 +7,12 @@ import {
   GRANT_SCHEMA,
   type Grant,
   type GrantChoices,
+  type GrantFormWords,
   type GrantHeavyAct,
   type GrantHeavyMode,
   SCHEDULE_A_WORDING,
   grantEndedAt,
+  grantFormWords,
 } from "./grant";
 import { GRANT_HEAVY_MODES_OFFERED, grantOfNewOrder, readOrderGrant } from "./orderGrant";
 import { type LegalBodyOrderDeps, requireOwnedOrder } from "./orders";
@@ -24,10 +26,10 @@ import type { LegalTextStatus } from "./texts/index";
  *
  * Each starts with the real-human check (a verified credential, never a waiver). None writes
  * anything, and none takes a token, as the agreement's read and the adoption message take none.
- * None proposes a value: the form serves the rules a grant is held to, and the values are the
- * guardian's. On an agreement that takes a grant, the form and the preview refuse a draft text on
- * a production deployment as the order does (`assertDraftsServable`), next after the real-human
- * check.
+ * None proposes a value: the form serves the rules a grant is held to and the names of its lines,
+ * and the values are the Guardian's. On an agreement that takes a grant, the form and the preview
+ * refuse a draft text on a production deployment as the order does (`assertDraftsServable`), next
+ * after the real-human check.
  */
 
 /** A grant as a door shows it. */
@@ -66,6 +68,10 @@ export type GrantFormView =
       heavyActModes: Readonly<Record<GrantHeavyAct, readonly GrantHeavyMode[]>>;
       /** The notice the served agreement states before its first section, or null. */
       notice: string | null;
+      /** The names of the lines, settings and counterparties, in the words Schedule A is written
+       *  with. The settings `not_allowed` and `guardian_signature` are also the words of the
+       *  setting above an amount on a line of section 5.2. Names only: no value. */
+      words: GrantFormWords;
     };
 
 /** The rules of the form on the agreement this deployment serves (`deps.texts`): none where that
@@ -84,6 +90,7 @@ export function grantForm(deps: LegalBodyOrderDeps, tenantId: Address): GrantFor
     amountMax: GRANT_AMOUNT_MAX,
     heavyActModes: GRANT_HEAVY_MODES_OFFERED,
     notice: agreementNotice(agreement.text.template),
+    words: grantFormWords(),
   };
 }
 

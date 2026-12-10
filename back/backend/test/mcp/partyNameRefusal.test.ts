@@ -12,16 +12,22 @@
  * act, given in the web app. A `marketingConsent` argument, whatever its value, is answered
  * `marketing_consent_is_given_in_the_web_app` before anything is written; REST still takes it.
  *
+ * Where the access list is required, an agent's key carries its owner's account to the same door:
+ * `create_formation_party` for an owner not on the list answers `access_by_invitation` and its
+ * sentence, before the World gate, and writes nothing.
+ *
  * Every tenant, name and id here is an invention, the PII key a constant test key.
  */
 import type Database from "better-sqlite3";
 import { getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccessDeps } from "../../src/access/access";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
 import { DEFAULT_INDUSTRY, companyNameOptions } from "../../src/formation/intake";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
+import { octoberLegalTexts } from "../../src/legalBody/texts/sets";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
@@ -31,6 +37,7 @@ import { SqliteFormationRepository } from "../../src/persistence/formationReposi
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
+import { listedOnly } from "../helpers/accessFixtures";
 import {
   NAMES_OF_RECORD,
   identityOver,
@@ -81,8 +88,9 @@ afterEach(() => {
 });
 
 /** The API with formation on: production unless told otherwise. A sandbox here takes test
- *  bodies (no synthetic rule), so a name argument reaches the edit tool's schema. */
-function buildTestApp(environment: "sandbox" | "production" = "production") {
+ *  bodies (no synthetic rule), so a name argument reaches the edit tool's schema. The access list,
+ *  where one is given, goes to the app and to the formation doors as one object. */
+function buildTestApp(environment: "sandbox" | "production" = "production", access?: AccessDeps) {
   const requests = new SqliteFormationRepository(db);
   const pin = { provider: "doola", environment } as const;
   const companyDeps = {
@@ -96,6 +104,10 @@ function buildTestApp(environment: "sandbox" | "production" = "production") {
     dailyCeiling: 10,
     world: worldFor(store),
     identity: identityOver(identityRepo, () => Date.now()),
+    // The October pair, which asks nothing of where the Guardian lives: a party door on
+    // production needs a pair to know it.
+    legalTexts: octoberLegalTexts(),
+    access,
   };
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
@@ -113,6 +125,7 @@ function buildTestApp(environment: "sandbox" | "production" = "production") {
     walletProviderDefault: "turnkey",
     circleCustodyAvailable: true,
     turnkeyCustodyAvailable: true,
+    access,
     formation: {
       environment,
       required: true,
@@ -259,6 +272,22 @@ describe("create_formation_party on production", () => {
       email: PARTY.email,
       marketingConsentAt: null,
     });
+  });
+});
+
+describe("the access list", () => {
+  test("an agent's key of an unlisted owner: create_formation_party answers access_by_invitation and its sentence as one JSON object, before the World gate, and no party is written", async () => {
+    // No World row: without the list the tool answers guardian_not_verified (above).
+    const OTHER = getAddress("0x00000000000000000000000000000000000000f2");
+    const res = await withClient(buildTestApp("production", listedOnly([OTHER])), (c) =>
+      c.callTool({ name: "create_formation_party", arguments: PARTY }),
+    );
+    expect(isError(res)).toBe(true);
+    expect(JSON.parse(textOf(res))).toEqual({
+      code: "access_by_invitation",
+      message: LEGAL_BODY_SENTENCES.access_by_invitation,
+    });
+    expect(partyRows()).toBe(0);
   });
 });
 

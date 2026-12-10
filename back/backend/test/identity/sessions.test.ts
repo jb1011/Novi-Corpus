@@ -29,6 +29,7 @@ import type { WorldIdDeps } from "../../src/api/routes/worldId";
 import { ApiError } from "../../src/errors";
 import { decryptText, encryptText, nameHmac, toSecret } from "../../src/formation/pii";
 import { IDENTITY_AAD } from "../../src/identity/names";
+import { residenceServed } from "../../src/identity/residence";
 import {
   IDENTITY_SESSION_AAD,
   type IdentitySessionDeps,
@@ -39,6 +40,10 @@ import {
 } from "../../src/identity/sessions";
 import { currentRecord, identityState } from "../../src/identity/state";
 import type { ReviewReasonCode } from "../../src/identity/types";
+import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
+import { GUARDIAN_PRIVACY_NOTICE } from "../../src/legalBody/texts/guardianNotice";
+import { GUARDIAN_RESIDENCE_DECLARATION } from "../../src/legalBody/texts/residenceDeclaration";
+import { CHARTER_LEGAL_TEXTS, octoberLegalTexts } from "../../src/legalBody/texts/sets";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import {
   type EncryptedName,
@@ -51,9 +56,15 @@ import {
   type IdentitySession,
   SqliteIdentitySessionRepository,
 } from "../../src/persistence/identitySessionRepository";
+import {
+  type NewResidenceDeclaration,
+  type ResidenceDeclaration,
+  SqliteResidenceRepository,
+} from "../../src/persistence/residenceRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import type { PersonScreener } from "../../src/screening/personScreener";
 import { TaskTracker } from "../../src/util/taskTracker";
+import { listedOnly } from "../helpers/accessFixtures";
 import {
   TEST_PII_RING,
   passedIdentityRow,
@@ -266,6 +277,7 @@ class FakeScreener implements PersonScreener {
 let db: Database.Database;
 let repo: SqliteIdentityRepository;
 let sessions: SqliteIdentitySessionRepository;
+let residences: SqliteResidenceRepository;
 let store: SqliteWorldStore;
 let world: WorldIdDeps;
 let provider: FakeProvider;
@@ -278,6 +290,7 @@ beforeEach(() => {
   migrate(db);
   repo = new SqliteIdentityRepository(db);
   sessions = new SqliteIdentitySessionRepository(db);
+  residences = new SqliteResidenceRepository(db);
   store = new SqliteWorldStore(db);
   world = worldFor(store);
   for (const n of [1, 2, 3, 4]) recordHuman(store, tenant(n), nullifierOf(tenant(n)), T0 - DAY);
@@ -453,6 +466,53 @@ function operatorRefuses(tenantId: string = GUARDIAN): void {
 // ── start ───────────────────────────────────────────────────────────────────────────────────
 
 describe("startSession", () => {
+  test("startSession for an unlisted account throws access_by_invitation before the provider is called and before any session row is written", async () => {
+    const asked = vi.fn();
+    const never = (member: string) => async (): Promise<never> => {
+      asked(member);
+      throw new Error(`the provider was asked for ${member}`);
+    };
+    const refusing: IdentityProviderClient = {
+      createSession: never("createSession"),
+      retrieveSession: never("retrieveSession"),
+      retrieveStatus: never("retrieveStatus"),
+      cancelSession: never("cancelSession"),
+      redactSession: never("redactSession"),
+    };
+    const list = listedOnly([tenant(2)]);
+    // A guardian with a World row, and a stranger with none: the list is read first for both.
+    for (const tenantId of [GUARDIAN, tenant(9)]) {
+      const refused = await refusal(
+        startSession(deps({ access: list, provider: refusing }), tenantId, TYPED),
+      );
+      expect([refused.code, refused.status, refused.message], tenantId).toEqual([
+        "access_by_invitation",
+        403,
+        LEGAL_BODY_SENTENCES.access_by_invitation,
+      ]);
+    }
+    expect(asked).not.toHaveBeenCalled();
+    expect(
+      (db.prepare("SELECT COUNT(*) AS n FROM identity_sessions").get() as { n: number }).n,
+    ).toBe(0);
+    expect(repo.list(GUARDIAN)).toEqual([]);
+
+    // The listed account starts, on the same list.
+    const listed = await started(deps({ access: list }), tenant(2));
+    expect(listed.sessionId).toMatch(/^[0-9a-f]{32}$/);
+    expect(provider.created).toHaveLength(1);
+  });
+
+  test("startSession with a list that is not required never reads it: an account on no list starts", async () => {
+    const isListed = vi.fn((_address: string): boolean => {
+      throw new Error("the list was read");
+    });
+    const s = await started(deps({ access: { required: false, isListed } }), GUARDIAN);
+    expect(s.sessionId).toMatch(/^[0-9a-f]{32}$/);
+    expect(provider.created).toHaveLength(1);
+    expect(isListed).not.toHaveBeenCalled();
+  });
+
   test("rule 1: without a World ID row the start is refused 403 guardian_not_verified; on production a waiver row is refused too, on a sandbox any row is taken", async () => {
     const stranger = tenant(9);
     const noRow = await refusal(startSession(deps(), stranger, TYPED));
@@ -937,6 +997,237 @@ describe("startSession", () => {
 });
 
 // ── sync ────────────────────────────────────────────────────────────────────────────────────
+
+// ── rule 1b: where the Guardian lives, and the Guardian's notice ───────────────────────────
+
+const NOT_DECLARED =
+  "Tell us where you live before this step. It is asked with the identity check.";
+const NOT_SERVED = "During the beta, we do not offer this service where you live.";
+const UNDER_REVIEW =
+  "We are checking by hand what you told us about where you live, which can take up to two working days. Nothing was changed.";
+const TO_CONFIRM = "Confirm where you live before you start the identity check again.";
+const NOTICE_OUTDATED =
+  "The notice about what we hold about you changed: read it again before this step.";
+
+/**
+ * The Guardian's declaration of where they live, as the residence door writes it: the tenant's
+ * World nullifier, the place's flag by this build's scope, the words and the notice served, on the
+ * sandbox, a minute before now. `over` replaces any field.
+ */
+function declared(
+  tenantId: string,
+  country: string,
+  region: string | null = null,
+  over: Partial<NewResidenceDeclaration> = {},
+): ResidenceDeclaration {
+  return residences.appendDeclaration({
+    tenantId,
+    nullifier: nullifierOf(tenantId),
+    country,
+    region,
+    served: residenceServed(country, region),
+    wordingVersion: GUARDIAN_RESIDENCE_DECLARATION.version,
+    noticeVersion: GUARDIAN_PRIVACY_NOTICE.version,
+    environment: "sandbox",
+    declaredAt: now - MINUTE,
+    ...over,
+  });
+}
+
+/** A test deployment that asks where the Guardian lives and shows the notice: the Charter pair,
+ *  the switch on. */
+function scoped(over: Partial<IdentitySessionDeps> = {}): IdentitySessionDeps {
+  return deps({
+    guardianScope: { residences, texts: CHARTER_LEGAL_TEXTS, onSandbox: true },
+    ...over,
+  });
+}
+
+/** The answer's code, status and sentence. */
+const answerOf = (e: ApiError) => [e.code, e.status, e.message];
+
+describe("rule 1b: where the Guardian lives, and the Guardian's notice", () => {
+  test("where required: no declaration is 409 residence_not_declared, out of scope 403 residence_not_served, held 409 residence_under_review, a notice no longer served 409 guardian_notice_outdated; none opens a provider session or writes a row", async () => {
+    const d = scoped();
+    // Read before the names: a start with no name at all is told where it stands first.
+    expect(
+      answerOf(await refusal(startSession(d, tenant(1), { firstName: "", lastName: "" }))),
+    ).toEqual(["residence_not_declared", 409, NOT_DECLARED]);
+
+    declared(tenant(2), "FRA");
+    expect(answerOf(await refusal(startSession(d, tenant(2), TYPED)))).toEqual([
+      "residence_not_served",
+      403,
+      NOT_SERVED,
+    ]);
+
+    // A served answer after one out of scope waits for an operator.
+    declared(tenant(3), "FRA", null, { declaredAt: now - 2 * MINUTE });
+    declared(tenant(3), "USA", "TX");
+    expect(answerOf(await refusal(startSession(d, tenant(3), TYPED)))).toEqual([
+      "residence_under_review",
+      409,
+      UNDER_REVIEW,
+    ]);
+
+    declared(tenant(4), "USA", "TX", { noticeVersion: "an-earlier-notice" });
+    expect(answerOf(await refusal(startSession(d, tenant(4), TYPED)))).toEqual([
+      "guardian_notice_outdated",
+      409,
+      NOTICE_OUTDATED,
+    ]);
+
+    expect(provider.created).toHaveLength(0);
+    for (const n of [1, 2, 3, 4]) {
+      expect(repo.list(tenant(n)), `tenant ${n}`).toEqual([]);
+      expect(sessions.latestForTenant(tenant(n)), `tenant ${n}`).toBeUndefined();
+    }
+    expect(opsLines("identity_session_started")).toEqual([]);
+  });
+
+  test("a served declaration with the notice served starts the check, on production too", async () => {
+    declared(tenant(1), "USA", "TX");
+    await expect(startSession(scoped(), tenant(1), TYPED)).resolves.toMatchObject({
+      sessionId: expect.stringMatching(/^[0-9a-f]{32}$/),
+    });
+
+    declared(tenant(2), "GBR", null, { environment: "production" });
+    const onProduction = production({
+      guardianScope: { residences, texts: CHARTER_LEGAL_TEXTS, onSandbox: false },
+    });
+    await expect(startSession(onProduction, tenant(2), TYPED)).resolves.toMatchObject({
+      sessionId: expect.stringMatching(/^[0-9a-f]{32}$/),
+    });
+    expect(repo.latest(tenant(2))).toMatchObject({ status: "started", environment: "production" });
+  });
+
+  test("a held answer an operator accepted starts; one an operator refused is 403 residence_not_served", async () => {
+    const decide = (tenantId: string, decision: "accepted" | "refused") =>
+      residences.appendDecision({
+        tenantId,
+        declarationId: residences.declarations(tenantId).at(-1)?.declarationId as number,
+        decision,
+        reason: "checked against the answers given",
+        operator: "ops.example",
+        operatorOsUser: "ops",
+        decidedAt: now,
+      });
+    for (const n of [1, 2]) {
+      declared(tenant(n), "FRA", null, { declaredAt: now - 2 * MINUTE });
+      declared(tenant(n), "USA", "TX");
+    }
+    decide(tenant(1), "accepted");
+    decide(tenant(2), "refused");
+
+    await expect(startSession(scoped(), tenant(1), TYPED)).resolves.toBeDefined();
+    expect(answerOf(await refusal(startSession(scoped(), tenant(2), TYPED)))).toEqual([
+      "residence_not_served",
+      403,
+      NOT_SERVED,
+    ]);
+  });
+
+  test("a tenant already verified is told identity_already_verified first, before where they live is read", async () => {
+    passFor(tenant(1), T0 - 100 * DAY, T0 + 91 * DAY);
+
+    expect(answerOf(await refusal(startSession(scoped(), tenant(1), TYPED)))).toEqual([
+      "identity_already_verified",
+      409,
+      "the guardian's identity is already verified: a renewal opens 90 days before it is due",
+    ]);
+  });
+
+  test("a renewal whose declaration is older than the pass is 409 residence_to_confirm; once the Guardian declares again it starts", async () => {
+    declared(GUARDIAN, "USA", "TX", { declaredAt: T0 - 1001 * DAY });
+    passFor(GUARDIAN, T0 - 1000 * DAY, T0 + 30 * DAY);
+
+    expect(answerOf(await refusal(startSession(scoped(), GUARDIAN, TYPED)))).toEqual([
+      "residence_to_confirm",
+      409,
+      TO_CONFIRM,
+    ]);
+    expect(provider.created).toHaveLength(0);
+    expect(repo.list(GUARDIAN).map((r) => r.status)).toEqual(["passed"]);
+
+    // The same place, confirmed again: each identity check starts with the place confirmed for it.
+    declared(GUARDIAN, "USA", "TX");
+    await expect(startSession(scoped(), GUARDIAN, TYPED)).resolves.toMatchObject({
+      sessionId: expect.stringMatching(/^[0-9a-f]{32}$/),
+    });
+    expect(repo.list(GUARDIAN).map((r) => r.status)).toEqual(["passed", "started"]);
+  });
+
+  test("where not required the start asks nothing: the October pair on production, the Charter pair on a sandbox without the switch", async () => {
+    const onProduction = production({
+      guardianScope: { residences, texts: octoberLegalTexts(), onSandbox: false },
+    });
+    await expect(startSession(onProduction, tenant(1), TYPED)).resolves.toBeDefined();
+
+    provider.livemode = false;
+    const switchOff = deps({
+      guardianScope: { residences, texts: CHARTER_LEGAL_TEXTS, onSandbox: false },
+    });
+    // A declaration out of scope is not read either.
+    declared(tenant(3), "FRA");
+    await expect(startSession(switchOff, tenant(2), TYPED)).resolves.toBeDefined();
+    await expect(startSession(switchOff, tenant(3), TYPED)).resolves.toBeDefined();
+    expect(provider.created).toHaveLength(3);
+  });
+});
+
+describe("the document's country compared with where the Guardian lives", () => {
+  test("a completion whose document country differs from the declaration writes passed exactly as before, plus one warn line that names no country", async () => {
+    declared(GUARDIAN, "USA", "TX");
+    const d = scoped();
+    const s = await started(d);
+    provider.verify(s.ref, { createdMs: T0 + MINUTE });
+    now = T0 + 2 * MINUTE;
+
+    expect(await syncSession(d, s.sessionId)).toBe("completed");
+
+    const row = latestRow();
+    expect(row).toMatchObject({
+      status: "passed",
+      supersedesCheckId: null,
+      expiresAt: Date.UTC(2029, 10, 20, 12, 1),
+      documentCountry: "FRA",
+      reviewReasons: [],
+      environment: "sandbox",
+    });
+    expect(identityState(repo, GUARDIAN, now, "sandbox")).toBe("verified");
+    const lines = opsLines("guardian_residence_differs");
+    expect(lines).toEqual([
+      {
+        opslog: "guardian_residence_differs",
+        at: expect.any(String),
+        level: "warn",
+        tenant: GUARDIAN.slice(0, 10),
+        checkId: row.checkId,
+      },
+    ]);
+    // No line of the check holds the declared place, nor the document's.
+    for (const line of opsLines()) expect(JSON.stringify(line)).not.toMatch(/USA|"TX"|FRA/);
+  });
+
+  test("the same country writes no line, and neither does a tenant with no declaration", async () => {
+    declared(tenant(1), "GBR");
+    const d = scoped();
+    const same = await started(d, tenant(1));
+    provider.verify(same.ref, { country: "GB" });
+    expect(await syncSession(d, same.sessionId)).toBe("completed");
+    expect(latestRow(tenant(1))).toMatchObject({ status: "passed", documentCountry: "GBR" });
+
+    const switchOff = deps({
+      guardianScope: { residences, texts: CHARTER_LEGAL_TEXTS, onSandbox: false },
+    });
+    const none = await started(switchOff, tenant(2));
+    provider.verify(none.ref);
+    expect(await syncSession(switchOff, none.sessionId)).toBe("completed");
+    expect(latestRow(tenant(2))).toMatchObject({ status: "passed", documentCountry: "FRA" });
+
+    expect(opsLines("guardian_residence_differs")).toEqual([]);
+  });
+});
 
 describe("syncSession", () => {
   test("a session still being read writes nothing to the record and answers processing", async () => {
@@ -1985,6 +2276,26 @@ describe("sessionView", () => {
     provider.update(s.ref, { status: "processing", lastErrorCode: null });
     await syncSession(deps(), s.sessionId);
     expect(sessionView(deps(), GUARDIAN)).toMatchObject({ reading: true });
+  });
+
+  test("sessionView and syncSession do not read the list", async () => {
+    const s = await started(deps({ access: listedOnly([GUARDIAN]) }));
+    // Removed from the list since: a check already started is read to its end, and the list is
+    // not read on the way.
+    const isListed = vi.fn((_address: string): boolean => {
+      throw new Error("the list was read");
+    });
+    const removed = deps({ access: { required: true, isListed } });
+    expect(sessionView(removed, GUARDIAN)).toMatchObject({
+      status: "open",
+      sessionId: s.sessionId,
+    });
+    provider.verify(s.ref, { createdMs: T0 + MINUTE });
+    now = T0 + 2 * MINUTE;
+    expect(await syncSession(removed, s.sessionId)).toBe("completed");
+    expect(sessionView(removed, GUARDIAN)).toEqual({ status: "none" });
+    expect(latestRow().status).toBe("passed");
+    expect(isListed).not.toHaveBeenCalled();
   });
 });
 

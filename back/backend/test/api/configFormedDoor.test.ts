@@ -7,11 +7,11 @@
  * and World ID are both configured, and `hidden` otherwise: the door's first gate is a real human,
  * so without World every create would answer 503. On a production deployment it is `offered` only
  * when every gate holds: doola pinned to production, a deployment that charges, both legal texts
- * approved, the guardian identity record wired, invite codes required, and the formed legal bodies
- * below the total cap (FORMATION_MAX_TOTAL, read by `formedCapReached`, the rule the create door
- * applies). When the cap is the only gate that fails it reads `cap_reached`; otherwise `hidden`.
- * The cap is a production rule: a sandbox is never capped. Invite codes are not wired yet
- * (trust-and-access PR 2b), so on production the door stays hidden for now.
+ * approved, the guardian identity record wired, the access list required, and the formed legal
+ * bodies below the total cap (FORMATION_MAX_TOTAL, read by `formedCapReached`, the rule the create
+ * door applies). When the cap is the only gate that fails it reads `cap_reached`; otherwise
+ * `hidden`. The cap is a production rule: a sandbox is never capped. Where the access list is not
+ * required or not wired, on production the door stays hidden, as the create door refuses it.
  *
  * Both legal texts are drafts today, so a production deployment that offers the door can only be
  * shown with them approved: the order doors are given a copy of the October pair whose statuses
@@ -39,6 +39,7 @@ import { SqliteFormationRepository } from "../../src/persistence/formationReposi
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
+import { OPEN_ACCESS } from "../helpers/accessFixtures";
 import { worldFor } from "../helpers/customerCompanyFixtures";
 import { DeletableMemoryDocumentStore } from "../helpers/deletableDocumentStore";
 import { paymentCfg } from "../helpers/formationPayment";
@@ -137,7 +138,7 @@ interface Deployment {
   environment: "sandbox" | "production";
   formation?: NonNullable<ApiDeps["formation"]>;
   identity?: IdentityDeps;
-  invites?: ApiDeps["invites"];
+  access?: ApiDeps["access"];
   /** The pair the order doors serve, which `/config` reads. Absent: both texts approved. */
   texts?: LegalTextSet;
 }
@@ -149,12 +150,13 @@ function productionWithEveryGate(over: Partial<Deployment> = {}): Deployment {
     environment: "production",
     formation: formationDeps({ pin: "production", paymentRequired: true, maxTotal: 2 }),
     identity: identityDeps(),
-    invites: { required: true },
+    access: OPEN_ACCESS,
     ...over,
   };
 }
 
-/** The API over this test's database with the legal-body feature on in `d.environment`. */
+/** The API over this test's database with the legal-body feature on in `d.environment`. The
+ *  access list goes to the app and, as the same object, to each door it mounts. */
 function makeApp(d: Deployment) {
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
@@ -167,10 +169,14 @@ function makeApp(d: Deployment) {
     legalBodyOrders: legalBodyOrderDeps(s, {
       environment: d.environment,
       texts: d.texts ?? APPROVED,
+      access: d.access,
     }),
-    formation: d.formation,
+    formation: d.formation && {
+      ...d.formation,
+      companyDeps: { ...d.formation.companyDeps, access: d.access },
+    },
     identity: d.identity,
-    invites: d.invites,
+    access: d.access,
     apiKeys: new SqliteApiKeyStore(db),
     passkeys: new SqlitePasskeyStore(db),
     runner: {} as never,
@@ -266,7 +272,7 @@ describe("formedDoor on a sandbox deployment", () => {
     expect(await formedDoorOf({ environment: "sandbox", formation })).toBe("offered");
   });
 
-  test("a sandbox serves draft texts, takes no identity record nor invite, and reads no count", async () => {
+  test("a sandbox serves draft texts, takes no identity record nor the access list, and reads no count", async () => {
     const texts = legalTextsWithStatus({ agreement: "draft", declaration: "draft" });
     const world = worldFor(new SqliteWorldStore(db));
     const formation = formationDeps({ pin: "sandbox", maxTotal: 1, world });
@@ -315,11 +321,13 @@ describe("formedDoor on a production deployment", () => {
     expect(await formedDoorOf(productionWithEveryGate({ texts }))).toBe("hidden");
   });
 
-  test("without invite codes wired (trust-and-access PR 2b not built), every other gate met: hidden", async () => {
-    expect(await formedDoorOf(productionWithEveryGate({ invites: undefined }))).toBe("hidden");
-    expect(await formedDoorOf(productionWithEveryGate({ invites: { required: false } }))).toBe(
-      "hidden",
-    );
+  test("without the access list required or wired, every other gate met: hidden", async () => {
+    expect(await formedDoorOf(productionWithEveryGate({ access: undefined }))).toBe("hidden");
+    expect(
+      await formedDoorOf(
+        productionWithEveryGate({ access: { required: false, isListed: () => true } }),
+      ),
+    ).toBe("hidden");
   });
 
   test("each other gate missing on its own: hidden", async () => {
@@ -396,7 +404,7 @@ describe("formedDoor on a production deployment", () => {
         legalBodyOrders: legalBodyOrderDeps(s, { environment: "production", texts: APPROVED }),
         formation: d.formation,
         identity: d.identity,
-        invites: d.invites,
+        access: d.access,
       }),
     );
   });

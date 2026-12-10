@@ -213,7 +213,7 @@ test("`for: legal_body` mints a legal-body company; without `for`, a company for
   expect(companies.find((agent as { companyId: string }).companyId)!.purposeKind).toBe("agent");
 });
 
-test("PRODUCTION refuses `for: legal_body` at the formed door's last gate until the invite codes exist, and writes nothing", () => {
+test("PRODUCTION refuses `for: legal_body` at the formed door's last gate where the access list is not required, and writes nothing", () => {
   // Every earlier gate met (test/formation/formedDoorGates.test.ts walks them in order): a real
   // human, the guardian identity record, and the agreement of the door's pair read as approved.
   const legalTexts = legalTextsWithStatus({ agreement: "approved" });

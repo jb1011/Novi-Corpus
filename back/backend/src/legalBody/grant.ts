@@ -17,7 +17,9 @@
  * its canonical form, its fingerprint and its Schedule A, the Charter's Schedule A written in fixed
  * sentences; nothing else in the code produces a fingerprint or a Schedule A. Its Schedule A is the
  * wording of the Charter version `SCHEDULE_A_WORDING` names, and a later Charter version with other
- * words adds a second wording beside this one.
+ * words adds a second wording beside this one. The names its lines, settings and counterparties are
+ * written with are constants of their own, and the grant form serves those same words
+ * (`grantFormWords`).
  */
 import { type Hex, keccak256, stringToBytes } from "viem";
 import { canonicalizeJcs } from "../oa/manifest";
@@ -585,13 +587,74 @@ export function grantAllowsNothing(choices: GrantChoices): boolean {
  *  refuses choices that allow nothing. */
 export const NO_GRANT_IN_FORCE = "No grant is in force.";
 
+/** The eleven lines of a grant that are acts: the seven kinds of section 5.2 and the four acts of
+ *  section 5.6, by path (`acts.buy`). */
+export type GrantActLine = Exclude<GrantLine, "counterparties" | "endsOn">;
+
+/** The name of each line that is an act, by path, in the order of `GRANT_LINES`: the words its line
+ *  of Schedule A starts with, after its letter. Schedule A is written from these, and the grant
+ *  form names its lines by them (`grantFormWords`). */
+export const GRANT_LINE_WORDS: Readonly<Record<GrantActLine, string>> = Object.freeze({
+  "acts.provideServices": "entering agreements for services the Company provides",
+  "acts.acceptEngagement": "accepting engagements",
+  "acts.issueInvoice": "issuing invoices in the Company's name",
+  "acts.receivePayment": "receiving payment to the wallet named in Schedule B",
+  "acts.buy": "buying goods or services",
+  "acts.pay": "paying",
+  "acts.engageContractor": "engaging a contractor for work",
+  "heavyActs.employ": "employing a person",
+  "heavyActs.borrow": "borrowing",
+  "heavyActs.guarantee": "guaranteeing anyone's obligation",
+  "heavyActs.transferProperty":
+    "transferring or encumbering the Company's property, other than paying within this grant",
+});
+
 const NOT_ALLOWED = "not allowed";
 const WITH_GUARDIAN_SIGNATURE = "only with the Guardian Wallet's signature beside the agent's";
-const COUNTERPARTY_WORDS: Record<GrantChoices["counterparties"], string> = {
-  anyone: "anyone",
-  active_legal_body:
-    "only a party whose own legal body reads active in Novi Corpus's record at the time of the act",
+/** The lead of an amount left to the agent alone (`aloneUpTo`). */
+const AGENT_ALONE = "the agent alone";
+
+/** The words of each setting of an act of section 5.6, as Schedule A writes it: `alone` as the lead
+ *  of the amount that follows it. `not_allowed` and `guardian_signature` are also the words of the
+ *  setting above an amount on a line of section 5.2. */
+export const GRANT_SETTING_WORDS: Readonly<Record<GrantHeavyMode, string>> = Object.freeze({
+  not_allowed: NOT_ALLOWED,
+  guardian_signature: WITH_GUARDIAN_SIGNATURE,
+  alone: AGENT_ALONE,
+});
+
+/** The words of each choice of counterparties, as Schedule A writes it. */
+export const GRANT_COUNTERPARTY_WORDS: Readonly<Record<GrantChoices["counterparties"], string>> =
+  Object.freeze({
+    anyone: "anyone",
+    active_legal_body:
+      "only a party whose own legal body reads active in Novi Corpus's record at the time of the act",
+  });
+
+/** The names the grant form shows, in the words Schedule A is written with: one per line that is
+ *  an act, one per setting of an act of section 5.6, one per choice of counterparties. Names only:
+ *  no value. */
+export type GrantFormWords = {
+  readonly lines: Readonly<Record<GrantActLine, string>>;
+  /** One per setting of an act of section 5.6. `not_allowed` and `guardian_signature` are also the
+   *  words of the setting above an amount on a line of section 5.2. */
+  readonly settings: Readonly<Record<GrantHeavyMode, string>>;
+  readonly counterparties: Readonly<Record<GrantChoices["counterparties"], string>>;
 };
+
+const FORM_WORDS: GrantFormWords = Object.freeze({
+  lines: GRANT_LINE_WORDS,
+  settings: GRANT_SETTING_WORDS,
+  counterparties: GRANT_COUNTERPARTY_WORDS,
+});
+
+/** The names of the grant form's lines, settings and counterparties, frozen: the very words
+ *  Schedule A is written with, so the two cannot differ. They are the words of the wording
+ *  `SCHEDULE_A_WORDING` names: a second wording serves its own. */
+export function grantFormWords(): GrantFormWords {
+  return FORM_WORDS;
+}
+
 /** The closing line's first sentence, written only when the grant names an amount. */
 const IN_US_DOLLARS =
   "Amounts are in US dollars (USD); one USDC counts as one US dollar (section 5.2).";
@@ -632,7 +695,7 @@ function groupDigits(n: number): string {
 }
 
 const aloneUpTo = (perAct: number, unit: string): string =>
-  `the agent alone, up to USD ${groupDigits(perAct)} per ${unit}`;
+  `${AGENT_ALONE}, up to USD ${groupDigits(perAct)} per ${unit}`;
 const aboveWords = (above: GrantAbove): string =>
   above === "guardian_signature" ? WITH_GUARDIAN_SIGNATURE : NOT_ALLOWED;
 
@@ -683,28 +746,29 @@ const listItems = (items: string[]): string[] =>
  *  `SCHEDULE_A_WORDING` names. No trailing newline. Only `buildGrant` calls it. */
 function writeScheduleA(value: GrantValue, digest: Hex): string {
   const { acts, heavyActs, counterparties, endsOn } = value.choices;
+  const name = GRANT_LINE_WORDS;
   return [
-    `Grant ${value.number}, version ${value.version}. Digest ${digest}. In force from the time stated in section 5.3(a) until ${endWords(endsOn)}. Counterparties: ${COUNTERPARTY_WORDS[counterparties]}.`,
+    `Grant ${value.number}, version ${value.version}. Digest ${digest}. In force from the time stated in section 5.3(a) until ${endWords(endsOn)}. Counterparties: ${GRANT_COUNTERPARTY_WORDS[counterparties]}.`,
     "",
     "Acts of section 5.2:",
     "",
     ...listItems([
-      `- (a) entering agreements for services the Company provides: ${actWords(acts.provideServices, "agreement")}`,
-      `- (b) accepting engagements: ${actWords(acts.acceptEngagement, "engagement")}`,
-      `- (c) issuing invoices in the Company's name: ${actWords(acts.issueInvoice, "invoice", ", payable only to the wallet named in Schedule B")}`,
-      `- (d) receiving payment to the wallet named in Schedule B: ${acts.receivePayment.allowed ? "allowed" : NOT_ALLOWED}`,
-      `- (e) buying goods or services: ${spendWords(acts.buy, "purchase")}`,
-      `- (f) paying: ${spendWords(acts.pay, "payment")}`,
-      `- (g) engaging a contractor for work: ${spendWords(acts.engageContractor, "engagement")}`,
+      `- (a) ${name["acts.provideServices"]}: ${actWords(acts.provideServices, "agreement")}`,
+      `- (b) ${name["acts.acceptEngagement"]}: ${actWords(acts.acceptEngagement, "engagement")}`,
+      `- (c) ${name["acts.issueInvoice"]}: ${actWords(acts.issueInvoice, "invoice", ", payable only to the wallet named in Schedule B")}`,
+      `- (d) ${name["acts.receivePayment"]}: ${acts.receivePayment.allowed ? "allowed" : NOT_ALLOWED}`,
+      `- (e) ${name["acts.buy"]}: ${spendWords(acts.buy, "purchase")}`,
+      `- (f) ${name["acts.pay"]}: ${spendWords(acts.pay, "payment")}`,
+      `- (g) ${name["acts.engageContractor"]}: ${spendWords(acts.engageContractor, "engagement")}`,
     ]),
     "",
     "Acts of section 5.6:",
     "",
     ...listItems([
-      `- (h) employing a person: ${heavyWords(heavyActs.employ, "employment")}`,
-      `- (i) borrowing: ${heavyWords(heavyActs.borrow, "loan")}`,
-      `- (j) guaranteeing anyone's obligation: ${heavyWords(heavyActs.guarantee, "guarantee")}`,
-      `- (k) transferring or encumbering the Company's property, other than paying within this grant: ${heavyWords(heavyActs.transferProperty, "transfer")}`,
+      `- (h) ${name["heavyActs.employ"]}: ${heavyWords(heavyActs.employ, "employment")}`,
+      `- (i) ${name["heavyActs.borrow"]}: ${heavyWords(heavyActs.borrow, "loan")}`,
+      `- (j) ${name["heavyActs.guarantee"]}: ${heavyWords(heavyActs.guarantee, "guarantee")}`,
+      `- (k) ${name["heavyActs.transferProperty"]}: ${heavyWords(heavyActs.transferProperty, "transfer")}`,
     ]),
     "",
     namesAnAmount(value.choices)
