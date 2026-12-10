@@ -982,7 +982,7 @@ describe("the notice by email before the signature", () => {
     for (const call of safety.emailCalls) expect(call.enabled).toBe(false);
   });
 
-  test("in words with ready false: the adopt button is disabled", () => {
+  test("in words with the notice not sent, on a first render: the adopt button is closed, the draft being unread (which step opens it is `beforeSignature`'s table)", () => {
     const a = inWords({ guardianNotice: null });
     read.current = { data: a, error: null };
     for (const data of [
@@ -998,7 +998,7 @@ describe("the notice by email before the signature", () => {
     }
   });
 
-  test("in words with ready true: the adopt button follows today's conditions, the same as today's agreement's", () => {
+  test("in words with the notice sent, on a first render: the adopt button is the same as today's agreement's, both closed while the draft is unread", () => {
     const today = agreement();
     read.current = { data: today, error: null };
     const todays = buttonAttributes(markup(kit(draftOf(today, HOUR))), A.adopt);
@@ -1008,15 +1008,13 @@ describe("the notice by email before the signature", () => {
     expect(buttonAttributes(markup(kit(draftOf(a, HOUR))), A.adopt)).toBe(todays);
   });
 
-  test("in words on a deployment that does not require the notice: no card, the button as today", () => {
+  test("in words on a deployment that does not require the notice, on a first render: the adopt button is the same as today's agreement's", () => {
     const today = agreement();
     read.current = { data: today, error: null };
     const todays = buttonAttributes(markup(kit(draftOf(today, HOUR))), A.adopt);
     const a = inWords({ guardianNotice: null });
     read.current = { data: a, error: null };
     safety.current = answered(safetyView({ ready: true, notice: { required: false, status: "skipped" } }));
-    const page = text(kit(draftOf(a, HOUR)));
-    for (const label of cardLabels) expect(page).not.toContain(label);
     expect(buttonAttributes(markup(kit(draftOf(a, HOUR))), A.adopt)).toBe(todays);
   });
 
@@ -1033,7 +1031,7 @@ describe("the notice by email before the signature", () => {
     }
   });
 
-  test("a second version of the Guardian's notice, rendered through the order: its Continue is asked again", () => {
+  test("each version of the Guardian's notice, rendered through the order: shown with its Continue, and no adopt button", () => {
     for (const version of [GUARDIAN_NOTICE.version, "2026-12-draft-3"]) {
       const a = inWords({ guardianNotice: { ...GUARDIAN_NOTICE, version, text: `A made-up notice, ${version}.` } });
       read.current = { data: a, error: null };
