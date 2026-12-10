@@ -5,8 +5,12 @@
  * name that it must say it is a test, the hint under the number, and the sentence that the check
  * is automatic and checks nothing. Production asks for the four fields and says none of that. The
  * sub-screens say what the check's state says, with the way back it offers. Rendering sends
- * nothing: every request of the step is a click's.
+ * nothing: every request of the step is a click's. The source pins what a render cannot click:
+ * the wallet opens only after the statement is on screen and the adoption's rule let this click
+ * sign.
  */
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { describe, expect, test, vi } from "vitest";
@@ -51,10 +55,11 @@ vi.mock("wagmi", async (importOriginal) => ({
   useConnection: () => ({ chainId: 5042002 }),
 }));
 
-import { CompanyStep } from "@/components/legalBody/CompanyStep";
+import { CompanyStep, StatementToSign } from "@/components/legalBody/CompanyStep";
 import type { LegalBodyStepKit } from "@/components/legalBody/LegalBodyFlow";
-import type { CompanyView, LegalBodyConfig } from "@/lib/api/types";
+import type { CompanyView, LegalBodyConfig, StatementMessageAnswer } from "@/lib/api/types";
 import { CHECK_REASON_SENTENCES, LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
+import { adoptionRuleOf, signLabelOf, statementOnScreen } from "@/lib/legalBody/declaration";
 import type { LegalBodyDerivation } from "@/lib/legalBody/flow";
 
 const C = LEGAL_BODY_COPY.company;
@@ -166,6 +171,82 @@ describe("the form", () => {
     const page = text(kit("sandbox", FORM));
     expect(page).not.toContain(C.statementHeading);
     expect(page).not.toContain(C.draftWording);
+    // Nor a rule of the adoption, and the button reads as today.
+    expect(page).not.toContain(C.adoptionRuleHeading);
+    expect(page).not.toContain(C.signShown);
+  });
+});
+
+/**
+ * The statement on screen is state a click sets, which a server render cannot reach: the card it
+ * is rendered through is rendered here, with the step's own reading of the served answer.
+ */
+describe("the statement on screen, under the rule its agreement sets on the adoption", () => {
+  const STATEMENT = 'I declare, for "Example Test Holdings LLC", an invented test company, what this test says.';
+  /** An invented rule, with spaces at its ends and the characters a page escapes. */
+  const RULE =
+    '  An invented rule for this test: "quoted words", an apostrophe\'s mark, <brackets> & more.\n';
+
+  /** The served answer, as far as the card reads it. */
+  const served = (adoptionRule?: string | null): StatementMessageAnswer =>
+    ({
+      typedData: { message: { statement: STATEMENT, wordingVersion: "2026-10-draft-1" } },
+      wordingVersion: "2026-10-draft-1",
+      textStatus: "draft",
+      ...(adoptionRule === undefined ? {} : { adoptionRule }),
+    }) as unknown as StatementMessageAnswer;
+
+  const card = (answer: StatementMessageAnswer): string => {
+    const rule = adoptionRuleOf(answer);
+    return renderToString(
+      createElement(StatementToSign, {
+        shown: statementOnScreen(answer),
+        rule,
+        signLabel: signLabelOf(rule),
+        said: null,
+        onContinueWith: null,
+        busy: false,
+        signDisabled: false,
+        onSign: vi.fn(),
+      }),
+    );
+  };
+
+  /** The markup's escapes undone, every space and line break kept. */
+  const unescaped = (html: string) =>
+    html
+      .replace(/&#x27;/g, "'")
+      .replace(/&quot;/g, '"')
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&amp;/g, "&");
+  const labels = (html: string) =>
+    [...html.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((m) =>
+      m[1].replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim(),
+    );
+
+  test("with a rule: the rule as served, character for character, under its heading and above the statement; the button signs the declaration shown", () => {
+    const html = card(served(RULE));
+    const out = unescaped(html);
+    const heading = out.indexOf(C.adoptionRuleHeading);
+    const rule = out.indexOf(RULE);
+    const statement = out.indexOf(STATEMENT);
+    expect(rule).toBeGreaterThan(-1);
+    expect(heading).toBeGreaterThan(-1);
+    expect(heading).toBeLessThan(rule);
+    expect(rule).toBeLessThan(statement);
+    expect(labels(html)).toEqual([C.signShown]);
+  });
+
+  test("without one, served null or not served: neither the heading nor that label; the statement and today's button", () => {
+    for (const answer of [served(null), served(undefined), served("")]) {
+      const html = card(answer);
+      const out = unescaped(html);
+      expect(out).toContain(STATEMENT);
+      expect(out).not.toContain(C.adoptionRuleHeading);
+      expect(out).not.toContain(C.signShown);
+      expect(labels(html)).toEqual([C.sign]);
+    }
   });
 });
 
@@ -234,6 +315,33 @@ describe("the sub-screens", () => {
       ),
     );
     expect(page).toContain(C.evidenceUnavailable);
+  });
+});
+
+describe("the step's source", () => {
+  const code = readFileSync(
+    fileURLToPath(new URL("../src/components/legalBody/CompanyStep.tsx", import.meta.url)),
+    "utf8",
+  );
+
+  // Nothing on the server can know what was read: this one line keeps the wallet closed until the
+  // statement and the adoption's rule were on screen for a click of their own.
+  test("in `declare`: the statement on screen, then the rule's check of this click, then the wallet", () => {
+    const start = code.indexOf("async function declare(");
+    expect(start).toBeGreaterThan(0);
+    const next = code.slice(start + 1).search(/\n {2}(async )?function /);
+    expect(next).toBeGreaterThan(0);
+    const declare = code.slice(start, start + 1 + next);
+    // The one way to the wallet in the step is in `declare`.
+    expect(code.split("signThroughGate(").length - 1).toBe(1);
+    const wallet = declare.indexOf("signThroughGate(");
+    const guard = declare.lastIndexOf("if (!signsOnThisClick(", wallet);
+    const onScreen = declare.lastIndexOf("setOnScreen(served);", guard);
+    expect(wallet).toBeGreaterThan(0);
+    expect(guard).toBeGreaterThan(0);
+    expect(onScreen).toBeGreaterThan(0);
+    // The check returns: this click does not reach the wallet when the rule says it may not.
+    expect(declare.slice(guard, declare.indexOf("\n", guard))).toMatch(/\) return;$/);
   });
 });
 

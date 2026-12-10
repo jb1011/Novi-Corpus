@@ -86,3 +86,15 @@ export async function readJson(c: { req: { json(): Promise<unknown> } }): Promis
     throw new ApiError("validation_error", 400, "invalid JSON body");
   }
 }
+
+/** The body of a door whose every field is optional: undefined when none was sent (an empty or
+ *  blank body), else as `readJson` reads it, a body that is not JSON its same 400. */
+export async function readOptionalJson(c: { req: { text(): Promise<string> } }): Promise<unknown> {
+  const text = await c.req.text();
+  if (text.trim() === "") return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new ApiError("validation_error", 400, "invalid JSON body");
+  }
+}

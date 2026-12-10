@@ -9,7 +9,7 @@ import { SqliteIdentitySessionRepository } from "../persistence/identitySessionR
 import { SqliteScreeningRepository } from "../persistence/screeningRepository";
 import { OpenSanctionsPersonScreener } from "../screening/personScreener";
 import type { TaskTracker } from "../util/taskTracker";
-import type { IdentitySessionDeps } from "./sessions";
+import type { IdentityGuardianScopeDeps, IdentitySessionDeps } from "./sessions";
 import type { IdentityDeps } from "./state";
 
 /**
@@ -31,6 +31,9 @@ import type { IdentityDeps } from "./state";
  *   nobody, and the hit is decided on the identity record.
  * - The record and the sessions table are read through `db`, the API process's one connection:
  *   the service's transactions span both.
+ * - The check asks where the Guardian lives as the residence doors ask it (`guardianScope`): over
+ *   the one record of declarations `main.ts` builds for them, with the same pair of texts and the
+ *   same switch, read with the check's own environment, which is theirs.
  * - The check holds the access list the process built, the same object the app and the doors
  *   hold: where it is required, an account not on it starts no check.
  *
@@ -60,7 +63,8 @@ type WiringConfig = Pick<
 /**
  * Build the identity record, the identity check and its webhook's deps from `cfg`, over `db`.
  * `world` is the World deps the process already built (or none); `tasks` is the tracker the
- * webhook's reads run on, which the process drains on SIGTERM; `access` is the access list the
+ * webhook's reads run on, which the process drains on SIGTERM; `guardianScope` is where the
+ * Guardian lives, which the check carries as it is handed; `access` is the access list the
  * process built (or none), handed to the check as it is.
  */
 export function identityWiringOf(
@@ -68,6 +72,7 @@ export function identityWiringOf(
   db: Database.Database,
   world: WorldIdDeps | undefined,
   tasks: TaskTracker,
+  guardianScope: IdentityGuardianScopeDeps,
   access?: AccessDeps,
 ): IdentityWiring {
   const stripe = cfg.stripeIdentity;
@@ -98,6 +103,7 @@ export function identityWiringOf(
   const identityCheck: IdentitySessionDeps = {
     identity,
     world,
+    guardianScope,
     sessions: new SqliteIdentitySessionRepository(db),
     provider: new StripeIdentityClient({ key: stripe.key }),
     screener: openSanctions

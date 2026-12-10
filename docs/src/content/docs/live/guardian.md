@@ -4,7 +4,7 @@ description: "The one person who answers for the company, how World ID checks th
 section: "minimal-novi"
 register: "plain"
 network: "arc-mainnet"
-reviewed: 2026-12-05
+reviewed: 2026-12-07
 ---
 
 <!-- Sources: the HonKit pages product/guardian.md and identity/world.md, with the fact fixes of audit note B (guardian rows 1, 15, 16; World rows 1 to 9; "the mainnet guardian"); LegalBodyFactory.sol (guardian-signed amendments, 48 hours to 30 days, only the guardian dissolves). The testnet controls moved to /testnet/treasury-product/ and AgentBook to /testnet/agentbook/. Rewritten in full at step 2 (design 3.3). -->
@@ -18,6 +18,13 @@ The guardian is the one person who answers for the company and its agents. In th
 - A legal body needs a World ID credential from an Orb, a passport or a Japanese My Number Card. Credentials that only prove a device are refused.
 - A waiver is never accepted for a legal body.
 
+## Before the identity check
+
+- **The notice.** Before the identity check starts, you are shown [what Novi Corpus holds about you](/policies/guardian-notice/). It is shown to you again before you sign the adoption message.
+- **Where you live.** You are asked with the identity check: the country where you have your home and, in the United States, the state.
+- **Who the beta takes.** Guardians who live in the United States or the United Kingdom. During the beta the service is not offered in North Carolina.
+- **If you move.** Tell Novi Corpus before your next order. What you already recorded stays.
+- **A second answer.** If you first told Novi Corpus a place where the service is not offered, and then one where it is, the second answer is checked by hand, which can take up to two working days.
 
 ## What the guardian can do
 

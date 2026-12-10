@@ -3,7 +3,7 @@ import { bodyLimit } from "hono/body-limit";
 import type { Hex } from "viem";
 import { ZodError } from "zod";
 import type { AuthVars } from "../../auth/middleware";
-import { adoptAgreement, adoptionMessage } from "../../legalBody/adoption";
+import { adoptAgreement, adoptionMessage, orderGuardianNotice } from "../../legalBody/adoption";
 import { agreementNotice, readVerifiedAgreement } from "../../legalBody/agreement";
 import { type BindingView, checkBinding, readBinding } from "../../legalBody/binding";
 import { type GasSeedDeps, requestGasSeed } from "../../legalBody/gasSeed";
@@ -18,6 +18,7 @@ import {
   GRANT_NOTICE_RETRY_AFTER_SECONDS,
   grantSafetyView,
 } from "../../legalBody/grantSafetyDoors";
+import type { ServedGuardianNotice } from "../../legalBody/guardianScope";
 import { linkMessage, submitLinkAndCreate } from "../../legalBody/linkDoor";
 import {
   type LegalBodyOrderDeps,
@@ -50,7 +51,7 @@ import {
 import { opsLog } from "../../observability/opsLog";
 import { withKeyedLock } from "../../payments/keyedMutex";
 import { screenAtDoor, withScreening } from "../../screening/screen";
-import { ApiError, readJson } from "../errors";
+import { ApiError, readJson, readOptionalJson } from "../errors";
 import { TokenBucket } from "./agentBook";
 import { assertRealHuman } from "./worldId";
 
@@ -75,21 +76,29 @@ import { assertRealHuman } from "./worldId";
  *    agreement takes none;
  *  - `GET /legal-body-orders/:id/agreement` serves the agreement the link will anchor, from the
  *    stored bytes, re-verified: the caller can check keccak256 of `manifest` against the hash its
- *    link signs, and the manifest's `terms.hash` against keccak256 of `termsDoc`;
+ *    link signs, and the manifest's `terms.hash` against keccak256 of `termsDoc`. With it,
+ *    `guardianNotice`: the Guardian's notice, the object `GET /legal-bodies/texts/guardian-notice`
+ *    serves, where the deployment shows it before the adoption, else null (on production a draft
+ *    notice is 503 `legal_text_not_approved`);
  *  - `POST /legal-body-orders/:id/abandon` closes a draft;
- *  - `POST /legal-body-orders/:id/adoption-message` serves `{ typedData, issuedAt }`: the EIP-712
- *    message by which the guardian adopts the draft's frozen agreement, issued on the server's
- *    clock. It writes nothing but the notice to the Guardian's recorded email address, which it
- *    queues where the order's grant needs one (`legalBody/grantSafetyDoors.ts`);
- *  - `POST /legal-body-orders/:id/adoption` with `{ issuedAt, signature }` stores the guardian's
- *    signed adoption, once: 200 with `{ adoptedAt }`. An order already adopted answers the stored
- *    time before any signature is checked, whatever is posted, as does one since reserved,
- *    deployed or linked. Both link doors refuse 409 `agreement_not_adopted` until it is stored.
- *    Where the grant needs the steps, both adoption doors first answer the account's hold of the
- *    door checks (409 `request_under_review`, 403 `request_not_served`); where the notice is
- *    required, they answer 409 `guardian_email_missing` until an address is recorded, 409
- *    `grant_notice_pending` with `Retry-After: 5` until the provider took the notice, and 409
- *    `grant_notice_failed` when it failed for good;
+ *  - `POST /legal-body-orders/:id/adoption-message` with `{ guardianNoticeVersion? }`, or no body,
+ *    serves `{ typedData, issuedAt }`: the EIP-712 message by which the guardian adopts the
+ *    draft's frozen agreement, issued on the server's clock. It writes nothing but the notice to
+ *    the Guardian's recorded email address, which it queues where the order's grant needs one
+ *    (`legalBody/grantSafetyDoors.ts`);
+ *  - `POST /legal-body-orders/:id/adoption` with `{ issuedAt, signature, guardianNoticeVersion? }`
+ *    stores the guardian's signed adoption, once: 200 with `{ adoptedAt }`. An order already
+ *    adopted answers the stored time before any signature is checked, whatever is posted, as does
+ *    one since reserved, deployed or linked. Both link doors refuse 409 `agreement_not_adopted`
+ *    until it is stored. Where the deployment shows the Guardian's notice, both adoption doors
+ *    first take back the version the agreement's answer carried (409 `guardian_notice_required`,
+ *    409 `guardian_notice_outdated`; on production a draft notice is 503
+ *    `legal_text_not_approved`), and the adoption's row keeps it. Then, where the grant needs the
+ *    steps, both answer the account's hold of the door checks (409 `request_under_review`, 403
+ *    `request_not_served`); where the notice to the recorded address is required, they answer 409
+ *    `guardian_email_missing` until an address is recorded, 409 `grant_notice_pending` with
+ *    `Retry-After: 5` until the provider took the notice, and 409 `grant_notice_failed` when it
+ *    failed for good;
  *  - `GET /legal-body-orders/:id/grant-safety` reads the steps before the draft's grant is served
  *    for signature, as they stand: `{ needed, presence, notice, ready }` (`grantSafetyView`). It
  *    writes nothing, never names the address, and takes no token;
@@ -171,8 +180,8 @@ import { assertRealHuman } from "./worldId";
 export const LEGAL_BODY_DOOR_MAX_BODY_BYTES = 8 * 1024;
 
 /** The agreement door's answer: the stored terms and manifest, the hash the link signs, the id,
- *  version and status of the terms' wording, and the notice they state and the words of their
- *  adoption. */
+ *  version and status of the terms' wording, the notice they state and the words of their
+ *  adoption, and the Guardian's notice the adoption doors take back the version of. */
 export interface LegalBodyAgreementAnswer {
   termsDoc: string;
   manifest: string;
@@ -184,6 +193,10 @@ export interface LegalBodyAgreementAnswer {
   notice: string | null;
   /** The words the adoption of this agreement is signed with, or null: adopted by its fields alone. */
   adoptionStatement: string | null;
+  /** The Guardian's notice, as the notice's public door serves it, where this deployment shows it
+   *  before the adoption; else null. Both adoption doors take back its `version`. It is not
+   *  `notice`, which is the agreement's own first line. */
+  guardianNotice: ServedGuardianNotice | null;
 }
 
 /** The most keys one of the doors' bucket maps holds before it forgets the least recently used. */
@@ -352,6 +365,9 @@ export function mountLegalBodyOrderRoutes(
         // frozen with, whatever this deployment serves now.
         notice: agreementNotice(verified.termsDoc),
         adoptionStatement: adoptionStatementOfVersion(verified.terms.textVersion),
+        // This deployment's, as the public door shows it: the screen shows its text and posts its
+        // version back to both adoption doors.
+        guardianNotice: orderGuardianNotice(deps),
       };
       return c.json(answer);
     }),
@@ -370,21 +386,33 @@ export function mountLegalBodyOrderRoutes(
     }),
   );
 
-  // Both adoption doors check the real human first themselves. The adoption reads anything but
-  // the fields it defines as missing, and `verifyAdoption` refuses a missing field as not valid.
+  // Both adoption doors check the real human first themselves. Each reads anything but the fields
+  // it defines as missing: `verifyAdoption` refuses a missing field as not valid, and where the
+  // deployment shows the Guardian's notice, a missing version is `guardian_notice_required`. The
+  // message door's body may be absent (a screen that shows no notice posts none).
   app.post("/legal-body-orders/:id/adoption-message", limit, (c) =>
-    adoptionDoor(c, "adoption_message", () =>
-      c.json(adoptionMessage(deps, c.get("tenantId"), c.req.param("id"))),
-    ),
+    adoptionDoor(c, "adoption_message", async () => {
+      const body = (await readOptionalJson(c)) as { guardianNoticeVersion?: unknown } | null;
+      return c.json(
+        adoptionMessage(deps, c.get("tenantId"), c.req.param("id"), {
+          guardianNoticeVersion: body?.guardianNoticeVersion,
+        }),
+      );
+    }),
   );
 
   app.post("/legal-body-orders/:id/adoption", limit, (c) =>
     adoptionDoor(c, "adoption", async () => {
-      const body = (await readJson(c)) as { issuedAt?: unknown; signature?: unknown } | null;
+      const body = (await readJson(c)) as {
+        issuedAt?: unknown;
+        signature?: unknown;
+        guardianNoticeVersion?: unknown;
+      } | null;
       return c.json(
         await adoptAgreement(deps, c.get("tenantId"), c.req.param("id"), {
           issuedAt: body?.issuedAt,
           signature: body?.signature,
+          guardianNoticeVersion: body?.guardianNoticeVersion,
         }),
       );
     }),

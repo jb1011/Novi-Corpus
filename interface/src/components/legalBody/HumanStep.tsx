@@ -7,9 +7,12 @@ import { useWorldIdGate, WorldIdStatusRow } from "@/components/guardian/WorldIdG
 import { useAuth } from "@/components/onboarding/AuthProvider";
 import { StepNav } from "@/components/onboarding/OnboardingFlow";
 import { Button, Callout, Card, Spinner, StepHeader } from "@/components/onboarding/primitives";
+import { useGuardianResidenceQuery } from "@/lib/api/legalBodyHooks";
 import { LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
-import { humanErrorSentence, humanStepView } from "@/lib/legalBody/gates";
+import { humanErrorSentence, humanStepView, identityBlocksGate } from "@/lib/legalBody/gates";
+import { residenceBlocksGate } from "@/lib/legalBody/residence";
 import { GuardianIdentityCard } from "./GuardianIdentityCard";
+import { ResidenceStep } from "./ResidenceStep";
 
 const H = LEGAL_BODY_COPY.human;
 
@@ -21,12 +24,20 @@ const H = LEGAL_BODY_COPY.human;
  * product's rule (`requireRealHuman`, `forceRequired`). A refused record shows the flow's own
  * sentence, never the record line. `onEngage` tells the flow the person is acting on this gate, so
  * it stays on screen through the verification until Continue.
+ *
+ * Where the server asks where the Guardian lives, that step stands before the identity card
+ * (`ResidenceStep`), and Continue waits for an answer the beta serves (`residenceBlocksGate`)
+ * while a door that reads it is still ahead of the thread (`residenceAhead`).
  */
 export function HumanStep({
+  residenceAhead = true,
   onEngage,
   onContinue,
   onBack,
 }: {
+  /** Whether a door that reads where the Guardian lives is still ahead of the thread: false once
+   *  the thread names an order, and then Continue is never held for it. */
+  residenceAhead?: boolean;
   onEngage: () => void;
   onContinue: () => void;
   onBack: () => void;
@@ -39,6 +50,8 @@ export function HumanStep({
   const view = humanStepView(state, me?.identity, me?.access);
   const accepted = view.title === "accepted";
   const problem = humanErrorSentence(error);
+  const residence = useGuardianResidenceQuery();
+  const residenceHolds = residenceAhead && residenceBlocksGate(residence.data);
 
   return (
     <div>
@@ -77,6 +90,7 @@ export function HumanStep({
                 acceptedLine={(credential) => fillCopy(H.verifiedAs, { credential })}
               />
             )}
+            <ResidenceStep accepted={accepted} checkAhead={identityBlocksGate(me?.identity)} />
             {me?.identity?.required && view.guardianIdentity && (
               <GuardianIdentityCard
                 state={view.guardianIdentity}
@@ -117,7 +131,7 @@ export function HumanStep({
             {H.verify}
           </Button>
         )}
-        {view.continue && <Button onClick={onContinue}>{H.continue}</Button>}
+        {view.continue && !residenceHolds && <Button onClick={onContinue}>{H.continue}</Button>}
       </StepNav>
 
       {widget}

@@ -44,6 +44,12 @@ The boot rules refuse the other two pairs. No such line: the block is not set, t
 operator's (section 1), and the three `/identity-check` routes answer 404
 `identity_check_not_offered`.
 
+On a deployment that asks where the Guardian lives (production on the Charter, or a test deployment
+with `LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX=true`), the Guardian first reads the privacy notice and
+declares where they live, and a Guardian with no current declaration in the beta's scope is refused
+on both paths: the start opens no check, and `identity:record` records no pass and no review
+(section 9).
+
 How one check runs:
 
 1. The guardian types their first and last name as the document prints them, and starts the check
@@ -605,6 +611,13 @@ is not recorded as such: revoke first if the guardian must lose the pass.
 - On production, `--result passed` without `--liveness passed`, or with `--watchlist not_run`.
 - `--provider sandbox` on production.
 - `--operator system`: the sweep writes its erasures under that name, and every command refuses it.
+- On a deployment that asks where the Guardian lives (section 9), a result that is not a failure:
+  for a Guardian with no current declaration in the beta's scope, or whose answer an operator
+  refused (`this Guardian has not declared where they live, or lives where the service is not
+  offered: the declaration comes first, in the browser`); and for one whose answer waits for your
+  decision (`this Guardian's declaration waits for an operator's decision (identity:residence-accept
+  or identity:residence-refuse)`). A failed result is recorded as before. The dry run prints the
+  declaration it read (`residence`).
 
 ## 2. Why a passed session lands in review
 
@@ -786,7 +799,8 @@ document number. The operator redacts within the week; the automatic check asks 
 `IDENTITY_REDACT_AFTER_DAYS` (seven) days after its row, or after the decision of its review, and
 until then the session is at Stripe. A session an operator's row replaced is asked at once, at the
 job's next pass, unless that row is a review. What we hold is the record itself: the result, the
-dates, the document's country and type, and the names of record, encrypted.
+dates, the document's country and type, and the names of record, encrypted; and beside it, where the
+deployment asks, the Guardian's declarations of where they live (section 9).
 
 ## 8. First run against Stripe's test mode
 
@@ -977,3 +991,357 @@ with `providerRef` and `reportId` cut to their prefix. Never the output of `iden
 
 Afterwards, the run's database is disposable (`rm -rf back/backend/data-sandbox`), and so is the
 log.
+
+## 9. Where the Guardian lives
+
+On a deployment that asks (production on the Charter, or a test deployment with
+`LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX=true`; legal-body-check.md, "Before the identity check and
+before the adoption"), the Guardian reads the privacy notice and declares where they live on the
+website, before the identity check starts: a country and, for the United States, a state. It is the
+Guardian's own statement, not signed with the wallet. Each declaration is one row of
+`guardian_residence_declarations`, beside the identity record and never on it: the wallet, the
+place, whether this build served it, the versions of the words and of the notice the screen showed,
+the deployment's environment and the time. A move, or a confirmation at a renewal, is a new row. The
+table takes no update and no delete, and no sweep erases a row.
+
+**The scope**: the United States, North Carolina left out, and the United Kingdom. A territory of the
+United States, a Crown dependency and a British overseas territory each have a code of their own and
+are outside it. The doors read the scope of the running build.
+
+**What it closes.** Without a current declaration in the scope, or one an operator's exception lets
+through (below), the identity check does not start, and the formed, party, declared and order doors
+refuse the same way: 409 `residence_not_declared`, 403 `residence_not_served` (a place out of the
+scope, or an answer an operator refused), 409 `residence_under_review` (held, below). At the start
+only, then: 409 `residence_to_confirm` when a passed check is as new as the declaration or newer (a
+renewal starts with the place declared again, the same place included), and 409
+`guardian_notice_outdated` when the declaration was made with a notice no longer shown (the Guardian
+declares again after reading the new one). `identity:record` refuses the same Guardians (section 1,
+"What `identity:record` refuses"). The adoption, the link, the pot, a narrowing, a revocation and
+the dissolution are never refused for it.
+
+**Never paste a place into a ticket, a chat, a commit or a `--reason`.** Ops lines and
+`identity:residences` carry ids, codes and times only. The only outputs that print a place, with
+the account's full wallet beside it, are `identity:show`, the dry run of `identity:record`, and
+both outputs of `identity:residence-exception` and of `identity:residence-exception-withdraw` (the
+dry run and the one written with `--yes`). None writes a place in an ops line.
+
+### Reading a Guardian's declarations
+
+```bash
+npm run cli -- identity:show <tenantId>
+npm run cli -- identity:residences --flagged
+npm run cli -- identity:residences --held
+```
+
+`identity:show` gains `residence`:
+
+- `declaration`: the current one (`declarationId`, `country`, `region`, `declaredAt`, `served`,
+  `wordingVersion`, `noticeVersion`, `environment`), or null. `served` is the place as it was
+  answered when it was declared: after an operator's refusal it still reads `true` while the doors
+  answer `residence_not_served`, so read `standing`.
+- `standing`: what the doors read: `none`, `not_served`, `held`, `refused` or `served`.
+- `held`: the answer waits for your decision.
+- `excepted`: `true` when the standing is `served` only because an operator's exception lets the
+  account through for its declared place (below); `false` otherwise.
+- `differsFromDocument`: the declared country is not the identity document's issuing country (`true`
+  or `false`), or `null` without a document country or without a declaration.
+- `expectLatest`: the Guardian's latest declaration id, what the two decisions take.
+- `history`: every declaration, oldest first; `decisions`: every operator's decision on a held answer.
+- `exceptions`: every row of an operator's exception for this account, oldest first, a withdrawal
+  included: `exceptionId`, `country`, `region`, `act` (`granted` or `withdrawn`), `reason`, `operator`,
+  `operatorOsUser`, `environment` and `decidedAt`.
+- `parties`: each address the Guardian gave for a company's filing that is still held: `partyId`,
+  `companyId` (null while no company uses it), `country`, `state` (the two-letter code read from
+  what was typed, or null) and `reading` (`same`, `differs` or `not_served`, against the current
+  declaration). Never the street, the city, the postal code or the state as typed. Empty without a
+  current declaration in the scope or one an operator's exception lets through.
+
+`identity:residences --flagged` lists each Guardian of this deployment's environment with at least
+one flag, with the current declaration's id and time:
+
+| Flag | What it means |
+| --- | --- |
+| `differs_from_document` | The declared country is not the identity document's (below). |
+| `served_after_not_served` | The current declaration is in the scope and the one before it was not, as the Guardian was answered then or as this build reads that place. |
+| `not_served_after_served` | The reverse: the Guardian moved out of the scope (below). |
+| `declared_blocked_country` | A declaration of the Guardian names a country of `SCREENING_BLOCKED_COUNTRIES` (below). |
+| `party_address_differs` | An address the Guardian gave for a company's filing is in another served place than the declared one (below). |
+| `party_address_not_served` | An address the Guardian gave for a company's filing is in a place the beta does not serve, or its state could not be read (below). |
+
+An account that moved from a served place to its excepted place is listed `not_served_after_served`:
+the flag reads the build's own scope, which an exception does not change. An excepted account whose
+only declaration is its excepted place is listed neither `served_after_not_served` nor
+`not_served_after_served`; the other flags are read as for anyone. Before you act on
+`not_served_after_served`, read `excepted` in `identity:show`: when it is `true` the doors let the
+account through, and "A Guardian moved out" (below) does not apply.
+
+`identity:residences --excepted` lists the accounts that hold a live exception (below).
+`identity:residences --held` lists each Guardian whose answer waits for you: `declarationId` (the
+served answer), `notServedDeclarationId` (the answer out of the scope before it) and `expectLatest`.
+The list commands write nothing and no ops line, and each takes exactly one of its flags.
+
+### Deciding a held answer: `identity:residence-accept` and `identity:residence-refuse`
+
+```bash
+npm run cli -- identity:residence-accept <tenantId> \
+  --reason '<ids and facts, no name and no place>' \
+  --operator <your operator name> --expect-latest <declarationId>
+npm run cli -- identity:residence-refuse <tenantId> \
+  --reason '<ids and facts, no name and no place>' \
+  --operator <your operator name> --expect-latest <declarationId>
+```
+
+Without `--yes` each prints what it would write (`wouldRecord`) and writes nothing; read it, then run
+the same line with `--yes`. `--expect-latest` is `expectLatest` from `identity:show`: a command typed
+before the Guardian declared again, or taken from the shell history, is refused. Each decides an
+answer that is held or that an operator refused, and `identity:residence-refuse` also takes back one
+an operator accepted: so an acceptance after a refusal opens the doors, and a refusal after an
+acceptance closes them. The reason is at most 300 characters and kept for ever: no personal data,
+never a name or a place. `--operator system` is refused. With `--yes`: one row in
+`guardian_residence_decisions`, with your name and the OS user, and one ops line,
+`guardian_residence_accepted` or `guardian_residence_refused` (`decisionId`, `declarationId`, the
+tenant cut to ten characters, the operator), with no place and no reason.
+
+The rule the doors read: the latest decision taken after the Guardian's latest answer out of the
+scope decides. Accepted: the current served declaration counts, and so do later moves between served
+places. Refused: the doors answer `residence_not_served` until an operator accepts. A later answer
+out of the scope, then a served one, holds the Guardian again. A Guardian whose answers have all been
+served is never held. The hold has no time limit: only a decision ends it.
+
+For an account let through by an exception (below), both decisions are refused: the doors do not
+read the hold there, so a decision would change nothing. `identity:residence-exception-withdraw` is
+the command that closes it. A refusal of a held answer does not close a place an exception names
+either: the Guardian who then declares that place is let through. To close an account that holds a
+live exception, withdraw the exception as well (`identity:show` lists it in `exceptions`).
+
+### An exception for a named account: `identity:residence-exception`
+
+An operator can let one account through for one exact place the build does not serve. It is a
+recorded decision of an operator, for one wallet and one place (a country and, for the United States,
+a state); it does not widen the beta, and nobody else who lives there is served. The exception
+follows the wallet, not the person (another person who verifies on the account and declares that
+place is let through too): withdraw it if the account changes hands. The Guardian still declares the
+truth: the declaration is stored as the build answered it (`served` false), and the answer the
+Guardian reads is served, because the account's standing is. A place the account is let through for
+reads `served` at every door that asks where the Guardian lives (the identity check's start, the
+formed, party, declared and order doors, the payment of a formed company, and `identity:record`),
+and it is never held: the exception is itself an operator's decision on that account and that place.
+An address given for a company's filing in that place reads `same`.
+
+It counts from the account's next request. No restart, once the API of this build has started once
+on the database: before that, every command of section 9, `identity:show` and `identity:record`
+included, refuses with "start the API of this build once, then run this again", and writes nothing.
+Record the exception before the Guardian declares: a Guardian who already declared that place sees
+the earlier answer until they reload the page, and need not declare again. It also works where the
+server does not ask where Guardians live (a test deployment without
+`LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX=true`): the output says `asked: false`, and the row is ready
+before this deployment asks.
+
+**A row counts only on the environment it was written on**, and the output prints it
+(`environment`): one written on a test deployment is never read on mainnet. To let an account
+through on mainnet, record the exception on the mainnet server itself.
+
+```bash
+npm run cli -- identity:residence-exception 0xacce550000000000000000000000000000a0001a \
+  --country CAN --reason 'operator decision 2026-12-09' --operator <your operator name>
+npm run cli -- identity:residence-exception-withdraw 0xacce550000000000000000000000000000a0001a \
+  --country CAN --reason 'operator decision 2026-12-09' --operator <your operator name>
+```
+
+Add `--region <state>` with `--country USA` (the two-letter code, or `DC`), and only then. Without
+`--yes` each prints what it would write (`wouldRecord`: the tenant, the place, the act, the reason,
+the operator, the OS user and the `environment` the row counts on), `asked` and `standing` (the
+account's standing as the doors read it now), and writes nothing; read it, then run the same line
+with `--yes`. With `--yes` the output carries `recorded: true`, `exceptionId`, `tenantId`, `act`,
+`country`, `region`, `environment`, `asked` and `standing` (read after the row is written; `none`
+means the account has no current declaration). A withdrawal's output, its dry run's too, also
+carries `note`: what the withdrawal leaves as it is. The reason is at most 300 characters and kept
+for ever: no personal data, never a name or a place. `--operator system` is refused. With `--yes`:
+one row in `guardian_residence_exceptions`, with your name and the OS user, and one ops line,
+`guardian_residence_exception_granted` or `guardian_residence_exception_withdrawn` (`exceptionId`,
+the tenant cut to ten characters, the operator), with no place and no reason. The rows take no
+update and no delete.
+
+**A grant refuses**: a place the build already serves (no exception is needed); a country of
+`SCREENING_BLOCKED_COUNTRIES`, never excepted; an account that already holds a live exception for that
+place; and anything that is not a place: a country code that is not one of the 249 assigned ones,
+`--region` with any country but `USA`, `USA` without a `--region`, and a `--region` that is not one
+of the 51 state codes (`--country USA --region PR` is refused). A territory with a code of its own
+(`PRI`, for one) is a place, and an exception can name it.
+The exception covers its exact place only: one for Canada does not cover a later move to Mexico, which
+is a new command. It has no end date: it lasts until withdrawn.
+
+**A withdrawal** refuses a place the account holds no live exception for. From the account's next
+request the standing reads `not_served` for that place, so nothing new starts from it: no identity
+check, no company, no party, no order, no payment of a formed company. What the account already made
+stays as it is, as for a Guardian who moved out (below). A Guardian who then declares a served place
+is held once, as anyone who moves from a place out of the scope to one inside it: decide it with
+`identity:residence-accept` or `identity:residence-refuse`. A withdrawal does not read the blocked
+list, so it works for an exception whose country was put on the list since.
+
+**Read the list at each review of the list**, and whenever a country joins `SCREENING_BLOCKED_COUNTRIES`:
+
+```bash
+npm run cli -- identity:residences --excepted
+```
+
+It lists each live exception of this deployment's environment: `tenantId`, `exceptionId`,
+`decidedAt`, `operator` and `covers` (`true` when it is the exception that lets the account's
+current declaration through, `false` when the Guardian has declared another place since or has no
+current declaration yet). A withdrawn exception is not listed. No place is printed:
+`identity:show <tenantId>` reads it, in `exceptions`. **If a country joins the blocked list,
+withdraw its exceptions the same day**: the doors do not read the list for an exception already
+recorded.
+
+### A Guardian's document is from another country
+
+`differsFromDocument: true`, `differs_from_document` in the flagged list, and one warning when the
+identity row was written, `guardian_residence_differs { tenant, checkId }`, with no country in it.
+Nothing to do unless something else is wrong. Many people live outside the country of their passport
+(a British passport holder who lives in Texas): the difference holds nobody, is no reason for a
+review, and no door reads it. Look further only beside another sign: a held answer, a blocked
+country, a review of the identity check.
+
+### The address a Guardian gave for a company is in another place
+
+For a company Novi Corpus forms, the Guardian types a postal address. The filing carries it as the
+responsible person's address, and its country is what the formation provider is sent as that
+person's country of residence. It is never replaced by the declared place. The two can differ: an
+office, a second home, a move, or a declaration that is not true.
+
+**`party_address_differs`**, with one warning when the address was given or corrected,
+`guardian_residence_party_differs { tenant, partyId }`: the address is in a served place that is
+not the declared one. Nothing to do unless something else is wrong.
+
+**`party_address_not_served`**, with the CRITICAL
+`guardian_residence_party_not_served { tenant, partyId }` on the alert channel: the address is in a
+place the beta does not serve, or it is in the United States and its state could not be read.
+**Read it the same working day. Nothing waits for you**: the Guardian was told nothing, and the
+company's creation, its payment and its filing go on.
+
+1. Find the Guardian in `identity:residences --flagged` (the line carries the first ten characters
+   of the wallet), then `identity:show <tenantId>`: read `residence.declaration` beside
+   `residence.parties`.
+2. `company:show <companyId>` prints `company.status`: `draft` while the company's payment is
+   awaited; `ready` once it is paid, or where no payment is asked, and from `ready` the filing
+   starts by itself; `abandoned`. A null `companyId` means no company uses the address yet.
+3. **Write to the Guardian the same day**, from `support@novicorpus.com`: the address they gave for
+   their company and what they told us about where they live do not agree; ask which is their home,
+   and what the other address is. Name no list and no place left out. Never copy the address or the
+   answer into a ticket or a chat.
+4. **The home is the declared place**, and the address is an office or another address of theirs:
+   ask them to give their home address for the filing while they still can (a new address before the
+   company is created; an abandon and a new start before the payment; through
+   `PATCH /companies/:companyId/party` or the `update_company_party` tool, a corrected address until
+   the filing is first sent). A filing already started keeps the address it has. A corrected address
+   is read again. An address replaced before a company used it stays in `parties` with a null
+   `companyId`, and keeps its flag, until it is erased after seven days.
+5. **The home is the address's place**: ask them to declare it, at the step that asks where they
+   live. Where that place is one the beta does not serve, every door refuses by itself from then,
+   the payment and a new quote included, and what exists is handled as "A Guardian moved out". Where
+   it is a served place whose state could not be read (below), nothing refuses, and nothing should.
+6. **No answer within two working days, or one that does not explain the address**:
+   `company:revoke <companyId>` (the company takes no order; its options are in `screening.md`,
+   section 5; with a null `companyId` there is no company to revoke) and `identity:revoke` (a passed
+   check only), and raise it with the named person on the screening queue, with the tenant's first
+   ten characters, the party id and the company's status only. Neither command stops the company's
+   payment, a new quote or its filing, sent or not: a company not yet paid can still be paid and
+   filed.
+
+A state that could not be read is often a slip of the keyboard: step 3 settles it. An honest
+spelling that is neither the state's two-letter code nor its full name
+("S. Carolina", "Washington State", "Calif.") cannot be read either: it raises the CRITICAL line,
+and `identity:show` then shows that address with `reading: "not_served"` and `state: null`. For an
+address in the United States, a null `state` says the state was not read, which is not the same as
+a state the beta does not serve: that one shows its code (`state: "NC"`). No command prints the
+text typed, so step 3 settles that case too.
+
+When the Guardian's answer shows that such an address is in a served state, there is nothing more to
+do: it is an address that `same` or `differs` would describe. Its flag stays, because the text typed
+still cannot be read.
+
+Both flags are read from the addresses still held, against the current declaration, each time the
+list is asked. So a flag stays while its address is held: there is no mark for an address already
+looked at. A flag can stand with no line behind it: an address given in the declared place is
+flagged once the Guardian declares another place, and so is an address given where the door did not
+yet ask. And a line can have no flag left: the address was corrected or erased since, which needs
+nothing, or the Guardian has since declared a place out of the scope, which the list shows as
+`not_served_after_served` (below).
+
+### A Guardian answered a place we do not serve, then one we do
+
+The CRITICAL `guardian_residence_held { tenant, declarationId }` on the alert channel, and the
+Guardian in `identity:residences --held`. The Guardian was told "We are checking by hand what you told
+us about where you live, which can take up to two working days.", and every door that reads the
+declaration answers 409 `residence_under_review` until you decide. **Answer within two working
+days**, as the screening's queue is answered (screening.md, its head).
+
+1. **Read the two answers** with `identity:show <tenantId>`: `residence.history` holds the answer out
+   of the scope and the served one after it, with their times. Read `differsFromDocument` and the
+   identity record beside them, where there is one. A Guardian held at their first answers usually has
+   none: the start opens no check for a Guardian who is held or not served, and `identity:record`
+   records no pass and no review for them. `differsFromDocument` is then null.
+2. **A plain slip is accepted in a minute, with no email**: the two answers are minutes apart, the
+   first is the list's neighbour of the second (the United States Minor Outlying Islands, below the
+   United States), and nothing else on the record says otherwise: no other flag and, where an identity
+   row names a document's country, that country is the second answer's. Before the first check there
+   is no document to read, and that does not stop the slip. The reason says what you read
+   (`slip: answers 2 minutes apart, neighbours in the list`). North Carolina, then another state, is
+   never a plain slip by itself: the one state left out is what the hold is there to catch, so write.
+3. **Otherwise, write to the Guardian the same day**, from `support@novicorpus.com`, in the words of
+   the answer they got: what they told us is being checked by hand; ask which answer is right and, if
+   they moved, since when. Name no list and no place left out. Reach them at the Guardian's recorded
+   email address (`guardian_emails`), or at a contact found as screening.md, section 4, step 2 finds
+   one. Never copy the address or the answer into a ticket or a chat.
+4. **A credible answer** explains the first answer and agrees with the record: a wrong entry picked in
+   the list, or a move with its date, from a Guardian whose identity record and other answers do not
+   say otherwise. Accept it; the reason says what explained it, without the place
+   (`guardian confirmed a wrong entry in the list, reply of 2026-12-08`).
+5. **Otherwise refuse it** with `identity:residence-refuse`: no answer within the two working days, an
+   answer that does not explain the first one, or one the record contradicts. The doors then answer
+   `residence_not_served`; an acceptance can follow when the Guardian answers.
+
+When you are not sure, do not decide: ask a second operator to look, within the two working days.
+
+An acceptance is taken back with `identity:residence-refuse`: it also decides the answer of a Guardian
+an operator accepted, and the doors then answer `residence_not_served` until an operator accepts
+again. A Guardian who was never held has nothing to decide there: to close the doors for one, revoke
+the passed identity check (section 3): `identity:revoke` revokes a passed check only and closes no
+company, and a check completed after a revocation goes to review.
+
+### A Guardian named a country of the blocked list
+
+The CRITICAL `guardian_residence_blocked_country { tenant, declarationId }`, and
+`declared_blocked_country` in the flagged list. The declaration is recorded and refused like any place
+out of the scope (`residence_not_served`), and a served answer after it is held like any other.
+**Read it the same hour**: `identity:show <tenantId>` (the history and the identity record) and
+`screening:list --open --tenant <tenantId>`. What follows is not an operator's decision alone: raise
+it the same hour with the named person on the screening queue (screening.md, its head), with the
+tenant's first ten characters and the declaration id only; what Novi Corpus does next is decided with
+counsel. Until then, accept or refuse no held answer of that Guardian.
+
+### A Guardian moved out
+
+`not_served_after_served` in the flagged list. Nothing is revoked or shown inactive by itself: a
+company formed or declared, an order already placed (it can still be adopted and linked within its
+24 hours), a legal body, its public record and its grant all stay, and the Guardian can still narrow,
+revoke and dissolve. While the declared place is out of the scope there is no new company and no new
+order: the doors answer `residence_not_served`.
+
+- **A company formed and not yet paid for**: its payment and a new quote are refused the same way
+  (`residence_not_served`, or `residence_under_review` while an answer is held). The quote ends unpaid
+  and nothing is filed. A payment already sent to the chain is not stopped: it ends as it would have,
+  and its cancel still works.
+- **A company formed and paid for, with no order placed**: no order can be placed on it while the
+  Guardian lives out of the scope. Write to the Guardian; what Novi Corpus does for them is an
+  operator's decision, case by case.
+- **The identity check cannot be renewed from outside the scope**: the start refuses it, and
+  `identity:record` refuses a pass. So at the check's expiry (`expiresAt`, three years after the
+  pass) the legal body's statement reads the identity as not verified.
+- **Back into the scope**: a new served declaration, held until you accept it (above).
+
+**When the scope itself changes** (a place dropped or added by a later build): the doors read the
+scope of the running build, so a Guardian whose place is no longer served is refused new companies
+and orders from that deploy on, and keeps what exists. Such a Guardian who then declares a served
+place is not held, since their earlier answer was served when it was made: `served_after_not_served`
+lists them, and you read them as a held answer.

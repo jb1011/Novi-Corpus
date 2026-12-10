@@ -207,8 +207,15 @@ const NOTED: OrderPotView = {
   birth: { saltNonce: "1", agentWallet: A, ceilingUnits: "50000000" },
 };
 
+/** A grant of 200 + 150 USDC per thirty days for buying and paying. Its Schedule A is made up:
+ *  the server writes the real one. */
 const GRANT: OrderGrantView = {
   grant: {
+    number: 1,
+    version: 1,
+    digest: `0x${"9a".repeat(32)}`,
+    wording: "wording-for-tests",
+    scheduleA: "Grant 1, version 1. A made-up Schedule A for this test.",
     choices: {
       acts: {
         buy: { allowed: true, perAct: 50, per30Days: 200, above: "ask" },

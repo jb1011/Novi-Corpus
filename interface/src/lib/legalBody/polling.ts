@@ -6,7 +6,12 @@
  * these answers, apart from the binding refresh after the pointer transaction, which continues a
  * click and is idempotent under the order's lock: no answer here ever starts a write on its own.
  */
-import { ApiError, type BindingState, type CompanyState } from "@/lib/api/types";
+import {
+  ApiError,
+  type BindingState,
+  type CompanyState,
+  type GrantSafetyView,
+} from "@/lib/api/types";
 import type { CompanyStep } from "@/lib/legalBody/flow";
 
 /** The order, while the create it reserved is not confirmed. */
@@ -81,4 +86,37 @@ export const READ_RETRIES = 3;
 export function retryRead(failureCount: number, error: unknown): boolean {
   if (failureCount >= READ_RETRIES) return false;
   return !(error instanceof ApiError && error.status >= 400 && error.status < 500);
+}
+
+/* ── The wait for the notice of the grant by email ───────────────────────────────────────────── */
+
+/** The notice is sent by a job that runs every 30 seconds: read every 5, for 3 minutes. */
+export const NOTICE_POLL_MS = 5_000;
+export const NOTICE_WAIT_MS = 180_000;
+
+/** When the steps were last read, by the query's own clock: its last answer or its last failure,
+ *  whichever is later; 0 before any. */
+export function lastReadAtMs(q: { dataUpdatedAt: number; errorUpdatedAt: number }): number {
+  return Math.max(q.dataUpdatedAt, q.errorUpdatedAt);
+}
+
+/** A wait this visit started is still running: the last read came back before its end. */
+export function noticeWaiting(untilMs: number | null, readAtMs: number): boolean {
+  return untilMs !== null && readAtMs < untilMs;
+}
+
+/**
+ * The interval at which the steps are read again: only during a running wait, while the notice is
+ * not sent and has not failed. The wait and the poll are judged by the same last read
+ * (`noticeWaiting`), so the read that ends the poll is the one that ends the wait on screen.
+ */
+export function noticePollInterval(
+  view: GrantSafetyView | undefined,
+  untilMs: number | null,
+  readAtMs: number,
+): number | false {
+  if (!noticeWaiting(untilMs, readAtMs)) return false;
+  if (view?.ready === true) return false;
+  if (view?.notice.status === "failed") return false;
+  return NOTICE_POLL_MS;
 }

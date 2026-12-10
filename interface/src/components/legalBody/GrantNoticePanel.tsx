@@ -3,6 +3,7 @@ import { Button, Card, Spinner } from "@/components/onboarding/primitives";
 import type { GrantNoticeView } from "@/lib/api/types";
 import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
 import { NOTICE_ACTION_LABELS, type NoticeAction, noticeScreen } from "@/lib/legalBody/grantNotice";
+import { LegalText } from "./LegalText";
 
 /** What a button of the panel asks the page to do: every action but the link to sign in. */
 export type NoticeClick = Exclude<NoticeAction, "revoke">;
@@ -73,10 +74,12 @@ function body(
               {sentence}
             </p>
           ))}
-          {screen.grant !== null && (
-            <pre className="whitespace-pre-wrap rounded-xl border hairline bg-paper px-4 py-3 text-[12.5px] leading-[1.55] text-muted">
-              {screen.grant}
-            </pre>
+          {/* The grant's Schedule A, as served. The notice's answer is typed, not read: only a text
+              goes to the renderer. */}
+          {typeof screen.grant === "string" && (
+            <div className="rounded-xl border hairline bg-paper px-4 py-3">
+              <LegalText text={screen.grant} />
+            </div>
           )}
           {screen.actions.length > 0 && (
             <div className="flex flex-wrap gap-3">

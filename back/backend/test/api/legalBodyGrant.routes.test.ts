@@ -81,6 +81,35 @@ const SCHEDULE_A_SHA256 = "738f0a878a3e630e697d9b670bab395e80dbfa241fcdb22eed933
 const NOTICE =
   "Notice: this document is a fixed form. It is not a substitute for the advice of an attorney. Novi Corpus is not a law firm and does not give legal advice (section 12).";
 
+/** The names of the form's lines, settings and counterparties, each as Schedule A writes it,
+ *  written out here on their own. */
+const WORDS = {
+  lines: {
+    "acts.provideServices": "entering agreements for services the Company provides",
+    "acts.acceptEngagement": "accepting engagements",
+    "acts.issueInvoice": "issuing invoices in the Company's name",
+    "acts.receivePayment": "receiving payment to the wallet named in Schedule B",
+    "acts.buy": "buying goods or services",
+    "acts.pay": "paying",
+    "acts.engageContractor": "engaging a contractor for work",
+    "heavyActs.employ": "employing a person",
+    "heavyActs.borrow": "borrowing",
+    "heavyActs.guarantee": "guaranteeing anyone's obligation",
+    "heavyActs.transferProperty":
+      "transferring or encumbering the Company's property, other than paying within this grant",
+  },
+  settings: {
+    not_allowed: "not allowed",
+    guardian_signature: "only with the Guardian Wallet's signature beside the agent's",
+    alone: "the agent alone",
+  },
+  counterparties: {
+    anyone: "anyone",
+    active_legal_body:
+      "only a party whose own legal body reads active in Novi Corpus's record at the time of the act",
+  },
+};
+
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 
 /** Choices with every line not allowed: no kind of section 5.2 and no act of section 5.6. */
@@ -212,6 +241,7 @@ describe("the form of a grant", () => {
         transferProperty: ["not_allowed", "guardian_signature"],
       },
       notice: NOTICE,
+      words: WORDS,
     });
 
     const october = await answerOf(await call(octoberApp(), "GET", FORM, token));

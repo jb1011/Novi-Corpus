@@ -57,9 +57,21 @@ const NAMED_JOB_LINES: ReadonlySet<string> = new Set(["job_failed", "job_skipped
  * body is its own alert inside the hour, while the channel still shows ids and codes only. Held in
  * memory, never posted, never logged. A legal body's public id is not public while it is a draft:
  * a Guardian's report from a notice's link (`grant_notice_disputed`) carries it, so a second legal
- * body's report is posted, not counted under the first's, and the id itself never leaves.
+ * body's report is posted, not counted under the first's, and the id itself never leaves. A
+ * Guardian's declaration of where they live (`declarationId`, the residence door's two lines) is
+ * its own alert the same way: a second Guardian's held answer or home in a blocked country inside
+ * the hour is posted, not counted under the first's. A party a filing is written for (`partyId`,
+ * the party doors' line of an address not served) is its own alert too: a second Guardian's
+ * address in a place not served inside the hour is posted, not counted under the first's.
  */
-const KEY_ONLY_FIELDS = ["companyId", "paymentId", "entityKey", "publicId"] as const;
+const KEY_ONLY_FIELDS = [
+  "companyId",
+  "paymentId",
+  "entityKey",
+  "publicId",
+  "declarationId",
+  "partyId",
+] as const;
 /**
  * The forwarded ids that shape the key although they are numbers: each hit of the door checks is
  * its own alert inside the hour. A count never shapes it.

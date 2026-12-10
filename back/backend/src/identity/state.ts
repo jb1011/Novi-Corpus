@@ -191,10 +191,11 @@ export function identityState(
  * guardian action (`findByTenant`, the newest). A second person who verified World ID on the
  * account since holds the current row, and the first person's record is not theirs. A row without
  * a nullifier (World ID optional, later) is held to its own state alone. The gate, the `/me` view
- * and the by-agent lookup's unsigned fact all hold the record to it.
+ * and the by-agent lookup's unsigned fact all hold the record to it, and the declaration of where
+ * the Guardian lives is held to it too (`identity/residence.ts`).
  */
 export function agreesWithWorld(
-  record: GuardianIdentityCheck,
+  record: Pick<GuardianIdentityCheck, "nullifier">,
   world: WorldIdDeps | undefined,
   tenantId: string,
 ): boolean {

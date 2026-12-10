@@ -1,17 +1,17 @@
 ---
 title: Minimal Novi
-description: "A registered legal body for an agent you already run: a Wyoming DAO LLC, one guardian, a public link, a signed answer."
+description: "A registered legal body for an agent you already run: a Wyoming DAO LLC, one guardian, a grant, a public link, a signed answer."
 section: minimal-novi
 register: plain
 network: arc-mainnet
-reviewed: 2026-11-06
+reviewed: 2026-12-09
 ---
 
 {/* Sources: design 10.2 (the copy, block by block), 2.2 M3, 4.6 D1, decision 1 (8). */}
 
 import { Card, CardGrid, Figure } from '~/components';
 
-Minimal Novi gives your agent a registered legal body. The company is a Wyoming DAO LLC we form for you, or a Wyoming LLC you already own. One person, the guardian, answers for it. The agent's public identity and the legal body name each other, and anyone can check the link in a signed answer.
+Minimal Novi gives your agent a registered legal body. The company is a Wyoming DAO LLC we form for you, or a Wyoming LLC you already own. One person, the guardian, answers for it. The agent's public identity and the legal body name each other, and anyone can check the link in a signed answer. The guardian declares what the agent may do in the company's name, in a grant anyone can read.
 
 We never hold your agent's money, keys or identity. We cannot change or dissolve a legal body on our own.
 
@@ -44,6 +44,19 @@ We never hold your agent's money, keys or identity. We cannot change or dissolve
 		'Novi Corpus reads both sides and signs an answer, good for five minutes, that anyone can check. It holds no money, keys or identity.',
 	]}
 />
+
+## What your agent may do
+
+<CardGrid cols={2}>
+	<Card icon="key" title="The grant" href="/live/guardian/#before-a-grant-is-signed" more="Before a grant is signed">
+		You choose which acts your agent may make for the company, and up to what amount. You can narrow or revoke it.
+	</Card>
+	<Card icon="pen" title="Signed acts" href="/identity/agent-act/" more="An agent's signed act">
+		The agent signs each act with its own key, and whoever deals with it checks the act against the record.
+	</Card>
+</CardGrid>
+
+A grant's limits are declared: we hold no money and stop no payment.
 
 ## Two ways in
 

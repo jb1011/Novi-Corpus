@@ -165,13 +165,23 @@ export type ProductionNeed = (typeof PRODUCTION_NEEDS)[number];
  *  here. The notice by email before a grant is served for signature is built: the Guardian's
  *  recorded email address (`guardianEmail.ts`), the notice and its link (`email/grantNotice.ts`),
  *  the adoption doors that serve the grant only once the notice was sent (`grantSafetyDoors.ts`),
- *  and the link's doors (`grantNoticeLink.ts`). The Guardian's narrowing and revocation of a grant
- *  is built (`grantChangeDoors.ts`, and the record that shows each change). The form of an agent's
- *  signed act is published: the form's module (`agentAct.ts`), the form's address
+ *  and the link's doors (`grantNoticeLink.ts`). The Guardian's notice shown before the adoption is
+ *  built: the notice as a text the server holds (`texts/guardianNotice.ts`), the residence door
+ *  that shows it before the identity check and keeps its version on the declaration
+ *  (`identity/residenceDoors.ts`), the adoption doors that take its version back before the steps
+ *  (`adoption.ts`), and the adoption's column that keeps it (`guardian_notice_version`). The check
+ *  of where the Guardian lives is built: the scope, the declarations and the hold
+ *  (`identity/residence.ts`), the door where the Guardian declares (`identity/residenceDoors.ts`),
+ *  the gate at the formed door and its party doors, the declared door and the order door, and the
+ *  identity check's start (`identity/sessions.ts`). The Guardian's narrowing and revocation of a
+ *  grant is built (`grantChangeDoors.ts`, and the record that shows each change). The form of an
+ *  agent's signed act is published: the form's module (`agentAct.ts`), the form's address
  *  (`api/routes/legalBodyActForm.ts`), and the Charter block's `actForm`, which names it
  *  (`charterRecord.ts`). */
 export const PRODUCTION_NEEDS_BUILT: ReadonlySet<ProductionNeed> = new Set<ProductionNeed>([
   "email_notice_at_grant",
+  "guardian_notice_before_adoption",
+  "guardian_residence_scope",
   "narrowing_and_revocation",
   "act_form_published",
 ]);

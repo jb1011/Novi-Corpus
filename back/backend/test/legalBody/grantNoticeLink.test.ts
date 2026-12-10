@@ -33,6 +33,7 @@ import {
   grantNoticeTokenHash,
 } from "../../src/persistence/grantNoticeLinkRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
+import { parseSqliteUtc } from "../../src/util/sqliteTime";
 import { recordHuman } from "../helpers/customerCompanyFixtures";
 import { signedChange } from "../helpers/grantChangeFixtures";
 import { A } from "../helpers/grantFixtures";
@@ -282,7 +283,10 @@ describe("read: each state, by a token made in the test", () => {
       expect(view.can).toEqual({ cancel: false, report: true });
     }
     expect((await readGrantNotice(deps(), toExpire)).state).toBe("waiting");
-    nowMs += DAY_MS + 1000;
+    // A day and a second after the draft's own createdAt: the database stamps it with the real
+    // clock, cut to the second, at the insert, so the clock read in beforeEach can fall in the
+    // second before it.
+    nowMs = parseSqliteUtc(expired.createdAt) + DAY_MS + 1000;
     expect((await readGrantNotice(deps(), toExpire)).state).toBe("closed");
   });
 

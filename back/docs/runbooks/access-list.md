@@ -29,9 +29,10 @@ removal is kept on the row, with when, who and why, and an address added again r
 
 The list is checked first wherever something starts: the declared company (its statement and its
 creation), the order, the formed company, a new party of a formed company, the identity check's
-start, and the World ID routes that start a verification. The agents' tools meet the same gate:
-an agent acts for its owner's account, so a tool that starts one of these for an owner who is not
-on the list is refused with the same sentence.
+start, the declaration of where the Guardian lives (`POST /guardian-residence`), and the World ID
+routes that start a verification. The agents' tools meet the same gate: an agent acts for its
+owner's account, so a tool that starts one of these for an owner who is not on the list is refused
+with the same sentence.
 
 The list is also checked first where a signed-in account creates an API key, a passkey or an agent
 connection (`POST /api-keys`, `GET /passkey/challenge`, `POST /passkey`,
@@ -121,9 +122,10 @@ npm run cli -- access:list --all
 ## 3. What a removal does, and what it does not
 
 **It stops what is new.** From the removal on, the account starts no company, no order, no party,
-no identity check and no World ID verification, and creates no new API key, passkey or agent
-connection: each answers `access_by_invitation`. A session already open is refused at its next new
-request. The API keys and passkeys it already has keep working, and can be listed and revoked.
+no identity check, no declaration of where the Guardian lives and no World ID verification, and
+creates no new API key, passkey or agent connection: each answers `access_by_invitation`. A
+session already open is refused at its next new request. The API keys and passkeys it already has
+keep working, and can be listed and revoked.
 
 **It changes nothing the account already made.** Its companies, orders, legal bodies, grants and
 pot stay as they are, and are read and finished as before: the adoption and the link of an order,
@@ -135,9 +137,10 @@ the allowance and take the pot off the record. A removal never closes a way out.
 - `legal-body:revoke <legalBodyId>` stops an order or a legal body, for good
   (`legal-body-check.md`).
 - `company:revoke <companyId>` records the revocation of a company of any provider: it takes no
-  new order, and its legal body's signed statement reads revoked. A filing already sent to the
-  provider goes on. It takes `--expect-latest`, the company's latest check id as `company:show`
-  prints it (`legal-body-check.md`, `screening.md` section 5).
+  new order, and its legal body's signed statement reads revoked. It stops neither the payment nor
+  the filing of a company Novi Corpus forms, sent or not. It takes `--expect-latest`, the
+  company's latest check id as `company:show` prints it (`legal-body-check.md`, `screening.md`
+  section 5).
 - `formation:abandon <entityKey>` clears only a filing parked before it reached the provider, and
   refuses one that reached it (`doola-deploy.md`).
 - The screening decisions (`screening.md`).

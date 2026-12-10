@@ -3,7 +3,7 @@
  * plain whole number of US dollars, one choice has one spelling, an end is a future calendar day,
  * and a hostile shape is a list of problems, never a throw. Then the grant built from them by its
  * one checked constructor: its canonical form, its fingerprint, and the Schedule A written from
- * it, compared character for character with three golden texts, and the grant read back from its
+ * it, compared character for character with four golden texts, and the grant read back from its
  * canonical form.
  *
  * Every amount and date here is a made-up fixture.
@@ -15,6 +15,7 @@ import {
   GRANT_ACT_KINDS,
   GRANT_AMOUNT_MAX,
   GRANT_HEAVY_ACTS,
+  GRANT_LINES,
   GRANT_PROBLEMS_MAX,
   type GrantChoices,
   SCHEDULE_A_WORDING,
@@ -23,6 +24,7 @@ import {
   grantAllowsNothing,
   grantEndProblem,
   grantEndedAt,
+  grantFormWords,
   grantFromCanonical,
   grantLastDayStartsAt,
   narrowedEndProblem,
@@ -593,6 +595,31 @@ const GOLDEN_CO_SIGNED = [
   "",
   "Every limit in this grant is declared (section 5.5): nothing of Novi Corpus's stops the agent from exceeding it.",
 ].join("\n");
+/** The Schedule A of `everyLine` below: every line allowed, each act of section 5.6 left to the
+ *  agent alone. Copied from what `buildGrant` wrote before the names of the lines were constants of
+ *  their own, never retyped. It has no trailing newline. */
+const GOLDEN_EVERY_LINE = [
+  "Grant 1, version 1. Digest 0x5c388597c8e1919b29d8c50d1bd601238590153fb806f43e5819b4916bdd9086. In force from the time stated in section 5.3(a) until the end of 30 June 2028 (UTC), unless revoked earlier. Counterparties: only a party whose own legal body reads active in Novi Corpus's record at the time of the act.",
+  "",
+  "Acts of section 5.2:",
+  "",
+  "- (a) entering agreements for services the Company provides: the agent alone, up to USD 3,000 per agreement; above that amount, not allowed;",
+  "- (b) accepting engagements: the agent alone, up to USD 2,500 per engagement; above that amount, only with the Guardian Wallet's signature beside the agent's;",
+  "- (c) issuing invoices in the Company's name: the agent alone, up to USD 4,000 per invoice, payable only to the wallet named in Schedule B; above that amount, only with the Guardian Wallet's signature beside the agent's;",
+  "- (d) receiving payment to the wallet named in Schedule B: allowed;",
+  "- (e) buying goods or services: the agent alone, up to USD 300 per purchase and USD 3,000 per thirty days; above those amounts, not allowed;",
+  "- (f) paying: the agent alone, up to USD 400 per payment and USD 12,000 per thirty days; above those amounts, only with the Guardian Wallet's signature beside the agent's;",
+  "- (g) engaging a contractor for work: the agent alone, up to USD 1,500 per engagement and USD 6,000 per thirty days; above those amounts, not allowed.",
+  "",
+  "Acts of section 5.6:",
+  "",
+  "- (h) employing a person: the agent alone, up to USD 5,000 per employment; above that amount, only with the Guardian Wallet's signature beside the agent's;",
+  "- (i) borrowing: the agent alone, up to USD 10,000 per loan; above that amount, only with the Guardian Wallet's signature beside the agent's;",
+  "- (j) guaranteeing anyone's obligation: the agent alone, up to USD 2,000 per guarantee; above that amount, only with the Guardian Wallet's signature beside the agent's;",
+  "- (k) transferring or encumbering the Company's property, other than paying within this grant: the agent alone, up to USD 750 per transfer; above that amount, only with the Guardian Wallet's signature beside the agent's.",
+  "",
+  "Amounts are in US dollars (USD); one USDC counts as one US dollar (section 5.2). Every limit in this grant is declared (section 5.5): nothing of Novi Corpus's stops the agent from exceeding it.",
+].join("\n");
 /** The canonical form of the grant of fixture `B`, number 1 and version 1, as its reference text
  *  writes it: written by hand, key by key, and never produced by a function in this test. It has no
  *  trailing newline. */
@@ -622,6 +649,28 @@ none.heavyActs.transferProperty = { mode: "not_allowed" };
 const coSigned = structuredClone(none);
 coSigned.heavyActs.borrow = { mode: "guardian_signature" };
 const grantCoSigned = buildGrant(coSigned, { number: 1, version: 1 });
+/** Every line allowed: each kind of section 5.2 with an amount, both settings above it, and each
+ *  act of section 5.6 left to the agent alone up to an amount, until a fixed day. */
+const everyLine: GrantChoices = {
+  acts: {
+    provideServices: { allowed: true, perAct: 3000, above: "not_allowed" },
+    acceptEngagement: { allowed: true, perAct: 2500, above: "guardian_signature" },
+    issueInvoice: { allowed: true, perAct: 4000, above: "guardian_signature" },
+    receivePayment: { allowed: true },
+    buy: { allowed: true, perAct: 300, per30Days: 3000, above: "not_allowed" },
+    pay: { allowed: true, perAct: 400, per30Days: 12000, above: "guardian_signature" },
+    engageContractor: { allowed: true, perAct: 1500, per30Days: 6000, above: "not_allowed" },
+  },
+  heavyActs: {
+    employ: { mode: "alone", perAct: 5000 },
+    borrow: { mode: "alone", perAct: 10000 },
+    guarantee: { mode: "alone", perAct: 2000 },
+    transferProperty: { mode: "alone", perAct: 750 },
+  },
+  counterparties: "active_legal_body",
+  endsOn: "2028-06-30",
+};
+const grantEveryLine = buildGrant(everyLine, { number: 1, version: 1 });
 
 const BAD_NUMBER = "grant: number and version must each be a whole number of at least 1";
 const NOT_CANONICAL = "grant: the choices are not in canonical form";
@@ -794,6 +843,16 @@ test("Schedule A is written from the choices, character for character", () => {
   );
 });
 
+test("Schedule A with every line allowed is written character for character", () => {
+  expect(grantEveryLine.scheduleA).toBe(GOLDEN_EVERY_LINE);
+  expect(sha256(grantEveryLine.scheduleA)).toBe(
+    "e928e37ce216c6fc3bd63ded450100fd6709577737bf3aa3085dda72ba96cefd",
+  );
+  expect(grantEveryLine.digest).toBe(
+    "0x5c388597c8e1919b29d8c50d1bd601238590153fb806f43e5819b4916bdd9086",
+  );
+});
+
 test("a grant that names no amount does not speak of amounts", () => {
   expect(
     grantCoSigned.scheduleA.endsWith(
@@ -830,6 +889,7 @@ test("Schedule A holds only ASCII, no brace and no trailing newline, and never s
     grantB.scheduleA,
     grantGreatest.scheduleA,
     grantCoSigned.scheduleA,
+    grantEveryLine.scheduleA,
   ]) {
     expect(text).toMatch(/^[\n\x20-\x7e]+$/);
     expect(text).not.toMatch(/[{}]/);
@@ -875,4 +935,89 @@ test("a grant read back from its canonical form is the same grant, and anything 
     grantB.canonical.replace('"perAct":3000', '"perAct":3000.5'),
   ])
     expect(grantFromCanonical(bad), bad.slice(0, 40)).toBeUndefined();
+});
+
+// ── The names of the form's lines, settings and counterparties ────────────────────────────────
+
+/** `text` with every white space and zero-width character taken out: empty when nothing of it can
+ *  be read. */
+const visible = (text: string) => text.replace(/\s|\u200B|\u200C|\u200D|\u2060|\uFEFF/g, "");
+
+test("the form's words name exactly the eleven lines of acts, the three settings and the two counterparties, and nothing else", () => {
+  const words = grantFormWords();
+  expect(Object.keys(words)).toEqual(["lines", "settings", "counterparties"]);
+  const actLines = GRANT_LINES.filter((l) => l.startsWith("acts.") || l.startsWith("heavyActs."));
+  expect(actLines).toHaveLength(11);
+  expect(Object.keys(words.lines)).toEqual(actLines);
+  expect(Object.keys(words.settings)).toEqual(["not_allowed", "guardian_signature", "alone"]);
+  expect(Object.keys(words.counterparties)).toEqual(["anyone", "active_legal_body"]);
+});
+
+test("every name the form's words hold is a text with a visible character", () => {
+  const { lines, settings, counterparties } = grantFormWords();
+  const names = [
+    ...Object.values(lines),
+    ...Object.values(settings),
+    ...Object.values(counterparties),
+  ];
+  expect(names).toHaveLength(16);
+  for (const name of names) {
+    expect(typeof name).toBe("string");
+    expect(visible(name), JSON.stringify(name)).not.toBe("");
+  }
+});
+
+test("the form's words are frozen, each record of them too", () => {
+  const words = grantFormWords();
+  expect(Object.isFrozen(words)).toBe(true);
+  expect(Object.isFrozen(words.lines)).toBe(true);
+  expect(Object.isFrozen(words.settings)).toBe(true);
+  expect(Object.isFrozen(words.counterparties)).toBe(true);
+});
+
+test("with every line allowed, each line's name starts its line of Schedule A, character for character", () => {
+  const { lines } = grantFormWords();
+  const listed = grantEveryLine.scheduleA.split("\n").filter((line) => line.startsWith("- ("));
+  expect(listed).toHaveLength(11);
+  Object.values(lines).forEach((name, i) => {
+    expect(listed[i]?.startsWith(`- (${"abcdefghijk"[i]}) ${name}: `), name).toBe(true);
+  });
+});
+
+test("each counterparty is named by the words the first line of its golden Schedule A ends with, character for character", () => {
+  const { counterparties } = grantFormWords();
+  // Fixture A deals with anyone; `everyLine` only with a party whose legal body reads active.
+  const firstOfA = GOLDEN_A.split("\n")[0] ?? "";
+  expect(firstOfA.endsWith(`Counterparties: ${counterparties.anyone}.`), firstOfA).toBe(true);
+  const firstOfEveryLine = GOLDEN_EVERY_LINE.split("\n")[0] ?? "";
+  expect(
+    firstOfEveryLine.endsWith(`Counterparties: ${counterparties.active_legal_body}.`),
+    firstOfEveryLine,
+  ).toBe(true);
+});
+
+test("each setting is named by the words its line of Schedule A states, character for character", () => {
+  const { lines, settings } = grantFormWords();
+  // Fixture B sets each of the three: employing alone, borrowing with the signature, transferring
+  // not allowed.
+  const golden = GOLDEN_B.split("\n");
+  expect(golden).toContain(
+    `- (h) ${lines["heavyActs.employ"]}: ${settings.alone}, up to USD 3,000 per employment; above that amount, ${settings.guardian_signature};`,
+  );
+  expect(golden).toContain(`- (i) ${lines["heavyActs.borrow"]}: ${settings.guardian_signature};`);
+  expect(golden).toContain(
+    `- (k) ${lines["heavyActs.transferProperty"]}: ${settings.not_allowed}.`,
+  );
+  // With every line allowed, each act of section 5.6 is left to the agent alone.
+  const everyLineGolden = GOLDEN_EVERY_LINE.split("\n");
+  expect(everyLineGolden).toContain(
+    `- (i) ${lines["heavyActs.borrow"]}: ${settings.alone}, up to USD 10,000 per loan; above that amount, ${settings.guardian_signature};`,
+  );
+  // Above an amount on a line of section 5.2, the setting is written in the same words.
+  expect(everyLineGolden).toContain(
+    `- (a) ${lines["acts.provideServices"]}: ${settings.alone}, up to USD 3,000 per agreement; above that amount, ${settings.not_allowed};`,
+  );
+  expect(everyLineGolden).toContain(
+    `- (b) ${lines["acts.acceptEngagement"]}: ${settings.alone}, up to USD 2,500 per engagement; above that amount, ${settings.guardian_signature};`,
+  );
 });
