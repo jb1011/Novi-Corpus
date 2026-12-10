@@ -17,6 +17,10 @@
  * shown with them approved: the order doors are given a copy of the October pair whose statuses
  * each test sets (`legalTextsWithStatus`), the pair `/config` reads. The database is real (in
  * memory); every address is a placeholder and every name an invention.
+ *
+ * Also `/config.legalBodies.declaredCompanyFeeUsdc`: what a declared company costs, in whole USDC,
+ * read from the payment config its quote reads. Null where no price is set or there is no payment
+ * config, served whether or not the deployment charges, and absent where the feature is off.
  */
 import type Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -54,6 +58,11 @@ import {
 const APPROVED = legalTextsWithStatus({ agreement: "approved", declaration: "approved" });
 
 const JWT_SECRET = "test-jwt-secret-that-is-long-enough-to-be-plausible";
+/** The least a config needs to load: the settings below are read on top of it. */
+const BASE = {
+  ARC_TESTNET_RPC_URL: "https://rpc.example",
+  PLATFORM_PRIVATE_KEY: `0x${"a".repeat(64)}`,
+};
 const TENANT = "0x00000000000000000000000000000000000000a1";
 const OTHER_TENANT = "0x00000000000000000000000000000000000000a2";
 
@@ -78,6 +87,8 @@ interface FormationOptions {
   pin: DoolaEnvironment;
   /** Whether the deployment charges. Absent: no payment config at all. */
   paymentRequired?: boolean;
+  /** The declared company's fee, in atomic USDC. Absent: none set. */
+  byoFeeAtomic?: bigint;
   /** FORMATION_MAX_TOTAL, on the create door's deps, where `/config` reads it too. Absent:
    *  nothing caps the door. */
   maxTotal?: number;
@@ -94,7 +105,10 @@ function formationDeps(o: FormationOptions): NonNullable<ApiDeps["formation"]> {
   const payment =
     o.paymentRequired === undefined
       ? undefined
-      : paymentCfg(new SqliteFormationPaymentRepository(db), { required: o.paymentRequired });
+      : paymentCfg(new SqliteFormationPaymentRepository(db), {
+          required: o.paymentRequired,
+          byoFeeAtomic: o.byoFeeAtomic,
+        });
   const pin = { provider: "doola", environment: o.pin } as const;
   const limits = { maxPerTenant: 3, dailyCeiling: 10 };
   return {
@@ -189,11 +203,16 @@ function makeApp(d: Deployment) {
   return buildApiApp(deps as ApiDeps);
 }
 
-/** `/config.legalBodies` of the deployment, read without a session. */
-async function legalBodiesOf(d: Deployment) {
+/** The whole `/config` body of the deployment, read without a session. */
+async function configOf(d: Deployment) {
   const res = await makeApp(d).request("/config", { method: "GET" });
   expect(res.status).toBe(200);
-  return (await res.json()).legalBodies;
+  return await res.json();
+}
+
+/** `/config.legalBodies` of the deployment, read without a session. */
+async function legalBodiesOf(d: Deployment) {
+  return (await configOf(d)).legalBodies;
 }
 
 const formedDoorOf = async (d: Deployment) => (await legalBodiesOf(d)).formedDoor;
@@ -413,11 +432,6 @@ describe("formedDoor on a production deployment", () => {
 // ── filingWorkingDays ────────────────────────────────────────────────────────────────────────
 
 describe("filingWorkingDays", () => {
-  const BASE = {
-    ARC_TESTNET_RPC_URL: "https://rpc.example",
-    PLATFORM_PRIVATE_KEY: `0x${"a".repeat(64)}`,
-  };
-
   test("FORMATION_FILING_WORKING_DAYS is 5 unless set, and a whole number from 1 to 30", () => {
     expect(loadConfig(BASE).formation?.filingWorkingDays).toBe(5);
     expect(
@@ -443,5 +457,67 @@ describe("filingWorkingDays", () => {
     expect((await legalBodiesOf({ environment: "sandbox", formation })).filingWorkingDays).toBe(5);
     expect((await legalBodiesOf({ environment: "sandbox" })).filingWorkingDays).toBe(5);
     expect((await legalBodiesOf(productionWithEveryGate())).filingWorkingDays).toBe(5);
+  });
+});
+
+// ── declaredCompanyFeeUsdc ───────────────────────────────────────────────────────────────────
+
+describe("declaredCompanyFeeUsdc", () => {
+  test("no price set: null, whether or not the deployment charges", async () => {
+    const free = await legalBodiesOf({
+      environment: "sandbox",
+      formation: formationDeps({ pin: "sandbox", paymentRequired: false }),
+    });
+    const charging = await legalBodiesOf(productionWithEveryGate());
+    for (const legalBodies of [free, charging]) {
+      expect("declaredCompanyFeeUsdc" in legalBodies).toBe(true);
+      expect(legalBodies.declaredCompanyFeeUsdc).toBeNull();
+    }
+  });
+
+  test("a price set on a deployment that does not charge: the number, and paymentRequired stays false", async () => {
+    // The setting, loaded as the server loads it.
+    const byoFeeAtomic = loadConfig({ ...BASE, BYO_ATTESTATION_FEE_USDC: "7" }).formation?.payment
+      .byoFeeAtomic;
+    const legalBodies = await legalBodiesOf({
+      environment: "sandbox",
+      formation: formationDeps({ pin: "sandbox", paymentRequired: false, byoFeeAtomic }),
+    });
+    expect(legalBodies.declaredCompanyFeeUsdc).toBe(7);
+    expect(legalBodies.paymentRequired).toBe(false);
+  });
+
+  test("a deployment that charges: the declared company's price in its field, the formed company's in its own", async () => {
+    const body = await configOf(
+      productionWithEveryGate({
+        formation: formationDeps({
+          pin: "production",
+          paymentRequired: true,
+          maxTotal: 2,
+          byoFeeAtomic: 7_000_000n,
+        }),
+      }),
+    );
+    expect(body.legalBodies.declaredCompanyFeeUsdc).toBe(7);
+    expect(body.formationFeeUsdc).toBe(399);
+  });
+
+  test("no payment config, no formation deps, or the feature off: no price", async () => {
+    const noPayment = await legalBodiesOf({
+      environment: "sandbox",
+      formation: formationDeps({ pin: "sandbox" }),
+    });
+    expect(noPayment.declaredCompanyFeeUsdc).toBeNull();
+    expect((await legalBodiesOf({ environment: "sandbox" })).declaredCompanyFeeUsdc).toBeNull();
+    // Without the order deps the feature is off: the answer carries nothing else.
+    const off = legalBodyConfigOf({
+      formation: formationDeps({
+        pin: "sandbox",
+        paymentRequired: false,
+        byoFeeAtomic: 7_000_000n,
+      }),
+    });
+    expect(off).toEqual({ available: false });
+    expect(JSON.stringify(off)).not.toContain("declaredCompanyFeeUsdc");
   });
 });
