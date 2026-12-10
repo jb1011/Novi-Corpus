@@ -2,7 +2,7 @@
      colours come only from classes, styled by src/styles/diagrams.css. Inlined by Figure.astro.
      The Minimal Novi badge has two forms, data-mainnet="live" and "pending"; Figure.astro keeps
      the one that matches MAINNET_LIVE in src/sections.mjs (design 2.6). -->
-<svg xmlns="http://www.w3.org/2000/svg" class="tall" viewBox="0 0 340 618" role="img" aria-label="The three products"><title>The three products</title><desc>Minimal Novi says who stands behind the agent; Novi Managed what it holds and pays; Novi 2.0 what it may do in the company&#x27;s name.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" class="tall" viewBox="0 0 340 618" role="img" aria-label="The three products"><title>The three products</title><desc>Minimal Novi says who answers for the agent and what it may do in the company&#x27;s name; Novi Managed what it holds and pays; Novi 2.0 how its limits are applied to the money.</desc>
 <defs>
       <pattern id="d6t-dots" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="1.1" class="dot"/></pattern>
       <linearGradient id="d6t-card" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="g-top"/><stop offset="1" class="g-bot"/></linearGradient>
@@ -18,8 +18,8 @@
 <rect class="ictile r-live" x="20" y="26" width="40" height="40" rx="10"/>
 <g class="ic r-live" transform="translate(28 34) scale(1.0)"><path d="M3 21h18M5 21V8l7-5 7 5v13M9 21v-5h6v5M9 11h.01M15 11h.01"/></g>
 <text class="eb r-live" x="74" y="52">MINIMAL NOVI</text>
-<text class="tt" x="20" y="102">Who stands behind</text>
-<text class="tt" x="20" y="128">the agent</text>
+<text class="tt" x="20" y="102">Who answers for it,</text>
+<text class="tt" x="20" y="128">and what it may do</text>
 <g data-mainnet="live"><rect class="bdg r-live" x="20" y="144" width="251" height="28" rx="14"/>
 <circle class="bdot r-live" cx="36" cy="158" r="4"/>
 <text class="bt" x="48" y="163">Live on Arc mainnet (beta)</text></g>
@@ -42,8 +42,8 @@
 <rect class="ictile r-violet" x="20" y="444" width="40" height="40" rx="10"/>
 <g class="ic r-violet" transform="translate(28 452) scale(1.0)"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.7 1.8 1.8.7-1.8.7L19 21l-.7-1.8-1.8-.7 1.8-.7z"/></g>
 <text class="eb r-violet" x="74" y="470">NOVI 2.0</text>
-<text class="tt" x="20" y="520">What it may do in</text>
-<text class="tt" x="20" y="546">the company's name</text>
+<text class="tt" x="20" y="520">How its limits are</text>
+<text class="tt" x="20" y="546">applied to the money</text>
 <rect class="bdg r-violet" x="20" y="562" width="117" height="28" rx="14"/>
 <circle class="bdot r-violet" cx="36" cy="576" r="4"/>
 <text class="bt" x="48" y="581">In design</text>
