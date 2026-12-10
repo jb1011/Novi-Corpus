@@ -178,6 +178,76 @@ describe("open, find and newestOf", () => {
   });
 });
 
+describe("the checks of one grant: the one the adoption doors take, and the one the screen reads", () => {
+  /** The binding every check of `newCheck` carries unless told otherwise. */
+  const OWN = { manifestHash: hex32("5"), grantDigest: hex32("7") };
+
+  test("the adoption doors take the newest passed check of the binding not used yet: newest by its pass, never a pending, failed or used one, nor one of another binding or body", () => {
+    const b = body();
+    expect(checks.newestUnusedPassOf(b.legalBodyId, OWN)).toBeUndefined();
+    const pending = checks.open(newCheck(b, { at: T + 50 }));
+    const failed = checks.open(newCheck(b, { at: T + 60 }));
+    checks.fail(failed.checkId, "presence_not_approved");
+    expect(checks.newestUnusedPassOf(b.legalBodyId, OWN)).toBeUndefined();
+
+    // Opened first and passed last: newest by its pass, not by its opening.
+    const early = checks.open(newCheck(b, { at: T }));
+    const later = checks.open(newCheck(b, { at: T + 10 }));
+    checks.pass(later.checkId, { sessionNullifier: NULLIFIER_1, ...PASS, at: T + 20 });
+    checks.pass(early.checkId, { sessionNullifier: NULLIFIER_2, ...PASS, at: T + 30 });
+    expect(checks.newestUnusedPassOf(b.legalBodyId, OWN)?.checkId).toBe(early.checkId);
+
+    // Used, it is never taken again: the next one is.
+    expect(checks.markUsed(early.checkId, T + 40)).toBe(true);
+    expect(checks.newestUnusedPassOf(b.legalBodyId, OWN)?.checkId).toBe(later.checkId);
+    expect(checks.markUsed(later.checkId, T + 40)).toBe(true);
+    expect(checks.newestUnusedPassOf(b.legalBodyId, OWN)).toBeUndefined();
+
+    // Passed checks of another manifest hash, another grant digest, or another body: none counts.
+    for (const [i, over] of [{ manifestHash: hex32("a") }, { grantDigest: hex32("b") }].entries()) {
+      const c = checks.open(newCheck(b, { at: T + 70, ...over }));
+      checks.pass(c.checkId, { sessionNullifier: `1${i}${NULLIFIER_1}`, ...PASS, at: T + 71 });
+    }
+    const theirs = checks.open(newCheck(body(other), { at: T + 70 }));
+    checks.pass(theirs.checkId, { sessionNullifier: `9${NULLIFIER_1}`, ...PASS, at: T + 71 });
+    expect(checks.newestUnusedPassOf(b.legalBodyId, OWN)).toBeUndefined();
+    // Asked for that other binding, in either letter case, its check is the one.
+    expect(checks.newestUnusedPassOf(b.legalBodyId, { ...OWN, manifestHash: hex32("A") })).toEqual(
+      expect.objectContaining({ manifestHash: hex32("a"), status: "passed" }),
+    );
+    expect(checks.find(pending.checkId)?.status).toBe("pending");
+    // A value that is not a hash finds nothing.
+    expect(
+      checks.newestUnusedPassOf(b.legalBodyId, {
+        manifestHash: undefined as unknown as Hex,
+        grantDigest: OWN.grantDigest,
+      }),
+    ).toBeUndefined();
+  });
+
+  test("the screen reads the newest check of the binding, whatever its status, until one is used: then that one", () => {
+    const b = body();
+    expect(checks.newestBoundTo(b.legalBodyId, OWN)).toBeUndefined();
+    const passed = checks.open(newCheck(b, { at: T }));
+    checks.pass(passed.checkId, { sessionNullifier: NULLIFIER_1, ...PASS, at: T + 5 });
+    expect(checks.newestBoundTo(b.legalBodyId, OWN)?.checkId).toBe(passed.checkId);
+    // A newer one, pending or failed, is the newest; one of another binding is not read.
+    const newer = checks.open(newCheck(b, { at: T + 10 }));
+    checks.open(newCheck(b, { at: T + 20, grantDigest: hex32("b") }));
+    expect(checks.newestBoundTo(b.legalBodyId, OWN)?.checkId).toBe(newer.checkId);
+    checks.fail(newer.checkId, "presence_not_approved");
+    expect(checks.newestBoundTo(b.legalBodyId, OWN)?.checkId).toBe(newer.checkId);
+    // Once one is used, the used one, however old.
+    checks.markUsed(passed.checkId, T + 30);
+    checks.open(newCheck(b, { at: T + 40 }));
+    expect(checks.newestBoundTo(b.legalBodyId, OWN)).toMatchObject({
+      checkId: passed.checkId,
+      usedAt: T + 30,
+    });
+    expect(checks.newestBoundTo(body(other).legalBodyId, OWN)).toBeUndefined();
+  });
+});
+
 describe("the moves", () => {
   test("fail settles a pending check with its code, once", () => {
     const c = checks.open(newCheck(body()));

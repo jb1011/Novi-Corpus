@@ -96,10 +96,13 @@ import { assertRealHuman } from "./worldId";
  *    409 `guardian_notice_outdated`; on production a draft notice is 503
  *    `legal_text_not_approved`), and the adoption's row keeps it. Then, where the grant needs the
  *    steps, both answer the account's hold of the door checks (409 `request_under_review`, 403
- *    `request_not_served`); where the notice to the recorded address is required, they answer 409
- *    `guardian_email_missing` until an address is recorded, 409 `grant_notice_pending` with
+ *    `request_not_served`); where the steps are required, they answer 409
+ *    `guardian_email_missing` until an address is recorded, 409 `presence_required` until the
+ *    Guardian passed a presence check of this grant in World App that no adoption used, and 409
+ *    `presence_expired` once it passed more than 900 seconds ago, 409 `grant_notice_pending` with
  *    `Retry-After: 5` until the provider took the notice, and 409 `grant_notice_failed` when it
- *    failed for good;
+ *    failed for good. The acting door takes no `issuedAt` before the second the check passed or
+ *    the notice was sent (400 `adoption_stale`), and marks the check used with the adoption;
  *  - `GET /legal-body-orders/:id/grant-safety` reads the steps before the draft's grant is served
  *    for signature, as they stand: `{ needed, presence, notice, ready }` (`grantSafetyView`). It
  *    writes nothing, never names the address, and takes no token;

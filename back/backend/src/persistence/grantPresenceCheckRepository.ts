@@ -17,9 +17,12 @@ import {
  * A check is opened `pending`, with an end 300 seconds later (`GRANT_PRESENCE_REQUEST_SECONDS`),
  * and settled once: `passed`, with the session nullifier World answered, the credential and
  * World's environment, at a second of its own; or `failed`, with its code. A passed check is used
- * once, by the adoption it let through. The session nullifier is written under the table's UNIQUE
- * in the same transaction that marks the row passed: a proof passes one check, ever, and a second
- * pass with the same nullifier fails its row `presence_replayed` instead (`GRANT_PRESENCE_REPLAYED`).
+ * once, by the adoption it let through, in the adoption's own transaction
+ * (`legalBody/adoption.ts`): the adoption doors take the newest passed check of the order's own
+ * manifest hash and grant that is not used yet (`newestUnusedPassOf`). The session nullifier is
+ * written under the table's UNIQUE in the same transaction that marks the row passed: a proof
+ * passes one check, ever, and a second pass with the same nullifier fails its row
+ * `presence_replayed` instead (`GRANT_PRESENCE_REPLAYED`).
  * When the process starts, the requests it held open with World are gone, so every pending row is
  * failed then (`failPending`).
  *
@@ -89,6 +92,12 @@ export interface NewGrantPresenceCheck {
  *  `not_pending`, nothing written, as the row was settled before. */
 export type GrantPresencePassOutcome = "passed" | "replayed" | "not_pending";
 
+/** What a check is bound to, of its order: the frozen manifest hash and the grant's digest. */
+export interface GrantPresenceBinding {
+  manifestHash: Hex;
+  grantDigest: Hex;
+}
+
 export interface GrantPresenceCheckRepository {
   /** Opens a pending check at `at`, with its end 300 seconds later. Answers the row as stored. A
    *  legal body that does not exist, or is another tenant's, throws a `LegalBodyInputError` and
@@ -97,6 +106,17 @@ export interface GrantPresenceCheckRepository {
   find(checkId: string): GrantPresenceCheck | undefined;
   /** The newest check of a legal body, whatever its status; undefined before its first. */
   newestOf(legalBodyId: string): GrantPresenceCheck | undefined;
+  /** The check the adoption doors take for a legal body's grant: the newest passed check bound to
+   *  `binding` and not used yet, newest by the second it passed (then by its opening second, then
+   *  by its id); undefined when there is none. Whether it is still in time is the caller's. */
+  newestUnusedPassOf(
+    legalBodyId: string,
+    binding: GrantPresenceBinding,
+  ): GrantPresenceCheck | undefined;
+  /** The check the Guardian's screen reads for a legal body's grant: the one an adoption used,
+   *  once one did (a legal body adopts once); else the newest check bound to `binding`, whatever
+   *  its status, by its opening second, then by its id; undefined before its first. */
+  newestBoundTo(legalBodyId: string, binding: GrantPresenceBinding): GrantPresenceCheck | undefined;
   /** Fails a pending check with `code`: true when this call settled it; false when it was settled
    *  before (it stays as it was) or no check has that id. */
   fail(checkId: string, code: string): boolean;
@@ -178,6 +198,17 @@ function requireMatch(field: string, value: unknown, shape: RegExp, says: string
 const requireCode = (code: unknown) =>
   requireMatch("code", code, CODE, "lower-case letters and underscores, 1 to 64 of them");
 
+/** A read's parameters for a legal body's checks bound to `binding`, the hashes in lower case as
+ *  the table holds them: a value that is not a string finds nothing. */
+function boundParams(legalBodyId: string, binding: GrantPresenceBinding) {
+  const lower = (value: unknown) => (typeof value === "string" ? value.toLowerCase() : "");
+  return {
+    legal_body_id: legalBodyId,
+    manifest_hash: lower(binding.manifestHash),
+    grant_digest: lower(binding.grantDigest),
+  };
+}
+
 /** The clash a pass can meet: another row holds the session nullifier. */
 function isNullifierClash(err: unknown): boolean {
   const e = err as { code?: unknown; message?: unknown };
@@ -213,6 +244,20 @@ export class SqliteGrantPresenceCheckRepository implements GrantPresenceCheckRep
       newest: db.prepare(
         `SELECT * FROM grant_presence_checks WHERE legal_body_id = ?
           ORDER BY created_at DESC, check_id DESC LIMIT 1`,
+      ),
+      // The hashes are stored in lower case (the table's CHECK), and compared so.
+      newestUnusedPass: db.prepare(
+        `SELECT * FROM grant_presence_checks
+          WHERE legal_body_id = @legal_body_id AND manifest_hash = @manifest_hash
+            AND grant_digest = @grant_digest AND status = 'passed' AND used_at IS NULL
+          ORDER BY passed_at DESC, created_at DESC, check_id DESC LIMIT 1`,
+      ),
+      // `used_at IS NULL` sorts the used check (0) before every other (1).
+      newestBound: db.prepare(
+        `SELECT * FROM grant_presence_checks
+          WHERE legal_body_id = @legal_body_id AND manifest_hash = @manifest_hash
+            AND grant_digest = @grant_digest
+          ORDER BY used_at IS NULL, created_at DESC, check_id DESC LIMIT 1`,
       ),
       // Each move guarded on the row's status, so a second call writes nothing; the table's
       // trigger refuses a second move all the same.
@@ -303,6 +348,22 @@ export class SqliteGrantPresenceCheckRepository implements GrantPresenceCheckRep
 
   newestOf(legalBodyId: string): GrantPresenceCheck | undefined {
     const r = this.stmts.newest.get(legalBodyId) as Row | undefined;
+    return r ? toCheck(r) : undefined;
+  }
+
+  newestUnusedPassOf(
+    legalBodyId: string,
+    binding: GrantPresenceBinding,
+  ): GrantPresenceCheck | undefined {
+    const r = this.stmts.newestUnusedPass.get(boundParams(legalBodyId, binding)) as Row | undefined;
+    return r ? toCheck(r) : undefined;
+  }
+
+  newestBoundTo(
+    legalBodyId: string,
+    binding: GrantPresenceBinding,
+  ): GrantPresenceCheck | undefined {
+    const r = this.stmts.newestBound.get(boundParams(legalBodyId, binding)) as Row | undefined;
     return r ? toCheck(r) : undefined;
   }
 

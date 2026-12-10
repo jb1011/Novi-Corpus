@@ -358,6 +358,12 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   presence_request_lost: "The request was lost when the service restarted. Start again.",
   // …and a proof whose session nullifier passed a check before.
   presence_replayed: "This proof was already used. Start again.",
+  // The two adoption doors, where the presence check is required (`grantSafetyDoors.ts`): no
+  // passed check of the order's grant that is not used yet…
+  presence_required:
+    "Confirm in World App that you are present before the grant is served for your signature.",
+  // …or the one found passed more than 900 seconds ago.
+  presence_expired: "Your presence check is more than 15 minutes old: make it again.",
   // The three doors of the link in that notice (`grantNoticeLink.ts`): a token no link holds, one
   // not of a link's form, or one whose link is 30 days old or more, all one answer;
   notice_not_found: "This link is not valid, or it is more than 30 days old.",

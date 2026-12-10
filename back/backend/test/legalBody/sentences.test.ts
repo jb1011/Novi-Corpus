@@ -175,6 +175,8 @@ const NAMED_CODES = [
   "presence_not_enrolled",
   "presence_unavailable",
   "presence_request_lost",
+  "presence_required",
+  "presence_expired",
 ];
 
 const CODE = "([a-z][a-z0-9_]*)";
@@ -512,12 +514,21 @@ describe("what the sentences say", () => {
     expect(LEGAL_BODY_SENTENCES.presence_replayed).toBe(
       "This proof was already used. Start again.",
     );
+    // The adoption doors' two.
+    expect(LEGAL_BODY_SENTENCES.presence_required).toBe(
+      "Confirm in World App that you are present before the grant is served for your signature.",
+    );
+    expect(LEGAL_BODY_SENTENCES.presence_expired).toBe(
+      "Your presence check is more than 15 minutes old: make it again.",
+    );
     for (const code of [
       "presence_not_needed",
       "presence_not_enrolled",
       "presence_unavailable",
       "presence_request_lost",
       "presence_replayed",
+      "presence_required",
+      "presence_expired",
     ]) {
       const sentence = LEGAL_BODY_SENTENCES[code] as string;
       expect(sentence, code).toMatch(/^[\x20-\x7e]+$/);

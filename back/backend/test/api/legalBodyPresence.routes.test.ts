@@ -3,7 +3,9 @@
  * `GET /legal-body-orders/:id/presence/:checkId`, mounted as a deployment mounts them: behind the
  * session protection of the order doors, their answers and refusals as the app renders them, and
  * the composition root's wiring. The doors' own rules are tested in
- * test/legalBody/grantPresenceDoors.test.ts.
+ * test/legalBody/grantPresenceDoors.test.ts. Then the two adoption doors and the grant-safety view
+ * where the check is required, as the app renders them; their rules are tested in
+ * test/legalBody/grantPresenceAdoption.test.ts.
  *
  * The database is real (in memory). Every key is one of anvil's published test accounts, and every
  * session id, link and answer of World made up, in World's shapes.
@@ -12,8 +14,11 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
+import type { Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
+import { SqliteEmailOutbox } from "../../src/email/outbox";
+import { ConsoleEmailSender } from "../../src/email/sender";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import type { GrantPresenceWorld, PresenceOutcome } from "../../src/legalBody/grantPresence";
 import { type LegalBodyOrderDeps, createOrder } from "../../src/legalBody/orders";
@@ -23,6 +28,7 @@ import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
+import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEmailRepository";
 import { SqliteGuardianWorldSessionRepository } from "../../src/persistence/guardianWorldSessionRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
@@ -45,6 +51,7 @@ import {
   legalBodyOrderDeps,
   noChain,
   openLegalBodyStores,
+  passPresenceCheck,
   sessionOf,
 } from "../helpers/legalBodyFixtures";
 
@@ -261,5 +268,148 @@ describe("the presence routes", () => {
     expect(presence).toContain("checks: new SqliteGrantPresenceCheckRepository(db),");
     expect(presence).toMatch(/\},\s*undefined,$/);
     expect(main.match(/startGrantPresence\(/g)).toHaveLength(1);
+  });
+});
+
+describe("the adoption doors and their view, where the presence check is required", () => {
+  const ADDRESS = "guardian.one@example.test";
+  const messagePath = (id: string) => `/legal-body-orders/${id}/adoption-message`;
+  const adoptionPath = (id: string) => `/legal-body-orders/${id}/adoption`;
+  const safetyPath = (id: string) => `/legal-body-orders/${id}/grant-safety`;
+  const seconds = () => Math.floor(nowMs / 1000);
+
+  /** The doors of a test deployment with LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX, which requires both
+   *  steps, with an email system over `outbox` and World behind `world`. */
+  const requiredDeps = (outbox: SqliteEmailOutbox, world?: GrantPresenceWorld) =>
+    legalBodyOrderDeps(s, {
+      chain: noChain,
+      texts: CHARTER_LEGAL_TEXTS,
+      maxOpenPerTenant: 10,
+      grantSafety: grantSafetyDepsOf(db, outbox, true, world),
+      now: () => nowMs,
+    });
+
+  /** Both adoption doors' answers, with their Retry-After: the acting door with a body of the
+   *  right shape, since these refusals come before the signature is read. */
+  async function bothDoors(app: ReturnType<typeof makeApp>, id: string, token: string) {
+    const answers = [];
+    for (const res of [
+      await call(app, "POST", messagePath(id), token, {}),
+      await call(app, "POST", adoptionPath(id), token, {
+        issuedAt: String(seconds()),
+        signature: `0x${"11".repeat(65)}`,
+      }),
+    ])
+      answers.push({ retryAfter: res.headers.get("retry-after"), ...(await answerOf(res)) });
+    return answers;
+  }
+
+  test("presence_required at both doors with no Retry-After; the check opened and passed through its own doors; then the notice, the adoption, and the view at each step", async () => {
+    const outbox = new SqliteEmailOutbox(db, { now: () => nowMs });
+    const fake = fakeWorld();
+    const app = makeApp(requiredDeps(outbox, fake.world));
+    const row = enrolledDraft();
+    const id = row.legalBodyId;
+    new SqliteGuardianEmailRepository(db).record(guardian.address, ADDRESS, seconds());
+    const token = await sessionOf(guardian);
+    const texts: string[] = [];
+    const viewOf = async () => {
+      const read = await answerOf(await call(app, "GET", safetyPath(id), token));
+      expect(read.status).toBe(200);
+      texts.push(read.text);
+      return read.body;
+    };
+    const presence = (over: object) => ({
+      required: true,
+      enrolled: true,
+      status: "none",
+      passedAt: null,
+      validUntil: null,
+      ...over,
+    });
+
+    for (const res of await bothDoors(app, id, token)) {
+      expectRefusal(res, "presence_required", 409);
+      expect(res.retryAfter).toBeNull();
+    }
+    expect(await viewOf()).toMatchObject({ presence: presence({}), ready: false });
+
+    // The check, through its own two doors: the request queues the notice and opens the check.
+    const opened = await answerOf(await call(app, "POST", presencePath(id), token, {}));
+    expect(opened.status).toBe(200);
+    expect(await viewOf()).toMatchObject({
+      presence: presence({ status: "pending" }),
+      notice: { status: "queued" },
+      ready: false,
+    });
+    fake.answer({ success: true, result: { proof: "an-answer-of-world" } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const status = await answerOf(
+      await call(app, "GET", statusPath(id, opened.body.checkId), token),
+    );
+    expect(status.body.status).toBe("passed");
+    const passed = presence({
+      status: "passed",
+      passedAt: seconds(),
+      validUntil: seconds() + 900,
+    });
+    expect(await viewOf()).toMatchObject({ presence: passed, ready: false });
+    // The check passed, the notice on its way: the doors wait for it.
+    for (const res of await bothDoors(app, id, token)) {
+      expectRefusal(res, "grant_notice_pending", 409);
+      expect(res.retryAfter).toBe("5");
+    }
+
+    nowMs += 2_000;
+    await outbox.deliverDue(new ConsoleEmailSender(), nowMs);
+    expect(await viewOf()).toMatchObject({
+      presence: passed,
+      notice: { status: "sent" },
+      ready: true,
+    });
+    nowMs += 1_000;
+    const served = await answerOf(await call(app, "POST", messagePath(id), token, {}));
+    expect(served.status).toBe(200);
+    const signature = (await guardian.signTypedData(served.body.typedData)) as Hex;
+    const adopted = await answerOf(
+      await call(app, "POST", adoptionPath(id), token, {
+        issuedAt: served.body.issuedAt,
+        signature,
+      }),
+    );
+    expect(adopted).toMatchObject({ status: 200, body: { adoptedAt: seconds() } });
+    expect(await viewOf()).toMatchObject({ presence: { ...passed, status: "used" }, ready: true });
+
+    // Neither the session id nor World's answer is served or written to a line.
+    for (const text of [...texts, opened.text, status.text, served.text, ...lines]) {
+      expect(text).not.toContain(SESSION_ID);
+      expect(text).not.toContain("an-answer-of-world");
+      expect(text).not.toContain(ADDRESS);
+    }
+  });
+
+  test("presence_expired at both doors 901 seconds after the pass, with no Retry-After; the view reads expired", async () => {
+    const outbox = new SqliteEmailOutbox(db, { now: () => nowMs });
+    const deps = requiredDeps(outbox);
+    const app = makeApp(deps);
+    const row = enrolledDraft();
+    new SqliteGuardianEmailRepository(db).record(guardian.address, ADDRESS, seconds());
+    const token = await sessionOf(guardian);
+    const check = passPresenceCheck(deps, row, seconds());
+    nowMs += 901_000;
+    for (const res of await bothDoors(app, row.legalBodyId, token)) {
+      expectRefusal(res, "presence_expired", 409);
+      expect(res.retryAfter).toBeNull();
+    }
+    const read = await answerOf(await call(app, "GET", safetyPath(row.legalBodyId), token));
+    expect(read.body).toMatchObject({
+      presence: {
+        required: true,
+        status: "expired",
+        passedAt: check.passedAt,
+        validUntil: (check.passedAt as number) + 900,
+      },
+      ready: false,
+    });
   });
 });

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { type Address, type Hex, getAddress, keccak256, toHex } from "viem";
 import { vi } from "vitest";
@@ -9,7 +10,12 @@ import { readVerifiedAgreement } from "../../src/legalBody/agreement";
 import { type BindingView, toBindingView } from "../../src/legalBody/binding";
 import type { LinkChainPort } from "../../src/legalBody/checkLink";
 import { CUSTOMER_COMPANY_PLACEHOLDER } from "../../src/legalBody/customerCompany";
-import { GrantPresenceRequests, type GrantPresenceWorld } from "../../src/legalBody/grantPresence";
+import {
+  GrantPresenceRequests,
+  type GrantPresenceWorld,
+  grantPresenceSignal,
+  newGrantPresenceNonce,
+} from "../../src/legalBody/grantPresence";
 import type { GrantSafetyDeps } from "../../src/legalBody/grantSafety";
 import {
   type LegalBodyLink,
@@ -17,6 +23,7 @@ import {
   linkTypedDataWire,
   offChainLinkDigest,
 } from "../../src/legalBody/link";
+import { assertOpenDraft } from "../../src/legalBody/linkDoor";
 import {
   type LegalBodyOrderDeps,
   type LegalBodyOrderView,
@@ -47,7 +54,10 @@ import {
 } from "../../src/persistence/companyRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import { SqliteGrantNoticeLinkRepository } from "../../src/persistence/grantNoticeLinkRepository";
-import { SqliteGrantPresenceCheckRepository } from "../../src/persistence/grantPresenceCheckRepository";
+import {
+  type GrantPresenceCheck,
+  SqliteGrantPresenceCheckRepository,
+} from "../../src/persistence/grantPresenceCheckRepository";
 import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEmailRepository";
 import { SqliteGuardianWorldSessionRepository } from "../../src/persistence/guardianWorldSessionRepository";
 import { SqliteLegalBodyAdoptionRepository } from "../../src/persistence/legalBodyAdoptionRepository";
@@ -242,6 +252,80 @@ export function grantSafetyDepsOf(
             transaction: (fn) => db.transaction(fn).immediate(),
           },
   };
+}
+
+/** Session nullifiers of the checks `passPresenceCheck` passes: made up, in decimal, one per
+ *  check, so no two clash on the table's UNIQUE. */
+let presenceNullifiers = 0n;
+
+/**
+ * A presence check of the order's draft, opened as the request door opens one: through the checks'
+ * record of `deps` at `atSec` (unix seconds), pending, bound to the order's frozen manifest hash
+ * and its grant as the draft rule reads them back on `deps` (`assertOpenDraft`), with its signal
+ * and a nonce of its own. `over` binds it to another manifest hash or grant digest. No request is
+ * held for it. Answers the check as stored.
+ */
+export function openPresenceCheck(
+  deps: LegalBodyOrderDeps,
+  row: LegalBodyRecord,
+  atSec: number,
+  over: { manifestHash?: Hex; grantDigest?: Hex } = {},
+): GrantPresenceCheck {
+  const checks = deps.grantSafety?.presence.checks;
+  if (checks === undefined) throw new Error("the deps wire no record of the presence checks");
+  const { hash, grant } = assertOpenDraft(deps, row, atSec * 1000);
+  if (grant === null) throw new Error(`order ${row.legalBodyId} sets out no grant`);
+  const nonce = newGrantPresenceNonce();
+  const manifestHash = over.manifestHash ?? hash;
+  const grantDigest = over.grantDigest ?? grant.digest;
+  return checks.open({
+    checkId: randomUUID(),
+    legalBodyId: row.legalBodyId,
+    tenantId: row.tenantId,
+    manifestHash,
+    grantNumber: grant.value.number,
+    grantVersion: grant.value.version,
+    grantDigest,
+    nonce,
+    signal: grantPresenceSignal({
+      chainId: row.chainId,
+      factory: row.factory,
+      publicId: row.publicId,
+      manifestHash,
+      grantNumber: grant.value.number,
+      grantVersion: grant.value.version,
+      grantDigest,
+      guardian: row.tenantId,
+      nonce,
+    }),
+    at: atSec,
+  });
+}
+
+/**
+ * A passed presence check of the order's draft, as the status door writes one once World answered
+ * and every check of the settler passed: opened at `atSec` (unix seconds) as `openPresenceCheck`
+ * opens one, then passed at the same second with a made-up session nullifier. Answers the check as
+ * stored. The one helper by which the adoption doors' tests, on deployments where the check is
+ * required, give the Guardian a check; nothing here talks to World.
+ */
+export function passPresenceCheck(
+  deps: LegalBodyOrderDeps,
+  row: LegalBodyRecord,
+  atSec: number,
+  over: { manifestHash?: Hex; grantDigest?: Hex } = {},
+): GrantPresenceCheck {
+  const opened = openPresenceCheck(deps, row, atSec, over);
+  const checks = deps.grantSafety?.presence.checks as GrantSafetyDeps["presence"]["checks"];
+  presenceNullifiers += 1n;
+  const passed = checks.pass(opened.checkId, {
+    sessionNullifier: String(10n ** 40n + presenceNullifiers),
+    credential: "proof_of_human",
+    worldEnvironment: "staging",
+    at: atSec,
+  });
+  if (passed !== "passed") throw new Error(`the check was not passed: ${passed}`);
+  return checks.find(opened.checkId) as GrantPresenceCheck;
 }
 
 /** The order's view as a door answers it for the row as stored now, its facts read from the
