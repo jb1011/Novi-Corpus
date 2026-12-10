@@ -649,8 +649,8 @@ none.heavyActs.transferProperty = { mode: "not_allowed" };
 const coSigned = structuredClone(none);
 coSigned.heavyActs.borrow = { mode: "guardian_signature" };
 const grantCoSigned = buildGrant(coSigned, { number: 1, version: 1 });
-/** Every line allowed: each kind of section 5.2 with an amount, both settings above it, and each act
- *  of section 5.6 left to the agent alone up to an amount, until a fixed day. */
+/** Every line allowed: each kind of section 5.2 with an amount, both settings above it, and each
+ *  act of section 5.6 left to the agent alone up to an amount, until a fixed day. */
 const everyLine: GrantChoices = {
   acts: {
     provideServices: { allowed: true, perAct: 3000, above: "not_allowed" },
@@ -984,17 +984,17 @@ test("with every line allowed, each line's name starts its line of Schedule A, c
   });
 });
 
-test.each(["anyone", "active_legal_body"] as const)(
-  "with every line allowed, the counterparty %s is named by the words its Schedule A states, character for character",
-  (value) => {
-    const { counterparties } = grantFormWords();
-    const scheduleA = buildGrant(
-      { ...structuredClone(everyLine), counterparties: value },
-      { number: 1, version: 1 },
-    ).scheduleA;
-    expect(scheduleA).toContain(`. Counterparties: ${counterparties[value]}.\n`);
-  },
-);
+test("each counterparty is named by the words the first line of its golden Schedule A ends with, character for character", () => {
+  const { counterparties } = grantFormWords();
+  // Fixture A deals with anyone; `everyLine` only with a party whose legal body reads active.
+  const firstOfA = GOLDEN_A.split("\n")[0] ?? "";
+  expect(firstOfA.endsWith(`Counterparties: ${counterparties.anyone}.`), firstOfA).toBe(true);
+  const firstOfEveryLine = GOLDEN_EVERY_LINE.split("\n")[0] ?? "";
+  expect(
+    firstOfEveryLine.endsWith(`Counterparties: ${counterparties.active_legal_body}.`),
+    firstOfEveryLine,
+  ).toBe(true);
+});
 
 test("each setting is named by the words its line of Schedule A states, character for character", () => {
   const { lines, settings } = grantFormWords();
@@ -1009,7 +1009,15 @@ test("each setting is named by the words its line of Schedule A states, characte
     `- (k) ${lines["heavyActs.transferProperty"]}: ${settings.not_allowed}.`,
   );
   // With every line allowed, each act of section 5.6 is left to the agent alone.
-  expect(GOLDEN_EVERY_LINE.split("\n")).toContain(
+  const everyLineGolden = GOLDEN_EVERY_LINE.split("\n");
+  expect(everyLineGolden).toContain(
     `- (i) ${lines["heavyActs.borrow"]}: ${settings.alone}, up to USD 10,000 per loan; above that amount, ${settings.guardian_signature};`,
+  );
+  // Above an amount on a line of section 5.2, the setting is written in the same words.
+  expect(everyLineGolden).toContain(
+    `- (a) ${lines["acts.provideServices"]}: ${settings.alone}, up to USD 3,000 per agreement; above that amount, ${settings.not_allowed};`,
+  );
+  expect(everyLineGolden).toContain(
+    `- (b) ${lines["acts.acceptEngagement"]}: ${settings.alone}, up to USD 2,500 per engagement; above that amount, ${settings.guardian_signature};`,
   );
 });

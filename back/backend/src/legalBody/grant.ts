@@ -615,7 +615,8 @@ const WITH_GUARDIAN_SIGNATURE = "only with the Guardian Wallet's signature besid
 const AGENT_ALONE = "the agent alone";
 
 /** The words of each setting of an act of section 5.6, as Schedule A writes it: `alone` as the lead
- *  of the amount that follows it. */
+ *  of the amount that follows it. `not_allowed` and `guardian_signature` are also the words of the
+ *  setting above an amount on a line of section 5.2. */
 export const GRANT_SETTING_WORDS: Readonly<Record<GrantHeavyMode, string>> = Object.freeze({
   not_allowed: NOT_ALLOWED,
   guardian_signature: WITH_GUARDIAN_SIGNATURE,
@@ -635,6 +636,8 @@ export const GRANT_COUNTERPARTY_WORDS: Readonly<Record<GrantChoices["counterpart
  *  no value. */
 export type GrantFormWords = {
   readonly lines: Readonly<Record<GrantActLine, string>>;
+  /** One per setting of an act of section 5.6. `not_allowed` and `guardian_signature` are also the
+   *  words of the setting above an amount on a line of section 5.2. */
   readonly settings: Readonly<Record<GrantHeavyMode, string>>;
   readonly counterparties: Readonly<Record<GrantChoices["counterparties"], string>>;
 };
@@ -646,7 +649,8 @@ const FORM_WORDS: GrantFormWords = Object.freeze({
 });
 
 /** The names of the grant form's lines, settings and counterparties, frozen: the very words
- *  Schedule A is written with, so the two cannot differ. */
+ *  Schedule A is written with, so the two cannot differ. They are the words of the wording
+ *  `SCHEDULE_A_WORDING` names: a second wording serves its own. */
 export function grantFormWords(): GrantFormWords {
   return FORM_WORDS;
 }

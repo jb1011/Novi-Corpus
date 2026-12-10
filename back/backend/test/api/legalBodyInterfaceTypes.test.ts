@@ -698,11 +698,11 @@ describe("the grant form's fixed rules are this backend's words, at their fields
 
 /**
  * The website names a line of the grant form by the words this backend serves for its path, a
- * setting by those served for its mode and a counterparty by those served for its value; served
- * words that do not name each of them do not read, and the form shows the paths. Each list the
- * website reads them by is read from `grantForm.ts` as text and compared with the keys of
- * `grantFormWords()`: a key renamed on either side fails here, rather than leaving the form on its
- * paths with nothing said.
+ * setting by those served for its mode and a counterparty by those served for its value. Served
+ * words that do not name each of them do not read, and the form is not drawn: no order can be
+ * placed. The three groups the website reads them from, and each list it reads them by, are read
+ * from `grantForm.ts` as text and compared with the keys of `grantFormWords()`: a key renamed on
+ * either side fails here, rather than on a deployment where no order can be placed.
  */
 describe("the grant form's words are keyed as the website reads them (interface/src/lib/legalBody/grantForm.ts)", () => {
   /** The `key: "name"` entries of the website's `ACT_LINES`, in their order. */
@@ -721,6 +721,18 @@ describe("the grant form's words are keyed as the website reads them (interface/
     expect(words.length, `${name} must hold its words as quoted names`).toBeGreaterThan(0);
     return words;
   }
+
+  test("the three groups: each read by its key", () => {
+    const source = readFileSync(INTERFACE_GRANT_FORM, "utf8");
+    const read = [...source.matchAll(/\bnamesOf\(served\.([A-Za-z0-9_]+),/g)].map(
+      (m) => m[1] ?? "",
+    );
+    expect(
+      read.length,
+      "readWords must read each group as `namesOf(served.<key>, ...)`",
+    ).toBeGreaterThan(0);
+    expect(sorted(read)).toEqual(sorted(Object.keys(grantFormWords())));
+  });
 
   test("the lines: the seven of ACT_LINES under acts, and the four of HEAVY_ACTS under heavyActs", () => {
     const paths = [

@@ -27,9 +27,9 @@ import type { LegalTextStatus } from "./texts/index";
  * Each starts with the real-human check (a verified credential, never a waiver). None writes
  * anything, and none takes a token, as the agreement's read and the adoption message take none.
  * None proposes a value: the form serves the rules a grant is held to and the names of its lines,
- * and the values are the guardian's. On an agreement that takes a grant, the form and the preview refuse a draft text on
- * a production deployment as the order does (`assertDraftsServable`), next after the real-human
- * check.
+ * and the values are the Guardian's. On an agreement that takes a grant, the form and the preview
+ * refuse a draft text on a production deployment as the order does (`assertDraftsServable`), next
+ * after the real-human check.
  */
 
 /** A grant as a door shows it. */
@@ -69,7 +69,8 @@ export type GrantFormView =
       /** The notice the served agreement states before its first section, or null. */
       notice: string | null;
       /** The names of the lines, settings and counterparties, in the words Schedule A is written
-       *  with. Names only: no value. */
+       *  with. The settings `not_allowed` and `guardian_signature` are also the words of the
+       *  setting above an amount on a line of section 5.2. Names only: no value. */
       words: GrantFormWords;
     };
 
