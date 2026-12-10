@@ -425,9 +425,10 @@ describe("the review line, above every screen of the start once signed in", () =
   const UNDER_REVIEW = { state: "under_review" } as const;
   const NOBODY: WorldIdMe = { verified: false, required: true, realHuman: false };
 
-  /** The sentence is on the page and comes before the given text. */
+  /** The sentence is on the page once, and comes before the given text. */
   function above(html: string, sentence: string, text: string) {
     expect(html).toContain(sentence);
+    expect(html.split(sentence)).toHaveLength(2);
     expect(html).toContain(text);
     expect(html.indexOf(sentence)).toBeLessThan(html.indexOf(text));
   }
@@ -461,6 +462,13 @@ describe("the review line, above every screen of the start once signed in", () =
       companiesError: new ApiError(500, { code: "internal", message: "boom" }),
     });
     above(render(StartDestination), R.under_review, START_COPY.companiesUnreadable);
+  });
+
+  test("an account the service is not offered to: its own line, above the choice of paths", () => {
+    given({ me: { ...ACCEPTED, review: { state: "not_served" } } });
+    const html = render(StartDestination);
+    above(html, R.not_served, START_COPY.title);
+    expect(html).not.toContain(R.under_review);
   });
 
   test("an account not under review: no line, on the human step or the choice", () => {

@@ -96,7 +96,8 @@ export const LEGAL_BODY_COPY = {
     noPaymentStep: "There is no payment step on this testnet deployment.",
   },
 
-  /** The one line above the flow and the agents pages while the account has an open hold. */
+  /** The one line above the flow, the start and the agents pages while the account has an open
+   *  hold. */
   review: {
     under_review:
       "Your account is under review: we are checking a request by hand, which can take up to two working days. Until then, we do not take new requests from this account. There is nothing you need to do for now.",

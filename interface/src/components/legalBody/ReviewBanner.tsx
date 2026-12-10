@@ -1,8 +1,8 @@
 "use client";
 
 /**
- * The account's open hold said out loud, in amber, above the flow and the agents pages. The lines
- * are `reviewBannerLines`' answer for the account; none, nothing.
+ * The account's open hold said out loud, in amber, above the flow, the start and the agents pages.
+ * The lines are `reviewBannerLines`' answer for the account; none, nothing.
  */
 export function ReviewBanner({ lines }: { lines: string[] }) {
   if (lines.length === 0) return null;
