@@ -5,8 +5,12 @@
  * name that it must say it is a test, the hint under the number, and the sentence that the check
  * is automatic and checks nothing. Production asks for the four fields and says none of that. The
  * sub-screens say what the check's state says, with the way back it offers. Rendering sends
- * nothing: every request of the step is a click's.
+ * nothing: every request of the step is a click's. The source pins what a render cannot click:
+ * the wallet opens only after the statement is on screen and the adoption's rule let this click
+ * sign.
  */
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { describe, expect, test, vi } from "vitest";
@@ -311,6 +315,33 @@ describe("the sub-screens", () => {
       ),
     );
     expect(page).toContain(C.evidenceUnavailable);
+  });
+});
+
+describe("the step's source", () => {
+  const code = readFileSync(
+    fileURLToPath(new URL("../src/components/legalBody/CompanyStep.tsx", import.meta.url)),
+    "utf8",
+  );
+
+  // Nothing on the server can know what was read: this one line keeps the wallet closed until the
+  // statement and the adoption's rule were on screen for a click of their own.
+  test("in `declare`: the statement on screen, then the rule's check of this click, then the wallet", () => {
+    const start = code.indexOf("async function declare(");
+    expect(start).toBeGreaterThan(0);
+    const next = code.slice(start + 1).search(/\n {2}(async )?function /);
+    expect(next).toBeGreaterThan(0);
+    const declare = code.slice(start, start + 1 + next);
+    // The one way to the wallet in the step is in `declare`.
+    expect(code.split("signThroughGate(").length - 1).toBe(1);
+    const wallet = declare.indexOf("signThroughGate(");
+    const guard = declare.lastIndexOf("if (!signsOnThisClick(", wallet);
+    const onScreen = declare.lastIndexOf("setOnScreen(served);", guard);
+    expect(wallet).toBeGreaterThan(0);
+    expect(guard).toBeGreaterThan(0);
+    expect(onScreen).toBeGreaterThan(0);
+    // The check returns: this click does not reach the wallet when the rule says it may not.
+    expect(declare.slice(guard, declare.indexOf("\n", guard))).toMatch(/\) return;$/);
   });
 });
 
