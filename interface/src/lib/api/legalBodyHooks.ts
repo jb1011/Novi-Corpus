@@ -32,6 +32,7 @@ import {
   lastReadAtMs,
   noticePollInterval,
   orderPollInterval,
+  presencePollInterval,
   retryRead,
 } from "@/lib/legalBody/polling";
 import { type PotAddresses, potAddresses } from "@/lib/legalBody/safePot";
@@ -58,12 +59,14 @@ import {
   getLegalBodyOrder,
   getOrderGrant,
   getOrderPot,
+  getPresenceCheck,
   listLegalBodyOrders,
   previewGrant,
   recordGuardianEmail,
   refreshBinding,
   requestGasSeed,
   requestLinkMessage,
+  requestPresenceCheck,
   requestStatementMessage,
   submitLink,
   takePotOffRecord,
@@ -570,6 +573,62 @@ export function useRecordGuardianEmailMutation(orderId: string) {
         queryClient.invalidateQueries({ queryKey: apiKeys.grantSafety(token, orderId) }),
       ]);
     },
+  });
+}
+
+/* ── The presence check in World App, before the grant is served for signature ─────────────── */
+
+/** The presence check asked for, by a click, with the version of the Guardian's notice on screen
+ *  where the agreement carried one. Read again once it settles, opened or refused: this order's
+ *  steps, whose presence block now reads the request, and whose notice the request may have
+ *  queued. */
+export function useRequestPresenceMutation(orderId: string) {
+  const queryClient = useQueryClient();
+  const token = useAuthToken();
+  return useMutation({
+    mutationFn: (echo?: GuardianNoticeEcho) =>
+      requestPresenceCheck(requireToken(token), orderId, echo),
+    onSettled: async () => {
+      if (!token) return;
+      await queryClient.invalidateQueries({ queryKey: apiKeys.grantSafety(token, orderId) });
+    },
+  });
+}
+
+/**
+ * One presence check of the order, read by its id while its request waits for World App: every
+ * `PRESENCE_POLL_MS` while it is pending, until its wait is over (`presencePollInterval`, judged by
+ * the query's own last read, `lastReadAtMs`). Never retried on its own and never read on focus:
+ * the poll is the only timer. Once a read finds the check settled (passed, failed, expired), the
+ * order's steps are read again, so the signature follows the check: a read after a read, never a
+ * write. `check` is null while no check was opened on this visit: nothing is read.
+ */
+export function usePresenceCheckQuery(
+  orderId: string,
+  check: { checkId: string; expiresAt: number } | null,
+) {
+  const queryClient = useQueryClient();
+  const token = useAuthToken();
+  const checkId = check?.checkId ?? "";
+  const expiresAt = check?.expiresAt ?? 0;
+  return useQuery({
+    queryKey: apiKeys.presenceCheck(token ?? "", orderId, checkId),
+    queryFn: async () => {
+      const status = await getPresenceCheck(token!, orderId, checkId);
+      if (status.status !== "pending")
+        void queryClient.invalidateQueries({ queryKey: apiKeys.grantSafety(token!, orderId) });
+      return status;
+    },
+    enabled: check !== null && !!token && !!orderId,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchInterval: (query) =>
+      presencePollInterval({
+        status: query.state.data,
+        error: query.state.error,
+        expiresAt,
+        readAtMs: lastReadAtMs(query.state),
+      }),
   });
 }
 

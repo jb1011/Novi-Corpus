@@ -1043,3 +1043,46 @@ describe("the notice by email before the signature", () => {
     }
   });
 });
+
+/**
+ * Where the presence check in World App is also required, the step renders on the same reads: its
+ * card, like the email card, waits for the draft to be read, so a first render never shows it nor
+ * runs its two requests; the adopt button stays closed; nothing is sent and no effect registered.
+ * Which step opens the button once the draft is read is `signatureGate`'s, with its own table.
+ */
+describe("the presence check before the signature", () => {
+  const P = A.presence;
+  const presence = (over: Partial<GrantSafetyView["presence"]>): GrantSafetyView["presence"] => ({
+    required: true,
+    enrolled: true,
+    status: "none",
+    passedAt: null,
+    validUntil: null,
+    ...over,
+  });
+
+  test("required, on every status: on a first render no presence card, the adopt button closed, and nothing sent", () => {
+    const a = inWords({ guardianNotice: null });
+    read.current = { data: a, error: null };
+    safety.email = { email: "guardian@example.test", recordedAt: 1_796_000_000, alsoNotifiedUntil: null, proposed: null };
+    calls.requests = 0;
+    calls.effects = 0;
+    for (const data of [
+      { ...safetyView(), presence: presence({}) },
+      { ...safetyView(), presence: presence({ enrolled: false }) },
+      { ...safetyView(), presence: presence({ status: "pending" }) },
+      { ...safetyView({ notice: { status: "sent", sentAt: 1_796_000_000 } }), presence: presence({ status: "expired", passedAt: 1_796_000_040, validUntil: 1_796_000_940 }) },
+      { ...safetyView({ ready: true, notice: { status: "sent", sentAt: 1_796_000_000 } }), presence: presence({ status: "passed", passedAt: 1_796_000_040, validUntil: 1_796_000_940 }) },
+    ]) {
+      safety.current = { data, error: null, isPending: false };
+      const html = markup(kit(draftOf(a, HOUR)));
+      const page = text(kit(draftOf(a, HOUR)));
+      for (const label of [P.heading, P.intro, P.start, P.notEnrolled]) expect(page).not.toContain(label);
+      const adopt = buttonAttributes(html, A.adopt);
+      expect(adopt).not.toBeNull();
+      expect(adopt).toMatch(/\sdisabled=""/);
+    }
+    expect(calls.requests).toBe(0);
+    expect(calls.effects).toBe(0);
+  });
+});

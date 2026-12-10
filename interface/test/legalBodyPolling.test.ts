@@ -8,12 +8,20 @@ import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, test, vi } from "vitest";
-import { ApiError, BINDING_STATES, type BindingState, type GrantSafetyView } from "@/lib/api/types";
+import {
+  ApiError,
+  BINDING_STATES,
+  type BindingState,
+  type GrantSafetyView,
+  type PresenceCheckStatus,
+} from "@/lib/api/types";
 import type { CompanyStep } from "@/lib/legalBody/flow";
 import {
   COMPANY_POLL_MS,
   NOTICE_POLL_MS,
   NOTICE_WAIT_MS,
+  PRESENCE_GRACE_MS,
+  PRESENCE_POLL_MS,
   READ_RETRIES,
   REFRESH_RETRY_MS,
   REFRESH_WINDOW_MS,
@@ -24,6 +32,8 @@ import {
   noticePollInterval,
   noticeWaiting,
   orderPollInterval,
+  presencePollInterval,
+  presenceWaitOver,
   refreshPlan,
   retryRead,
   type RefreshAction,
@@ -398,5 +408,58 @@ describe("the wait for the notice: one clock for the wait and the poll", () => {
     expect(intervalNow()).toBe(false);
     client.setQueryData(key, view("sent"), { updatedAt: START });
     expect(intervalNow()).toBe(false);
+  });
+});
+
+describe("the wait for the presence check in World App: one clock for the wait and the poll", () => {
+  /** A request opened at START, in unix seconds, and its end 300 seconds later. */
+  const OPENED = START / 1000;
+  const ENDS = OPENED + 300;
+  const OVER = ENDS * 1000 + PRESENCE_GRACE_MS;
+
+  const status = (s: PresenceCheckStatus["status"]): PresenceCheckStatus => ({
+    status: s,
+    code: s === "failed" ? "presence_replayed" : null,
+    message: s === "failed" ? "A made-up sentence." : null,
+    passedAt: s === "passed" ? OPENED + 40 : null,
+    validUntil: s === "passed" ? OPENED + 940 : null,
+  });
+
+  test("read every 2 seconds, and for 30 seconds past the request's end at most", () => {
+    expect(PRESENCE_POLL_MS).toBe(2_000);
+    expect(PRESENCE_GRACE_MS).toBe(30_000);
+  });
+
+  test("presenceWaitOver: from the request's end plus the grace on, by the clock given", () => {
+    expect(presenceWaitOver(ENDS, START)).toBe(false);
+    expect(presenceWaitOver(ENDS, ENDS * 1000)).toBe(false);
+    expect(presenceWaitOver(ENDS, OVER - 1)).toBe(false);
+    expect(presenceWaitOver(ENDS, OVER)).toBe(true);
+  });
+
+  /** [name, status, error, readAtMs, interval] */
+  const TABLE: [string, PresenceCheckStatus | undefined, unknown, number, number | false][] = [
+    ["not read yet", undefined, null, 0, PRESENCE_POLL_MS],
+    ["pending", status("pending"), null, START + SECOND, PRESENCE_POLL_MS],
+    ["pending, a read at the request's end", status("pending"), null, ENDS * 1000, PRESENCE_POLL_MS],
+    ["pending, a read a millisecond before the wait is over", status("pending"), null, OVER - 1, PRESENCE_POLL_MS],
+    ["pending, a read once the wait is over", status("pending"), null, OVER, false],
+    ["passed", status("passed"), null, START + SECOND, false],
+    ["failed", status("failed"), null, START + SECOND, false],
+    ["expired", status("expired"), null, ENDS * 1000, false],
+    ["a read with no answer", undefined, new TypeError("Failed to fetch"), START + SECOND, PRESENCE_POLL_MS],
+    ["a read the server could not answer (503)", status("pending"), new ApiError(503, { code: "presence_unavailable", message: "x" }), START + SECOND, PRESENCE_POLL_MS],
+    ["a read refused (404)", undefined, new ApiError(404, { code: "not_found", message: "x" }), START + SECOND, false],
+    ["a read refused (401)", status("pending"), new ApiError(401, { code: "unauthorized", message: "x" }), START + SECOND, false],
+  ];
+
+  test.each(TABLE)("%s", (_name, s, error, readAtMs, interval) => {
+    expect(presencePollInterval({ status: s, error, expiresAt: ENDS, readAtMs })).toBe(interval);
+  });
+
+  test("the tie: a read on the timer implies the wait is not over, in every case of the table", () => {
+    for (const [, s, error, readAtMs] of TABLE)
+      if (presencePollInterval({ status: s, error, expiresAt: ENDS, readAtMs }) !== false)
+        expect(presenceWaitOver(ENDS, readAtMs)).toBe(false);
   });
 });
