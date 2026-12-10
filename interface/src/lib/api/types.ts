@@ -1262,8 +1262,9 @@ export type LegalBodyConfig =
       /** A new customer company lands `draft` and owes a payment. */
       paymentRequired: boolean;
       /** What a declared company costs, in whole USDC, served whether or not the deployment
-       *  charges (`paymentRequired` says whether it is owed). Null where no price is set. Absent
-       *  from a backend before this field, read as null. */
+       *  charges (`paymentRequired` says whether it is owed). Null where no price is set, and
+       *  where the server has no formation provider set up. Absent from a backend before this
+       *  field, read as null. */
       declaredCompanyFeeUsdc?: number | null;
       /** The guardian must pass the identity check first (production). Absent from a backend
        *  before PR 1, read as false. */
