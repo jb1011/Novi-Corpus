@@ -13,31 +13,60 @@ import {
   StepHeader,
 } from "@/components/onboarding/primitives";
 import {
+  useAbandonLegalBodyOrderMutation,
   useAdoptOrderMutation,
   useAdoptionMessageMutation,
   useCreateLegalBodyOrderMutation,
+  useGrantFormQuery,
+  useGrantSafetyQuery,
+  useGuardianEmailQuery,
   useLegalBodyAgreementQuery,
   useLegalBodyOrdersQuery,
+  useRecordGuardianEmailMutation,
 } from "@/lib/api/legalBodyHooks";
-import { ApiError, type LegalBodyAgreement, type LegalBodyOrderView } from "@/lib/api/types";
 import {
+  ApiError,
+  type Address,
+  type LegalBodyAgreement,
+  type LegalBodyOrderView,
+} from "@/lib/api/types";
+import {
+  CHARTER_ADOPTION_TYPE,
   adoptWithWallet,
+  adoptedInWords,
+} from "@/lib/legalBody/adoptionGate";
+import {
   agreementFacts,
   agreementOnScreen,
   agreementProblem,
   agreementReadSentence,
+  canChooseAgain,
+  chooseAgainRefusalSentence,
   delayLine,
   draftOffer,
   expiryLine,
+  guardianNoticeEcho,
   guardianNoticeOf,
+  orderEntry,
+  orderGrantRefusal,
   orderRefusalOutcome,
   placedOrder,
 } from "@/lib/legalBody/agreement";
 import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
-import { toWagmiAdoptionTypedData } from "@/lib/legalBody/typedData";
+import { grantKey } from "@/lib/legalBody/grantForm";
+import {
+  beforeSignature,
+  noticeDoorOutcome,
+  noticeEmailStep,
+  noticeSentenceOf,
+  type NoticeDoorOutcome,
+} from "@/lib/legalBody/grantSafetyStep";
+import { NOTICE_WAIT_MS, lastReadAtMs, noticeWaiting } from "@/lib/legalBody/polling";
 import { flowNowMs } from "@/lib/legalBody/resume";
+import { GrantOrderPanel, type HeldProblems } from "./GrantFormCard";
 import { GuardianNoticeBox } from "./GuardianNoticeBox";
 import { LegalText } from "./LegalText";
+import { NoticeEmailCard } from "./NoticeEmailCard";
 import type { LegalBodyStepKit } from "./LegalBodyFlow";
 
 const A = LEGAL_BODY_COPY.agreement;
@@ -48,10 +77,13 @@ const NO_REFUSED: readonly string[] = [];
  * The agreement: the order is placed, and its frozen operating agreement is read.
  *
  * Before the order exists the step offers one thing: the live draft of this company when there is
- * one ("Continue with the order placed N hours ago"), else "Place the order and read the
- * agreement". The order is placed by that click alone, once per click: never on mount and never
- * in an effect, since React runs effects twice in development and an effect would place two
- * orders against a cap. This component has no effect at all.
+ * one ("Continue with the order placed N hours ago"); else, by the grant's form the server serves
+ * (`orderEntry`), "Place the order and read the agreement" where the agreement takes no grant, or
+ * the grant's form, where the Guardian chooses the grant and reads its Schedule A before the
+ * order. A form that cannot be read is a stop with a retry, never the order without a grant. The
+ * order is placed by a click alone, once per click: never on mount and never in an effect, since
+ * React runs effects twice in development and an effect would place two orders against a cap.
+ * This component has no effect at all.
  *
  * Once the order exists, its agreement is read and checked in the browser before a word of it is
  * shown (`agreementProblem`): against its own hashes, and against the hash this order froze, so an
@@ -66,6 +98,21 @@ const NO_REFUSED: readonly string[] = [];
  * before the signature, in a box that scrolls, with its own Continue: the signature is offered
  * once that is pressed, and both adoption doors are sent the version the answer carried
  * (`adoptWithWallet`). An order already adopted shows no notice.
+ *
+ * The adoption is signed in the form the server served, and only after the gate checked it
+ * against this order, this agreement and the wallet in session (`adoptWithWallet`): the wallet is
+ * asked to change network and to sign only for an open gate. Where the agreement's answer serves
+ * words of adoption (`adoptedInWords`), the step is framed for the Charter, the Charter's notice
+ * stands above the terms and the words stand above the adopt button, each as served. Until such
+ * an order is adopted, the Guardian may abandon it to choose the grant again, in two clicks. Each
+ * side of the order renders the step's header, since only it knows what it has read.
+ *
+ * For such an order, where the server's steps ask for it, the notice of the grant is sent by email
+ * before the signature (`NoticeEmailCard`): an address recorded by a click, the notice asked for
+ * by a click, and a wait the click starts, read on a timer by the steps' query (never a write).
+ * The signature is offered once that notice was sent. A Guardian's notice that changed under the
+ * Guardian is read again: the agreement is read again, and the checked agreement is keyed by that
+ * notice's version, so its ticks and its Continue are asked again, without an effect.
  */
 export function AgreementStep({
   kit,
@@ -90,11 +137,6 @@ export function AgreementStep({
 
   return (
     <div>
-      <StepHeader
-        eyebrow={LEGAL_BODY_COPY.rail.labels.agreement}
-        title={A.title}
-        intro={order ? A.introAfter : A.introBefore}
-      />
       {order ? (
         <OrderAgreement
           key={order.id}
@@ -102,6 +144,7 @@ export function AgreementStep({
           order={order}
           canContinue={kit.order !== null && kit.order.id === order.id}
           onRead={onRead}
+          onAbandoned={() => setPlaced(null)}
         />
       ) : (
         <PlaceOrder
@@ -113,6 +156,11 @@ export function AgreementStep({
       )}
     </div>
   );
+}
+
+/** The step's header, rendered by each side of the order with the words it has read. */
+function AgreementHeader({ title, intro }: { title: string; intro: string }) {
+  return <StepHeader eyebrow={LEGAL_BODY_COPY.rail.labels.agreement} title={title} intro={intro} />;
 }
 
 /* ── Before the order ─────────────────────────────────────────────────────────────────────── */
@@ -131,8 +179,12 @@ function PlaceOrder({
   const { config, companyId } = kit;
   const createOrder = useCreateLegalBodyOrderMutation();
   const ordersQuery = useLegalBodyOrdersQuery();
+  const formQuery = useGrantFormQuery();
   const [said, setSaid] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  // The order door's own refusal of a grant: its problems, with the key of the grant placed. The
+  // form shows them only while it holds that grant.
+  const [grantProblems, setGrantProblems] = useState<HeldProblems | null>(null);
   // Set and cleared inside the click: a second click before the first settles places nothing.
   const inFlight = useRef(false);
   const [mountedAt] = useState(() => Date.now());
@@ -150,23 +202,41 @@ function PlaceOrder({
           refused: refusedDraftIds,
         });
 
+  const entry = orderEntry({
+    draftOffered: offer !== null,
+    form: { data: formQuery.data, error: formQuery.error, pending: formQuery.isPending },
+  });
+
   /** The live draft, continued: the memory names it, with no owner chosen for it yet. */
   function continueWith(draft: LegalBodyOrderView) {
     kit.remember({ companyId: draft.companyId, orderId: draft.id, ownerChoice: null, agentId: null });
   }
 
-  /** The click: one order, once. */
-  async function onPlace() {
+  /** The click: one order, once. With a grant where the form was served; with none, the order
+   *  is sent exactly as today, with no `grant` key. */
+  async function onPlace(grant?: Record<string, unknown>) {
     if (companyId === null || inFlight.current) return;
     inFlight.current = true;
     setSubmitting(true);
     setSaid(null);
+    setGrantProblems(null);
     try {
       let answer: unknown;
       try {
-        answer = await createOrder.mutateAsync(companyId);
+        answer = await createOrder.mutateAsync(
+          grant === undefined ? { companyId } : { companyId, grant },
+        );
       } catch (e) {
         if (kit.routeSignIn(e)) return;
+        // The door's two refusals of a grant: nothing was written, so the list is not read again.
+        const refused = orderGrantRefusal(e);
+        if (refused !== null) {
+          setSaid(refused.sentence);
+          if (refused.kind === "grant_not_valid" && grant !== undefined)
+            setGrantProblems({ key: grantKey(grant), problems: refused.problems });
+          if (refused.kind === "grant_not_taken") void formQuery.refetch();
+          return;
+        }
         const outcome = orderRefusalOutcome(e);
         if (outcome.kind === "company") {
           setSaid(outcome.sentence);
@@ -192,8 +262,61 @@ function PlaceOrder({
     }
   }
 
+  if (entry.kind === "grant") {
+    return (
+      <>
+        <AgreementHeader title={A.inWords.titleBefore} intro={A.inWords.introBefore} />
+        <GrantOrderPanel
+          form={entry.form}
+          companyId={companyId}
+          busy={submitting}
+          problems={grantProblems}
+          onPlace={(grant) => void onPlace(grant)}
+          routeSignIn={kit.routeSignIn}
+        />
+        {said && (
+          <Callout tone="warn" className="mt-6">
+            {said}
+          </Callout>
+        )}
+      </>
+    );
+  }
+
+  if (entry.kind === "reading") {
+    return (
+      <>
+        <AgreementHeader title={A.title} intro={A.introBefore} />
+        <div className="flex items-center gap-2 py-8 text-[13px] text-muted">
+          <Spinner className="h-3.5 w-3.5" />
+        </div>
+      </>
+    );
+  }
+
+  if (entry.kind === "unreadable") {
+    return (
+      <>
+        <AgreementHeader title={A.title} intro={A.introBefore} />
+        <Callout tone="warn">{entry.sentence}</Callout>
+        <StepNav>
+          <Button
+            onClick={() => {
+              if (kit.routeSignIn(formQuery.error)) return;
+              void formQuery.refetch();
+            }}
+          >
+            {A.retry}
+          </Button>
+        </StepNav>
+      </>
+    );
+  }
+
+  // A live draft, or an agreement that takes no grant: today's screen.
   return (
     <>
+      <AgreementHeader title={A.title} intro={A.introBefore} />
       {offer && (
         <Card className="p-6">
           <p className="text-[13.5px] leading-[1.6] text-muted">{A.draftOffered}</p>
@@ -226,40 +349,80 @@ function OrderAgreement({
   order,
   canContinue,
   onRead,
+  onAbandoned,
 }: {
   kit: LegalBodyStepKit;
   order: LegalBodyOrderView;
   /** Whether the thread names this order yet: Continue moves the thread's order. */
   canContinue: boolean;
   onRead: (orderId: string) => void;
+  /** The step forgets the order it placed on this visit. */
+  onAbandoned: () => void;
 }) {
   const agreementQuery = useLegalBodyAgreementQuery(order.id);
   const { data, error } = agreementQuery;
+  // The server's sentence of a notice that changed under the Guardian, until the new notice's
+  // Continue is pressed.
+  const [outdatedSaid, setOutdatedSaid] = useState<string | null>(null);
+  // Consistent in itself, and this order's own: anything else is a stop, before a word is shown.
+  const problem = data === undefined ? null : agreementProblem(order, data);
+  // The Charter's words frame the step only for an agreement that checked and is adopted in
+  // words; today's frame it in every other state, the read in flight included.
+  const inWords = data !== undefined && problem === null && adoptedInWords(data);
+  const header = (
+    <AgreementHeader
+      title={inWords ? A.inWords.titleAfter : A.title}
+      intro={inWords ? A.inWords.introAfter : A.introAfter}
+    />
+  );
 
   if (data !== undefined) {
-    // Consistent in itself, and this order's own: anything else is a stop, before a word is shown.
-    const problem = agreementProblem(order, data);
     if (problem !== null) {
       return (
-        <Callout tone="warn">
-          {A.unverifiable}{" "}
-          <span className="font-mono text-[11px] text-muted-2">({problem})</span>
-        </Callout>
+        <>
+          {header}
+          <Callout tone="warn">
+            {A.unverifiable}{" "}
+            <span className="font-mono text-[11px] text-muted-2">({problem})</span>
+          </Callout>
+        </>
       );
     }
     return (
-      <CheckedAgreement
-        agreement={data}
-        order={order}
-        canContinue={canContinue}
-        onContinue={() => onRead(order.id)}
-      />
+      <>
+        {header}
+        {outdatedSaid !== null && (
+          <Callout tone="warn" className="mb-6">
+            {outdatedSaid}
+          </Callout>
+        )}
+        <CheckedAgreement
+          // A new notice is a new reading: its Continue, the ticks and the wait start again.
+          key={guardianNoticeOf(data)?.version ?? "none"}
+          agreement={data}
+          order={order}
+          sessionAddress={kit.tenant}
+          canContinue={canContinue}
+          onContinue={() => onRead(order.id)}
+          onAbandoned={() => {
+            onAbandoned();
+            kit.startAnother("new_order");
+          }}
+          onNoticeOutdated={(sentence) => {
+            setOutdatedSaid(sentence);
+            // Never stale by itself: read again, so the notice the doors now ask for is shown.
+            void agreementQuery.refetch();
+          }}
+          onNoticeContinued={() => setOutdatedSaid(null)}
+        />
+      </>
     );
   }
 
   if (error) {
     return (
       <>
+        {header}
         <Callout tone="warn">{agreementReadSentence(error)}</Callout>
         <StepNav>
           <Button
@@ -276,9 +439,12 @@ function OrderAgreement({
   }
 
   return (
-    <div className="flex items-center gap-2 py-8 text-[13px] text-muted">
-      <Spinner className="h-3.5 w-3.5" /> {A.reading}
-    </div>
+    <>
+      {header}
+      <div className="flex items-center gap-2 py-8 text-[13px] text-muted">
+        <Spinner className="h-3.5 w-3.5" /> {A.reading}
+      </div>
+    </>
   );
 }
 
@@ -287,18 +453,34 @@ function OrderAgreement({
 export function CheckedAgreement({
   agreement,
   order,
+  sessionAddress,
   canContinue,
   onContinue,
+  onAbandoned,
+  onNoticeOutdated,
+  onNoticeContinued,
 }: {
   agreement: LegalBodyAgreement;
   order: LegalBodyOrderView;
+  /** The wallet in session, which the gate holds the adoption's Guardian to. */
+  sessionAddress: Address;
   canContinue: boolean;
   onContinue: () => void;
+  /** This draft was abandoned to choose the grant again: a new order, from the step's start. */
+  onAbandoned: () => void;
+  /** A door said the Guardian's notice on screen is not the one it asks for: its sentence. */
+  onNoticeOutdated: (sentence: string) => void;
+  /** The Guardian's notice's Continue was pressed. */
+  onNoticeContinued: () => void;
 }) {
   const [read, setRead] = useState(false);
   const [adopted, setAdopted] = useState(order.adoptedAt != null);
   const [adopting, setAdopting] = useState(false);
-  const [adoptError, setAdoptError] = useState<string | null>(null);
+  // What the last adopt click came to, when it did not adopt: a sentence, and the gate's problem
+  // after it where the gate refused.
+  const [adoptSaid, setAdoptSaid] = useState<{ sentence: string; problem: string | null } | null>(
+    null,
+  );
   const [nowMs] = useState(() => Date.now());
   const adoptionMessage = useAdoptionMessageMutation(order.id);
   const adopt = useAdoptOrderMutation(order.id);
@@ -313,22 +495,131 @@ export function CheckedAgreement({
   const [noticeRead, setNoticeRead] = useState(false);
   const notice = adoptedNow ? null : guardianNoticeOf(agreement);
   const noticePending = notice !== null && !noticeRead;
+  // Served words of adoption: the Charter's labels, and the words above the adopt button.
+  const inWords = adoptedInWords(agreement);
+  const charterNotice = typeof agreement.notice === "string" ? agreement.notice : null;
+
+  // The notice by email, before the signature: read only for an order adopted in words and not
+  // adopted. `pollUntilMs` is the end of a wait a click started, set in that click only.
+  const asked = inWords && !adoptedNow;
+  const [pollUntilMs, setPollUntilMs] = useState<number | null>(null);
+  const safetyQuery = useGrantSafetyQuery(order.id, { enabled: asked, pollUntilMs });
+  const emailQuery = useGuardianEmailQuery(order.id, asked);
+  const recordEmail = useRecordGuardianEmailMutation(order.id);
+  const [noticeSaid, setNoticeSaid] = useState<NoticeDoorOutcome | null>(null);
+  const [addressSaid, setAddressSaid] = useState<string | null>(null);
+  const [noticeBusy, setNoticeBusy] = useState(false);
+  // Set and cleared inside a click: a second click before the first settles sends nothing.
+  const noticeInFlight = useRef(false);
+  const step = noticeEmailStep({
+    inWords,
+    adopted: adoptedNow,
+    safety: { data: safetyQuery.data, error: safetyQuery.error, pending: safetyQuery.isPending },
+    email: emailQuery.data,
+  });
+  // Judged by the query's own last read, as its poll is: never by a clock read here.
+  const waiting = noticeWaiting(pollUntilMs, lastReadAtMs(safetyQuery));
+  const gate = beforeSignature({ read, noticePending, step });
+
+  /** A refusal at an adoption door, as the notice reads it: a changed notice goes to the step,
+   *  a pending notice starts the wait, a missing address reads the address again. */
+  function noticeRefused(outcome: NoticeDoorOutcome) {
+    if (outcome.kind === "notice_again") {
+      onNoticeOutdated(outcome.sentence);
+      return;
+    }
+    if (outcome.kind === "wait") setPollUntilMs(Date.now() + NOTICE_WAIT_MS);
+    if (outcome.kind === "address") void emailQuery.refetch();
+    setNoticeSaid(outcome);
+  }
+
+  /** The address typed, or the one proposed, recorded: a click each. Answers whether it was. */
+  async function recordAddress(email: string): Promise<boolean> {
+    if (noticeInFlight.current) return false;
+    noticeInFlight.current = true;
+    setNoticeBusy(true);
+    setAddressSaid(null);
+    setNoticeSaid(null);
+    try {
+      // The hook reads the address and this order's steps again as it settles.
+      await recordEmail.mutateAsync(email);
+      return true;
+    } catch (e) {
+      setAddressSaid(noticeSentenceOf(e));
+      return false;
+    } finally {
+      noticeInFlight.current = false;
+      setNoticeBusy(false);
+    }
+  }
+
+  function recordProposed() {
+    if (step.kind === "address" && step.proposed !== null) void recordAddress(step.proposed);
+  }
+
+  /** The notice asked for at the adoption-message door, with the version of the Guardian's notice
+   *  on screen. An answer of 200 is thrown away: the message signed is always one the adopt click
+   *  asked for. The steps are then read again, on every answer. */
+  async function sendNotice() {
+    if (noticeInFlight.current) return;
+    noticeInFlight.current = true;
+    setNoticeBusy(true);
+    setNoticeSaid(null);
+    setAddressSaid(null);
+    try {
+      await adoptionMessage.mutateAsync(guardianNoticeEcho(agreement));
+    } catch (e) {
+      noticeRefused(noticeDoorOutcome(e));
+    } finally {
+      noticeInFlight.current = false;
+      setNoticeBusy(false);
+      void safetyQuery.refetch();
+    }
+  }
+
+  /** The steps read again, and the wait started again. */
+  function checkAgain() {
+    setPollUntilMs(Date.now() + NOTICE_WAIT_MS);
+    void safetyQuery.refetch();
+  }
 
   async function signAdoption() {
-    if (!read || adopting || adoptedNow || noticePending) return;
+    if (!gate.adopt || adopting || adoptedNow || noticePending) return;
     setAdopting(true);
-    setAdoptError(null);
+    setAdoptSaid(null);
+    setNoticeSaid(null);
     try {
-      await adoptWithWallet({
+      const outcome = await adoptWithWallet({
+        order,
         agreement,
+        sessionAddress,
         message: (echo) => adoptionMessage.mutateAsync(echo),
         switchChain: (chainId) => switchChainAsync({ chainId }),
-        sign: (typedData) => signTypedDataAsync(toWagmiAdoptionTypedData(typedData)),
+        // Both branches are the same call, written twice so wagmi infers each form's own types
+        // from the narrowed argument.
+        sign: (typedData) =>
+          typedData.primaryType === CHARTER_ADOPTION_TYPE
+            ? signTypedDataAsync(typedData)
+            : signTypedDataAsync(typedData),
         adopt: (body) => adopt.mutateAsync(body),
       });
-      setAdopted(true);
+      if (outcome.kind === "adopted") setAdopted(true);
+      else if (outcome.kind === "refused")
+        setAdoptSaid({ sentence: A.adoptRefused, problem: outcome.problem });
+      else setAdoptSaid({ sentence: A.adoptDeclined, problem: null });
     } catch (e) {
-      setAdoptError(e instanceof ApiError ? e.message : "The agreement was not adopted.");
+      // Under the Charter, a refusal of the notice's goes to the card first: a notice pending
+      // (an address changed after the notice went) starts the wait again.
+      const outcome = inWords ? noticeDoorOutcome(e) : null;
+      if (outcome !== null && outcome.kind !== "said") {
+        noticeRefused(outcome);
+        void safetyQuery.refetch();
+        return;
+      }
+      setAdoptSaid({
+        sentence: e instanceof ApiError ? e.message : "The agreement was not adopted.",
+        problem: null,
+      });
     } finally {
       setAdopting(false);
     }
@@ -336,9 +627,14 @@ export function CheckedAgreement({
 
   return (
     <>
+      {charterNotice !== null && (
+        <Callout tone="info" className="mb-6">
+          {charterNotice}
+        </Callout>
+      )}
       <Card className="p-6">
         <div className="flex flex-wrap items-center gap-3">
-          <SectionTitle>{A.termsHeading}</SectionTitle>
+          <SectionTitle>{inWords ? A.inWords.termsHeading : A.termsHeading}</SectionTitle>
           <span className="font-mono text-[11px] text-muted-2">{shown.wordingVersion}</span>
           {shown.draft && <AmberPill size="sm">{A.draftWording}</AmberPill>}
         </div>
@@ -371,18 +667,55 @@ export function CheckedAgreement({
         <GuardianNoticeBox notice={notice} heading={A.guardianNoticeHeading} className="mt-6" />
       )}
 
-      {adoptError && (
+      {gate.card && (
+        <NoticeEmailCard
+          step={step}
+          said={noticeSaid}
+          addressSaid={addressSaid}
+          waiting={waiting}
+          busy={noticeBusy}
+          onRecord={recordAddress}
+          onUseProposed={recordProposed}
+          onSend={() => void sendNotice()}
+          onCheckAgain={checkAgain}
+          onRetry={() => void safetyQuery.refetch()}
+        />
+      )}
+
+      {inWords && (
+        <Card className="mt-6 p-6">
+          <SectionTitle>{A.inWords.statementHeading}</SectionTitle>
+          <p className="mt-3 whitespace-pre-wrap text-[13.5px] leading-[1.6] text-ink">
+            {agreement.adoptionStatement}
+          </p>
+        </Card>
+      )}
+
+      {adoptSaid && (
         <Callout tone="warn" className="mt-6">
-          {adoptError}
+          {adoptSaid.sentence}
+          {adoptSaid.problem !== null && (
+            <>
+              {" "}
+              <span className="font-mono text-[11px] text-muted-2">({adoptSaid.problem})</span>
+            </>
+          )}
         </Callout>
       )}
       <StepNav>
         {noticePending ? (
-          <Button onClick={() => setNoticeRead(true)}>{A.guardianNoticeContinue}</Button>
+          <Button
+            onClick={() => {
+              setNoticeRead(true);
+              onNoticeContinued();
+            }}
+          >
+            {A.guardianNoticeContinue}
+          </Button>
         ) : (
           <>
             {!adoptedNow && (
-              <Button onClick={() => void signAdoption()} disabled={!read} loading={adopting}>
+              <Button onClick={() => void signAdoption()} disabled={!gate.adopt} loading={adopting}>
                 {A.adopt}
               </Button>
             )}
@@ -392,8 +725,70 @@ export function CheckedAgreement({
           </>
         )}
       </StepNav>
-      <p className="mt-3 text-right text-[12px] text-muted-2">{A.adoptSentence}</p>
+      <p className="mt-3 text-right text-[12px] text-muted-2">
+        {inWords ? A.inWords.adoptSentence : A.adoptSentence}
+      </p>
       {!canContinue && <p className="mt-3 text-right text-[12px] text-muted-2">{A.cannotContinue}</p>}
+      {canChooseAgain({ inWords, adopted: adoptedNow }) && (
+        <ChooseAgain orderId={order.id} onAbandoned={onAbandoned} />
+      )}
     </>
+  );
+}
+
+/**
+ * Abandon this draft to choose the grant again: its choices are frozen with it. Two clicks: the
+ * first turns the button into its confirmation, the second abandons. A refusal shows the server's
+ * sentence and changes nothing. On success the orders have been read again (the hook reads them
+ * when it settles), so the abandoned draft is not offered back, and the step starts a new order.
+ */
+function ChooseAgain({ orderId, onAbandoned }: { orderId: string; onAbandoned: () => void }) {
+  const abandon = useAbandonLegalBodyOrderMutation(orderId);
+  const [confirming, setConfirming] = useState(false);
+  const [abandoning, setAbandoning] = useState(false);
+  const [said, setSaid] = useState<string | null>(null);
+  // Set and cleared inside the click: a second click before the first settles sends nothing.
+  const inFlight = useRef(false);
+
+  async function onClick() {
+    if (!confirming) {
+      setConfirming(true);
+      return;
+    }
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setAbandoning(true);
+    setSaid(null);
+    try {
+      await abandon.mutateAsync();
+    } catch (e) {
+      // The server's sentence, as served; with no answer of the API's, the step's own. The draft
+      // stays on screen: the orders read again as the click settled show it if it moved.
+      setSaid(chooseAgainRefusalSentence(e));
+      return;
+    } finally {
+      inFlight.current = false;
+      setAbandoning(false);
+    }
+    onAbandoned();
+  }
+
+  return (
+    <div className="mt-10 border-t hairline pt-6">
+      <p className="text-[13px] leading-[1.6] text-muted">{A.grant.chooseAgainIntro}</p>
+      {said && (
+        <Callout tone="warn" className="mt-4">
+          {said}
+        </Callout>
+      )}
+      <Button
+        variant={confirming ? "danger" : "ghost"}
+        className="mt-4"
+        onClick={() => void onClick()}
+        loading={abandoning}
+      >
+        {confirming ? A.grant.chooseAgainConfirm : A.grant.chooseAgain}
+      </Button>
+    </div>
   );
 }

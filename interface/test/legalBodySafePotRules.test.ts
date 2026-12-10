@@ -425,10 +425,19 @@ const spend = (per30Days: number, perAct = 1): GrantSpend => ({
   per30Days,
   above: "guardian_signature",
 });
+/** A grant as the order's grant door shows it. Its Schedule A is made up: the server writes the
+ *  real one. */
 const grant = (
   acts: { buy: GrantSpend; pay: GrantSpend; engageContractor: GrantSpend },
   endsOn: string | null = null,
-) => ({ choices: { acts, endsOn } });
+) => ({
+  number: 1,
+  version: 1,
+  digest: `0x${"9a".repeat(32)}` as Hex,
+  wording: "wording-for-tests",
+  scheduleA: "Grant 1, version 1. A made-up Schedule A for this test.",
+  choices: { acts, endsOn },
+});
 
 describe("potCeilingCapFromGrant: the most the ceiling field takes", () => {
   test("potCeilingCapFromGrant: null is none; buy 100 and pay 250 allowed, contractor not, is capped 350 with its end day; none allowed is no_spending", () => {

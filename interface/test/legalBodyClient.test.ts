@@ -10,15 +10,40 @@
  * public origin to a host that differs from `API_URL`, drops the module cache and imports fresh
  * copies of what it calls, `ApiError` included, so `instanceof` compares a class with itself.
  * Every stub, of the environment and of `fetch`, is removed after its test.
+ *
+ * The hooks over the grant's doors and the Guardian's email address are rendered once on the
+ * server, under a signed-in session and a fresh query client: their keys and options are read from
+ * the client's cache, and a mutation is called through the object the hook returned.
  */
+import { createElement } from "react";
+import { renderToString } from "react-dom/server";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, test, vi } from "vitest";
+
+// The hooks read the session's token; a signed-in session, for the hooks' tests at the end.
+vi.mock("@/components/onboarding/AuthProvider", () => ({
+  useAuth: () => ({ session: { token: "t", address: "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266", expiresAt: 0 } }),
+}));
+
 import { apiKeys } from "@/lib/api/keys";
+import {
+  useCreateLegalBodyOrderMutation,
+  useGrantFormQuery,
+  useGrantPreviewMutation,
+  useGrantSafetyQuery,
+  useGuardianEmailQuery,
+  useRecordGuardianEmailMutation,
+} from "@/lib/api/legalBodyHooks";
 import type { PublicRead } from "@/lib/api/legalBodyClient";
 import type {
   Address,
   AdoptionMessageResult,
   BindingView,
   DeclaredResidenceAnswer,
+  GrantFormTaken,
+  GrantSafetyView,
+  GrantView,
+  GuardianEmailView,
   GuardianResidenceView,
   Hex,
   LegalBodyAgreement,
@@ -29,6 +54,7 @@ import type {
   LinkTypedDataWire,
   OrderGrantView,
   OrderPotView,
+  RecordedGuardianEmail,
   StatementMessageAnswer,
   TransparencyView,
 } from "@/lib/api/types";
@@ -213,8 +239,14 @@ const POT_NOTE = {
   agentWallet: POT_VIEW.birth.agentWallet,
   declarationVersion: "pot-declaration-1",
 };
+/** The order's grant, as its door answers. The Schedule A is made up: the call passes it through. */
 const GRANT: OrderGrantView = {
   grant: {
+    number: 1,
+    version: 1,
+    digest: `0x${"9a".repeat(32)}`,
+    wording: "wording-for-tests",
+    scheduleA: "Grant 1, version 1. A made-up Schedule A for this test.",
     choices: {
       acts: {
         buy: { allowed: true, perAct: 50, per30Days: 200, above: "not_allowed" },
@@ -257,13 +289,55 @@ const ADOPTION_MESSAGE = {
   issuedAt: "1796000000",
 } as unknown as AdoptionMessageResult;
 
+/** The grant's doors, as they answer. Every id, text and amount here is made up for these tests:
+ *  the calls pass them through untouched. */
+const GRANT_FORM: GrantFormTaken = {
+  takesGrant: true,
+  text: { id: "agreement-for-tests", version: "test-1", status: "draft" },
+  schema: "grant-schema-for-tests/1",
+  amountMax: 1_000,
+  heavyActModes: { employ: ["not_allowed", "guardian_signature"] },
+  notice: null,
+};
+const GRANT_INPUT = {
+  acts: { buy: { allowed: true, perAct: 10, per30Days: 20, above: "not_allowed" } },
+  endsOn: null,
+};
+const GRANT_VIEW: GrantView = {
+  number: 1,
+  version: 1,
+  digest: `0x${"ef".repeat(32)}`,
+  wording: "schedule-a-for-tests",
+  choices: GRANT_INPUT,
+  scheduleA: "Schedule A, made up for this test.",
+};
+const GRANT_SAFETY: GrantSafetyView = {
+  needed: true,
+  presence: { required: false, enrolled: false, status: "none", passedAt: null, validUntil: null },
+  notice: { required: true, address: "recorded", status: "queued", sentAt: null, delivery: null },
+  ready: false,
+};
+/** An address on a domain reserved for tests. */
+const GUARDIAN_EMAIL = "guardian@example.test";
+const EMAIL_VIEW: GuardianEmailView = {
+  email: null,
+  recordedAt: null,
+  alsoNotifiedUntil: null,
+  proposed: GUARDIAN_EMAIL,
+};
+const RECORDED_EMAIL: RecordedGuardianEmail = {
+  email: GUARDIAN_EMAIL,
+  recordedAt: 1_796_000_000,
+  alsoNotifiedUntil: null,
+};
+
 type Calls = Awaited<ReturnType<typeof load>>["calls"];
 
 /** One row per authenticated door: what is called, what must leave, and what comes back. */
 type DoorCase = {
   name: string;
   call: (c: Calls) => Promise<unknown>;
-  method: "GET" | "POST";
+  method: "GET" | "POST" | "PUT";
   path: string;
   /** The JSON body sent, or `undefined` for a door that reads none. */
   body: unknown;
@@ -518,6 +592,60 @@ const DOORS: DoorCase[] = [
     answer: () => json(200, GRANT),
     result: GRANT,
   },
+  {
+    name: "getGrantForm",
+    call: (c) => c.getGrantForm(TOKEN),
+    method: "GET",
+    path: "/legal-body-orders/grant-form",
+    body: undefined,
+    answer: () => json(200, GRANT_FORM),
+    result: GRANT_FORM,
+  },
+  {
+    name: "previewGrant: the grant under its key",
+    call: (c) => c.previewGrant(TOKEN, GRANT_INPUT),
+    method: "POST",
+    path: "/legal-body-orders/grant-preview",
+    body: { grant: GRANT_INPUT },
+    answer: () => json(200, { grant: GRANT_VIEW }),
+    result: { grant: GRANT_VIEW },
+  },
+  {
+    name: "createLegalBodyOrder with a grant: the company and the grant",
+    call: (c) => c.createLegalBodyOrder(TOKEN, "co_a", GRANT_INPUT),
+    method: "POST",
+    path: "/legal-body-orders",
+    body: { companyId: "co_a", grant: GRANT_INPUT },
+    answer: () => json(201, view()),
+    result: view(),
+  },
+  {
+    name: "getGrantSafety",
+    call: (c) => c.getGrantSafety(TOKEN, "ord_1"),
+    method: "GET",
+    path: "/legal-body-orders/ord_1/grant-safety",
+    body: undefined,
+    answer: () => json(200, GRANT_SAFETY),
+    result: GRANT_SAFETY,
+  },
+  {
+    name: "getGuardianEmail: the order's id in the query",
+    call: (c) => c.getGuardianEmail(TOKEN, "lb_1"),
+    method: "GET",
+    path: "/guardian-email?orderId=lb_1",
+    body: undefined,
+    answer: () => json(200, EMAIL_VIEW),
+    result: EMAIL_VIEW,
+  },
+  {
+    name: "recordGuardianEmail: the address and nothing else",
+    call: (c) => c.recordGuardianEmail(TOKEN, GUARDIAN_EMAIL),
+    method: "PUT",
+    path: "/guardian-email",
+    body: { email: GUARDIAN_EMAIL },
+    answer: () => json(200, RECORDED_EMAIL),
+    result: RECORDED_EMAIL,
+  },
 ];
 
 describe("the authenticated doors go through API_URL with the bearer token", () => {
@@ -549,6 +677,32 @@ describe("the authenticated doors go through API_URL with the bearer token", () 
     const seen = stubFetch(() => json(200, view()));
     await calls.getLegalBodyOrder(TOKEN, "ord/1?x");
     expect(seen[0]!.url).toBe(`${API_URL}/legal-body-orders/ord%2F1%3Fx`);
+  });
+
+  test("the email read's order id is encoded into its query", async () => {
+    const { API_URL, calls } = await load();
+    const seen = stubFetch(() => json(200, EMAIL_VIEW));
+    await calls.getGuardianEmail(TOKEN, "lb/1?x&y=z");
+    expect(seen[0]!.url).toBe(`${API_URL}/guardian-email?orderId=lb%2F1%3Fx%26y%3Dz`);
+  });
+
+  test("an order without a grant sends no grant key: a deployment whose agreement takes none refuses it", async () => {
+    const { calls } = await load();
+    const seen = stubFetch(() => json(201, view()));
+    await calls.createLegalBodyOrder(TOKEN, "co_a");
+    await calls.createLegalBodyOrder(TOKEN, "co_a", undefined);
+    // The text as sent, not its parse: a key is there or not.
+    expect(seen.map((s) => s.init.body)).toEqual([
+      JSON.stringify({ companyId: "co_a" }),
+      JSON.stringify({ companyId: "co_a" }),
+    ]);
+  });
+
+  test("the address is sent as exactly { email }", async () => {
+    const { calls } = await load();
+    const seen = stubFetch(() => json(200, RECORDED_EMAIL));
+    await calls.recordGuardianEmail(TOKEN, GUARDIAN_EMAIL);
+    expect(seen[0]!.init.body).toBe(JSON.stringify({ email: GUARDIAN_EMAIL }));
   });
 
   test("a refusal in the house envelope is an ApiError with its code", async () => {
@@ -764,6 +918,9 @@ describe("the query keys", () => {
       (t: string) => apiKeys.legalBodyOrderPot(t, "ord_1"),
       (t: string) => apiKeys.legalBodyOrderGrant(t, "ord_1"),
       (t: string) => apiKeys.guardianResidence(t),
+      (t: string) => apiKeys.grantForm(t),
+      (t: string) => apiKeys.grantSafety(t, "ord_1"),
+      (t: string) => apiKeys.guardianEmail(t, "ord_1"),
     ];
     for (const key of keys) {
       expect(key("token-a")).toContain("token-a");
@@ -782,9 +939,124 @@ describe("the query keys", () => {
       apiKeys.legalBodyOrderPot(TOKEN, "ord_1"),
       apiKeys.legalBodyOrderGrant(TOKEN, "ord_1"),
       apiKeys.guardianResidence(TOKEN),
+      apiKeys.grantForm(TOKEN),
+      apiKeys.grantSafety(TOKEN, "ord_1"),
+      apiKeys.guardianEmail(TOKEN, "ord_1"),
       apiKeys.legalBodyByAgent(AGENT),
       apiKeys.transparency(),
     ].map((k) => k[1]);
     expect(new Set(all).size).toBe(all.length);
+  });
+
+  test("the email read's key names the order, whose company the offered address comes from", () => {
+    expect(apiKeys.guardianEmail(TOKEN, "lb_1")).toEqual(["api", "guardianEmail", TOKEN, "lb_1"]);
+    expect(apiKeys.guardianEmail(TOKEN, "lb_1")).not.toEqual(apiKeys.guardianEmail(TOKEN, "lb_2"));
+  });
+});
+
+/** The session's token in the stand-in for the sign-in above. */
+const SESSION = "t";
+
+/** Renders `use` once on the server under a fresh query client: the client, and what the hook
+ *  returned. */
+function renderHookOnce<T>(use: () => T): { client: QueryClient; result: T } {
+  const client = new QueryClient();
+  let result: T | undefined;
+  function Probe() {
+    result = use();
+    return null;
+  }
+  renderToString(createElement(QueryClientProvider, { client }, createElement(Probe)));
+  return { client, result: result as T };
+}
+
+describe("the hooks over the grant's doors and the Guardian's email address", () => {
+  test("the form is read once a visit: never retried, never stale, never read again on focus", () => {
+    const { client } = renderHookOnce(() => useGrantFormQuery());
+    const query = client.getQueryCache().find({ queryKey: apiKeys.grantForm(SESSION) });
+    expect(query?.options).toMatchObject({
+      enabled: true,
+      retry: false,
+      staleTime: Number.POSITIVE_INFINITY,
+      refetchOnWindowFocus: false,
+    });
+  });
+
+  test("the steps are read under the order's id: never retried, read again on focus, on no timer without a wait", () => {
+    const { client } = renderHookOnce(() =>
+      useGrantSafetyQuery("lb_1", { enabled: true, pollUntilMs: null }),
+    );
+    const query = client.getQueryCache().find({ queryKey: apiKeys.grantSafety(SESSION, "lb_1") });
+    expect(query?.options).toMatchObject({
+      enabled: true,
+      retry: false,
+      refetchOnWindowFocus: true,
+    });
+    // The timer is the wait's (`noticePollInterval`, tested with the polling rules): none here.
+    // The query keeps its observer's options, though its own type names only the query's.
+    const interval = (query?.options as unknown as { refetchInterval?: unknown } | undefined)
+      ?.refetchInterval;
+    expect(typeof interval).toBe("function");
+    if (query === undefined || typeof interval !== "function") return;
+    expect((interval as (q: typeof query) => number | false | undefined)(query)).toBe(false);
+  });
+
+  test("the steps are not read while the screen says not to", () => {
+    const { client } = renderHookOnce(() =>
+      useGrantSafetyQuery("lb_1", { enabled: false, pollUntilMs: null }),
+    );
+    const query = client.getQueryCache().find({ queryKey: apiKeys.grantSafety(SESSION, "lb_1") });
+    expect(query?.options).toMatchObject({ enabled: false });
+  });
+
+  test("the email read is kept under the order's id, and never retried", () => {
+    const { client } = renderHookOnce(() => useGuardianEmailQuery("lb_1", true));
+    const query = client
+      .getQueryCache()
+      .find({ queryKey: ["api", "guardianEmail", SESSION, "lb_1"], exact: true });
+    expect(query?.options).toMatchObject({ enabled: true, retry: false });
+  });
+
+  test("recording the address reads again every order's email read of this session and this order's steps, taken or refused", async () => {
+    const answers = [
+      () => json(200, RECORDED_EMAIL),
+      () => json(400, { error: { code: "guardian_email_not_valid", message: "Not an address." } }),
+    ];
+    for (const answer of answers) {
+      stubFetch(answer);
+      const { client, result } = renderHookOnce(() => useRecordGuardianEmailMutation("lb_1"));
+      const kept = [
+        apiKeys.guardianEmail(SESSION, "lb_1"),
+        apiKeys.guardianEmail(SESSION, "lb_2"),
+        apiKeys.grantSafety(SESSION, "lb_1"),
+        apiKeys.grantSafety(SESSION, "lb_2"),
+        apiKeys.guardianEmail("another-session", "lb_1"),
+      ];
+      for (const key of kept) client.setQueryData(key, {});
+      await result.mutateAsync(GUARDIAN_EMAIL).catch(() => undefined);
+      const invalidated = kept.map(
+        (key) => client.getQueryCache().find({ queryKey: key })?.state.isInvalidated,
+      );
+      expect(invalidated).toEqual([true, true, true, false, false]);
+    }
+  });
+
+  test("an order is placed with the company alone, or with its grant", async () => {
+    const seen = stubFetch(() => json(201, view()));
+    const { result } = renderHookOnce(() => useCreateLegalBodyOrderMutation());
+    await result.mutateAsync({ companyId: "co_a" });
+    await result.mutateAsync({ companyId: "co_a", grant: GRANT_INPUT });
+    expect(seen.map((s) => s.init.body)).toEqual([
+      JSON.stringify({ companyId: "co_a" }),
+      JSON.stringify({ companyId: "co_a", grant: GRANT_INPUT }),
+    ]);
+  });
+
+  test("a preview writes nothing, so nothing is read again", async () => {
+    stubFetch(() => json(200, { grant: GRANT_VIEW }));
+    const { client, result } = renderHookOnce(() => useGrantPreviewMutation());
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    await expect(result.mutateAsync(GRANT_INPUT)).resolves.toEqual({ grant: GRANT_VIEW });
+    expect(invalidate).not.toHaveBeenCalled();
   });
 });

@@ -26,6 +26,7 @@ import { isFormedCompany } from "@/lib/legalBody/flow";
 import { FormCompanyStep } from "./FormCompanyStep";
 import {
   abandonRefusalSentence,
+  adoptionRuleOf,
   companyScreen,
   declarationInput,
   declinedSentence,
@@ -33,6 +34,8 @@ import {
   hasProblems,
   isAlreadyDeclared,
   ownCompanyWithNumber,
+  signLabelOf,
+  signsOnThisClick,
   statementOnScreen,
   statementSubmitOutcome,
   statementWalletSentence,
@@ -66,8 +69,10 @@ const EMPTY_FORM: DeclarationForm = {
  * What the step shows is `companyScreen`'s answer for the derivation's state. Every request is a
  * click's: the form, then the statement, then the gate (the wallet opens only for a statement the
  * gate accepted, and the page shows its sentence meanwhile), then the company, then the memory,
- * and the derivation moves on once the check reads `verified`. The form lives in this component's
- * state, never in a store.
+ * and the derivation moves on once the check reads `verified`. Where the agreement served sets a
+ * rule on its adoption, the click that shows the statement shows that rule above it, as served,
+ * and opens no wallet: the next click signs the statement shown. The form lives in this
+ * component's state, never in a store.
  */
 export function CompanyStep({ kit }: { kit: LegalBodyStepKit }) {
   if (kit.door === "form" || isFormedCompany(kit.company)) return <FormCompanyStep kit={kit} />;
@@ -226,6 +231,9 @@ function Declaration({
 
     // The sentence the wallet is about to show, on the page as well.
     setOnScreen(served);
+    // Under a rule of the adoption, the statement and the rule are read before the wallet opens:
+    // it opens on the Guardian's next click, for the statement then on screen.
+    if (!signsOnThisClick(adoptionRuleOf(served), shown !== null)) return;
     const signed = await signThroughGate(gate, (typedData) => signTypedDataAsync(typedData));
     if (signed.kind === "declined") {
       setSaid({ tone: "warn", text: declinedSentence(walletChainId, config) });
@@ -320,6 +328,7 @@ function Declaration({
   );
 
   const shown = onScreen ? statementOnScreen(onScreen) : null;
+  const rule = onScreen ? adoptionRuleOf(onScreen) : null;
 
   return (
     <>
@@ -367,6 +376,60 @@ function Declaration({
         )}
       </Card>
 
+      <StatementToSign
+        shown={shown}
+        rule={rule}
+        signLabel={signLabelOf(rule)}
+        said={said}
+        onContinueWith={
+          continueWith === null
+            ? null
+            : () => kit.remember({ companyId: continueWith, orderId: null })
+        }
+        busy={busy}
+        signDisabled={writtenName && !recordName}
+        onSign={() => void onSign()}
+      />
+    </>
+  );
+}
+
+/**
+ * The statement on screen, then what was said, then the step's buttons. Where the agreement served
+ * sets a rule on its adoption, that rule stands above the statement, as served, under its heading.
+ * Pure: the statement on screen is state a click sets, which a render test cannot reach, so the
+ * step renders the statement through this card and the test renders the card. Exported for its
+ * render test only.
+ */
+export function StatementToSign({
+  shown,
+  rule,
+  signLabel,
+  said,
+  onContinueWith,
+  busy,
+  signDisabled,
+  onSign,
+}: {
+  /** `statementOnScreen` of the statement on screen; null while none is. */
+  shown: ReturnType<typeof statementOnScreen> | null;
+  /** `adoptionRuleOf` the same statement; null where none is served. */
+  rule: string | null;
+  signLabel: string;
+  said: Said | null;
+  /** Continue with the tenant's own company that already declared the number; null: no offer. */
+  onContinueWith: (() => void) | null;
+  busy: boolean;
+  signDisabled: boolean;
+  onSign: () => void;
+}) {
+  return (
+    <>
+      {shown && rule !== null && (
+        <Callout tone="info" title={C.adoptionRuleHeading} className="mt-6">
+          {rule}
+        </Callout>
+      )}
       {shown && (
         <Card className="mt-6 p-6">
           <div className="flex flex-wrap items-center gap-3">
@@ -383,24 +446,20 @@ function Declaration({
           {said.text}
         </Callout>
       )}
-      {continueWith && (
+      {onContinueWith && (
         <Callout tone="info" className="mt-6">
           {C.alreadyYours}
         </Callout>
       )}
 
       <StepNav>
-        {continueWith && (
-          <Button
-            variant="ghost"
-            onClick={() => kit.remember({ companyId: continueWith, orderId: null })}
-            disabled={busy}
-          >
+        {onContinueWith && (
+          <Button variant="ghost" onClick={onContinueWith} disabled={busy}>
             {C.continueWith}
           </Button>
         )}
-        <Button onClick={() => void onSign()} loading={busy} disabled={writtenName && !recordName}>
-          {C.sign}
+        <Button onClick={onSign} loading={busy} disabled={signDisabled}>
+          {signLabel}
         </Button>
       </StepNav>
     </>
