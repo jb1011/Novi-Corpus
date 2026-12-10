@@ -88,7 +88,7 @@ export function retryRead(failureCount: number, error: unknown): boolean {
   return !(error instanceof ApiError && error.status >= 400 && error.status < 500);
 }
 
-/* ── The wait for the Guardian's notice by email ─────────────────────────────────────────────── */
+/* ── The wait for the notice of the grant by email ───────────────────────────────────────────── */
 
 /** The notice is sent by a job that runs every 30 seconds: read every 5, for 3 minutes. */
 export const NOTICE_POLL_MS = 5_000;

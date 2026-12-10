@@ -539,7 +539,7 @@ export const LEGAL_BODY_COPY = {
     email: {
       heading: "The notice by email",
       intro:
-        "The notice above is also sent to you by email before you sign. Later notices about this grant go to the same address.",
+        "Before you sign, a notice about this grant is sent to you by email. Later notices about this grant go to the same address.",
       fieldLabel: "Email address for your notices",
       record: "Record this address",
       /** The address the server proposes: shown beside its own button, never put in the field. */

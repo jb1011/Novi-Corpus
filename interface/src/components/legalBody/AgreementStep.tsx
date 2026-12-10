@@ -107,12 +107,12 @@ const NO_REFUSED: readonly string[] = [];
  * an order is adopted, the Guardian may abandon it to choose the grant again, in two clicks. Each
  * side of the order renders the step's header, since only it knows what it has read.
  *
- * For such an order, where the server's steps ask for it, the Guardian's notice is also sent by
- * email before the signature (`NoticeEmailCard`): an address recorded by a click, the notice asked
- * for by a click, and a wait the click starts, read on a timer by the steps' query (never a write).
- * The signature is offered once the notice was sent. A notice that changed under the Guardian is
- * read again: the agreement is read again, and the checked agreement is keyed by the notice's
- * version, so its ticks and its Continue are asked again, without an effect.
+ * For such an order, where the server's steps ask for it, the notice of the grant is sent by email
+ * before the signature (`NoticeEmailCard`): an address recorded by a click, the notice asked for
+ * by a click, and a wait the click starts, read on a timer by the steps' query (never a write).
+ * The signature is offered once that notice was sent. A Guardian's notice that changed under the
+ * Guardian is read again: the agreement is read again, and the checked agreement is keyed by that
+ * notice's version, so its ticks and its Continue are asked again, without an effect.
  */
 export function AgreementStep({
   kit,
