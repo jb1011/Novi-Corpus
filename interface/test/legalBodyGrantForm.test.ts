@@ -223,11 +223,23 @@ describe("the names of the lines, where the server serves them", () => {
     ["a counterparty missing", without("counterparties", "active_legal_body")],
     ["a line named by the empty text", withName("lines", "acts.buy", "")],
     ["a line named by white space alone", withName("lines", "acts.buy", " \n ")],
+    ["a line named by spaces", withName("lines", "acts.pay", "   ")],
+    [
+      "a line named by zero-width characters",
+      withName("lines", "heavyActs.borrow", "\u200B\u200C\u200D\u2060\uFEFF"),
+    ],
     ["a line named by a number", withName("lines", "acts.buy", 7)],
     ["a setting named by null", withName("settings", "guardian_signature", null)],
     ["a counterparty named by the empty text", withName("counterparties", "anyone", "")],
   ])("words that do not name everything: %s", (_case, words) => {
     expect(readGrantForm({ ...servedForm(), words })).toEqual({ kind: "unreadable", problem: "words" });
+  });
+
+  test("a name with a visible character beside zero-width ones is read as served", () => {
+    const name = "\u200BMade-up name of heavyActs.borrow\u2060";
+    expect(lineName(formOf(withName("lines", "heavyActs.borrow", name)), "heavyActs.borrow")).toBe(
+      name,
+    );
   });
 
   test("a line's name: its path where no words are served", () => {

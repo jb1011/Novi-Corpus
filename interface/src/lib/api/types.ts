@@ -1,5 +1,7 @@
 // A type only: the pot's reading rules keep the one definition of a grant's spending kind.
 import type { GrantSpend } from "@/lib/legalBody/safePotRules";
+// A type only: the grant form's rules keep the one definition of the names its lines are read by.
+import type { GrantFormWords } from "@/lib/legalBody/grantForm";
 
 /**
  * The formation lifecycle, as the backend derives it — ONE definition for this package.
@@ -2101,6 +2103,9 @@ export type GrantFormTaken = {
   amountMax: number;
   heavyActModes: Record<string, readonly string[]>;
   notice: string | null;
+  /** The names of the lines, settings and counterparties. A server that serves none leaves the
+   *  key out, and the form names each by its path or its value. */
+  words?: GrantFormWords | null;
 };
 export const GRANT_FORM_KEYS = [
   "takesGrant",
@@ -2109,6 +2114,7 @@ export const GRANT_FORM_KEYS = [
   "amountMax",
   "heavyActModes",
   "notice",
+  "words",
 ] as const satisfies readonly (keyof GrantFormTaken)[];
 
 /** A grant as a door shows it: the preview's and the order's. `scheduleA` is shown word for word. */
