@@ -37,6 +37,7 @@ import { ADOPTION_FIELDS, CHARTER_ADOPTION_FIELDS } from "../../src/legalBody/ad
 import type { VerificationState } from "../../src/legalBody/attestation";
 import type { BindingView } from "../../src/legalBody/binding";
 import type { FilingStatus } from "../../src/legalBody/filings";
+import { grantFormWords } from "../../src/legalBody/grant";
 import type { GrantFormView, GrantView, OrderGrantView } from "../../src/legalBody/grantDoors";
 import type {
   GrantNoticeGrant,
@@ -393,6 +394,7 @@ const GRANT_FORM_KEYS: Record<keyof Extract<GrantFormView, { takesGrant: true }>
   amountMax: true,
   heavyActModes: true,
   notice: true,
+  words: true,
 };
 
 /** A grant as a door shows it: the preview's, and the order's. */
@@ -687,4 +689,56 @@ describe("the grant form's fixed rules are this backend's words, at their fields
       expect(e.details).toEqual([{ field, problem: words }]);
     },
   );
+});
+
+// ---------------------------------------------------------------------------------------------
+// The keys of the grant form's words, against the lines, settings and counterparties the website
+// reads them by.
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The website names a line of the grant form by the words this backend serves for its path, a
+ * setting by those served for its mode and a counterparty by those served for its value; served
+ * words that do not name each of them do not read, and the form shows the paths. Each list the
+ * website reads them by is read from `grantForm.ts` as text and compared with the keys of
+ * `grantFormWords()`: a key renamed on either side fails here, rather than leaving the form on its
+ * paths with nothing said.
+ */
+describe("the grant form's words are keyed as the website reads them (interface/src/lib/legalBody/grantForm.ts)", () => {
+  /** The `key: "name"` entries of the website's `ACT_LINES`, in their order. */
+  function websiteActKeys(): string[] {
+    const body = interfaceListBody("ACT_LINES", INTERFACE_GRANT_FORM);
+    const keys = [...body.matchAll(/\bkey:\s*"([A-Za-z0-9_]+)"/g)].map((m) => m[1] ?? "");
+    const entries = body.match(/\{/g)?.length ?? 0;
+    expect(entries, 'ACT_LINES must hold its lines as `{ key: "name", ... }`').toBeGreaterThan(0);
+    expect(keys, 'each line of ACT_LINES must name its key as `key: "name"`').toHaveLength(entries);
+    return keys;
+  }
+
+  /** The quoted words of a list of the website's grant form, failing when it holds none. */
+  function websiteList(name: string): string[] {
+    const words = interfaceList(name, INTERFACE_GRANT_FORM);
+    expect(words.length, `${name} must hold its words as quoted names`).toBeGreaterThan(0);
+    return words;
+  }
+
+  test("the lines: the seven of ACT_LINES under acts, and the four of HEAVY_ACTS under heavyActs", () => {
+    const paths = [
+      ...websiteActKeys().map((key) => `acts.${key}`),
+      ...websiteList("HEAVY_ACTS").map((act) => `heavyActs.${act}`),
+    ];
+    expect(sorted(paths)).toEqual(sorted(Object.keys(grantFormWords().lines)));
+  });
+
+  test("the settings: HEAVY_MODES", () => {
+    expect(sorted(websiteList("HEAVY_MODES"))).toEqual(
+      sorted(Object.keys(grantFormWords().settings)),
+    );
+  });
+
+  test("the counterparties: COUNTERPARTY_VALUES", () => {
+    expect(sorted(websiteList("COUNTERPARTY_VALUES"))).toEqual(
+      sorted(Object.keys(grantFormWords().counterparties)),
+    );
+  });
 });

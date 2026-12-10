@@ -115,8 +115,13 @@ const LINE_PATHS: readonly string[] = [
   ...HEAVY_ACTS.map((act) => `heavyActs.${act}`),
 ];
 
-/** A name as served: a text that holds more than white space. */
-const isName = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
+/** The zero-width characters: U+200B to U+200D, U+2060 and U+FEFF. */
+const ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF]/g;
+
+/** A name as served: a text that holds more than white space and zero-width characters, so a
+ *  name holds something the Guardian can read. */
+const isName = (v: unknown): v is string =>
+  typeof v === "string" && v.replace(ZERO_WIDTH, "").trim() !== "";
 
 /** The name of each of `keys` in `served`, or null where `served` is not an object or one of them
  *  is not a name. Other keys are not read. */
