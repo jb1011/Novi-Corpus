@@ -419,3 +419,71 @@ describe("the one link past the gate", () => {
       expect(escapeToFullProduct({ cards: withFull, gate: "flow", signIn })).toBe(false);
   });
 });
+
+describe("the review line, above every screen of the start once signed in", () => {
+  const R = LEGAL_BODY_COPY.review;
+  const UNDER_REVIEW = { state: "under_review" } as const;
+  const NOBODY: WorldIdMe = { verified: false, required: true, realHuman: false };
+
+  /** The sentence is on the page and comes before the given text. */
+  function above(html: string, sentence: string, text: string) {
+    expect(html).toContain(sentence);
+    expect(html).toContain(text);
+    expect(html.indexOf(sentence)).toBeLessThan(html.indexOf(text));
+  }
+
+  /** No review line of any kind on the page. */
+  function noLine(html: string) {
+    expect(html).not.toContain(R.under_review);
+    expect(html).not.toContain(R.not_served);
+    expect(html).not.toContain('role="status"');
+  }
+
+  test("an account under review with no World ID on record: the line above the human step", () => {
+    given({ me: { ...NOBODY, review: UNDER_REVIEW } });
+    const html = render(StartDestination);
+    above(html, R.under_review, H.titleAsk);
+    expect(html).not.toContain(START_COPY.title);
+  });
+
+  test("an account under review with its World ID on record: the line above the choice of paths", () => {
+    given({ me: { ...ACCEPTED, review: UNDER_REVIEW } });
+    const html = render(StartDestination);
+    above(html, R.under_review, START_COPY.title);
+  });
+
+  test("an account under review on the sign-in step, and where the companies cannot be read: the line above each", () => {
+    given({ me: { ...ACCEPTED, review: UNDER_REVIEW }, code: { status: "pending", data: undefined } });
+    above(render(StartDestination), R.under_review, S.checking);
+    given({
+      me: { ...ACCEPTED, review: UNDER_REVIEW },
+      companies: undefined,
+      companiesError: new ApiError(500, { code: "internal", message: "boom" }),
+    });
+    above(render(StartDestination), R.under_review, START_COPY.companiesUnreadable);
+  });
+
+  test("an account not under review: no line, on the human step or the choice", () => {
+    for (const me of [
+      { ...ACCEPTED, review: { state: "none" as const } },
+      { ...NOBODY, review: { state: "none" as const } },
+    ]) {
+      given({ me });
+      noLine(render(StartDestination));
+    }
+  });
+
+  test("a /me with no review block: no line", () => {
+    for (const me of [ACCEPTED, NOBODY]) {
+      given({ me });
+      noLine(render(StartDestination));
+    }
+  });
+
+  test("signed out: no line, the review state needs a session", () => {
+    given({ session: null, me: { ...ACCEPTED, review: UNDER_REVIEW } });
+    const html = render(StartDestination);
+    expect(html).toContain(S.title);
+    noLine(html);
+  });
+});

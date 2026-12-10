@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useBytecode } from "wagmi";
 import { Blank, FlowBackground, FlowHeader } from "@/components/legalBody/FlowFrame";
 import { HumanStep } from "@/components/legalBody/HumanStep";
+import { ReviewBanner } from "@/components/legalBody/ReviewBanner";
 import { SignInStep } from "@/components/legalBody/SignInStep";
 import { AuthProvider, useAuth } from "@/components/onboarding/AuthProvider";
 import { StepNav } from "@/components/onboarding/OnboardingFlow";
@@ -18,6 +19,7 @@ import {
   anySignInRequired,
   identityBlocksGate,
   legalBodyGate,
+  reviewBannerLines,
   signInStepState,
   type CodeRead,
   type GateView,
@@ -53,6 +55,10 @@ import { PathChoice } from "./PathChoice";
  * memory (`newCompanyHandover`, which knows the companies there are at the click) and opens
  * `/legal-body`; the full product opens the wizard. `?path=` only picks which card opens
  * selected, among the cards there are. Nothing here writes to the server.
+ *
+ * Once signed in, an account under review sees one line above every screen here, as above the
+ * flow and the agent pages (`reviewBannerLines`, from the same read of `/me`). Signed out, there is
+ * no line: the review state needs a session.
  */
 
 const NO_CODE: CodeRead = { status: "pending", data: undefined };
@@ -201,6 +207,9 @@ function StartSession({
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, [gate]);
 
+  // The account's review line, above whichever screen this returns, from the same read of `/me`.
+  const reviewLine = <ReviewBanner lines={reviewBannerLines(me?.review)} />;
+
   const companies = companiesQuery.data?.companies;
 
   /** Continue: `startContinue` decides. A legal-body path is handed over through the memory, with
@@ -223,6 +232,7 @@ function StartSession({
   if (gate === "signin")
     return (
       <>
+        {reviewLine}
         <SignInStep
           code={codeRead}
           expired={expired}
@@ -236,6 +246,7 @@ function StartSession({
   if (gate === "human")
     return (
       <>
+        {reviewLine}
         <HumanStep
           onEngage={() => setView("human")}
           onContinue={() => setView(null)}
@@ -249,6 +260,7 @@ function StartSession({
   if (!companies && companiesQuery.error)
     return (
       <div>
+        {reviewLine}
         <Callout tone="warn">{START_COPY.companiesUnreadable}</Callout>
         <StepNav>
           <Button onClick={() => void companiesQuery.refetch()}>{START_COPY.retry}</Button>
@@ -256,13 +268,16 @@ function StartSession({
       </div>
     );
   return (
-    <PathChoice
-      cards={cards}
-      initial={preselectedPath(cards, wanted)}
-      facts={pathFacts(config)}
-      busy={!companies}
-      onContinue={choose}
-    />
+    <>
+      {reviewLine}
+      <PathChoice
+        cards={cards}
+        initial={preselectedPath(cards, wanted)}
+        facts={pathFacts(config)}
+        busy={!companies}
+        onContinue={choose}
+      />
+    </>
   );
 }
 
