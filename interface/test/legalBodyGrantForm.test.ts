@@ -21,6 +21,7 @@ import {
   grantFromState,
   grantKey,
   grantOnRecord,
+  grantOnRecordShown,
   lineName,
   orderCanBePlaced,
   problemsAt,
@@ -545,6 +546,19 @@ describe("the grant on record, for the done page", () => {
       });
     for (const v of [null, "text", 7, [], {}, { revokedAt: null, ended: false }])
       expect(grantOnRecord(broken(v)), JSON.stringify(v)).toEqual({ kind: "none" });
+  });
+
+  test("shown on the done page only with no notice beside the body, the pot's own rule", () => {
+    expect(grantOnRecordShown(undefined)).toBe(true);
+    // Every notice that reaches the done page: the order or its company no longer stands.
+    for (const notice of [
+      { kind: "order_revoked" },
+      { kind: "company_revoked" },
+      { kind: "winding_down" },
+      { kind: "dissolved" },
+      { kind: "broken_reason_unknown" },
+    ] as const)
+      expect(grantOnRecordShown(notice), notice.kind).toBe(false);
   });
 
   test("a revocation or an end that does not read is none, never a grant shown in force", () => {

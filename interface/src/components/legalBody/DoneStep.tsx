@@ -15,6 +15,7 @@ import { formatDate } from "@/lib/format";
 import { doneWalletCard, type DoneWalletCard } from "@/lib/legalBody/agentWalletStep";
 import { LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
 import { isFormedCompany, sameAddress } from "@/lib/legalBody/flow";
+import { grantOnRecordShown } from "@/lib/legalBody/grantForm";
 import { noticeSentence } from "@/lib/legalBody/notice";
 import { potAddresses } from "@/lib/legalBody/safePot";
 import { potCeilingCapFromGrant, potGrantHold, potReading } from "@/lib/legalBody/safePotRules";
@@ -70,6 +71,7 @@ const CARD_LINES: Record<DoneWalletCard, string> = {
  *
  * Under it, the grant on record where the order's agreement takes one (`GrantOnRecordCard`): its
  * Schedule A, as served. An order whose agreement takes none answers no grant, and nothing shows.
+ * Beside a notice the card is not rendered, and the grant is not read (`grantOnRecordShown`).
  *
  * Under it, the company's pot (`DonePot`): its card where `/config.legalBodies.pot` is true, and
  * wherever the server says a pot is on the record, at least the way to take it off (Ruling R24).
@@ -114,7 +116,9 @@ export function DoneStep({ kit }: { kit: LegalBodyStepKit }) {
         ) : (
           walletCard && <WalletCard card={walletCard} onOpen={() => setWalletOpen(true)} />
         ))}
-      {order !== null && <GrantOnRecordCard orderId={order.id} />}
+      {order !== null && grantOnRecordShown(kit.derivation.notice) && (
+        <GrantOnRecordCard orderId={order.id} />
+      )}
       {order !== null && (
         <DonePot
           kit={kit}

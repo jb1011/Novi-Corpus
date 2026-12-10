@@ -19,6 +19,7 @@
  * serves.
  */
 import type { GrantView, Hex, OrderGrantView } from "@/lib/api/types";
+import type { LegalBodyNotice } from "./flow";
 
 /** The one schema the form draws. */
 export const GRANT_SCHEMA = "novi.legal-body-grant/1";
@@ -427,6 +428,14 @@ export function grantOnRecord(view: OrderGrantView | undefined): GrantOnRecord {
     state: revokedAt !== null ? "revoked" : ended ? "ended" : "in_force",
     revokedAt,
   };
+}
+
+/** Whether the done page shows the grant on record, and so reads it: only with no notice beside
+ *  the body, the pot's own rule (`potReadsAllowed`). A notice on the done page says the order or
+ *  its company no longer stands (revoked, winding down, dissolved, or broken for a reason not
+ *  served), and the card's title speaks in the present. */
+export function grantOnRecordShown(notice: LegalBodyNotice | undefined): boolean {
+  return notice === undefined;
 }
 
 // ---------------------------------------------------------------------------------------------

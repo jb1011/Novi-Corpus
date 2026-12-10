@@ -504,6 +504,26 @@ describe("the done page's pot card", () => {
     nothingSent();
   });
 
+  test("a notice beside the body, the order or its company no longer standing: no grant on record and no read of the grant, whatever the pot's flag; with none, the card", () => {
+    const shown = (m: string) => text(m).includes(LEGAL_BODY_COPY.done.grant.title);
+    for (const kind of ["order_revoked", "company_revoked", "winding_down", "dissolved", "broken_reason_unknown"] as const)
+      for (const pot of [true, false]) {
+        calls.grantQueries = [];
+        const m = done(kit({ pot }, {}, { kind }));
+        expect(shown(m), `${kind}, pot ${String(pot)}`).toBe(false);
+        expect(text(m), kind).not.toContain(GRANT_RECORD.scheduleA);
+        expect(calls.grantQueries.some(Boolean), `${kind}, pot ${String(pot)}`).toBe(false);
+      }
+    for (const pot of [true, false]) {
+      calls.grantQueries = [];
+      const m = done(kit({ pot }));
+      expect(shown(m), `pot ${String(pot)}`).toBe(true);
+      expect(text(m)).toContain(GRANT_RECORD.scheduleA);
+      expect(calls.grantQueries).toContain(true);
+    }
+    nothingSent();
+  });
+
   describe("Rulings R24 and R33: a pot on the record can always be taken off it, and stopped and emptied wherever the full card is not", () => {
     /** The words no exit card ever shows: the setup, the change, money, the restore, the put back. */
     const NEVER = [POT.cardTitle, POT.changeTitle, POT.addMoneyTitle, POT.feeMoneyTitle, POT.backOnTitle, POT.startAgainTitle, POT.newKeyTitle, POT.checking];
