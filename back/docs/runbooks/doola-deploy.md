@@ -481,6 +481,7 @@ flag is deliberately set.
 |---|---|---|
 | `FORMATION_PAYMENT_REQUIRED` | **false** | Whether a company must be paid for before it can be filed. Nothing derives it on — unlike `FORMATION_REQUIRED`, which turns itself on with the provider. |
 | `FORMATION_FEE_USDC` | `399` | The all-in fee in WHOLE dollars. Public: served on `/config` and rendered verbatim. The Wyoming state fee ($100, outside doola's pack) is a BREAKDOWN LINE in copy, never added at checkout. |
+| `BYO_ATTESTATION_FEE_USDC` | none | What a declared company costs, in whole USDC. Required when payment is required and the legal-body feature is on. Public: served on `/config` as `legalBodies.declaredCompanyFeeUsdc`. |
 | `FORMATION_REVENUE_ADDRESS` | — | The Ledger account. Required when payment is required. |
 | `FORMATION_SETTLE_SUBMITTER_KEY` | — | The DEDICATED EOA that submits guardians' authorizations. Required when payment is required. Its own nonce space, its own USDC gas float, no authority anywhere. |
 | `FORMATION_QUOTE_TTL_MS` | `1800000` | How long a QUOTE stands (30 min) — the countdown a guardian is shown, and the deadline the settle door enforces. |
