@@ -425,6 +425,28 @@ describe("humanStepView", () => {
     expect(identityBlocksGate({ required: true, automatic: true, state: "needs_review" })).toBe(true);
     expect(identityBlocksGate({ required: true, automatic: true, state: "verified" })).toBe(false);
   });
+
+  test("an identity record holds Continue only while a door that reads it is still ahead", () => {
+    const accepted: WorldIdGateState = { kind: "accepted", credential: "orb" };
+    // The server reads the record where a company or an order is created, and nowhere after: a
+    // thread that names an order is past those doors, so a record that expired or was revoked
+    // never keeps the Guardian off it.
+    for (const state of ["none", "pending", "failed", "needs_review", "expired", "revoked"] as const) {
+      const record: GuardianIdentityView = { required: true, automatic: true, state };
+      expect(humanStepView(accepted, record, null, true).continue).toBe(false);
+      expect(humanStepView(accepted, record, null, false).continue).toBe(true);
+    }
+    // Left out, the door is ahead: the step holds, as on a page with no thread yet.
+    expect(humanStepView(accepted, { required: true, automatic: true, state: "expired" }).continue).toBe(false);
+    // A verified record, or a deployment that does not require one, never holds it.
+    for (const doorAhead of [true, false]) {
+      expect(humanStepView(accepted, { required: true, automatic: true, state: "verified" }, null, doorAhead).continue).toBe(true);
+      expect(humanStepView(accepted, { required: false, automatic: true, state: "none" }, null, doorAhead).continue).toBe(true);
+    }
+    // Nothing else of the view moves with it.
+    const expired: GuardianIdentityView = { required: true, automatic: true, state: "expired" };
+    expect(humanStepView(accepted, expired, null, false)).toEqual({ ...humanStepView(accepted, expired), continue: true });
+  });
 });
 
 describe("humanErrorSentence", () => {

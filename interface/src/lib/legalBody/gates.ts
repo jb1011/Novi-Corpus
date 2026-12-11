@@ -200,16 +200,23 @@ export type HumanStepView = {
  * ID says so and offers no button at all. An account the access list blocks is offered no
  * verification (the server refuses it, and the line above the flow says why): where it would be
  * asked to verify, the step shows nothing to do. Every other state is as it is, so a removed person
- * whose World ID is on record goes on to what they made. An accepted person's Continue waits, like
- * the gate, on an identity record that production requires and that is not verified
- * (`identityBlocksGate`). The identity card itself is `identityCardView`'s.
+ * whose World ID is on record goes on to what they made.
+ *
+ * An accepted person's Continue waits, like the gate, on an identity record that production
+ * requires and that is not verified (`identityBlocksGate`), but only while a door that reads the
+ * record is still ahead of the thread (`doorAhead`, the page's `residenceDoorAhead`): the server
+ * reads it where a company or an order is created, and nowhere after. So a record that expires or
+ * is revoked never keeps a Guardian off what they already hold. The identity card itself is
+ * `identityCardView`'s.
  */
 export function humanStepView(
   state: WorldIdGateState,
   identity?: GuardianIdentityView | null,
   access?: AccountAccessView | null,
+  doorAhead = true,
 ): HumanStepView {
   const blocked = accessBlocks(access);
+  const identityHolds = doorAhead && identityBlocksGate(identity);
   const none = {
     title: "ask" as const,
     points: false,
@@ -237,7 +244,7 @@ export function humanStepView(
         ...none,
         title: "accepted",
         line: "record",
-        continue: !identityBlocksGate(identity),
+        continue: !identityHolds,
       };
   }
 }

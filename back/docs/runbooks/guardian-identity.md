@@ -472,6 +472,14 @@ session: the job reads one held for the search, and one held for an operator wai
 During a renewal the verified line stays above the card's sentence for as long as the earlier pass
 counts (0.4, "A renewal").
 
+On production, a record that does not count holds the human step only while a door that reads it
+is still ahead: on `/start`, and on `/legal-body` for a thread with no order yet. The doors read it
+where a company or an order is created, and nowhere after, so a guardian whose record expires or is
+revoked still reaches what they hold (the done page, the pot, the agent pages), and the card offers
+the new check without holding them. Where the access list is on, an account it does not hold sees
+the card only with a verified record, as the record line and no button: the start refuses that
+account (`access_by_invitation`).
+
 ## 1. The operator path, when the automatic check is not there
 
 On a box without the Stripe Identity block, during a Stripe outage, or to finish a check the

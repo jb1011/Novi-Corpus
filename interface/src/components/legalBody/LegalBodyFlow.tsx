@@ -436,11 +436,12 @@ function LegalBodySession({
     view,
     // Where the Guardian lives is the identity step's first screen. While a door that reads it is
     // still ahead (no order placed on this thread yet), an answer the beta does not serve yet
-    // holds the person on the human step, as the identity record does. A thread that names an
-    // order is not held: what exists stays usable.
+    // holds the person on the human step, and so does an identity record that production requires
+    // and that is not verified: the same doors read both. A thread that names an order is not
+    // held: what exists stays usable, through a record that expired or was revoked.
     identityBlocks:
-      identityBlocksGate(me?.identity) ||
-      (residenceStillAhead && residenceBlocksGate(residenceQuery.data)),
+      residenceStillAhead &&
+      (identityBlocksGate(me?.identity) || residenceBlocksGate(residenceQuery.data)),
   });
 
   // The address's arrival, once the gates are passed, so the session really used takes it (a

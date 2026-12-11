@@ -29,7 +29,9 @@ const H = LEGAL_BODY_COPY.human;
  *
  * Where the server asks where the Guardian lives, that step stands before the identity card
  * (`ResidenceStep`), and Continue waits for an answer the beta serves (`residenceBlocksGate`)
- * while a door that reads it is still ahead of the thread (`residenceAhead`).
+ * while a door that reads it is still ahead of the thread (`residenceAhead`). The same doors read
+ * the identity record, so Continue waits for a record that counts on the same condition
+ * (`humanStepView`): a record that expires or is revoked never holds a thread that names an order.
  *
  * Under the World ID card, the identity check card (`useIdentityCheck`), where the deployment
  * requires the record or runs the check automatically. `returnPath` is the page hosting the step:
@@ -44,8 +46,9 @@ export function HumanStep({
   onBack,
   returnPath,
 }: {
-  /** Whether a door that reads where the Guardian lives is still ahead of the thread: false once
-   *  the thread names an order, and then Continue is never held for it. */
+  /** Whether a door that reads where the Guardian lives, and the identity record, is still ahead
+   *  of the thread: false once the thread names an order, and then Continue is never held for
+   *  either. */
   residenceAhead?: boolean;
   onEngage: () => void;
   onContinue: () => void;
@@ -58,7 +61,7 @@ export function HumanStep({
     requireRealHuman: true,
     forceRequired: true,
   });
-  const view = humanStepView(state, me?.identity, me?.access);
+  const view = humanStepView(state, me?.identity, me?.access, residenceAhead);
   const accepted = view.title === "accepted";
   const problem = humanErrorSentence(error);
   const residence = useGuardianResidenceQuery();
