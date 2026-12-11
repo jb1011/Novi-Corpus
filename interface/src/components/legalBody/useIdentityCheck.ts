@@ -310,9 +310,13 @@ export function useIdentityCheck(p: {
         const refusal = startRefusal(error);
         say(kind, refusal.sentence);
         setRefused(refusal.code === null ? null : { code: refusal.code, mark });
-        // The page's own sign-in gate reads the record's refusal and takes over.
-        if (refusal.signIn)
+        // The page's own sign-in gate reads the record's refusal and takes over; the access list's
+        // refusal is said by the line above the flow, from the same read.
+        if (refusal.signIn || refusal.reread === "me")
           void queryClient.invalidateQueries({ queryKey: apiKeys.worldIdMe(token ?? "") });
+        // The residence step above the card shows where the Guardian stands, read again.
+        if (refusal.reread === "residence")
+          void queryClient.invalidateQueries({ queryKey: apiKeys.guardianResidence(token ?? "") });
       },
     );
   }

@@ -648,6 +648,17 @@ test("the website's ORDER_GRANT_VIEW_KEYS are the keys of the order's grant door
   expect(interfaceList("ORDER_GRANT_VIEW_KEYS")).toEqual(Object.keys(ORDER_GRANT_VIEW_KEYS));
 });
 
+test("every start refusal the identity check card shows as served is a code with a sentence of this backend's", () => {
+  // The card shows the server's own sentence for these codes and reads the residence or `/me`
+  // again: a code the server does not answer with a sentence would show nothing it promised.
+  const codes = [
+    ...interfaceList("START_RESIDENCE_REFUSAL_CODES", INTERFACE_IDENTITY_CHECK),
+    ...interfaceList("START_ACCESS_REFUSAL_CODES", INTERFACE_IDENTITY_CHECK),
+  ];
+  expect(codes).toHaveLength(6);
+  for (const code of codes) expect(Object.keys(LEGAL_BODY_SENTENCES), code).toContain(code);
+});
+
 describe("each value the identity check card copies is this backend's", () => {
   const values: [name: string, backend: string | number][] = [
     // The provider sends the person back to `{origin}{returnPath}?identityCheck=returned`.

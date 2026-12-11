@@ -352,19 +352,47 @@ export function readingStep(p: { elapsedMs: number; sinceSyncMs: number }): "syn
  * the person to sign in instead. A code without its own sentence, and anything that is not the
  * server's refusal, reads as the general sentence.
  */
+/**
+ * The start's refusals about where the Guardian lives and the Guardian's notice. Each carries a
+ * sentence of the server's own, shown as served, and the residence step above the card reads
+ * where the Guardian stands again, so it shows what to do next.
+ */
+export const START_RESIDENCE_REFUSAL_CODES = [
+  "residence_not_declared",
+  "residence_not_served",
+  "residence_under_review",
+  "residence_to_confirm",
+  "guardian_notice_outdated",
+] as const;
+
+/** The start's refusal for an account the access list does not hold: the server's sentence, and
+ *  `/world-id/me` read again, so the line above the flow says it and the card offers no check. */
+export const START_ACCESS_REFUSAL_CODES = ["access_by_invitation"] as const;
+
+/** What a refused start reads again: the residence read, `/world-id/me`, or nothing. */
+export type StartReread = "residence" | "me" | null;
+
 export function startRefusal(error: unknown): {
   code: string | null;
   sentence: string | null;
   signIn: boolean;
+  reread: StartReread;
 } {
-  if (!(error instanceof ApiError)) return { code: null, sentence: A.refusals.other, signIn: false };
+  if (!(error instanceof ApiError))
+    return { code: null, sentence: A.refusals.other, signIn: false, reread: null };
   const code = error.code;
-  if (code === "unauthorized") return { code, sentence: null, signIn: true };
+  if (code === "unauthorized") return { code, sentence: null, signIn: true, reread: null };
+  // The doors' own sentences, as served: a server that answers none falls back to ours.
+  const served = error.message.trim() === "" ? A.refusals.other : error.message;
+  if ((START_RESIDENCE_REFUSAL_CODES as readonly string[]).includes(code))
+    return { code, sentence: served, signIn: false, reread: "residence" };
+  if ((START_ACCESS_REFUSAL_CODES as readonly string[]).includes(code))
+    return { code, sentence: served, signIn: false, reread: "me" };
   const key = code === "identity_unavailable" ? "identity_provider_unavailable" : code;
   const sentence = hasOwn(A.refusals, key)
     ? A.refusals[key as keyof typeof A.refusals]
     : A.refusals.other;
-  return { code, sentence, signIn: false };
+  return { code, sentence, signIn: false, reread: null };
 }
 
 /**

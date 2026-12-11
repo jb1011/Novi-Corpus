@@ -227,9 +227,9 @@ describe("what the start may send, and how a refusal reads", () => {
   test("each refusal has its sentence and its next step", () => { // Review Focus 5
     const refused = (code: string, status: number) => startRefusal(new ApiError(status, { code, message: "the server's own words" }));
     for (const code of ["identity_already_verified", "identity_under_review", "identity_session_limit", "identity_provider_unavailable", "validation_error", "guardian_not_verified", "identity_check_not_offered"] as const)
-      expect(refused(code, 409)).toEqual({ code, sentence: A.refusals[code], signIn: false });
+      expect(refused(code, 409)).toEqual({ code, sentence: A.refusals[code], signIn: false, reread: null });
     expect(refused("identity_unavailable", 503).sentence).toBe(A.refusals.identity_provider_unavailable);
-    expect(refused("unauthorized", 401)).toEqual({ code: "unauthorized", sentence: null, signIn: true });
+    expect(refused("unauthorized", 401)).toEqual({ code: "unauthorized", sentence: null, signIn: true, reread: null });
     expect(refused("internal_error", 500).sentence).toBe(A.refusals.other);
     expect(startRefusal(new Error("network")).sentence).toBe(A.refusals.other);
     expect(A.refusals.identity_session_limit).toContain("tomorrow");
@@ -237,8 +237,33 @@ describe("what the start may send, and how a refusal reads", () => {
     expect(syncRefusal(new ApiError(503, { code: "identity_provider_unavailable", message: "m" })).sentence).toBe(A.refusals.identity_provider_unavailable);
   });
 
-  test("a refusal never shows the server's own words", () => {
-    expect(startRefusal(new Error("network"))).toEqual({ code: null, sentence: A.refusals.other, signIn: false });
+  test("the residence, notice and access list refusals show the server's sentence, as served, and say what to read again", () => {
+    // The six codes the start answers since the residence step and the access list: each with a
+    // sentence of the server's. The words here are made up, the server's own are its table's.
+    const served = (code: string, status: number) =>
+      startRefusal(new ApiError(status, { code, message: `the server's sentence for ${code}` }));
+    for (const [code, status] of [
+      ["residence_not_declared", 409],
+      ["residence_not_served", 403],
+      ["residence_under_review", 409],
+      ["residence_to_confirm", 409],
+      ["guardian_notice_outdated", 409],
+    ] as const) {
+      expect(served(code, status)).toEqual({ code, sentence: `the server's sentence for ${code}`, signIn: false, reread: "residence" });
+      expect(served(code, status).sentence).not.toBe(A.refusals.other);
+    }
+    expect(served("access_by_invitation", 403)).toEqual({
+      code: "access_by_invitation",
+      sentence: "the server's sentence for access_by_invitation",
+      signIn: false,
+      reread: "me",
+    });
+    // A served refusal with no words falls back to the card's general sentence.
+    expect(startRefusal(new ApiError(409, { code: "residence_to_confirm", message: "  " })).sentence).toBe(A.refusals.other);
+  });
+
+  test("any other refusal never shows the server's own words", () => {
+    expect(startRefusal(new Error("network"))).toEqual({ code: null, sentence: A.refusals.other, signIn: false, reread: null });
     expect(startRefusal(new ApiError(413, { code: "payload_too_large", message: "m" })).sentence).toBe(A.refusals.other);
     expect(syncRefusal(new ApiError(503, { code: "identity_unavailable", message: "m" }))).toEqual({
       sentence: A.refusals.identity_provider_unavailable,
