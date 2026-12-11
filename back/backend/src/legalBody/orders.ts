@@ -1,11 +1,14 @@
 import type { Address, Hex } from "viem";
+import { type AccessDeps, assertListed } from "../access/access";
 import type { LegalBodyChainPort } from "../adapters/arc/legalBodyChain";
 import { type WorldIdDeps, assertRealHuman } from "../api/routes/worldId";
 import { ApiError } from "../errors";
 import { companyFiled } from "../formation/status";
+import { type GuardianScopeDoorDeps, assertGuardianResidenceAtDoor } from "../identity/residence";
 import { type IdentityDeps, assertIdentityVerified } from "../identity/state";
 import { opsLog } from "../observability/opsLog";
 import { withKeyedLock } from "../payments/keyedMutex";
+import type { CharterGrantChangeRepository } from "../persistence/charterGrantChangeRepository";
 import type { CharterGrantRepository } from "../persistence/charterGrantRepository";
 import type { CompanyCheckRepository } from "../persistence/companyCheckRepository";
 import type { CompanyDeclarationRepository } from "../persistence/companyDeclarationRepository";
@@ -13,20 +16,26 @@ import type { CompanyRepository } from "../persistence/companyRepository";
 import type { DocumentStore } from "../persistence/documentStore";
 import type { FormationRequestRecord } from "../persistence/formationRepository";
 import type { LegalBodyAdoptionRepository } from "../persistence/legalBodyAdoptionRepository";
+import type { LegalBodyPotRepository } from "../persistence/legalBodyPotRepository";
 import type {
+  AbandonReason,
   BindingState,
   BrokenReason,
   Deployment,
   LapseReason,
+  LegalBodyActor,
   LegalBodyReasonReads,
   LegalBodyRecord,
   LegalBodyRepository,
 } from "../persistence/legalBodyRepository";
+import { assertScreeningClear } from "../screening/screen";
+import type { ScreeningDeps } from "../screening/wiring";
 import { type BuiltAgreement, buildAgreement, storeAgreement } from "./agreement";
 import { filedCompanyNames, publicCompanyNames } from "./attestation";
 import { filedNamesPrintable, isStandInFilingNumber } from "./companyFields";
 import { assertDraftsServable } from "./draftTextRefusal";
 import type { Grant } from "./grant";
+import type { GrantSafetyDeps } from "./grantSafety";
 import { grantOfNewOrder } from "./orderGrant";
 import { CUSTOMER_PROVIDER, companySourceOf } from "./provider";
 import { refusal } from "./sentences";
@@ -58,6 +67,13 @@ export interface LegalBodyOrderDeps {
   adoptions: LegalBodyAdoptionRepository;
   /** The grants of orders placed on the Charter, written in the same transaction as the order. */
   grants: CharterGrantRepository;
+  /** The changes of those grants, the Guardian's narrowings and revocations: every reader of a
+   *  created legal body's grant reads them with its versions. */
+  grantChanges: CharterGrantChangeRepository;
+  /** The notes of the company's pot, the same repository the pot's doors write through: the
+   *  order's view says whether a pot was ever noted for a body (`potNoted`). Without it, no body's
+   *  view says one was. */
+  pots?: Pick<LegalBodyPotRepository, "latest">;
   companies: CompanyRepository;
   declarations: CompanyDeclarationRepository;
   checks: CompanyCheckRepository;
@@ -78,6 +94,16 @@ export interface LegalBodyOrderDeps {
   /** The pair of texts this deployment serves: every door reads this one, never a constant. */
   texts: LegalTextSet;
   environment: "sandbox" | "production";
+  /**
+   * Where the Guardian lives (`identity/residence.ts`): the record of declarations and the switch
+   * LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX. The order door asks the Guardian's declaration at step
+   * 1c where the pair's needs and the switch say so; asked and absent, a wiring fault. No other
+   * door of an order reads the declarations: the adoption, the link, the pot, a narrowing, a
+   * revocation and the abandon go on wherever the Guardian has moved. The agreement's answer and
+   * the two adoption doors read the switch alone, for the Guardian's notice
+   * (`orderGuardianNotice`); absent, it is off.
+   */
+  guardianScope?: GuardianScopeDoorDeps;
   /** Seconds: the amendment delay of every new order. */
   amendmentDelaySeconds: number;
   maxOpenPerTenant: number;
@@ -86,6 +112,12 @@ export interface LegalBodyOrderDeps {
   maxCreatesPerDay: number;
   /** Seconds: how long after it was issued a signed adoption is still accepted. */
   adoptionMaxAgeSeconds: number;
+  /** The steps before a grant is served for signature, at the adoption doors: the Guardians'
+   *  recorded addresses and the notice's queue (`grantSafetyDoors.ts`). Absent, no address can be
+   *  read: where the notice is required, both doors refuse `guardian_email_missing`, and where it
+   *  is sent when possible, none is sent. The change doors tell of a narrowing or a revocation
+   *  through the same queue (`notice`); absent, none is told. */
+  grantSafety?: GrantSafetyDeps;
   /** The legal-body doors' own budget, shared with nothing else. */
   doorBudget: { take(): boolean };
   tenantBucket: (tenantId: string) => { take(): boolean };
@@ -96,6 +128,16 @@ export interface LegalBodyOrderDeps {
   now?: () => number;
   /** Defaults to a `setTimeout`. */
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * The door checks (`src/screening/wiring.ts`): the order gates on the guardian's wallet and the
+   * name its agreement will print. Absent: a sandbox door checks nothing, and a production one
+   * answers 503 rather than going on.
+   */
+  screening?: ScreeningDeps;
+  /** The access list (`src/access/access.ts`): where it is required, a new order is refused for an
+   *  account not on it, first. Only the order reads it: the later steps of an order never do.
+   *  Absent or not required: nothing is read. */
+  access?: AccessDeps;
 }
 
 /** The key of an order's lock: the doors and the sweeper take this one, so each order has one
@@ -146,6 +188,12 @@ export interface OrderViewFacts {
   /** Why the reservation was closed without a body, for a `lapsed` order; null otherwise. */
   lapseReason: LapseReason | null;
   /**
+   * Why the draft was abandoned, for an `abandoned` order: its tenant's own abandon, the
+   * housekeeping of a draft past its 24 hours, or the link in the notice to the Guardian's recorded
+   * email address. Null otherwise, and null for a stored reason this version does not know.
+   */
+  abandonReason: AbandonReason | null;
+  /**
    * The reason of the latest break, for a body that is broken, or that was superseded after a
    * break; null otherwise, and null for a stored reason this version does not know.
    */
@@ -164,16 +212,28 @@ export interface OrderViewFacts {
   /** When the guardian adopted the order's agreement, in unix seconds; null until then. The link
    *  doors require it. */
   adoptedAt: number | null;
+  /**
+   * Whether the Guardian ever noted a pot for this body, on the record or off it: true when the
+   * pot's notes hold one for a `linked`, `broken` or `superseded` body; false for every other
+   * state, and where the deps hold no pot notes. Read from the notes alone, never from the chain:
+   * a pot noted and never created reads true.
+   */
+  potNoted: boolean;
 }
 
+/** The states a body can have had its pot noted in, or have fallen to since: a pot is noted only
+ *  for a body linked, and a linked body later breaks or is superseded. */
+const POT_STATES: ReadonlySet<BindingState> = new Set(["linked", "broken", "superseded"]);
+
 /**
- * The facts of `row`, read by state: the lapse only for `lapsed`, the latest break for `broken`
- * and `superseded` (a superseded body that never broke has no break to read), the superseding
- * order only for `superseded`; the revocation, the declaration and the adoption always, and the
- * company only when there is no declaration (only a customer's own company has one). So at most
- * three reads of the event log, one of the declarations, one of the adoptions and one of the
- * companies per row, and a declared company's row reads no company at all, which keeps a tenant's
- * list cheap.
+ * The facts of `row`, read by state: the lapse only for `lapsed`, the abandon only for
+ * `abandoned`, the latest break for `broken` and `superseded` (a superseded body that never broke
+ * has no break to read), the superseding order only for `superseded`, the pot's latest note only
+ * for `linked`, `broken` and `superseded` (`POT_STATES`) and only where the deps hold the notes;
+ * the revocation, the declaration and the adoption always, and the company only when there is no
+ * declaration (only a customer's own company has one). So at most three reads of the event log,
+ * one of the pot's notes, one of the declarations, one of the adoptions and one of the companies
+ * per row, and a declared company's row reads no company at all, which keeps a tenant's list cheap.
  */
 export function orderViewFacts(
   deps: {
@@ -181,6 +241,7 @@ export function orderViewFacts(
     adoptions: LegalBodyAdoptionRepository;
     declarations: CompanyDeclarationRepository;
     companies: CompanyRepository;
+    pots?: Pick<LegalBodyPotRepository, "latest">;
   },
   row: LegalBodyRecord,
 ): OrderViewFacts {
@@ -192,13 +253,32 @@ export function orderViewFacts(
     state === "broken" || state === "superseded" ? deps.repo.brokenDetail(id) : null;
   return {
     lapseReason: state === "lapsed" ? deps.repo.lapseReason(id) : null,
+    abandonReason: state === "abandoned" ? deps.repo.abandonReason(id) : null,
     brokenReason: lastBreak?.reason ?? null,
     revoked: deps.repo.isRevoked(id),
     supersededBy: state === "superseded" ? deps.repo.supersededBy(id) : null,
     replacedBy: lastBreak?.reason === "replaced" ? lastBreak.by : null,
     companyName: companyNameOf(deps, row.companyId),
     adoptedAt: deps.adoptions.find(id)?.adoptedAt ?? null,
+    potNoted: potNotedOf(deps, row),
   };
+}
+
+/**
+ * Whether the Guardian ever noted a pot for the body of `row` (`OrderViewFacts.potNoted`): the one
+ * rule, which the order's view and the notice of a change of the body's grant both read. A pot's
+ * latest note for a `linked`, `broken` or `superseded` body, where the deps hold the notes.
+ */
+export function potNotedOf(
+  deps: { pots?: Pick<LegalBodyPotRepository, "latest"> },
+  row: Pick<LegalBodyRecord, "legalBodyId" | "bindingState">,
+): boolean {
+  // The latest note says only that there is one: a `removed` note was a pot noted before it.
+  return (
+    POT_STATES.has(row.bindingState) &&
+    deps.pots !== undefined &&
+    deps.pots.latest(row.legalBodyId) !== undefined
+  );
 }
 
 /** The declaration's company name; failing a declaration, a formed company's filed name. */
@@ -269,12 +349,14 @@ export function toOrderView(row: LegalBodyRecord, facts: OrderViewFacts): LegalB
     // Named one by one, not spread, so the view holds exactly these fields whatever object the
     // facts come in.
     lapseReason: facts.lapseReason,
+    abandonReason: facts.abandonReason,
     brokenReason: facts.brokenReason,
     revoked: facts.revoked,
     supersededBy: facts.supersededBy,
     replacedBy: facts.replacedBy,
     companyName: facts.companyName,
     adoptedAt: facts.adoptedAt,
+    potNoted: facts.potNoted,
   };
 }
 
@@ -329,10 +411,15 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Orders a legal body for a company of the tenant, in this order:
+ *  0. where the access list is required, the account is on it (`assertListed`), before anything
+ *     else is read;
  *  1. a real human: a verified credential, never a waiver;
  *  1b. on production, a verified guardian identity record (`assertIdentityVerified`), the record
  *     the declared door holds the guardian to: World ID proves one real person; the identity
  *     check says who. A sandbox reads nothing here;
+ *  1c. where the Guardian lives, where the pair's needs and the switch ask it
+ *     (`assertGuardianResidenceAtDoor`): a current declaration of a place the beta serves, not
+ *     held for an operator;
  *  2. the agreement's wording, the one of the pair this deployment serves (`deps.texts`), can be
  *     served (a production deployment refuses a draft);
  *  3. the company is the tenant's (one 404 for unknown and not-yours) and eligible;
@@ -351,6 +438,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  *     number is in the sandbox stand-in space (`isStandInFilingNumber`) is refused, whatever its
  *     provider and whoever wrote the number. Its manifest states the company's source: `customer`
  *     or `novi` (`companySourceOf`). A Charter is built with the grant as its Schedule A;
+ *  4a. the door checks (`assertScreeningClear`): the guardian's wallet and the name the agreement
+ *     prints, in one gate. Synchronous: the route runs this function through `withScreening`,
+ *     which asks the screeners between its two passes;
  *  5. one transaction: the names are read again and must be the ones the agreement prints (an
  *     operator's `company:filed-name --replace` committed after step 4 is answered
  *     `company_not_eligible`, never a draft printing the superseded name), the two caps are
@@ -367,11 +457,20 @@ export function createOrder(
 ): LegalBodyOrderView {
   const nowMs = (deps.now ?? Date.now)();
 
+  // 0.
+  assertListed(deps.access, tenantId);
+
   // 1.
   assertRealHuman(deps.world, tenantId, deps.environment);
 
   // 1b.
   assertIdentityVerified(deps.identity, deps.world, tenantId, deps.environment);
+
+  // 1c. On this deployment's own environment, before the wording's check and the door checks.
+  assertGuardianResidenceAtDoor(deps.guardianScope, deps.texts, deps.world, tenantId, {
+    door: deps.environment,
+    environment: deps.environment,
+  });
 
   // 2.
   assertDraftsServable(deps.environment, [deps.texts.agreement.text]);
@@ -431,6 +530,13 @@ export function createOrder(
     built = buildAgreement({ ...fields, scheduleA: grant.scheduleA }, agreement.text, source);
   }
 
+  // 4a. The checks, before anything is written: nothing above writes, so a second pass repeats
+  //     nothing.
+  assertScreeningClear(deps.screening, deps.environment, tenantId, [
+    { kind: "wallet", address: tenantId },
+    { kind: "company_name", name: names.legalName },
+  ]);
+
   // 5. The names and the caps are read inside the transaction that writes, which holds the write
   //    lock from its first statement: another writer cannot change the names, or add an order,
   //    between these reads and the insert. A writer that committed before it (the operator's
@@ -483,7 +589,10 @@ export function requireOwnedOrder(
 }
 
 /** A row made under another factory or chain is read-only here: 409 `other_deployment`. */
-export function assertThisDeployment(deps: LegalBodyOrderDeps, row: LegalBodyRecord): void {
+export function assertThisDeployment(
+  deps: Pick<LegalBodyOrderDeps, "deployment">,
+  row: LegalBodyRecord,
+): void {
   if (
     row.chainId !== deps.deployment.chainId ||
     row.factory.toLowerCase() !== deps.deployment.factory.toLowerCase()
@@ -504,14 +613,37 @@ export async function abandonOrder(
   const owned = requireOwnedOrder(deps, tenantId, id);
   return withKeyedLock(orderLockKey(owned.legalBodyId), async () => {
     const row = requireOwnedOrder(deps, tenantId, owned.legalBodyId);
-    assertThisDeployment(deps, row);
-    if (
-      row.bindingState !== "draft" ||
-      !deps.repo.abandon(row.legalBodyId, "tenant_request", "tenant")
-    )
-      throw refusal("order_closed", 409);
-    const abandoned = deps.repo.findById(row.legalBodyId);
-    if (abandoned === undefined) throw new Error(`legal body ${row.legalBodyId} vanished`);
+    const abandoned = abandonDraft(deps, row, { reason: "tenant_request", actor: "tenant" });
+    if (abandoned === undefined) throw refusal("order_closed", 409);
     return toOrderView(abandoned, orderViewFacts(deps, abandoned));
   });
+}
+
+/**
+ * The one way a draft is abandoned at a door: the tenant's own abandon (`abandonOrder`), and the
+ * link of the notice to the Guardian's recorded email address (`grantNoticeLink.ts`), each with its
+ * reason and its actor. The caller holds the order's lock and read `row` under it. A row of another
+ * deployment is 409 `other_deployment`. A draft moves to `abandoned`, its event naming `by`, and
+ * `alsoWrite`, when given, runs in the same transaction, only when this call made the move, so the
+ * two are written all or nothing. Answers the row as abandoned, or undefined when `row` is not a
+ * draft or another writer moved it first: nothing was written, and each caller answers its own
+ * refusal.
+ */
+export function abandonDraft(
+  deps: Pick<LegalBodyOrderDeps, "repo" | "deployment" | "transaction">,
+  row: LegalBodyRecord,
+  by: { reason: AbandonReason; actor: LegalBodyActor },
+  alsoWrite?: () => void,
+): LegalBodyRecord | undefined {
+  assertThisDeployment(deps, row);
+  if (row.bindingState !== "draft") return undefined;
+  const moved = deps.transaction(() => {
+    if (!deps.repo.abandon(row.legalBodyId, by.reason, by.actor)) return false;
+    alsoWrite?.();
+    return true;
+  });
+  if (!moved) return undefined;
+  const abandoned = deps.repo.findById(row.legalBodyId);
+  if (abandoned === undefined) throw new Error(`legal body ${row.legalBodyId} vanished`);
+  return abandoned;
 }

@@ -207,6 +207,32 @@ describe("the sentences carried verbatim", () => {
   });
 });
 
+describe("the account's review lines", () => {
+  const R = LEGAL_BODY_COPY.review;
+  const LINES = [R.under_review, R.not_served];
+
+  test("both are in the walk, so the claims ceiling covers them", () => {
+    for (const s of LINES) expect(ALL).toContain(s);
+  });
+
+  test("neither names how the account came to be held", () => {
+    for (const s of LINES) expect(s).not.toMatch(/sanction|flagged|blocked|suspicious|screening/i);
+  });
+
+  test("under review says so, and how long it can take", () => {
+    expect(R.under_review).toContain("under review");
+    expect(R.under_review).toContain("two working days");
+  });
+
+  test("not served gives the address to write to", () => {
+    expect(R.not_served).toContain("support@novicorpus.com");
+  });
+
+  test("neither carries an em dash", () => {
+    for (const s of LINES) expect(s).not.toContain("\u2014");
+  });
+});
+
 describe("the agent's wallet step", () => {
   const AW = LEGAL_BODY_COPY.agentWallet;
   const section = stringsOf(AW);
@@ -364,6 +390,20 @@ describe("the agent's wallet step", () => {
   });
 });
 
+describe("the grant form's two sentences for a click with no answer", () => {
+  const G = LEGAL_BODY_COPY.agreement.grant;
+  test.each([
+    ["previewNoAnswer", G.previewNoAnswer, "No answer came back for the preview. Try again."],
+    [
+      "chooseAgainNoAnswer",
+      G.chooseAgainNoAnswer,
+      "No answer came back, so whether the draft was abandoned is not known yet. Your orders are read again; if nothing changes, try again.",
+    ],
+  ])("%s, word for word", (_key, actual, expected) => {
+    expect(actual).toBe(expected);
+  });
+});
+
 describe("the company's pot", () => {
   const POT = LEGAL_BODY_COPY.pot;
   const section = stringsOf(POT);
@@ -383,9 +423,14 @@ describe("the company's pot", () => {
 
   test("'per thirty days' is said only of the grant's own amounts, never of the pot's ceiling", () => {
     // The pot counts fixed periods: "in each thirty-day period". A grant's amounts are counted
-    // back from each act, so they keep "per thirty days".
+    // back from each act, so they keep "per thirty days": the grant form's own field for that
+    // amount, and the pot's two sentences that compare its ceiling with it.
     const saying = ALL.filter((s) => /per thirty days/i.test(s));
-    expect(saying).toEqual([POT.ceilingProblems.above_grant]);
+    expect(saying).toEqual([
+      LEGAL_BODY_COPY.agreement.grant.per30Days,
+      POT.ceilingProblems.above_grant,
+      POT.ceilingAboveGrantNow,
+    ]);
     expect(section.filter((s) => /in each thirty-day period/.test(s)).length).toBeGreaterThan(4);
   });
 
@@ -404,6 +449,40 @@ describe("the company's pot", () => {
     expect(POT.recordStopped).toBe(
       "The guardian declared this pot for the company: {address}. The agent's key cannot take from it: its allowance is switched off. It holds {balance} USDC. Read from the chain on {date}.",
     );
+  });
+
+  test("the grant that holds the pot (design 3.5): the card's words, word for word, ASCII only, and none says the agent's key is stopped", () => {
+    const words: [string, string, string][] = [
+      ["grantOver.revoked", POT.grantOver.revoked, "Your agent's grant is revoked."],
+      ["grantOver.ended", POT.grantOver.ended, "Your agent's grant ended on {date}."],
+      ["grantOver.endedNoDay", POT.grantOver.endedNoDay, "Your agent's grant has ended."],
+      [
+        "grantOver.no_spending",
+        POT.grantOver.no_spending,
+        "Your agent's grant now allows no buying, no paying and no engaging of contractors.",
+      ],
+      ["grantOver.stopToo", POT.grantOver.stopToo, "That does not stop the pot's allowance. Stop the allowance too."],
+      ["grantOver.exitsOnly", POT.grantOver.exitsOnly, "This page now offers only the ways out of the pot."],
+      ["grantRevokedNoPot", POT.grantRevokedNoPot, "Your agent's grant is revoked, so no pot is set up under it."],
+      ["grantEndedNoPot", POT.grantEndedNoPot, "Your agent's grant ended on {date}, so no pot is set up under it."],
+      ["grantEndedNoPotNoDay", POT.grantEndedNoPotNoDay, "Your agent's grant has ended, so no pot is set up under it."],
+      [
+        "ceilingAboveGrantNow",
+        POT.ceilingAboveGrantNow,
+        "The pot's ceiling is above the {cap} USDC your agent's grant now allows per thirty days. Use Change the allowance to lower it.",
+      ],
+    ];
+    for (const [key, actual, expected] of words) {
+      expect(actual, key).toBe(expected);
+      expect(actual, key).toMatch(/^[\x20-\x7e]+$/);
+      // Walked with the rest of the section, under the same rules.
+      expect(section, key).toContain(actual);
+      // A limit is only declared: no sentence says the agent's key is stopped from taking.
+      expect(actual, key).not.toMatch(/cannot take|can take nothing|is stopped/i);
+    }
+    // The grant's amounts keep "per thirty days"; nothing here speaks of the ceiling's period.
+    expect(POT.ceilingAboveGrantNow).toContain("per thirty days");
+    expect(Object.keys(POT.grantOver)).toEqual(["revoked", "ended", "endedNoDay", "no_spending", "stopToo", "exitsOnly"]);
   });
 
   test("the two codes of the fee money rule read the same sentence (Ruling R10)", () => {
@@ -495,6 +574,11 @@ describe("the company's pot", () => {
       "gasContract",
       POT.gasContract,
       "Your agent's wallet is a contract wallet. It pays its fees its own way, so nothing is sent to it here. It must be able to call a contract itself to take from the pot.",
+    ],
+    [
+      "gasDelegated",
+      POT.gasDelegated,
+      "Your agent's key is set up as a smart account, so this page sends it no fee money. It still pays its own network fees: send it a little USDC from any wallet.",
     ],
     [
       "amountProblems.not_amount",
@@ -807,6 +891,43 @@ describe("the company's pot", () => {
     ["recordUnavailable", POT.recordUnavailable, "The company's pot could not be read just now."],
   ])("%s, word for word", (_key, actual, expected) => {
     expect(actual).toBe(expected);
+  });
+});
+
+describe("an order cancelled from the link in the notice to the Guardian's recorded email address", () => {
+  test("its two lines, word for word, in place of the abandoned order's, and a new order as its way out", () => {
+    expect(LEGAL_BODY_COPY.notices.cancelled_from_link).toEqual({
+      title: "This order was cancelled from the link in the notice sent to your email address",
+      body: "Nothing was created. It can no longer move.",
+    });
+    for (const environment of ENVIRONMENTS)
+      expect(noticeSentence({ kind: "cancelled_from_link" }, environment)).toEqual({
+        title: "This order was cancelled from the link in the notice sent to your email address",
+        body: "Nothing was created. It can no longer move.",
+        wayOut: "new_order",
+      });
+    // Any other abandon keeps the words it had.
+    expect(noticeSentence({ kind: "abandoned" }, "production")).toEqual({
+      title: "This order was abandoned",
+      body: "It can no longer move.",
+      wayOut: "new_order",
+    });
+  });
+});
+
+describe("the access list's two lines", () => {
+  const A = LEGAL_BODY_COPY.access;
+
+  test("the access group's two sentences are the agreed ones, word for word", () => {
+    expect(A).toEqual({
+      notListed:
+        "This beta is by invitation, and this account's wallet is not on the list. To ask for access, write to support@novicorpus.com.",
+      byInvitation: "This beta is by invitation: sign in with the wallet you gave us for the list.",
+    });
+  });
+
+  test("both are in the walk, so the claims ceiling and the no-em-dash rule cover them", () => {
+    for (const s of [A.notListed, A.byInvitation]) expect(ALL).toContain(s);
   });
 });
 

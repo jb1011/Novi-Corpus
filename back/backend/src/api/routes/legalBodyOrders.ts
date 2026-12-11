@@ -1,13 +1,24 @@
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { Hex } from "viem";
 import { ZodError } from "zod";
 import type { AuthVars } from "../../auth/middleware";
-import { adoptAgreement, adoptionMessage } from "../../legalBody/adoption";
+import { adoptAgreement, adoptionMessage, orderGuardianNotice } from "../../legalBody/adoption";
 import { agreementNotice, readVerifiedAgreement } from "../../legalBody/agreement";
 import { type BindingView, checkBinding, readBinding } from "../../legalBody/binding";
 import { type GasSeedDeps, requestGasSeed } from "../../legalBody/gasSeed";
+import {
+  grantNarrowingMessage,
+  grantRevocationMessage,
+  narrowGrant,
+  revokeGrant,
+} from "../../legalBody/grantChangeDoors";
 import { grantForm, orderGrant, previewGrant } from "../../legalBody/grantDoors";
+import {
+  GRANT_NOTICE_RETRY_AFTER_SECONDS,
+  grantSafetyView,
+} from "../../legalBody/grantSafetyDoors";
+import type { ServedGuardianNotice } from "../../legalBody/guardianScope";
 import { linkMessage, submitLinkAndCreate } from "../../legalBody/linkDoor";
 import {
   type LegalBodyOrderDeps,
@@ -39,7 +50,8 @@ import {
 } from "../../legalBody/treasury";
 import { opsLog } from "../../observability/opsLog";
 import { withKeyedLock } from "../../payments/keyedMutex";
-import { ApiError, readJson } from "../errors";
+import { screenAtDoor, withScreening } from "../../screening/screen";
+import { ApiError, readJson, readOptionalJson } from "../errors";
 import { TokenBucket } from "./agentBook";
 import { assertRealHuman } from "./worldId";
 
@@ -55,19 +67,58 @@ import { assertRealHuman } from "./worldId";
  *    writes nothing;
  *  - `GET /legal-body-orders` lists the tenant's orders, newest first;
  *  - `GET /legal-body-orders/:id` reads one, as stored (no chain read);
- *  - `GET /legal-body-orders/:id/grant` reads the order's grant, checked against its frozen
- *    agreement: `{ grant }`, null where that agreement takes none;
+ *  - `GET /legal-body-orders/:id/grant` reads the order's grant as it stands, checked against its
+ *    frozen agreement, every narrowing and revocation the Guardian signed included:
+ *    `{ grant, revokedAt, ended }`, `grant` the current version, `revokedAt` the revocation's time
+ *    or null, and `ended` whether the current version's last day (UTC) is over at the server's
+ *    clock (`grantEndedAt`), so a page never works out an end on its own clock. A revoked grant
+ *    past its last day answers both. `grant` and `revokedAt` are null and `ended` false where that
+ *    agreement takes none;
  *  - `GET /legal-body-orders/:id/agreement` serves the agreement the link will anchor, from the
  *    stored bytes, re-verified: the caller can check keccak256 of `manifest` against the hash its
- *    link signs, and the manifest's `terms.hash` against keccak256 of `termsDoc`;
+ *    link signs, and the manifest's `terms.hash` against keccak256 of `termsDoc`. With it,
+ *    `guardianNotice`: the Guardian's notice, the object `GET /legal-bodies/texts/guardian-notice`
+ *    serves, where the deployment shows it before the adoption, else null (on production a draft
+ *    notice is 503 `legal_text_not_approved`);
  *  - `POST /legal-body-orders/:id/abandon` closes a draft;
- *  - `POST /legal-body-orders/:id/adoption-message` serves `{ typedData, issuedAt }`: the EIP-712
- *    message by which the guardian adopts the draft's frozen agreement, issued on the server's
- *    clock. It writes nothing;
- *  - `POST /legal-body-orders/:id/adoption` with `{ issuedAt, signature }` stores the guardian's
- *    signed adoption, once: 200 with `{ adoptedAt }`. An order already adopted answers the stored
- *    time before any signature is checked, whatever is posted, as does one since reserved,
- *    deployed or linked. Both link doors refuse 409 `agreement_not_adopted` until it is stored;
+ *  - `POST /legal-body-orders/:id/adoption-message` with `{ guardianNoticeVersion? }`, or no body,
+ *    serves `{ typedData, issuedAt }`: the EIP-712 message by which the guardian adopts the
+ *    draft's frozen agreement, issued on the server's clock. It writes nothing but the notice to
+ *    the Guardian's recorded email address, which it queues where the order's grant needs one
+ *    (`legalBody/grantSafetyDoors.ts`);
+ *  - `POST /legal-body-orders/:id/adoption` with `{ issuedAt, signature, guardianNoticeVersion? }`
+ *    stores the guardian's signed adoption, once: 200 with `{ adoptedAt }`. An order already
+ *    adopted answers the stored time before any signature is checked, whatever is posted, as does
+ *    one since reserved, deployed or linked. Both link doors refuse 409 `agreement_not_adopted`
+ *    until it is stored. Where the deployment shows the Guardian's notice, both adoption doors
+ *    first take back the version the agreement's answer carried (409 `guardian_notice_required`,
+ *    409 `guardian_notice_outdated`; on production a draft notice is 503
+ *    `legal_text_not_approved`), and the adoption's row keeps it. Then, where the grant needs the
+ *    steps, both answer the account's hold of the door checks (409 `request_under_review`, 403
+ *    `request_not_served`); where the notice to the recorded address is required, they answer 409
+ *    `guardian_email_missing` until an address is recorded, 409 `grant_notice_pending` with
+ *    `Retry-After: 5` until the provider took the notice, and 409 `grant_notice_failed` when it
+ *    failed for good;
+ *  - `GET /legal-body-orders/:id/grant-safety` reads the steps before the draft's grant is served
+ *    for signature, as they stand: `{ needed, presence, notice, ready }` (`grantSafetyView`). It
+ *    writes nothing, never names the address, and takes no token;
+ *  - `POST /legal-body-orders/:id/grant/narrowing-message` with `{ grant }` serves
+ *    `{ typedData, issuedAt, from, to, narrower }`: the EIP-712 message by which the Guardian of a
+ *    created legal body narrows its grant into those choices (section 5.8 of the Charter), issued
+ *    on the server's clock, the grant as it stands and as it would stand, and the lines narrowed.
+ *    It writes nothing. A change that widens any line, or changes nothing, is refused;
+ *  - `POST /legal-body-orders/:id/grant/narrowing` with `{ grant, issuedAt, signature }` writes
+ *    the Guardian's signed narrowing at once, as the grant's next version: 200 with
+ *    `{ grant, changedAt }`;
+ *  - `POST /legal-body-orders/:id/grant/revocation-message` serves `{ typedData, issuedAt, from }`:
+ *    the EIP-712 message by which the Guardian revokes the grant as it stands. It writes nothing;
+ *  - `POST /legal-body-orders/:id/grant/revocation` with `{ issuedAt, signature }` writes the
+ *    Guardian's signed revocation at once: 200 with `{ revokedAt }`. A change already applied,
+ *    posted again to its door as it was first posted, answers what it answered then and writes
+ *    nothing, past its time window too; a message signed for a version another change replaced
+ *    is 409 `grant_changed_meanwhile` once it passes the checks made against the grant as it now
+ *    stands, inside its time window. On an order whose agreement takes no grant, the four answer
+ *    409 `grant_none`;
  *  - `POST /legal-body-orders/:id/link-message` with `{ agentId, ttlSeconds? }` serves the EIP-712
  *    message the identity's owner signs, and writes nothing;
  *  - `POST /legal-body-orders/:id/link` with `{ message, signature }` accepts the signed link and
@@ -104,14 +155,15 @@ import { assertRealHuman } from "./worldId";
  *    a: a guardian may always withdraw a claim).
  *
  * Every rule lives in the domain (`legalBody/orders.ts`, `legalBody/grantDoors.ts`,
- * `legalBody/adoption.ts`, `legalBody/linkDoor.ts`, `legalBody/resolver.ts`,
- * `legalBody/binding.ts`, `legalBody/gasSeed.ts`, `legalBody/treasury.ts`, `legalBody/pot.ts`);
- * these handlers decide
- * only what is a well-formed request, and the refresh which of the domain's two passes to run.
- * Every door starts with the real-human check (a verified credential, never a waiver), the reads
- * included; the domain functions of the order door, the three grant doors, the two adoption doors,
- * the two link doors and the binding door (`readBinding`, which the `get_binding` tool calls too)
- * make that check first themselves.
+ * `legalBody/adoption.ts`, `legalBody/grantSafetyDoors.ts`, `legalBody/grantChangeDoors.ts`,
+ * `legalBody/linkDoor.ts`, `legalBody/resolver.ts`, `legalBody/binding.ts`, `legalBody/gasSeed.ts`,
+ * `legalBody/treasury.ts`, `legalBody/pot.ts`); these handlers decide only what is a well-formed
+ * request, the refresh which of the domain's two passes to run, and the adoption doors the
+ * `Retry-After` of a notice still on its way. Every door starts with the real-human check (a
+ * verified credential, never a waiver), the reads included; the domain functions of the order door,
+ * the three grant doors, the two adoption doors and the view of their steps, the four doors of a
+ * grant's changes, the two link doors and the binding door (`readBinding`, which the `get_binding`
+ * tool calls too) make that check first themselves.
  * The exceptions are the gas seed and the pot's note door: while either is off, it answers before
  * that check, reading nothing and spending no token; on, `requestGasSeed` makes the check first,
  * and the note door makes it right after the off check. The pot's read and its off-record door
@@ -128,8 +180,8 @@ import { assertRealHuman } from "./worldId";
 export const LEGAL_BODY_DOOR_MAX_BODY_BYTES = 8 * 1024;
 
 /** The agreement door's answer: the stored terms and manifest, the hash the link signs, the id,
- *  version and status of the terms' wording, and the notice they state and the words of their
- *  adoption. */
+ *  version and status of the terms' wording, the notice they state and the words of their
+ *  adoption, and the Guardian's notice the adoption doors take back the version of. */
 export interface LegalBodyAgreementAnswer {
   termsDoc: string;
   manifest: string;
@@ -141,6 +193,10 @@ export interface LegalBodyAgreementAnswer {
   notice: string | null;
   /** The words the adoption of this agreement is signed with, or null: adopted by its fields alone. */
   adoptionStatement: string | null;
+  /** The Guardian's notice, as the notice's public door serves it, where this deployment shows it
+   *  before the adoption; else null. Both adoption doors take back its `version`. It is not
+   *  `notice`, which is the agreement's own first line. */
+  guardianNotice: ServedGuardianNotice | null;
 }
 
 /** The most keys one of the doors' bucket maps holds before it forgets the least recently used. */
@@ -177,8 +233,9 @@ export function bucketsByKey(
   };
 }
 
-/** The door's answer, or the 500 `internal_error` for anything it did not choose. */
-async function door<T>(name: string, run: () => T | Promise<T>): Promise<T> {
+/** The door's answer, or the 500 `internal_error` for anything it did not choose. The address's
+ *  doors (`guardianEmail.ts`) answer through it too. */
+export async function door<T>(name: string, run: () => T | Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (err) {
@@ -189,6 +246,18 @@ async function door<T>(name: string, run: () => T | Promise<T>): Promise<T> {
       errorName: err instanceof Error ? err.name : "not_an_error",
     });
     throw refusal("internal_error", 500);
+  }
+}
+
+/** An adoption door's answer, as `door` gives it; a notice still on its way (409
+ *  `grant_notice_pending`) also says when to ask again, in `Retry-After`. */
+async function adoptionDoor<T>(c: Context, name: string, run: () => T | Promise<T>): Promise<T> {
+  try {
+    return await door(name, run);
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "grant_notice_pending")
+      c.header("Retry-After", String(GRANT_NOTICE_RETRY_AFTER_SECONDS));
+    throw err;
   }
 }
 
@@ -218,13 +287,15 @@ export function mountLegalBodyOrderRoutes(
   app.post("/legal-body-orders", limit, (c) =>
     door("order", async () => {
       const body = await readJson(c);
-      // `createOrder` checks the real human first, and reads anything but a string `companyId`
-      // as an id no company holds: the same 404 as an id that is not the tenant's. Any value under
-      // `grant` is held to the agreement this deployment serves: refused where it takes none.
-      const view = createOrder(
-        deps,
-        c.get("tenantId"),
-        body as { companyId: string; grant?: unknown },
+      // `createOrder` checks the access list first, then the real human, and reads anything but a
+      // string `companyId` as an id no company holds: the same 404 as an id that is not the
+      // tenant's. Any value under `grant` is held to the agreement this deployment serves:
+      // refused where it takes none.
+      // Through the door checks' two passes (`withScreening`): a wallet or a name with no verdict
+      // younger than a day is asked about, then the order runs again.
+      const tenantId = c.get("tenantId");
+      const view = await withScreening(deps.screening, tenantId, () =>
+        createOrder(deps, tenantId, body as { companyId: string; grant?: unknown }),
       );
       return c.json(view, 201);
     }),
@@ -294,13 +365,18 @@ export function mountLegalBodyOrderRoutes(
         // frozen with, whatever this deployment serves now.
         notice: agreementNotice(verified.termsDoc),
         adoptionStatement: adoptionStatementOfVersion(verified.terms.textVersion),
+        // This deployment's, as the public door shows it: the screen shows its text and posts its
+        // version back to both adoption doors.
+        guardianNotice: orderGuardianNotice(deps),
       };
       return c.json(answer);
     }),
   );
 
   app.get("/legal-body-orders/:id/grant", (c) =>
-    door("order_grant", () => c.json(orderGrant(deps, c.get("tenantId"), c.req.param("id")))),
+    door("order_grant", async () =>
+      c.json(await orderGrant(deps, c.get("tenantId"), c.req.param("id"))),
+    ),
   );
 
   app.post("/legal-body-orders/:id/abandon", limit, (c) =>
@@ -310,19 +386,87 @@ export function mountLegalBodyOrderRoutes(
     }),
   );
 
-  // Both adoption doors check the real human first themselves. The adoption reads anything but
-  // the fields it defines as missing, and `verifyAdoption` refuses a missing field as not valid.
+  // Both adoption doors check the real human first themselves. Each reads anything but the fields
+  // it defines as missing: `verifyAdoption` refuses a missing field as not valid, and where the
+  // deployment shows the Guardian's notice, a missing version is `guardian_notice_required`. The
+  // message door's body may be absent (a screen that shows no notice posts none).
   app.post("/legal-body-orders/:id/adoption-message", limit, (c) =>
-    door("adoption_message", () =>
-      c.json(adoptionMessage(deps, c.get("tenantId"), c.req.param("id"))),
-    ),
+    adoptionDoor(c, "adoption_message", async () => {
+      const body = (await readOptionalJson(c)) as { guardianNoticeVersion?: unknown } | null;
+      return c.json(
+        adoptionMessage(deps, c.get("tenantId"), c.req.param("id"), {
+          guardianNoticeVersion: body?.guardianNoticeVersion,
+        }),
+      );
+    }),
   );
 
   app.post("/legal-body-orders/:id/adoption", limit, (c) =>
-    door("adoption", async () => {
-      const body = (await readJson(c)) as { issuedAt?: unknown; signature?: unknown } | null;
+    adoptionDoor(c, "adoption", async () => {
+      const body = (await readJson(c)) as {
+        issuedAt?: unknown;
+        signature?: unknown;
+        guardianNoticeVersion?: unknown;
+      } | null;
       return c.json(
         await adoptAgreement(deps, c.get("tenantId"), c.req.param("id"), {
+          issuedAt: body?.issuedAt,
+          signature: body?.signature,
+          guardianNoticeVersion: body?.guardianNoticeVersion,
+        }),
+      );
+    }),
+  );
+
+  // The view of the steps before the draft's grant is served for signature checks the real human
+  // first itself, writes nothing and takes no token, as the order's own read takes none.
+  app.get("/legal-body-orders/:id/grant-safety", (c) =>
+    door("grant_safety", () => c.json(grantSafetyView(deps, c.get("tenantId"), c.req.param("id")))),
+  );
+
+  // The four doors of the Guardian's changes of a grant check the real human first themselves; the
+  // two message doors take no token, the two acting doors take one. Each reads anything but the
+  // fields it defines as missing, and each field is then refused by its own rule. The revocation
+  // message door reads no body.
+  app.post("/legal-body-orders/:id/grant/narrowing-message", limit, (c) =>
+    door("grant_narrowing_message", async () => {
+      const body = (await readJson(c)) as { grant?: unknown } | null;
+      return c.json(
+        await grantNarrowingMessage(deps, c.get("tenantId"), c.req.param("id"), {
+          grant: body?.grant,
+        }),
+      );
+    }),
+  );
+
+  app.post("/legal-body-orders/:id/grant/narrowing", limit, (c) =>
+    door("grant_narrowing", async () => {
+      const body = (await readJson(c)) as {
+        grant?: unknown;
+        issuedAt?: unknown;
+        signature?: unknown;
+      } | null;
+      return c.json(
+        await narrowGrant(deps, c.get("tenantId"), c.req.param("id"), {
+          grant: body?.grant,
+          issuedAt: body?.issuedAt,
+          signature: body?.signature,
+        }),
+      );
+    }),
+  );
+
+  app.post("/legal-body-orders/:id/grant/revocation-message", limit, (c) =>
+    door("grant_revocation_message", async () =>
+      c.json(await grantRevocationMessage(deps, c.get("tenantId"), c.req.param("id"))),
+    ),
+  );
+
+  app.post("/legal-body-orders/:id/grant/revocation", limit, (c) =>
+    door("grant_revocation", async () => {
+      const body = (await readJson(c)) as { issuedAt?: unknown; signature?: unknown } | null;
+      return c.json(
+        await revokeGrant(deps, c.get("tenantId"), c.req.param("id"), {
           issuedAt: body?.issuedAt,
           signature: body?.signature,
         }),
@@ -390,7 +534,8 @@ export function mountLegalBodyOrderRoutes(
   // the real-human check and before the order is read, so a probe of order ids spends tokens too.
   // A row of another factory or chain is read-only here. `declareTreasury` reads the order again
   // and makes every other check itself, the body's fields included: any field it does not define
-  // is refused.
+  // is refused. It is handed the door checks on the tenant's account (`screenAtDoor`), which it
+  // runs on the declared address before it writes.
   if (treasury)
     app.post("/legal-body-orders/:id/treasury", limit, (c) =>
       door("treasury", async () => {
@@ -409,6 +554,7 @@ export function mountLegalBodyOrderRoutes(
           tenantId,
           row.legalBodyId,
           body as TreasuryInput,
+          (subjects) => screenAtDoor(deps.screening, deps.environment, tenantId, subjects),
         );
         return c.json(treasuryView(declared));
       }),
@@ -421,8 +567,9 @@ export function mountLegalBodyOrderRoutes(
   // and the chain, so it takes a token as the treasury door does: after the real-human check and
   // before the order is read. A row of another factory or chain is read-only here, but for taking
   // its pot off the record. `declarePot` reads the order again and makes every other check
-  // itself, the body's fields included. The read takes no token, as the order's own read takes
-  // none.
+  // itself, the body's fields included, and runs the door checks it is handed on the tenant's
+  // account (`screenAtDoor`) before it writes a note. The read takes no token, as the order's own
+  // read takes none.
   if (pot) {
     app.post("/legal-body-orders/:id/pot", limit, (c) =>
       door("pot", async () => {
@@ -432,7 +579,11 @@ export function mountLegalBodyOrderRoutes(
         takeDoorTokens(deps, tenantId);
         const row = requireOwnedOrder(deps, tenantId, c.req.param("id"));
         assertThisDeployment(deps, row);
-        return c.json(await declarePot(pot, tenantId, row.legalBodyId, body));
+        return c.json(
+          await declarePot(pot, tenantId, row.legalBodyId, body, (subjects) =>
+            screenAtDoor(deps.screening, deps.environment, tenantId, subjects),
+          ),
+        );
       }),
     );
     app.get("/legal-body-orders/:id/pot", (c) =>

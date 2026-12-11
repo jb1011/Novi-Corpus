@@ -15,7 +15,11 @@ import {
   type IdentityProviderClient,
   StripeUnavailable,
 } from "../../src/adapters/stripe/identityClient";
-import type { ProviderSession } from "../../src/adapters/stripe/mapSession";
+import {
+  type ProviderSession,
+  type ProviderStatusRead,
+  statusOf,
+} from "../../src/adapters/stripe/mapSession";
 import { type Config, loadConfig } from "../../src/config/env";
 import type { IdentitySessionDeps } from "../../src/identity/sessions";
 import { migrate, openDatabase } from "../../src/persistence/db";
@@ -88,6 +92,10 @@ class FakeProvider implements IdentityProviderClient {
       report: null,
     };
   }
+  async retrieveStatus(ref: string): Promise<ProviderStatusRead> {
+    return statusOf(await this.retrieveSession(ref));
+  }
+
   async cancelSession(): Promise<never> {
     throw new Error("no session here is past its days");
   }
@@ -207,6 +215,26 @@ describe("buildScheduledJobs and identity_sessions_sync", () => {
       ...buildScheduledJobs(db, cfg).map((j) => [j.name, j.everyMs]),
       ...apiProcessOnlyJobs(cfg).map((j) => [j.name, j.everyMs]),
     ]).toEqual(inApi.map((j) => [j.name, j.everyMs]));
+  });
+
+  test("with the email system too (the mainnet box's shape): the sweep, the delivery, the filing email's reconcile, the sync, and the API list still another process's plus the API-only one", () => {
+    const cfg = loadConfig({
+      ...SANDBOX_CHECK,
+      PUBLIC_APP_URL: "https://testnet.example.com",
+      EMAIL_FROM: "Novi Corpus <hello@example.com>",
+      EMAIL_POSTAL_ADDRESS: "1 Example Street, Suite 100, Dover, DE 19901, USA",
+    });
+    const inApi = buildScheduledJobs(db, cfg, { identitySessions: sessionDeps() });
+    expect(inApi.map((j) => [j.name, j.everyMs])).toEqual([
+      ["identity_sweep", DAY],
+      ["email_deliver", 30_000],
+      ["filing_email_reconcile", 60 * MINUTE],
+      ["identity_sessions_sync", 10 * MINUTE],
+    ]);
+    expect([
+      ...buildScheduledJobs(db, cfg).map((j) => j.name),
+      ...apiProcessOnlyJobs(cfg).map((j) => j.name),
+    ]).toEqual(inApi.map((j) => j.name));
   });
 
   test("its run is one sweep at the clock it is handed, returning the sweep's five counts", async () => {

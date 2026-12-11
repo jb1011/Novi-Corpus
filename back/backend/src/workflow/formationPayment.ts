@@ -4,6 +4,7 @@ import type { CreateCompanyDeps } from "../formation/company";
 import {
   formedCapReached,
   formedDoorEnvironmentOf,
+  legalBodyEnvironmentOf,
   logFormedCapReached,
 } from "../formation/formedDoor";
 import {
@@ -15,6 +16,7 @@ import {
   insertQuote,
   quoteOf,
 } from "../formation/payment";
+import { assertGuardianResidenceAtDoor } from "../identity/residence";
 import { CUSTOMER_PROVIDER } from "../legalBody/provider";
 import { refusal } from "../legalBody/sentences";
 import { opsLog } from "../observability/opsLog";
@@ -37,6 +39,8 @@ import type { CompanyCheckRepository } from "../persistence/companyCheckReposito
 import type { CompanyRecord, CompanyRepository } from "../persistence/companyRepository";
 import type { EntityRepository } from "../persistence/entityRepository";
 import type { FormationPaymentRecord } from "../persistence/formationPaymentRepository";
+import { screenAtDoor } from "../screening/screen";
+import { namesOfCompany } from "../screening/subjects";
 import type { Address, Hex } from "../types";
 import { recordCompanyEvent } from "./formationStep";
 
@@ -76,22 +80,30 @@ export interface FormationPaymentDeps {
    * it.
    */
   hasLinkedLegalBody?: (companyId: string) => boolean;
-  /** The company status move and the payment status move commit together. */
+  /**
+   * The company status move and the payment status move commit together. The entity repository's
+   * transaction, an IMMEDIATE one: a re-quote's total-cap check reads before its quote insert
+   * writes, and the write lock taken at BEGIN is what lets it wait for another connection's write.
+   */
   transaction: <T>(fn: () => T) => T;
   /**
-   * An IMMEDIATE transaction (`EntityRepository.immediateTransaction`), for a write that reads
-   * first: a re-quote's total-cap check and its quote insert. Absent: `transaction`. The doors'
-   * builder (`formationPaymentDeps`) always passes it; the sweeper, which never re-quotes, does
-   * not.
-   */
-  immediateTransaction?: <T>(fn: () => T) => T;
-  /**
    * The create door's deps (`ApiDeps.formation.companyDeps`): doola's pin, the network's
-   * environment and FORMATION_MAX_TOTAL. A re-quote of a formed legal-body company reads the
-   * formed door's environment and its cap from them, as `createCompany` reads them. Absent: no
-   * re-quote is capped.
+   * environment, FORMATION_MAX_TOTAL and the door checks. A re-quote of a formed legal-body company
+   * reads the formed door's environment and its cap from them, as `createCompany` reads them, and
+   * the settle of a legal-body company its checks, and, for a formed legal-body company, where the
+   * Guardian lives, as the formed door asks it. Absent: no re-quote is capped, and a settle reads
+   * the company's own environment and has no checks, so on production it answers 503.
    */
-  companyDeps?: Pick<CreateCompanyDeps, "pin" | "legalBodyEnvironment" | "maxTotal">;
+  companyDeps?: Pick<
+    CreateCompanyDeps,
+    | "pin"
+    | "legalBodyEnvironment"
+    | "maxTotal"
+    | "screening"
+    | "world"
+    | "legalTexts"
+    | "guardianScope"
+  >;
   now?: () => number;
 }
 
@@ -126,8 +138,18 @@ export function formationPaymentDeps(deps: {
   formation?: {
     payment?: FormationPaymentConfig;
     paymentExecutor?: FormationExecutorDeps;
-    /** The create door's deps, from which a re-quote reads the formed door's cap. */
-    companyDeps?: Pick<CreateCompanyDeps, "pin" | "legalBodyEnvironment" | "maxTotal">;
+    /** The create door's deps, from which a re-quote reads the formed door's cap and a settle
+     *  its checks. */
+    companyDeps?: Pick<
+      CreateCompanyDeps,
+      | "pin"
+      | "legalBodyEnvironment"
+      | "maxTotal"
+      | "screening"
+      | "world"
+      | "legalTexts"
+      | "guardianScope"
+    >;
   };
   customerFacts?: {
     checks: Pick<CompanyCheckRepository, "latest">;
@@ -152,9 +174,8 @@ export function formationPaymentDeps(deps: {
     checks: deps.customerFacts?.checks,
     // …and whether one of its legal bodies is linked, so it is quoted and settled only after that.
     hasLinkedLegalBody: deps.customerFacts?.hasLinkedLegalBody,
+    // IMMEDIATE, for the re-quote's cap check and its insert among others.
     transaction: <T>(fn: () => T) => deps.repo.transaction(fn),
-    // …and the IMMEDIATE one, for the re-quote's cap check and its insert.
-    immediateTransaction: <T>(fn: () => T) => deps.repo.immediateTransaction(fn),
     // The formed door's cap, read from the create door's own deps.
     companyDeps: deps.formation?.companyDeps,
     now: deps.now,
@@ -202,12 +223,47 @@ function checkRefusal(
 export const FINALITY_MARGIN_S = 120;
 
 /**
+ * Where the Guardian lives, at the two payment doors of a FORMED legal-body company (provider
+ * doola, purpose `legal_body`): the gate the formed door holds
+ * (`assertGuardianResidenceAtDoor`), with the formed door's own mode and pair. A Guardian who
+ * created the company in scope and has since declared a place out of scope, or whose answer
+ * is held, neither settles the fee nor takes a new quote: the payment starts the filing. A
+ * company for agents and a customer's own company are never asked. Without the create door's
+ * deps nothing is asked, as nothing is capped. A door that could ask and holds no pair is a
+ * wiring fault. The cancel is a way out and never asks.
+ */
+function assertFormedPaymentResidence(deps: FormationPaymentDeps, company: CompanyRecord): void {
+  const create = deps.companyDeps;
+  if (create === undefined) return;
+  if (company.provider !== "doola" || company.purposeKind !== "legal_body") return;
+  const door = formedDoorEnvironmentOf(create);
+  if (create.legalTexts === undefined) {
+    if (door === "production" || create.guardianScope?.onSandbox === true)
+      throw new Error(
+        "formation: the payment of a formed company needs the pair of legal texts this deployment serves",
+      );
+    return;
+  }
+  assertGuardianResidenceAtDoor(
+    create.guardianScope,
+    create.legalTexts,
+    create.world,
+    company.tenantId,
+    { door, environment: legalBodyEnvironmentOf(create) },
+  );
+}
+
+/**
  * Verify a guardian's signature LOCALLY, persist the signed transaction, and only then broadcast.
  *
  * The order is the design's, and every step of it is load-bearing:
  *
- *  0. a customer's own company must have passed its check and have a linked legal body, FIRST
- *     and at this moment rather than at quote time: a quote stays signable for its whole window
+ *  0. a company for a legal body passes the door checks first: the Guardian's wallet and the
+ *     company's names, each asked again when its verdict is more than a day old, and any open
+ *     hold of the account. A refusal is THROWN, with its code and fixed sentence, before anything
+ *     is read of the payment: no money moves for an account under review;
+ *     then a customer's own company must have passed its check and have a linked legal body,
+ *     at this moment rather than at quote time: a quote stays signable for its whole window
  *     and its grace, and a revocation inside that window must stop the settlement
  *     (`checkRefusal`);
  *  1. the row must be LIVE and `quoted`. A `settling` row belongs to a broadcast the sweeper
@@ -222,12 +278,27 @@ export const FINALITY_MARGIN_S = 120;
  *  5. sign, then CAS `quoted → settling` WITH the bytes, then broadcast. Signing before the CAS
  *     is deliberate: a signature that loses the CAS was never sent and costs nothing, whereas a
  *     CAS that won without bytes to persist would leave a `settling` row nothing could resume.
+ *
+ * A formed legal-body company's Guardian is first asked where they live, as at the formed door
+ * (`assertFormedPaymentResidence`): 409 `residence_not_declared`, 403 `residence_not_served`, 409
+ * `residence_under_review`, thrown before anything is read.
  */
 export async function settleFormationPayment(
   deps: FormationPaymentDeps,
   company: CompanyRecord,
   body: { signature: Hex; from: Address },
 ): Promise<SettleResult> {
+  assertFormedPaymentResidence(deps, company);
+  if (company.purposeKind === "legal_body")
+    await screenAtDoor(
+      deps.companyDeps?.screening,
+      deps.companyDeps ? formedDoorEnvironmentOf(deps.companyDeps) : company.environment,
+      company.tenantId,
+      [
+        { kind: "wallet", address: guardianOf(company) },
+        ...namesOfCompany(company).map((name) => ({ kind: "company_name" as const, name })),
+      ],
+    );
   const unchecked = checkRefusal(deps, company);
   if (unchecked) return unchecked;
   const row = deps.payment.payments.findLive(company.companyId, FORMATION_PRODUCT);
@@ -808,11 +879,16 @@ export async function cancelFormationPayment(
  * from the create door's deps. The check and the quote insert are one IMMEDIATE transaction, so a
  * create on another connection cannot take the place in between. A company for agents, a
  * customer's own company and every sandbox are never capped.
+ *
+ * A formed legal-body company's Guardian is first asked where they live, as at the formed door
+ * (`assertFormedPaymentResidence`): 409 `residence_not_declared`, 403 `residence_not_served`, 409
+ * `residence_under_review`, thrown before anything is read.
  */
 export function requoteFormationPayment(
   deps: FormationPaymentDeps,
   company: CompanyRecord,
 ): { ok: true; quote: FormationQuote } | { ok: false; reason: string } {
+  assertFormedPaymentResidence(deps, company);
   const unchecked = checkRefusal(deps, company);
   if (unchecked) return unchecked;
   const live = deps.payment.payments.findLive(company.companyId, FORMATION_PRODUCT);
@@ -840,7 +916,7 @@ export function requoteFormationPayment(
   // 'doola' is the formation provider, as `countChargeableFormedLegalBodies` counts it.
   const formed = current.provider === "doola" && current.purposeKind === "legal_body";
   const cap = deps.companyDeps;
-  const paymentId = (deps.immediateTransaction ?? deps.transaction)(() => {
+  const paymentId = deps.transaction(() => {
     if (
       formed &&
       cap !== undefined &&

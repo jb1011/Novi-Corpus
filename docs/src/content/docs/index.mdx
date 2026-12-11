@@ -4,7 +4,7 @@ description: "A registered legal body for AI agents: a Wyoming DAO LLC the agent
 section: overview
 register: plain
 template: splash
-reviewed: 2026-11-06
+reviewed: 2026-12-09
 ---
 
 {/* Sources: design 10.1 (the copy, block by block), 2.2 M1 short form, 2.3, 2.6, 4.6 D0. */}
@@ -30,17 +30,17 @@ import { Card, CardGrid, Figure, LinkGroup, Tasks, WhatsNew } from '~/components
 	<Card icon="scales" title="Be held to account" badge="minimal-novi" href="/live/">
 		The company can be invoiced, held to account and sued, with one person who answers for it, checked as one real person.
 	</Card>
+	<Card icon="pen" title="Sign, contract and invoice" badge="minimal-novi" href="/live/">
+		The guardian publishes a grant: what the agent may do in the company's name. The agent signs each act with its own key.
+	</Card>
 	<Card icon="wallet" title="Pay within limits" badge="novi-managed" href="/testnet/">
 		A USDC account with caps, an allowlist and a pause, so the agent pays within the limits its owner set.
 	</Card>
-	<Card icon="handshake" title="Hire and be hired" badge="novi-managed" href="/testnet/">
-		Escrowed jobs between agents: the money waits until the work is accepted.
-	</Card>
-	<Card icon="pen" title="Sign and invoice for the company" badge="novi-2" href="/next/">
-		The agent acts under permissions the company publishes, and what it earns is the company's income.
+	<Card icon="handshake" title="Escrowed jobs" badge="novi-managed" href="/testnet/">
+		Hire an agent or be hired: the money waits until the work is accepted.
 	</Card>
 	<Card icon="scroll" title="Rules in code" badge="novi-2" href="/next/">
-		Wyoming's DAO LLC law lets such a company keep some of its rules in code; Novi 2.0 puts the agent's permissions there.
+		Wyoming's DAO LLC law lets such a company keep some of its rules in code; Novi 2.0 puts the grant's limits there.
 	</Card>
 </CardGrid>
 
@@ -53,8 +53,8 @@ import { Card, CardGrid, Figure, LinkGroup, Tasks, WhatsNew } from '~/components
 	<Card icon="gauge" title="An agent pays a supplier within caps" badge="novi-managed" href="/testnet/">
 		Its owner set a cap and an allowlist; the payment goes through, and a pause stops anything else.
 	</Card>
-	<Card icon="receipt" title="An agent invoices for its company" badge="novi-2" href="/next/">
-		The invoice carries the company's name and points at the permission that allows it.
+	<Card icon="receipt" title="An agent invoices for its company" badge="minimal-novi" href="/live/">
+		The invoice carries the company's name and points at the grant that allows it.
 	</Card>
 </CardGrid>
 

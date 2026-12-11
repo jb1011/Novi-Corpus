@@ -1,6 +1,6 @@
 # Runbook — Releasing a version of the legal body's code
 
-Last revised: 2026-11-20
+Last revised: 2026-12-08
 
 Contracts: `back/src/LegalBodyFactory.sol` (`publishVersion`, `withdrawVersion`),
 `back/src/LegalBody.sol`, `back/src/BreakGlassOneShot.sol` · rehearsal:
@@ -51,7 +51,9 @@ Check every row before any transaction. Nothing on chain can prove the first two
      --rpc-url <rpc url> --private-key "$OPERATOR_KEY" --broadcast
    ```
 
-2. Verify its source on the explorer.
+2. Verify its source on the explorer, as `minimal-mainnet-deploy.md` shows ("Verify the source on
+   the explorer"): `forge verify-contract <address> <path>:<contract name> "${VERIFY[@]}"`, with
+   `--constructor-args` if the version takes any.
 3. Read the number it will get, and confirm the code says the same number in `reinitializer(N)`.
 
    ```bash
@@ -70,8 +72,14 @@ Check every row before any transaction. Nothing on chain can prove the first two
    is broadcast. The same rehearsal runs against mock versions on a local chain in every
    `forge test`, so its own logic is tested before it is used here.
 
+   The rehearsal runs on the paris build already in `out/`, the code that ships. Do not set
+   `FOUNDRY_EVM_VERSION`. The live identity registry's code uses `PUSH0`, which paris does not
+   have, so the test itself runs the forked chain under shanghai right after it forks. That
+   changes how the code runs, not how it was built. The variable would instead rebuild the whole
+   project for shanghai, and the next command would rebuild it back, each time for several
+   minutes.
+
    ```bash
-   FOUNDRY_EVM_VERSION=shanghai \
    REHEARSAL_RPC_URL=$RPC \
    REHEARSAL_FACTORY=$FACTORY \
    REHEARSAL_EXECUTOR=<executor address> \
@@ -93,12 +101,19 @@ Check every row before any transaction. Nothing on chain can prove the first two
    `REHEARSAL_IMPLEMENTATION` with `REHEARSAL_CANDIDATE=out/<file>.sol/<contract name>.json`.
    Rehearse the deployed address as well before the ceremony: it is the code bodies will run.
 
+   To rehearse the procedure itself on a test stack, before any real candidate exists, use the
+   test version whose number comes next: `out/LegalBodyVersions.sol/LegalBodyV2Mock.json` on a
+   factory that lists only version 1, `out/LegalBodyVersions.sol/LegalBodyV3Mock.json` on one
+   that already lists version 2, withdrawn or not. The other fails with
+   `MigrationNumberMismatch`, as a real candidate with the wrong number would.
+
    | Rehearsal result | Meaning |
    |---|---|
    | `0 passed; 0 failed; 2 skipped` | Nothing was rehearsed: no `REHEARSAL_` variable reached the test. Set them on the command line as shown and run again. |
    | `REHEARSAL_FACTORY is not set but other REHEARSAL_ variables are` | The factory's address is empty, for example because `$FACTORY` is not set in this shell. |
    | `MigrationNumberMismatch(version, initialized)` | The migration's number is not the number the factory lists the candidate under, or the migration does not count itself. Fix `reinitializer(N)`. |
    | `FailedCall()` | The candidate has no `migrate`. A migration that reverts shows its own error instead. |
+   | `EvmError: NotActivated` on the identity registry | The forked chain ran under paris. The test sets shanghai right after the fork: that line is missing from the test you ran. |
    | `break-glass ceremony did not succeed` | The factory refused to list the candidate: it has no code, it is already listed, or it is not a locked UUPS logic contract. |
    | A failed assertion naming the guardian, the delay, the manager or the identity | The migration changed something a guardian did not agree to. |
 
@@ -132,7 +147,8 @@ admin with the cold key.
    operator except the helper's address and the operator's address.
 
    First the two builds. The operator and the admin each build from a full clone of the commit
-   being released, with its submodules checked out recursively and the repo's own `foundry.toml`.
+   being released, with the dependencies installed at the versions `back/README.md` pins (the
+   repo has no submodules), Foundry v1.5.1 and the repo's own `foundry.toml`.
    A git worktree whose `lib` is a link to another checkout is not such a build. Compiled code
    ends with a hash of the build's settings, and those settings include the paths of the
    libraries. So two checkouts laid out differently compile the same source to different code,
@@ -259,7 +275,7 @@ factory, and `initializedVersion()` on the body.
 | What you see | What it means | What to do |
 |---|---|---|
 | `execute` succeeded and `versionCount()` did not move | The factory refused the candidate | Read the `BreakGlassExecuted` revert data, fix the cause, new helper |
-| The two build fingerprints differ at the admin's check | The operator and the admin did not compile the same code from the commit: another checkout layout, missing submodules or other build settings | Grant nothing yet. Each side rebuilds from a full clone with its submodules, then they compare again |
+| The two build fingerprints differ at the admin's check | The operator and the admin did not compile the same code from the commit: another checkout layout, other dependency versions than `back/README.md` pins, another Foundry version or other build settings | Grant nothing yet. Each side rebuilds from a full clone with the pinned dependencies and Foundry v1.5.1, then they compare again |
 | `STOP: helper code differs` at the admin's check, with equal build fingerprints | The helper is not the code of this commit made for this call by this operator | Grant nothing. The operator deploys a new helper from the commit being released |
 | `NotGranted()` when firing the helper | The admin has not granted the role, or granted another helper | The helper is unspent: grant it, then fire |
 | `VersionExists(address)` | That address is already on the list | Nothing to publish |

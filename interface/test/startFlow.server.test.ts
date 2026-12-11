@@ -423,6 +423,82 @@ describe("the choice", () => {
   });
 });
 
+describe("the access list's line, above every screen of the start", () => {
+  const A = LEGAL_BODY_COPY.access;
+  /** The deployment's list on, read from `/config` before sign-in. */
+  const LISTED_ONLY: PublicConfig = { ...MAINNET, legalBodies: lb({ environment: "production", formedDoor: "hidden", accessListRequired: true }) };
+  const BLOCKED = { required: true, listed: false };
+  const NOBODY: WorldIdMe = { verified: false, required: true, realHuman: false };
+
+  /** The sentence is on the page and comes before the given text. */
+  function above(html: string, sentence: string, text: string) {
+    expect(html).toContain(sentence);
+    expect(html).toContain(text);
+    expect(html.indexOf(sentence)).toBeLessThan(html.indexOf(text));
+  }
+
+  test("signed out where the list is on: the line before sign-in, above the sign-in step", () => {
+    given({ session: null, config: LISTED_ONLY });
+    const html = render(StartDestination);
+    above(html, A.byInvitation, S.title);
+    expect(html).not.toContain(A.notListed);
+  });
+
+  test("signed out where the list is off, or the config has no key: no line", () => {
+    for (const config of [MAINNET, TESTNET, { ...TESTNET, legalBodies: lb({ accessListRequired: false }) }]) {
+      given({ session: null, config });
+      const html = render(StartDestination);
+      expect(html).toContain(S.title);
+      expect(html).not.toContain(A.byInvitation);
+      expect(html).not.toContain('role="status"');
+    }
+  });
+
+  test("a blocked account with no World ID: the sentence above the human step, and no Verify", () => {
+    given({ config: LISTED_ONLY, me: { ...NOBODY, access: BLOCKED } });
+    const html = render(StartDestination);
+    above(html, A.notListed, H.titleAsk);
+    expect(buttonWith(html, H.verify)).toBeNull();
+    expect(html).not.toContain(A.byInvitation);
+    expect(html).not.toContain(START_COPY.title);
+  });
+
+  test("a blocked account with its World ID on record: the sentence above the choice of paths", () => {
+    given({ config: LISTED_ONLY, me: { ...ACCEPTED, access: BLOCKED } });
+    const html = render(StartDestination);
+    above(html, A.notListed, START_COPY.title);
+  });
+
+  test("a blocked account on the sign-in step, and where the companies cannot be read: the sentence above each", () => {
+    given({ config: LISTED_ONLY, me: { ...ACCEPTED, access: BLOCKED }, code: { status: "pending", data: undefined } });
+    above(render(StartDestination), A.notListed, S.checking);
+    given({
+      config: LISTED_ONLY,
+      me: { ...ACCEPTED, access: BLOCKED },
+      companies: undefined,
+      companiesError: new ApiError(500, { code: "internal", message: "boom" }),
+    });
+    above(render(StartDestination), A.notListed, START_COPY.companiesUnreadable);
+  });
+
+  test("a listed account, a /me with no block, and a config with no key: no line", () => {
+    const cases: [PublicConfig, WorldIdMe][] = [
+      [LISTED_ONLY, { ...ACCEPTED, access: { required: true, listed: true } }],
+      [LISTED_ONLY, { ...NOBODY, access: { required: true, listed: true } }],
+      [LISTED_ONLY, ACCEPTED],
+      [TESTNET, { ...ACCEPTED, access: { required: false, listed: true } }],
+      [TESTNET, NOBODY],
+    ];
+    for (const [config, me] of cases) {
+      given({ config, me });
+      const html = render(StartDestination);
+      expect(html).not.toContain(A.notListed);
+      expect(html).not.toContain(A.byInvitation);
+      expect(html).not.toContain('role="status"');
+    }
+  });
+});
+
 describe("the header of /start and /legal-body", () => {
   const F = LEGAL_BODY_COPY.frame;
   const link = (html: string, href: string) =>
@@ -480,5 +556,128 @@ describe("the one link past the gate", () => {
   test("never on the choice, which has its own card", () => {
     for (const signIn of signIns)
       expect(escapeToFullProduct({ cards: withFull, gate: "flow", signIn })).toBe(false);
+  });
+});
+
+describe("the review line, above every screen of the start once signed in", () => {
+  const R = LEGAL_BODY_COPY.review;
+  const UNDER_REVIEW = { state: "under_review" } as const;
+  const NOBODY: WorldIdMe = { verified: false, required: true, realHuman: false };
+
+  /** The sentence is on the page once, and comes before the given text. */
+  function above(html: string, sentence: string, text: string) {
+    expect(html).toContain(sentence);
+    expect(html.split(sentence)).toHaveLength(2);
+    expect(html).toContain(text);
+    expect(html.indexOf(sentence)).toBeLessThan(html.indexOf(text));
+  }
+
+  /** No review line of any kind on the page. */
+  function noLine(html: string) {
+    expect(html).not.toContain(R.under_review);
+    expect(html).not.toContain(R.not_served);
+    expect(html).not.toContain('role="status"');
+  }
+
+  test("an account under review with no World ID on record: the line above the human step", () => {
+    given({ me: { ...NOBODY, review: UNDER_REVIEW } });
+    const html = render(StartDestination);
+    above(html, R.under_review, H.titleAsk);
+    expect(html).not.toContain(START_COPY.title);
+  });
+
+  test("an account under review with its World ID on record: the line above the choice of paths", () => {
+    given({ me: { ...ACCEPTED, review: UNDER_REVIEW } });
+    const html = render(StartDestination);
+    above(html, R.under_review, START_COPY.title);
+  });
+
+  test("an account under review on the sign-in step, and where the companies cannot be read: the line above each", () => {
+    given({ me: { ...ACCEPTED, review: UNDER_REVIEW }, code: { status: "pending", data: undefined } });
+    above(render(StartDestination), R.under_review, S.checking);
+    given({
+      me: { ...ACCEPTED, review: UNDER_REVIEW },
+      companies: undefined,
+      companiesError: new ApiError(500, { code: "internal", message: "boom" }),
+    });
+    above(render(StartDestination), R.under_review, START_COPY.companiesUnreadable);
+  });
+
+  test("an account the service is not offered to: its own line, above the choice of paths", () => {
+    given({ me: { ...ACCEPTED, review: { state: "not_served" } } });
+    const html = render(StartDestination);
+    above(html, R.not_served, START_COPY.title);
+    expect(html).not.toContain(R.under_review);
+  });
+
+  test("an account not under review: no line, on the human step or the choice", () => {
+    for (const me of [
+      { ...ACCEPTED, review: { state: "none" as const } },
+      { ...NOBODY, review: { state: "none" as const } },
+    ]) {
+      given({ me });
+      noLine(render(StartDestination));
+    }
+  });
+
+  test("a /me with no review block: no line", () => {
+    for (const me of [ACCEPTED, NOBODY]) {
+      given({ me });
+      noLine(render(StartDestination));
+    }
+  });
+
+  test("signed out: no line, the review state needs a session", () => {
+    given({ session: null, me: { ...ACCEPTED, review: UNDER_REVIEW } });
+    const html = render(StartDestination);
+    expect(html).toContain(S.title);
+    noLine(html);
+  });
+});
+
+describe("the access line and the review line together, on the start", () => {
+  const A = LEGAL_BODY_COPY.access;
+  const R = LEGAL_BODY_COPY.review;
+  const LISTED_ONLY: PublicConfig = {
+    ...MAINNET,
+    legalBodies: lb({ environment: "production", formedDoor: "hidden", accessListRequired: true }),
+  };
+  /** Not on the list and under review at once: the server answers the two blocks independently. */
+  const BOTH = { access: { required: true, listed: false }, review: { state: "under_review" } } as const;
+  const NOBODY: WorldIdMe = { verified: false, required: true, realHuman: false };
+
+  /** Each sentence once, the access line first, both above the given text. */
+  function both(html: string, text: string) {
+    expect(html.split(A.notListed)).toHaveLength(2);
+    expect(html.split(R.under_review)).toHaveLength(2);
+    expect(html.split('role="status"')).toHaveLength(3);
+    expect(html).toContain(text);
+    expect(html.indexOf(A.notListed)).toBeLessThan(html.indexOf(R.under_review));
+    expect(html.indexOf(R.under_review)).toBeLessThan(html.indexOf(text));
+  }
+
+  test("an account the list does not hold that is also under review: both lines on each of the four screens", () => {
+    given({ config: LISTED_ONLY, me: { ...ACCEPTED, ...BOTH }, code: { status: "pending", data: undefined } });
+    both(render(StartDestination), S.checking);
+    given({ config: LISTED_ONLY, me: { ...NOBODY, ...BOTH } });
+    both(render(StartDestination), H.titleAsk);
+    given({
+      config: LISTED_ONLY,
+      me: { ...ACCEPTED, ...BOTH },
+      companies: undefined,
+      companiesError: new ApiError(500, { code: "internal", message: "boom" }),
+    });
+    both(render(StartDestination), START_COPY.companiesUnreadable);
+    given({ config: LISTED_ONLY, me: { ...ACCEPTED, ...BOTH } });
+    both(render(StartDestination), START_COPY.title);
+  });
+
+  test("signed out where the list is on, whatever a /me says: the line before sign-in alone", () => {
+    given({ session: null, config: LISTED_ONLY, me: { ...ACCEPTED, ...BOTH } });
+    const html = render(StartDestination);
+    expect(html.split(A.byInvitation)).toHaveLength(2);
+    expect(html.split('role="status"')).toHaveLength(2);
+    expect(html).not.toContain(A.notListed);
+    expect(html).not.toContain(R.under_review);
   });
 });

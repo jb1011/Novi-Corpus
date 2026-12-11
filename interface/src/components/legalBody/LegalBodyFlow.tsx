@@ -24,6 +24,7 @@ import {
   useWorldIdMeQuery,
 } from "@/lib/api/hooks";
 import {
+  useGuardianResidenceQuery,
   useLegalBodyConfig,
   useLegalBodyOrderQuery,
   useLegalBodyOrdersQuery,
@@ -53,6 +54,7 @@ import {
   type LegalBodyThreadRef,
 } from "@/lib/legalBody/flow";
 import {
+  accessBannerLines,
   addressAfterContinue,
   anySignInRequired,
   arrivalGateView,
@@ -62,6 +64,7 @@ import {
   isSignInRequired,
   legalBodyDoor,
   legalBodyGate,
+  reviewBannerLines,
   signInStepState,
   type CodeRead,
   type GateView,
@@ -71,6 +74,7 @@ import { returnedFromCheck } from "@/lib/legalBody/identityCheck";
 import { afterOrderRefused, linkScreen, type LinkSendBack } from "@/lib/legalBody/link";
 import { closedSentence, noticeSentence } from "@/lib/legalBody/notice";
 import { pointerScreen } from "@/lib/legalBody/paste";
+import { residenceBlocksGate, residenceDoorAhead } from "@/lib/legalBody/residence";
 import {
   canJumpTo,
   phaseLabel,
@@ -109,6 +113,7 @@ import { worldIdGateState, worldIdMeStatus } from "@/lib/legalBody/worldIdGate";
 import { readPersistedOnboarding } from "@/lib/onboarding/storage";
 import { START_COPY } from "@/lib/start/copy";
 import { fullProductHref, pathCards, pathFacts, preselectedPath } from "@/lib/start/paths";
+import { AccessBanner } from "./AccessBanner";
 import { AgentWalletStep } from "./AgentWalletStep";
 import { AgreementStep } from "./AgreementStep";
 import { ClosedNotice } from "./ClosedNotice";
@@ -123,6 +128,7 @@ import { LinkStep } from "./LinkStep";
 import { PasteLinkPanel } from "./PasteLinkPanel";
 import { PastePointerPanel } from "./PastePointerPanel";
 import { PointerStep } from "./PointerStep";
+import { ReviewBanner } from "./ReviewBanner";
 import { SandboxBanner } from "./SandboxBanner";
 import { SignInStep } from "./SignInStep";
 import { ThreadChooser } from "./ThreadChooser";
@@ -255,6 +261,11 @@ function LegalBodyOpen({ config }: { config: AvailableConfig }) {
         current="signin"
         done={railDoneOf(visibleLegalBodyPhases(config), "signin", null)}
         onJump={() => {}}
+        access={accessBannerLines({
+          configRequired: config.accessListRequired === true,
+          signedIn: false,
+          access: null,
+        })}
       >
         <SignInStep
           code={NO_CODE}
@@ -334,6 +345,7 @@ function LegalBodySession({
   // Reads only.
   const code = useBytecode({ address: tenant, chainId: arcTestnet.id });
   const meQuery = useWorldIdMeQuery();
+  const residenceQuery = useGuardianResidenceQuery();
   const companiesQuery = useCompaniesQuery();
   const ordersQuery = useLegalBodyOrdersQuery();
 
@@ -417,11 +429,18 @@ function LegalBodySession({
     requireRealHuman: true,
     forceRequired: true,
   });
+  const residenceStillAhead = residenceDoorAhead(listsRead, refs);
   const gate = legalBodyGate({
     signIn,
     human,
     view,
-    identityBlocks: identityBlocksGate(me?.identity),
+    // Where the Guardian lives is the identity step's first screen. While a door that reads it is
+    // still ahead (no order placed on this thread yet), an answer the beta does not serve yet
+    // holds the person on the human step, as the identity record does. A thread that names an
+    // order is not held: what exists stays usable.
+    identityBlocks:
+      identityBlocksGate(me?.identity) ||
+      (residenceStillAhead && residenceBlocksGate(residenceQuery.data)),
   });
 
   // The address's arrival, once the gates are passed, so the session really used takes it (a
@@ -596,6 +615,7 @@ function LegalBodySession({
     if (gate === "human")
       return (
         <HumanStep
+          residenceAhead={residenceStillAhead}
           onEngage={() => setView("human")}
           onContinue={() => {
             // The return is spent here: the flag leaves the address in place, with no navigation
@@ -680,7 +700,13 @@ function LegalBodySession({
       current={current}
       done={railDoneOf(phases, gate, derivation)}
       onJump={jump}
+      access={accessBannerLines({
+        configRequired: config.accessListRequired === true,
+        signedIn: true,
+        access: me?.access,
+      })}
       door={door}
+      review={reviewBannerLines(me?.review)}
     >
       {arrival && (
         <Callout tone="warn" className="mb-6">
@@ -929,7 +955,9 @@ function FlowLayout({
   current,
   done,
   onJump,
+  access,
   door = "declare",
+  review,
   children,
 }: {
   config: AvailableConfig;
@@ -939,13 +967,20 @@ function FlowLayout({
   /** `railDoneOf`'s answer: a closed order ticks the gates only, the done page itself too. */
   done: Record<string, boolean>;
   onJump: (phase: LegalBodyRailPhase) => void;
+  /** `accessBannerLines`' answer: the before-sign-in line, or the sentence for an account the
+   *  deployment's access list does not hold; none otherwise. */
+  access?: string[];
   door?: "declare" | "form";
+  /** `reviewBannerLines`' answer for the account: none while signed out or with no hold open. */
+  review?: string[];
   children: ReactNode;
 }) {
   const phases = visibleLegalBodyPhases(config, door ?? "declare");
   const content = (
     <div className="min-w-0">
       <SandboxBanner lines={bannerLines(config)} />
+      <AccessBanner lines={access ?? []} />
+      <ReviewBanner lines={review ?? []} />
       <div key={current} className="anim-line" style={{ animationDuration: "0.4s" }}>
         {children}
       </div>

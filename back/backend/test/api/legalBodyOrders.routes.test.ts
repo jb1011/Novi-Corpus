@@ -22,6 +22,7 @@ import type { LegalBodyOrderDeps, LegalBodyOrderView } from "../../src/legalBody
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { LEGAL_BODY_OPERATING_AGREEMENT } from "../../src/legalBody/texts/operatingAgreement";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
+import { SqliteCharterGrantChangeRepository } from "../../src/persistence/charterGrantChangeRepository";
 import { SqliteCharterGrantRepository } from "../../src/persistence/charterGrantRepository";
 import { SqliteCompanyCheckRepository } from "../../src/persistence/companyCheckRepository";
 import { SqliteCompanyDeclarationRepository } from "../../src/persistence/companyDeclarationRepository";
@@ -131,6 +132,7 @@ function orderDeps(over: Partial<LegalBodyOrderDeps> = {}): LegalBodyOrderDeps {
       repo: legalBodies,
       adoptions: new SqliteLegalBodyAdoptionRepository(db),
       grants: new SqliteCharterGrantRepository(db),
+      grantChanges: new SqliteCharterGrantChangeRepository(db),
       docStore,
     },
     over,
@@ -343,11 +345,14 @@ describe("the doors", () => {
         "textStatus",
         "notice",
         "adoptionStatement",
+        "guardianNotice",
       ].sort(),
     );
     // The October text states no notice and is adopted by the adoption's fields alone.
     expect(res.body.notice).toBeNull();
     expect(res.body.adoptionStatement).toBeNull();
+    // Nor does its pair ask for the Guardian's notice.
+    expect(res.body.guardianNotice).toBeNull();
     // What the caller checks: the manifest against the hash its link signs, the text against
     // the hash the manifest commits to.
     expect(res.body.manifestHash).toBe(view.agreement?.hash);
@@ -640,6 +645,23 @@ describe("a customer company is quoted and settled only once one of its legal bo
     expect(chain.sent).toHaveLength(0);
     expect(payments.findCurrent(companyId, "formation")?.status).toBe("quoted");
     expect(companies.find(companyId)?.status).toBe("draft");
+  });
+
+  test("the price /config names is the amount the declared company's quote asks", async () => {
+    const app = makeApp({ legalBodyOrders: orderDeps(), charging: true });
+    const config = await answerOf(await app.request("/config", { method: "GET" }));
+    expect(config.status).toBe(200);
+    const price = config.body.legalBodies.declaredCompanyFeeUsdc;
+    expect(typeof price).toBe("number");
+
+    const token = await sessionOf(owner);
+    const companyId = checkedCompany(owner.address, "draft");
+    const view = await ordered(app, token, companyId);
+    link(view.id);
+    const quoted = await answerOf(await call(app, "POST", requotePath(companyId), token));
+    expect(quoted.status).toBe(201);
+    expect(quoted.body.amountDisplayUsdc).toBe(price);
+    expect(BigInt(quoted.body.amountUsdc)).toBe(BigInt(price) * 1_000_000n);
   });
 
   test("formationPaymentDeps passes the linked-body read on; without it a customer company is never quoted", () => {

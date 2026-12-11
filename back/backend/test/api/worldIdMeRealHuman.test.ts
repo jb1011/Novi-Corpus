@@ -139,9 +139,9 @@ async function me(app: ReturnType<typeof makeApp>, tenantId: Address = TENANT): 
   return res.json();
 }
 
-/** The answer without `realHuman` and `identity`, the two keys a mounted door adds. */
+/** The answer without `realHuman`, `identity` and `review`, the three keys a mounted door adds. */
 function withoutDoorKeys(answer: Json): Json {
-  const { realHuman: _realHuman, identity: _identity, ...rest } = answer;
+  const { realHuman: _realHuman, identity: _identity, review: _review, ...rest } = answer;
   return rest;
 }
 
@@ -209,7 +209,7 @@ describe.each(["legalBodyOrders", "customerCompanies"] as const)(
 );
 
 describe("GET /world-id/me with neither legal-body door mounted", () => {
-  test("the answer carries no realHuman and no identity and is the answer it always was", async () => {
+  test("the answer carries no realHuman and no identity and is the answer it always was, with the access block beside it", async () => {
     const w = world({ maxEntitiesPerHuman: 3 });
     const app = makeApp(w);
 
@@ -220,6 +220,8 @@ describe("GET /world-id/me with neither legal-body door mounted", () => {
       verified: false,
       required: w.requireGuardian,
       attestAvailable: false,
+      // No access list wired: not required, and every account reads listed.
+      access: { required: false, listed: true },
     });
 
     const row = verified("proof_of_human");
@@ -235,10 +237,11 @@ describe("GET /world-id/me with neither legal-body door mounted", () => {
       maxEntities: w.maxEntitiesPerHuman,
       attestAvailable: false,
       formationReady: false,
+      access: { required: false, listed: true },
     });
   });
 
-  test("mounting a door adds realHuman and identity and changes no other key", async () => {
+  test("mounting a door adds realHuman, identity and review and changes no other key", async () => {
     const w = world({ maxEntitiesPerHuman: 3 });
     const NO_ROW = getAddress("0x00000000000000000000000000000000000000d1");
     const WAIVED = getAddress("0x00000000000000000000000000000000000000d2");
@@ -259,6 +262,7 @@ describe("GET /world-id/me with neither legal-body door mounted", () => {
         const label = `${tenantId} ${JSON.stringify(doors)}`;
         expect(typeof after.realHuman, label).toBe("boolean");
         expect(typeof after.identity?.state, label).toBe("string");
+        expect(after.review, label).toEqual({ state: "none" });
         expect(withoutDoorKeys(after), label).toEqual(before);
       }
     }

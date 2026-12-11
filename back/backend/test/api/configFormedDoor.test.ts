@@ -7,16 +7,20 @@
  * and World ID are both configured, and `hidden` otherwise: the door's first gate is a real human,
  * so without World every create would answer 503. On a production deployment it is `offered` only
  * when every gate holds: doola pinned to production, a deployment that charges, both legal texts
- * approved, the guardian identity record wired, invite codes required, and the formed legal bodies
- * below the total cap (FORMATION_MAX_TOTAL, read by `formedCapReached`, the rule the create door
- * applies). When the cap is the only gate that fails it reads `cap_reached`; otherwise `hidden`.
- * The cap is a production rule: a sandbox is never capped. Invite codes are not wired yet
- * (trust-and-access PR 2b), so on production the door stays hidden for now.
+ * approved, the guardian identity record wired, the access list required, and the formed legal
+ * bodies below the total cap (FORMATION_MAX_TOTAL, read by `formedCapReached`, the rule the create
+ * door applies). When the cap is the only gate that fails it reads `cap_reached`; otherwise
+ * `hidden`. The cap is a production rule: a sandbox is never capped. Where the access list is not
+ * required or not wired, on production the door stays hidden, as the create door refuses it.
  *
  * Both legal texts are drafts today, so a production deployment that offers the door can only be
  * shown with them approved: the order doors are given a copy of the October pair whose statuses
  * each test sets (`legalTextsWithStatus`), the pair `/config` reads. The database is real (in
  * memory); every address is a placeholder and every name an invention.
+ *
+ * Also `/config.legalBodies.declaredCompanyFeeUsdc`: what a declared company costs, in whole USDC,
+ * read from the payment config its quote reads. Null where no price is set or there is no payment
+ * config, served whether or not the deployment charges, and absent where the feature is off.
  */
 import type Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -27,6 +31,7 @@ import { loadConfig } from "../../src/config/env";
 import { companyNameOptions } from "../../src/formation/intake";
 import { parsePiiKey } from "../../src/formation/pii";
 import type { IdentityDeps } from "../../src/identity/state";
+import type { CustomerCompanyDeps } from "../../src/legalBody/customerCompany";
 import type { LegalTextSet } from "../../src/legalBody/texts/sets";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import type { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
@@ -39,7 +44,12 @@ import { SqliteFormationRepository } from "../../src/persistence/formationReposi
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
-import { worldFor } from "../helpers/customerCompanyFixtures";
+import { OPEN_ACCESS } from "../helpers/accessFixtures";
+import {
+  customerCompanyDeps,
+  sandboxCustomerCompanyDeps,
+  worldFor,
+} from "../helpers/customerCompanyFixtures";
 import { DeletableMemoryDocumentStore } from "../helpers/deletableDocumentStore";
 import { paymentCfg } from "../helpers/formationPayment";
 import {
@@ -53,6 +63,11 @@ import {
 const APPROVED = legalTextsWithStatus({ agreement: "approved", declaration: "approved" });
 
 const JWT_SECRET = "test-jwt-secret-that-is-long-enough-to-be-plausible";
+/** The least a config needs to load: the settings below are read on top of it. */
+const BASE = {
+  ARC_TESTNET_RPC_URL: "https://rpc.example",
+  PLATFORM_PRIVATE_KEY: `0x${"a".repeat(64)}`,
+};
 const TENANT = "0x00000000000000000000000000000000000000a1";
 const OTHER_TENANT = "0x00000000000000000000000000000000000000a2";
 
@@ -77,6 +92,8 @@ interface FormationOptions {
   pin: DoolaEnvironment;
   /** Whether the deployment charges. Absent: no payment config at all. */
   paymentRequired?: boolean;
+  /** The declared company's fee, in atomic USDC. Absent: none set. */
+  byoFeeAtomic?: bigint;
   /** FORMATION_MAX_TOTAL, on the create door's deps, where `/config` reads it too. Absent:
    *  nothing caps the door. */
   maxTotal?: number;
@@ -93,7 +110,10 @@ function formationDeps(o: FormationOptions): NonNullable<ApiDeps["formation"]> {
   const payment =
     o.paymentRequired === undefined
       ? undefined
-      : paymentCfg(new SqliteFormationPaymentRepository(db), { required: o.paymentRequired });
+      : paymentCfg(new SqliteFormationPaymentRepository(db), {
+          required: o.paymentRequired,
+          byoFeeAtomic: o.byoFeeAtomic,
+        });
   const pin = { provider: "doola", environment: o.pin } as const;
   const limits = { maxPerTenant: 3, dailyCeiling: 10 };
   return {
@@ -137,9 +157,13 @@ interface Deployment {
   environment: "sandbox" | "production";
   formation?: NonNullable<ApiDeps["formation"]>;
   identity?: IdentityDeps;
-  invites?: ApiDeps["invites"];
+  access?: ApiDeps["access"];
   /** The pair the order doors serve, which `/config` reads. Absent: both texts approved. */
   texts?: LegalTextSet;
+  /** The customer company doors, whose `paymentRequired` `/config` reads. Absent: not mounted. */
+  customerCompanies?: CustomerCompanyDeps;
+  /** The legal-body feature off: no order deps. */
+  featureOff?: true;
 }
 
 /** Every gate of a production deployment met: the starting point each production test takes one
@@ -149,28 +173,44 @@ function productionWithEveryGate(over: Partial<Deployment> = {}): Deployment {
     environment: "production",
     formation: formationDeps({ pin: "production", paymentRequired: true, maxTotal: 2 }),
     identity: identityDeps(),
-    invites: { required: true },
+    access: OPEN_ACCESS,
     ...over,
   };
 }
 
-/** The API over this test's database with the legal-body feature on in `d.environment`. */
+/** The API over this test's database with the legal-body feature on in `d.environment`, unless
+ *  `d.featureOff`. The access list goes to the app and, as the same object, to each door it
+ *  mounts. */
 function makeApp(d: Deployment) {
+  const documents = new SqliteDocumentIndexRepository(db);
+  const docStore = new DeletableMemoryDocumentStore();
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
     repo: new SqliteEntityRepository(db),
     companies: s.companies,
-    documents: new SqliteDocumentIndexRepository(db),
-    docStore: new DeletableMemoryDocumentStore(),
+    documents,
+    docStore,
     customerFacts: { declarations: s.declarations, checks: s.checks },
-    legalBodyOrders: legalBodyOrderDeps(s, {
-      environment: d.environment,
-      texts: d.texts ?? APPROVED,
-    }),
-    formation: d.formation,
+    customerCompanies: d.customerCompanies && {
+      ...d.customerCompanies,
+      documents,
+      docStore,
+      access: d.access,
+    },
+    legalBodyOrders: d.featureOff
+      ? undefined
+      : legalBodyOrderDeps(s, {
+          environment: d.environment,
+          texts: d.texts ?? APPROVED,
+          access: d.access,
+        }),
+    formation: d.formation && {
+      ...d.formation,
+      companyDeps: { ...d.formation.companyDeps, access: d.access },
+    },
     identity: d.identity,
-    invites: d.invites,
+    access: d.access,
     apiKeys: new SqliteApiKeyStore(db),
     passkeys: new SqlitePasskeyStore(db),
     runner: {} as never,
@@ -183,11 +223,16 @@ function makeApp(d: Deployment) {
   return buildApiApp(deps as ApiDeps);
 }
 
-/** `/config.legalBodies` of the deployment, read without a session. */
-async function legalBodiesOf(d: Deployment) {
+/** The whole `/config` body of the deployment, read without a session. */
+async function configOf(d: Deployment) {
   const res = await makeApp(d).request("/config", { method: "GET" });
   expect(res.status).toBe(200);
-  return (await res.json()).legalBodies;
+  return await res.json();
+}
+
+/** `/config.legalBodies` of the deployment, read without a session. */
+async function legalBodiesOf(d: Deployment) {
+  return (await configOf(d)).legalBodies;
 }
 
 const formedDoorOf = async (d: Deployment) => (await legalBodiesOf(d)).formedDoor;
@@ -266,7 +311,7 @@ describe("formedDoor on a sandbox deployment", () => {
     expect(await formedDoorOf({ environment: "sandbox", formation })).toBe("offered");
   });
 
-  test("a sandbox serves draft texts, takes no identity record nor invite, and reads no count", async () => {
+  test("a sandbox serves draft texts, takes no identity record nor the access list, and reads no count", async () => {
     const texts = legalTextsWithStatus({ agreement: "draft", declaration: "draft" });
     const world = worldFor(new SqliteWorldStore(db));
     const formation = formationDeps({ pin: "sandbox", maxTotal: 1, world });
@@ -315,11 +360,13 @@ describe("formedDoor on a production deployment", () => {
     expect(await formedDoorOf(productionWithEveryGate({ texts }))).toBe("hidden");
   });
 
-  test("without invite codes wired (trust-and-access PR 2b not built), every other gate met: hidden", async () => {
-    expect(await formedDoorOf(productionWithEveryGate({ invites: undefined }))).toBe("hidden");
-    expect(await formedDoorOf(productionWithEveryGate({ invites: { required: false } }))).toBe(
-      "hidden",
-    );
+  test("without the access list required or wired, every other gate met: hidden", async () => {
+    expect(await formedDoorOf(productionWithEveryGate({ access: undefined }))).toBe("hidden");
+    expect(
+      await formedDoorOf(
+        productionWithEveryGate({ access: { required: false, isListed: () => true } }),
+      ),
+    ).toBe("hidden");
   });
 
   test("each other gate missing on its own: hidden", async () => {
@@ -396,7 +443,7 @@ describe("formedDoor on a production deployment", () => {
         legalBodyOrders: legalBodyOrderDeps(s, { environment: "production", texts: APPROVED }),
         formation: d.formation,
         identity: d.identity,
-        invites: d.invites,
+        access: d.access,
       }),
     );
   });
@@ -405,11 +452,6 @@ describe("formedDoor on a production deployment", () => {
 // ── filingWorkingDays ────────────────────────────────────────────────────────────────────────
 
 describe("filingWorkingDays", () => {
-  const BASE = {
-    ARC_TESTNET_RPC_URL: "https://rpc.example",
-    PLATFORM_PRIVATE_KEY: `0x${"a".repeat(64)}`,
-  };
-
   test("FORMATION_FILING_WORKING_DAYS is 5 unless set, and a whole number from 1 to 30", () => {
     expect(loadConfig(BASE).formation?.filingWorkingDays).toBe(5);
     expect(
@@ -435,5 +477,79 @@ describe("filingWorkingDays", () => {
     expect((await legalBodiesOf({ environment: "sandbox", formation })).filingWorkingDays).toBe(5);
     expect((await legalBodiesOf({ environment: "sandbox" })).filingWorkingDays).toBe(5);
     expect((await legalBodiesOf(productionWithEveryGate())).filingWorkingDays).toBe(5);
+  });
+});
+
+// ── declaredCompanyFeeUsdc ───────────────────────────────────────────────────────────────────
+
+describe("declaredCompanyFeeUsdc", () => {
+  test("no price set: null, whether or not the deployment charges", async () => {
+    const free = await legalBodiesOf({
+      environment: "sandbox",
+      formation: formationDeps({ pin: "sandbox", paymentRequired: false }),
+    });
+    const charging = await legalBodiesOf(productionWithEveryGate());
+    for (const legalBodies of [free, charging]) {
+      expect("declaredCompanyFeeUsdc" in legalBodies).toBe(true);
+      expect(legalBodies.declaredCompanyFeeUsdc).toBeNull();
+    }
+  });
+
+  test("a price set on a deployment that does not charge: the number, and paymentRequired stays false", async () => {
+    // The setting, loaded as the server loads it.
+    const byoFeeAtomic = loadConfig({ ...BASE, BYO_ATTESTATION_FEE_USDC: "7" }).formation?.payment
+      .byoFeeAtomic;
+    const legalBodies = await legalBodiesOf({
+      environment: "sandbox",
+      formation: formationDeps({ pin: "sandbox", paymentRequired: false, byoFeeAtomic }),
+      customerCompanies: sandboxCustomerCompanyDeps(s, () => Date.now(), {
+        paymentRequired: false,
+      }),
+    });
+    expect(legalBodies.declarations).toBe(true);
+    expect(legalBodies.declaredCompanyFeeUsdc).toBe(7);
+    expect(legalBodies.paymentRequired).toBe(false);
+  });
+
+  test("a deployment that charges: the declared company's price in its field beside paymentRequired true, the formed company's in its own", async () => {
+    const body = await configOf(
+      productionWithEveryGate({
+        formation: formationDeps({
+          pin: "production",
+          paymentRequired: true,
+          maxTotal: 2,
+          byoFeeAtomic: 7_000_000n,
+        }),
+        // The customer company doors of a deployment that charges.
+        customerCompanies: customerCompanyDeps(s, () => Date.now()),
+      }),
+    );
+    expect(body.legalBodies.declarations).toBe(true);
+    expect(body.legalBodies.declaredCompanyFeeUsdc).toBe(7);
+    expect(body.legalBodies.paymentRequired).toBe(true);
+    expect(body.formationFeeUsdc).toBe(399);
+  });
+
+  test("no payment config, no formation deps, or the feature off: no price", async () => {
+    const noPayment = await legalBodiesOf({
+      environment: "sandbox",
+      formation: formationDeps({ pin: "sandbox" }),
+    });
+    expect(noPayment.declaredCompanyFeeUsdc).toBeNull();
+    expect((await legalBodiesOf({ environment: "sandbox" })).declaredCompanyFeeUsdc).toBeNull();
+    // Without the order deps the feature is off: the block carries nothing else, and no other
+    // part of the body carries the price, though the payment config sets one.
+    const off = await configOf({
+      environment: "sandbox",
+      featureOff: true,
+      formation: formationDeps({
+        pin: "sandbox",
+        paymentRequired: false,
+        byoFeeAtomic: 7_000_000n,
+      }),
+    });
+    expect(off.legalBodies).toEqual({ available: false });
+    expect(off.formationFeeUsdc).toBe(399);
+    expect(JSON.stringify(off)).not.toContain("declaredCompanyFeeUsdc");
   });
 });

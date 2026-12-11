@@ -9,15 +9,20 @@
  */
 import { type Address, type LocalAccount, getAddress, zeroAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { StatementChainPort } from "../../src/adapters/arc/legalBodyChain";
+import {
+  LegalBodyCodeMismatchError,
+  type StatementChainPort,
+} from "../../src/adapters/arc/legalBodyChain";
 import { verifyPublicStatement } from "../../src/legalBody/publicStatement";
 import {
   type StatementOutcome,
   bodyCodeView,
+  forgetCodeMismatchLines,
   isCanonicalAgentId,
   pendingUpgradeState,
   statementForAddress,
   statementForAgent,
+  statementForBodyAddress,
 } from "../../src/legalBody/statements";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { CHAIN_ID, FACTORY, recordHuman } from "../helpers/customerCompanyFixtures";
@@ -51,6 +56,7 @@ let chain: FakeStatementChain;
 let printed: string[];
 
 beforeEach(() => {
+  forgetCodeMismatchLines();
   s = openStatementStores();
   chain = new FakeStatementChain();
   printed = [];
@@ -785,6 +791,7 @@ describe("when the chain or the signer fails", () => {
         factory: chain.factory,
         codeKind: (address, blockNumber) => chain.codeKind(address, blockNumber),
         bodyCode: (body, blockNumber) => chain.bodyCode(body, blockNumber),
+        bodyCodeFaults: (bodies, blockNumber) => chain.bodyCodeFaults(bodies, blockNumber),
         readStatementSnapshot: async (requests) => {
           const snap = await chain.readStatementSnapshot(requests);
           return { ...snap, agents: alter(snap.agents) };
@@ -840,6 +847,51 @@ describe("when the chain or the signer fails", () => {
     expect(logRows()).toEqual([]);
     expect(opsLines("legal_body_statement_unavailable")).toEqual([
       { stage: "code", errorName: "HttpRequestError" },
+    ]);
+    // A failed read says nothing about the body: no line of a mismatch.
+    expect(opsLines("legal_body_code_mismatch")).toEqual([]);
+  });
+
+  test("a body whose own code is not what its factory records: unknown at the code stage; nothing signed, nothing logged; one error line naming the body and the check", async () => {
+    for (const check of ["runtime", "implementation"] as const) {
+      printed = [];
+      const row = linkedBody();
+      const body = row.bodyAddress as Address;
+      const { signer, signed } = countingSigner();
+      chain.beforeBodyCodeRead = (read) => {
+        throw new LegalBodyCodeMismatchError(read, check);
+      };
+      await expect(agent42(statementDeps(s, chain, { signer }))).resolves.toEqual({
+        kind: "unknown",
+        agentId: "42",
+        stage: "code",
+        errorName: "LegalBodyCodeMismatchError",
+      });
+      expect(signed()).toBe(0);
+      expect(logRows()).toEqual([]);
+      expect(opsLines("legal_body_statement_unavailable")).toEqual([
+        { stage: "code", errorName: "LegalBodyCodeMismatchError" },
+      ]);
+      expect(opsLines("legal_body_code_mismatch")).toEqual([{ level: "error", body, check }]);
+    }
+  });
+
+  test("a lasting mismatch: the error line at once, not again within the hour, again after it; the request's own line every time", async () => {
+    const row = linkedBody();
+    const body = row.bodyAddress as Address;
+    let now = 1_900_000_000_000;
+    const deps = statementDeps(s, chain, { now: () => now });
+    chain.beforeBodyCodeRead = (read) => {
+      throw new LegalBodyCodeMismatchError(read, "implementation");
+    };
+    for (const at of [0, 59 * 60_000, 61 * 60_000]) {
+      now = 1_900_000_000_000 + at;
+      await expect(agent42(deps)).resolves.toMatchObject({ kind: "unknown", stage: "code" });
+    }
+    expect(opsLines("legal_body_statement_unavailable")).toHaveLength(3);
+    expect(opsLines("legal_body_code_mismatch")).toEqual([
+      { level: "error", body, check: "implementation" },
+      { level: "error", body, check: "implementation" },
     ]);
   });
 
@@ -1202,6 +1254,7 @@ describe("by address", () => {
         factory: chain.factory,
         codeKind: (address, blockNumber) => chain.codeKind(address, blockNumber),
         bodyCode: (body, blockNumber) => chain.bodyCode(body, blockNumber),
+        bodyCodeFaults: (bodies, blockNumber) => chain.bodyCodeFaults(bodies, blockNumber),
         readStatementSnapshot: async (requests) => {
           const snap = await chain.readStatementSnapshot(requests);
           return chain.snapshots.length === 1 ? { ...snap, agents: alter(snap.agents) } : snap;
@@ -1258,6 +1311,178 @@ describe("by address", () => {
     await expect(statementForAddress(statementDeps(s, chain), OWNER)).rejects.toThrow(
       "SQLITE_IOERR",
     );
+  });
+});
+
+describe("by a legal body's own address", () => {
+  test("an active legal body's own address: its agent's statement, about that address, the one the agent's id answers", async () => {
+    const row = linkedBody();
+    const body = row.bodyAddress as Address;
+    const deps = statementDeps(s, chain);
+    const out = expectStatement(await statementForBodyAddress(deps, body));
+    expect(out).toMatchObject({
+      kind: "statement",
+      agentId: "42",
+      legalBodyId: row.legalBodyId,
+      publicId: row.publicId,
+      standing: "active",
+    });
+    expect(out.statement.message.legalBody).toBe(body);
+    await expect(
+      verifyPublicStatement(out.statement, {
+        attestor: TEST_ATTESTOR.address,
+        expectedChainId: CHAIN_ID,
+        nowSeconds: CLOCK_S,
+      }),
+    ).resolves.toBe(true);
+    // The row proposes the agent; the agent's own statement, one snapshot, confirms it.
+    expect(chain.snapshots).toEqual([[{ agentId: 42n, bodies: [body] }]]);
+
+    // The statement by the agent's id, at the same clock and block: the same, signature included.
+    const byAgent = expectStatement(await statementForAgent(deps, "42"));
+    expect(out).toEqual(byAgent);
+  });
+
+  test("any letter case of the address answers alike", async () => {
+    const row = linkedBody();
+    const body = row.bodyAddress as Address;
+    const deps = statementDeps(s, chain);
+    const checksummed = expectStatement(await statementForBodyAddress(deps, body));
+    for (const spelled of [body.toLowerCase(), `0x${body.slice(2).toUpperCase()}`]) {
+      const out = expectStatement(await statementForBodyAddress(deps, spelled as Address));
+      expect(out, spelled).toEqual(checksummed);
+      expect(out.statement.message.legalBody, spelled).toBe(body);
+    }
+  });
+
+  test("an address no row records as a legal body: none, and the chain is not read at all", async () => {
+    linkedBody();
+    // The agent's wallet, which is the identity owner too, is no legal body's address.
+    for (const address of [STRAY_BODY, OWNER, zeroAddress])
+      await expect(
+        statementForBodyAddress(statementDeps(s, chain), address),
+        address,
+      ).resolves.toEqual({ kind: "none" });
+    expect(chain.snapshots).toEqual([]);
+    expect(chain.codeReads).toEqual([]);
+    expect(chain.bodyCodeReads).toEqual([]);
+  });
+
+  test("a row not in a public state, a row of another factory, a row with no agent: none, and no chain read", async () => {
+    const companyId = checkedCompany();
+    // Agent 42 has a public row too: its statement would be read, were these rows believed.
+    linkedBody();
+    // A row of this factory still reserved for agent 42: it holds a body address and an agent,
+    // and is not public.
+    const reservedId = s.repo.create({
+      tenantId: TENANT,
+      companyId,
+      chainId: CHAIN_ID,
+      factory: FACTORY,
+      amendmentDelay: 172_800,
+    }).legalBodyId;
+    s.repo.freezeAgreement(reservedId, { hash: OA_HASH, version: 1 });
+    expect(
+      s.repo.reserve(reservedId, {
+        agentId: "42",
+        identityOwner: OWNER,
+        linkDigest: H("d"),
+        linkDeadline: 1_900_000_000,
+        linkSignature: "0x01",
+        bodyAddress: STRAY_BODY,
+        observedAtBlock: 1,
+        firstCheckAt: CLOCK_MS,
+      }),
+    ).toBe("reserved");
+    // A linked row of another factory, for agent 42.
+    const elsewhere = bodyIn("linked", s, companyId, { factory: OTHER_FACTORY });
+
+    const deps = statementDeps(s, chain);
+    for (const address of [STRAY_BODY, elsewhere.bodyAddress as Address])
+      await expect(statementForBodyAddress(deps, address), address).resolves.toEqual({
+        kind: "none",
+      });
+
+    // A row with no agent (unreachable while the table's CHECKs hold).
+    const row = linkedBody({ agentId: "9" });
+    vi.spyOn(s.repo, "findByBodyAddress").mockReturnValue({ ...row, agentId: null });
+    await expect(statementForBodyAddress(deps, row.bodyAddress as Address)).resolves.toEqual({
+      kind: "none",
+    });
+    expect(chain.snapshots).toEqual([]);
+    expect(chain.codeReads).toEqual([]);
+  });
+
+  test("a legal body the agent has replaced: its address leads nowhere, and the newer body's address leads to the statement", async () => {
+    const companyId = checkedCompany();
+    // Linking the newer body breaks the older one, in the database and on chain.
+    const older = bodyIn("linked", s, companyId);
+    const newer = bodyIn("linked", s, companyId);
+    chain.addBody(older);
+    chain.link(newer);
+    expect(s.repo.findById(older.legalBodyId)?.bindingState).toBe("broken");
+
+    const deps = statementDeps(s, chain);
+    await expect(statementForBodyAddress(deps, older.bodyAddress as Address)).resolves.toEqual({
+      kind: "none",
+    });
+    const out = expectStatement(await statementForBodyAddress(deps, newer.bodyAddress as Address));
+    expect(out).toMatchObject({ legalBodyId: newer.legalBodyId, standing: "active" });
+    expect(out.statement.message.legalBody).toBe(newer.bodyAddress);
+  });
+
+  test("a legal body whose statement does not read active: the statement, with its standing", async () => {
+    const row = bodyIn("broken", s, checkedCompany());
+    chain.addBody(row);
+    chain.wallets.set("42", OWNER);
+    const out = expectStatement(
+      await statementForBodyAddress(statementDeps(s, chain), row.bodyAddress as Address),
+    );
+    expect(out).toMatchObject({ legalBodyId: row.legalBodyId, standing: "inactive" });
+    expect(out.statement.message).toMatchObject({
+      legalBody: row.bodyAddress,
+      bindingState: "broken",
+      standing: "inactive",
+    });
+  });
+
+  test("a chain read that fails: unknown, as by agent", async () => {
+    const row = linkedBody();
+    chain.beforeSnapshot = () => {
+      throw new TypeError("fetch failed");
+    };
+    await expect(
+      statementForBodyAddress(statementDeps(s, chain), row.bodyAddress as Address),
+    ).resolves.toEqual({
+      kind: "unknown",
+      agentId: "42",
+      stage: "snapshot",
+      errorName: "TypeError",
+    });
+    expect(logRows()).toEqual([]);
+  });
+
+  test("a value that is not an address: none, and the repository is not read", async () => {
+    linkedBody();
+    const found = vi.spyOn(s.repo, "findByBodyAddress");
+    for (const junk of ["not-an-address", "0x1234", ""])
+      await expect(
+        statementForBodyAddress(statementDeps(s, chain), junk as Address),
+        JSON.stringify(junk),
+      ).resolves.toEqual({ kind: "none" });
+    expect(found).not.toHaveBeenCalled();
+    expect(chain.snapshots).toEqual([]);
+  });
+
+  test("a database read that fails propagates", async () => {
+    const row = linkedBody();
+    vi.spyOn(s.repo, "findByBodyAddress").mockImplementation(() => {
+      throw new Error("SQLITE_IOERR: disk I/O error");
+    });
+    await expect(
+      statementForBodyAddress(statementDeps(s, chain), row.bodyAddress as Address),
+    ).rejects.toThrow("SQLITE_IOERR");
+    expect(chain.snapshots).toEqual([]);
   });
 });
 

@@ -15,13 +15,16 @@ import { parseAgentSpec } from "../policy/agentSpec";
 import { usdToUnits } from "../policy/units";
 import { runOnboarding } from "../workflow/onboarding";
 import { OnboardingRunner } from "../workflow/runner";
+import { registerAccessCommands } from "./access";
 import { registerCompanyCheckCommands } from "./companyChecks";
 import { type CliContext, buildContext } from "./context";
+import { registerEmailCommands } from "./email";
 import { registerFormedCompanyCommands } from "./formedCompanies";
 import { registerFunnelCommands } from "./funnel";
 import { registerIdentityCommands } from "./identity";
 import { registerPilotCommands } from "./pilot";
 import { registerSchedulerCommands } from "./scheduler";
+import { registerScreeningCommands } from "./screening";
 
 /** Deps that can be injected for testing — bypasses live Anthropic + chain calls. */
 export interface AgentDeps {
@@ -802,12 +805,24 @@ export function buildCli(
   // DB-only, like the company commands: each opens the configured database itself.
   registerIdentityCommands(program);
 
+  // ── screening:*, the checks of names and wallets: the hold queue, one hit, its decision, a check
+  //    by hand. DB-only, like the identity commands: each opens the configured database itself.
+  registerScreeningCommands(program);
+
+  // ── access:*, the access list: add a sign-in wallet, remove one, list them ────────────────────
+  // DB-only, like the screening commands: each opens the configured database itself.
+  registerAccessCommands(program);
+
   // pilot:agent: the Kleros pilot test agents' commands; two of them (register, point) send transactions.
   registerPilotCommands(program);
 
   // ── scheduler:* — the API's in-process scheduler: its jobs, and one run now by hand ───────────
   // DB-only, like the identity commands: each opens the configured database itself.
   registerSchedulerCommands(program);
+
+  // ── email:* — the outbox: list its emails, re-queue a failed one, queue the identity link ─────
+  // DB-only, like the scheduler commands: each opens the configured database itself.
+  registerEmailCommands(program);
 
   // ── funnel:export — the formed door's funnel per week, counts only; read-only ──────────────────
   // DB-only, like the identity commands: it opens the configured database itself, query-only.

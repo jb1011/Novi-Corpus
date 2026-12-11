@@ -13,15 +13,18 @@
  */
 import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
-import { privateKeyToAccount } from "viem/accounts";
+import type { Hex } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import { agreementDocNames } from "../../src/legalBody/agreement";
-import type { GrantChoices } from "../../src/legalBody/grant";
+import { type GrantChoices, buildGrant } from "../../src/legalBody/grant";
+import { toGrantView } from "../../src/legalBody/grantDoors";
 import type { LegalBodyOrderDeps } from "../../src/legalBody/orders";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { CHARTER_ADOPTION_STATEMENT_2026_11_DRAFT_1 } from "../../src/legalBody/texts/adoptionStatement";
+import { GRANT_CHANGE_STATEMENTS } from "../../src/legalBody/texts/grantChangeStatement";
 import { CHARTER_LEGAL_TEXTS, type LegalTextSet } from "../../src/legalBody/texts/sets";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import { migrate, openDatabase } from "../../src/persistence/db";
@@ -37,8 +40,10 @@ import {
   type Signer,
   recordHuman,
 } from "../helpers/customerCompanyFixtures";
+import { signedChange } from "../helpers/grantChangeFixtures";
 import { A } from "../helpers/grantFixtures";
 import {
+  H,
   JWT_SECRET,
   type LegalBodyStores,
   answerOf,
@@ -48,6 +53,7 @@ import {
   openLegalBodyStores,
   sessionOf,
 } from "../helpers/legalBodyFixtures";
+import { potBody } from "../helpers/potFixtures";
 
 /** anvil's published accounts #2, #3 and #4: test keys, never real wallets. The guardian and a
  *  stranger are verified humans; #4 holds a waiver. */
@@ -64,6 +70,8 @@ const FORM = `${ORDERS}/grant-form`;
 const PREVIEW = `${ORDERS}/grant-preview`;
 const grantPath = (id: string) => `${ORDERS}/${id}/grant`;
 const agreementPath = (id: string) => `${ORDERS}/${id}/agreement`;
+/** The keys of the order's grant door's answer, in their order. */
+const ANSWER_KEYS = ["grant", "revokedAt", "ended"];
 
 /** The fingerprint of fixture `A` as grant 1, version 1. */
 const DIGEST_A = "0xb88cefedad48bffc885596dc29fb3c8f935774498147ed74e48395e110eb4dc1";
@@ -72,6 +80,35 @@ const SCHEDULE_A_SHA256 = "738f0a878a3e630e697d9b670bab395e80dbfa241fcdb22eed933
 /** The notice Charter draft 6 states before its first section, written out here on its own. */
 const NOTICE =
   "Notice: this document is a fixed form. It is not a substitute for the advice of an attorney. Novi Corpus is not a law firm and does not give legal advice (section 12).";
+
+/** The names of the form's lines, settings and counterparties, each as Schedule A writes it,
+ *  written out here on their own. */
+const WORDS = {
+  lines: {
+    "acts.provideServices": "entering agreements for services the Company provides",
+    "acts.acceptEngagement": "accepting engagements",
+    "acts.issueInvoice": "issuing invoices in the Company's name",
+    "acts.receivePayment": "receiving payment to the wallet named in Schedule B",
+    "acts.buy": "buying goods or services",
+    "acts.pay": "paying",
+    "acts.engageContractor": "engaging a contractor for work",
+    "heavyActs.employ": "employing a person",
+    "heavyActs.borrow": "borrowing",
+    "heavyActs.guarantee": "guaranteeing anyone's obligation",
+    "heavyActs.transferProperty":
+      "transferring or encumbering the Company's property, other than paying within this grant",
+  },
+  settings: {
+    not_allowed: "not allowed",
+    guardian_signature: "only with the Guardian Wallet's signature beside the agent's",
+    alone: "the agent alone",
+  },
+  counterparties: {
+    anyone: "anyone",
+    active_legal_body:
+      "only a party whose own legal body reads active in Novi Corpus's record at the time of the act",
+  },
+};
 
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 
@@ -204,6 +241,7 @@ describe("the form of a grant", () => {
         transferProperty: ["not_allowed", "guardian_signature"],
       },
       notice: NOTICE,
+      words: WORDS,
     });
 
     const october = await answerOf(await call(octoberApp(), "GET", FORM, token));
@@ -301,7 +339,9 @@ describe("an order's grant", () => {
     expect(preview.status).toBe(200);
     const read = await answerOf(await call(app, "GET", grantPath(id), token));
     expect(read.status).toBe(200);
-    expect(read.body).toEqual({ grant: preview.body.grant });
+    expect(read.body).toEqual({ grant: preview.body.grant, revokedAt: null, ended: false });
+    // In the order the website's `ORDER_GRANT_VIEW_KEYS` lists them (legalBodyInterfaceTypes).
+    expect(Object.keys(read.body)).toEqual(ANSWER_KEYS);
     expect(read.body.grant.digest).toBe(DIGEST_A);
     expect(sha256(read.body.grant.scheduleA)).toBe(SCHEDULE_A_SHA256);
 
@@ -344,7 +384,14 @@ describe("an order's grant", () => {
 
     const read = await answerOf(await call(app, "GET", grantPath(id), token));
     expect(read.status).toBe(200);
-    expect(read.body).toEqual({ grant: null });
+    expect(read.body).toEqual({ grant: null, revokedAt: null, ended: false });
+    expect(Object.keys(read.body)).toEqual(ANSWER_KEYS);
+    // Never ended, whatever the server's clock: there is no grant to end.
+    const later = octoberApp({ now: () => Date.parse("2099-12-31T23:59:59.000Z") });
+    expect(await answerOf(await call(later, "GET", grantPath(id), token))).toMatchObject({
+      status: 200,
+      body: { grant: null, revokedAt: null, ended: false },
+    });
 
     const res = await answerOf(
       await call(app, "POST", ORDERS, token, { companyId: company(guardian), grant: A }),
@@ -386,7 +433,7 @@ describe("an order's grant", () => {
       await call(charterApp(), "GET", grantPath(own.legalBodyId), await sessionOf(guardian)),
     );
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ grant: null });
+    expect(res.body).toEqual({ grant: null, revokedAt: null, ended: false });
   });
 
   test("an order whose stored agreement does not read back shows no grant", async () => {
@@ -401,6 +448,156 @@ describe("an order's grant", () => {
     const res = await answerOf(await call(app, "GET", grantPath(id), token));
     expect(res.status).toBe(500);
     expect(res.body).toEqual(refused("agreement_unreadable"));
+  });
+});
+
+describe("an order's grant as it stands, after the Guardian narrowed or revoked it", () => {
+  /** The Guardian of a legal body created here, whose key this run makes, so its changes are
+   *  signed for real. */
+  const keyed = privateKeyToAccount(generatePrivateKey());
+  /** 2026-12-01T12:00:00Z: when the order of every legal body here is placed. */
+  const PLACED_MS = Date.parse("2026-12-01T12:00:00.000Z");
+  /** 2026-12-02T00:00:00Z, in unix seconds: when every change here is issued. */
+  const AT = Date.parse("2026-12-02T00:00:00.000Z") / 1000;
+  const v1 = buildGrant(A, { number: 1, version: 1 });
+  const v2 = buildGrant({ ...A, counterparties: "active_legal_body" }, { number: 1, version: 2 });
+  /** Grant A with a last day of 31 December 2026: ended from 1 January 2027, 00:00:00 UTC. */
+  const ENDING: GrantChoices = { ...A, endsOn: "2026-12-31" };
+
+  /** A legal body of `keyed`, created under the Charter with `grant` (grant A unless told
+   *  otherwise), and the Guardian's session. */
+  async function created(grant: GrantChoices = A) {
+    const row = potBody(s, {
+      tenant: keyed.address,
+      grant: structuredClone(grant),
+      nowMs: PLACED_MS,
+    });
+    return { row, token: await sessionOf(keyed) };
+  }
+
+  /** The order's grant as the door answers it when the server's clock reads `iso`. */
+  const readAt = async (id: string, token: string, iso: string) =>
+    answerOf(await call(charterApp({ now: () => Date.parse(iso) }), "GET", grantPath(id), token));
+
+  test("the current version is served as the grant, and the revocation's time as revokedAt", async () => {
+    const { row, token } = await created();
+    const app = charterApp();
+    const read = async () => answerOf(await call(app, "GET", grantPath(row.legalBodyId), token));
+
+    expect(await read()).toMatchObject({
+      status: 200,
+      body: { grant: toGrantView(v1), revokedAt: null, ended: false },
+    });
+    await signedChange(s.grantChanges, row, v1, v2, {
+      signer: keyed,
+      issuedAt: AT,
+      changedAt: AT + 1,
+    });
+    const narrowed = await read();
+    expect(narrowed.status).toBe(200);
+    expect(narrowed.body).toEqual({ grant: toGrantView(v2), revokedAt: null, ended: false });
+    await signedChange(s.grantChanges, row, v2, null, {
+      signer: keyed,
+      issuedAt: AT,
+      changedAt: AT + 2,
+    });
+    const revoked = await read();
+    expect(revoked.status).toBe(200);
+    // The grant as it stood when it was revoked, and when.
+    expect(revoked.body).toEqual({ grant: toGrantView(v2), revokedAt: AT + 2, ended: false });
+  });
+
+  test("a grant with no end is never ended, whatever the server's clock", async () => {
+    const { row, token } = await created();
+
+    const res = await readAt(row.legalBodyId, token, "2099-12-31T23:59:59.000Z");
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ grant: toGrantView(v1), revokedAt: null, ended: false });
+  });
+
+  test("ended is false through the last second of the grant's last day (23:59:59 UTC), and true from the next second", async () => {
+    const { row, token } = await created(ENDING);
+    const grant = toGrantView(buildGrant(ENDING, { number: 1, version: 1 }));
+
+    for (const [at, ended] of [
+      ["2026-12-31T00:00:00.000Z", false],
+      ["2026-12-31T23:59:59.000Z", false],
+      // The clock is read in whole seconds, as the record and the pot's take tool read it.
+      ["2026-12-31T23:59:59.999Z", false],
+      ["2027-01-01T00:00:00.000Z", true],
+      ["2027-06-01T12:00:00.000Z", true],
+    ] as const) {
+      const res = await readAt(row.legalBodyId, token, at);
+      expect(res.status, at).toBe(200);
+      expect(res.body, at).toEqual({ grant, revokedAt: null, ended });
+    }
+  });
+
+  test("ended reads the current version: a grant with no end, narrowed to a last day, is ended after that day", async () => {
+    const { row, token } = await created();
+    const v2Ending = buildGrant(ENDING, { number: 1, version: 2 });
+    await signedChange(s.grantChanges, row, v1, v2Ending, {
+      signer: keyed,
+      issuedAt: AT,
+      changedAt: AT + 1,
+    });
+
+    const res = await readAt(row.legalBodyId, token, "2027-01-01T00:00:00.000Z");
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ grant: toGrantView(v2Ending), revokedAt: null, ended: true });
+  });
+
+  test("a revoked grant past its last day answers both its revocation's time and ended", async () => {
+    const { row, token } = await created(ENDING);
+    const v1Ending = buildGrant(ENDING, { number: 1, version: 1 });
+    await signedChange(s.grantChanges, row, v1Ending, null, {
+      signer: keyed,
+      issuedAt: AT,
+      changedAt: AT + 2,
+    });
+
+    // On its last day the revocation alone: ended is never read from the revocation.
+    const lastDay = await readAt(row.legalBodyId, token, "2026-12-31T23:59:59.000Z");
+    expect(lastDay.status).toBe(200);
+    expect(lastDay.body).toEqual({ grant: toGrantView(v1Ending), revokedAt: AT + 2, ended: false });
+    const after = await readAt(row.legalBodyId, token, "2027-01-01T00:00:00.000Z");
+    expect(after.status).toBe(200);
+    expect(after.body).toEqual({ grant: toGrantView(v1Ending), revokedAt: AT + 2, ended: true });
+  });
+
+  test("a change the Guardian did not sign is never served: 500 grant_unreadable, after one error line", async () => {
+    const { row, token } = await created();
+    // Written through the repository, as no guard of the database reads a signature.
+    s.grantChanges.narrow(row.legalBodyId, v2, {
+      grantNumber: 1,
+      fromVersion: 1,
+      fromDigest: v1.digest,
+      guardian: keyed.address,
+      issuedAt: AT,
+      signature: `0x${"ab".repeat(65)}` as Hex,
+      signedDigest: H("5"),
+      statement: GRANT_CHANGE_STATEMENTS.narrowed,
+      changedAt: AT + 1,
+    });
+    lines = [];
+
+    const res = await answerOf(await call(charterApp(), "GET", grantPath(row.legalBodyId), token));
+    expect(res.status).toBe(500);
+    expect(res.body).toEqual(refused("grant_unreadable"));
+    expect(
+      lines
+        .filter((line) => line.startsWith("{"))
+        .map((line) => JSON.parse(line))
+        .filter((line) => line.opslog === "legal_body_grant_unverifiable"),
+    ).toEqual([
+      {
+        opslog: "legal_body_grant_unverifiable",
+        at: expect.any(String),
+        level: "error",
+        legalBodyId: row.legalBodyId,
+        reason: "change_not_signed",
+      },
+    ]);
   });
 });
 

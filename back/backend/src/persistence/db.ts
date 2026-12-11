@@ -18,6 +18,19 @@ export function openDatabase(path: string): Database.Database {
   // so a lost final commit is acceptable. Do not raise to FULL without re-measuring the pay path.
   db.pragma("synchronous = NORMAL");
   db.pragma("foreign_keys = ON");
+  // How long a write waits for another connection's write lock before SQLITE_BUSY. Every process
+  // that opens the file through here (the API, its scheduler, operator commands) gets this wait.
+  // The payments authority and the live agent runner open it with `new Database` and get the
+  // driver's default, also 5000 ms. Set here rather than left to that default because every
+  // repository's IMMEDIATE transaction relies on this wait to succeed instead of failing at once.
+  // Do not lower it without re-reading those transactions.
+  db.pragma("busy_timeout = 5000");
+  // A deleted row and a value set to NULL are overwritten with zeros in the file: what the product
+  // erases (a sealed name, the names of an identity record, an SSN) leaves no bytes in a free page.
+  // Per connection, so it is set here for every process that opens the file through this function.
+  // It writes more only when a page is freed whole. If a write path slows, `FAST` adds no write
+  // and still zeroes a value that fits in its row's page.
+  db.pragma("secure_delete = ON");
   return db;
 }
 
@@ -1342,6 +1355,173 @@ const IDENTITY_CHECK_EVENTS_DDL = `
 `;
 
 /**
+ * THE LAST RUN OF EACH SCHEDULED JOB (see `scheduledJobRunRepository.ts`): one row per job name,
+ * written by the API process's scheduler after every run of the job, a success or a failure, and
+ * read back when it starts. So the count of failures in a row survives a restart, and the rule
+ * that the third one is CRITICAL holds across a process that crash-loops; `scheduler:list` prints
+ * the row beside each registered job. A row is the scheduler's bookkeeping: a job's name, times
+ * and a count, never a job's output. The run history itself is in the ops log.
+ */
+const SCHEDULED_JOB_RUNS_DDL = `
+  CREATE TABLE IF NOT EXISTS scheduled_job_runs (
+    name                 TEXT PRIMARY KEY,
+    last_run_at          INTEGER NOT NULL,
+    last_ok              INTEGER NOT NULL CHECK (last_ok IN (0, 1)),
+    consecutive_failures INTEGER NOT NULL CHECK (consecutive_failures >= 0),
+    updated_at           INTEGER NOT NULL
+  );
+`;
+
+/**
+ * THE EMAIL OUTBOX (see `src/email/outbox.ts` and `emailOutboxRepository.ts`): one row for every
+ * email the product sends, and for every write of a consenting address to the provider's
+ * marketing list (`contact_upsert`). A caller enqueues a row, once per idempotency key (a second
+ * enqueue with the same key writes nothing while the row exists; a failed row is deleted 30 days
+ * after it failed, and its key is then free again); the scheduler's `email_deliver` job sends it and
+ * hands the provider that key, so a retry after a lost answer is never sent twice. The provider's
+ * delivery events (its webhook) land on the sent row.
+ *
+ * What a row keeps, and for how long, is the point of the CHECKs:
+ *  - while a row waits (`pending`) it holds its address and, but for a contact write, its subject,
+ *    text and HTML;
+ *  - once `failed` (which `email:resend` can put back to pending, with the address the operator
+ *    gives again), it holds no address: nothing reads it again. It keeps its content for the
+ *    resend, and its failure time, `failed_at`; the delivery job deletes it 30 days after it;
+ *  - once `sent`, it holds no address, no text and no HTML: an email carries invite codes, tokens
+ *    and links meant for one person, and those must not outlive the send in this database (the
+ *    invite table itself keeps only a hash). The subject, the kind, the ids and the states stay,
+ *    and subjects carry no personal data;
+ *  - a contact write never has a subject or a body;
+ *  - the states hang together: a pending row has its next attempt, a sent row its message id and
+ *    time, and only a sent row a delivery state (with its time).
+ * `last_error` holds an HTTP status and the provider's code, never a body the provider wrote.
+ * Times are ms. The due index serves the job's one query: pending rows by their next attempt.
+ */
+const EMAIL_OUTBOX_DDL = `
+  CREATE TABLE IF NOT EXISTS email_outbox (
+    email_id            TEXT PRIMARY KEY,
+    kind                TEXT NOT NULL CHECK (kind IN ('filing_landed', 'waitlist_confirm',
+                          'invite_code', 'identity_link', 'contact_upsert',
+                          'grant_signature_notice', 'grant_change_notice')),
+    subject_ref         TEXT,
+    idempotency_key     TEXT NOT NULL UNIQUE CHECK (length(idempotency_key) BETWEEN 1 AND 256),
+    to_address          TEXT CHECK (to_address IS NULL OR to_address != ''),
+    subject             TEXT,
+    text                TEXT,
+    html                TEXT,
+    status              TEXT NOT NULL CHECK (status IN ('pending', 'sent', 'failed')),
+    attempts            INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    next_attempt_at     INTEGER,
+    provider_message_id TEXT,
+    delivery_state      TEXT CHECK (delivery_state IS NULL OR delivery_state IN ('delivered',
+                          'delayed', 'bounced', 'complained', 'failed', 'suppressed')),
+    delivery_at         INTEGER,
+    last_error          TEXT,
+    created_at          INTEGER NOT NULL,
+    sent_at             INTEGER,
+    failed_at           INTEGER,
+    CHECK (kind = 'contact_upsert' OR subject IS NOT NULL),
+    CHECK (kind != 'contact_upsert' OR (subject IS NULL AND text IS NULL AND html IS NULL)),
+    CHECK ((status = 'pending') = (to_address IS NOT NULL)),
+    CHECK (status = 'sent' OR kind = 'contact_upsert' OR (text IS NOT NULL AND html IS NOT NULL)),
+    CHECK (status != 'sent' OR (to_address IS NULL AND text IS NULL AND html IS NULL)),
+    CHECK ((status = 'pending') = (next_attempt_at IS NOT NULL)),
+    CHECK ((status = 'sent') = (provider_message_id IS NOT NULL)),
+    CHECK ((status = 'sent') = (sent_at IS NOT NULL)),
+    CHECK ((status = 'failed') = (failed_at IS NOT NULL)),
+    CHECK (delivery_state IS NULL OR status = 'sent'),
+    CHECK ((delivery_state IS NULL) = (delivery_at IS NULL))
+  );
+  CREATE INDEX IF NOT EXISTS idx_email_outbox_due ON email_outbox(status, next_attempt_at);
+  CREATE INDEX IF NOT EXISTS idx_email_outbox_failed ON email_outbox(failed_at)
+    WHERE failed_at IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_email_outbox_provider_message
+    ON email_outbox(provider_message_id) WHERE provider_message_id IS NOT NULL;
+`;
+
+/**
+ * THE DELIVERY EVENTS NO SENT EMAIL CLAIMS YET (`email_delivery_orphans`, see
+ * `src/email/outbox.ts`): a signed delivery event whose provider id no sent row carries. Two ways
+ * it happens to one of ours: the send's answer was lost (the provider took the email, the row is
+ * still pending and is retried under the same key, which the provider answers with the same id),
+ * or an event such as `email.suppressed` arrives before the row is marked sent. It is kept, one
+ * row per id and state (a redelivered event keeps the later event time), and when the delivery
+ * job writes that id on a row, the same transaction applies it through the outbox's ordering
+ * rules and deletes it. The rest never match (campaign emails from the same provider account
+ * reach the same endpoint) and the delivery job deletes them 7 days after they arrived. A
+ * provider id, a state and two times (ms): never an address or anything else the event carries.
+ * The arrival index serves that cleanup, which runs with every delivery run (every 30 seconds).
+ */
+const EMAIL_DELIVERY_ORPHANS_DDL = `
+  CREATE TABLE IF NOT EXISTS email_delivery_orphans (
+    provider_message_id TEXT NOT NULL,
+    state               TEXT NOT NULL CHECK (state IN ('delivered', 'delayed', 'bounced',
+                          'complained', 'failed', 'suppressed')),
+    event_at            INTEGER NOT NULL,
+    received_at         INTEGER NOT NULL,
+    PRIMARY KEY (provider_message_id, state)
+  );
+  CREATE INDEX IF NOT EXISTS idx_email_delivery_orphans_received
+    ON email_delivery_orphans(received_at);
+`;
+
+/**
+ * THE GUARDIAN'S RECORDED EMAIL ADDRESS (see `guardianEmailRepository.ts`): one address per
+ * Guardian, the Guardian being the tenant's wallet in lower case, recorded by the Guardian before
+ * a grant is served for signature. The notice of a grant goes to it; when it replaced another
+ * address, that previous address is told too until `previous_until`, so one change cannot
+ * silence the notice. Times are unix SECONDS.
+ *
+ * The version is 1 at the first recording and moves by one at each change, never back: the key of
+ * a notice carries it, and the outbox writes once per key, so a version used again could silence
+ * the notice to a new address. Hence the three triggers: a first row of a Guardian is version 1
+ * with no previous address, and a second row of the same Guardian (a REPLACE included, which never
+ * reaches its conflict resolution) is refused; an update either is a change, which keeps the
+ * Guardian and moves the version by exactly one, or is a clear, which drops a previous address
+ * and its time and changes nothing else; and a row is never deleted.
+ *
+ * The previous address is kept for its seven days only: once its time has come, the legal-body
+ * sweeper's housekeeping clears it (`clearExpiredPrevious`). The clear keeps the version, so no
+ * notice's key moves. Which pairs have expired is the repository's condition (`previous_until` at
+ * or before the clear's second, the one the recipients stop at), not the trigger's: the trigger
+ * cannot read the server's clock, which tests and the app set themselves.
+ */
+const GUARDIAN_EMAILS_DDL = `
+  CREATE TABLE IF NOT EXISTS guardian_emails (
+    tenant_id      TEXT PRIMARY KEY,                   -- the Guardian Wallet, lower case
+    email          TEXT NOT NULL CHECK (length(email) BETWEEN 3 AND 254),
+    version        INTEGER NOT NULL CHECK (version >= 1),   -- 1 at the first recording, plus one at each change
+    recorded_at    INTEGER NOT NULL,                   -- unix seconds
+    previous_email TEXT,
+    previous_until INTEGER,                            -- unix seconds
+    CHECK ((previous_email IS NULL) = (previous_until IS NULL))
+  ) WITHOUT ROWID;
+
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_emails_first_recording
+  BEFORE INSERT ON guardian_emails FOR EACH ROW
+  WHEN NEW.version IS NOT 1 OR NEW.previous_email IS NOT NULL
+    OR EXISTS (SELECT 1 FROM guardian_emails WHERE tenant_id = NEW.tenant_id)
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_emails: a row is the first recording of a Guardian, version 1 with no previous address');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_emails_next_version
+  BEFORE UPDATE ON guardian_emails FOR EACH ROW
+  WHEN NEW.tenant_id IS NOT OLD.tenant_id
+    OR NOT (NEW.version IS OLD.version + 1
+      OR (NEW.version IS OLD.version AND NEW.email IS OLD.email
+        AND NEW.recorded_at IS OLD.recorded_at AND OLD.previous_email IS NOT NULL
+        AND NEW.previous_email IS NULL AND NEW.previous_until IS NULL))
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_emails: a change keeps the Guardian and moves the version by one; a clear drops the previous address and changes nothing else');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_emails_no_delete
+  BEFORE DELETE ON guardian_emails
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_emails: a recorded address is replaced, never deleted');
+  END;
+`;
+
+/**
  * THE PROVIDER SESSIONS of the automatic identity check: one row per session opened at the
  * provider (Stripe Identity), updated as it moves. Operational state, not the record: a session
  * points at its `started` row and, once closed, at its completion row of
@@ -1396,6 +1576,159 @@ const IDENTITY_SESSIONS_DDL = `
     ON identity_sessions(tenant_id) WHERE closed_at IS NULL;
   CREATE INDEX IF NOT EXISTS idx_identity_sessions_redact
     ON identity_sessions(redact_due_at) WHERE redact_due_at IS NOT NULL AND redacted_at IS NULL;
+`;
+
+/**
+ * WHERE THE GUARDIAN LIVES (see `residenceRepository.ts` and `identity/residence.ts`): one row for
+ * each answer the Guardian gives to where they live, a repeat of the same place included, one row
+ * for each operator's decision on a held answer, and one row for each operator's exception for a
+ * named account and each withdrawal of one. Beside the identity record, in its database.
+ *
+ * A declaration ties a wallet (in lower case) to a country and, for the United States, a state; no
+ * personal name is in it. `served` is what the scope of the build that took it said of the place,
+ * so what the Guardian was answered; the gate reads the scope of the running build, never the
+ * flag. `nullifier` is the one of the tenant's World row when the Guardian declared, and a row
+ * counts only while it is the current World row's. `notice_version` is the notice the screen
+ * showed with the question, and `wording_version` the words the Guardian confirmed. Times are unix
+ * MILLISECONDS, as the identity rows' are.
+ *
+ * A decision names the tenant's latest declaration when the operator decided (the command's
+ * `--expect-latest`), so whether it is newer than an answer is read from the ids, never from a
+ * clock. Its reason holds ids and facts, never a person's data.
+ *
+ * An exception lets one wallet through for one exact place (a country and, for the United States,
+ * a state) on one environment, a place the build's scope does not serve. It is live while the
+ * latest row of that wallet, environment and place is `granted`; a `withdrawn` row ends it, and a
+ * later `granted` row starts it again. Its reason holds ids and facts, never a person's data.
+ *
+ * The three tables are append-only, because a record an operator relies on must keep what was said
+ * and decided, by whom and when. The four triggers of each are those of `company_checks`: no
+ * UPDATE, no DELETE, no INSERT over an existing id, and an id written out by hand is at most the
+ * next one.
+ * The no-replace guard relies on `CHECK (… > 0)` for the reason given there; the id is the rowid,
+ * and no other index is unique.
+ */
+const GUARDIAN_RESIDENCE_DDL = `
+  CREATE TABLE IF NOT EXISTS guardian_residence_declarations (
+    declaration_id  INTEGER PRIMARY KEY AUTOINCREMENT CHECK (declaration_id > 0),
+    tenant_id       TEXT NOT NULL,                 -- the Guardian Wallet, lower case
+    nullifier       TEXT,                          -- of the tenant's World row for the guardian action, at that moment
+    country         TEXT NOT NULL CHECK (length(country) = 3 AND country = upper(country)),   -- ISO 3166-1 alpha-3
+    region          TEXT CHECK (region IS NULL OR (length(region) = 2 AND region = upper(region))),
+    served          INTEGER NOT NULL CHECK (served IN (0, 1)),   -- by the scope of the build that took it
+    wording_version TEXT NOT NULL CHECK (length(wording_version) BETWEEN 1 AND 100),
+    notice_version  TEXT CHECK (notice_version IS NULL OR length(notice_version) BETWEEN 1 AND 100),
+    environment     TEXT NOT NULL CHECK (environment IN ('sandbox', 'production')),
+    declared_at     INTEGER NOT NULL,              -- unix MILLISECONDS, as the identity rows
+    created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK ((country = 'USA') = (region IS NOT NULL))
+  );
+  CREATE INDEX IF NOT EXISTS idx_guardian_residence_tenant
+    ON guardian_residence_declarations(tenant_id, declaration_id);
+
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_declarations_no_update
+  BEFORE UPDATE ON guardian_residence_declarations
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_declarations is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_declarations_no_delete
+  BEFORE DELETE ON guardian_residence_declarations
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_declarations is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_declarations_no_replace
+  BEFORE INSERT ON guardian_residence_declarations FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM guardian_residence_declarations
+                WHERE declaration_id = NEW.declaration_id)
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_declarations is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_declarations_next_id
+  BEFORE INSERT ON guardian_residence_declarations FOR EACH ROW
+  WHEN NEW.declaration_id >
+    (SELECT IFNULL(MAX(declaration_id), 0) FROM guardian_residence_declarations) + 1
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_declarations: ids are assigned in order');
+  END;
+
+  CREATE TABLE IF NOT EXISTS guardian_residence_decisions (
+    decision_id      INTEGER PRIMARY KEY AUTOINCREMENT CHECK (decision_id > 0),
+    tenant_id        TEXT NOT NULL,
+    declaration_id   INTEGER NOT NULL,              -- the tenant's latest declaration when the operator decided (--expect-latest)
+    decision         TEXT NOT NULL CHECK (decision IN ('accepted', 'refused')),
+    reason           TEXT NOT NULL CHECK (length(reason) BETWEEN 1 AND 500),
+    operator         TEXT NOT NULL,
+    operator_os_user TEXT,
+    decided_at       INTEGER NOT NULL,              -- unix MILLISECONDS
+    created_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE INDEX IF NOT EXISTS idx_guardian_residence_decisions_tenant
+    ON guardian_residence_decisions(tenant_id, decision_id);
+
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_decisions_no_update
+  BEFORE UPDATE ON guardian_residence_decisions
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_decisions is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_decisions_no_delete
+  BEFORE DELETE ON guardian_residence_decisions
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_decisions is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_decisions_no_replace
+  BEFORE INSERT ON guardian_residence_decisions FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM guardian_residence_decisions WHERE decision_id = NEW.decision_id)
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_decisions is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_decisions_next_id
+  BEFORE INSERT ON guardian_residence_decisions FOR EACH ROW
+  WHEN NEW.decision_id >
+    (SELECT IFNULL(MAX(decision_id), 0) FROM guardian_residence_decisions) + 1
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_decisions: ids are assigned in order');
+  END;
+
+  CREATE TABLE IF NOT EXISTS guardian_residence_exceptions (
+    exception_id     INTEGER PRIMARY KEY AUTOINCREMENT CHECK (exception_id > 0),
+    tenant_id        TEXT NOT NULL,                 -- the Guardian Wallet, lower case
+    country          TEXT NOT NULL CHECK (length(country) = 3 AND country = upper(country)),   -- ISO 3166-1 alpha-3
+    region           TEXT CHECK (region IS NULL OR (length(region) = 2 AND region = upper(region))),
+    act              TEXT NOT NULL CHECK (act IN ('granted', 'withdrawn')),
+    reason           TEXT NOT NULL CHECK (length(reason) BETWEEN 1 AND 500),
+    operator         TEXT NOT NULL,
+    operator_os_user TEXT,
+    environment      TEXT NOT NULL CHECK (environment IN ('sandbox', 'production')),
+    decided_at       INTEGER NOT NULL,              -- unix MILLISECONDS
+    created_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK ((country = 'USA') = (region IS NOT NULL))
+  );
+  CREATE INDEX IF NOT EXISTS idx_guardian_residence_exceptions_tenant
+    ON guardian_residence_exceptions(tenant_id, exception_id);
+
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_exceptions_no_update
+  BEFORE UPDATE ON guardian_residence_exceptions
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_exceptions is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_exceptions_no_delete
+  BEFORE DELETE ON guardian_residence_exceptions
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_exceptions is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_exceptions_no_replace
+  BEFORE INSERT ON guardian_residence_exceptions FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM guardian_residence_exceptions WHERE exception_id = NEW.exception_id)
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_exceptions is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_residence_exceptions_next_id
+  BEFORE INSERT ON guardian_residence_exceptions FOR EACH ROW
+  WHEN NEW.exception_id >
+    (SELECT IFNULL(MAX(exception_id), 0) FROM guardian_residence_exceptions) + 1
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_residence_exceptions: ids are assigned in order');
+  END;
 `;
 
 /**
@@ -1487,6 +1820,12 @@ const STATEMENT_LOG_DDL = `
 const AGREEMENT_ADOPTION_STATEMENT_COLUMN =
   "statement TEXT CHECK (statement IS NULL OR (typeof(statement) = 'text' AND length(statement) BETWEEN 1 AND 2000))";
 
+/** The column of the version of the Guardian's notice the adoption's screen named: the table's DDL
+ *  and the step that adds it to a table made before it (`addAdoptionNoticeColumn`) both use this
+ *  one definition. */
+const AGREEMENT_ADOPTION_NOTICE_COLUMN =
+  "guardian_notice_version TEXT CHECK (guardian_notice_version IS NULL OR length(guardian_notice_version) BETWEEN 1 AND 100)";
+
 /**
  * THE ADOPTIONS OF AN ORDER'S OPERATING AGREEMENT (see `legalBodyAdoptionRepository.ts`): one row
  * per order, written when its guardian signs the adoption of the agreement frozen for it, and
@@ -1507,7 +1846,10 @@ const AGREEMENT_ADOPTION_STATEMENT_COLUMN =
  * The shapes are those of the legal-body tables: hashes `0x` and 64 LOWER-CASE hex digits, the
  * guardian an address, the times unix SECONDS, and the signature 65 bytes of lower-case hex (r, s
  * and v: the only form the adoption accepts). `statement` holds the words, when the adoption was
- * signed in the form that carries them, and is null otherwise.
+ * signed in the form that carries them, and is null otherwise. `guardian_notice_version` holds the
+ * version of the Guardian's notice the screen named at the adoption, where the deployment shows
+ * that notice, and is null otherwise. Both came after the table's first rows were written, so a
+ * table made before them gains each by its own step, in this order.
  */
 const AGREEMENT_ADOPTIONS_DDL = `
   CREATE TABLE IF NOT EXISTS agreement_adoptions (
@@ -1524,6 +1866,7 @@ const AGREEMENT_ADOPTIONS_DDL = `
     adopted_at    INTEGER NOT NULL CHECK (${sqlIsSeconds("adopted_at")}),
     created_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     ${AGREEMENT_ADOPTION_STATEMENT_COLUMN},
+    ${AGREEMENT_ADOPTION_NOTICE_COLUMN},
     CHECK (rowid > 0)
   );
 
@@ -1547,23 +1890,36 @@ const AGREEMENT_ADOPTIONS_DDL = `
 `;
 
 /**
- * Adds the column of an adoption's words to an `agreement_adoptions` made before it, once. As the
- * funnel's tables are made in `migrate`: a look first, which takes no write lock, so a start that
- * finds the column in place never waits for another process's write; and when it is missing, an
- * IMMEDIATE transaction that looks again under the write lock. Two processes may migrate on the
+ * Adds the column `name`, defined by `column`, to an `agreement_adoptions` made before it, once. As
+ * the funnel's tables are made in `migrate`: a look first, which takes no write lock, so a start
+ * that finds the column in place never waits for another process's write; and when it is missing,
+ * an IMMEDIATE transaction that looks again under the write lock. Two processes may migrate on the
  * same first start: the second waits for the first's commit, then finds the column and adds
- * nothing. The rows already stored read back with no words.
+ * nothing. The rows already stored read back with null in it.
  */
-export function addAdoptionStatementColumn(db: Database.Database): void {
-  const hasStatement = () =>
+function addAdoptionColumn(db: Database.Database, name: string, column: string): void {
+  const hasColumn = () =>
     (db.prepare("PRAGMA table_info(agreement_adoptions)").all() as { name: string }[]).some(
-      (c) => c.name === "statement",
+      (c) => c.name === name,
     );
-  if (hasStatement()) return;
+  if (hasColumn()) return;
   db.transaction(() => {
-    if (hasStatement()) return;
-    db.exec(`ALTER TABLE agreement_adoptions ADD COLUMN ${AGREEMENT_ADOPTION_STATEMENT_COLUMN}`);
+    if (hasColumn()) return;
+    db.exec(`ALTER TABLE agreement_adoptions ADD COLUMN ${column}`);
   }).immediate();
+}
+
+/** Adds the column of an adoption's words to an `agreement_adoptions` made before it, once
+ *  (`addAdoptionColumn`). The rows already stored read back with no words. */
+export function addAdoptionStatementColumn(db: Database.Database): void {
+  addAdoptionColumn(db, "statement", AGREEMENT_ADOPTION_STATEMENT_COLUMN);
+}
+
+/** Adds the column of the version of the Guardian's notice to an `agreement_adoptions` made before
+ *  it, once (`addAdoptionColumn`), after the words' column, which `migrate` adds first. The rows
+ *  already stored read back with no version: no notice was shown before them. */
+export function addAdoptionNoticeColumn(db: Database.Database): void {
+  addAdoptionColumn(db, "guardian_notice_version", AGREEMENT_ADOPTION_NOTICE_COLUMN);
 }
 
 /**
@@ -1583,10 +1939,10 @@ export function addAdoptionStatementColumn(db: Database.Database): void {
  * INSERT over an existing key too, before any conflict resolution, so a REPLACE never reaches it,
  * and the rows of an order are in the order they were made.
  *
- * No state column: whether a grant is in force follows from the order's state and from later rows,
- * and a stored state would be a second truth. A later pull request that narrows or removes a grant
- * adds rows, and the column that points a row at the one it changes, with `ALTER TABLE ... ADD
- * COLUMN`.
+ * No state column: whether a grant is in force follows from the order's state, from later rows and
+ * from the grant's changes, and a stored state would be a second truth. A narrowing adds the
+ * grant's next version here; the Guardian's signed act of each narrowing or revocation is a row of
+ * `charter_grant_changes`, whose triggers (one of them on this table) hold the grant's lineage.
  *
  * The shapes. The number and the version are whole numbers from 1. The canonical text is ASCII
  * (its length in bytes is its length in characters), of 2 to 4096 characters. The digest is `0x`
@@ -1673,6 +2029,130 @@ const CHARTER_PUBLICATIONS_DDL = `
                 WHERE legal_body_id = NEW.legal_body_id AND manifest_hash = NEW.manifest_hash)
   BEGIN
     SELECT RAISE(ABORT, 'charter_publications is written once');
+  END;
+`;
+
+/**
+ * THE CHANGES OF AN ORDER'S GRANTS (see `charterGrantChangeRepository.ts`): one row per narrowing
+ * or revocation of a grant, holding the Guardian's signed act (the grant and the version it
+ * changes, that version's digest, the digest of the version a narrowing makes, the Guardian, the
+ * time the message was issued, the signature, the digest it covers, the words signed) and the time
+ * the change was written. Written once.
+ *
+ * Its own table, outside `LEGAL_BODIES_DDL`, for the reasons the statement log is (see
+ * `STATEMENT_LOG_DDL`): the legal-body schema step never sees it, `migrate` creates it once
+ * `legal_bodies` exists, and its foreign key holds in place every legal body it has a row for.
+ * Named off the `legal_bod` prefix, as `charter_grants` is, so a listing of the legal-body tables
+ * by that prefix still finds exactly them.
+ *
+ * WITHOUT ROWID: the primary key is the row's only identity, so no INSERT can name a rowid and
+ * REPLACE a stored row through it. The triggers refuse an UPDATE, a DELETE, and an INSERT over a
+ * stored key (a version of a grant is changed once); that last one fires before any conflict
+ * resolution, so a REPLACE never reaches a stored row.
+ *
+ * The triggers also hold a grant's lineage: a change always changes the latest version of its
+ * grant, and a revoked grant takes no further change and no further version. Before an INSERT they
+ * refuse a change of a grant that has a revocation; a revocation unless `charter_grants` holds the
+ * version it names with the digest it names, and no later version; and a narrowing unless
+ * `charter_grants` holds the version it names with the digest it names, the next version with
+ * `to_digest`, and no later version. So a narrowing writes the grant's next version first, then its
+ * change, in one transaction. One more trigger, on `charter_grants`, refuses a version of a grant
+ * that has a revocation; it is here, after the table it reads.
+ *
+ * `charter_grants` has no column for a change: version N + 1 is the version that changes version N,
+ * and what a version number cannot hold (the signature, the time, a revocation) is here. A stored
+ * row of that write-once table is never altered.
+ *
+ * The shapes. The number and the version are whole numbers from 1. The hashes are `0x` and 64
+ * LOWER-CASE hex digits; `to_digest` is one for a narrowing and NULL for a revocation. The
+ * Guardian is an address in lower case. The times are unix SECONDS. The signature is 65 bytes of
+ * lower-case hex, as `agreement_adoptions.signature`. The words are ASCII (their length in bytes is
+ * their length in characters), of 1 to 2000 characters.
+ */
+const CHARTER_GRANT_CHANGES_DDL = `
+  CREATE TABLE IF NOT EXISTS charter_grant_changes (
+    legal_body_id TEXT NOT NULL REFERENCES legal_bodies(legal_body_id),
+    grant_number  INTEGER NOT NULL CHECK (typeof(grant_number) = 'integer' AND grant_number >= 1),
+    from_version  INTEGER NOT NULL CHECK (typeof(from_version) = 'integer' AND from_version >= 1),
+    kind          TEXT NOT NULL CHECK (kind IN ('narrowed', 'revoked')),
+    from_digest   TEXT NOT NULL CHECK (${sqlIsHash("from_digest")}),
+    to_digest     TEXT,
+    guardian      TEXT NOT NULL CHECK (${sqlIsAddress("guardian")}
+      AND substr(guardian, 3) NOT GLOB '*[^0-9a-f]*'),
+    issued_at     INTEGER NOT NULL CHECK (${sqlIsSeconds("issued_at")}),
+    signature     TEXT NOT NULL CHECK (typeof(signature) = 'text' AND signature GLOB '0x*'
+      AND length(CAST(signature AS BLOB)) = 132 AND length(signature) = 132
+      AND substr(signature, 3) NOT GLOB '*[^0-9a-f]*'),
+    signed_digest TEXT NOT NULL CHECK (${sqlIsHash("signed_digest")}),
+    statement     TEXT NOT NULL CHECK (typeof(statement) = 'text'
+      AND length(CAST(statement AS BLOB)) = length(statement) AND length(statement) BETWEEN 1 AND 2000),
+    changed_at    INTEGER NOT NULL CHECK (${sqlIsSeconds("changed_at")}),
+    CHECK ((kind = 'narrowed' AND to_digest IS NOT NULL AND (${sqlIsHash("to_digest")}))
+        OR (kind = 'revoked' AND to_digest IS NULL)),
+    PRIMARY KEY (legal_body_id, grant_number, from_version)
+  ) WITHOUT ROWID;
+
+  CREATE TRIGGER IF NOT EXISTS trg_charter_grant_changes_no_update
+  BEFORE UPDATE ON charter_grant_changes
+  BEGIN
+    SELECT RAISE(ABORT, 'charter_grant_changes is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_charter_grant_changes_no_delete
+  BEFORE DELETE ON charter_grant_changes
+  BEGIN
+    SELECT RAISE(ABORT, 'charter_grant_changes is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_charter_grant_changes_no_replace
+  BEFORE INSERT ON charter_grant_changes FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM charter_grant_changes
+                WHERE legal_body_id = NEW.legal_body_id AND grant_number = NEW.grant_number
+                  AND from_version = NEW.from_version)
+  BEGIN
+    SELECT RAISE(ABORT, 'charter_grant_changes is append-only: a version of a grant is changed once');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_charter_grant_changes_not_after_revocation
+  BEFORE INSERT ON charter_grant_changes FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM charter_grant_changes
+                WHERE legal_body_id = NEW.legal_body_id AND grant_number = NEW.grant_number
+                  AND kind = 'revoked')
+  BEGIN
+    SELECT RAISE(ABORT, 'charter_grant_changes: a revoked grant takes no further change');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_charter_grant_changes_revoke_latest
+  BEFORE INSERT ON charter_grant_changes FOR EACH ROW
+  WHEN NEW.kind = 'revoked' AND (
+    NOT EXISTS (SELECT 1 FROM charter_grants
+                 WHERE legal_body_id = NEW.legal_body_id AND grant_number = NEW.grant_number
+                   AND grant_version = NEW.from_version AND digest = NEW.from_digest)
+    OR EXISTS (SELECT 1 FROM charter_grants
+                WHERE legal_body_id = NEW.legal_body_id AND grant_number = NEW.grant_number
+                  AND grant_version > NEW.from_version))
+  BEGIN
+    SELECT RAISE(ABORT, 'charter_grant_changes: a revocation names the latest version of its grant and its digest');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_charter_grant_changes_narrow_next
+  BEFORE INSERT ON charter_grant_changes FOR EACH ROW
+  WHEN NEW.kind = 'narrowed' AND (
+    NOT EXISTS (SELECT 1 FROM charter_grants
+                 WHERE legal_body_id = NEW.legal_body_id AND grant_number = NEW.grant_number
+                   AND grant_version = NEW.from_version AND digest = NEW.from_digest)
+    OR NOT EXISTS (SELECT 1 FROM charter_grants
+                    WHERE legal_body_id = NEW.legal_body_id AND grant_number = NEW.grant_number
+                      AND grant_version = NEW.from_version + 1 AND digest = NEW.to_digest)
+    OR EXISTS (SELECT 1 FROM charter_grants
+                WHERE legal_body_id = NEW.legal_body_id AND grant_number = NEW.grant_number
+                  AND grant_version > NEW.from_version + 1))
+  BEGIN
+    SELECT RAISE(ABORT, 'charter_grant_changes: a narrowing names a version and its digest, and the next version, the latest, and its digest');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS trg_charter_grants_not_after_revocation
+  BEFORE INSERT ON charter_grants FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM charter_grant_changes
+                WHERE legal_body_id = NEW.legal_body_id AND grant_number = NEW.grant_number
+                  AND kind = 'revoked')
+  BEGIN
+    SELECT RAISE(ABORT, 'charter_grants: a revoked grant takes no further version');
   END;
 `;
 
@@ -1879,6 +2359,315 @@ const POT_DECLARATIONS_DDL = `
                                            AND legal_body_id <> NEW.legal_body_id)
   BEGIN
     SELECT RAISE(ABORT, 'pot_declarations: an address belongs to one legal body');
+  END;
+`;
+
+/**
+ * THE SCREENINGS (see `screeningRepository.ts`): every check of a subject (a person, a company's
+ * name, a wallet) and every operator's decision on a possible match, one row each, append-only. A
+ * `screened` row is a verdict: the account, the kind and key of the subject (the address in lower
+ * case, the SHA-256 of the canonical name, `guardian` for the person), the moment, the provider
+ * and its scope, `clear` or `hit`, and for a hit the ids and scores of at most twenty list
+ * entries, never a name and never the provider's answer. A hit with no entry stores `[]`, never
+ * NULL, so every hit reads one shape; a clear row stores NULL. A hit is `partial` (1) when the
+ * provider matched more than the client could pass on (an entry it could not read, or more than
+ * twenty, which the name and wallet screeners see by asking for twenty-one results): such a hit is
+ * never carried, and only a hit can be partial. A `decided` row is an operator's `cleared` or `confirmed` on the hit
+ * it `decides`, with a reason code, a reason, the operator and the OS user, and the hit's account,
+ * kind and key copied. A verdict of the moment `operator` may carry the operator and the OS user
+ * who ran it, both or neither; no other verdict does. A subject's state is derived from its rows by
+ * the repository, never stored. `at` is unix MILLISECONDS.
+ *
+ * The four triggers are those of `company_checks`: no UPDATE, no DELETE, no INSERT over an
+ * existing id, and an id written out by hand is at most the next one. The no-replace guard relies
+ * on `CHECK (screening_id > 0)`: for an automatic id SQLite shows a BEFORE INSERT trigger a
+ * placeholder (-1), which must never match a stored row. `screening_id` is the rowid, so the guard
+ * covers the rowid too, and no other index is unique. One more trigger on this table, in
+ * `SCREENING_NAMES_DDL`, deletes a sealed name from that table; it changes no row of this one.
+ *
+ * The two foreign keys point into the table itself, at rows that can never go away.
+ *
+ * Once a database holds this table, an edit of this text changes nothing there
+ * (`CREATE TABLE IF NOT EXISTS`): a change of a column or of a CHECK then needs a step of
+ * `migrate` that rebuilds the table.
+ */
+const SCREENINGS_DDL = `
+  CREATE TABLE IF NOT EXISTS screenings (
+    screening_id     INTEGER PRIMARY KEY AUTOINCREMENT CHECK (screening_id > 0),
+    act              TEXT NOT NULL CHECK (act IN ('screened','decided')),
+    tenant_id        TEXT NOT NULL CHECK (tenant_id = lower(tenant_id)),
+    subject_kind     TEXT NOT NULL CHECK (subject_kind IN ('person','company_name','wallet')),
+    subject_key      TEXT NOT NULL CHECK (subject_key = lower(subject_key) AND length(subject_key) BETWEEN 1 AND 80),
+    moment           TEXT CHECK (moment IN ('door','recheck','operator','identity_check')),
+    provider         TEXT CHECK (provider IN ('opensanctions','trm','sandbox')),
+    provider_scope   TEXT,
+    result           TEXT NOT NULL CHECK (result IN ('clear','hit','cleared','confirmed')),
+    matches          TEXT,                                   -- JSON array, a hit only, at most 20 entries
+    partial          INTEGER NOT NULL DEFAULT 0 CHECK (partial IN (0, 1)),  -- 1: a hit missing some entries
+    carried_from     INTEGER REFERENCES screenings(screening_id),
+    decides          INTEGER REFERENCES screenings(screening_id),
+    reason_code      TEXT, reason TEXT, operator TEXT, operator_os_user TEXT,
+    environment      TEXT NOT NULL CHECK (environment IN ('sandbox','production')),
+    at               INTEGER NOT NULL,                       -- unix milliseconds
+    created_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK ((act = 'screened' AND result IN ('clear','hit') AND moment IS NOT NULL AND provider IS NOT NULL
+              AND decides IS NULL AND (operator IS NULL OR moment = 'operator')
+              AND ((operator IS NULL) = (operator_os_user IS NULL))
+              AND (result = 'hit' OR (matches IS NULL AND carried_from IS NULL)))
+        OR (act = 'decided' AND result IN ('cleared','confirmed') AND decides IS NOT NULL AND reason_code IS NOT NULL
+              AND reason IS NOT NULL AND operator IS NOT NULL AND operator_os_user IS NOT NULL
+              AND moment IS NULL AND provider IS NULL AND matches IS NULL AND carried_from IS NULL)),
+    CHECK (partial = 0 OR result = 'hit')
+  );
+  CREATE INDEX IF NOT EXISTS idx_screenings_subject ON screenings(tenant_id, subject_kind, subject_key, screening_id);
+  CREATE INDEX IF NOT EXISTS idx_screenings_decides ON screenings(decides) WHERE decides IS NOT NULL;
+
+  CREATE TRIGGER IF NOT EXISTS trg_screenings_no_update
+  BEFORE UPDATE ON screenings
+  BEGIN
+    SELECT RAISE(ABORT, 'screenings is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_screenings_no_delete
+  BEFORE DELETE ON screenings
+  BEGIN
+    SELECT RAISE(ABORT, 'screenings is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_screenings_no_replace
+  BEFORE INSERT ON screenings FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM screenings WHERE screening_id = NEW.screening_id)
+  BEGIN
+    SELECT RAISE(ABORT, 'screenings is append-only');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_screenings_next_id
+  BEFORE INSERT ON screenings FOR EACH ROW
+  WHEN NEW.screening_id > (SELECT IFNULL(MAX(screening_id), 0) FROM screenings) + 1
+  BEGIN
+    SELECT RAISE(ABORT, 'screenings: ids are assigned in order');
+  END;
+`;
+
+/**
+ * THE ACCESS LIST (see `accessListRepository.ts`, read by `src/access/access.ts`): the sign-in
+ * wallets an operator put on the list, one row per account, keyed by the account id (the wallet,
+ * EIP-55 checksummed, as a session spells it). `label` is the operator's short note, `added_by`
+ * and `added_os_user` who added it. A removal is kept, not deleted: its four fields are set
+ * together or not at all, and a row is on the list while they are unset. An address added again
+ * reuses its row. Times are unix MILLISECONDS.
+ *
+ * Once a database holds this table, an edit of this text changes nothing there
+ * (`CREATE TABLE IF NOT EXISTS`): a change of a column or of the CHECK then needs a step of
+ * `migrate` that rebuilds the table.
+ */
+const ACCESS_LIST_DDL = `
+  CREATE TABLE IF NOT EXISTS access_list (
+    address          TEXT PRIMARY KEY,     -- the account id: the sign-in wallet, EIP-55 checksummed
+    label            TEXT NOT NULL,
+    added_at         INTEGER NOT NULL,     -- unix milliseconds, as are the other times
+    added_by         TEXT NOT NULL,
+    added_os_user    TEXT NOT NULL,
+    removed_at       INTEGER,
+    removed_by       TEXT,
+    removed_os_user  TEXT,
+    removed_reason   TEXT,
+    CHECK ((removed_at IS NULL) = (removed_by IS NULL)
+       AND (removed_at IS NULL) = (removed_os_user IS NULL)
+       AND (removed_at IS NULL) = (removed_reason IS NULL))
+  );
+`;
+
+/**
+ * THE SEALED NAMES (see `src/screening/sealedName.ts`): for a company name's hit, the name the
+ * check sent, sealed under the PII key (`ciphertext` holds the GCM tag at its end, `iv`, `key_id`),
+ * one row per hit, keyed by the hit's `screening_id`, with `sealed_at` the hit's `at` (unix
+ * MILLISECONDS). The `screenings` table itself still holds no name.
+ *
+ * A copy is written once (no UPDATE, no INSERT over an existing copy, a REPLACE included), and only
+ * for a company name's hit that is neither carried nor decided: a hit that holds and waits for its
+ * decision. The clearance of the hit deletes it, in the statement that writes the decided row,
+ * whoever writes that row (`trg_screenings_cleared_erases_name`). A confirmation keeps it, sealed,
+ * with no end date: a later clearance of the same hit still deletes it. No later verdict of the
+ * same name deletes a copy, since none lifts the hold (`screeningRepository.ts`). The hourly
+ * re-check deletes the copies of undecided hits older than their limit, and any copy of a cleared
+ * hit that is still there.
+ *
+ * `trg_screenings_later_verdict_erases_name` belonged to an earlier rule, under which a later
+ * verdict of the same name ended the hold. It is dropped where a database still has it: it would
+ * erase the copy of a hit that still holds.
+ *
+ * `trg_screenings_decided_erases_name` belonged to an earlier rule, under which a confirmation
+ * deleted the copy too. It is dropped where a database still has it: it would erase the name of a
+ * confirmed hit.
+ *
+ * A delete is allowed on purpose: it is the erasure.
+ *
+ * A start reads this text for what to check (`screeningNamesSchemaOf`): every object is created
+ * with `CREATE TABLE|TRIGGER|INDEX IF NOT EXISTS`, every earlier trigger dropped with
+ * `DROP TRIGGER IF EXISTS`. A CREATE or a DROP of another shape, a qualified name or a name not in
+ * lower case stops the start. A statement of another kind (an ALTER, an INSERT) is not read here,
+ * and would run only when a CREATE or a DROP is due: it belongs in a step of `migrate`, not in
+ * this text.
+ */
+export const SCREENING_NAMES_DDL = `
+  CREATE TABLE IF NOT EXISTS screening_names (
+    screening_id INTEGER PRIMARY KEY REFERENCES screenings(screening_id),
+    ciphertext   BLOB NOT NULL CHECK (typeof(ciphertext) = 'blob' AND length(ciphertext) BETWEEN 17 AND 1216),
+    iv           BLOB NOT NULL CHECK (typeof(iv) = 'blob' AND length(iv) = 12),
+    key_id       TEXT NOT NULL CHECK (typeof(key_id) = 'text' AND length(key_id) BETWEEN 1 AND 64),
+    sealed_at    INTEGER NOT NULL CHECK (typeof(sealed_at) = 'integer' AND sealed_at >= 0)  -- unix milliseconds
+  );
+  CREATE TRIGGER IF NOT EXISTS trg_screening_names_no_update
+  BEFORE UPDATE ON screening_names
+  BEGIN
+    SELECT RAISE(ABORT, 'screening_names: a sealed name is written once');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_screening_names_no_replace
+  BEFORE INSERT ON screening_names FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM screening_names WHERE screening_id = NEW.screening_id)
+  BEGIN
+    SELECT RAISE(ABORT, 'screening_names: a sealed name is written once');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_screening_names_open_hit_only
+  BEFORE INSERT ON screening_names FOR EACH ROW
+  WHEN NOT EXISTS (SELECT 1 FROM screenings s
+                    WHERE s.screening_id = NEW.screening_id AND s.act = 'screened' AND s.result = 'hit'
+                      AND s.subject_kind = 'company_name' AND s.carried_from IS NULL)
+    OR EXISTS (SELECT 1 FROM screenings d WHERE d.decides = NEW.screening_id)
+  BEGIN
+    SELECT RAISE(ABORT, 'screening_names: kept for an undecided company name hit only');
+  END;
+  DROP TRIGGER IF EXISTS trg_screenings_decided_erases_name;
+  CREATE TRIGGER IF NOT EXISTS trg_screenings_cleared_erases_name
+  AFTER INSERT ON screenings FOR EACH ROW
+  WHEN NEW.act = 'decided' AND NEW.result = 'cleared'
+  BEGIN
+    DELETE FROM screening_names WHERE screening_id = NEW.decides;
+  END;
+  DROP TRIGGER IF EXISTS trg_screenings_later_verdict_erases_name;
+`;
+
+/** An object a DDL leaves in place, as `sqlite_master` names it. */
+export interface DdlObject {
+  type: "table" | "trigger" | "index";
+  name: string;
+}
+
+/**
+ * What `ddl` leaves in place and what it drops, read from its own statements: every
+ * `CREATE TABLE|TRIGGER|INDEX IF NOT EXISTS <name>`, and every `DROP TRIGGER IF EXISTS <name>`,
+ * each name plain (letters, digits and `_`, not qualified by a schema) and in lower case, as
+ * `sqlite_master` is compared with it. A start checks the database against these lists, so the
+ * DDL is their only source. Nothing to drop is allowed. Throws when the text holds a CREATE or a
+ * DROP of another shape, a qualified name or a name not in lower case, when it creates nothing, or
+ * when a name comes twice: a DDL the start cannot read stops it, and is never skipped.
+ */
+export function screeningNamesSchemaOf(ddl: string): { kept: DdlObject[]; dropped: string[] } {
+  const kept = [
+    ...ddl.matchAll(/\bCREATE\s+(TABLE|TRIGGER|INDEX)\s+IF\s+NOT\s+EXISTS\s+(\w+)(?![\w$.])/gi),
+  ].map((m) => ({ type: String(m[1]).toLowerCase() as DdlObject["type"], name: String(m[2]) }));
+  const dropped = [...ddl.matchAll(/\bDROP\s+TRIGGER\s+IF\s+EXISTS\s+(\w+)(?![\w$.])/gi)].map((m) =>
+    String(m[1]),
+  );
+  const words = (word: string) => (ddl.match(new RegExp(`\\b${word}\\b`, "gi")) ?? []).length;
+  const names = [...kept.map((o) => o.name), ...dropped];
+  if (
+    kept.length === 0 ||
+    words("CREATE") !== kept.length ||
+    words("DROP") !== dropped.length ||
+    new Set(names).size !== names.length ||
+    names.some((name) => name !== name.toLowerCase())
+  )
+    throw new Error(
+      "the sealed names' DDL cannot be read: each CREATE must be CREATE TABLE, TRIGGER or INDEX IF NOT EXISTS <name>, each DROP a DROP TRIGGER IF EXISTS <name>, each name plain and in lower case, with at least one CREATE and no name twice",
+    );
+  return { kept, dropped };
+}
+
+/**
+ * The sealed names' step of `migrate`, as the funnel step does it: a look first, which takes no
+ * write lock, so a start that finds every object of `ddl` in place and none of the triggers it
+ * drops never waits for another process's write. When something is due, one IMMEDIATE
+ * transaction runs the whole DDL: the drop of an earlier erasing trigger and the create of the
+ * clearance's commit together, so no moment is left without the clearance's trigger, and every
+ * statement, guarded, decides again under the write lock. `ddl` is the table's own unless a test
+ * hands an edited one.
+ */
+export function applyScreeningNamesSchema(
+  db: Database.Database,
+  ddl: string = SCREENING_NAMES_DDL,
+): void {
+  const { kept, dropped } = screeningNamesSchemaOf(ddl);
+  const look = db
+    .prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM sqlite_master
+           WHERE type || ' ' || name IN (SELECT value FROM json_each(@kept))) AS present,
+         (SELECT COUNT(*) FROM sqlite_master
+           WHERE type = 'trigger' AND name IN (SELECT value FROM json_each(@dropped))) AS stale`,
+    )
+    .get({
+      kept: JSON.stringify(kept.map((o) => `${o.type} ${o.name}`)),
+      dropped: JSON.stringify(dropped),
+    }) as { present: number; stale: number };
+  if (look.present === kept.length && look.stale === 0) return;
+  db.transaction(() => db.exec(ddl)).immediate();
+}
+
+/**
+ * THE LINKS OF THE GUARDIAN'S NOTICES (see `grantNoticeLinkRepository.ts`): one row per link an
+ * email to the Guardian carries. The notice sent before a grant is served for the Guardian
+ * Wallet's signature carries a link of kind `signature`, which can cancel the request until the
+ * creation of its legal body starts; the email on a narrowing or a revocation carries one of kind
+ * `narrowed` or `revoked`, which can only report. Each row names the legal body and the grant the
+ * notice is about (`grant_version`: the version asked for, or the version the change was made
+ * from), when the link was made and when it stops working (30 days later), and when it cancelled
+ * the request or reported it, if it did.
+ *
+ * The token is not kept in this table: it lives in the email's body, which the outbox holds while
+ * the email waits or after it failed and clears once sent, and after the `#` of the link. This
+ * table keeps its SHA-256 only, so a raw token (43 characters of base64url) can never be stored
+ * here by mistake: the key is 64 lower-case hex characters.
+ *
+ * Its own table, outside `LEGAL_BODIES_DDL`, for the reasons the statement log is (see
+ * `STATEMENT_LOG_DDL`): the legal-body schema step never sees it, `migrate` creates it once
+ * `legal_bodies` exists, and its foreign key holds in place every legal body it has a row for.
+ *
+ * The guards. The shapes: the hash; the kind; the grant's number and version, whole numbers from
+ * 1; the times, unix SECONDS, the end after the start; a cancel only on a link of kind
+ * `signature`. One trigger: a link keeps its facts, and its cancel and its report are each set
+ * once. No trigger refuses a deletion: how long a link's row is kept is decided with the erasure
+ * of a Guardian's records.
+ */
+const GRANT_NOTICE_LINKS_DDL = `
+  CREATE TABLE IF NOT EXISTS grant_notice_links (
+    token_hash    TEXT PRIMARY KEY,                    -- SHA-256 of the token, hex
+    legal_body_id TEXT NOT NULL REFERENCES legal_bodies(legal_body_id),
+    kind          TEXT NOT NULL CHECK (kind IN ('signature', 'narrowed', 'revoked')),
+    grant_number  INTEGER NOT NULL,
+    grant_version INTEGER NOT NULL,                    -- the version asked for, or the version the change was made from
+    created_at    INTEGER NOT NULL,                    -- unix seconds
+    expires_at    INTEGER NOT NULL,                    -- created_at + 30 days
+    cancelled_at  INTEGER,                             -- 'signature' only
+    reported_at   INTEGER,
+    CHECK (typeof(token_hash) = 'text' AND length(CAST(token_hash AS BLOB)) = 64
+      AND length(token_hash) = 64 AND token_hash NOT GLOB '*[^0-9a-f]*'),
+    CHECK (typeof(grant_number) = 'integer' AND grant_number >= 1),
+    CHECK (typeof(grant_version) = 'integer' AND grant_version >= 1),
+    CHECK (${sqlIsSeconds("created_at")}),
+    CHECK (${sqlIsSeconds("expires_at")} AND expires_at > created_at),
+    CHECK (cancelled_at IS NULL OR (kind = 'signature' AND ${sqlIsSeconds("cancelled_at")})),
+    CHECK (reported_at IS NULL OR (${sqlIsSeconds("reported_at")}))
+  ) WITHOUT ROWID;
+
+  CREATE TRIGGER IF NOT EXISTS trg_grant_notice_links_set_once
+  BEFORE UPDATE ON grant_notice_links FOR EACH ROW
+  WHEN NEW.token_hash IS NOT OLD.token_hash OR NEW.legal_body_id IS NOT OLD.legal_body_id
+    OR NEW.kind IS NOT OLD.kind OR NEW.grant_number IS NOT OLD.grant_number
+    OR NEW.grant_version IS NOT OLD.grant_version OR NEW.created_at IS NOT OLD.created_at
+    OR NEW.expires_at IS NOT OLD.expires_at
+    OR (OLD.cancelled_at IS NOT NULL AND NEW.cancelled_at IS NOT OLD.cancelled_at)
+    OR (OLD.reported_at IS NOT NULL AND NEW.reported_at IS NOT OLD.reported_at)
+  BEGIN
+    SELECT RAISE(ABORT, 'grant_notice_links: a link keeps its facts; its cancel and its report are each set once');
   END;
 `;
 
@@ -2303,6 +3092,17 @@ export function migrate(db: Database.Database): void {
     ${IDENTITY_CHECK_EVENTS_DDL}
     -- The provider sessions of the automatic identity check.
     ${IDENTITY_SESSIONS_DDL}
+    -- The Guardian's declarations of where they live, the operator's decisions on a held one, and
+    -- the operator's exceptions for a named account.
+    ${GUARDIAN_RESIDENCE_DDL}
+    -- The in-process scheduler's last run of each job.
+    ${SCHEDULED_JOB_RUNS_DDL}
+    -- Every email the product sends, until the delivery job has sent it.
+    ${EMAIL_OUTBOX_DDL}
+    -- The delivery events that arrived before their email's row was sent.
+    ${EMAIL_DELIVERY_ORPHANS_DDL}
+    -- The Guardian's recorded email address, where the notice of a grant goes.
+    ${GUARDIAN_EMAILS_DDL}
 
     -- Anchor cycles: one row PER MANIFEST VERSION. Deliberately NOT keyed like bridge_legs
     -- (entity, step) — a bridge has exactly one of each leg, whereas an entity accumulates
@@ -2720,11 +3520,16 @@ export function migrate(db: Database.Database): void {
   // The agreement adoptions reference `legal_bodies` too, and stand outside that step alike.
   db.exec(AGREEMENT_ADOPTIONS_DDL);
   addAdoptionStatementColumn(db);
+  addAdoptionNoticeColumn(db);
   // The grants of an order reference `legal_bodies` as well, and stand outside that step alike.
   db.exec(CHARTER_GRANTS_DDL);
   // The first publications of a Charter reference `legal_bodies` too, and stand outside that step
   // alike.
   db.exec(CHARTER_PUBLICATIONS_DDL);
+  // The changes of an order's grants reference `legal_bodies` too, and stand outside that step
+  // alike. After `charter_grants`, whose rows their triggers read and one of whose triggers they
+  // add.
+  db.exec(CHARTER_GRANT_CHANGES_DDL);
   // The funnel's tables: the statement reads reference `legal_bodies` as well. The sign-ins are
   // recorded from the moment their table is created, and that moment is kept with it; the
   // accounts the database already knows are filled in with it (`backfillTenantFirstSeen`).
@@ -2771,6 +3576,16 @@ export function migrate(db: Database.Database): void {
   db.exec(TREASURY_DECLARATIONS_DDL);
   // …and so do the notes of the company's pot.
   db.exec(POT_DECLARATIONS_DDL);
+  // The screenings reference only their own rows.
+  db.exec(SCREENINGS_DDL);
+  // The access list references nothing.
+  db.exec(ACCESS_LIST_DDL);
+  // The sealed names reference the screenings, and a clearance erases its hit's. No write lock
+  // when every object of the DDL is in place (`applyScreeningNamesSchema`).
+  applyScreeningNamesSchema(db);
+  // The links of the Guardian's notices reference `legal_bodies`, as the treasury of record and
+  // the pot's notes do.
+  db.exec(GRANT_NOTICE_LINKS_DDL);
 
   // Founding 5 applications. Additive and independent of formation: a row is a person who asked
   // to be considered, not a company. Nothing here mints an invite or waives a filing fee. It lives

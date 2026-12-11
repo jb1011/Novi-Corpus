@@ -1,6 +1,7 @@
 /**
  * The company's pot, as read: the reading rules (`potReading`), the browser's read of a pot's raw
- * facts (`readPotRaw`), and the ceiling's cap from a grant (`potCeilingCapFromGrant`).
+ * facts (`readPotRaw`), the ceiling's cap from a grant (`potCeilingCapFromGrant`), and whether the
+ * grant as it stands holds the pot (`potGrantHold`).
  *
  * The fixtures are the answers the proof and the real Safe gave. HEALTHY is the proof's pot right
  * after its first take (RESULTS.md, S6). REAL_STOPPED and the read client's answers are the real
@@ -27,6 +28,7 @@ import {
 } from "@/lib/legalBody/safePot";
 import {
   potCeilingCapFromGrant,
+  potGrantHold,
   POT_READ_AFTER_WAITS_MS,
   potReading,
   readPotRaw,
@@ -34,7 +36,7 @@ import {
   type GrantSpend,
   type PotRaw,
 } from "@/lib/legalBody/safePotRules";
-import type { Address, Hex } from "@/lib/api/types";
+import type { Address, Hex, OrderGrantView } from "@/lib/api/types";
 
 /** The real run of 24 Nov: the guardian, the agent's key, and the Safe it created. */
 const G = "0x15D4EE6F84b6bf8ceE5A24cCb19FDF8257c22b0A" as const;
@@ -423,10 +425,19 @@ const spend = (per30Days: number, perAct = 1): GrantSpend => ({
   per30Days,
   above: "guardian_signature",
 });
+/** A grant as the order's grant door shows it. Its Schedule A is made up: the server writes the
+ *  real one. */
 const grant = (
   acts: { buy: GrantSpend; pay: GrantSpend; engageContractor: GrantSpend },
   endsOn: string | null = null,
-) => ({ choices: { acts, endsOn } });
+) => ({
+  number: 1,
+  version: 1,
+  digest: `0x${"9a".repeat(32)}` as Hex,
+  wording: "wording-for-tests",
+  scheduleA: "Grant 1, version 1. A made-up Schedule A for this test.",
+  choices: { acts, endsOn },
+});
 
 describe("potCeilingCapFromGrant: the most the ceiling field takes", () => {
   test("potCeilingCapFromGrant: null is none; buy 100 and pay 250 allowed, contractor not, is capped 350 with its end day; none allowed is no_spending", () => {
@@ -497,6 +508,69 @@ describe("potCeilingCapFromGrant: the most the ceiling field takes", () => {
     expect(potCeilingCapFromGrant(grant({ buy: odd(cases[0]), pay: NO, engageContractor: NO }))).toEqual({
       kind: "no_spending",
     });
+  });
+});
+
+describe("potGrantHold: whether the grant as it stands holds the pot (design 3.5)", () => {
+  /** The order's grant door's answer: a grant of buying 100 and paying 250 per thirty days. */
+  const view = (over: Partial<OrderGrantView> = {}): OrderGrantView => ({
+    grant: grant({ buy: spend(100, 40), pay: spend(250, 250), engageContractor: NO }, "2027-01-31"),
+    revokedAt: null,
+    ended: false,
+    ...over,
+  });
+
+  test("none for no grant (an agreement that takes none) and for a grant in force", () => {
+    expect(potGrantHold({ grant: null, revokedAt: null, ended: false })).toEqual({ kind: "none" });
+    expect(potGrantHold(view())).toEqual({ kind: "none" });
+    expect(potGrantHold(view({ grant: grant({ buy: spend(5), pay: NO, engageContractor: NO }) }))).toEqual({
+      kind: "none",
+    });
+  });
+
+  test("revoked for a number in revokedAt, whatever ended says and whatever the grant allows", () => {
+    expect(potGrantHold(view({ revokedAt: 1_764_000_000 }))).toEqual({ kind: "revoked" });
+    expect(potGrantHold(view({ revokedAt: 1_764_000_000, ended: true }))).toEqual({ kind: "revoked" });
+    expect(
+      potGrantHold(view({ revokedAt: 0, grant: grant({ buy: NO, pay: NO, engageContractor: NO }) })),
+    ).toEqual({ kind: "revoked" });
+  });
+
+  test("ended, with the grant's last day, once the server says its last day has passed", () => {
+    expect(potGrantHold(view({ ended: true }))).toEqual({ kind: "ended", endsOn: "2027-01-31" });
+    // Ended comes before no spending: the first that applies names the hold.
+    expect(
+      potGrantHold(view({ ended: true, grant: grant({ buy: NO, pay: NO, engageContractor: NO }, "2027-01-31") })),
+    ).toEqual({ kind: "ended", endsOn: "2027-01-31" });
+    // The browser works out no end of its own: a last day long past, with ended false, is not ended.
+    expect(potGrantHold(view({ grant: grant({ buy: spend(5), pay: NO, engageContractor: NO }, "2001-01-01") }))).toEqual({
+      kind: "none",
+    });
+    // Only exactly true: a broken answer is not read as ended.
+    expect(potGrantHold(view({ ended: "true" as unknown as boolean }))).toEqual({ kind: "none" });
+  });
+
+  test("[decision 1 (a)] no_spending for a grant that allows none of buying, paying and engaging a contractor", () => {
+    expect(potGrantHold(view({ grant: grant({ buy: NO, pay: NO, engageContractor: NO }) }))).toEqual({
+      kind: "no_spending",
+    });
+  });
+
+  test("never a throw: undefined, null, a view without grant, and broken answers read as they can", () => {
+    expect(potGrantHold(undefined)).toEqual({ kind: "none" });
+    expect(potGrantHold(null)).toEqual({ kind: "none" });
+    const broken = (v: unknown) => v as OrderGrantView;
+    expect(potGrantHold(broken({}))).toEqual({ kind: "none" });
+    expect(potGrantHold(broken({ revokedAt: null, ended: false }))).toEqual({ kind: "none" });
+    expect(potGrantHold(broken({ revokedAt: 1_764_000_000 }))).toEqual({ kind: "revoked" });
+    // Ended with no grant, or a grant whose last day is not a string: ended, no day.
+    expect(potGrantHold(broken({ ended: true }))).toEqual({ kind: "ended", endsOn: null });
+    expect(potGrantHold(broken({ ended: true, grant: { choices: { endsOn: 7 } } }))).toEqual({
+      kind: "ended",
+      endsOn: null,
+    });
+    for (const v of ["grant", 7, [], { grant: "grant" }, { grant: { choices: null } }, { revokedAt: "1764000000" }])
+      expect(potGrantHold(broken(v)), JSON.stringify(v)).toEqual({ kind: "none" });
   });
 });
 

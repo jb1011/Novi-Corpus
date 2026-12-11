@@ -71,6 +71,7 @@ import {
 } from "../../src/legalBody/sweeper";
 import { octoberLegalTexts } from "../../src/legalBody/texts/sets";
 import { createLegalBodyResolver } from "../../src/payments/legalBody";
+import { SqliteCharterGrantChangeRepository } from "../../src/persistence/charterGrantChangeRepository";
 import { SqliteCharterGrantRepository } from "../../src/persistence/charterGrantRepository";
 import { SqliteCompanyCheckRepository } from "../../src/persistence/companyCheckRepository";
 import { SqliteCompanyDeclarationRepository } from "../../src/persistence/companyDeclarationRepository";
@@ -134,6 +135,8 @@ const secondWallet = keyAt(1_001);
 const TRANSPARENCY = "https://www.example.test/transparency";
 const METADATA_BASE = "https://api.example.test";
 const STATEMENT_BASE = "https://api.example.test/legal-bodies/by-agent/";
+/** The form's address on the same base. */
+const ACT_FORM = "https://api.example.test/legal-bodies/act-form/1";
 
 const FRESH = "public, max-age=15";
 const NO_STORE = "no-store";
@@ -233,6 +236,8 @@ beforeAll(async () => {
     chainId: anvilChain.id,
     factory: stack.factory,
     identityRegistry: stack.registry,
+    // The stack deploys a factory that lists versions, proved so at start in production.
+    factoryListsVersions: true,
     maxHeadAgeSeconds: 120,
     now,
   };
@@ -298,6 +303,7 @@ function deploy(opts: DeployOptions = {}): Deployment {
     repo: legalBodies,
     adoptions: new SqliteLegalBodyAdoptionRepository(db),
     grants: new SqliteCharterGrantRepository(db),
+    grantChanges: new SqliteCharterGrantChangeRepository(db),
     companies,
     declarations,
     checks,
@@ -370,7 +376,7 @@ function deploy(opts: DeployOptions = {}): Deployment {
     signer: attestor,
     readBudget: publicReadBudget,
     network: "testnet",
-    links: { transparency: TRANSPARENCY, statementBase: STATEMENT_BASE },
+    links: { transparency: TRANSPARENCY, statementBase: STATEMENT_BASE, actForm: ACT_FORM },
     now,
   };
   /** The full product's two chain reads: never made, since no entity of the full product exists. */
@@ -705,19 +711,30 @@ describe.each([
 
     // The snapshot: one eth_call, to Multicall3, or one per fact without it, none of them to
     // Multicall3. Around it, one head read and one code read (the wallet is the creator). Then the
-    // body's code: the factory's kind, asked once per deployment and on its own, then two rounds,
-    // through Multicall3 or one call per fact.
+    // body's code: two rounds, the factory's kind being the start checks' answer, through
+    // Multicall3 or one call per fact, and beside the second the body's own code and its
+    // implementation slot.
     const toMulticall3 = during.filter(
       (r) => r.method === "eth_call" && r.to === MULTICALL3_ADDRESS.toLowerCase(),
     );
     if (reads === "multicall3") {
-      expect(byMethod(during)).toEqual({ eth_getBlockByNumber: 1, eth_call: 4, eth_getCode: 1 });
+      expect(byMethod(during)).toEqual({
+        eth_getBlockByNumber: 1,
+        eth_call: 3,
+        eth_getCode: 2,
+        eth_getStorageAt: 1,
+      });
       expect(toMulticall3).toHaveLength(3);
     } else {
       // linkedLegalBody and getAgentWallet; the body's creator, status() and meta(); the factory's
-      // versionCount(); its versionOf(), pendingUpgrade() and UPGRADE_EXECUTION_WINDOW(); and the
-      // versionInfo() of the version the body runs.
-      expect(byMethod(during)).toEqual({ eth_getBlockByNumber: 1, eth_call: 10, eth_getCode: 1 });
+      // versionOf(), pendingUpgrade() and UPGRADE_EXECUTION_WINDOW(); and the versionInfo() of the
+      // version the body runs.
+      expect(byMethod(during)).toEqual({
+        eth_getBlockByNumber: 1,
+        eth_call: 9,
+        eth_getCode: 2,
+        eth_getStorageAt: 1,
+      });
       expect(toMulticall3).toHaveLength(0);
     }
   });

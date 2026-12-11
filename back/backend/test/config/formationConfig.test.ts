@@ -11,7 +11,7 @@ import {
   loadConfig,
   redact,
 } from "../../src/config/env";
-import { CIRCLE_FULL_ENV } from "../helpers/prodEnv";
+import { CIRCLE_FULL_ENV, SCREENING_PRODUCTION_ENV } from "../helpers/prodEnv";
 
 const BASE = {
   ARC_TESTNET_RPC_URL: "https://rpc.example",
@@ -50,8 +50,14 @@ const PII = {
   IDENTITY_NAME_HMAC_KEY: Buffer.alloc(32, 5).toString("hex"),
 };
 
-/** A production doola environment, with the identity and PII floors satisfied. */
-const DOOLA_PROD = { ...DOOLA, ...WORLD, ...PII, DOOLA_ENVIRONMENT: "production" };
+/** A production doola environment, with the identity, PII and door-check floors satisfied. */
+const DOOLA_PROD = {
+  ...SCREENING_PRODUCTION_ENV,
+  ...DOOLA,
+  ...WORLD,
+  ...PII,
+  DOOLA_ENVIRONMENT: "production",
+};
 
 /** Arc mainnet's chain id is not published yet; any non-testnet id exercises the invariant. */
 const MAINNET_CHAIN_ID = "8004";
@@ -59,6 +65,7 @@ const MAINNET_CHAIN_ID = "8004";
 /** A LEGAL mainnet deployment: real network, real chain, real provider environment. Everything
  *  the mainnet invariants demand, so a throw in a mainnet test names the one thing it removed. */
 const MAINNET = {
+  ...SCREENING_PRODUCTION_ENV,
   ARC_NETWORK: "mainnet",
   ARC_CHAIN_ID: MAINNET_CHAIN_ID,
   DOOLA_ENVIRONMENT: "production",

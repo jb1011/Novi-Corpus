@@ -61,6 +61,7 @@ import {
   FormationPartySchema,
 } from "../policy/agentSpec";
 import { usdToUnits } from "../policy/units";
+import { DOOR_CHECK_CODES } from "../screening/screen";
 import {
   cancelFormationPayment,
   formationPaymentDeps,
@@ -524,7 +525,8 @@ const PREPARE_POT_TAKE_DESCRIPTION = [
   "to is who is paid: the agent's own address or a payee.",
   "It is never the pot itself, the USDC token's contract or the allowance feature's contract.",
   "amountUnits is the amount in millionths of a USDC, as a decimal string.",
-  "No take is prepared for a legal body that is not in force.",
+  "No take is prepared for a legal body that is not in force, nor for one whose grant the Guardian revoked, whose grant's last day has passed, or whose grant allows no buying, paying or engaging of contractors.",
+  "This tool only prepares: the allowance on the chain is the Guardian's to change or stop.",
   "The answer is one transaction: send it from the agent's wallet exactly as given (from, to, value 0, data, gas), and add no signature: the feature takes the sender as the signer.",
   "The agent's key pays a small fee in USDC.",
   "So it needs a little USDC of its own: under 0.01 USDC, the answer carries a warning.",
@@ -1289,10 +1291,12 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
         try {
           const result = createCompany(
             // The composition root's ONE dependency set; this door supplies only its transaction,
-            // an IMMEDIATE one, as `POST /companies` does.
+            // the entity repository's IMMEDIATE one, and the full-product flag, as
+            // `POST /companies` does.
             {
               ...deps.formation!.companyDeps,
-              transaction: (fn) => deps.repo.immediateTransaction(fn),
+              transaction: (fn) => deps.repo.transaction(fn),
+              fullProductAvailable: deps.fullProductAvailable,
             },
             tenantId,
             {
@@ -1399,12 +1403,22 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
         if (!company) return refuse("company not found");
         const runner = paymentRunner();
         if (!runner) return refuse("this deployment does not take formation payments");
-        const result = await withKeyedLock(`payment:${company.companyId}`, () =>
-          settleFormationPayment(runner, company, {
-            signature: signature as `0x${string}`,
-            from: from as `0x${string}`,
-          }),
-        );
+        let result: Awaited<ReturnType<typeof settleFormationPayment>>;
+        try {
+          result = await withKeyedLock(`payment:${company.companyId}`, () =>
+            settleFormationPayment(runner, company, {
+              signature: signature as `0x${string}`,
+              from: from as `0x${string}`,
+            }),
+          );
+        } catch (err) {
+          // The door checks' refusal, or a code of the flow's table (where the Guardian lives),
+          // thrown before any money moves: its fixed sentence.
+          if (err instanceof ApiError && DOOR_CHECK_CODES.has(err.code)) return refuse(err.message);
+          if (err instanceof ApiError && Object.hasOwn(LEGAL_BODY_SENTENCES, err.code))
+            return refuse(sentenceFor(err.code));
+          throw err;
+        }
         if (!result.ok) return refuse(result.reason);
         return {
           content: [
@@ -1440,8 +1454,9 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
             requoteFormationPayment(runner, company),
           );
         } catch (err) {
-          // The total cap (`formation_cap_reached`): the code's fixed sentence, built from the
-          // code and never read off the error, as REST answers it. Anything else is rethrown.
+          // The total cap (`formation_cap_reached`), or where the Guardian lives (the residence
+          // codes): the code's fixed sentence, built from the code and never read off the error,
+          // as REST answers it. Anything else is rethrown.
           if (err instanceof ApiError && Object.hasOwn(LEGAL_BODY_SENTENCES, err.code))
             return refuse(sentenceFor(err.code));
           throw err;

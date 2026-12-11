@@ -17,6 +17,8 @@ export const apiKeys = {
   apiKeys: (token: string) => [...apiKeys.all, "apiKeys", token] as const,
   passkeys: (token: string) => [...apiKeys.all, "passkeys", token] as const,
   worldIdMe: (token: string) => [...apiKeys.all, "worldIdMe", token] as const,
+  /** Where the Guardian lives: one account's declaration, token-scoped like `/world-id/me`. */
+  guardianResidence: (token: string) => [...apiKeys.all, "guardianResidence", token] as const,
   /** The identity check's open session: token-scoped, and never the typed name. */
   identityCheckSession: (token: string) =>
     [...apiKeys.all, "identityCheckSession", token] as const,
@@ -60,6 +62,14 @@ export const apiKeys = {
     [...apiKeys.all, "legalBodyOrderPot", token, id] as const,
   legalBodyOrderGrant: (token: string, id: string) =>
     [...apiKeys.all, "legalBodyOrderGrant", token, id] as const,
+  /** The grant's form, one order's steps before its signature, and the Guardian's email address:
+   *  token-scoped like the order. The address is the tenant's, but the read is keyed by the order
+   *  too, because the address the server offers while none is recorded is the order's company's;
+   *  `[...apiKeys.all, "guardianEmail", token]` is then every order's read of it. */
+  grantForm: (token: string) => [...apiKeys.all, "grantForm", token] as const,
+  grantSafety: (token: string, id: string) => [...apiKeys.all, "grantSafety", token, id] as const,
+  guardianEmail: (token: string, orderId: string) =>
+    [...apiKeys.all, "guardianEmail", token, orderId] as const,
   /** PUBLIC, with no token: a pot's raw facts as one block answered them, the same for everyone.
    *  Keyed by the chain and the two addresses, lowercased: one pot and one key, one cache entry;
    *  and by the block a read must be at or after (a transaction's receipt block), "" for none. */

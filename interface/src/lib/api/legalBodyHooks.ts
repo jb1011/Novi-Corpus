@@ -29,7 +29,12 @@ import { readRecordUntilWallet, recordNamesWallet } from "@/lib/legalBody/agentW
 import { sendAllowedCall, type CallContext, type WriteRequest } from "@/lib/legalBody/chain";
 import { sameAddress } from "@/lib/legalBody/flow";
 import { stepLifetime } from "@/lib/legalBody/lifetime";
-import { orderPollInterval, retryRead } from "@/lib/legalBody/polling";
+import {
+  lastReadAtMs,
+  noticePollInterval,
+  orderPollInterval,
+  retryRead,
+} from "@/lib/legalBody/polling";
 import { type PotAddresses, potAddresses } from "@/lib/legalBody/safePot";
 import { type PotRaw, readPotRaw, readPotRawAfter } from "@/lib/legalBody/safePotRules";
 import { getTransparency } from "./client";
@@ -42,8 +47,13 @@ import {
   adoptionMessage,
   createCustomerCompany,
   createLegalBodyOrder,
+  declareGuardianResidence,
   declareOrderPot,
   getBinding,
+  getGrantForm,
+  getGrantSafety,
+  getGuardianEmail,
+  getGuardianResidence,
   getIdentityCheckSession,
   getLegalBodyAgreement,
   getLegalBodyByAgent,
@@ -51,6 +61,8 @@ import {
   getOrderGrant,
   getOrderPot,
   listLegalBodyOrders,
+  previewGrant,
+  recordGuardianEmail,
   refreshBinding,
   requestGasSeed,
   requestLinkMessage,
@@ -66,6 +78,8 @@ import type {
   Address,
   CustomerCompanyInput,
   CustomerStatementInput,
+  GuardianNoticeEcho,
+  GuardianResidenceDeclaration,
   Hex,
   LegalBodyByAgent,
   LegalBodyConfig,
@@ -173,10 +187,12 @@ export function useCreateCustomerCompanyMutation() {
   });
 }
 
+/** The adoption to sign; `echo` is the version of the Guardian's notice the agreement's answer
+ *  carried, where it carried one. */
 export function useAdoptionMessageMutation(orderId: string) {
   const token = useAuthToken();
   return useMutation({
-    mutationFn: () => adoptionMessage(requireToken(token), orderId),
+    mutationFn: (echo?: GuardianNoticeEcho) => adoptionMessage(requireToken(token), orderId, echo),
   });
 }
 
@@ -184,12 +200,44 @@ export function useAdoptOrderMutation(orderId: string) {
   const queryClient = useQueryClient();
   const token = useAuthToken();
   return useMutation({
-    mutationFn: (body: { issuedAt: string; signature: Hex }) =>
+    mutationFn: (body: { issuedAt: string; signature: Hex; guardianNoticeVersion?: string }) =>
       adoptOrder(requireToken(token), orderId, body),
     onSuccess: async () => {
       if (!token) return;
       await queryClient.invalidateQueries({ queryKey: apiKeys.legalBodyOrder(token, orderId) });
       await queryClient.invalidateQueries({ queryKey: apiKeys.legalBodyOrders(token) });
+    },
+  });
+}
+
+/* ── Where the Guardian lives ────────────────────────────────────────────────────────────── */
+
+/**
+ * `GET /guardian-residence`, for the signed-in account. Not retried by itself. A backend without
+ * the door answers 404, and the step reads any failed read as not asked: it shows nothing, and the
+ * doors still answer with their own sentences.
+ */
+export function useGuardianResidenceQuery() {
+  const token = useAuthToken();
+  return useQuery({
+    queryKey: apiKeys.guardianResidence(token ?? ""),
+    queryFn: () => getGuardianResidence(token as string),
+    enabled: !!token,
+    retry: false,
+  });
+}
+
+/** One declaration, by a click. Read again once it settles, taken or refused: a refusal may say
+ *  the words or the notice changed, and the gate reads the new answer. */
+export function useDeclareGuardianResidenceMutation() {
+  const queryClient = useQueryClient();
+  const token = useAuthToken();
+  return useMutation({
+    mutationFn: (body: GuardianResidenceDeclaration) =>
+      declareGuardianResidence(requireToken(token), body),
+    onSettled: async () => {
+      if (!token) return;
+      await queryClient.invalidateQueries({ queryKey: apiKeys.guardianResidence(token) });
     },
   });
 }
@@ -210,11 +258,14 @@ export function useAbandonCompanyMutation() {
 
 /* ── Orders: writes ──────────────────────────────────────────────────────────────────────── */
 
+/** The order, with its grant where the agreement takes one: with none, no `grant` key is sent
+ *  (`createLegalBodyOrder`). The list is read again once the order is placed. */
 export function useCreateLegalBodyOrderMutation() {
   const queryClient = useQueryClient();
   const token = useAuthToken();
   return useMutation({
-    mutationFn: (companyId: string) => createLegalBodyOrder(requireToken(token), companyId),
+    mutationFn: ({ companyId, grant }: { companyId: string; grant?: Record<string, unknown> }) =>
+      createLegalBodyOrder(requireToken(token), companyId, grant),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: apiKeys.legalBodyOrders(token ?? "") });
     },
@@ -226,7 +277,7 @@ export function useAbandonLegalBodyOrderMutation(id: string) {
   const token = useAuthToken();
   return useMutation({
     mutationFn: () => abandonLegalBodyOrder(requireToken(token), id),
-    onSuccess: async () => {
+    onSettled: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: apiKeys.legalBodyOrder(token ?? "", id) }),
         queryClient.invalidateQueries({ queryKey: apiKeys.legalBodyOrders(token ?? "") }),
@@ -370,8 +421,10 @@ export function useOrderPotQuery(id: string | null | undefined, enabled: boolean
   });
 }
 
-/** The order's grant, which caps the pot's ceiling. The same frozen agreement for the life of the
- *  order; a failure is shown with its retry, never retried by itself. */
+/** The order's grant as it stands, which caps the pot's ceiling and says whether it holds the pot
+ *  (`potGrantHold`: revoked, ended, or allowing no spending). The Guardian can narrow or revoke it,
+ *  and a screen that does so drops this key, so the next read is the grant as it stands then. A
+ *  failure is shown with its retry, never retried by itself. */
 export function useOrderGrantQuery(id: string | null | undefined, enabled: boolean) {
   const token = useAuthToken();
   return useQuery({
@@ -503,6 +556,85 @@ export function useTakePotOffRecordMutation(id: string) {
     mutationFn: () => takePotOffRecord(requireToken(token), id),
     onSuccess: (pot) => {
       queryClient.setQueryData(apiKeys.legalBodyOrderPot(token ?? "", id), { pot });
+    },
+  });
+}
+
+/* ── The grant at the order, and the steps before its signature ──────────────────────────── */
+
+/** The grant's form on this deployment: whether its agreement takes a grant, and the form's rules,
+ *  read as untrusted JSON by `readGrantForm`. The same for the whole visit, so read once: never
+ *  stale, never read again on focus, and never retried (a failure is shown with its retry). */
+export function useGrantFormQuery() {
+  const token = useAuthToken();
+  return useQuery({
+    queryKey: apiKeys.grantForm(token ?? ""),
+    queryFn: () => getGrantForm(token!),
+    enabled: !!token,
+    retry: false,
+    staleTime: Number.POSITIVE_INFINITY,
+    refetchOnWindowFocus: false,
+  });
+}
+
+/** The grant as the agreement would state it. Writes nothing, so it invalidates nothing. */
+export function useGrantPreviewMutation() {
+  const token = useAuthToken();
+  return useMutation({
+    mutationFn: (grant: Record<string, unknown>) => previewGrant(requireToken(token), grant),
+  });
+}
+
+/**
+ * One order's steps before its grant is served for signature. Never retried: a failure is shown
+ * with its retry. Read again on focus, as the notice is sent by a job on the server while the page
+ * may be in the background. `pollUntilMs` is the end of a wait a click started, in milliseconds
+ * since the epoch, or null for none: during it the steps are read every `NOTICE_POLL_MS` while the
+ * notice is neither sent nor failed (`noticePollInterval`), judged by the query's own last read
+ * (`lastReadAtMs`), the same read the screen judges the wait by. No clock is read here.
+ */
+export function useGrantSafetyQuery(
+  id: string,
+  options: { enabled: boolean; pollUntilMs: number | null },
+) {
+  const token = useAuthToken();
+  return useQuery({
+    queryKey: apiKeys.grantSafety(token ?? "", id),
+    queryFn: () => getGrantSafety(token!, id),
+    enabled: options.enabled && !!token && !!id,
+    retry: false,
+    refetchOnWindowFocus: true,
+    refetchInterval: (query) =>
+      noticePollInterval(query.state.data, options.pollUntilMs, lastReadAtMs(query.state)),
+  });
+}
+
+/** The address for the Guardian's notices, read under the order whose company may offer one while
+ *  none is recorded. Never retried: a failure is shown with its retry. */
+export function useGuardianEmailQuery(orderId: string, enabled: boolean) {
+  const token = useAuthToken();
+  return useQuery({
+    queryKey: apiKeys.guardianEmail(token ?? "", orderId),
+    queryFn: () => getGuardianEmail(token!, orderId),
+    enabled: enabled && !!token && !!orderId,
+    retry: false,
+  });
+}
+
+/** The address recorded, by a click. Read again once it settles, recorded or refused: every order's
+ *  read of the address, which is the tenant's (the key's prefix without the order), and this
+ *  order's steps, whose notice goes to the address recorded. */
+export function useRecordGuardianEmailMutation(orderId: string) {
+  const queryClient = useQueryClient();
+  const token = useAuthToken();
+  return useMutation({
+    mutationFn: (email: string) => recordGuardianEmail(requireToken(token), email),
+    onSettled: async () => {
+      if (!token) return;
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: [...apiKeys.all, "guardianEmail", token] }),
+        queryClient.invalidateQueries({ queryKey: apiKeys.grantSafety(token, orderId) }),
+      ]);
     },
   });
 }

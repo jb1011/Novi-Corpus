@@ -47,8 +47,10 @@ export type LinkRefusalCode =
  * What {checkLink} decided.
  *
  * Accepted: `signature` is the one to send, `observedAtBlock` the head every read was pinned to,
- * and `gasLimit` the LIMIT {LinkChainPort.estimateCreate} returned. `gasLimit` is informational:
- * the create takes no gas figure from its caller, because it simulates again.
+ * `agentWallet` the wallet the registry names as the agent's at that head (the link door checks
+ * it before the reserve), and `gasLimit` the LIMIT {LinkChainPort.estimateCreate} returned.
+ * `gasLimit` is informational: the create takes no gas figure from its caller, because it
+ * simulates again.
  *
  * Refused: an answer about the link at that block, with the facts established before the refusal.
  * `agentWallet` is the wallet the registry names as the agent's, on `agent_wallet_required` only.
@@ -61,6 +63,7 @@ export type LinkCheck =
   | {
       ok: true;
       identityOwner: Address;
+      agentWallet: Address;
       linkDigest: Hex;
       bodyAddress: Address;
       signature: Hex;
@@ -187,7 +190,7 @@ export async function checkLink(
           : { ok: false, code: "create_would_revert", ...known };
     }
   }
-  return { ok: true, ...known, signature, observedAtBlock: Number(at), gasLimit };
+  return { ok: true, ...known, agentWallet, signature, observedAtBlock: Number(at), gasLimit };
 }
 
 /**

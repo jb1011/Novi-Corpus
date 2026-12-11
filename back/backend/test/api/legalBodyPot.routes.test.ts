@@ -8,15 +8,18 @@
  * contracts are verified (Rulings R1 and R11).
  *
  * The doors over a real in-memory database, a fake registry and a fake chain port, on a fixed
- * clock. G, A and P are the real run's public addresses, never a key, and V3 the pinned vector;
+ * clock that a test moves only past a grant's last day. G, A and P are the real run's public
+ * addresses, never a key, and V3 the pinned vector;
  * every other key is one of anvil's published test accounts, every other address a placeholder.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Address } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
+import { type Grant, type GrantChoices, buildGrant } from "../../src/legalBody/grant";
 import type { LegalBodyOrderDeps } from "../../src/legalBody/orders";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
@@ -31,6 +34,8 @@ import {
   CHAIN_ID,
   recordHuman,
 } from "../helpers/customerCompanyFixtures";
+import { signedChange } from "../helpers/grantChangeFixtures";
+import { A as GRANT_A } from "../helpers/grantFixtures";
 import {
   JWT_SECRET,
   type LegalBodyStores,
@@ -44,10 +49,12 @@ import {
 import {
   A,
   G,
+  SOME_CODE,
   V3_ADDRESS,
   V3_INPUT,
   fakePotChain,
   fakeRegistry,
+  potAddressOf,
   potBody,
   potDeps,
 } from "../helpers/potFixtures";
@@ -66,6 +73,8 @@ let s: LegalBodyStores;
 let registry: ReturnType<typeof fakeRegistry>;
 let chain: ReturnType<typeof fakePotChain>;
 let offered: boolean;
+/** The clock every door reads: NOW_MS, unless a test moves it. */
+let clock: number;
 /** G's session: G is the real run's guardian, whose key no test holds, so its token is signed
  *  directly over its address. */
 let guardianToken: string;
@@ -77,6 +86,7 @@ beforeEach(async () => {
   registry = fakeRegistry();
   chain = fakePotChain();
   offered = true;
+  clock = NOW_MS;
   vi.spyOn(console, "log").mockImplementation(() => {});
   recordHuman(s.store, stranger.address, "pot-stranger", NOW_MS - 60_000);
   guardianToken = await sessionOf({ address: G } as never);
@@ -94,20 +104,20 @@ function makeApp(o: { orders?: Partial<LegalBodyOrderDeps>; pot?: boolean } = {}
     webOrigin: "*",
     jwtSecret: JWT_SECRET,
     chainId: CHAIN_ID,
-    now: () => NOW_MS,
+    now: () => clock,
     repo: new SqliteEntityRepository(s.db),
     companies: s.companies,
     docStore: s.docStore,
     formationSteps: (id: string) => requests.stepsOf(id),
     customerFacts: { declarations: s.declarations, checks: s.checks },
-    legalBodyOrders: legalBodyOrderDeps(s, { now: () => NOW_MS, ...o.orders }),
+    legalBodyOrders: legalBodyOrderDeps(s, { now: () => clock, ...o.orders }),
     legalBodyPot:
       o.pot === false
         ? undefined
         : potDeps(s, {
             registry: { getAgentWallet: registry.getAgentWallet },
             chain: chain.port,
-            now: () => NOW_MS,
+            now: () => clock,
             offered: () => offered,
           }),
     apiKeys: new SqliteApiKeyStore(s.db),
@@ -137,6 +147,24 @@ const read = async (app: App, id: string, token = guardianToken) =>
   answerOf(await call(app, "GET", potPath(id), token));
 
 const rows = () => s.db.prepare("SELECT * FROM pot_declarations").all();
+/** The acts of the pot's notes, oldest first. */
+const acts = () =>
+  (
+    s.db.prepare("SELECT act FROM pot_declarations ORDER BY declared_at").all() as {
+      act: string;
+    }[]
+  ).map((r) => r.act);
+
+/** The fields of the ops lines printed for `event`, without `opslog` and `at`. */
+const linesOf = (event: string): Record<string, unknown>[] =>
+  vi.mocked(console.log).mock.calls.flatMap(([line]) => {
+    try {
+      const { opslog, at: _at, ...fields } = JSON.parse(String(line));
+      return opslog === event ? [fields] : [];
+    } catch {
+      return [];
+    }
+  });
 
 /** A REST refusal: the house envelope, with the code's fixed sentence. */
 const refused = (status: number, code: string) => ({
@@ -307,7 +335,7 @@ describe("POST and GET /legal-body-orders/:id/pot", () => {
     offered = false;
     expect(await read(app, row.legalBodyId)).toMatchObject({ status: 200, body: { pot: null } });
     offered = true;
-    await post(app, row.legalBodyId, V3_INPUT);
+    expect(await post(app, row.legalBodyId, V3_INPUT)).toMatchObject({ status: 200 });
     registry.getAgentWallet.mockClear();
     offered = false;
     expect(await read(app, row.legalBodyId)).toMatchObject({ status: 200, body: { pot: V3_VIEW } });
@@ -331,16 +359,474 @@ describe("POST and GET /legal-body-orders/:id/pot", () => {
   });
 });
 
+describe("the ceiling under the grant as it stands: the Guardian's narrowing or revocation", () => {
+  /** A Guardian whose key this run makes, so its changes are signed for real. */
+  const keyed = privateKeyToAccount(generatePrivateKey());
+  /** Grant A narrowed: buying capped at 400 in thirty days, so buying, paying and engaging
+   *  contractors total 2,400 where grant A's total 3,000. */
+  const NARROWED: GrantChoices = {
+    ...GRANT_A,
+    acts: {
+      ...GRANT_A.acts,
+      buy: { allowed: true, perAct: 200, per30Days: 400, above: "guardian_signature" },
+    },
+  };
+  /** Grant A narrowed until it allows no buying, no paying and no engaging of contractors. */
+  const NARROWED_TO_NO_SPENDING: GrantChoices = {
+    ...GRANT_A,
+    acts: {
+      ...GRANT_A.acts,
+      buy: { allowed: false },
+      pay: { allowed: false },
+      engageContractor: { allowed: false },
+    },
+  };
+  const v1 = buildGrant(GRANT_A, { number: 1, version: 1 });
+  const v2 = buildGrant(NARROWED, { number: 1, version: 2 });
+  const v2NoSpending = buildGrant(NARROWED_TO_NO_SPENDING, { number: 1, version: 2 });
+  /** Grant A with a last day of 30 November 2026: ended from 1 December, 00:00:00 UTC. */
+  const ENDING: GrantChoices = { ...GRANT_A, endsOn: "2026-11-30" };
+  /** The last second of ENDING's last day, and the first second after it. */
+  const LAST_SECOND_MS = Date.parse("2026-11-30T23:59:59.000Z");
+  const ENDED_MS = Date.parse("2026-12-01T00:00:00.000Z");
+
+  /** A linked body of `keyed` under `grant` (grant A unless told otherwise), whose agent's wallet
+   *  the registry names as A, and the Guardian's session. */
+  async function keyedBody(grant: GrantChoices = GRANT_A) {
+    const row = potBody(s, {
+      tenant: keyed.address,
+      grant: structuredClone(grant),
+      nowMs: NOW_MS,
+    });
+    registry.wallets.set(row.agentId as string, A);
+    return { row, token: await sessionOf(keyed) };
+  }
+  /** The note door's body for a pot of `keyed` with a ceiling in whole USDC and a salt number (1
+   *  unless told otherwise), its address recomputed to match. */
+  const keyedInput = (usdc: bigint, saltNonce = 1n) => {
+    const ceilingUnits = usdc * 1_000_000n;
+    return {
+      address: potAddressOf({ guardian: keyed.address, ceilingUnits, saltNonce }),
+      saltNonce: saltNonce.toString(),
+      ceilingUnits: ceilingUnits.toString(),
+      agentWallet: A,
+      declarationVersion: "pot-declaration-1",
+    };
+  };
+  /** The Guardian's signed change of `from` into `to` (null: a revocation), written a minute ago. */
+  const changed = (row: LegalBodyRecord, from: Grant, to: Grant | null) =>
+    signedChange(s.grantChanges, row, from, to, {
+      signer: keyed,
+      issuedAt: NOW_S - 90,
+      changedAt: NOW_S - 60,
+    });
+
+  test("a grant the Guardian revoked takes no pot: 409 grant_revoked, before the registry or the chain is read, and nothing is noted", async () => {
+    const { row, token } = await keyedBody();
+    await changed(row, v1, null);
+    const res = await post(makeApp(), row.legalBodyId, keyedInput(50n), token);
+    expect(res).toMatchObject(refused(409, "grant_revoked"));
+    expect(rows()).toEqual([]);
+    expect(registry.getAgentWallet).not.toHaveBeenCalled();
+    expect(chain.port.codeHash).not.toHaveBeenCalled();
+  });
+
+  test("a narrowed grant caps the ceiling by its current version: above the narrowed total is 409 ceiling_above_grant, at it the pot is noted", async () => {
+    const { row, token } = await keyedBody();
+    await changed(row, v1, v2);
+    const app = makeApp();
+    // 2,401 USDC is within the grant as adopted (3,000), and above the grant as narrowed (2,400).
+    expect(await post(app, row.legalBodyId, keyedInput(2_401n), token)).toMatchObject(
+      refused(409, "ceiling_above_grant"),
+    );
+    expect(rows()).toEqual([]);
+    const at = await post(app, row.legalBodyId, keyedInput(2_400n), token);
+    expect(at).toMatchObject({
+      status: 200,
+      body: { onRecord: true, birth: { agentWallet: A, ceilingUnits: "2400000000" } },
+    });
+    expect(rows()).toHaveLength(1);
+  });
+
+  /** The off-record door, for the body's pot. */
+  const takeOff = async (app: App, id: string, token: string) =>
+    answerOf(await call(app, "POST", `${potPath(id)}/off-record`, token));
+
+  /** The Guardian's wallet set the pot at `address` up: it holds code. */
+  const holdsCode = (address: string) => chain.codes.set(address.toLowerCase(), SOME_CODE);
+  /** Forget the registry's and the chain's reads so far. */
+  const forgetReads = () => {
+    registry.getAgentWallet.mockClear();
+    chain.port.codeHash.mockClear();
+  };
+
+  test("after a revocation, a pot that exists is answered as before: a re-post answers its note and writes nothing, taken off the record it is put back, each after one read of its own code and none of the registry; a NEW address is 409 grant_revoked", async () => {
+    const { row, token } = await keyedBody();
+    const app = makeApp();
+    const noted = await post(app, row.legalBodyId, keyedInput(50n), token);
+    expect(noted).toMatchObject({ status: 200, body: { onRecord: true } });
+    holdsCode(noted.body.address);
+    await changed(row, v1, null);
+    forgetReads();
+
+    // A retry of the note on the record: the note is answered, and nothing is written.
+    expect(await post(app, row.legalBodyId, keyedInput(50n), token)).toMatchObject({
+      status: 200,
+      body: noted.body,
+    });
+    expect(acts()).toEqual(["declared"]);
+    // Taken off the record, then put back: the address the body declared before.
+    expect(await takeOff(app, row.legalBodyId, token)).toMatchObject({
+      status: 200,
+      body: { address: noted.body.address, onRecord: false },
+    });
+    expect(await post(app, row.legalBodyId, keyedInput(50n), token)).toMatchObject({
+      status: 200,
+      body: { address: noted.body.address, onRecord: true },
+    });
+    expect(acts()).toEqual(["declared", "removed", "declared"]);
+    // The code of that address was read once for each post, and of no other.
+    expect(chain.port.codeHash.mock.calls).toEqual([[noted.body.address], [noted.body.address]]);
+    expect(registry.getAgentWallet).not.toHaveBeenCalled();
+    // Any other address is a new pot, and a revoked grant takes none: no chain read.
+    expect(await post(app, row.legalBodyId, keyedInput(50n, 2n), token)).toMatchObject(
+      refused(409, "grant_revoked"),
+    );
+    expect(acts()).toEqual(["declared", "removed", "declared"]);
+    expect(chain.port.codeHash).toHaveBeenCalledTimes(2);
+    expect(registry.getAgentWallet).not.toHaveBeenCalled();
+  });
+
+  test("R13's open case: after a revocation, a pot noted and never set up is not noted again: the re-post of the note on the record is 409 grant_revoked, the take off the record answers, the put-back is 409 grant_revoked; nothing else is written", async () => {
+    const { row, token } = await keyedBody();
+    const app = makeApp();
+    const noted = await post(app, row.legalBodyId, keyedInput(50n), token);
+    expect(noted).toMatchObject({ status: 200, body: { onRecord: true } });
+    await changed(row, v1, null);
+    forgetReads();
+
+    // The site's step before the setup: the note on the record, posted again. No code there.
+    expect(await post(app, row.legalBodyId, keyedInput(50n), token)).toMatchObject(
+      refused(409, "grant_revoked"),
+    );
+    expect(acts()).toEqual(["declared"]);
+    // The take off the record needs no grant.
+    expect(await takeOff(app, row.legalBodyId, token)).toMatchObject({
+      status: 200,
+      body: { address: noted.body.address, onRecord: false },
+    });
+    const before = rows();
+    expect(await post(app, row.legalBodyId, keyedInput(50n), token)).toMatchObject(
+      refused(409, "grant_revoked"),
+    );
+    expect(rows()).toEqual(before);
+    expect(acts()).toEqual(["declared", "removed"]);
+    expect(chain.port.codeHash.mock.calls).toEqual([[noted.body.address], [noted.body.address]]);
+    expect(registry.getAgentWallet).not.toHaveBeenCalled();
+  });
+
+  test("after the grant's last day, a pot that exists is answered as before: a re-post and a put-back, each after one read of its own code; a NEW address is 409 pot_grant_ended, with no chain read", async () => {
+    const { row, token } = await keyedBody(ENDING);
+    const app = makeApp();
+    const noted = await post(app, row.legalBodyId, keyedInput(50n), token);
+    expect(noted).toMatchObject({ status: 200, body: { onRecord: true } });
+    holdsCode(noted.body.address);
+    clock = ENDED_MS;
+    forgetReads();
+
+    expect(await post(app, row.legalBodyId, keyedInput(50n), token)).toMatchObject({
+      status: 200,
+      body: noted.body,
+    });
+    expect(acts()).toEqual(["declared"]);
+    expect(await takeOff(app, row.legalBodyId, token)).toMatchObject({
+      status: 200,
+      body: { address: noted.body.address, onRecord: false },
+    });
+    expect(await post(app, row.legalBodyId, keyedInput(50n), token)).toMatchObject({
+      status: 200,
+      body: { address: noted.body.address, onRecord: true },
+    });
+    expect(acts()).toEqual(["declared", "removed", "declared"]);
+    expect(chain.port.codeHash.mock.calls).toEqual([[noted.body.address], [noted.body.address]]);
+    expect(registry.getAgentWallet).not.toHaveBeenCalled();
+    // Any other address is a new pot, and a grant past its last day takes none.
+    forgetReads();
+    expect(await post(app, row.legalBodyId, keyedInput(50n, 2n), token)).toMatchObject(
+      refused(409, "pot_grant_ended"),
+    );
+    expect(acts()).toEqual(["declared", "removed", "declared"]);
+    expect(chain.port.codeHash).not.toHaveBeenCalled();
+    expect(registry.getAgentWallet).not.toHaveBeenCalled();
+  });
+
+  test("after the grant's last day, a pot noted and never set up is not noted again: the re-post and the put-back are 409 pot_grant_ended, the take off the record answers; nothing else is written", async () => {
+    const { row, token } = await keyedBody(ENDING);
+    const app = makeApp();
+    const noted = await post(app, row.legalBodyId, keyedInput(50n), token);
+    expect(noted).toMatchObject({ status: 200, body: { onRecord: true } });
+    clock = ENDED_MS;
+    forgetReads();
+
+    expect(await post(app, row.legalBodyId, keyedInput(50n), token)).toMatchObject(
+      refused(409, "pot_grant_ended"),
+    );
+    expect(acts()).toEqual(["declared"]);
+    expect(await takeOff(app, row.legalBodyId, token)).toMatchObject({
+      status: 200,
+      body: { address: noted.body.address, onRecord: false },
+    });
+    const before = rows();
+    expect(await post(app, row.legalBodyId, keyedInput(50n), token)).toMatchObject(
+      refused(409, "pot_grant_ended"),
+    );
+    expect(rows()).toEqual(before);
+    expect(acts()).toEqual(["declared", "removed"]);
+    expect(chain.port.codeHash.mock.calls).toEqual([[noted.body.address], [noted.body.address]]);
+    expect(registry.getAgentWallet).not.toHaveBeenCalled();
+  });
+
+  test("one second before the end of the grant's last day a NEW address is noted; from the first second after it, another NEW address is 409 pot_grant_ended, before any chain read", async () => {
+    const { row, token } = await keyedBody(ENDING);
+    const app = makeApp();
+    clock = LAST_SECOND_MS;
+    expect(await post(app, row.legalBodyId, keyedInput(50n), token)).toMatchObject({
+      status: 200,
+      body: { onRecord: true, declaredAt: LAST_SECOND_MS / 1000 },
+    });
+    expect(acts()).toEqual(["declared"]);
+    clock = ENDED_MS;
+    forgetReads();
+    expect(await post(app, row.legalBodyId, keyedInput(50n, 2n), token)).toMatchObject(
+      refused(409, "pot_grant_ended"),
+    );
+    expect(acts()).toEqual(["declared"]);
+    expect(chain.port.codeHash).not.toHaveBeenCalled();
+    expect(registry.getAgentWallet).not.toHaveBeenCalled();
+  });
+
+  test("a grant narrowed to no buying, paying or engaging: a pot noted and never set up is 409 grant_allows_no_spending, and nothing is written; once its address holds code it is answered as before", async () => {
+    const { row, token } = await keyedBody();
+    const app = makeApp();
+    const noted = await post(app, row.legalBodyId, keyedInput(50n), token);
+    expect(noted).toMatchObject({ status: 200, body: { onRecord: true } });
+    await changed(row, v1, v2NoSpending);
+    forgetReads();
+
+    expect(await post(app, row.legalBodyId, keyedInput(50n), token)).toMatchObject(
+      refused(409, "grant_allows_no_spending"),
+    );
+    expect(acts()).toEqual(["declared"]);
+    expect(chain.port.codeHash.mock.calls).toEqual([[noted.body.address]]);
+    // The Guardian's wallet sets the pot up after all: the pot that exists is answered.
+    holdsCode(noted.body.address);
+    expect(await post(app, row.legalBodyId, keyedInput(50n), token)).toMatchObject({
+      status: 200,
+      body: noted.body,
+    });
+    expect(await takeOff(app, row.legalBodyId, token)).toMatchObject({
+      status: 200,
+      body: { onRecord: false },
+    });
+    expect(await post(app, row.legalBodyId, keyedInput(50n), token)).toMatchObject({
+      status: 200,
+      body: { address: noted.body.address, onRecord: true },
+    });
+    expect(acts()).toEqual(["declared", "removed", "declared"]);
+    expect(registry.getAgentWallet).not.toHaveBeenCalled();
+  });
+
+  test("after a revocation, a failed read of the code of an address declared before is 503 chain_unavailable at the stage pot_code, and nothing is written", async () => {
+    const { row, token } = await keyedBody();
+    const app = makeApp();
+    const noted = await post(app, row.legalBodyId, keyedInput(50n), token);
+    expect(noted).toMatchObject({ status: 200, body: { onRecord: true } });
+    holdsCode(noted.body.address);
+    await changed(row, v1, null);
+    expect(await takeOff(app, row.legalBodyId, token)).toMatchObject({
+      status: 200,
+      body: { onRecord: false },
+    });
+    chain.port.codeHash.mockRejectedValueOnce(new Error("the node did not answer"));
+    expect(await post(app, row.legalBodyId, keyedInput(50n), token)).toMatchObject(
+      refused(503, "chain_unavailable"),
+    );
+    expect(acts()).toEqual(["declared", "removed"]);
+    expect(linesOf("legal_body_chain_unavailable")).toEqual([
+      { level: "warn", orderId: row.legalBodyId, stage: "pot_code", errorName: "Error" },
+    ]);
+  });
+
+  test("an address declared before, under a grant row that no longer checks: 500 grant_unreadable before any chain read, and nothing is written; the take off the record still answers", async () => {
+    const { row, token } = await keyedBody();
+    const app = makeApp();
+    const noted = await post(app, row.legalBodyId, keyedInput(50n), token);
+    expect(noted).toMatchObject({ status: 200, body: { onRecord: true } });
+    const real = s.grants.list(row.legalBodyId);
+    vi.spyOn(s.grants, "list").mockImplementation(() =>
+      real.map((r) => ({ ...r, digest: `0x${"00".repeat(32)}` as typeof r.digest })),
+    );
+    forgetReads();
+
+    expect(await post(app, row.legalBodyId, keyedInput(50n), token)).toMatchObject(
+      refused(500, "grant_unreadable"),
+    );
+    expect(acts()).toEqual(["declared"]);
+    expect(await takeOff(app, row.legalBodyId, token)).toMatchObject({
+      status: 200,
+      body: { address: noted.body.address, onRecord: false },
+    });
+    expect(await post(app, row.legalBodyId, keyedInput(50n), token)).toMatchObject(
+      refused(500, "grant_unreadable"),
+    );
+    expect(acts()).toEqual(["declared", "removed"]);
+    expect(chain.port.codeHash).not.toHaveBeenCalled();
+    expect(registry.getAgentWallet).not.toHaveBeenCalled();
+  });
+
+  test("a body on the October texts, whose agreement states no grant: a re-post and a put-back read no chain and no registry, as before", async () => {
+    const row = linkedBody();
+    const app = makeApp();
+    expect(await post(app, row.legalBodyId, V3_INPUT)).toMatchObject({
+      status: 200,
+      body: V3_VIEW,
+    });
+    forgetReads();
+    expect(await post(app, row.legalBodyId, V3_INPUT)).toMatchObject({
+      status: 200,
+      body: V3_VIEW,
+    });
+    expect(await takeOff(app, row.legalBodyId, guardianToken)).toMatchObject({
+      status: 200,
+      body: { onRecord: false },
+    });
+    expect(await post(app, row.legalBodyId, V3_INPUT)).toMatchObject({
+      status: 200,
+      body: { address: V3_ADDRESS, onRecord: true },
+    });
+    expect(acts()).toEqual(["declared", "removed", "declared"]);
+    expect(chain.port.codeHash).not.toHaveBeenCalled();
+    expect(registry.getAgentWallet).not.toHaveBeenCalled();
+  });
+
+  test("a body on the October texts whose agreement no longer reads back: a re-post and a put-back are 500 agreement_unreadable before any chain read, and nothing is written; the take off the record still answers", async () => {
+    const row = linkedBody();
+    const app = makeApp();
+    expect(await post(app, row.legalBodyId, V3_INPUT)).toMatchObject({ status: 200 });
+    vi.spyOn(s.docStore, "getBytes").mockImplementation(() => {
+      throw new Error("no such file");
+    });
+    forgetReads();
+    expect(await post(app, row.legalBodyId, V3_INPUT)).toMatchObject(
+      refused(500, "agreement_unreadable"),
+    );
+    expect(await takeOff(app, row.legalBodyId, guardianToken)).toMatchObject({
+      status: 200,
+      body: { onRecord: false },
+    });
+    expect(await post(app, row.legalBodyId, V3_INPUT)).toMatchObject(
+      refused(500, "agreement_unreadable"),
+    );
+    expect(acts()).toEqual(["declared", "removed"]);
+    expect(chain.port.codeHash).not.toHaveBeenCalled();
+    expect(registry.getAgentWallet).not.toHaveBeenCalled();
+  });
+
+  /** The note door's body for the address `input` names, with another ceiling in whole USDC: the
+   *  details no longer give that address. */
+  const withCeiling = (input: ReturnType<typeof keyedInput>, usdc: bigint) => ({
+    ...input,
+    ceilingUnits: (usdc * 1_000_000n).toString(),
+  });
+
+  test("after a revocation, the address the body declared before, put back with another ceiling, is 409 pot_address_mismatch: the address is recomputed on that path too, and no note is written", async () => {
+    const { row, token } = await keyedBody();
+    const app = makeApp();
+    const noted = await post(app, row.legalBodyId, keyedInput(50n), token);
+    expect(noted).toMatchObject({ status: 200, body: { onRecord: true } });
+    await changed(row, v1, null);
+    expect(await takeOff(app, row.legalBodyId, token)).toMatchObject({
+      status: 200,
+      body: { address: noted.body.address, onRecord: false },
+    });
+    expect(rows()).toHaveLength(2);
+
+    const other = withCeiling(keyedInput(50n), 40n);
+    expect(other.address.toLowerCase()).toBe(noted.body.address.toLowerCase());
+    expect(await post(app, row.legalBodyId, other, token)).toMatchObject(
+      refused(409, "pot_address_mismatch"),
+    );
+    expect(rows()).toHaveLength(2);
+    expect(chain.port.codeHash).not.toHaveBeenCalled();
+  });
+
+  test("after a narrowing below its ceiling, the address the body declared before, put back with another ceiling the grant as it stands allows, is 409 pot_address_mismatch, and no note is written", async () => {
+    const { row, token } = await keyedBody();
+    const app = makeApp();
+    const noted = await post(app, row.legalBodyId, keyedInput(3_000n), token);
+    expect(noted).toMatchObject({
+      status: 200,
+      body: { onRecord: true, birth: { ceilingUnits: "3000000000" } },
+    });
+    await changed(row, v1, v2);
+    expect(await takeOff(app, row.legalBodyId, token)).toMatchObject({
+      status: 200,
+      body: { address: noted.body.address, onRecord: false },
+    });
+    expect(rows()).toHaveLength(2);
+
+    // 2,400 USDC: the whole of the grant as narrowed, which a new pot may have.
+    const other = withCeiling(keyedInput(3_000n), 2_400n);
+    expect(other.address.toLowerCase()).toBe(noted.body.address.toLowerCase());
+    expect(await post(app, row.legalBodyId, other, token)).toMatchObject(
+      refused(409, "pot_address_mismatch"),
+    );
+    expect(rows()).toHaveLength(2);
+    expect(chain.port.codeHash).not.toHaveBeenCalled();
+  });
+
+  test("after a narrowing below its ceiling, the pot already noted is answered as before: a re-post and a put-back; a NEW pot above the narrowed total is 409 ceiling_above_grant", async () => {
+    const { row, token } = await keyedBody();
+    const app = makeApp();
+    // 3,000 USDC: the whole of the grant as adopted, above the grant as narrowed (2,400).
+    const noted = await post(app, row.legalBodyId, keyedInput(3_000n), token);
+    expect(noted).toMatchObject({
+      status: 200,
+      body: { onRecord: true, birth: { ceilingUnits: "3000000000" } },
+    });
+    await changed(row, v1, v2);
+
+    expect(await post(app, row.legalBodyId, keyedInput(3_000n), token)).toMatchObject({
+      status: 200,
+      body: noted.body,
+    });
+    expect(rows()).toHaveLength(1);
+    expect(await takeOff(app, row.legalBodyId, token)).toMatchObject({
+      status: 200,
+      body: { onRecord: false },
+    });
+    expect(await post(app, row.legalBodyId, keyedInput(3_000n), token)).toMatchObject({
+      status: 200,
+      body: {
+        address: noted.body.address,
+        onRecord: true,
+        birth: { ceilingUnits: "3000000000" },
+      },
+    });
+    expect(rows()).toHaveLength(3);
+    // Any other address is a new pot, held to the grant as it stands.
+    expect(await post(app, row.legalBodyId, keyedInput(2_401n, 2n), token)).toMatchObject(
+      refused(409, "ceiling_above_grant"),
+    );
+    expect(rows()).toHaveLength(3);
+    expect(chain.port.codeHash).not.toHaveBeenCalled();
+  });
+});
+
 describe("POST /legal-body-orders/:id/pot/off-record", () => {
   const offRecordPath = (id: string) => `${potPath(id)}/off-record`;
   const takeOff = async (app: App, id: string, token = guardianToken, body?: string | object) =>
     answerOf(await call(app, "POST", offRecordPath(id), token, body));
-  const acts = () =>
-    (
-      s.db.prepare("SELECT act FROM pot_declarations ORDER BY declared_at").all() as {
-        act: string;
-      }[]
-    ).map((r) => r.act);
 
   test("takes the pot off: 200 with the view, onRecord false, and the read answers the same; no body is read", async () => {
     const row = linkedBody();
@@ -486,9 +972,11 @@ describe("POST /legal-body-orders/:id/pot/off-record", () => {
 /**
  * The composition root boots against a chain and has no injectable seam, so this reads the file,
  * as the treasury's composition guard does: the pot's start-up check is started, never awaited, so
- * the server boots in every outcome; its flag is what the pot's deps answer; the deps exist only
- * where the order doors' do and the chain has a pot table; and they are handed to the API after the
- * treasury's, the check's retry stopped at shutdown.
+ * the server boots in every outcome, and not started at all under LEGAL_BODY_POT=off; its flag is
+ * what the pot's deps answer; the deps exist only where the order doors' do and the chain has a pot
+ * table; the pot's notes are ONE repository, built with the order doors' deps (their view says
+ * whether a pot was ever noted, `potNoted`) and given from there to the pot's; and the deps are
+ * handed to the API after the treasury's, the check's retry stopped at shutdown.
  */
 test("the composition root starts the pot's check without waiting for it, and wires the pot's deps over its flag", () => {
   const main = readFileSync(join(import.meta.dirname, "..", "..", "src", "api", "main.ts"), "utf8");
@@ -498,18 +986,29 @@ test("the composition root starts the pot's check without waiting for it, and wi
   expect(gateAt, "the pot's gate was not found").toBeGreaterThan(0);
   const gate = main.slice(gateAt, main.indexOf(": undefined;", gateAt));
   expect(gate).toMatch(/legalBodyOrders && potTable/);
+  // LEGAL_BODY_POT=off: the gate that never checks, never offers; the check is not started.
+  expect(gate).toMatch(
+    /legalBodyOrders && potTable\s*\?\s*cfg\.legalBodyPot === "off"\s*\?\s*potGateOff\(\)\s*:\s*startPotContractsGate\(\{/,
+  );
   expect(gate).toMatch(/startPotContractsGate\(\{/);
   expect(gate).toMatch(/check: \(\) => assertPotContracts\(publicClient, potTable\)/);
   const potAt = main.indexOf("const legalBodyPot");
   expect(potAt, "the pot's deps were not found").toBeGreaterThan(gateAt);
   const built = main.slice(potAt, main.indexOf(": undefined;", potAt));
   expect(built).toMatch(/legalBodyOrders && potTable && potGate/);
-  expect(built).toMatch(/repo: new SqliteLegalBodyPotRepository\(db\)/);
+  // One repository of the notes: the order doors' deps build it, the pot's deps take it from them.
+  expect(main.match(/new SqliteLegalBodyPotRepository\(/g)).toHaveLength(1);
+  const ordersAt = main.indexOf("const legalBodyOrders =");
+  expect(ordersAt, "the order doors' deps were not found").toBeGreaterThan(0);
+  const orders = main.slice(ordersAt, main.indexOf(": undefined;", ordersAt));
+  expect(orders).toMatch(/^ {10}pots: new SqliteLegalBodyPotRepository\(db\),$/m);
+  expect(built).toMatch(/repo: legalBodyOrders\.pots,/);
   expect(built).toMatch(/registry: arc,/);
   expect(built).toMatch(/bodies: legalBodyOrders\.repo,/);
   expect(built).toMatch(/chain: new SafePotChain\(\{ publicClient, addresses: potTable \}\)/);
   expect(built).toMatch(/chainId: cfg\.chainId,/);
   expect(built).toMatch(/grants: legalBodyOrders\.grants,/);
+  expect(built).toMatch(/grantChanges: legalBodyOrders\.grantChanges,/);
   expect(built).toMatch(/docStore,/);
   expect(built).toMatch(/offered: potGate\.offered,/);
   expect(main).toMatch(/^ {4}legalBodyTreasury,\n(?: {4}\/\/.*\n)* {4}legalBodyPot,$/m);

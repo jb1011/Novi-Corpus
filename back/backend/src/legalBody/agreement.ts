@@ -106,6 +106,26 @@ export function agreementNotice(termsDoc: string): string | null {
   return null;
 }
 
+/** How each text's title, its first line, begins: the company's name follows, in double quotes,
+ *  and ends the line. */
+const TITLES = ['# Legal Body Charter of "', '# Operating Agreement of "'] as const;
+
+/**
+ * The company's name as an agreement prints it, in its title: the first line, `# Legal Body
+ * Charter of "<name>"` or `# Operating Agreement of "<name>"`, read whole between the opening quote
+ * and the quote that ends the line. Null when the first line is neither, or names no one. An email
+ * or a page that names an order's company prints this, so it names the company as the agreement
+ * the Guardian adopts does.
+ */
+export function agreementCompanyName(termsDoc: string): string | null {
+  const end = termsDoc.indexOf("\n");
+  const first = end === -1 ? termsDoc : termsDoc.slice(0, end);
+  for (const title of TITLES)
+    if (first.startsWith(title) && first.endsWith('"') && first.length > title.length + 1)
+      return first.slice(title.length, -1);
+  return null;
+}
+
 /** The two file names of an order's agreement, version 1. */
 export function agreementDocNames(legalBodyId: string): { terms: string; manifest: string } {
   return {

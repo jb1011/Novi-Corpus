@@ -1,7 +1,9 @@
 import type { Address, Hex } from "viem";
+import { type AccessDeps, assertListed } from "../access/access";
 import { type WorldIdDeps, assertRealHuman } from "../api/routes/worldId";
 import { ApiError } from "../errors";
 import { composeDeclarantName } from "../identity/names";
+import { type GuardianScopeDoorDeps, assertGuardianResidenceAtDoor } from "../identity/residence";
 import { type IdentityDeps, assertIdentityVerified, namesOfRecordAtDoor } from "../identity/state";
 import { opsLog } from "../observability/opsLog";
 import type { CompanyCheckRepository } from "../persistence/companyCheckRepository";
@@ -12,6 +14,8 @@ import {
 import type { CompanyRepository } from "../persistence/companyRepository";
 import type { GuardianIdentityCheck } from "../persistence/identityRepository";
 import type { GuardianVerification } from "../persistence/worldStore";
+import { assertScreeningClear } from "../screening/screen";
+import type { ScreeningDeps } from "../screening/wiring";
 import { sqliteUtcTimestamp } from "../util/sqliteTime";
 import { COMPANY_NAME, FILING_NUMBER, isStandInFilingNumber } from "./companyFields";
 import { CUSTOMER_PROVIDER } from "./provider";
@@ -24,6 +28,7 @@ import {
 } from "./statement";
 import { DECLARANT_NAME, type FieldProblem, type TextRule, applyTextRule } from "./textRules";
 import { type LegalText, assertTextsServable } from "./texts/index";
+import type { ProductionNeed } from "./texts/sets";
 import type { StatementFields } from "./texts/statementOfAuthority";
 
 /**
@@ -34,9 +39,14 @@ import type { StatementFields } from "./texts/statementOfAuthority";
  * operator checks it.
  *
  * The create runs its checks in this order, and writes nothing until every one has passed:
+ *  0. where the access list is required, the account is on it (`assertListed`), before anything
+ *     else is read; the statement door holds the same gate first;
  *  1. a real human: a verified credential, never a waiver, whatever the enforcement switch says;
  *  1b. on production, a verified guardian identity record (`assertIdentityVerified`): World ID
  *     proves one real person; the identity check says who;
+ *  1c. where the Guardian lives, where the pair's needs and the switch ask it
+ *     (`assertGuardianResidenceAtDoor`): a current declaration of a place the beta serves, not
+ *     held for an operator;
  *  2. the wording can be served: a production deployment refuses a draft;
  *  2b. on production, no typed declarant name: the name is written from the identity record, so a
  *     body that carries `declarantName` is refused, never silently ignored or overwritten;
@@ -44,6 +54,9 @@ import type { StatementFields } from "./texts/statementOfAuthority";
  *     and on a sandbox the declarant is a fixture, never a name the caller typed;
  *  4. the field rules, and the shape of `issuedAt` and of the signature; on production the
  *     declarant's name is the identity record's first and last names, held to the same rule;
+ *     then the door checks (`assertScreeningClear`): the guardian's wallet and the declared name,
+ *     the same gate the statement door holds. An account with an open hold is answered its hold
+ *     here, a replay of its own earlier request included;
  *  4a. the same statement with the same signature, already used by this tenant, is answered with
  *     its company before any cap: a client that retries after a lost response must not be refused
  *     by the cap its own first request filled;
@@ -98,6 +111,15 @@ export interface CustomerCompanyDeps {
   /** The wording new declarations are made under: the composition passes the declaration of the
    *  pair it serves. Every step reads this one, never a constant. */
   text: LegalText<StatementFields>;
+  /** What a production deployment must have built before it serves that pair: the doors read
+   *  whether it asks where the Guardian lives (`guardianScopeMode`). The October pair names none. */
+  productionNeeds: readonly ProductionNeed[];
+  /**
+   * Where the Guardian lives (`identity/residence.ts`): the record of declarations and the switch
+   * LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX. Both doors ask the Guardian's declaration at step 1c
+   * where the pair's needs and the switch say so; asked and absent, a wiring fault.
+   */
+  guardianScope?: GuardianScopeDoorDeps;
   /** What the adoption of the agreement this deployment serves asks of the company, served with
    *  the statement to sign. Absent or null: nothing. */
   adoptionRule?: string | null;
@@ -110,6 +132,15 @@ export interface CustomerCompanyDeps {
   /** Whether the company stands behind an open legal body that this deployment's factory created.
    *  Read by the abandon door, for a sandbox company only. Absent, every open legal body counts. */
   hasOpenLegalBodyHere?: (companyId: string) => boolean;
+  /**
+   * The door checks (`src/screening/wiring.ts`): the statement door and the create gate on the
+   * guardian's wallet and the declared name. Absent: a sandbox door checks nothing, and a
+   * production one answers 503 rather than going on.
+   */
+  screening?: ScreeningDeps;
+  /** The access list (`src/access/access.ts`): where it is required, the statement door and the
+   *  create refuse an account not on it, first. Absent or not required: nothing is read. */
+  access?: AccessDeps;
   transaction: <T>(fn: () => T) => T;
   now?: () => number;
 }
@@ -195,8 +226,8 @@ function writtenDeclarantName(identity: IdentityDeps, record: GuardianIdentityCh
 }
 
 /**
- * Steps 1 to 4. `readMore` runs after the field rules, so the problems it records come after
- * theirs, and both are answered as one refusal.
+ * Steps 0 to 4, the door checks last. `readMore` runs after the field rules, so the problems it
+ * records come after theirs, and both are answered as one refusal.
  */
 function prepare<T>(
   deps: CustomerCompanyDeps,
@@ -204,12 +235,22 @@ function prepare<T>(
   input: CustomerStatementInput,
   readMore: (body: Body, problems: FieldProblem[]) => T | undefined,
 ): { verification: GuardianVerification; fields: StatementFields; more: T } {
+  // 0. The access list, first: an account not on it is refused before anything else is read.
+  assertListed(deps.access, tenantId);
+
   // 1. A real human, and the row whose nullifier the declaration will name.
   const verification = assertRealHuman(deps.world, tenantId, deps.environment);
 
   // 1b. On production, a verified guardian identity record: the record whose names the declaration
   //     will carry. A sandbox reads nothing here and gets undefined.
   const record = assertIdentityVerified(deps.identity, deps.world, tenantId, deps.environment);
+
+  // 1c. Where the Guardian lives, on this deployment's own environment: before the wording's
+  //     check and the door checks, and writing nothing.
+  assertGuardianResidenceAtDoor(deps.guardianScope, deps, deps.world, tenantId, {
+    door: deps.environment,
+    environment: deps.environment,
+  });
 
   // 2. Throws LegalTextNotApprovedError; the doors answer it as `legal_text_not_approved`.
   assertTextsServable(deps.environment, [deps.text]);
@@ -308,6 +349,15 @@ function prepare<T>(
       ...problems,
     ]);
 
+  // The door checks, last, once the fields are valid: the guardian's wallet and the declared name,
+  // in one gate, before a sentence is shown or anything is written. Synchronous: the routes run
+  // both doors through `withScreening`, which asks the screeners between its two passes. Nothing
+  // above writes, so a second pass repeats nothing.
+  assertScreeningClear(deps.screening, deps.environment, tenantId, [
+    { kind: "wallet", address: tenantId },
+    { kind: "company_name", name: companyName },
+  ]);
+
   return {
     verification,
     fields: {
@@ -348,9 +398,9 @@ function assertSandboxNumberFree(
   ]);
 }
 
-/** Steps 1 to 4, then 4b: the human, on production the identity record, the texts, the synthetic
- *  rule, the fields, and on a sandbox the test number. The statement door; the create door runs
- *  the same steps, 4b after its replay lookup. */
+/** Steps 0 to 4, then 4b: the access list, the human, on production the identity record, the
+ *  texts, the synthetic rule, the fields, the door checks, and on a sandbox the test number. The
+ *  statement door; the create door runs the same steps, 4b after its replay lookup. */
 export function prepareCustomerStatement(
   deps: CustomerCompanyDeps,
   tenantId: Address,
@@ -411,7 +461,7 @@ export async function createCustomerCompany(
   // One instant for the whole request: the caps' window and the statement's freshness.
   const nowMs = (deps.now ?? Date.now)();
 
-  // Steps 1 to 4, with the shape of `issuedAt` and the signature.
+  // Steps 0 to 4, with the shape of `issuedAt` and the signature.
   const {
     verification,
     fields,

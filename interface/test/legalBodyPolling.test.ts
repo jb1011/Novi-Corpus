@@ -8,16 +8,21 @@ import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, test, vi } from "vitest";
-import { ApiError, BINDING_STATES, type BindingState } from "@/lib/api/types";
+import { ApiError, BINDING_STATES, type BindingState, type GrantSafetyView } from "@/lib/api/types";
 import type { CompanyStep } from "@/lib/legalBody/flow";
 import {
   COMPANY_POLL_MS,
+  NOTICE_POLL_MS,
+  NOTICE_WAIT_MS,
   READ_RETRIES,
   REFRESH_RETRY_MS,
   REFRESH_WINDOW_MS,
   RESERVED_POLL_MS,
   companyPollInterval,
   filingPollInterval,
+  lastReadAtMs,
+  noticePollInterval,
+  noticeWaiting,
   orderPollInterval,
   refreshPlan,
   retryRead,
@@ -29,7 +34,7 @@ vi.mock("@/components/onboarding/AuthProvider", () => ({
   useAuth: () => ({ session: { token: "t", address: "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266", expiresAt: 0 } }),
 }));
 
-import { useLegalBodyOrdersQuery } from "@/lib/api/legalBodyHooks";
+import { useGrantSafetyQuery, useLegalBodyOrdersQuery } from "@/lib/api/legalBodyHooks";
 import { apiKeys } from "@/lib/api/keys";
 
 /** The one clock of this file: the moment the pointer transaction was confirmed. */
@@ -298,5 +303,100 @@ describe("retryRead: whether a failed read is asked again", () => {
     renderToString(createElement(QueryClientProvider, { client }, createElement(Reader)));
     const query = client.getQueryCache().find({ queryKey: apiKeys.legalBodyOrders("t") });
     expect(query?.options.retry).toBe(retryRead);
+  });
+});
+
+describe("the wait for the notice: one clock for the wait and the poll", () => {
+  /** The end of a wait a click started, in this file's clock. */
+  const UNTIL = START + NOTICE_WAIT_MS;
+
+  /** The steps as the server answers them while the notice is required. */
+  const view = (
+    status: GrantSafetyView["notice"]["status"],
+    ready = status === "sent",
+  ): GrantSafetyView => ({
+    needed: true,
+    presence: { required: false, enrolled: false, status: "none", passedAt: null, validUntil: null },
+    notice: { required: true, address: "recorded", status, sentAt: null, delivery: null },
+    ready,
+  });
+
+  test("read every 5 seconds, for 3 minutes", () => {
+    expect(NOTICE_POLL_MS).toBe(5_000);
+    expect(NOTICE_WAIT_MS).toBe(180_000);
+  });
+
+  test("lastReadAtMs: the later of the last answer and the last failure; 0 before any", () => {
+    expect(lastReadAtMs({ dataUpdatedAt: 0, errorUpdatedAt: 0 })).toBe(0);
+    expect(lastReadAtMs({ dataUpdatedAt: START, errorUpdatedAt: 0 })).toBe(START);
+    expect(lastReadAtMs({ dataUpdatedAt: START, errorUpdatedAt: START + SECOND })).toBe(START + SECOND);
+    expect(lastReadAtMs({ dataUpdatedAt: START + 2 * SECOND, errorUpdatedAt: START })).toBe(START + 2 * SECOND);
+  });
+
+  test("noticeWaiting: only a wait this visit started, while the last read came back before its end", () => {
+    expect(noticeWaiting(null, 0)).toBe(false);
+    expect(noticeWaiting(null, START)).toBe(false);
+    expect(noticeWaiting(UNTIL, 0)).toBe(true);
+    expect(noticeWaiting(UNTIL, UNTIL - 1)).toBe(true);
+    expect(noticeWaiting(UNTIL, UNTIL)).toBe(false);
+    expect(noticeWaiting(UNTIL, UNTIL + SECOND)).toBe(false);
+  });
+
+  /** [name, view, untilMs, readAtMs, interval] */
+  const TABLE: [string, GrantSafetyView | undefined, number | null, number, number | false][] = [
+    ["no wait started", view("queued"), null, START, false],
+    ["no wait started, nothing read", undefined, null, 0, false],
+    ["a wait, nothing read yet", undefined, UNTIL, 0, NOTICE_POLL_MS],
+    ["a wait, the notice to send", view("none"), UNTIL, START, NOTICE_POLL_MS],
+    ["a wait, the notice queued", view("queued"), UNTIL, START, NOTICE_POLL_MS],
+    ["a wait, the notice queued, a read a millisecond before its end", view("queued"), UNTIL, UNTIL - 1, NOTICE_POLL_MS],
+    ["a wait whose end the last read reached", view("queued"), UNTIL, UNTIL, false],
+    ["a wait whose end has passed", view("queued"), UNTIL, UNTIL + SECOND, false],
+    ["a wait, the notice sent", view("sent"), UNTIL, START, false],
+    ["a wait, ready", view("queued", true), UNTIL, START, false],
+    ["a wait, the notice failed", view("failed"), UNTIL, START, false],
+    ["no wait, the notice failed", view("failed"), null, START, false],
+  ];
+
+  test.each(TABLE)("%s", (_name, v, until, readAt, interval) => {
+    expect(noticePollInterval(v, until, readAt)).toBe(interval);
+  });
+
+  test("the tie: an interval that is not false implies a running wait, in every case of the table", () => {
+    for (const [, v, until, readAt] of TABLE)
+      if (noticePollInterval(v, until, readAt) !== false) expect(noticeWaiting(until, readAt)).toBe(true);
+    // And the table holds both answers, so the tie is not vacuous.
+    expect(TABLE.some(([, v, u, r]) => noticePollInterval(v, u, r) !== false)).toBe(true);
+    expect(TABLE.some(([, v, u, r]) => noticePollInterval(v, u, r) === false && noticeWaiting(u, r))).toBe(true);
+  });
+
+  test("the steps' read polls by it, judged by the query's own last read", () => {
+    const client = new QueryClient();
+    function Reader({ pollUntilMs }: { pollUntilMs: number | null }) {
+      useGrantSafetyQuery("lbo_wait", { enabled: true, pollUntilMs });
+      return null;
+    }
+    const key = apiKeys.grantSafety("t", "lbo_wait");
+    const intervalNow = () => {
+      const query = client.getQueryCache().find({ queryKey: key });
+      if (query === undefined) throw new Error("the steps' read is not in the cache");
+      // The query keeps its observer's options, `refetchInterval` among them, though its own type
+      // names only the query's: read as what it is, a function of the query.
+      const option = (query.options as unknown as { refetchInterval?: unknown }).refetchInterval;
+      if (typeof option !== "function") throw new Error(`refetchInterval is ${String(option)}`);
+      return (option as (q: typeof query) => number | false | undefined)(query);
+    };
+
+    renderToString(createElement(QueryClientProvider, { client }, createElement(Reader, { pollUntilMs: null })));
+    expect(intervalNow()).toBe(false);
+
+    renderToString(createElement(QueryClientProvider, { client }, createElement(Reader, { pollUntilMs: UNTIL })));
+    expect(intervalNow()).toBe(NOTICE_POLL_MS);
+    client.setQueryData(key, view("queued"), { updatedAt: UNTIL - 1 });
+    expect(intervalNow()).toBe(NOTICE_POLL_MS);
+    client.setQueryData(key, view("queued"), { updatedAt: UNTIL });
+    expect(intervalNow()).toBe(false);
+    client.setQueryData(key, view("sent"), { updatedAt: START });
+    expect(intervalNow()).toBe(false);
   });
 });

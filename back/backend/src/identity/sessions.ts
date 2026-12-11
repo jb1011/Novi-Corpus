@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { type AccessDeps, assertListed } from "../access/access";
 import {
   type CreatedSession,
   type IdentityProviderClient,
@@ -10,12 +11,18 @@ import {
 import {
   type ProviderOutcome,
   type ProviderSession,
+  type ProviderStatusRead,
+  type StatusOutcome,
   UnreadableSession,
   outcomeOf,
+  statusOf,
+  statusOutcomeOf,
 } from "../adapters/stripe/mapSession";
 import { type WorldIdDeps, realHumanState } from "../api/routes/worldId";
 import { ApiError } from "../errors";
 import { type PiiKeyring, decryptText, encryptText } from "../formation/pii";
+import { guardianScopeMode } from "../legalBody/guardianScope";
+import type { LegalTextSet } from "../legalBody/texts/sets";
 import { opsLog } from "../observability/opsLog";
 import type {
   GuardianIdentityCheck,
@@ -33,6 +40,12 @@ import type { PersonScreener } from "../screening/personScreener";
 import type { TaskTracker } from "../util/taskTracker";
 import { nameOfRecord } from "./names";
 import { type CheckDeps, CheckRefused, namesAgree, planCheck } from "./record";
+import {
+  type GuardianScopeDoorDeps,
+  type ResidenceDeps,
+  assertResidenceAtIdentityStart,
+  logResidenceDiffers,
+} from "./residence";
 import { type IdentityDeps, agreesWithWorld, currentRecord, identityState } from "./state";
 import { SYSTEM_ACTOR } from "./sweep";
 import type { FailureReasonCode, IdentityState, Watchlist } from "./types";
@@ -62,6 +75,9 @@ import type { FailureReasonCode, IdentityState, Watchlist } from "./types";
  * - The sanctions screen runs on the typed name and the birth date, which is read once, handed to
  *   the screen, and never stored or logged. A screen that errors is not a result: the session
  *   waits and the sweep reads it again.
+ * - A session is read for its status alone (no expand, nothing of the person's) until the
+ *   provider has verified it; only then is it read again for its outputs, its report and the birth
+ *   date (`syncAt`). A redaction due is asked after a status read too.
  * - A session is read as the deployment's mode, under our reference: a read in the other mode, or
  *   naming another session, is dropped. A session under redaction has no outcome.
  * - Three failed attempts, a final code, a cancellation or the session's days running out write a
@@ -70,11 +86,16 @@ import type { FailureReasonCode, IdentityState, Watchlist } from "./types";
  *   `unchanged`.
  * - An operator's row written while a session is open stands: the session's next completion,
  *   failure, abandon or reuse closes it without a row of its own (`writtenOver`), its redaction due
- *   as usual. The adapter never writes over an operator's row.
+ *   at once (unless the operator's row is a review, which keeps the usual delay for the operator).
+ *   The adapter never writes over an operator's row.
  * - A revocation is never undone without an operator: a result for a tenant whose latest pass has
  *   a revocation after it lands in review (`provider_flag`), never `passed`; the start stays open.
  * - The provider is asked to delete a session `redactAfterDays` after its row, or after the
  *   operator's decision when the row went to review.
+ * - Where the deployment asks where the Guardian lives (`guardianScope`), the start reads the
+ *   Guardian's declaration once rule 2 has been read and before the names (rule 1b), and a
+ *   completion compares the document's country with it: one warning when they differ, the row
+ *   unchanged.
  *
  * What never leaves this module: a name, a birth date, an email, a nullifier, the provider's
  * session id in an answer, or the provider's error sentence. An ops line carries our session id,
@@ -86,9 +107,28 @@ import type { FailureReasonCode, IdentityState, Watchlist } from "./types";
  * row and closes the session in one transaction.
  */
 
+/**
+ * Where the Guardian lives and the Guardian's notice, as the identity check reads them: the
+ * Guardian's declarations (the residence doors' record, read with the check's `environment`), and
+ * the pair's needs and LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX, which decide what the start asks
+ * (`guardianScopeMode` over the check's `environment`). The record and the switch are the ones
+ * every door that creates a company or an order holds (`GuardianScopeDoorDeps`): `main.ts` hands
+ * them this one object.
+ */
+export interface IdentityGuardianScopeDeps extends GuardianScopeDoorDeps {
+  texts: Pick<LegalTextSet, "productionNeeds">;
+}
+
 export interface IdentitySessionDeps {
   identity: IdentityDeps & { nameHmacKey: Buffer };
   world: WorldIdDeps | undefined;
+  /**
+   * Where the Guardian lives, for the start's rule 1b and the completion's comparison of the
+   * document's country. The wiring builds it wherever it builds the check, over the one record of
+   * declarations the residence doors read. Absent (a test's deps), the start asks nothing of where
+   * the Guardian lives and no country is compared.
+   */
+  guardianScope?: IdentityGuardianScopeDeps;
   sessions: IdentitySessionRepository;
   provider: IdentityProviderClient;
   /** Always set on production (the boot rule); absent on a sandbox, the search is not run. */
@@ -96,6 +136,13 @@ export interface IdentitySessionDeps {
   environment: "sandbox" | "production";
   /** Our site's origin: the person comes back to a path on it. */
   webOrigin: string;
+  /**
+   * Records a screen that gave a verdict (`clear` or `hit`) in the screenings table, as a record
+   * only: the account, the verdict and the completion's instant, never the name. Set by the
+   * identity wiring where the screener is built; absent, nothing is recorded. A throw here never
+   * fails the check: one warning, `identity_screen_not_recorded { sessionId }`.
+   */
+  recordScreen?: (entry: { tenantId: string; verdict: "clear" | "hit"; at: number }) => void;
   limits: {
     sessionDays: number;
     maxPerDay: number;
@@ -104,6 +151,13 @@ export interface IdentitySessionDeps {
   };
   /** The background tasks a webhook starts (the receiver's), carried with the service. */
   tasks: TaskTracker;
+  /**
+   * The access list (`src/access/access.ts`), the one object the app holds: where it is required,
+   * a start by an account not on it is refused before anything else (`startSession`). A check
+   * already started is read to its end: the view, the sync, the sweep and the webhook never read
+   * it. Absent, no start reads it.
+   */
+  access?: AccessDeps;
   /** Unix milliseconds; `Date.now` when absent. */
   now?: () => number;
 }
@@ -247,6 +301,26 @@ function assertMayStart(deps: IdentitySessionDeps, tenantId: string, now: number
   if (standing.state === "verified" && (standing.expiresAt ?? 0) - now > RENEWAL_WINDOW_MS)
     alreadyVerified();
   if (standing.state === "needs_review") underReview();
+}
+
+// ── where the Guardian lives ────────────────────────────────────────────────────────────────
+
+/** The Guardian's declarations, read with the check's environment; undefined where not wired. */
+function residenceDepsOf(deps: IdentitySessionDeps): ResidenceDeps | undefined {
+  const scope = deps.guardianScope;
+  return scope === undefined
+    ? undefined
+    : { repo: scope.residences, environment: deps.environment };
+}
+
+/** Start rule 1b (`assertResidenceAtIdentityStart`), on the mode the check's environment, the
+ *  pair's needs and the switch give. Nothing where `guardianScope` is not wired. */
+function assertResidenceAtStart(deps: IdentitySessionDeps, tenantId: string): void {
+  const scope = deps.guardianScope;
+  if (scope === undefined) return;
+  const mode = guardianScopeMode(scope.texts, deps.environment, scope.onSandbox);
+  const residence = { repo: scope.residences, environment: deps.environment };
+  assertResidenceAtIdentityStart(residence, deps.world, deps.identity.repo, tenantId, mode);
 }
 
 function providerUnavailable(): never {
@@ -424,12 +498,21 @@ function sameSealed(a: TypedNames | null, b: TypedNames | null): boolean {
  * Starts the guardian's identity check, or reuses the one under way. The rules, numbered as the
  * plan numbers them (rule 5 is checked before rule 3, which may seal the names):
  *
+ * 0. The access list, where it is required: an account not on it is refused 403
+ *    `access_by_invitation` before anything is read, the provider asked or a row written.
  * 1. A World row for the guardian action (on production a real human's), else 403
  *    `guardian_not_verified`.
  * 2. The latest row a review, whatever the state reads: 409 `identity_under_review`. Verified
  *    with more than 90 days left: 409 `identity_already_verified`; under review: 409
  *    `identity_under_review`; anything else goes on. Read again once rule 3 is done, over the
  *    latest row as it then stands (`assertMayStart`).
+ * 1b. Read after rule 2's first read, so a Guardian already verified is told that first, and
+ *    before the names: where the deployment asks where the Guardian lives, the Guardian's current
+ *    declaration, in scope, not held, newer than the tenant's pass, and made with the notice
+ *    served (`assertResidenceAtIdentityStart`: 409 `residence_not_declared`, 403
+ *    `residence_not_served`, 409 `residence_under_review`, 409 `residence_to_confirm`, 409
+ *    `guardian_notice_outdated`). The start's body does not change: what the screen showed is on
+ *    the declaration's row.
  * 3. An open session: past its days, or canceled or redacted at the provider, it is closed as
  *    abandoned and a new one opens; a result that has come is read first (409
  *    `identity_already_verified` on a pass, 409 `identity_under_review` on a review or a result
@@ -447,11 +530,12 @@ function sameSealed(a: TypedNames | null, b: TypedNames | null): boolean {
  *    session is reused, the row refuses the start or lets it go on. A second change answers 503.
  * 8. Our session id, the provider's URL and its expiry 48 hours on.
  */
-export function startSession(
+export async function startSession(
   deps: IdentitySessionDeps,
   tenantId: string,
   input: { firstName: string; lastName: string; returnPath?: string },
 ): Promise<StartedSession> {
+  assertListed(deps.access, tenantId);
   return start(deps, tenantId, input, true);
 }
 
@@ -464,6 +548,7 @@ async function start(
   const now = clockOf(deps);
   const nullifier = guardianNullifier(deps, tenantId);
   assertMayStart(deps, tenantId, now);
+  assertResidenceAtStart(deps, tenantId);
   const typed = typedNamesOf(input);
   const returnPath = returnPathOf(input.returnPath);
 
@@ -643,11 +728,11 @@ async function reuseOpen(
   }
   // An operator's row written over the session closes it: a new session opens.
   if (closedIfWrittenOver(deps, sessionId, now)) return undefined;
-  // The read that finds the session waiting needs no birth date.
-  const read = await retrieved(deps, open, { withDob: false });
+  // The status alone: nothing of the person's is asked of a session that may only be waiting.
+  const read = await retrievedStatus(deps, open);
   if (read.redaction === null && (read.status === "verified" || read.status === "processing")) {
-    // A result has come: it is read as a sync reads it, with the birth date for the screen.
-    if ((await syncAt(deps, sessionId, now)) === "dropped") providerUnavailable();
+    // A result has come, or is being processed: read on as a sync reads it, from this status.
+    if ((await syncAt(deps, sessionId, now, read)) === "dropped") providerUnavailable();
     const fresh = deps.sessions.byId(sessionId);
     if (fresh !== undefined && fresh.closedAt === null) underReview();
     assertNoReviewStanding(deps, open.tenantId);
@@ -657,9 +742,10 @@ async function reuseOpen(
     return undefined;
   }
   // Waiting for the person, canceled, or redacted: the read counts an attempt not yet counted and
-  // may close the session (the limit reached, a final code, a cancellation).
-  const outcome = await applyRead(deps, open, read, false, now);
-  if (outcome === "dropped") providerUnavailable();
+  // may close the session (the limit reached, a final code, a cancellation). A verified status was
+  // taken above.
+  const outcome = applyStatus(deps, open, read, now);
+  if (outcome === "dropped" || outcome === "verified") providerUnavailable();
   if (outcome === "redacted") {
     closeAbandoned(deps, open, now, "redacted");
     return undefined;
@@ -717,7 +803,8 @@ export function sessionView(deps: IdentitySessionDeps, tenantId: string): Sessio
  *   open for an operator, with one ops line (CRITICAL on production): `unchanged`;
  * - an operator's row written since the session's `started` row, met where the session would
  *   write its own (a completion, the failure that closes, a cancellation): the session closes
- *   without a row, its redaction due, one ops line (`identity_session_superseded`): `closed`.
+ *   without a row, its redaction due at once, one ops line (`identity_session_superseded`):
+ *   `closed`.
  *
  * The provider's errors answer 503 `identity_provider_unavailable` after their ops line.
  */
@@ -729,11 +816,24 @@ async function syncAt(
   deps: IdentitySessionDeps,
   sessionId: string,
   now: number,
+  known?: ProviderStatusRead,
 ): Promise<SyncOutcome> {
   const session = deps.sessions.byId(sessionId);
   if (session === undefined || session.closedAt !== null) return "unchanged";
   if (waitsForOperator(session) && !rowWrittenSince(deps, session, session.lastReadAt as number))
     return lookedAt(deps, session, now);
+  // The status first, with nothing of the person's in it; the outputs only once the provider has
+  // verified the session. A session read verified before (its screen pending, or an operator's
+  // row since) goes straight to its outputs: a verified session is final at the provider.
+  if (session.lastStatus !== "verified") {
+    const settled = applyStatus(
+      deps,
+      session,
+      known ?? (await retrievedStatus(deps, session)),
+      now,
+    );
+    if (settled !== "verified") return settled;
+  }
   const { read, dobRefused } = await readWithDob(deps, session);
   return applyRead(deps, session, read, dobRefused, now);
 }
@@ -803,6 +903,18 @@ async function retrieved(
   }
 }
 
+/** One read of the status alone; its failure is the provider's (`providerFailed`). */
+async function retrievedStatus(
+  deps: IdentitySessionDeps,
+  session: IdentitySession,
+): Promise<ProviderStatusRead> {
+  try {
+    return await deps.provider.retrieveStatus(session.providerRef);
+  } catch (e) {
+    providerFailed("retrieve", e, { sessionId: session.sessionId });
+  }
+}
+
 /**
  * The read with the birth date (rulings R3 and R11): the provider serves it only under the recent
  * detailed results permission and within 48 hours of processing, and refuses the read otherwise
@@ -860,8 +972,8 @@ function writtenOver(deps: IdentitySessionDeps, session: IdentitySession): boole
 
 /**
  * Inside the caller's transaction, on a session `writtenOver`: closed without a row (its typed
- * names erased with the close), its redaction due as after a row of its own. The caller writes
- * the ops line (`logSuperseded`) once the transaction is done.
+ * names erased with the close), its redaction due at once (`supersededRedactDue`). The caller
+ * writes the ops line (`logSuperseded`) once the transaction is done.
  */
 function closeSuperseded(
   deps: IdentitySessionDeps,
@@ -873,13 +985,32 @@ function closeSuperseded(
     at: now,
     completedCheckId: null,
     reportId,
-    redactDueAt: now + days(deps.limits.redactAfterDays),
+    redactDueAt: supersededRedactDue(deps, fresh.tenantId, now),
   });
   return "superseded";
 }
 
-function logSuperseded(sessionId: string): void {
-  opsLog("identity_session_superseded", { sessionId });
+/**
+ * When a superseded session's redaction falls due: at its close, so the job's next pass (or the
+ * pass that closed it) asks the provider to delete it. Nothing of ours needs the session at the
+ * provider any more: the operator's row stands. Except when that row is a review: the operator
+ * may still read the session at the provider to decide it, so it keeps `redactAfterDays`.
+ */
+function supersededRedactDue(deps: IdentitySessionDeps, tenantId: string, now: number): number {
+  return deps.identity.repo.latest(tenantId)?.status === "needs_review"
+    ? now + days(deps.limits.redactAfterDays)
+    : now;
+}
+
+/** `identity_session_superseded { sessionId, redaction }`: `now` when the redaction fell due at
+ *  the close, `later` when it waits for the operator's review. Read from the closed row. */
+function logSuperseded(deps: IdentitySessionDeps, sessionId: string): void {
+  const closed = deps.sessions.byId(sessionId);
+  const redaction =
+    closed !== undefined && closed.redactDueAt !== null && closed.redactDueAt === closed.closedAt
+      ? "now"
+      : "later";
+  opsLog("identity_session_superseded", { sessionId, redaction });
 }
 
 /**
@@ -898,7 +1029,7 @@ function closedIfWrittenOver(
       : ("open" as const),
   );
   if (result !== "superseded") return false;
-  logSuperseded(sessionId);
+  logSuperseded(deps, sessionId);
   return true;
 }
 
@@ -910,7 +1041,7 @@ function closedIfWrittenOver(
  */
 function readOf(
   fresh: IdentitySession,
-  read: ProviderSession,
+  read: Pick<ProviderStatusRead, "status" | "lastErrorCode">,
   now: number,
   dobNotRead: boolean,
 ): SessionRead {
@@ -924,9 +1055,10 @@ function readOf(
   };
 }
 
-function outcomeFor(read: ProviderSession, sessionId: string): ProviderOutcome {
+/** The outcome of a read; one the session cannot have is the provider's failure, said once. */
+function outcomeFor<T>(read: () => T, sessionId: string): T {
   try {
-    return outcomeOf(read);
+    return read();
   } catch (e) {
     if (!(e instanceof UnreadableSession)) throw e;
     opsLog("identity_session_unreadable", { level: "error", sessionId, field: e.field });
@@ -934,6 +1066,58 @@ function outcomeFor(read: ProviderSession, sessionId: string): ProviderOutcome {
   }
 }
 
+/**
+ * What a status read decides, with nothing of the person's: a redaction (recorded once the
+ * provider says it is done), a read dropped (the other mode, another session), a session waiting,
+ * a failed attempt (counted by its report's id), a cancellation. `verified` when only the read of
+ * the outputs can decide.
+ */
+function applyStatus(
+  deps: IdentitySessionDeps,
+  session: IdentitySession,
+  status: ProviderStatusRead,
+  now: number,
+): SyncOutcome | "verified" {
+  const { sessionId } = session;
+  if (status.redaction !== null) {
+    if (status.redaction === "redacted") deps.sessions.markRedacted(sessionId, now);
+    return "redacted";
+  }
+  const dropped =
+    status.livemode !== livemodeOf(deps)
+      ? "mode"
+      : status.clientReferenceId !== sessionId || status.id !== session.providerRef
+        ? "reference"
+        : null;
+  if (dropped !== null) {
+    opsLog("identity_session_dropped", { sessionId, reason: dropped });
+    return "dropped";
+  }
+  const outcome: StatusOutcome = outcomeFor(() => statusOutcomeOf(status), sessionId);
+  switch (outcome.kind) {
+    case "pending":
+      return onOpenSession(deps, sessionId, (fresh) => {
+        deps.sessions.recordRead(sessionId, readOf(fresh, status, now, false));
+        return "processing" as const;
+      });
+    case "canceled": {
+      const closed = closeAbandoned(deps, session, now, "canceled", (fresh) =>
+        readOf(fresh, status, now, false),
+      );
+      return closed === "superseded" ? "closed" : closed;
+    }
+    case "attempt_failed":
+      return attemptFailed(deps, session, status, outcome, now);
+    case "verified":
+      return "verified";
+  }
+}
+
+/**
+ * A full read, made once the session is verified: its status decides first (`applyStatus`: a
+ * redaction or a dropped read found by this read), then the completion. The birth date not read
+ * is said once per session, on a verified read only.
+ */
 async function applyRead(
   deps: IdentitySessionDeps,
   session: IdentitySession,
@@ -941,43 +1125,14 @@ async function applyRead(
   dobRefused: boolean,
   now: number,
 ): Promise<SyncOutcome> {
-  const { sessionId } = session;
-  if (read.redaction !== null) {
-    if (read.redaction === "redacted") deps.sessions.markRedacted(sessionId, now);
-    return "redacted";
-  }
-  const dropped =
-    read.livemode !== livemodeOf(deps)
-      ? "mode"
-      : read.clientReferenceId !== sessionId || read.id !== session.providerRef
-        ? "reference"
-        : null;
-  if (dropped !== null) {
-    opsLog("identity_session_dropped", { sessionId, reason: dropped });
-    return "dropped";
-  }
-  const outcome = outcomeFor(read, sessionId);
-  // The screen then runs on the name alone; said once per session.
-  const dobNotRead = dobRefused || (outcome.kind === "verified" && outcome.dob === null);
-  if (dobNotRead && !session.dobUnavailable) opsLog("identity_dob_not_read", { sessionId });
-
-  switch (outcome.kind) {
-    case "pending":
-      return onOpenSession(deps, sessionId, (fresh) => {
-        deps.sessions.recordRead(sessionId, readOf(fresh, read, now, dobNotRead));
-        return "processing" as const;
-      });
-    case "canceled": {
-      const closed = closeAbandoned(deps, session, now, "canceled", (fresh) =>
-        readOf(fresh, read, now, dobNotRead),
-      );
-      return closed === "superseded" ? "closed" : closed;
-    }
-    case "attempt_failed":
-      return attemptFailed(deps, session, read, outcome, dobNotRead, now);
-    case "verified":
-      return completeVerified(deps, session, read, outcome, dobNotRead, now);
-  }
+  const first = applyStatus(deps, session, statusOf(read), now);
+  if (first !== "verified") return first;
+  const outcome = outcomeFor(() => outcomeOf(read), session.sessionId);
+  if (outcome.kind !== "verified") return providerUnavailable();
+  const dobNotRead = dobRefused || outcome.dob === null;
+  if (dobNotRead && !session.dobUnavailable)
+    opsLog("identity_dob_not_read", { sessionId: session.sessionId });
+  return completeVerified(deps, session, read, outcome, dobNotRead, now);
 }
 
 /** The failed row's reason code, by the operator's table (I-0) for the provider's codes. */
@@ -992,19 +1147,18 @@ function failureReasonOf(code: string): FailureReasonCode {
 function attemptFailed(
   deps: IdentitySessionDeps,
   session: IdentitySession,
-  read: ProviderSession,
-  outcome: Extract<ProviderOutcome, { kind: "attempt_failed" }>,
-  dobNotRead: boolean,
+  read: ProviderStatusRead,
+  outcome: Extract<StatusOutcome, { kind: "attempt_failed" }>,
   now: number,
 ): SyncOutcome {
   const reasonCode = failureReasonOf(outcome.code);
   const result = onOpenSession(deps, session.sessionId, (fresh) => {
     // Each attempt makes a new report: a report already counted is the same failure read again.
-    const reportId = read.report?.id ?? null;
+    const reportId = read.reportId;
     const counted = reportId !== null && reportId !== fresh.reportId;
     const attempts = fresh.failedAttempts + (counted ? 1 : 0);
     deps.sessions.recordRead(session.sessionId, {
-      ...readOf(fresh, read, now, dobNotRead),
+      ...readOf(fresh, read, now, false),
       failedAttempts: attempts,
       reportId: reportId ?? fresh.reportId,
     });
@@ -1020,7 +1174,7 @@ function attemptFailed(
     return "closed" as const;
   });
   if (result === "superseded") {
-    logSuperseded(session.sessionId);
+    logSuperseded(deps, session.sessionId);
     return "closed";
   }
   if (result === "closed") logClosed(session, reasonCode);
@@ -1064,6 +1218,16 @@ async function completeVerified(
     });
     if (result === "screen_pending") opsLog("identity_screen_pending", { sessionId });
     return result;
+  }
+  if (watchlist !== "not_run") {
+    try {
+      deps.recordScreen?.({ tenantId: session.tenantId, verdict: watchlist, at: now });
+    } catch {
+      // The row is a record only (the identity record decides this screen): a write that fails
+      // (a busy database) never fails a check that is otherwise done. The error's text may name
+      // the account, so only the session is said.
+      opsLog("identity_screen_not_recorded", { level: "warn", sessionId });
+    }
   }
 
   const result = onOpenSession(deps, sessionId, (fresh) => {
@@ -1121,7 +1285,7 @@ async function completeVerified(
   });
   if (result === "unchanged") return "unchanged";
   if (result === "superseded") {
-    logSuperseded(sessionId);
+    logSuperseded(deps, sessionId);
     return "closed";
   }
   if (result === "refused") {
@@ -1134,6 +1298,9 @@ async function completeVerified(
     status: result.status,
     reviewReasons: result.reviewReasons,
   });
+  // The document's country against where the Guardian declared they live: a line, nothing more.
+  const residence = residenceDepsOf(deps);
+  if (residence !== undefined) logResidenceDiffers(residence, deps.world, session.tenantId, result);
   return "completed";
 }
 
@@ -1328,7 +1495,7 @@ function closeAbandoned(
   });
   if (result === "unchanged") return "unchanged";
   if (result === "superseded") {
-    logSuperseded(session.sessionId);
+    logSuperseded(deps, session.sessionId);
     return "superseded";
   }
   logClosed(session, result.reasonCode);
@@ -1407,9 +1574,9 @@ async function requestRedaction(
   session: IdentitySession,
 ): Promise<"redacted" | "requested" | "refused"> {
   const ids = { sessionId: session.sessionId };
-  let read: ProviderSession;
+  let read: ProviderStatusRead;
   try {
-    read = await deps.provider.retrieveSession(session.providerRef, { withDob: false });
+    read = await deps.provider.retrieveStatus(session.providerRef);
   } catch (e) {
     if (!refusedForGood(e)) providerFailed("retrieve", e, ids);
     redactionRefused("retrieve", e, session.sessionId);

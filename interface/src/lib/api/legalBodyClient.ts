@@ -24,6 +24,15 @@ import type {
   AdoptionResult,
   CustomerCompanyInput,
   CustomerStatementInput,
+  DeclaredResidenceAnswer,
+  GrantNoticeReported,
+  GrantNoticeView,
+  GrantRequestCancelled,
+  GrantSafetyView,
+  GuardianEmailView,
+  GuardianNoticeEcho,
+  GuardianResidenceDeclaration,
+  GuardianResidenceView,
   Hex,
   IdentityCheckStarted,
   IdentityCheckSync,
@@ -38,11 +47,52 @@ import type {
   OrderGrantView,
   OrderPotView,
   PublicRefusal,
+  RecordedGuardianEmail,
   StatementMessageAnswer,
 } from "./types";
 import { ApiError } from "./types";
 
 const orderPath = (id: string) => `/legal-body-orders/${encodeURIComponent(id)}`;
+
+/**
+ * One of the three doors of the link in a notice to the Guardian's recorded email address, asked of
+ * the API's own origin (`PUBLIC_API_ORIGIN`), as the public reads are, so the browser is its own
+ * caller to the doors' budget by caller address. No session: the token is the one credential, and
+ * it travels in the JSON body only, never in the address. Fails like `request`: an `ApiError`
+ * carrying the house code and the server's sentence (`notice_not_found`, `notice_cannot_cancel`,
+ * `rate_limited`).
+ */
+async function noticeDoor<T>(door: "read" | "cancel" | "report", token: string): Promise<T> {
+  const path = `/legal-body-notices/${door}`;
+  const res = await fetchWithTimeout(
+    `${PUBLIC_API_ORIGIN}${path}`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token }),
+      cache: "no-store",
+    },
+    clientBudgetMs("POST", path),
+  );
+  await throwIfNotOk(res);
+  return (await readJsonBounded<T>(res)) as T;
+}
+
+/** `POST /legal-body-notices/read`: where the notice stands, and what its link can still do. */
+export function readGrantNotice(token: string): Promise<GrantNoticeView> {
+  return noticeDoor("read", token);
+}
+
+/** `POST /legal-body-notices/cancel`: the request cancelled, its draft abandoned. A second cancel
+ *  answers the first. */
+export function cancelGrantRequest(token: string): Promise<GrantRequestCancelled> {
+  return noticeDoor("cancel", token);
+}
+
+/** `POST /legal-body-notices/report`: Novi Corpus told, once. */
+export function reportGrantNotice(token: string): Promise<GrantNoticeReported> {
+  return noticeDoor("report", token);
+}
 
 /** `POST /companies/customer/statement-message`: the statement to sign. Writes nothing. */
 export function requestStatementMessage(
@@ -70,8 +120,15 @@ export function listLegalBodyOrders(token: string): Promise<{ orders: LegalBodyO
   return request("/legal-body-orders", { token });
 }
 
-export function createLegalBodyOrder(token: string, companyId: string): Promise<LegalBodyOrderView> {
-  return request("/legal-body-orders", { method: "POST", token, body: { companyId } });
+/** `POST /legal-body-orders`: the order, with its grant where the agreement takes one. No `grant`
+ *  key is sent without one: a deployment whose agreement takes none refuses the key. */
+export function createLegalBodyOrder(
+  token: string,
+  companyId: string,
+  grant?: Record<string, unknown>,
+): Promise<LegalBodyOrderView> {
+  const body = grant === undefined ? { companyId } : { companyId, grant };
+  return request("/legal-body-orders", { method: "POST", token, body });
 }
 
 export function getLegalBodyOrder(token: string, id: string): Promise<LegalBodyOrderView> {
@@ -82,18 +139,62 @@ export function getLegalBodyAgreement(token: string, id: string): Promise<LegalB
   return request(`${orderPath(id)}/agreement`, { token });
 }
 
-/** `POST /legal-body-orders/:id/adoption-message`: the adoption to sign. Writes nothing. */
-export function adoptionMessage(token: string, id: string): Promise<AdoptionMessageResult> {
-  return request(`${orderPath(id)}/adoption-message`, { method: "POST", token });
+/**
+ * `POST /legal-body-orders/:id/adoption-message`: the adoption to sign. Writes nothing. Where the
+ * agreement's answer carried the Guardian's notice, the version it carried is sent and nothing
+ * else; otherwise no body, as the door takes a message request without one.
+ */
+export function adoptionMessage(
+  token: string,
+  id: string,
+  echo?: GuardianNoticeEcho,
+): Promise<AdoptionMessageResult> {
+  const path = `${orderPath(id)}/adoption-message`;
+  if (echo === undefined) return request(path, { method: "POST", token });
+  return request(path, {
+    method: "POST",
+    token,
+    body: { guardianNoticeVersion: echo.guardianNoticeVersion },
+  });
 }
 
-/** `POST /legal-body-orders/:id/adoption`: the guardian's signature. A repeat answers the stored time. */
+/** `POST /legal-body-orders/:id/adoption`: the guardian's signature. A repeat answers the stored
+ *  time. The two fields, and the notice's version only where it is given. */
 export function adoptOrder(
   token: string,
   id: string,
-  body: { issuedAt: string; signature: Hex },
+  body: { issuedAt: string; signature: Hex; guardianNoticeVersion?: string },
 ): Promise<AdoptionResult> {
-  return request(`${orderPath(id)}/adoption`, { method: "POST", token, body });
+  const sent: { issuedAt: string; signature: Hex; guardianNoticeVersion?: string } = {
+    issuedAt: body.issuedAt,
+    signature: body.signature,
+  };
+  if (body.guardianNoticeVersion !== undefined) sent.guardianNoticeVersion = body.guardianNoticeVersion;
+  return request(`${orderPath(id)}/adoption`, { method: "POST", token, body: sent });
+}
+
+/* ── Where the Guardian lives ────────────────────────────────────────────────────────────── */
+
+/** `GET /guardian-residence`: whether the deployment asks, its words, the Guardian's notice and
+ *  the current declaration. Writes nothing. */
+export function getGuardianResidence(token: string): Promise<GuardianResidenceView> {
+  return request("/guardian-residence", { token });
+}
+
+/** `POST /guardian-residence`: one declaration. The door reads these four fields and no other, so
+ *  exactly these leave, the notice's version only where it is given. A place the beta does not
+ *  serve is an answer too (200, `served: false`, with its sentence). */
+export function declareGuardianResidence(
+  token: string,
+  body: GuardianResidenceDeclaration,
+): Promise<DeclaredResidenceAnswer> {
+  const sent: GuardianResidenceDeclaration = {
+    country: body.country,
+    region: body.region,
+    wordingVersion: body.wordingVersion,
+  };
+  if (body.guardianNoticeVersion !== undefined) sent.guardianNoticeVersion = body.guardianNoticeVersion;
+  return request("/guardian-residence", { method: "POST", token, body: sent });
 }
 
 /** `POST /legal-body-orders/:id/abandon`: the order as abandoned. Reads no body. */
@@ -247,6 +348,37 @@ export function takePotOffRecord(token: string, id: string): Promise<OrderPotVie
  *  none. */
 export function getOrderGrant(token: string, id: string): Promise<OrderGrantView> {
   return request(`${orderPath(id)}/grant`, { token });
+}
+
+/* ── The grant at the order, and the steps before its signature ──────────────────────────── */
+
+/** `GET /legal-body-orders/grant-form`: whether this deployment's agreement takes a grant, and the
+ *  form's rules. Read as untrusted JSON by `readGrantForm`. Writes nothing. */
+export function getGrantForm(token: string): Promise<unknown> {
+  return request("/legal-body-orders/grant-form", { token });
+}
+
+/** `POST /legal-body-orders/grant-preview`: the grant as the agreement would state it. Writes
+ *  nothing. Read by `readServedGrant`. */
+export function previewGrant(token: string, grant: Record<string, unknown>): Promise<unknown> {
+  return request("/legal-body-orders/grant-preview", { method: "POST", token, body: { grant } });
+}
+
+/** `GET /legal-body-orders/:id/grant-safety`: the steps before the grant is served for signature,
+ *  as they stand. Writes nothing and never names the address. */
+export function getGrantSafety(token: string, id: string): Promise<GrantSafetyView> {
+  return request(`${orderPath(id)}/grant-safety`, { token });
+}
+
+/** `GET /guardian-email?orderId=<id>`: the address for the Guardian's notices, and one the server
+ *  offers while none is recorded. */
+export function getGuardianEmail(token: string, orderId: string): Promise<GuardianEmailView> {
+  return request(`/guardian-email?orderId=${encodeURIComponent(orderId)}`, { token });
+}
+
+/** `PUT /guardian-email`: the address recorded. The door reads `email` and nothing else. */
+export function recordGuardianEmail(token: string, email: string): Promise<RecordedGuardianEmail> {
+  return request("/guardian-email", { method: "PUT", token, body: { email } });
 }
 
 /** A public read: the answer as served, or why it could not be made. There is no third case, and

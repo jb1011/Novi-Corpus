@@ -115,6 +115,30 @@ describe("which state the card is in", () => {
       verifiedAt: NOW - DAY,
     });
   });
+
+  // The server refuses the check's start to an account the access list blocks: a card that
+  // offered one would promise what the server refuses.
+  test("an account the access list blocks: a record that counts shows as a fact, any other shows no card", () => {
+    for (const state of ["none", "pending", "failed", "expired", "revoked", "needs_review"] as const) {
+      expect(view({ identity: id(state), blocked: true }).kind).toBe("hidden");
+      expect(view({ identity: id(state, { required: true }), blocked: true }).kind).toBe("hidden");
+      expect(view({ identity: id(state, { required: true, automatic: false }), blocked: true }).kind).toBe("hidden");
+    }
+    // Verified, even in its renewal window, over an open session, without World ID, or with the
+    // session unread: the record, and no button.
+    for (const over of [{}, { session: open() }, { worldAccepted: false }, { session: "unreadable" as const }]) {
+      expect(view({ identity: due(30), blocked: true, ...over })).toMatchObject({ kind: "verified", counts: true, verifiedAt: NOW - DAY });
+    }
+    expect(text({ identity: due(30), blocked: true }).form).toBeNull();
+    expect(view({ identity: { ...due(200), required: true, automatic: false }, blocked: true })).toEqual({
+      kind: "operator",
+      state: "verified",
+      verifiedAt: NOW - DAY,
+    });
+    // A listed account, or no block, as before.
+    expect(view({ identity: due(30), blocked: false }).kind).toBe("renewal_due");
+    expect(view({ blocked: false }).kind).toBe("start");
+  });
 });
 
 const text = (over: Parameters<typeof view>[0], longWait = false) =>

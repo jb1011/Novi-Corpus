@@ -17,6 +17,8 @@ import type { Alert, Severity } from "./alerts";
  *  - `open_grants` grants seen but not yet revoked — the working set rule 2 sweeps for TTL.
  *  - `alerts`      every alert at every severity. This IS the audit log and the guardian
  *                  notification record required by design §8, which is why INFO is written too.
+ *                  It also carries each alert's delivery to the webhook (`delivery`: none, pending,
+ *                  delivered, gave_up), which the sink's sweep reads to post again what failed.
  *  - `legal_bodies_seen` every legal body whose `LegalBodyCreated` the monitor read on chain. The
  *                  API's own record of legal bodies is the other half of the watch set; this half
  *                  covers a body created while the API was down, or on a factory the API no longer
@@ -62,9 +64,21 @@ export interface MonitorStore {
   listOpenGrants(): OpenGrant[];
   setGrantAlertedCount(role: string, account: string, count: number): void;
   /** @returns true if this alert is NEW. false means the dedup key was already recorded, and the
-   *  caller must not re-emit it to stdout or the webhook. */
-  recordAlert(alert: Alert): boolean;
+   *  caller must not re-emit it to stdout or the webhook. `deliver`: the sink posts it to the
+   *  webhook, so it is recorded `pending` and posted again until the webhook takes it; otherwise
+   *  `none`, and no sweep ever posts it. */
+  recordAlert(alert: Alert, opts?: { deliver?: boolean }): boolean;
   listAlerts(limit?: number): StoredAlert[];
+  /** The alerts waiting for the webhook whose next attempt is due at `now`, oldest first, at most
+   *  `limit`. */
+  listPendingAlerts(now: number, limit: number): PendingAlert[];
+  /** The webhook took it: no more posts. */
+  markAlertDelivered(dedupKey: string, at: number): void;
+  /** One more post failed: its count goes up, and the next is not before `nextAttemptAt`. */
+  markAlertAttemptFailed(dedupKey: string, nextAttemptAt: number): void;
+  /** Posted too many times without success: the last failed post is counted, no more posts, and
+   *  `at` is kept in `next_attempt_at` as the time it was given up (the heartbeat reads it). */
+  giveUpAlert(dedupKey: string, at: number): void;
   /** Idempotent: the first sighting of a body wins (a re-scanned creation log is a no-op). */
   recordLegalBody(body: SeenLegalBody): void;
   listLegalBodies(): SeenLegalBody[];
@@ -78,6 +92,32 @@ export function openMonitorDatabase(path: string): Database.Database {
   db.pragma("synchronous = NORMAL");
   return db;
 }
+
+/** A stored detail, or a stand-in when it is not JSON (only a hand-edited row): one such row must
+ *  not stop every delivery after it. */
+function parsedDetail(detail: string): Record<string, unknown> {
+  try {
+    return JSON.parse(detail) as Record<string, unknown>;
+  } catch {
+    return { unreadable: "the stored detail is not JSON" };
+  }
+}
+
+/** An alert waiting for the webhook: the alert as recorded, and how many posts of it failed. */
+export interface PendingAlert extends Alert {
+  attempts: number;
+}
+
+/** The delivery columns of `alerts`, added to a table made before they existed. */
+const ALERT_DELIVERY_COLUMNS: readonly (readonly [name: string, ddl: string])[] = [
+  [
+    "delivery",
+    "delivery TEXT NOT NULL DEFAULT 'none' CHECK (delivery IN ('none','pending','delivered','gave_up'))",
+  ],
+  ["delivery_attempts", "delivery_attempts INTEGER NOT NULL DEFAULT 0"],
+  ["next_attempt_at", "next_attempt_at INTEGER NOT NULL DEFAULT 0"],
+  ["delivered_at", "delivered_at INTEGER"],
+];
 
 export function migrateMonitor(db: Database.Database): void {
   db.exec(`
@@ -109,7 +149,14 @@ export function migrateMonitor(db: Database.Database): void {
       detail    TEXT NOT NULL,
       -- Replay guard. A chunk that was scanned but crashed before the cursor advanced is re-read
       -- on the next tick; without this the operator would be paged twice for one event.
-      dedup_key TEXT NOT NULL UNIQUE
+      dedup_key TEXT NOT NULL UNIQUE,
+      -- Delivery to the webhook. 'none': never posted by a sweep (INFO, no webhook, or recorded
+      -- before these columns existed). 'pending': posted again, oldest first, until 'delivered'
+      -- or, after too many attempts, 'gave_up'.
+      delivery TEXT NOT NULL DEFAULT 'none' CHECK (delivery IN ('none','pending','delivered','gave_up')),
+      delivery_attempts INTEGER NOT NULL DEFAULT 0,
+      next_attempt_at INTEGER NOT NULL DEFAULT 0,
+      delivered_at INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_alerts_ts ON alerts(ts);
     CREATE INDEX IF NOT EXISTS idx_alerts_severity ON alerts(severity, ts);
@@ -124,6 +171,14 @@ export function migrateMonitor(db: Database.Database): void {
       tx       TEXT NOT NULL
     );
   `);
+  // A table made before delivery existed gains its columns. Its rows read 'none': no alert recorded
+  // before this ran is ever posted again, and an older build still inserts its six columns.
+  const columns = new Set(
+    (db.prepare("PRAGMA table_info(alerts)").all() as { name: string }[]).map((c) => c.name),
+  );
+  for (const [name, ddl] of ALERT_DELIVERY_COLUMNS)
+    if (!columns.has(name)) db.exec(`ALTER TABLE alerts ADD COLUMN ${ddl}`);
+  db.exec("CREATE INDEX IF NOT EXISTS idx_alerts_pending ON alerts(id) WHERE delivery = 'pending'");
 }
 
 interface GrantRow {
@@ -197,10 +252,10 @@ export class SqliteMonitorStore implements MonitorStore {
       .run(count, role.toLowerCase(), account.toLowerCase());
   }
 
-  recordAlert(alert: Alert): boolean {
+  recordAlert(alert: Alert, opts: { deliver?: boolean } = {}): boolean {
     const info = this.db
       .prepare(
-        "INSERT INTO alerts (ts, severity, rule, subject, detail, dedup_key) VALUES (?,?,?,?,?,?) ON CONFLICT(dedup_key) DO NOTHING",
+        "INSERT INTO alerts (ts, severity, rule, subject, detail, dedup_key, delivery) VALUES (?,?,?,?,?,?,?) ON CONFLICT(dedup_key) DO NOTHING",
       )
       .run(
         alert.ts,
@@ -209,8 +264,56 @@ export class SqliteMonitorStore implements MonitorStore {
         alert.subject,
         JSON.stringify(alert.detail),
         alert.dedupKey,
+        opts.deliver ? "pending" : "none",
       );
     return info.changes === 1;
+  }
+
+  listPendingAlerts(now: number, limit: number): PendingAlert[] {
+    const rows = this.db
+      .prepare(
+        "SELECT ts, severity, rule, subject, detail, dedup_key, delivery_attempts FROM alerts WHERE delivery = 'pending' AND next_attempt_at <= ? ORDER BY id LIMIT ?",
+      )
+      .all(now, limit) as {
+      ts: number;
+      severity: Severity;
+      rule: string;
+      subject: string;
+      detail: string;
+      dedup_key: string;
+      delivery_attempts: number;
+    }[];
+    return rows.map((r) => ({
+      ts: r.ts,
+      severity: r.severity,
+      rule: r.rule,
+      subject: r.subject,
+      detail: parsedDetail(r.detail),
+      dedupKey: r.dedup_key,
+      attempts: r.delivery_attempts,
+    }));
+  }
+
+  markAlertDelivered(dedupKey: string, at: number): void {
+    this.db
+      .prepare("UPDATE alerts SET delivery = 'delivered', delivered_at = ? WHERE dedup_key = ?")
+      .run(at, dedupKey);
+  }
+
+  markAlertAttemptFailed(dedupKey: string, nextAttemptAt: number): void {
+    this.db
+      .prepare(
+        "UPDATE alerts SET delivery_attempts = delivery_attempts + 1, next_attempt_at = ? WHERE dedup_key = ? AND delivery = 'pending'",
+      )
+      .run(nextAttemptAt, dedupKey);
+  }
+
+  giveUpAlert(dedupKey: string, at: number): void {
+    this.db
+      .prepare(
+        "UPDATE alerts SET delivery = 'gave_up', delivery_attempts = delivery_attempts + 1, next_attempt_at = ? WHERE dedup_key = ? AND delivery = 'pending'",
+      )
+      .run(at, dedupKey);
   }
 
   listAlerts(limit = 100): StoredAlert[] {

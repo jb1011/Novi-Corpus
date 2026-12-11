@@ -1,5 +1,7 @@
 // A type only: the pot's reading rules keep the one definition of a grant's spending kind.
 import type { GrantSpend } from "@/lib/legalBody/safePotRules";
+// A type only: the grant form's rules keep the one definition of the names its lines are read by.
+import type { GrantFormWords } from "@/lib/legalBody/grantForm";
 
 /**
  * The formation lifecycle, as the backend derives it — ONE definition for this package.
@@ -639,6 +641,14 @@ export type ApiErrorBody = {
   };
 };
 
+/** `GET /world-id/me`'s `access` block. Absent on a backend from before the access list. */
+export interface AccountAccessView {
+  /** The deployment's access list is on: only an account on it starts anything. */
+  required: boolean;
+  /** This account is on the list. True wherever `required` is false. */
+  listed: boolean;
+}
+
 /** World ID guardian verification (proof-of-personhood for the legally required human). */
 export type WorldIdMe = {
   verified: boolean;
@@ -654,12 +664,17 @@ export type WorldIdMe = {
   /** True when a live document-backed attestation is on file. */
   formationReady?: boolean;
   attestation?: { minAge: number; credential?: string | null; verifiedAt: number };
+  /** Whether this account may start anything where the deployment's access list is on. */
+  access?: AccountAccessView;
   /** Whether the legal-body doors' real-human check accepts this guardian, by that check's own
    *  rule. Absent where this deployment mounts no legal-body door. */
   realHuman?: boolean;
   /** The guardian identity record. Absent on a backend from before that record. Required on
    *  production; the names and times are present only when `state` is `verified`. */
   identity?: GuardianIdentityView;
+  /** Whether the account has an open hold. The state only. Absent on a backend from before this
+   *  block, and where the deployment mounts no legal-body door. */
+  review?: AccountReviewView;
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -747,6 +762,12 @@ export type IdentityCheckStarted = { sessionId: string; url: string; expiresAt: 
 /** `POST /identity-check/sync`: what the read did, and the identity state as `/world-id/me` shows
  *  it. The card decides from the two reads, never from `outcome`. */
 export type IdentityCheckSync = { outcome: string; state: GuardianIdentityState };
+
+/** `GET /world-id/me`'s `review` block: whether the account has an open hold. */
+export type AccountReviewState = "none" | "under_review" | "not_served";
+export interface AccountReviewView {
+  state: AccountReviewState;
+}
 
 /** Params for the identity-attestation widget (the step-up uses its own World action). */
 export type WorldIdAttestContext = {
@@ -1280,6 +1301,11 @@ export const LAPSE_REASONS = [
 ] as const;
 export type LapseReason = (typeof LAPSE_REASONS)[number];
 
+/** Why a draft was abandoned: its tenant's own abandon, the housekeeping of a draft past its 24
+ *  hours, or the link in the notice to the Guardian's recorded email address. */
+export const ABANDON_REASONS = ["tenant_request", "expired", "guardian_notice_link"] as const;
+export type AbandonReason = (typeof ABANDON_REASONS)[number];
+
 /** Why a linked body broke: the binding check records the first three, one per status of the
  *  body; `replaced` means a newer body of the same identity was linked, named by `replacedBy`. */
 export const BROKEN_REASONS = ["not_linked", "winding_down", "dissolved", "replaced"] as const;
@@ -1318,6 +1344,11 @@ export type LegalBodyConfig =
       gasSeedOffered: boolean;
       /** A new customer company lands `draft` and owes a payment. */
       paymentRequired: boolean;
+      /** What a declared company costs, in whole USDC, served whether or not the deployment
+       *  charges (`paymentRequired` says whether it is owed). Null where no price is set, and
+       *  where the server has no formation provider set up. Absent from a backend before this
+       *  field, read as null. */
+      declaredCompanyFeeUsdc?: number | null;
       /** The guardian must pass the identity check first (production). Absent from a backend
        *  before PR 1, read as false. */
       identityRequired?: boolean;
@@ -1325,6 +1356,9 @@ export type LegalBodyConfig =
        *  leaving the record to an operator. Absent from a backend before the automatic identity
        *  check, read as false. */
       identityCheckAutomatic?: boolean;
+      /** The access list is required on this deployment: only an account on it starts anything.
+       *  Readable before sign-in. Absent from a backend before the access list, read as false. */
+      accessListRequired?: boolean;
       /** The company's pot is offered: its doors are mounted and the server has verified the code
        *  of its seven contracts. The web app offers nothing of the pot unless this is true. Absent
        *  from a backend before the pot, read as false. */
@@ -1350,8 +1384,10 @@ export const LEGAL_BODY_CONFIG_KEYS = [
   "factory",
   "gasSeedOffered",
   "paymentRequired",
+  "declaredCompanyFeeUsdc",
   "identityRequired",
   "identityCheckAutomatic",
+  "accessListRequired",
   "pot",
   "formedDoor",
   "filingWorkingDays",
@@ -1412,8 +1448,9 @@ export const STATEMENT_MESSAGE_ANSWER_KEYS = [
 ] as const satisfies readonly (keyof StatementMessageAnswer)[];
 
 /** An order as the API shows it. Times: `linkDeadline`, `deployedAt` and `pointerSeenAt` are unix
- *  SECONDS; `createdAt` is ISO 8601 in UTC, marked with a `Z`. The six facts after `createdAt`
- *  say why the order is in its state and which company it is for. */
+ *  SECONDS; `createdAt` is ISO 8601 in UTC, marked with a `Z`. The facts after `createdAt` say why
+ *  the order is in its state, which company it is for, when its agreement was adopted and whether
+ *  a pot was ever noted for it. */
 export type LegalBodyOrderView = {
   id: string;
   publicId: string;
@@ -1436,6 +1473,9 @@ export type LegalBodyOrderView = {
   createdAt: string;
   /** Why the reservation closed without a body, for a `lapsed` order; null otherwise. */
   lapseReason: LapseReason | null;
+  /** Why the draft was abandoned, for an `abandoned` order; null otherwise, and null for a reason
+   *  this backend does not know. Absent from a backend before it: read as none. */
+  abandonReason?: AbandonReason | null;
   /** The reason of the latest break, for a body that is broken or was superseded after a break;
    *  the state decides what a screen does. Null otherwise. */
   brokenReason: BrokenReason | null;
@@ -1450,6 +1490,10 @@ export type LegalBodyOrderView = {
   /** When the guardian adopted the order's agreement, in unix seconds; null until then. The link
    *  doors refuse `agreement_not_adopted` until it is set. Absent from a backend before F-A-3. */
   adoptedAt?: number | null;
+  /** Whether the Guardian ever noted a pot for this body, on the record or off it: false for an
+   *  order that was never linked. Read from the notes, not the chain, so a pot noted and never
+   *  created counts. Absent from a backend before it: read as no pot. */
+  potNoted?: boolean;
 };
 export const LEGAL_BODY_ORDER_VIEW_KEYS = [
   "id",
@@ -1470,12 +1514,14 @@ export const LEGAL_BODY_ORDER_VIEW_KEYS = [
   "pointerSeenAt",
   "createdAt",
   "lapseReason",
+  "abandonReason",
   "brokenReason",
   "revoked",
   "supersededBy",
   "replacedBy",
   "companyName",
   "adoptedAt",
+  "potNoted",
 ] as const satisfies readonly (keyof LegalBodyOrderView)[];
 
 /** What the identity's owner should do: point the identity at its body. It holds no calldata: the
@@ -1520,6 +1566,113 @@ export const BINDING_VIEW_KEYS = [
   "replacedBy",
 ] as const satisfies readonly (keyof BindingView)[];
 
+/** The Guardian's notice as the server serves it: a screen shows `text` word for word and posts
+ *  `version` back. */
+export type GuardianNotice = {
+  id: string;
+  version: string;
+  status: "draft" | "approved";
+  text: string;
+};
+export const GUARDIAN_NOTICE_KEYS = [
+  "id",
+  "version",
+  "status",
+  "text",
+] as const satisfies readonly (keyof GuardianNotice)[];
+
+/** The version of the Guardian's notice a screen showed, sent back to the door that asks it. */
+export type GuardianNoticeEcho = { guardianNoticeVersion: string };
+
+/** The declaration of where the Guardian lives, as `GET /guardian-residence` serves its words: a
+ *  screen shows `question`, `help` and `statement` word for word and posts `version` back. */
+export type ResidenceWording = {
+  id: string;
+  version: string;
+  status: "draft" | "approved";
+  question: string;
+  help: string;
+  statement: string;
+};
+export const RESIDENCE_WORDING_KEYS = [
+  "id",
+  "version",
+  "status",
+  "question",
+  "help",
+  "statement",
+] as const satisfies readonly (keyof ResidenceWording)[];
+
+/** The Guardian's current declaration. `country` is ISO 3166-1 alpha-3; `region` a state's two
+ *  letters for `USA`, else null. `served` is true also while the answer is `held`. */
+export type DeclaredResidence = {
+  country: string;
+  region: string | null;
+  /** Unix milliseconds. */
+  declaredAt: number;
+  served: boolean;
+  held: boolean;
+  /** For the Guardian to read, as served: the same sentence the post answers for the same
+   *  standing, null when served and not held. */
+  sentence: string | null;
+  /** Made under the notice served now, or no notice is shown here. */
+  noticeCurrent: boolean;
+  /** An identity check passed since: the next one starts with the place confirmed again. */
+  toConfirm: boolean;
+};
+export const DECLARED_RESIDENCE_KEYS = [
+  "country",
+  "region",
+  "declaredAt",
+  "served",
+  "held",
+  "sentence",
+  "noticeCurrent",
+  "toConfirm",
+] as const satisfies readonly (keyof DeclaredResidence)[];
+
+/** `GET /guardian-residence`. Where the deployment does not ask, `required` is false and `wording`
+ *  and `declared` are null. */
+export type GuardianResidenceView = {
+  required: boolean;
+  wording: ResidenceWording | null;
+  guardianNotice: GuardianNotice | null;
+  declared: DeclaredResidence | null;
+};
+export const GUARDIAN_RESIDENCE_VIEW_KEYS = [
+  "required",
+  "wording",
+  "guardianNotice",
+  "declared",
+] as const satisfies readonly (keyof GuardianResidenceView)[];
+
+/** `POST /guardian-residence`'s body. `guardianNoticeVersion` only where the notice is shown. */
+export type GuardianResidenceDeclaration = {
+  country: string;
+  region: string | null;
+  wordingVersion: string;
+  guardianNoticeVersion?: string;
+};
+
+/** `POST /guardian-residence`, for a declaration it took, a place out of scope included.
+ *  `sentence` is for the Guardian to read, as served: null when served and not held. */
+export type DeclaredResidenceAnswer = {
+  country: string;
+  region: string | null;
+  declaredAt: number;
+  served: boolean;
+  held: boolean;
+  sentence: string | null;
+};
+export const DECLARED_RESIDENCE_ANSWER_KEYS = [
+  "country",
+  "region",
+  "declaredAt",
+  "served",
+  "held",
+  "sentence",
+] as const satisfies readonly (keyof DeclaredResidenceAnswer)[];
+
 /** `GET /legal-body-orders/:id/agreement`: `keccak256(manifest) === manifestHash`. */
 export type LegalBodyAgreement = {
   termsDoc: string;
@@ -1530,6 +1683,10 @@ export type LegalBodyAgreement = {
   textStatus: "draft" | "approved";
   notice?: string | null;
   adoptionStatement?: string | null;
+  /** The Guardian's notice, where the deployment shows it before the adoption; null where it shows
+   *  none. Both adoption doors take back its `version` as `guardianNoticeVersion`. Not `notice`,
+   *  which is the agreement's own first line. */
+  guardianNotice?: GuardianNotice | null;
 };
 export const LEGAL_BODY_AGREEMENT_KEYS = [
   "termsDoc",
@@ -1540,6 +1697,7 @@ export const LEGAL_BODY_AGREEMENT_KEYS = [
   "textStatus",
   "notice",
   "adoptionStatement",
+  "guardianNotice",
 ] as const satisfies readonly (keyof LegalBodyAgreement)[];
 
 /** The five link fields, in the order of the contract's type string. */
@@ -1594,23 +1752,55 @@ export const ADOPTION_FIELDS = [
   { name: "issuedAt", type: "uint256" },
 ] as const;
 
-/** The adoption typed data as served. `issuedAt` is a decimal string. */
-export type AdoptionTypedDataWire = {
-  domain: { name: string; version: string; chainId: number; verifyingContract: Address };
-  types: {
-    EIP712Domain: typeof EIP712_DOMAIN_FIELDS;
-    OperatingAgreementAdoption: typeof ADOPTION_FIELDS;
-  };
-  primaryType: "OperatingAgreementAdoption";
-  message: {
-    orderId: string;
-    manifestHash: Hex;
-    textId: string;
-    textVersion: string;
-    guardian: Address;
-    issuedAt: string;
-  };
-};
+/** The adoption in words: `statement`, then the six fields of `ADOPTION_FIELDS`, in this order. */
+export const CHARTER_ADOPTION_FIELDS = [
+  { name: "statement", type: "string" },
+  { name: "orderId", type: "string" },
+  { name: "manifestHash", type: "bytes32" },
+  { name: "textId", type: "string" },
+  { name: "textVersion", type: "string" },
+  { name: "guardian", type: "address" },
+  { name: "issuedAt", type: "uint256" },
+] as const;
+
+/** The adoption typed data as served, in one of its two forms under one domain, told apart by
+ *  `primaryType`: `OperatingAgreementAdoption`, the six fields alone, or
+ *  `LegalBodyCharterAdoption`, the words of adoption first and then the same six. `issuedAt` is a
+ *  decimal string. */
+export type AdoptionTypedDataWire =
+  | {
+      domain: { name: string; version: string; chainId: number; verifyingContract: Address };
+      types: {
+        EIP712Domain: typeof EIP712_DOMAIN_FIELDS;
+        OperatingAgreementAdoption: typeof ADOPTION_FIELDS;
+      };
+      primaryType: "OperatingAgreementAdoption";
+      message: {
+        orderId: string;
+        manifestHash: Hex;
+        textId: string;
+        textVersion: string;
+        guardian: Address;
+        issuedAt: string;
+      };
+    }
+  | {
+      domain: { name: string; version: string; chainId: number; verifyingContract: Address };
+      types: {
+        EIP712Domain: typeof EIP712_DOMAIN_FIELDS;
+        LegalBodyCharterAdoption: typeof CHARTER_ADOPTION_FIELDS;
+      };
+      primaryType: "LegalBodyCharterAdoption";
+      message: {
+        statement: string;
+        orderId: string;
+        manifestHash: Hex;
+        textId: string;
+        textVersion: string;
+        guardian: Address;
+        issuedAt: string;
+      };
+    };
 
 /** `POST /legal-body-orders/:id/adoption-message`. */
 export type AdoptionMessageResult = {
@@ -1850,16 +2040,109 @@ export const POT_BLOCK_STATES = [
   "unavailable",
 ] as const satisfies readonly PotBlock["state"][];
 
-/** `GET /legal-body-orders/:id/grant`, as far as the pot reads it: the three spending kinds and
- *  the grant's last day. Null for an order whose agreement takes no grant. */
+/** `GET /legal-body-orders/:id/grant`: the grant as it stands, as a door shows it (`GrantView`; null
+ *  for an order whose agreement takes no grant), its `choices` read as far as the pot reads them
+ *  (its three spending kinds and its last day), when the Guardian revoked it or null, and whether
+ *  its last day (UTC) is over at the server's clock, false where `grant` is null. A revoked grant
+ *  past its last day answers both. The done page shows the grant through `grantOnRecord`. */
 export type OrderGrantView = {
-  grant: {
-    choices: {
-      acts: { buy: GrantSpend; pay: GrantSpend; engageContractor: GrantSpend };
-      endsOn: string | null;
-    };
-  } | null;
+  grant:
+    | (Omit<GrantView, "choices"> & {
+        choices: {
+          acts: { buy: GrantSpend; pay: GrantSpend; engageContractor: GrantSpend };
+          endsOn: string | null;
+        };
+      })
+    | null;
+  revokedAt: number | null;
+  ended: boolean;
 };
+export const ORDER_GRANT_VIEW_KEYS = [
+  "grant",
+  "revokedAt",
+  "ended",
+] as const satisfies readonly (keyof OrderGrantView)[];
+/** Fails `tsc` when the server's grant view has a key the order's grant leaves out. */
+export type OrderGrantIsTheWholeGrantView = Exhaustive<
+  Exclude<keyof GrantView, keyof NonNullable<OrderGrantView["grant"]>>
+>;
+
+/**
+ * Where a notice to the Guardian's recorded email address stands, as its link's read door answers
+ * (`POST /legal-body-notices/read`). A notice sent before a grant is signed (kind `signature`):
+ * `waiting` (a draft, not adopted), `adopted` (a draft, adopted, not created), `creating` (the
+ * creation is on its way), `created` (the legal body exists), `cancelled` (by this link), `closed`
+ * (the order was dropped another way: nothing is in force). A change notice: its kind.
+ */
+export type GrantNoticeState =
+  | "waiting"
+  | "adopted"
+  | "creating"
+  | "created"
+  | "cancelled"
+  | "closed"
+  | "narrowed"
+  | "revoked";
+export const GRANT_NOTICE_STATES = [
+  "waiting",
+  "adopted",
+  "creating",
+  "created",
+  "cancelled",
+  "closed",
+  "narrowed",
+  "revoked",
+] as const satisfies readonly GrantNoticeState[];
+
+/** The grant a notice's page shows, as its Schedule A states it. `revokedAt`: when the Guardian's
+ *  signed revocation of this grant was written, unix seconds; null while it is not revoked. */
+export type GrantNoticeGrant = {
+  number: number;
+  version: number;
+  digest: Hex;
+  scheduleA: string;
+  revokedAt: number | null;
+};
+export const GRANT_NOTICE_GRANT_KEYS = [
+  "number",
+  "version",
+  "digest",
+  "scheduleA",
+  "revokedAt",
+] as const satisfies readonly (keyof GrantNoticeGrant)[];
+
+/** `POST /legal-body-notices/read` with `{ token }`. Times are unix seconds. `grant` is the grant as
+ *  asked for (in every state, for a notice of kind `signature`), the version a narrowing made, or
+ *  the version revoked; `changedAt` and `grant.revokedAt` say whether the Guardian changed it since. */
+export type GrantNoticeView = {
+  kind: "signature" | "narrowed" | "revoked";
+  state: GrantNoticeState;
+  company: string;
+  grant: GrantNoticeGrant;
+  askedAt: number;
+  changedAt: number | null;
+  can: { cancel: boolean; report: boolean };
+  cancelledAt: number | null;
+  reportedAt: number | null;
+  expiresAt: number;
+};
+export const GRANT_NOTICE_VIEW_KEYS = [
+  "kind",
+  "state",
+  "company",
+  "grant",
+  "askedAt",
+  "changedAt",
+  "can",
+  "cancelledAt",
+  "reportedAt",
+  "expiresAt",
+] as const satisfies readonly (keyof GrantNoticeView)[];
+
+/** `POST /legal-body-notices/cancel`: the first cancel's answer, every time. */
+export type GrantRequestCancelled = { state: "cancelled"; cancelledAt: number };
+/** `POST /legal-body-notices/report`: the first report's answer, every time. */
+export type GrantNoticeReported = { reportedAt: number };
 
 /** The public routes' flat refusal: `error` is a STRING here, not the house error envelope. */
 export type PublicRefusal = {
@@ -1900,6 +2183,112 @@ export const TRANSPARENCY_LEGAL_BODY_KEYS = [
   "links",
 ] as const satisfies readonly (keyof TransparencyLegalBody)[];
 
+/** `GET /legal-body-orders/grant-form`, where the agreement takes a grant. Read as untrusted JSON
+ *  by `readGrantForm`; this type is for the key list the backend's test compares. */
+export type GrantFormTaken = {
+  takesGrant: true;
+  text: { id: string; version: string; status: "draft" | "approved" };
+  schema: string;
+  amountMax: number;
+  heavyActModes: Record<string, readonly string[]>;
+  notice: string | null;
+  /** The names of the lines, settings and counterparties. A server that serves none leaves the
+   *  key out, and the form names each by its path or its value. */
+  words?: GrantFormWords | null;
+};
+export const GRANT_FORM_KEYS = [
+  "takesGrant",
+  "text",
+  "schema",
+  "amountMax",
+  "heavyActModes",
+  "notice",
+  "words",
+] as const satisfies readonly (keyof GrantFormTaken)[];
+
+/** A grant as a door shows it: the preview's and the order's. `scheduleA` is shown word for word. */
+export type GrantView = {
+  number: number;
+  version: number;
+  digest: Hex;
+  wording: string;
+  choices: unknown;
+  scheduleA: string;
+};
+export const GRANT_VIEW_KEYS = [
+  "number",
+  "version",
+  "digest",
+  "wording",
+  "choices",
+  "scheduleA",
+] as const satisfies readonly (keyof GrantView)[];
+
+/** `GET /legal-body-orders/:id/grant-safety`. Times are unix seconds. */
+export type GrantSafetyView = {
+  needed: boolean;
+  presence: {
+    required: boolean;
+    enrolled: boolean;
+    status: string;
+    passedAt: number | null;
+    validUntil: number | null;
+  };
+  notice: {
+    required: boolean;
+    address: "recorded" | "missing";
+    status: "none" | "queued" | "sent" | "failed" | "skipped";
+    sentAt: number | null;
+    delivery: string | null;
+  };
+  ready: boolean;
+};
+export const GRANT_SAFETY_VIEW_KEYS = [
+  "needed",
+  "presence",
+  "notice",
+  "ready",
+] as const satisfies readonly (keyof GrantSafetyView)[];
+export const GRANT_SAFETY_NOTICE_KEYS = [
+  "required",
+  "address",
+  "status",
+  "sentAt",
+  "delivery",
+] as const satisfies readonly (keyof GrantSafetyView["notice"])[];
+export const GRANT_SAFETY_NOTICE_STATUSES = [
+  "none",
+  "queued",
+  "sent",
+  "failed",
+  "skipped",
+] as const satisfies readonly GrantSafetyView["notice"]["status"][];
+
+/** `GET /guardian-email?orderId=<id>`. */
+export type GuardianEmailView = {
+  email: string | null;
+  recordedAt: number | null;
+  alsoNotifiedUntil: number | null;
+  proposed: string | null;
+};
+export const GUARDIAN_EMAIL_VIEW_KEYS = [
+  "email",
+  "recordedAt",
+  "alsoNotifiedUntil",
+  "proposed",
+] as const satisfies readonly (keyof GuardianEmailView)[];
+/** `PUT /guardian-email`. */
+export type RecordedGuardianEmail = {
+  email: string;
+  recordedAt: number;
+  alsoNotifiedUntil: number | null;
+};
+export const RECORDED_GUARDIAN_EMAIL_KEYS = [
+  "email",
+  "recordedAt",
+  "alsoNotifiedUntil",
+] as const satisfies readonly (keyof RecordedGuardianEmail)[];
+
 /** Fails `tsc` when a view has a key its runtime list leaves out (`satisfies` checks the other way). */
 type Exhaustive<Missing extends never> = Missing;
 export type LegalBodyKeyListsAreExhaustive = [
@@ -1914,6 +2303,17 @@ export type LegalBodyKeyListsAreExhaustive = [
   Exhaustive<Exclude<keyof IdentitySessionOpen, (typeof IDENTITY_SESSION_VIEW_KEYS)[number]>>,
   Exhaustive<Exclude<keyof PotBirthNote, (typeof POT_BIRTH_NOTE_KEYS)[number]>>,
   Exhaustive<Exclude<keyof OrderPotView, (typeof ORDER_POT_VIEW_KEYS)[number]>>,
+  Exhaustive<Exclude<keyof OrderGrantView, (typeof ORDER_GRANT_VIEW_KEYS)[number]>>,
   Exhaustive<Exclude<keyof PotBirth, (typeof POT_BIRTH_KEYS)[number]>>,
   Exhaustive<Exclude<PotBlock["state"], (typeof POT_BLOCK_STATES)[number]>>,
+  Exhaustive<Exclude<keyof GrantNoticeView, (typeof GRANT_NOTICE_VIEW_KEYS)[number]>>,
+  Exhaustive<Exclude<keyof GrantNoticeGrant, (typeof GRANT_NOTICE_GRANT_KEYS)[number]>>,
+  Exhaustive<Exclude<GrantNoticeState, (typeof GRANT_NOTICE_STATES)[number]>>,
+  Exhaustive<Exclude<keyof GrantFormTaken, (typeof GRANT_FORM_KEYS)[number]>>,
+  Exhaustive<Exclude<keyof GrantView, (typeof GRANT_VIEW_KEYS)[number]>>,
+  Exhaustive<Exclude<keyof GrantSafetyView, (typeof GRANT_SAFETY_VIEW_KEYS)[number]>>,
+  Exhaustive<Exclude<keyof GrantSafetyView["notice"], (typeof GRANT_SAFETY_NOTICE_KEYS)[number]>>,
+  Exhaustive<Exclude<GrantSafetyView["notice"]["status"], (typeof GRANT_SAFETY_NOTICE_STATUSES)[number]>>,
+  Exhaustive<Exclude<keyof GuardianEmailView, (typeof GUARDIAN_EMAIL_VIEW_KEYS)[number]>>,
+  Exhaustive<Exclude<keyof RecordedGuardianEmail, (typeof RECORDED_GUARDIAN_EMAIL_KEYS)[number]>>,
 ];

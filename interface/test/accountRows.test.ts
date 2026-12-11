@@ -3,8 +3,10 @@
  *
  * One row per legal body the account can still do something with or open: a live order (in
  * progress, or needing attention when its pointer was cleared), a linked body, another finished
- * body (needing attention), and a company the flow can continue from that has no live and no
- * linked order (needing attention when its filing or its check failed). Each row links into the legal-body flow by its order or its company. Rows that
+ * body (needing attention), a replaced or superseded body for which a pot was ever noted (needing
+ * attention, with one line under its title: its pot's exit card is on its page), and a company the
+ * flow can continue from that has no live and no linked order (needing attention when its filing
+ * or its check failed). Each row links into the legal-body flow by its order or its company. Rows that
  * are not linked come first, then the newest; the public standing is read for the first five
  * linked rows only, because the public read is rate limited. A live order of another deployment
  * (another chain or factory) needs attention and is opened, never continued: the flow opens it as
@@ -197,6 +199,8 @@ describe("the exact values", () => {
       treasuryNone: "No agent with a treasury yet.",
       treasuryUnreadable: "Your agents with a treasury could not be read.",
       walletOwed: "Agent's wallet not set",
+      formerWithPot:
+        "An earlier legal body of this agent, for which a pot was noted. Its page shows what can still be done with the pot.",
     });
   });
 });
@@ -212,6 +216,7 @@ describe("accountLegalBodyRows: which orders and companies make a row", () => {
         state: "in_progress",
         action: "continue",
         standing: false,
+        note: null,
       },
     ]);
   });
@@ -226,6 +231,7 @@ describe("accountLegalBodyRows: which orders and companies make a row", () => {
         state: "linked",
         action: "open",
         standing: true,
+        note: null,
       },
     ]);
   });
@@ -239,7 +245,7 @@ describe("accountLegalBodyRows: which orders and companies make a row", () => {
     ]);
   });
 
-  test("lapsed, superseded, revoked drafts and replaced bodies have no row", () => {
+  test("lapsed, superseded, revoked drafts and replaced bodies with no pot noted have no row", () => {
     const orders = [
       order("ord_l", "co_a", { state: "lapsed", lapseReason: "deadline_passed" }),
       order("ord_s", "co_a", { state: "superseded", supersededBy: "ord_x" }),
@@ -300,6 +306,7 @@ describe("accountLegalBodyRows: which orders and companies make a row", () => {
         state: "in_progress",
         action: "continue",
         standing: false,
+        note: null,
       },
     ]);
   });
@@ -441,6 +448,104 @@ describe("accountLegalBodyRows: an order of another deployment", () => {
       state: "in_progress",
       action: "continue",
     });
+  });
+});
+
+describe("accountLegalBodyRows: a replaced or superseded body with a pot", () => {
+  /** A body linked for agent 42, then broken by another body linked for the same agent. */
+  const replaced = (id: string, over: Partial<LegalBodyOrderView> = {}): LegalBodyOrderView => ({
+    ...linked(id, "co_a", "42", 3),
+    state: "broken",
+    brokenReason: "replaced",
+    replacedBy: "ord_new",
+    ...over,
+  });
+  /** A body set aside for a newer order, after a break of `brokenReason` (none: it never broke). */
+  const superseded = (id: string, over: Partial<LegalBodyOrderView> = {}): LegalBodyOrderView => ({
+    ...linked(id, "co_a", "42", 3),
+    state: "superseded",
+    supersededBy: "ord_new",
+    ...over,
+  });
+  const keys = (orders: LegalBodyOrderView[]) => rows([company("co_a")], orders).map((r) => r.key);
+  const rowOf = (orders: LegalBodyOrderView[], id: string) =>
+    rows([company("co_a")], orders).find((r) => r.key === `order:${id}`);
+
+  test("a replaced body with a noted pot needs attention and opens its page, with its note", () => {
+    expect(rows([company("co_a")], [replaced("ord_old", { potNoted: true })])).toEqual<AccountRow[]>([
+      // The company has no live and no linked order: its own row, as without the pot, and newer.
+      expect.objectContaining({ key: "company:co_a", note: null }),
+      {
+        key: "order:ord_old",
+        href: "/legal-body?order=ord_old",
+        title: "Example Test Holdings LLC",
+        agentId: "42",
+        state: "attention",
+        action: "open",
+        standing: false,
+        note: "former_with_pot",
+      },
+    ]);
+  });
+
+  test("a replaced body without a pot has no row, as today", () => {
+    expect(keys([replaced("ord_old", { potNoted: false })])).toEqual(["company:co_a"]);
+    // A backend that does not say: no pot.
+    expect(keys([replaced("ord_old")])).toEqual(["company:co_a"]);
+  });
+
+  test("a superseded body: a row with its note when a pot was noted, none otherwise", () => {
+    for (const brokenReason of [null, "winding_down", "replaced"] as const) {
+      expect(rowOf([superseded("ord_old", { brokenReason, potNoted: true })], "ord_old")).toEqual({
+        key: "order:ord_old",
+        href: "/legal-body?order=ord_old",
+        title: "Example Test Holdings LLC",
+        agentId: "42",
+        state: "attention",
+        action: "open",
+        standing: false,
+        note: "former_with_pot",
+      });
+      expect(keys([superseded("ord_old", { brokenReason, potNoted: false })])).toEqual(["company:co_a"]);
+      expect(keys([superseded("ord_old", { brokenReason })])).toEqual(["company:co_a"]);
+    }
+  });
+
+  test("it sorts with the rows that need attention, newest first, before the linked rows", () => {
+    const r = rows(
+      [company("co_a"), company("co_b")],
+      [
+        linked("ord_link", "co_a", "43", 0.5),
+        replaced("ord_old", { potNoted: true, createdAt: iso(NOW - 3 * HOUR) }),
+        order("ord_draft", "co_b", { createdAt: iso(NOW - 2 * HOUR) }),
+        superseded("ord_older", { potNoted: true, createdAt: iso(NOW - 5 * HOUR) }),
+      ],
+    );
+    expect(r.map((x) => [x.key, x.state, x.note])).toEqual([
+      ["order:ord_draft", "in_progress", null],
+      ["order:ord_old", "attention", "former_with_pot"],
+      ["order:ord_older", "attention", "former_with_pot"],
+      ["order:ord_link", "linked", null],
+    ]);
+    // Never a standing read: it is not linked.
+    expect(r.filter((x) => x.standing).map((x) => x.key)).toEqual(["order:ord_link"]);
+  });
+
+  test("a linked order's row is unchanged whatever potNoted says, and so is every other row", () => {
+    const plain = rows([company("co_a")], [linked("ord_1", "co_a", "897126")]);
+    for (const potNoted of [true, false])
+      expect(rows([company("co_a")], [{ ...linked("ord_1", "co_a", "897126"), potNoted }])).toEqual(plain);
+    expect(plain[0].note).toBeNull();
+    // A finished body, a cleared pointer, a lapse and a revoked draft keep what they had.
+    const others = [
+      { ...linked("ord_f", "co_a", "7"), state: "broken" as const, brokenReason: "dissolved" as const },
+      { ...linked("ord_c", "co_a", "8"), state: "broken" as const, brokenReason: "not_linked" as const },
+      order("ord_l", "co_a", { state: "lapsed", lapseReason: "deadline_passed" }),
+      order("ord_r", "co_a", { revoked: true }),
+    ];
+    expect(rows([company("co_a")], others.map((o) => ({ ...o, potNoted: true })))).toEqual(
+      rows([company("co_a")], others),
+    );
   });
 });
 
@@ -740,6 +845,39 @@ describe("LegalBodiesSection, as the server renders it", () => {
       guardians: NO_GUARDIANS,
     });
     expect(html).not.toMatch(SANDBOX_PILL);
+  });
+
+  test("a replaced or superseded body with a pot: its one line under its title, inside its link; no other row has it", () => {
+    const former = {
+      ...linked("ord_old", "co_a", "42", 3),
+      state: "broken" as const,
+      brokenReason: "replaced" as const,
+      potNoted: true,
+    };
+    const html = render({
+      kind: "rows",
+      rows: rows([company("co_a"), company("co_b")], [former, linked("ord_new", "co_b", "43")]),
+      guardians: NO_GUARDIANS,
+    });
+    const line = html.indexOf(A.formerWithPot);
+    expect(html.split(A.formerWithPot).length - 1).toBe(1);
+    // After the title, before the agent and the state word, inside the row's own link.
+    const link = html.lastIndexOf('href="/legal-body?order=ord_old"', line);
+    expect(link).toBeGreaterThan(-1);
+    expect(html.indexOf("Example Test Holdings LLC", link)).toBeLessThan(line);
+    expect(html.indexOf("agent #42", link)).toBeGreaterThan(line);
+    expect(html.indexOf(A.states.attention, link)).toBeGreaterThan(line);
+    expect(html.indexOf("</a>", link)).toBeGreaterThan(line);
+    // A former body is not linked: no public read for it.
+    expect(byAgent.calls.map((c) => c.agentId)).toEqual(["43"]);
+    // Without the pot, neither the row nor the line.
+    const none = render({
+      kind: "rows",
+      rows: rows([company("co_a")], [{ ...former, potNoted: false }]),
+      guardians: NO_GUARDIANS,
+    });
+    expect(none).not.toContain(A.formerWithPot);
+    expect(none).not.toContain('href="/legal-body?order=ord_old"');
   });
 
   test("a linked row past the five reads asks for nothing", () => {

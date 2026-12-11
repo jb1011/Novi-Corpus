@@ -72,6 +72,7 @@ import {
 } from "../helpers/customerCompanyFixtures";
 import { CHAIN_ID, fakeChain, paymentCfg } from "../helpers/formationPayment";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
+import { clearScreening } from "../helpers/screeningFixtures";
 
 /** The guardian: anvil's published account #2, a test key, never a real wallet. */
 const guardian = ANVIL_ACCOUNT_2;
@@ -236,7 +237,16 @@ function deploy(charging: boolean) {
       requests,
       companies,
       pin,
-      companyDeps: { companies, parties, requests, pin, ...formationLimits, payment },
+      companyDeps: {
+        companies,
+        parties,
+        requests,
+        pin,
+        ...formationLimits,
+        payment,
+        // Production's door checks, always clear: the settle of a legal-body company reads them.
+        ...(charging ? { screening: clearScreening(db) } : {}),
+      },
       payment,
       feeUsdc: payment.feeUsdc,
       // Only a deployment that charges has a settle path at all.

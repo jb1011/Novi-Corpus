@@ -22,8 +22,10 @@ import {
   type NewIdentityEvent,
   SqliteIdentityRepository,
 } from "../../src/persistence/identityRepository";
+import { SqliteScheduledJobRunRepository } from "../../src/persistence/scheduledJobRunRepository";
 import { buildScheduledJobs } from "../../src/scheduler/jobs";
 import { ANVIL_ACCOUNT_2 } from "../helpers/customerCompanyFixtures";
+import { SCREENING_PRODUCTION_ENV } from "../helpers/prodEnv";
 
 const DAY = 86_400_000;
 const PII_KEY = Buffer.alloc(32, 7).toString("base64");
@@ -196,6 +198,8 @@ describe("buildScheduledJobs", () => {
     expect(buildScheduledJobs(db, loadConfig()).map((j) => [j.name, j.everyMs])).toEqual([
       ["identity_sweep", DAY],
     ]);
+    // Loud: its daily line, zero counts included, is the trace that the sweep ran.
+    expect(buildScheduledJobs(db, loadConfig())[0]?.quiet).not.toBe(true);
     Reflect.deleteProperty(process.env, "FORMATION_PII_KEY");
     // The testnet box: no PII key, so no job, and the API starts no scheduler.
     expect(buildScheduledJobs(db, loadConfig())).toEqual([]);
@@ -232,11 +236,80 @@ describe("scheduler:list", () => {
           name: "identity_sweep",
           everyMs: DAY,
           schedule: "first run 30 s after boot, then every 24 h",
+          // The job never ran on this deployment.
+          lastRunAt: null,
+          lastOk: null,
+          consecutiveFailures: null,
         },
       ],
-      history: "the run history is in the ops log: job_ran, job_failed",
+      history: "the run history is in the ops log: job_ran, job_failed, job_skipped",
     });
     expect(ops).toEqual([]);
+  });
+
+  test("prints each job's last run as the API's scheduler wrote it to scheduled_job_runs, and only for a registered job", async () => {
+    const runs = new SqliteScheduledJobRunRepository(db);
+    const at = Date.UTC(2026, 10, 10, 12);
+    runs.record({
+      name: "identity_sweep",
+      lastRunAt: at,
+      lastOk: false,
+      consecutiveFailures: 3,
+      updatedAt: at + 1_200,
+    });
+    // A job this deployment no longer registers.
+    runs.record({
+      name: "retired_job",
+      lastRunAt: at,
+      lastOk: true,
+      consecutiveFailures: 0,
+      updatedAt: at,
+    });
+
+    const { output, ops } = await run<{ jobs: Record<string, unknown>[] }>(["scheduler:list"]);
+
+    expect(output.jobs).toEqual([
+      {
+        name: "identity_sweep",
+        everyMs: DAY,
+        schedule: "first run 30 s after boot, then every 24 h",
+        lastRunAt: at,
+        lastOk: false,
+        consecutiveFailures: 3,
+      },
+    ]);
+    expect(ops).toEqual([]);
+  });
+
+  test("on a database the new API has not yet migrated (no scheduled_job_runs), the jobs are listed with no last run", async () => {
+    db.exec("DROP TABLE scheduled_job_runs");
+    const { output, ops } = await run<{ jobs: Record<string, unknown>[] }>(["scheduler:list"]);
+    expect(output.jobs).toEqual([
+      {
+        name: "identity_sweep",
+        everyMs: DAY,
+        schedule: "first run 30 s after boot, then every 24 h",
+        lastRunAt: null,
+        lastOk: null,
+        consecutiveFailures: null,
+      },
+    ]);
+    expect(ops).toEqual([]);
+  });
+
+  test("with the email system configured, a database without its tables yet still lists email_deliver, with no last run", async () => {
+    process.env.PUBLIC_APP_URL = "https://www.example.com";
+    process.env.EMAIL_FROM = "Novi Corpus <hello@example.com>";
+    process.env.EMAIL_POSTAL_ADDRESS = "1 Example Street, Suite 100, Dover, DE 19901, USA";
+    db.exec(
+      "DROP TABLE scheduled_job_runs; DROP TABLE email_outbox; DROP TABLE email_delivery_orphans",
+    );
+    const { output } = await run<{ jobs: Record<string, unknown>[] }>(["scheduler:list"]);
+    expect(output.jobs.map((j) => [j.name, j.lastRunAt])).toEqual([
+      ["identity_sweep", null],
+      ["email_deliver", null],
+      ["filing_email_reconcile", null],
+    ]);
   });
 
   test("with the Stripe block it names identity_sessions_sync too, as a job of the API process only", async () => {
@@ -248,15 +321,21 @@ describe("scheduler:list", () => {
           name: "identity_sweep",
           everyMs: DAY,
           schedule: "first run 30 s after boot, then every 24 h",
+          lastRunAt: null,
+          lastOk: null,
+          consecutiveFailures: null,
         },
         {
           name: "identity_sessions_sync",
           everyMs: 600_000,
           schedule: "first run 30 s after boot, then every 10 min",
+          lastRunAt: null,
+          lastOk: null,
+          consecutiveFailures: null,
           note: "runs in the API process only, registered there because the Stripe Identity block is configured: it reads the open check sessions back from the provider with the API's provider client and screener, so scheduler:run cannot run it",
         },
       ],
-      history: "the run history is in the ops log: job_ran, job_failed",
+      history: "the run history is in the ops log: job_ran, job_failed, job_skipped",
     });
     expect(ops).toEqual([]);
 
@@ -273,7 +352,7 @@ describe("scheduler:list", () => {
     const { output } = await run(["scheduler:list"]);
     expect(output).toEqual({
       jobs: [],
-      history: "the run history is in the ops log: job_ran, job_failed",
+      history: "the run history is in the ops log: job_ran, job_failed, job_skipped",
       next: "no job is registered on this deployment: the API starts no scheduler",
     });
   });
@@ -316,6 +395,8 @@ describe("scheduler:run", () => {
       actor: "system",
       reasonCode: "superseded",
     });
+    // A manual run is in the ops log only: scheduled_job_runs is the API process's last run.
+    expect(new SqliteScheduledJobRunRepository(db).list()).toEqual([]);
   });
 
   test("without --yes it prints what would run and runs nothing", async () => {
@@ -361,6 +442,48 @@ describe("scheduler:run", () => {
     expect(await refusal(["scheduler:run", "identity_sessions_sync", "--yes"])).toBe(
       "refusing: no scheduled job named identity_sessions_sync",
     );
+  });
+
+  test("screening_recheck is listed as a job of the API process, and scheduler:run refuses it", async () => {
+    // A legal mainnet configuration with the legal-body feature: its API runs the re-check. The
+    // keys are placeholders, the private key anvil's published account #0.
+    Object.assign(process.env, {
+      ...SCREENING_PRODUCTION_ENV,
+      ARC_NETWORK: "mainnet",
+      ARC_CHAIN_ID: "8004",
+      FUNNEL_SALT: "0f".repeat(32),
+      DOOLA_API_KEY: "dk_live_key",
+      DOOLA_WEBHOOK_SECRET: "whsec_live",
+      DOOLA_ENVIRONMENT: "production",
+      WORLD_APP_ID: "app_1",
+      WORLD_RP_ID: "app.example",
+      WORLD_RP_SIGNING_KEY: "0xsigning",
+      WORLD_REQUIRE_GUARDIAN: "true",
+      WORLD_MAX_COMPANIES_PER_HUMAN: "3",
+      CONTROLLER_ADDRESS: "0x1111111111111111111111111111111111111111",
+      CONTROLLER_DEPLOY_TX: `0x${"ab".repeat(32)}`,
+      CONTROLLER_DEPLOY_BLOCK: "10",
+      FACTORY_ADDRESS: "0x2222222222222222222222222222222222222222",
+      LEGAL_BODY_FACTORY_ADDRESS: "0x3333333333333333333333333333333333333333",
+      NOVI_ATTESTATION_KEY: "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80",
+    });
+    const note = "runs in the API process only: it reads each agent's wallet from the registry";
+
+    const { output, ops } = await run<{ jobs: Record<string, unknown>[] }>(["scheduler:list"]);
+    expect(output.jobs).toContainEqual({
+      name: "screening_recheck",
+      everyMs: 3_600_000,
+      schedule: "first run 30 s after boot, then every 1 h",
+      lastRunAt: null,
+      lastOk: null,
+      consecutiveFailures: null,
+      note,
+    });
+    expect(ops).toEqual([]);
+    for (const yes of [["--yes"], []])
+      expect(await refusal(["scheduler:run", "screening_recheck", ...yes])).toBe(
+        `refusing: screening_recheck ${note}; its runs are in the ops log (job_ran, job_failed)`,
+      );
   });
 
   test("a failing run writes job_failed, with the message only, and the command fails", async () => {

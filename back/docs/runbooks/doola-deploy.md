@@ -301,10 +301,15 @@ names the key it was written with, so the previous key is *selected* for the row
    one. In practice the window is short: an SSN's whole life is from the create-company request to
    the moment doola returns a company id, and any that outlive 7 days without a filing are erased
    by the sweeper;
-4. once `SELECT COUNT(*) FROM formation_parties WHERE ssn_key_id = '<old id>'` is zero, and the
+4. once `SELECT COUNT(*) FROM formation_parties WHERE ssn_key_id = '<old id>'` is zero, the
    identity records sealed under the old key no longer need it (`guardian-identity.md`, section 6),
-   drop `FORMATION_PII_KEY_PREVIOUS` and restart again. Two distinct key ids in the ops trail is how
-   you can see the rotation actually happening.
+   and `SELECT COUNT(*) FROM screening_names WHERE key_id = '<old id>'` is zero (the company names
+   of possible matches sealed under the old key: each is erased when its hit is cleared, and at
+   most 30 days later when nobody decided it; the name of a confirmed match is kept, so while one
+   is sealed under the old key this count stays above zero: keep the previous key, and do not
+   rotate again, since no command seals a kept name under a new key (`screening.md`, section 7)),
+   drop `FORMATION_PII_KEY_PREVIOUS` and restart again. Two distinct key ids in the ops trail is
+   how you can see the rotation actually happening.
 
 ### If the key is LOST
 
@@ -470,12 +475,13 @@ it does today, no `formation_payments` row is ever written, `hasLivePayment` kee
 false, and the wizard says formation is included during the beta. Nothing below is live until the
 flag is deliberately set.
 
-### The four env vars
+### The payment env vars
 
 | Variable | Default | What it is |
 |---|---|---|
 | `FORMATION_PAYMENT_REQUIRED` | **false** | Whether a company must be paid for before it can be filed. Nothing derives it on — unlike `FORMATION_REQUIRED`, which turns itself on with the provider. |
 | `FORMATION_FEE_USDC` | `399` | The all-in fee in WHOLE dollars. Public: served on `/config` and rendered verbatim. The Wyoming state fee ($100, outside doola's pack) is a BREAKDOWN LINE in copy, never added at checkout. |
+| `BYO_ATTESTATION_FEE_USDC` | none | What a declared company costs, in whole USDC. Required when payment is required and the legal-body feature is on. Public: served on `/config` as `legalBodies.declaredCompanyFeeUsdc`, whether or not payment is required. |
 | `FORMATION_REVENUE_ADDRESS` | — | The Ledger account. Required when payment is required. |
 | `FORMATION_SETTLE_SUBMITTER_KEY` | — | The DEDICATED EOA that submits guardians' authorizations. Required when payment is required. Its own nonce space, its own USDC gas float, no authority anywhere. |
 | `FORMATION_QUOTE_TTL_MS` | `1800000` | How long a QUOTE stands (30 min) — the countdown a guardian is shown, and the deadline the settle door enforces. |
@@ -549,7 +555,10 @@ Run in this order. Steps 1–3 are refused at boot if they are wrong, which is t
    set each to the new figure plus ~20%. Both live runs (2026-09-09 through the platform key,
    2026-09-10 through the dedicated submitter) agree to within twenty gas — transcripts and what
    they establish: `docs/runbooks/formation-settle-probe-2026-09.md`.
-5. `FORMATION_PAYMENT_REQUIRED=true`, restart, and confirm the boot line:
+5. `FORMATION_PAYMENT_REQUIRED=true`, restart, and confirm the boot line. With the legal-body
+   feature on (`LEGAL_BODY_FACTORY_ADDRESS`), the box first needs the email system on the
+   provider's sender (`EMAIL_PROVIDER=resend` and its block, email.md section 1), or it refuses to
+   boot: the Guardian of a formed company hears of the filing only by email. The boot line:
    `⚠ FORMATION PAYMENTS ENABLED: $399 USDC to 0x… (USDC domain "USDC" v2, pinned on-chain)`,
    and the line after it naming the settle submitter and its gas balance.
    The domain is READ from the token and checked against its own `DOMAIN_SEPARATOR()` at boot — a

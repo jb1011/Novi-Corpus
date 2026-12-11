@@ -250,6 +250,12 @@ export class FakeStatementChain implements StatementChainPort {
   readonly bodyCodeReads: { body: Address; blockNumber: bigint }[] = [];
   /** Runs before each read of a body's code: it may throw to fail the read. */
   beforeBodyCodeRead: (body: Address) => void = () => {};
+  /** Lower-case body address → the check its own code fails; absent: it passes. */
+  readonly codeFaults = new Map<string, "runtime" | "implementation">();
+  /** Every list-wise check of bodies' code, in order. */
+  readonly bodyCodeFaultReads: { bodies: Address[]; blockNumber: bigint }[] = [];
+  /** Runs before each list-wise check: it may throw to fail the read. */
+  beforeBodyCodeFaultsRead: (bodies: readonly Address[]) => void = () => {};
 
   async readStatementSnapshot(requests: readonly SnapshotRequest[]): Promise<StatementSnapshot> {
     this.snapshots.push(requests.map((r) => ({ agentId: r.agentId, bodies: [...r.bodies] })));
@@ -280,6 +286,15 @@ export class FakeStatementChain implements StatementChainPort {
     this.bodyCodeReads.push({ body, blockNumber });
     this.beforeBodyCodeRead(body);
     return this.bodyCodes.get(body.toLowerCase()) ?? { kind: "fixed" };
+  }
+
+  async bodyCodeFaults(
+    bodies: readonly Address[],
+    blockNumber: bigint,
+  ): Promise<readonly ("runtime" | "implementation" | undefined)[]> {
+    this.bodyCodeFaultReads.push({ bodies: [...bodies], blockNumber });
+    this.beforeBodyCodeFaultsRead(bodies);
+    return bodies.map((body) => this.codeFaults.get(body.toLowerCase()));
   }
 
   /** The row's body is on chain: created by the row's identity owner, for the row's agent, Active,
@@ -348,6 +363,7 @@ export function statementDeps(
     links: {
       transparency: "https://www.example.test/transparency",
       statementBase: "https://api.example.test/legal-bodies/by-agent/",
+      actForm: "https://api.example.test/legal-bodies/act-form/1",
     },
     now: () => CLOCK_MS,
     ...over,

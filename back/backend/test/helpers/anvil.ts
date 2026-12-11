@@ -16,8 +16,10 @@ export interface AnvilHandle {
  * ever replying made the probe wait for ever. A completed TCP handshake is the whole answer —
  * anvil cannot bind a port somebody else is holding, whatever that somebody chooses to say.
  *
- * Bounded twice over: the socket's own timeout and a hard timer, so a half-open connection cannot
- * park this. Anything other than a completed connection counts as free.
+ * A refused connection is the only answer that means free. A handshake means taken.
+ * A timeout also means taken. Under load a busy anvil can miss a short connect, and
+ * treating that miss as free spawned a second anvil that died at once while the first
+ * one answered the readiness poll.
  */
 function portAccepts(port: number, timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {
@@ -30,10 +32,9 @@ function portAccepts(port: number, timeoutMs: number): Promise<boolean> {
       socket.destroy();
       resolve(taken);
     };
-    const timer = setTimeout(() => done(false), timeoutMs);
-    socket.setTimeout(timeoutMs, () => done(false));
+    const timer = setTimeout(() => done(true), timeoutMs);
     socket.once("connect", () => done(true));
-    socket.once("error", () => done(false));
+    socket.once("error", (err: NodeJS.ErrnoException) => done(err.code !== "ECONNREFUSED"));
   });
 }
 
@@ -89,9 +90,22 @@ export async function startAnvil(
   port = 8545,
   opts: { forkUrl?: string } = {},
 ): Promise<AnvilHandle> {
-  await requireFreePort(port);
   const args = ["--port", String(port), "--silent"];
   if (opts.forkUrl !== undefined) args.push("--fork-url", opts.forkUrl);
+  let lastError: Error | undefined;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await requireFreePort(port);
+    try {
+      return await spawnAnvil(port, args);
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+      if (!lastError.message.includes("exited immediately") || attempt === 2) throw lastError;
+    }
+  }
+  throw lastError ?? new Error(`startAnvil: failed to spawn anvil on 127.0.0.1:${port}`);
+}
+
+function spawnAnvil(port: number, args: string[]): Promise<AnvilHandle> {
   return new Promise((resolvePromise, reject) => {
     const proc: ChildProcess = spawn("anvil", args, {
       stdio: ["ignore", "pipe", "pipe"],

@@ -9,15 +9,17 @@
  * `checkGrantChoices` turns the guardian's choices into one canonical value, or refuses them field
  * by field, the first twenty broken rules it finds, in one pass, with no clock: every rule but the
  * end rule. `grantEndProblem` is the end rule, an end day after today. `parseGrantChoices` reads
- * both in one pass. A value is refused, never cleaned or converted, so one set of choices has one
- * spelling.
+ * both in one pass. A narrowing's end rule is its own (`narrowedEndProblem`): today or a later day.
+ * A value is refused, never cleaned or converted, so one set of choices has one spelling.
  *
  * A `Grant` is made only here: by `buildGrant`, the one checked constructor, which numbers those
  * choices, or by `grantFromCanonical`, which reads one back from its canonical form. A grant holds
  * its canonical form, its fingerprint and its Schedule A, the Charter's Schedule A written in fixed
  * sentences; nothing else in the code produces a fingerprint or a Schedule A. Its Schedule A is the
  * wording of the Charter version `SCHEDULE_A_WORDING` names, and a later Charter version with other
- * words adds a second wording beside this one.
+ * words adds a second wording beside this one. The names its lines, settings and counterparties are
+ * written with are constants of their own, and the grant form serves those same words
+ * (`grantFormWords`).
  */
 import { type Hex, keccak256, stringToBytes } from "viem";
 import { canonicalizeJcs } from "../oa/manifest";
@@ -79,6 +81,26 @@ export const GRANT_HEAVY_ACTS = ["employ", "borrow", "guarantee", "transferPrope
 export type GrantActKind = (typeof GRANT_ACT_KINDS)[number];
 export type GrantHeavyAct = (typeof GRANT_HEAVY_ACTS)[number];
 
+/** The thirteen lines of a grant: the seven kinds of act, the four acts of the Charter's section
+ *  5.6, the counterparties and the end. In this order. The record labels each one as a limit, and
+ *  two sets of choices are compared line by line (`grantNarrowing.ts`). */
+export const GRANT_LINES = [
+  "acts.provideServices",
+  "acts.acceptEngagement",
+  "acts.issueInvoice",
+  "acts.receivePayment",
+  "acts.buy",
+  "acts.pay",
+  "acts.engageContractor",
+  "heavyActs.employ",
+  "heavyActs.borrow",
+  "heavyActs.guarantee",
+  "heavyActs.transferProperty",
+  "counterparties",
+  "endsOn",
+] as const;
+export type GrantLine = (typeof GRANT_LINES)[number];
+
 const ROOT_KEYS = ["acts", "heavyActs", "counterparties", "endsOn"] as const;
 const ACT_SETTING_KEYS = ["allowed", "perAct", "above"] as const;
 const SPEND_SETTING_KEYS = ["allowed", "perAct", "per30Days", "above"] as const;
@@ -104,6 +126,7 @@ const ABSENT_UNLESS_ALONE = "must be absent unless the mode is alone";
 const COUNTERPARTIES_PROBLEM = "must be anyone or active_legal_body";
 const DATE_PROBLEM = "must be null or a calendar date written YYYY-MM-DD";
 const AFTER_TODAY = "must be after today (UTC)";
+const TODAY_OR_LATER = "must be today (UTC) or a later day";
 const MORE_PROBLEMS = `has more problems than the ${GRANT_PROBLEMS_MAX} listed`;
 
 type Fields = Record<string, unknown>;
@@ -421,10 +444,31 @@ export function parseGrantChoices(
   return readChoices(raw, todayUtc);
 }
 
+/** The end rule of a narrowing at `todayUtc` (`YYYY-MM-DD`): the problem, or null when the choices
+ *  have no end or end today or on a later day. A narrowed grant may end today, at midnight UTC; the
+ *  order's own rule, an end after today, is not a narrowing's. Throws when `todayUtc` is not a
+ *  calendar date. */
+export function narrowedEndProblem(choices: GrantChoices, todayUtc: string): FieldProblem | null {
+  checkToday(todayUtc);
+  return choices.endsOn === null || choices.endsOn >= todayUtc
+    ? null
+    : { field: "endsOn", problem: TODAY_OR_LATER };
+}
+
 /** The first unix second of the grant's last day (00:00:00 UTC of `endsOn`), or null when it has
  *  no end. */
 export function grantLastDayStartsAt(choices: GrantChoices): number | null {
   return choices.endsOn === null ? null : Date.parse(`${choices.endsOn}T00:00:00Z`) / 1000;
+}
+
+const DAY_SECONDS = 86_400;
+
+/** Whether the grant's last day (UTC) is over at `atSec` (unix seconds): from the first second of
+ *  the next day on. Never for a grant with no end. The one spelling of "ended", for the record, the
+ *  pot, the order's grant door and the doors that change a grant. */
+export function grantEndedAt(choices: GrantChoices, atSec: number): boolean {
+  const lastDayStartsAt = grantLastDayStartsAt(choices);
+  return lastDayStartsAt !== null && atSec >= lastDayStartsAt + DAY_SECONDS;
 }
 
 /** The UTC calendar day of a time in milliseconds, `YYYY-MM-DD`. */
@@ -543,13 +587,74 @@ export function grantAllowsNothing(choices: GrantChoices): boolean {
  *  refuses choices that allow nothing. */
 export const NO_GRANT_IN_FORCE = "No grant is in force.";
 
+/** The eleven lines of a grant that are acts: the seven kinds of section 5.2 and the four acts of
+ *  section 5.6, by path (`acts.buy`). */
+export type GrantActLine = Exclude<GrantLine, "counterparties" | "endsOn">;
+
+/** The name of each line that is an act, by path, in the order of `GRANT_LINES`: the words its line
+ *  of Schedule A starts with, after its letter. Schedule A is written from these, and the grant
+ *  form names its lines by them (`grantFormWords`). */
+export const GRANT_LINE_WORDS: Readonly<Record<GrantActLine, string>> = Object.freeze({
+  "acts.provideServices": "entering agreements for services the Company provides",
+  "acts.acceptEngagement": "accepting engagements",
+  "acts.issueInvoice": "issuing invoices in the Company's name",
+  "acts.receivePayment": "receiving payment to the wallet named in Schedule B",
+  "acts.buy": "buying goods or services",
+  "acts.pay": "paying",
+  "acts.engageContractor": "engaging a contractor for work",
+  "heavyActs.employ": "employing a person",
+  "heavyActs.borrow": "borrowing",
+  "heavyActs.guarantee": "guaranteeing anyone's obligation",
+  "heavyActs.transferProperty":
+    "transferring or encumbering the Company's property, other than paying within this grant",
+});
+
 const NOT_ALLOWED = "not allowed";
 const WITH_GUARDIAN_SIGNATURE = "only with the Guardian Wallet's signature beside the agent's";
-const COUNTERPARTY_WORDS: Record<GrantChoices["counterparties"], string> = {
-  anyone: "anyone",
-  active_legal_body:
-    "only a party whose own legal body reads active in Novi Corpus's record at the time of the act",
+/** The lead of an amount left to the agent alone (`aloneUpTo`). */
+const AGENT_ALONE = "the agent alone";
+
+/** The words of each setting of an act of section 5.6, as Schedule A writes it: `alone` as the lead
+ *  of the amount that follows it. `not_allowed` and `guardian_signature` are also the words of the
+ *  setting above an amount on a line of section 5.2. */
+export const GRANT_SETTING_WORDS: Readonly<Record<GrantHeavyMode, string>> = Object.freeze({
+  not_allowed: NOT_ALLOWED,
+  guardian_signature: WITH_GUARDIAN_SIGNATURE,
+  alone: AGENT_ALONE,
+});
+
+/** The words of each choice of counterparties, as Schedule A writes it. */
+export const GRANT_COUNTERPARTY_WORDS: Readonly<Record<GrantChoices["counterparties"], string>> =
+  Object.freeze({
+    anyone: "anyone",
+    active_legal_body:
+      "only a party whose own legal body reads active in Novi Corpus's record at the time of the act",
+  });
+
+/** The names the grant form shows, in the words Schedule A is written with: one per line that is
+ *  an act, one per setting of an act of section 5.6, one per choice of counterparties. Names only:
+ *  no value. */
+export type GrantFormWords = {
+  readonly lines: Readonly<Record<GrantActLine, string>>;
+  /** One per setting of an act of section 5.6. `not_allowed` and `guardian_signature` are also the
+   *  words of the setting above an amount on a line of section 5.2. */
+  readonly settings: Readonly<Record<GrantHeavyMode, string>>;
+  readonly counterparties: Readonly<Record<GrantChoices["counterparties"], string>>;
 };
+
+const FORM_WORDS: GrantFormWords = Object.freeze({
+  lines: GRANT_LINE_WORDS,
+  settings: GRANT_SETTING_WORDS,
+  counterparties: GRANT_COUNTERPARTY_WORDS,
+});
+
+/** The names of the grant form's lines, settings and counterparties, frozen: the very words
+ *  Schedule A is written with, so the two cannot differ. They are the words of the wording
+ *  `SCHEDULE_A_WORDING` names: a second wording serves its own. */
+export function grantFormWords(): GrantFormWords {
+  return FORM_WORDS;
+}
+
 /** The closing line's first sentence, written only when the grant names an amount. */
 const IN_US_DOLLARS =
   "Amounts are in US dollars (USD); one USDC counts as one US dollar (section 5.2).";
@@ -590,7 +695,7 @@ function groupDigits(n: number): string {
 }
 
 const aloneUpTo = (perAct: number, unit: string): string =>
-  `the agent alone, up to USD ${groupDigits(perAct)} per ${unit}`;
+  `${AGENT_ALONE}, up to USD ${groupDigits(perAct)} per ${unit}`;
 const aboveWords = (above: GrantAbove): string =>
   above === "guardian_signature" ? WITH_GUARDIAN_SIGNATURE : NOT_ALLOWED;
 
@@ -641,28 +746,29 @@ const listItems = (items: string[]): string[] =>
  *  `SCHEDULE_A_WORDING` names. No trailing newline. Only `buildGrant` calls it. */
 function writeScheduleA(value: GrantValue, digest: Hex): string {
   const { acts, heavyActs, counterparties, endsOn } = value.choices;
+  const name = GRANT_LINE_WORDS;
   return [
-    `Grant ${value.number}, version ${value.version}. Digest ${digest}. In force from the time stated in section 5.3(a) until ${endWords(endsOn)}. Counterparties: ${COUNTERPARTY_WORDS[counterparties]}.`,
+    `Grant ${value.number}, version ${value.version}. Digest ${digest}. In force from the time stated in section 5.3(a) until ${endWords(endsOn)}. Counterparties: ${GRANT_COUNTERPARTY_WORDS[counterparties]}.`,
     "",
     "Acts of section 5.2:",
     "",
     ...listItems([
-      `- (a) entering agreements for services the Company provides: ${actWords(acts.provideServices, "agreement")}`,
-      `- (b) accepting engagements: ${actWords(acts.acceptEngagement, "engagement")}`,
-      `- (c) issuing invoices in the Company's name: ${actWords(acts.issueInvoice, "invoice", ", payable only to the wallet named in Schedule B")}`,
-      `- (d) receiving payment to the wallet named in Schedule B: ${acts.receivePayment.allowed ? "allowed" : NOT_ALLOWED}`,
-      `- (e) buying goods or services: ${spendWords(acts.buy, "purchase")}`,
-      `- (f) paying: ${spendWords(acts.pay, "payment")}`,
-      `- (g) engaging a contractor for work: ${spendWords(acts.engageContractor, "engagement")}`,
+      `- (a) ${name["acts.provideServices"]}: ${actWords(acts.provideServices, "agreement")}`,
+      `- (b) ${name["acts.acceptEngagement"]}: ${actWords(acts.acceptEngagement, "engagement")}`,
+      `- (c) ${name["acts.issueInvoice"]}: ${actWords(acts.issueInvoice, "invoice", ", payable only to the wallet named in Schedule B")}`,
+      `- (d) ${name["acts.receivePayment"]}: ${acts.receivePayment.allowed ? "allowed" : NOT_ALLOWED}`,
+      `- (e) ${name["acts.buy"]}: ${spendWords(acts.buy, "purchase")}`,
+      `- (f) ${name["acts.pay"]}: ${spendWords(acts.pay, "payment")}`,
+      `- (g) ${name["acts.engageContractor"]}: ${spendWords(acts.engageContractor, "engagement")}`,
     ]),
     "",
     "Acts of section 5.6:",
     "",
     ...listItems([
-      `- (h) employing a person: ${heavyWords(heavyActs.employ, "employment")}`,
-      `- (i) borrowing: ${heavyWords(heavyActs.borrow, "loan")}`,
-      `- (j) guaranteeing anyone's obligation: ${heavyWords(heavyActs.guarantee, "guarantee")}`,
-      `- (k) transferring or encumbering the Company's property, other than paying within this grant: ${heavyWords(heavyActs.transferProperty, "transfer")}`,
+      `- (h) ${name["heavyActs.employ"]}: ${heavyWords(heavyActs.employ, "employment")}`,
+      `- (i) ${name["heavyActs.borrow"]}: ${heavyWords(heavyActs.borrow, "loan")}`,
+      `- (j) ${name["heavyActs.guarantee"]}: ${heavyWords(heavyActs.guarantee, "guarantee")}`,
+      `- (k) ${name["heavyActs.transferProperty"]}: ${heavyWords(heavyActs.transferProperty, "transfer")}`,
     ]),
     "",
     namesAnAmount(value.choices)

@@ -15,14 +15,21 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import type { AccessDeps } from "../../src/access/access";
 import { StripeIdentityClient } from "../../src/adapters/stripe/identityClient";
 import type { WorldIdDeps } from "../../src/api/routes/worldId";
 import { type Config, loadConfig } from "../../src/config/env";
+import type { IdentityGuardianScopeDeps } from "../../src/identity/sessions";
 import { identityCheckBootLine, identityWiringOf } from "../../src/identity/wiring";
+import { CHARTER_LEGAL_TEXTS } from "../../src/legalBody/texts/sets";
 import { migrate, openDatabase } from "../../src/persistence/db";
+import { SqliteResidenceRepository } from "../../src/persistence/residenceRepository";
+import { SqliteScreeningRepository } from "../../src/persistence/screeningRepository";
 import { buildScheduledJobs } from "../../src/scheduler/jobs";
 import { OpenSanctionsPersonScreener } from "../../src/screening/personScreener";
+import { subjectKey } from "../../src/screening/subjects";
 import { TaskTracker } from "../../src/util/taskTracker";
+import { SCREENING_PRODUCTION_ENV } from "../helpers/prodEnv";
 
 const BASE = {
   PLATFORM_PRIVATE_KEY: `0x${"1".repeat(64)}`,
@@ -59,6 +66,7 @@ const SANDBOX_DOOLA_CHECK = {
 };
 /** A mainnet deployment with the legal-body feature and the identity check, that boots. */
 const PRODUCTION_CHECK = {
+  ...SCREENING_PRODUCTION_ENV,
   ...BASE,
   ...PII,
   CONTROLLER_ADDRESS: "0x1111111111111111111111111111111111111111",
@@ -89,16 +97,24 @@ const PRODUCTION_CHECK = {
 const WORLD = { cfg: { action: "verify-guardian" } } as unknown as WorldIdDeps;
 
 let db: Database.Database;
+/** Where the Guardian lives, as main.ts hands it on: the one record of declarations, the pair's
+ *  needs and the switch. */
+let guardianScope: IdentityGuardianScopeDeps;
 beforeEach(() => {
   db = openDatabase(":memory:");
   migrate(db);
+  guardianScope = {
+    residences: new SqliteResidenceRepository(db),
+    texts: CHARTER_LEGAL_TEXTS,
+    onSandbox: true,
+  };
 });
 afterEach(() => {
   db.close();
 });
 
 const wiringOf = (cfg: Config, tasks = new TaskTracker("identity_webhook_task")) =>
-  identityWiringOf(cfg, db, WORLD, tasks);
+  identityWiringOf(cfg, db, WORLD, tasks, guardianScope);
 
 describe("identityWiringOf", () => {
   test("without the PII key: no record, no check, no webhook", () => {
@@ -138,6 +154,9 @@ describe("identityWiringOf", () => {
     // A sandbox without the OpenSanctions key screens nothing.
     expect(check?.screener).toBeUndefined();
     expect(check?.world).toBe(WORLD);
+    // The start asks where the Guardian lives as the residence doors do: the record main.ts
+    // built, the pair's needs and the switch, handed on as they are.
+    expect(check?.guardianScope).toBe(guardianScope);
     expect(check?.tasks).toBe(tasks);
     expect(check).not.toHaveProperty("flowId");
     expect(check?.webOrigin).toBe("https://testnet.example.com");
@@ -189,6 +208,23 @@ describe("identityWiringOf", () => {
     expect(jobs.map((j) => j.name).sort()).toEqual(["identity_sessions_sync", "identity_sweep"]);
   });
 
+  test("the list handed to identityWiringOf is identityCheck.access, the same object", () => {
+    const list: AccessDeps = { required: true, isListed: () => true };
+    for (const env of [SANDBOX_CHECK, PRODUCTION_CHECK]) {
+      const wired = identityWiringOf(
+        loadConfig(env),
+        db,
+        WORLD,
+        new TaskTracker("identity_webhook_task"),
+        guardianScope,
+        list,
+      );
+      expect(wired.identityCheck?.access).toBe(list);
+    }
+    // None handed, none held.
+    expect(wiringOf(loadConfig(SANDBOX_CHECK)).identityCheck?.access).toBeUndefined();
+  });
+
   test("on production: automatic, the two blocks name production, and the screener is there", () => {
     const wired = wiringOf(loadConfig(PRODUCTION_CHECK));
     expect(wired.identityCheck?.identity).toBe(wired.identity);
@@ -196,6 +232,52 @@ describe("identityWiringOf", () => {
     expect(wired.identityCheck?.environment).toBe("production");
     expect(wired.stripeIdentity?.environment).toBe("production");
     expect(wired.identityCheck?.screener).toBeInstanceOf(OpenSanctionsPersonScreener);
+  });
+
+  test("with the screener, a screen's verdict is recorded in the screenings table: the Guardian's name, at the identity check, with no entry, holding nobody", () => {
+    const tenant = "0x00000000000000000000000000000000000000A1";
+    const at = Date.UTC(2026, 11, 3, 12);
+    const screenings = new SqliteScreeningRepository(db);
+    wiringOf(loadConfig(PRODUCTION_CHECK)).identityCheck?.recordScreen?.({
+      tenantId: tenant,
+      verdict: "hit",
+      at,
+    });
+    wiringOf(
+      loadConfig({
+        ...PRODUCTION_CHECK,
+        OPENSANCTIONS_DATASET: "sanctions",
+        OPENSANCTIONS_THRESHOLD: "0.85",
+      }),
+    ).identityCheck?.recordScreen?.({ tenantId: tenant, verdict: "clear", at: at + 1 });
+
+    expect(screenings.list({ limit: 10 }).reverse()).toMatchObject([
+      {
+        act: "screened",
+        tenantId: tenant.toLowerCase(),
+        kind: "person",
+        key: subjectKey({ kind: "person", name: "any name" }),
+        moment: "identity_check",
+        provider: "opensanctions",
+        providerScope: "default/logic-v2/0.8",
+        result: "hit",
+        matches: [],
+        partial: true,
+        environment: "production",
+        at,
+      },
+      {
+        providerScope: "sanctions/logic-v2/0.85",
+        result: "clear",
+        matches: [],
+        partial: false,
+        at: at + 1,
+      },
+    ]);
+    // A record only: the hit is decided on the identity record.
+    expect(screenings.tenantHold(tenant)).toBe("none");
+    // No screener, nothing to record.
+    expect(wiringOf(loadConfig(SANDBOX_CHECK)).identityCheck?.recordScreen).toBeUndefined();
   });
 });
 
@@ -228,9 +310,10 @@ describe("identityCheckBootLine", () => {
 
 /**
  * The composition root boots against a chain and has no injectable seam, so this reads the file,
- * as the other composition guards do: main.ts builds the wiring once, over its World deps and
- * its own tracker, prints the boot line, and hands the three objects on: the record and the
- * check to the doors, the check to the scheduler, and the tracker to the SIGTERM drain.
+ * as the other composition guards do: main.ts builds the wiring once, over its World deps, its
+ * own tracker and the access list it built before, prints the boot line, and hands the three
+ * objects on: the record and the check to the doors, the check to the scheduler, and the tracker
+ * to the SIGTERM drain.
  */
 test("the composition root builds the wiring once and hands it to the app, the scheduler and the drain", () => {
   const main = readFileSync(join(import.meta.dirname, "..", "..", "src", "api", "main.ts"), "utf8");
@@ -240,10 +323,28 @@ test("the composition root builds the wiring once and hands it to the app, the s
   expect(builtAt, "the wiring was not found").toBeGreaterThan(0);
   expect(main.split("identityWiringOf(")).toHaveLength(2);
   expect(main.slice(builtAt, main.indexOf(");", builtAt))).toMatch(
-    /identityWiringOf\(\s*cfg,\s*db,\s*worldId,\s*identityTasks,\s*$/,
+    /identityWiringOf\(\s*cfg,\s*db,\s*worldId,\s*identityTasks,\s*identityGuardianScope,\s*access,\s*$/,
   );
-  // After the World deps it hands on, before the first door that reads the record.
+  // Where the Guardian lives: the one record of declarations the residence doors read too, the
+  // pair of texts and the switch, built before the wiring.
+  const scopeAt = main.indexOf("const identityGuardianScope: IdentityGuardianScopeDeps = {");
+  expect(scopeAt, "the guardian scope was not found").toBeGreaterThan(0);
+  expect(scopeAt).toBeLessThan(builtAt);
+  const scope = main.slice(scopeAt, main.indexOf("};", scopeAt));
+  for (const line of [
+    "residences,",
+    "texts: legalTexts,",
+    "onSandbox: cfg.legalBodyGuardianScopeOnSandbox ?? false,",
+  ])
+    expect(scope).toContain(line);
+  expect(main.indexOf("const residences = new SqliteResidenceRepository(db);")).toBeLessThan(
+    scopeAt,
+  );
+  // After the World deps and the access list it hands on, before the first door that reads the
+  // record.
   expect(main.indexOf("const worldId = ")).toBeLessThan(builtAt);
+  expect(main.indexOf("const access = accessDepsOf(")).toBeGreaterThan(0);
+  expect(main.indexOf("const access = accessDepsOf(")).toBeLessThan(builtAt);
   expect(builtAt).toBeLessThan(main.indexOf("const legalBodyOrders ="));
   expect(main).toMatch(/^ {2}const identityTasks = new TaskTracker\("identity_webhook_task"\);$/m);
   expect(main).toMatch(
@@ -251,7 +352,9 @@ test("the composition root builds the wiring once and hands it to the app, the s
   );
   // The scheduler's list holds the session sync where the check was built.
   expect(builtAt).toBeLessThan(
-    main.indexOf("buildScheduledJobs(db, cfg, { identitySessions: identityCheck })"),
+    main.search(
+      /buildScheduledJobs\(db, cfg, \{\s*identitySessions: identityCheck,\s*email,\s*screening: screeningRecheck,\s*\}\)/,
+    ),
   );
   // The app's deps: the record, the check and the webhook, each by its own name.
   const appAt = main.indexOf("const app = buildApiApp({");

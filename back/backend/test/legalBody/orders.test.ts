@@ -581,12 +581,14 @@ describe("toOrderView", () => {
         "pointerSeenAt",
         "createdAt",
         "lapseReason",
+        "abandonReason",
         "brokenReason",
         "revoked",
         "supersededBy",
         "replacedBy",
         "companyName",
         "adoptedAt",
+        "potNoted",
       ].sort(),
     );
     expect(deployed).toMatchObject({

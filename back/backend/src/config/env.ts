@@ -3,6 +3,8 @@ import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import type { DoolaEnvironment } from "../adapters/doola/types";
 import { arcTestnet } from "../chains";
+import { SVIX_MIN_KEY_BYTES, decodeSvixSecret } from "../email/svix";
+import { formedDoorEnvironment } from "../formation/formedDoor";
 import {
   type PiiKeyring,
   type Secret,
@@ -145,6 +147,31 @@ function isHttpsOrigin(raw: string): boolean {
     u.username === "" &&
     u.password === "" &&
     u.pathname === "/" &&
+    u.search === "" &&
+    u.hash === ""
+  );
+}
+
+/** An email address as the email settings accept it: something, one `@`, a dotted domain. */
+const ADDRESS_FORM = "[^\\s@<>]+@[^\\s@<>]+\\.[^\\s@<>]+";
+/** One plain address: EMAIL_REPLY_TO, and the address an operator's email command takes. */
+export const PLAIN_ADDRESS = new RegExp(`^${ADDRESS_FORM}$`);
+/** `Name <address>` or a plain address. */
+const EMAIL_FROM_FORM = new RegExp(`^(?:[^<>\\r\\n]*[^<>\\s] <${ADDRESS_FORM}>|${ADDRESS_FORM})$`);
+
+/** An http or https URL a path can be appended to: no query, fragment or userinfo. False (never a
+ *  throw) for anything `URL` cannot parse, for the reason `isHttpsUrl` gives. */
+function isLinkBase(raw: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return false;
+  }
+  return (
+    (u.protocol === "https:" || u.protocol === "http:") &&
+    u.username === "" &&
+    u.password === "" &&
     u.search === "" &&
     u.hash === ""
   );
@@ -385,6 +412,9 @@ const EnvSchema = z.object({
   /** Ops webhook for WARN/CRITICAL monitor alerts (Discord/Slack incoming-webhook compatible).
    *  TREAT AS A SECRET — a Discord/Slack webhook URL is a bearer credential (redacted below). */
   ALERT_WEBHOOK_URL: z.string().url().optional(),
+  /** "false" stops the API posting its CRITICAL lines to ALERT_WEBHOOK_URL; the monitor's own
+   *  alerts are unchanged. Default "true": wherever the URL is set, the API posts too. */
+  ALERT_API_CRITICAL: z.preprocess(blankAsUnset, z.enum(["true", "false"]).default("true")),
   MONITOR_POLL_SEC: z.coerce.number().int().positive().default(30),
   /** How long a break-glass grant may stand before the monitor pages. The ceremony is one tx. */
   MONITOR_GRANT_TTL_MIN: z.coerce.number().int().positive().default(15),
@@ -450,6 +480,9 @@ const EnvSchema = z.object({
    * a sandbox forms demo companies without number. Companies for agents are never counted.
    */
   FORMATION_MAX_TOTAL: z.coerce.number().int().min(1).default(10),
+  /** Tri-state: the access list is required (`src/access/access.ts`). Unset: on for
+   *  ARC_NETWORK=mainnet, off elsewhere. */
+  ACCESS_LIST_REQUIRED: z.string().optional(),
   /**
    * How many days after a paid company is abandoned its refund may wait before the sweeper writes
    * a CRITICAL `formation_refund_overdue` line, once a day until `formation:refund` records it:
@@ -492,8 +525,90 @@ const EnvSchema = z.object({
   /** Document countries a check is never verified for without review: comma-separated ISO
    *  3166-1 alpha-3 codes, upper case. Parsed by `parseCountryList`. An empty value
    *  (`SCREENING_BLOCKED_COUNTRIES=` with nothing after it) is refused on purpose, so the list
-   *  cannot be cleared by accident. */
+   *  cannot be cleared by accident. On a production deployment the same countries are refused
+   *  for a formation party's address (403 `country_not_served`, the party doors). */
   SCREENING_BLOCKED_COUNTRIES: z.string().default("CUB,IRN,PRK"),
+
+  // --- THE EMAIL SYSTEM (trust-and-access T-A, PR 2a). ---------------------------------------
+  // Wired only where PUBLIC_APP_URL is set (`buildEmail` below): a box that sets none of these,
+  // the testnet box, has no email system and sends nothing.
+  /** Which sender delivers: the provider, or the console sender (one ops line per email, nothing
+   *  sent). */
+  EMAIL_PROVIDER: z.preprocess(blankAsUnset, z.enum(["resend", "console"]).default("console")),
+  /** The provider's API key. A secret: masked by redact(). Required with EMAIL_PROVIDER=resend.
+   *  One token of visible ASCII: it goes into a header, and a space, a control character or a
+   *  non-ASCII character there would fail every send instead of the boot. */
+  RESEND_API_KEY: z.preprocess(
+    blankAsUnset,
+    z
+      .string()
+      .trim()
+      .regex(
+        /^[\x21-\x7E]+$/,
+        "must be one token, with no space, control or non-ASCII character (it goes into a header)",
+      )
+      .optional(),
+  ),
+  /** The signing secret of the provider's delivery webhook, `whsec_` and the base64 secret, whose
+   *  key decodes to at least 16 bytes (`decodeSvixSecret`, the route's own reading). A secret:
+   *  masked by redact(), and never echoed by a refusal. Required with EMAIL_PROVIDER=resend. */
+  RESEND_WEBHOOK_SECRET: z.preprocess(
+    blankAsUnset,
+    z
+      .string()
+      .trim()
+      .regex(
+        /^whsec_[A-Za-z0-9+/]+={0,2}$/,
+        "must be the webhook signing secret: the whsec prefix, an underscore, then base64",
+      )
+      .refine(
+        (v) => decodeSvixSecret(v) !== undefined,
+        `must be the webhook signing secret: its base64 key must decode to at least ${SVIX_MIN_KEY_BYTES} bytes`,
+      )
+      .optional(),
+  ),
+  /** The sender every email names: `Name <address>` or an address. */
+  EMAIL_FROM: z.preprocess(
+    blankAsUnset,
+    z
+      .string()
+      .trim()
+      .regex(EMAIL_FROM_FORM, "must be an address, or a name and an address in angle brackets")
+      .optional(),
+  ),
+  /** Where replies go, when not to EMAIL_FROM: a plain address. */
+  EMAIL_REPLY_TO: z.preprocess(
+    blankAsUnset,
+    z.string().trim().regex(PLAIN_ADDRESS, "must be a plain address").optional(),
+  ),
+  /** The company's postal address, one line, printed at the foot of every email. */
+  EMAIL_POSTAL_ADDRESS: z.preprocess(
+    blankAsUnset,
+    z
+      .string()
+      .trim()
+      .max(300)
+      .refine((v) => !/[\r\n]/.test(v), "must be one line")
+      .optional(),
+  ),
+  /** The app's public URL (e.g. https://www.novicorpus.com): every link in an email is built on
+   *  it, and setting it is what turns the email system on. */
+  PUBLIC_APP_URL: z.preprocess(
+    blankAsUnset,
+    z
+      .string()
+      .trim()
+      .url()
+      .refine(isLinkBase, "must be an http or https URL with no query, fragment or credentials")
+      .optional(),
+  ),
+  /** The marketing segment a consenting address is added to. Optional: without it, contact
+   *  writes are skipped (`contact_upsert_skipped`). */
+  RESEND_MARKETING_SEGMENT_ID: z.preprocess(blankAsUnset, z.string().trim().max(128).optional()),
+  /** true|false, default false. With the console sender, each email's ops line also carries its
+   *  text body (never the address), so a staging tester can follow the link it holds. Refused with
+   *  EMAIL_PROVIDER=resend. */
+  EMAIL_CONSOLE_SHOW_BODY: z.preprocess(blankAsUnset, z.string().trim().optional()),
 
   // --- THE AUTOMATIC IDENTITY CHECK (the Stripe Identity adapter). The key and the webhook secret
   // are ALL-OR-NOTHING (`cfg.stripeIdentity`, the doola twin), and the block needs
@@ -551,6 +666,28 @@ const EnvSchema = z.object({
     blankAsUnset,
     z.coerce.number().min(0.5).max(1).default(0.8),
   ),
+  /** The door checks (`assertScreeningConfig`, `src/screening/wiring.ts`). The wallet screener:
+   *  required on a production deployment. The names always go to OPENSANCTIONS_API_KEY above. */
+  SCREENING_WALLET_PROVIDER: z.preprocess(
+    blankAsUnset,
+    z.enum(["trm", "opensanctions"]).optional(),
+  ),
+  /** The `trm` wallet screener's key: required with that provider. A secret: masked by redact(). */
+  TRM_API_KEY: z.preprocess(blankAsUnset, z.string().optional()),
+  /** Days between two checks of a company's name. The Guardian's name is checked at the identity
+   *  check and its renewals, not by the re-check. */
+  SCREENING_NAME_RECHECK_DAYS: z.preprocess(
+    blankAsUnset,
+    z.coerce.number().int().min(1).max(90).default(30),
+  ),
+  /** Days between two checks of a wallet. Unset: 1 with `trm` or no provider, the names' period
+   *  with `opensanctions` (`cfg.doorScreening.walletRecheckDays` holds the value in force). */
+  SCREENING_WALLET_RECHECK_DAYS: z.preprocess(
+    blankAsUnset,
+    z.coerce.number().int().min(1).max(90).optional(),
+  ),
+  /** The test screeners on a sandbox, which call nobody. Refused on production. */
+  SCREENING_ON_SANDBOX: z.preprocess(blankAsUnset, z.enum(["true", "false"]).default("false")),
   /** Days a check session stays open without a result before it is closed as failed. */
   IDENTITY_SESSION_DAYS: z.preprocess(
     blankAsUnset,
@@ -756,6 +893,20 @@ const EnvSchema = z.object({
       message: "must be a decimal from 0 to 0.05 (USDC) with at most 6 decimals",
     }),
   ),
+  /** The company's pot's switch (`potOffer.ts`). "on" (also unset or blank): the pot is offered once
+   *  this process has verified the code of its seven contracts. "off": the pot is kept off and no
+   *  check is run. Any other value refuses boot. */
+  LEGAL_BODY_POT: z.preprocess(blankAsUnset, z.enum(["on", "off"]).default("on")),
+  /** The two steps a production deployment takes before it serves a grant for the Guardian Wallet's
+   *  signature, turned on for a test deployment (`legalBody/grantSafety.ts`). true|false; unset or
+   *  blank, off. Refused on a production deployment, where the steps always apply. Read as a
+   *  boolean in loadConfig. */
+  LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX: z.preprocess(blankAsUnset, z.string().trim().optional()),
+  /** The Guardian's notice shown and the declaration of where the Guardian lives, the two steps a
+   *  production deployment takes where its pair of texts names them, turned on for a test
+   *  deployment (`legalBody/guardianScope.ts`). true|false; unset or blank, off. Refused on a
+   *  production deployment, where the steps always apply. Read as a boolean in loadConfig. */
+  LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX: z.preprocess(blankAsUnset, z.string().trim().optional()),
 
   // --- THE FUNNEL (funnel:export, design 6.14). Both optional; parsed in loadConfig, whose
   // refusals never repeat a value. ---
@@ -1007,6 +1158,21 @@ export interface Config {
   legalBodyGasSeedUsdc?: string;
   /** LEGAL_BODY_AGREEMENT_VERSION, trimmed; absent when unset or blank. */
   legalBodyAgreementVersion?: string;
+  /** LEGAL_BODY_POT: "off" keeps the company's pot off with no check of its contracts (`potGateOff`);
+   *  "on" offers it once they verify. Optional in the TYPE only, like `legalBodyFlow`: loadConfig
+   *  always sets it, and absent reads as "on". */
+  legalBodyPot?: "on" | "off";
+  /** LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX: on a test deployment, the two steps before a grant is
+   *  served for signature are required (`grantSafetyMode`). Never true on a production deployment,
+   *  which refuses the setting. Optional in the TYPE only, like `legalBodyFlow`: loadConfig always
+   *  sets it, and absent reads as false. */
+  legalBodyGrantSafetyOnSandbox?: boolean;
+  /** LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX: on a test deployment, the Guardian's notice and the
+   *  declaration of where the Guardian lives are asked where the pair names them
+   *  (`guardianScopeMode`). Never true on a production deployment, which refuses the setting.
+   *  Optional in the TYPE only, like `legalBodyFlow`: loadConfig always sets it, and absent reads as
+   *  false. */
+  legalBodyGuardianScopeOnSandbox?: boolean;
   /**
    * The funnel (`funnel:export`, design 6.14). `excludeTenants`: the accounts it never counts,
    * checksummed (FUNNEL_EXCLUDE_TENANTS). `salt`: the salt of a statement read's caller hash, 64
@@ -1150,6 +1316,9 @@ export interface Config {
   agentBook?: { submitterPrivateKey: Hex; rpcUrl: string };
   /** Ops webhook for monitor alerts. SECRET (bearer credential in the URL) — see redact(). */
   alertWebhookUrl?: string;
+  /** ALERT_API_CRITICAL: whether the API posts its CRITICAL lines to the alert channel; absent
+   *  reads as true (`loadConfig` always sets it). */
+  alertApiCritical?: boolean;
   /** Controller monitoring (design §8). Optional in the TYPE only, for the same reason as
    *  `worldChain`: test fixtures build Config literals and must not have to know about a process
    *  they never start. loadConfig always populates it. */
@@ -1270,6 +1439,12 @@ export interface Config {
     syncEveryMs: number;
   };
   /**
+   * The email system (trust-and-access PR 2a). Present only where PUBLIC_APP_URL is set; absent,
+   * nothing builds a sender and the box sends nothing (the testnet box). `buildEmail` holds the
+   * rules.
+   */
+  email?: EmailConfig;
+  /**
    * The automatic identity check (the Stripe Identity adapter): all-or-nothing over the key and
    * the webhook secret; absent when neither is set. `mode` is read from the key's prefix
    * and agrees with the deployment (a boot rule): `test` on a sandbox, `live` on production.
@@ -1284,7 +1459,48 @@ export interface Config {
   /** The person screen's provider: the OpenSanctions match API. Absent, `openSanctions` and all,
    *  without OPENSANCTIONS_API_KEY. */
   screening?: { openSanctions?: { apiKey: Secret; dataset: string; threshold: number } };
+  /**
+   * The door checks of company names and wallets (`src/screening/wiring.ts`). `walletProvider`
+   * and `trm` as set (the key wrapped, masked by redact()). `nameRecheckDays` and
+   * `walletRecheckDays`: the periods in force, the wallets' resolved when unset (1 with `trm` or
+   * no provider, the names' period with `opensanctions`). `onSandbox`: the test screeners on a
+   * sandbox. Optional in the TYPE only, like `funnel`: loadConfig always sets it, and a reader
+   * takes an absent block as the switch off and no provider.
+   */
+  doorScreening?: {
+    walletProvider?: "trm" | "opensanctions";
+    trm?: { apiKey: Secret };
+    nameRecheckDays: number;
+    walletRecheckDays: number;
+    onSandbox: boolean;
+  };
+  /** ACCESS_LIST_REQUIRED: only the accounts on the access list start anything
+   *  (`src/access/access.ts`). Unset: on for mainnet, off elsewhere. */
+  accessList: { required: boolean };
 }
+
+/**
+ * The email settings: what every email needs, whichever sender delivers it, and the provider's
+ * key and webhook secret only where the provider is the sender (both are secrets, masked by
+ * redact()).
+ */
+export type EmailConfig = {
+  /** No trailing slash: a path is appended to it. */
+  publicAppUrl: string;
+  from: string;
+  replyTo?: string;
+  /** One line. */
+  postalAddress: string;
+  marketingSegmentId?: string;
+  /** EMAIL_CONSOLE_SHOW_BODY: the console sender prints each text body. Refused with the provider
+   *  sender; read by the console sender only. */
+  consoleShowBody: boolean;
+} & (
+  | { provider: "console" }
+  /** The provider's key and webhook secret are bearer credentials, wrapped: a print shows
+   *  "[redacted]", and `reveal()` is read at the header and the signature check only. */
+  | { provider: "resend"; apiKey: Secret; webhookSecret: Secret }
+);
 
 /** Hedera rail (design 2026-09-10), narrowed to present-and-whole. */
 export type HederaConfig = NonNullable<Config["hedera"]>;
@@ -1356,6 +1572,49 @@ export function assertFunnelConfig(cfg: Pick<Config, "arcNetwork" | "funnel">): 
   if (legalBodyEnvironment(cfg) === "production" && cfg.funnel?.salt === undefined)
     throw new Error(
       "Invalid config: FUNNEL_SALT is required on a production deployment (ARC_NETWORK=mainnet): without it no statement read is recorded",
+    );
+}
+
+/**
+ * The door checks' environment: the formed door's (`formedDoorEnvironment`), production when the
+ * network OR doola's pin is production. One environment for the start rule, the wiring and its
+ * boot line, so a testnet box that files real companies checks as production does.
+ */
+export function screeningEnvironmentOf(
+  cfg: Pick<Config, "arcNetwork" | "doola">,
+): "sandbox" | "production" {
+  return formedDoorEnvironment(cfg.doola?.environment ?? "sandbox", legalBodyEnvironment(cfg));
+}
+
+/**
+ * The door checks' start rule. A production deployment (`screeningEnvironmentOf`) holds the names'
+ * key and a wallet provider, and never the sandbox switch; `trm` is refused on every deployment,
+ * with or without its key, while this build has no adapter for it, so every sentence here leads
+ * to `opensanctions`. A sandbox needs nothing: without the switch it checks nobody.
+ */
+export function assertScreeningConfig(
+  cfg: Pick<Config, "arcNetwork" | "doola" | "screening" | "doorScreening">,
+): void {
+  const production = screeningEnvironmentOf(cfg) === "production";
+  const door = cfg.doorScreening;
+  if (production && !cfg.screening?.openSanctions)
+    throw new Error(
+      "Invalid config: OPENSANCTIONS_API_KEY is required on a production deployment (ARC_NETWORK=mainnet or DOOLA_ENVIRONMENT=production): company names are checked at the doors",
+    );
+  if (production && door?.walletProvider === undefined)
+    throw new Error(
+      "Invalid config: SCREENING_WALLET_PROVIDER=opensanctions is required on a production deployment (ARC_NETWORK=mainnet or DOOLA_ENVIRONMENT=production): wallets are checked at the doors",
+    );
+  // No trm adapter is built yet: refused here, before its key is asked for, rather than at the
+  // wiring, where the box would restart in a loop. The change that adds the adapter replaces this
+  // refusal with the rule that trm comes with TRM_API_KEY.
+  if (door?.walletProvider === "trm")
+    throw new Error(
+      "Invalid config: the trm wallet provider is not available in this build: set SCREENING_WALLET_PROVIDER=opensanctions",
+    );
+  if (production && door?.onSandbox === true)
+    throw new Error(
+      "Invalid config: SCREENING_ON_SANDBOX=true is refused on a production deployment (ARC_NETWORK=mainnet or DOOLA_ENVIRONMENT=production): its test screeners check nobody",
     );
 }
 
@@ -1483,6 +1742,130 @@ function buildHedera(e: Env): Config["hedera"] {
   };
 }
 
+/** The email settings, in the order `buildEmail` reports them missing. */
+const EMAIL_SETTINGS = [
+  "EMAIL_PROVIDER",
+  "RESEND_API_KEY",
+  "RESEND_WEBHOOK_SECRET",
+  "EMAIL_FROM",
+  "EMAIL_REPLY_TO",
+  "EMAIL_POSTAL_ADDRESS",
+  "RESEND_MARKETING_SEGMENT_ID",
+  "EMAIL_CONSOLE_SHOW_BODY",
+] as const;
+
+/**
+ * The email system (trust-and-access PR 2a), wired only when configured.
+ *
+ * PUBLIC_APP_URL is the switch: every link an email carries is built on it, so without it there is
+ * nothing to send and `cfg.email` is absent. With it, every email names its sender and carries the
+ * postal address, whichever provider delivers it. The provider sender also needs its API key and
+ * its webhook secret. Each half-configured shape refuses to boot rather than send nothing quietly:
+ * an email setting with no PUBLIC_APP_URL would wire nothing, and the provider's key on a console
+ * box would send nothing. Values are never echoed: two of them are secrets.
+ */
+function buildEmail(e: Env, env: Record<string, string | undefined>): Config["email"] {
+  if (e.EMAIL_PROVIDER === "resend") {
+    const missing = (
+      [
+        ["RESEND_API_KEY", e.RESEND_API_KEY],
+        ["RESEND_WEBHOOK_SECRET", e.RESEND_WEBHOOK_SECRET],
+        ["EMAIL_FROM", e.EMAIL_FROM],
+        ["EMAIL_POSTAL_ADDRESS", e.EMAIL_POSTAL_ADDRESS],
+        ["PUBLIC_APP_URL", e.PUBLIC_APP_URL],
+      ] as const
+    )
+      .filter(([, value]) => !value)
+      .map(([name]) => name);
+    if (missing.length > 0)
+      throw new Error(`Invalid config: EMAIL_PROVIDER=resend requires ${missing.join(" and ")}`);
+  } else {
+    const keyed = (
+      [
+        ["RESEND_API_KEY", e.RESEND_API_KEY],
+        ["RESEND_WEBHOOK_SECRET", e.RESEND_WEBHOOK_SECRET],
+      ] as const
+    )
+      .filter(([, value]) => value)
+      .map(([name]) => name);
+    if (keyed.length > 0)
+      throw new Error(
+        `Invalid config: ${keyed.join(" and ")} ${keyed.length === 1 ? "is" : "are"} set with EMAIL_PROVIDER=console: the console sender sends nothing and verifies no webhook (set EMAIL_PROVIDER=resend, or unset ${keyed.length === 1 ? "it" : "them"})`,
+      );
+  }
+
+  if (!e.PUBLIC_APP_URL) {
+    // EMAIL_PROVIDER always has a value once parsed (its default), so whether it was SET is read
+    // off the raw environment; the others are unset exactly when they parsed as undefined.
+    const stray = EMAIL_SETTINGS.filter((name) =>
+      name === "EMAIL_PROVIDER" ? blankAsUnset(env[name]) !== undefined : e[name] !== undefined,
+    );
+    if (stray.length > 0)
+      throw new Error(
+        `Invalid config: ${stray.join(" and ")} ${stray.length === 1 ? "is" : "are"} set but PUBLIC_APP_URL is missing: the email system is wired only with PUBLIC_APP_URL, which every link in an email is built on`,
+      );
+    return undefined;
+  }
+
+  // On mainnet the sender is written out. The console sender there is the staging proof, a
+  // deliberate act; left to the default, a forgotten EMAIL_PROVIDER would mark every email sent,
+  // clear its address and body, and send nothing. Read off the raw environment, as above.
+  if (e.ARC_NETWORK === "mainnet" && blankAsUnset(env.EMAIL_PROVIDER) === undefined)
+    throw new Error(
+      "Invalid config: on a production deployment (ARC_NETWORK=mainnet) the email system needs EMAIL_PROVIDER written out: resend to send, or console for a staging proof that sends nothing",
+    );
+
+  const needed = (
+    [
+      ["EMAIL_FROM", e.EMAIL_FROM],
+      ["EMAIL_POSTAL_ADDRESS", e.EMAIL_POSTAL_ADDRESS],
+    ] as const
+  )
+    .filter(([, value]) => !value)
+    .map(([name]) => name);
+  if (needed.length > 0)
+    throw new Error(
+      `Invalid config: PUBLIC_APP_URL turns the email system on, and every email needs EMAIL_FROM and EMAIL_POSTAL_ADDRESS (for either provider): missing ${needed.join(" and ")}`,
+    );
+
+  const common = {
+    publicAppUrl: withoutTrailingSlash(e.PUBLIC_APP_URL),
+    from: e.EMAIL_FROM as string,
+    replyTo: e.EMAIL_REPLY_TO,
+    postalAddress: e.EMAIL_POSTAL_ADDRESS as string,
+    marketingSegmentId: e.RESEND_MARKETING_SEGMENT_ID,
+    // The provider sender refuses it, below.
+    consoleShowBody: boolWithDerivedDefault(
+      e.EMAIL_CONSOLE_SHOW_BODY,
+      false,
+      "EMAIL_CONSOLE_SHOW_BODY",
+    ),
+  };
+
+  // The provider sender sends real email: its box prints no body into its log and builds its
+  // links on https only, on any deployment. Refused by the sender, not by ARC_NETWORK: a console
+  // sender in production mode is the staging proof, which shows the bodies to follow their links
+  // and may run on http://localhost; a real mainnet box runs the provider.
+  if (e.EMAIL_PROVIDER === "resend") {
+    if (common.consoleShowBody)
+      throw new Error(
+        "Invalid config: EMAIL_CONSOLE_SHOW_BODY is refused with EMAIL_PROVIDER=resend: it is the console sender's staging setting, and a box that sends real email prints no body into its log",
+      );
+    if (new URL(common.publicAppUrl).protocol !== "https:")
+      throw new Error(
+        "Invalid config: PUBLIC_APP_URL must be https with EMAIL_PROVIDER=resend: every link in a real email is built on it",
+      );
+  }
+  return e.EMAIL_PROVIDER === "resend"
+    ? {
+        ...common,
+        provider: "resend",
+        apiKey: toSecret(e.RESEND_API_KEY as string),
+        webhookSecret: toSecret(e.RESEND_WEBHOOK_SECRET as string),
+      }
+    : { ...common, provider: "console" };
+}
+
 export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
   const parsed = EnvSchema.safeParse(env);
   if (!parsed.success) {
@@ -1598,6 +1981,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
         }
       : undefined;
 
+  // The email system (PR 2a): absent unless PUBLIC_APP_URL is set. Its own rules, in its builder.
+  const email = buildEmail(e, env);
+
   const cfg = {
     rpcUrl: e.ARC_TESTNET_RPC_URL,
     chainId: e.ARC_CHAIN_ID,
@@ -1620,6 +2006,17 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     legalBodySweepIntervalMs: e.LEGAL_BODY_SWEEP_INTERVAL_MS,
     legalBodyGasSeedUsdc: e.LEGAL_BODY_GAS_SEED_USDC,
     legalBodyAgreementVersion: e.LEGAL_BODY_AGREEMENT_VERSION,
+    legalBodyPot: e.LEGAL_BODY_POT,
+    legalBodyGrantSafetyOnSandbox: boolWithDerivedDefault(
+      e.LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX,
+      false,
+      "LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX",
+    ),
+    legalBodyGuardianScopeOnSandbox: boolWithDerivedDefault(
+      e.LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX,
+      false,
+      "LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX",
+    ),
     funnel: {
       excludeTenants: parseFunnelTenants(e.FUNNEL_EXCLUDE_TENANTS),
       salt: parseFunnelSalt(e.FUNNEL_SALT),
@@ -1772,6 +2169,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
         }
       : undefined,
     alertWebhookUrl: e.ALERT_WEBHOOK_URL,
+    alertApiCritical: e.ALERT_API_CRITICAL === "true",
     monitor: {
       pollSec: e.MONITOR_POLL_SEC,
       grantTtlMin: e.MONITOR_GRANT_TTL_MIN,
@@ -1846,6 +2244,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       redactAfterDays: e.IDENTITY_REDACT_AFTER_DAYS,
       syncEveryMs: e.IDENTITY_SYNC_EVERY_MS,
     },
+    email,
     stripeIdentity,
     screening: e.OPENSANCTIONS_API_KEY
       ? {
@@ -1856,6 +2255,22 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
           },
         }
       : undefined,
+    doorScreening: {
+      walletProvider: e.SCREENING_WALLET_PROVIDER,
+      trm: e.TRM_API_KEY ? { apiKey: toSecret(e.TRM_API_KEY) } : undefined,
+      nameRecheckDays: e.SCREENING_NAME_RECHECK_DAYS,
+      walletRecheckDays:
+        e.SCREENING_WALLET_RECHECK_DAYS ??
+        (e.SCREENING_WALLET_PROVIDER === "opensanctions" ? e.SCREENING_NAME_RECHECK_DAYS : 1),
+      onSandbox: e.SCREENING_ON_SANDBOX === "true",
+    },
+    accessList: {
+      required: boolWithDerivedDefault(
+        e.ACCESS_LIST_REQUIRED,
+        e.ARC_NETWORK === "mainnet",
+        "ACCESS_LIST_REQUIRED",
+      ),
+    },
   };
 
   // Formation (design §2), Circle twin: a half-configured doola block must fail at boot, not at
@@ -2405,6 +2820,49 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   }
   // And on mainnet, the feature needs the key that signs its statements.
   assertLegalBodyAttestationConfig(cfg);
+  // The formed door's filing email (PR N-A). A deployment that charges with the legal-body
+  // feature on may sell a formed company, and its guardian hears that the State filed it only by
+  // email: a box that would take the money must be able to send it, with the provider's sender.
+  // The console sender sends nothing, and no email system queues nothing.
+  if (cfg.legalBodyFactory && cfg.formation.payment.required && cfg.email?.provider !== "resend") {
+    throw new Error(
+      "Invalid config: FORMATION_PAYMENT_REQUIRED is on with LEGAL_BODY_FACTORY_ADDRESS, so the formed door may sell a company, and its guardian is sent the filing email when the State files it: set the email system with the provider's sender (PUBLIC_APP_URL, EMAIL_FROM, EMAIL_POSTAL_ADDRESS, EMAIL_PROVIDER=resend, RESEND_API_KEY, RESEND_WEBHOOK_SECRET)",
+    );
+  }
+  // The two steps before a grant is served for the Guardian Wallet's signature
+  // (`legalBody/grantSafety.ts`). A production deployment always takes them, so the setting that
+  // turns them on for a test deployment is a stray there, written on or off. A test deployment
+  // with it on requires both, so both must be able to run: the wired World ID block, and an email
+  // system (the console sender is enough there). What a production deployment needs for them
+  // follows its pair of texts, which is chosen at start (`assertGrantSafetyWiring`).
+  if (
+    legalBodyEnvironment(cfg) === "production" &&
+    e.LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX !== undefined
+  )
+    throw new Error(
+      "Invalid config: LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX is set on a production deployment (ARC_NETWORK=mainnet): there the steps before a grant is served for signature always apply (unset it)",
+    );
+  if (cfg.legalBodyGrantSafetyOnSandbox) {
+    if (!cfg.world)
+      throw new Error(
+        "Invalid config: LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX is on, so this deployment needs World ID (WORLD_APP_ID, WORLD_RP_ID, WORLD_RP_SIGNING_KEY): the presence check before a grant rests on it",
+      );
+    if (!cfg.email)
+      throw new Error(
+        "Invalid config: LEGAL_BODY_GRANT_SAFETY_ON_SANDBOX is on, so this deployment needs an email system (PUBLIC_APP_URL, EMAIL_FROM, EMAIL_POSTAL_ADDRESS): a notice is sent before a grant is served",
+      );
+  }
+  // The Guardian's notice and the declaration of where the Guardian lives
+  // (`legalBody/guardianScope.ts`). A production deployment always takes them where its pair names
+  // them, so the setting that turns them on for a test deployment is a stray there, written on or
+  // off. With it on, a test deployment needs nothing more: the notice is a text the server holds.
+  if (
+    legalBodyEnvironment(cfg) === "production" &&
+    e.LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX !== undefined
+  )
+    throw new Error(
+      "Invalid config: LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX is set on a production deployment (ARC_NETWORK=mainnet): there the Guardian's notice and the check of where the Guardian lives always apply (unset it)",
+    );
 
   // NoviController (design §5), the ENS half. With no explicit apex the gateway resolves the apex
   // to the platform SIGNING KEY — which, in controller mode, is exactly the address the design
@@ -2515,6 +2973,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   // LAST, deliberately: a production deployment missing something more fundamental hears about
   // that first.
   assertFunnelConfig(cfg);
+  assertScreeningConfig(cfg);
 
   return cfg;
 }
@@ -2637,6 +3096,13 @@ export function redact(cfg: Config): Record<string, unknown> {
           nameHmacKey: cfg.identity.nameHmacKey ? "REDACTED" : undefined,
         }
       : undefined,
+    // The provider's API key sends mail as the company and the webhook secret authenticates the
+    // delivery events: both are bearer credentials. The sender, the postal address and the link
+    // base are what an operator checks in the boot line.
+    email:
+      cfg.email?.provider === "resend"
+        ? { ...cfg.email, apiKey: "REDACTED", webhookSecret: "REDACTED" }
+        : cfg.email,
     // The Stripe key and the webhook secrets are bearer credentials (a `Secret` already prints as
     // "[redacted]"; masked here by name all the same). The mode is what an operator checks, and
     // stays.
@@ -2653,6 +3119,14 @@ export function redact(cfg: Config): Record<string, unknown> {
           openSanctions: cfg.screening.openSanctions
             ? { ...cfg.screening.openSanctions, apiKey: "REDACTED" }
             : undefined,
+        }
+      : undefined,
+    // The wallet provider's key is a bearer credential; the provider and the periods stay.
+    // Guarded because test fixtures cast partial Config literals.
+    doorScreening: cfg.doorScreening
+      ? {
+          ...cfg.doorScreening,
+          trm: cfg.doorScreening.trm ? { apiKey: "REDACTED" } : undefined,
         }
       : undefined,
     // The salt is key material; the excluded accounts are the founders' wallets, which no log line

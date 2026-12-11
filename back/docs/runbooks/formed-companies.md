@@ -79,12 +79,21 @@ writes it.
   test number". Production takes it as any other string.
 
 Creating one (`POST /companies` with `for: "legal_body"`) runs the formed door's gates first, in
-this order: a real human (a waiver is refused), the per-human company cap, the guardian identity
-record and the approved operating agreement (these two on production only). Production then
-refuses (`formed_door_not_offered`, 403) until the invite codes ship. The door runs under
-production when doola's pin or the network is production. On production, the formed door also
-stops at its lifetime cap, `FORMATION_MAX_TOTAL` (`formation_cap_reached`, 409; see "Spend
-controls" in `doola-deploy.md`).
+this order: the access list where it is on (`access_by_invitation`, 403), a real human (a waiver
+is refused), the per-human company cap, the Guardian identity record (on production only), where
+the Guardian lives where the pair of texts asks it (`legal-body-check.md`, "Before the identity
+check and before the adoption"), and the approved operating agreement (on production only).
+Production offers the door only where the access list is on (`ACCESS_LIST_REQUIRED`,
+`access-list.md`); where it is off, production refuses (`formed_door_not_offered`, 403) after
+every gate above. The door runs under production when doola's pin or the network is production.
+On production, the formed door also stops at its lifetime cap, `FORMATION_MAX_TOTAL`
+(`formation_cap_reached`, 409; see "Spend controls" in `doola-deploy.md`).
+
+The address typed at the first screen is sent to the formation provider as it was typed, and its
+country as the responsible person's country of residence. Where the door asks where the Guardian
+lives, the address is read against that answer when it is given or corrected: a difference writes
+one line and refuses nothing (`guardian-identity.md`, "The address a Guardian gave for a company is
+in another place").
 
 ## 2. company:filed-name
 
@@ -118,6 +127,12 @@ Why: an agreement is never signed with a superseded name, and a linked body's st
 state a name its frozen agreement does not print. A draft's guardian can abandon it, or it expires
 24 hours after it was ordered; then `--replace` goes through. An abandoned or lapsed order holds
 nothing. A change of legal name after linking is a matter for counsel, not for this command.
+
+**The filing email.** On a company pinned to production that already holds its filing number,
+the first name set makes it orderable, and the command queues the guardian's filing email
+(email.md, section 10). Without the number the answer is `not_filed_yet`. Its output's
+`filingEmail` says what the queue answered: `queued`, or why none was (`already_queued` after a
+`--replace`: one email per company, ever). The dry run queues nothing.
 
 **Warnings.** None of them refuses: the State's record is the truth. They appear under `warnings`
 in the dry run and the real run alike.
@@ -235,6 +250,10 @@ Organization. Copy every value from the State's record, not from an email.
   `no entity ending`). Neither refuses: the State's record is the truth.
 - `--articles`: a PDF of at most 10 MiB, held to the rules of `company:dao-supplement`'s
   `--document`. A refusal never names the path.
+
+**The filing email.** After the write, on a company pinned to production, the command queues the
+guardian's filing email (email.md, section 10); its output's `filingEmail` says what the queue
+answered. The dry run queues nothing.
 
 **What it writes**, in one transaction, the file last:
 

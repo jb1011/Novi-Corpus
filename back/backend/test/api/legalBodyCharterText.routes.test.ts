@@ -14,7 +14,8 @@ import { keccak256, stringToBytes } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { buildApiApp } from "../../src/api/app";
 import { agreementDocNames, agreementNotice } from "../../src/legalBody/agreement";
-import type { CharterRecordDeps } from "../../src/legalBody/charterRecord";
+import { CHARTER_RECORD_NOTES, type CharterRecordDeps } from "../../src/legalBody/charterRecord";
+import { buildGrant } from "../../src/legalBody/grant";
 import type { LegalBodyResolution } from "../../src/payments/legalBody";
 import { SqliteStatementReadRepository } from "../../src/persistence/statementReadRepository";
 import {
@@ -23,6 +24,9 @@ import {
   octoberBody,
   recordDeps,
 } from "../helpers/charterRecordFixtures";
+import { ANVIL_ACCOUNT_2 } from "../helpers/customerCompanyFixtures";
+import { signedChange } from "../helpers/grantChangeFixtures";
+import { A } from "../helpers/grantFixtures";
 import {
   CLOCK_MS,
   CLOCK_S,
@@ -36,6 +40,8 @@ import {
 
 const TRANSPARENCY = "https://www.example.test/transparency";
 const STATEMENT_BASE = "https://api.example.test/legal-bodies/by-agent/";
+/** The form's address on the same base. */
+const ACT_FORM = "https://api.example.test/legal-bodies/act-form/1";
 /** The door of agent 42, and the link the lookup's block names for it. */
 const DOOR_42 = "/legal-bodies/by-agent/42/charter";
 const TEXT_URL = `${STATEMENT_BASE}42/charter`;
@@ -67,6 +73,7 @@ const KEYS = [
   "textVersion",
   "textStatus",
   "notice",
+  "grantNote",
 ];
 /** The salt of the funnel's read record: a constant of this test. */
 const SALT = "5a".repeat(32);
@@ -156,7 +163,7 @@ function makeApp(o: AppOptions = {}) {
         : statementDeps(s, chain, {
             readBudget,
             now: () => clock,
-            links: { transparency: TRANSPARENCY, statementBase: STATEMENT_BASE },
+            links: { transparency: TRANSPARENCY, statementBase: STATEMENT_BASE, actForm: ACT_FORM },
           }),
     legalBodyCharter: o.record === false ? undefined : (o.record ?? recordDeps(s)),
     statementReads: o.reads
@@ -190,12 +197,12 @@ function linkedCharterBody() {
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 describe("a published Charter", () => {
-  test("200: the eleven keys in order; the stored files as they are, hashing to the hash the statement signs; Schedule A holds the grant; public for 15 seconds, CORS *", async () => {
+  test("200: the twelve keys in order; the stored files as they are, hashing to the hash the statement signs; Schedule A holds the grant; no-store, CORS *", async () => {
     const { row, grant } = linkedCharterBody();
     const app = makeApp();
     const res = await app.request(DOOR_42, { headers: { Origin: "https://seller.example" } });
     expect(res.status).toBe(200);
-    expect(res.headers.get("cache-control")).toBe(FRESH);
+    expect(res.headers.get("cache-control")).toBe(NO_STORE);
     expect(res.headers.get("access-control-allow-origin")).toBe("*");
     const body = await res.json();
     expect(Object.keys(body)).toEqual(KEYS);
@@ -245,6 +252,8 @@ describe("a published Charter", () => {
 
     expect(body.notice.startsWith("Notice: ")).toBe(true);
     expect(body.notice).toBe(agreementNotice(body.termsDoc));
+    // The grant is as adopted: no note.
+    expect(body.grantNote).toBeNull();
 
     // The first answer that showed the text wrote when; the lookup served that same time.
     expect(publications()).toEqual([
@@ -259,14 +268,14 @@ describe("a published Charter", () => {
     clock += 3_600_000;
     const later = await door(app);
     expect(later.status).toBe(200);
-    expect(later.headers.get("cache-control")).toBe(FRESH);
+    expect(later.headers.get("cache-control")).toBe(NO_STORE);
     const body = await later.json();
     expect(body.asOf).toBe(CLOCK_S + 3_600);
     expect(body.publishedAt).toBe(CLOCK_S);
     expect(publications()).toHaveLength(1);
   });
 
-  test("the answer holds nothing of the declaration: not its declarant's name, title or words, nor the nullifier; no key beyond the eleven", async () => {
+  test("the answer holds nothing of the declaration: not its declarant's name, title or words, nor the nullifier; no key beyond the twelve", async () => {
     const { companyId } = linkedCharterBody();
     const declaration = s.declarations.find(companyId);
     if (declaration === undefined) throw new Error("expected the company's declaration");
@@ -285,6 +294,46 @@ describe("a published Charter", () => {
       expect(text).not.toContain(words);
     }
     expect(Object.keys(JSON.parse(text))).toEqual(KEYS);
+  });
+
+  test("the grant's note: null while the grant is as adopted; once the Guardian narrows it, then revokes it, the sentence, the text unchanged, no-store", async () => {
+    const { row, grant } = linkedCharterBody();
+    const app = makeApp();
+    const before = await (await door(app)).json();
+    expect(before.grantNote).toBeNull();
+
+    // The Guardian narrows the grant (signed with its key, anvil's account 2, the tenant here).
+    const v2 = buildGrant({ ...A, counterparties: "active_legal_body" }, { number: 1, version: 2 });
+    await signedChange(s.grantChanges, row, grant, v2, {
+      signer: ANVIL_ACCOUNT_2,
+      issuedAt: CLOCK_S + 30,
+      changedAt: CLOCK_S + 60,
+    });
+    clock += 120_000;
+    const narrowed = await door(app);
+    expect(narrowed.status).toBe(200);
+    expect(narrowed.headers.get("cache-control")).toBe(NO_STORE);
+    const after = await narrowed.json();
+    expect(Object.keys(after)).toEqual(KEYS);
+    expect(after.grantNote).toBe(CHARTER_RECORD_NOTES.textAsAdopted);
+    // The text served is the adopted one, as before: Schedule A of version 1.
+    const { asOf: _asOf, grantNote: _note, ...text } = after;
+    const { asOf: _asOfBefore, grantNote: _noteBefore, ...textBefore } = before;
+    expect(text).toEqual(textBefore);
+    expect(after.termsDoc).toContain(grant.scheduleA);
+    expect(after.termsDoc).not.toContain(v2.scheduleA);
+    // The lookup by agent shows the grant as it stands.
+    const agent = await (await byAgent(app)).json();
+    expect(agent.charter.grants[0].version).toBe(2);
+
+    await signedChange(s.grantChanges, row, v2, null, {
+      signer: ANVIL_ACCOUNT_2,
+      issuedAt: CLOCK_S + 150,
+      changedAt: CLOCK_S + 180,
+    });
+    clock += 120_000;
+    const revoked = await (await door(app)).json();
+    expect(revoked.grantNote).toBe(CHARTER_RECORD_NOTES.textAsAdopted);
   });
 
   test("the door records no read in the funnel's table; the lookup by agent records one", async () => {
@@ -500,7 +549,7 @@ describe("the refusals", () => {
 
       const next = await door(app);
       expect(next.status).toBe(200);
-      expect(next.headers.get("cache-control")).toBe(FRESH);
+      expect(next.headers.get("cache-control")).toBe(NO_STORE);
       expect(publications()).toHaveLength(1);
     });
 });

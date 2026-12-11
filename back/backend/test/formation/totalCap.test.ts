@@ -19,6 +19,7 @@
 import type DatabaseType from "better-sqlite3";
 import { getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccessDeps } from "../../src/access/access";
 import { type ApiDeps, legalBodyConfigOf } from "../../src/api/app";
 import { ApiError } from "../../src/api/errors";
 import { formationQuotaExhaustedMessage } from "../../src/formation";
@@ -40,6 +41,7 @@ import { SqliteFormationRepository } from "../../src/persistence/formationReposi
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
 import type { Address } from "../../src/types";
 import { formationPaymentDeps, requoteFormationPayment } from "../../src/workflow/formationPayment";
+import { OPEN_ACCESS } from "../helpers/accessFixtures";
 import {
   TEST_PII_RING,
   identityOver,
@@ -54,6 +56,7 @@ import {
   legalTextsWithStatus,
   openLegalBodyStores,
 } from "../helpers/legalBodyFixtures";
+import { clearScreening, clearedAtDoor, formedCreateSubjects } from "../helpers/screeningFixtures";
 
 /** The pair both doors serve, each of its two texts approved, so production can offer the door. */
 const APPROVED = legalTextsWithStatus({ agreement: "approved", declaration: "approved" });
@@ -123,8 +126,8 @@ function sandboxDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
 }
 
 /** A production deployment with every gate of the formed door passing (World, the identity
- *  record, the approved agreement, invites required) and a total cap of two. No payment unless a
- *  test passes it: each company then lands `ready`. */
+ *  record, the approved agreement, the access list required, the door checks always clear) and a
+ *  total cap of two. No payment unless a test passes it: each company then lands `ready`. */
 function prodDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
   return sandboxDeps({
     pin: { provider: "doola", environment: "production" },
@@ -132,13 +135,15 @@ function prodDeps(over: Partial<CreateCompanyDeps> = {}): CreateCompanyDeps {
     pii: TEST_PII_RING,
     world: worldFor(s.store),
     identity,
-    invites: { required: true },
+    access: OPEN_ACCESS,
     maxTotal: 2,
+    screening: clearScreening(db, () => NOW),
     ...over,
   });
 }
 
-/** The guardian is a real human with a passed identity record. */
+/** The guardian is a real human with a passed identity record, and the door checks' verdicts on
+ *  its wallet and the names clear, as a create's checks would leave them. */
 function verified(g: Guardian): Guardian {
   recordHuman(s.store, g.tenant, g.nullifier, NOW - DAY_MS);
   recordIdentity(identityRepo, g.tenant, {
@@ -146,6 +151,11 @@ function verified(g: Guardian): Guardian {
     expiresAt: NOW + 3 * 365 * DAY_MS,
     nullifier: g.nullifier,
   });
+  clearedAtDoor(
+    clearScreening(db, () => NOW),
+    g.tenant,
+    formedCreateSubjects(g.tenant, NAMES),
+  );
   return g;
 }
 
@@ -320,7 +330,7 @@ function refusedWithNothingWritten(
  *  wired as the composition root wires it: the cap is read from those deps, nowhere else. */
 function formedDoorServed(
   companyDeps: CreateCompanyDeps,
-  extra: { identity?: IdentityDeps; invites?: { required: boolean } } = {},
+  extra: { identity?: IdentityDeps; access?: AccessDeps } = {},
 ): string | undefined {
   const { transaction: _transaction, ...rest } = companyDeps;
   const environment = companyDeps.pin.environment as "sandbox" | "production";
@@ -346,7 +356,7 @@ function formedDoorServed(
     }),
     formation,
     identity: extra.identity,
-    invites: extra.invites,
+    access: extra.access,
   });
   return config.available ? config.formedDoor : undefined;
 }
@@ -552,7 +562,7 @@ describe("the create door and /config.formedDoor read one rule", () => {
     for (const g of [ADA, BEA, CAL]) verified(g);
     // The deployment the door is offered on: every gate, a deployment that charges.
     const deps = prodDeps({ payment: paymentCfg(payments) });
-    const served = () => formedDoorServed(deps, { identity, invites: { required: true } });
+    const served = () => formedDoorServed(deps, { identity, access: OPEN_ACCESS });
 
     expect(served()).toBe("offered");
     const first = idOf(formLegalBody(deps, ADA));

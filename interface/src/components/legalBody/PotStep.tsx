@@ -27,6 +27,7 @@ import { pointerTxStage } from "@/lib/legalBody/pointer";
 import { POT_SETUP_GAS_CAP, potAddresses } from "@/lib/legalBody/safePot";
 import {
   potCeilingCapFromGrant,
+  potGrantHold,
   potReading,
   readPotRawAfter,
   type PotRaw,
@@ -77,9 +78,12 @@ type Client = NonNullable<ReturnType<typeof usePublicClient>>;
  * As it opens, the step reads one thing, the order's grant, which caps the ceiling; the done page
  * has read the noted pot already, and the step takes it from there for what the form shows only.
  * A grant that could not be read says so with Try again, and one that allows no spending says so;
- * neither shows a form. Otherwise the form: the ceiling EMPTY (the noted pot's own, for the noted
- * pot that never got code), the grant's cap beside it, the pot's money, and the fee money for a
- * plain key (no field for a wallet the last click read as a delegated key or a contract).
+ * neither shows a form. Nor does a grant the Guardian revoked or whose last day has passed: the
+ * step says no pot is set up under it (design 3.5, rule 2; a step open when the grant is read
+ * again, after a refused note, lands here). Otherwise the form: the ceiling EMPTY (the noted pot's
+ * own, for the noted pot that never got code), the grant's cap beside it, the pot's money, and the
+ * fee money for a plain key (no field for a wallet the last click read as a delegated key or a
+ * contract).
  *
  * "Review" checks the form, then reads every fact the plan decides on, FRESH, in the click
  * (`runPotReview`): `GET /pot` (never the card's cached answer), the registry's agent wallet, the
@@ -156,6 +160,7 @@ export function PotStep({
   const inFlight = useRef(false);
 
   const cap = grantQuery.data !== undefined ? potCeilingCapFromGrant(grantQuery.data.grant) : null;
+  const hold = potGrantHold(grantQuery.data);
   const guardian = order.guardian;
   const say = { environment, guardian };
 
@@ -178,7 +183,8 @@ export function PotStep({
 
   /** "Review": the form's check, then every read of the plan, fresh, then the review. */
   async function onReview() {
-    if (inFlight.current || stage.at !== "form" || cap === null || !potGrantView(cap).form) return;
+    if (inFlight.current || stage.at !== "form" || cap === null || !potGrantView(cap, hold).form)
+      return;
     setLines([]);
     const check = potFormCheck(form, cap, kind ?? "key");
     if (!check.ok) {
@@ -463,7 +469,7 @@ export function PotStep({
               <Spinner className="h-3.5 w-3.5" />
             </div>
           );
-        const grant = potGrantView(cap);
+        const grant = potGrantView(cap, hold);
         if (!grant.form) return <PotNotice tone="info" line={grant.lines.join(" ")} />;
         return (
           <PotFormPanel

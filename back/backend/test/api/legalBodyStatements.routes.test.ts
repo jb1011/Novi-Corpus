@@ -48,6 +48,8 @@ import {
 
 const TRANSPARENCY = "https://www.example.test/transparency";
 const STATEMENT_BASE = "https://api.example.test/legal-bodies/by-agent/";
+/** The form's address on the same base. */
+const ACT_FORM = "https://api.example.test/legal-bodies/act-form/1";
 const CHECKED_AT = new Date(CLOCK_MS).toISOString();
 
 const VALIDATION = {
@@ -135,7 +137,7 @@ function makeApp(o: AppOptions = {}) {
         : statementDeps(s, chain, {
             readBudget,
             now: () => clock,
-            links: { transparency: TRANSPARENCY, statementBase: STATEMENT_BASE },
+            links: { transparency: TRANSPARENCY, statementBase: STATEMENT_BASE, actForm: ACT_FORM },
           }),
     legalBody: o.lookup
       ? {
@@ -806,6 +808,11 @@ test("the composition root builds the statement's dependencies only with the sto
   expect(statements.text).toMatch(/^ {12}transparency: transparencyLink,$/m);
   expect(statements.text).toContain(
     'statementBase: `${(cfg.publicApiUrl ?? cfg.metadataBaseUrl).replace(/\\/+$/, "")}/legal-bodies/by-agent/`,',
+  );
+  // The form's address, on the same base: the one the Charter block names and the form's route
+  // answers at.
+  expect(statements.text).toContain(
+    'actForm: `${(cfg.publicApiUrl ?? cfg.metadataBaseUrl).replace(/\\/+$/, "")}/legal-bodies/act-form/1`,',
   );
   // After the transparency link it reuses, before the API it is handed to.
   expect(statements.at).toBeGreaterThan(main.indexOf("const transparencyLink = "));

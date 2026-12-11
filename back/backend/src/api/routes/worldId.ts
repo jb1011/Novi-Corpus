@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Hono } from "hono";
+import { accessView } from "../../access/access";
 import {
   ACCEPTED_CREDENTIALS,
   type WorldIdConfig,
@@ -12,8 +13,10 @@ import {
 import { type AuthVars, requireAuth } from "../../auth/middleware";
 import { identityView } from "../../identity/state";
 import type { GuardianVerification, WorldStore } from "../../persistence/worldStore";
+import { tenantHoldOf } from "../../screening/screen";
 import type { ApiDeps } from "../app";
 import { ApiError } from "../errors";
+import { requireListed } from "../requireListed";
 
 export interface WorldIdDeps {
   cfg: WorldIdConfig & { attestAction?: string };
@@ -128,7 +131,13 @@ export function mountWorldIdRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
     Promise<{ success: boolean; result?: unknown; error?: unknown }>
   >();
 
-  app.post("/world-id/request", requireAuth(deps.jwtSecret), async (c) => {
+  // The access list's gate (`requireListed`, `../requireListed.ts`), after the session, on the four
+  // routes that start a verification: where the list is required, an account not on it is answered
+  // `access_by_invitation` before World is asked and before anything is stored. The status of a
+  // request and the state (`/world-id/me`) are read as before.
+  const listed = requireListed(deps.access);
+
+  app.post("/world-id/request", requireAuth(deps.jwtSecret), listed, async (c) => {
     const tenantId = c.get("tenantId");
     const started = await startGuardianVerification(world.cfg, tenantId);
     const now = Date.now();
@@ -223,7 +232,7 @@ export function mountWorldIdRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
   // also keeps the web path free of the Node/WASM constraints of the headless (MCP) flow above.
 
   /** Everything the browser widget needs, including the v4-mandatory signed request context. */
-  app.get("/world-id/context", requireAuth(deps.jwtSecret), (c) => {
+  app.get("/world-id/context", requireAuth(deps.jwtSecret), listed, (c) => {
     const tenantId = c.get("tenantId");
     return c.json({
       appId: world.cfg.appId,
@@ -237,7 +246,7 @@ export function mountWorldIdRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
   });
 
   /** Verify a proof produced by the browser widget, then apply our sybil gate + cap. */
-  app.post("/world-id/verify", requireAuth(deps.jwtSecret), async (c) => {
+  app.post("/world-id/verify", requireAuth(deps.jwtSecret), listed, async (c) => {
     const tenantId = c.get("tenantId");
     let body: { proof?: unknown };
     try {
@@ -291,7 +300,7 @@ export function mountWorldIdRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
   // ended there in 2023). Codes are admin-issued via the CLI, single-use, and recorded as
   // credential "waiver" so nothing downstream can mistake access for verification: the metadata
   // block publishes humanVerified: false for waived guardians.
-  app.post("/world-id/waiver", requireAuth(deps.jwtSecret), async (c) => {
+  app.post("/world-id/waiver", requireAuth(deps.jwtSecret), listed, async (c) => {
     const tenantId = c.get("tenantId");
     let body: { code?: unknown };
     try {
@@ -342,7 +351,13 @@ export function mountWorldIdRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
   // Optional, and deliberately not a gate: World's document credentials cover ~12 countries, so
   // requiring one would lock out most of Europe (including this project's own founder).
 
-  /** Guard shared by both step-up routes: unmounted without config, and never an entry point. */
+  /** Guard shared by both step-up routes: unmounted without config, and never an entry point.
+   *  Not gated by the access list, on purpose: an attestation adds to a World ID already on
+   *  record. A World ID row is written only by the gated routes above, or by
+   *  `GET /world-id/status/:id`, which is not gated but only finishes a request that
+   *  `POST /world-id/request` opened; so an account with none is answered
+   *  `guardian_not_verified` with nothing stored. A Guardian taken off the list can still renew
+   *  its attestation. */
   const attestPreconditions = (tenantId: string) => {
     const action = world.cfg.attestAction;
     if (!action) throw new ApiError("not_found", 404, "identity attestation is not configured");
@@ -425,6 +440,14 @@ export function mountWorldIdRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
     // state, whether it is required, whether it runs automatically here and, once verified, the
     // first and last names and the dates: never the full name, the provider or the country
     // (`identityView`).
+    // `review`: whether the account has an open hold of the door checks (`tenantHoldOf`), under the
+    // same condition, so a browser can say so before the customer spends a door. The state only,
+    // never why: no list entry, no name, no address. On a sandbox it reads `none` unless the test
+    // switch is on.
+    // `access`: whether the access list is required here and the account is on it
+    // (`accessView`), on every answer, a legal-body door mounted or not, so a browser can say once
+    // that the beta is by invitation. `listed` is true wherever the list is not required.
+    const access = accessView(deps.access, tenantId);
     const environment = deps.legalBodyOrders?.environment ?? deps.customerCompanies?.environment;
     const gate =
       environment === undefined
@@ -432,13 +455,21 @@ export function mountWorldIdRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
         : {
             realHuman: realHumanState(world, tenantId, environment).ok,
             identity: identityView(deps.identity, world, tenantId, environment),
+            review: { state: tenantHoldOf(deps.screening, environment, tenantId) },
           };
     const v = world.store.findByTenant(tenantId, world.cfg.action);
     if (!v)
-      return c.json({ verified: false, required: world.requireGuardian, attestAvailable, ...gate });
+      return c.json({
+        verified: false,
+        required: world.requireGuardian,
+        attestAvailable,
+        access,
+        ...gate,
+      });
     return c.json({
       verified: true,
       required: world.requireGuardian,
+      access,
       ...gate,
       credential: v.credential,
       verifiedAt: v.verifiedAt,

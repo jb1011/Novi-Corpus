@@ -17,6 +17,7 @@ import { readJson } from "../../src/api/errors";
 import { type WorldIdDeps, assertRealHuman } from "../../src/api/routes/worldId";
 import { ApiError } from "../../src/errors";
 import type { LinkRefusalCode } from "../../src/legalBody/checkLink";
+import { GRANT_VERSIONS_MAX } from "../../src/legalBody/grantChangeDoors";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import type { GuardianVerification } from "../../src/persistence/worldStore";
 import { ANVIL_ACCOUNT_2 } from "../helpers/customerCompanyFixtures";
@@ -30,6 +31,9 @@ const ANSWERING_MODULES = [
   "legalBody/orderGrant.ts",
   "legalBody/grantDoors.ts",
   "legalBody/adoption.ts",
+  "legalBody/grantSafetyDoors.ts",
+  "legalBody/grantChange.ts",
+  "legalBody/grantChangeDoors.ts",
   "legalBody/linkDoor.ts",
   "legalBody/create.ts",
   "legalBody/resolver.ts",
@@ -39,10 +43,19 @@ const ANSWERING_MODULES = [
   "legalBody/treasury.ts",
   "legalBody/pot.ts",
   "legalBody/draftTextRefusal.ts",
+  "legalBody/guardianEmail.ts",
+  "legalBody/grantNoticeLink.ts",
   "formation/company.ts",
   "workflow/formationPayment.ts",
   "api/routes/legalBodyOrders.ts",
+  "api/routes/guardianEmail.ts",
+  "api/routes/legalBodyNotices.ts",
   "mcp/server.ts",
+  "screening/screen.ts",
+  "identity/residence.ts",
+  "identity/residenceDoors.ts",
+  "api/routes/guardianResidence.ts",
+  "access/access.ts",
 ];
 
 /** Every member of `LinkRefusalCode`: a member missing here, or a key that is not one, does not
@@ -81,6 +94,8 @@ const NAMED_CODES = [
   "agreement_not_adopted",
   "adoption_stale",
   "adoption_not_valid",
+  "grant_change_not_valid",
+  "grant_change_expired",
   "agreement_unreadable",
   "other_deployment",
   "chain_unavailable",
@@ -101,6 +116,15 @@ const NAMED_CODES = [
   "grant_ends_too_soon",
   "link_outlasts_grant",
   "grant_unreadable",
+  "grant_revoked",
+  "grant_none",
+  "legal_body_not_created",
+  "grant_ended",
+  "grant_versions_exhausted",
+  "grant_change_allows_nothing",
+  "grant_change_same",
+  "grant_change_not_narrower",
+  "grant_changed_meanwhile",
   "declaration_outdated",
   "pot_not_offered",
   "pot_invalid",
@@ -108,6 +132,7 @@ const NAMED_CODES = [
   "pot_chain_unsupported",
   "ceiling_above_grant",
   "grant_allows_no_spending",
+  "pot_grant_ended",
   "pot_address_mismatch",
   "pot_exists",
   "pot_taken",
@@ -122,6 +147,29 @@ const NAMED_CODES = [
   "pot_take_low_fee_money",
   "pot_take_body_not_in_force",
   "pot_take_bad_payee",
+  "pot_take_grant_not_in_force",
+  "pot_take_grant_allows_no_spending",
+  "request_under_review",
+  "request_not_served",
+  "request_check_pending",
+  "guardian_email_not_valid",
+  "guardian_email_too_many_changes",
+  "guardian_email_missing",
+  "grant_notice_pending",
+  "grant_notice_failed",
+  "notice_not_found",
+  "notice_cannot_cancel",
+  "residence_not_served",
+  "residence_under_review",
+  "residence_not_declared",
+  "residence_to_confirm",
+  "residence_not_valid",
+  "residence_declared_too_often",
+  "residence_wording_outdated",
+  "residence_not_asked",
+  "guardian_notice_required",
+  "guardian_notice_outdated",
+  "guardian_notice_not_shown",
 ];
 
 const CODE = "([a-z][a-z0-9_]*)";
@@ -221,8 +269,21 @@ describe("what the sentences say", () => {
     const sayNothingChanged = Object.keys(LEGAL_BODY_SENTENCES)
       .filter((code) => NOTHING_CHANGED.test(LEGAL_BODY_SENTENCES[code] as string))
       .sort();
-    // Each of these is answered only before any write, or by a pass that moved no state.
-    expect(sayNothingChanged).toEqual(["chain_unavailable", "order_closed"]);
+    // Each of these is answered only before any write, or by a pass that moved no state: the
+    // checks' three answers come before every write of their door (the link's, before the
+    // reserve), two from the gate and the day's count before anything is asked; the hold on where
+    // the Guardian lives is answered by its gate, which writes nothing, before its door writes;
+    // the residence door's day count is answered before its row. The residence door's own answer
+    // for a held declaration it just wrote is not this sentence (`GUARDIAN_RESIDENCE_HELD_SENTENCE`).
+    expect(sayNothingChanged).toEqual([
+      "chain_unavailable",
+      "order_closed",
+      "request_check_pending",
+      "request_too_many",
+      "request_under_review",
+      "residence_declared_too_often",
+      "residence_under_review",
+    ]);
     // A refusal of the link can follow the reserve, with the order lapsed; so can an error the
     // door did not choose.
     for (const code of [...Object.keys(LINK_REFUSAL_CODES), "order_lapsed", "internal_error"])
@@ -276,6 +337,25 @@ describe("what the sentences say", () => {
     expect(LEGAL_BODY_SENTENCES.pot_take_bad_payee).toBe(
       "A take cannot pay the pot itself, the token's own contract or the allowance feature's contract. Nothing was prepared.",
     );
+    // The take tool, once the grant as it stands holds the pot: revoked by the Guardian, or past
+    // its last day; or allowing no buying, paying or engaging of contractors.
+    expect(LEGAL_BODY_SENTENCES.pot_take_grant_not_in_force).toBe(
+      "The Guardian revoked this legal body's grant, or the grant's last day has passed, so no take is prepared for its agent.",
+    );
+    expect(LEGAL_BODY_SENTENCES.pot_take_grant_allows_no_spending).toBe(
+      "This legal body's grant allows no buying, no paying and no engaging of contractors, so no take is prepared for its agent.",
+    );
+    // Answered by the pot's note door for a NEW pot only: an address the body has not declared,
+    // or one it declared that is not on the chain yet (a pot on the chain is answered as before);
+    // and by the four doors that narrow or revoke a grant: true at each.
+    expect(LEGAL_BODY_SENTENCES.grant_revoked).toBe(
+      "The Guardian revoked this legal body's grant: a revoked grant takes no further change, and no new pot is noted under it. Nothing was written.",
+    );
+    // The pot's note door, for a NEW pot under a grant whose last day has passed: `grant_ended`
+    // speaks of narrowing.
+    expect(LEGAL_BODY_SENTENCES.pot_grant_ended).toBe(
+      "The last day of your agent's grant has passed, so no pot is set up under it. Nothing was noted.",
+    );
     const pot = [
       "pot_not_offered",
       "pot_invalid",
@@ -283,6 +363,8 @@ describe("what the sentences say", () => {
       "pot_chain_unsupported",
       "ceiling_above_grant",
       "grant_allows_no_spending",
+      "grant_revoked",
+      "pot_grant_ended",
       "pot_address_mismatch",
       "pot_exists",
       "pot_taken",
@@ -297,6 +379,8 @@ describe("what the sentences say", () => {
       "pot_take_low_fee_money",
       "pot_take_body_not_in_force",
       "pot_take_bad_payee",
+      "pot_take_grant_not_in_force",
+      "pot_take_grant_allows_no_spending",
     ];
     for (const code of pot) {
       const sentence = LEGAL_BODY_SENTENCES[code] as string;
@@ -308,6 +392,99 @@ describe("what the sentences say", () => {
     for (const code of ["ceiling_above_grant", "grant_allows_no_spending"])
       expect(LEGAL_BODY_SENTENCES[code], code).toContain("in each thirty-day period");
     expect(LEGAL_BODY_SENTENCES.pot_take_over_ceiling).toContain("the current thirty-day period");
+  });
+
+  test("the sentences of the doors that narrow or revoke a grant: each answered before anything is written, none wider than what the door does", () => {
+    expect(LEGAL_BODY_SENTENCES.grant_none).toBe(
+      "This order's agreement sets out no grant, so there is none to narrow or revoke.",
+    );
+    expect(LEGAL_BODY_SENTENCES.legal_body_not_created).toBe(
+      "This order's legal body has not been created, so there is no grant in force to narrow or revoke. A draft's grant is changed by abandoning it and placing a new order.",
+    );
+    expect(LEGAL_BODY_SENTENCES.grant_ended).toBe(
+      "The last day of this grant has passed, so it can no longer be narrowed. It can still be revoked.",
+    );
+    expect(LEGAL_BODY_SENTENCES.grant_versions_exhausted).toBe(
+      "This grant has reached the 50 versions this record keeps for one grant, so it can no longer be narrowed. It can still be revoked.",
+    );
+    // The figure in the sentence is the doors' limit.
+    expect(LEGAL_BODY_SENTENCES.grant_versions_exhausted).toContain(
+      `reached the ${GRANT_VERSIONS_MAX} versions`,
+    );
+    expect(LEGAL_BODY_SENTENCES.grant_change_allows_nothing).toBe(
+      "A narrowed grant must still allow at least one act. To allow nothing, revoke the grant.",
+    );
+    expect(LEGAL_BODY_SENTENCES.grant_change_same).toBe(
+      "These choices are the grant as it stands: a narrowing changes at least one line of it.",
+    );
+    expect(LEGAL_BODY_SENTENCES.grant_change_not_narrower).toBe(
+      "This change is not a narrowing: each line named in the details would allow more than the grant as it stands, and a change that widens any line is not taken.",
+    );
+    expect(LEGAL_BODY_SENTENCES.grant_changed_meanwhile).toBe(
+      "The grant changed after this message was served: ask for a new message and sign that.",
+    );
+    // The order door, the preview and the two narrowing doors: no word of an order.
+    expect(LEGAL_BODY_SENTENCES.grant_not_valid).toBe(
+      "The grant is not valid: each field named in the details breaks the rule given beside it. Nothing was written.",
+    );
+    for (const code of [
+      "grant_none",
+      "legal_body_not_created",
+      "grant_ended",
+      "grant_versions_exhausted",
+      "grant_change_allows_nothing",
+      "grant_change_same",
+      "grant_change_not_narrower",
+      "grant_changed_meanwhile",
+      "grant_revoked",
+      "grant_not_valid",
+    ])
+      expect(LEGAL_BODY_SENTENCES[code], code).not.toMatch(
+        /manager|enforced|guarantee|our agents|\bLLC\b|\u2014/i,
+      );
+  });
+
+  test("the sentences of where the Guardian lives: the words of the plan, and one refusal that names no place", () => {
+    expect(LEGAL_BODY_SENTENCES.residence_not_served).toBe(
+      "During the beta, we do not offer this service where you live.",
+    );
+    expect(LEGAL_BODY_SENTENCES.residence_under_review).toBe(
+      "We are checking by hand what you told us about where you live, which can take up to two working days. Nothing was changed.",
+    );
+    expect(LEGAL_BODY_SENTENCES.residence_not_declared).toBe(
+      "Tell us where you live before this step. It is asked with the identity check.",
+    );
+    // The identity check's start, at a renewal: the declaration is older than the pass.
+    expect(LEGAL_BODY_SENTENCES.residence_to_confirm).toBe(
+      "Confirm where you live before you start the identity check again.",
+    );
+    // The same at every door: no country, no state, no law.
+    expect(LEGAL_BODY_SENTENCES.residence_not_served).not.toMatch(
+      /united|kingdom|america|carolina|britain|\blaw|legal|regulat|sanction|\u2014/i,
+    );
+    expect(LEGAL_BODY_SENTENCES.residence_not_served).not.toMatch(/\b(?:US|UK|USA|GBR|NC)\b/);
+    // The residence door and the notice's door.
+    expect(LEGAL_BODY_SENTENCES.residence_not_valid).toBe(
+      "Choose a country and, if it is the United States, a state.",
+    );
+    expect(LEGAL_BODY_SENTENCES.residence_declared_too_often).toBe(
+      "You have told us where you live as often as you may in 24 hours, and nothing was changed: try again tomorrow.",
+    );
+    expect(LEGAL_BODY_SENTENCES.residence_wording_outdated).toBe(
+      "The words of this declaration changed: read them again, then confirm.",
+    );
+    expect(LEGAL_BODY_SENTENCES.residence_not_asked).toBe(
+      "This deployment does not ask where you live.",
+    );
+    expect(LEGAL_BODY_SENTENCES.guardian_notice_required).toBe(
+      "Read the notice about what we hold about you before this step.",
+    );
+    expect(LEGAL_BODY_SENTENCES.guardian_notice_outdated).toBe(
+      "The notice about what we hold about you changed: read it again before this step.",
+    );
+    expect(LEGAL_BODY_SENTENCES.guardian_notice_not_shown).toBe(
+      "This deployment does not show the Guardian's notice: the notice is for the production service.",
+    );
   });
 
   test("a sentence that can be followed by order_lapsed sends nobody back to the order it ends", () => {

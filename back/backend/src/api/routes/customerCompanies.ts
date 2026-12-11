@@ -30,6 +30,7 @@ import {
 } from "../../legalBody/statement";
 import { LegalTextNotApprovedError, type LegalTextStatus } from "../../legalBody/texts/index";
 import type { CompanyRecord } from "../../persistence/companyRepository";
+import { withScreening } from "../../screening/screen";
 import { readCappedStream } from "../../util/readStreamCapped";
 import type { ApiDeps } from "../app";
 import { ApiError, readJson, requireOwnedCompany } from "../errors";
@@ -202,12 +203,16 @@ export function mountCustomerCompanyRoutes(
    * rule and the field rules are all checked BEFORE anything is rendered, so a caller any of them
    * refuses is never shown a sentence. On production the declarant's name in it is the one written
    * from the identity record.
-   * It writes nothing: the statement only becomes a declaration once it comes back signed.
+   * It writes no declaration (the statement only becomes one once it comes back signed); its door
+   * checks record their verdicts as rows of the screenings table.
    */
   app.post("/companies/customer/statement-message", limit, async (c) => {
     const body = (await readJson(c)) as CustomerStatementInput;
+    const tenantId = c.get("tenantId");
+    // Through the door checks' two passes (`withScreening`): a wallet or a declared name with no
+    // verdict younger than a day is asked about, then the door runs again.
     const { fields } = await servingApprovedWording(() =>
-      prepareCustomerStatement(cc, c.get("tenantId"), body),
+      withScreening(cc.screening, tenantId, () => prepareCustomerStatement(cc, tenantId, body)),
     );
     // The server's clock, the one the create judges the statement's freshness by.
     const issuedAt = BigInt(Math.floor((cc.now ?? Date.now)() / 1000));
@@ -226,12 +231,15 @@ export function mountCustomerCompanyRoutes(
    * The company, from the signed statement: 201 with its id. The same statement with the same
    * signature, already used by this tenant, answers the same id with a 200, so a client that
    * retries after a lost response neither creates a second company nor meets a cap its own first
-   * request filled.
+   * request filled. Not for an account taken off the access list in between: the list is read
+   * first, so its retry is answered `access_by_invitation`.
    */
   app.post("/companies/customer", limit, async (c) => {
     const body = (await readJson(c)) as CustomerCompanyInput;
+    const tenantId = c.get("tenantId");
+    // Through the two passes, as the statement door: the create's checks come before any write.
     const { companyId, created } = await servingApprovedWording(() =>
-      createCustomerCompany(cc, c.get("tenantId"), body),
+      withScreening(cc.screening, tenantId, () => createCustomerCompany(cc, tenantId, body)),
     );
     return c.json({ companyId }, created ? 201 : 200);
   });

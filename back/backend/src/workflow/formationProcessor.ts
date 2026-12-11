@@ -237,6 +237,14 @@ export interface FormationAdvanceDeps {
    */
   anchor?: AnchorWiring;
   now?: () => number;
+  /**
+   * Asked with the company's id after a pass of the filing step wrote something: doola's filing
+   * confirmed, or a later read filling a filing fact in. The composition root wires the filing
+   * email's queue here (`queueFilingEmail`, which decides whether an email is due and never
+   * throws). Asked after the step's transaction, never inside it; a throw is logged and never
+   * stops the step. Absent, nothing is asked.
+   */
+  onFilingFacts?: (companyId: string) => void;
 }
 
 export interface AdvanceOutcome {
@@ -368,9 +376,16 @@ export async function advanceFormation(
   const reportedName = await listedFiledName(d, companyId, steps, doolaCompany, providerRef);
 
   let advanced = false;
-  advanced =
-    advanceFiling(d, companyId, doolaCompany, reportedName, requiredActions, providerRef) ||
-    advanced;
+  const filingWritten = advanceFiling(
+    d,
+    companyId,
+    doolaCompany,
+    reportedName,
+    requiredActions,
+    providerRef,
+  );
+  if (filingWritten) askOnFilingFacts(d, companyId);
+  advanced = filingWritten || advanced;
   advanced = (await advanceDocuments(d, companyId, providerRef, documents)) || advanced;
   advanced = advanceEin(d, companyId, doolaCompany, providerRef) || advanced;
 
@@ -618,6 +633,17 @@ function advanceFiling(
   if (won && standIn !== null) logSandboxStandIn(companyId, providerRef, standIn);
   if (won) logFormationStep(companyId, "await_filing", "confirmed", row.attempt, { providerRef });
   return won;
+}
+
+/** `onFilingFacts`, asked outside the step's transaction; a throw is one error line naming the
+ *  company (never the error's text) and never reaches the step. */
+function askOnFilingFacts(d: FormationAdvanceDeps, companyId: string): void {
+  if (d.onFilingFacts === undefined) return;
+  try {
+    d.onFilingFacts(companyId);
+  } catch {
+    opsLog("filing_email_enqueue_failed", { level: "error", companyId });
+  }
 }
 
 /**

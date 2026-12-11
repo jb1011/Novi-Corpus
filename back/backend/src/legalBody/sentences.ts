@@ -56,6 +56,14 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
     "This adoption message was issued too long ago, or ahead of the server's clock: ask for a new adoption message and sign that.",
   adoption_not_valid:
     "The adoption is not valid: the signature must be your own wallet's signature of the adoption message served for this order, as it was served.",
+  // The two doors that take the Guardian's signed narrowing or revocation of a grant, for a
+  // message issued outside the adoption's window.
+  grant_change_expired:
+    "This message to change the grant was issued too long ago, or ahead of the server's clock: ask for a new message and sign that.",
+  // …and for a signature that is not the Guardian's of the message the server builds for the
+  // change.
+  grant_change_not_valid:
+    "The change of the grant is not valid: the signature must be your own wallet's signature of the message served for this change, as it was served.",
   invalid_agent_id:
     "The agentId must be the identity's ERC-8004 id as a decimal string: digits only, no leading zero, below 2^256.",
   invalid_link_ttl:
@@ -107,8 +115,8 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
     "The identity's owner already holds at least the amount of a gas seed, so none is sent: it can pay for its own pointer transaction.",
   gas_seed_unconfirmed:
     "Your gas seed request was recorded, but its transfer could not be confirmed, and it counts as your one seed: check the owner's balance before you write the pointer.",
-  // `POST /companies` with `for: "legal_body"` on a production deployment, until the gates of the
-  // formed door are wired (F-A-2).
+  // `POST /companies` with `for: "legal_body"` on a production deployment where the access list
+  // is not required: the formed door's last gate, after every other.
   formed_door_not_offered: "This deployment does not create a company for a legal body yet.",
   // `POST /companies` with `for: "legal_body"` on production once the formed door has taken every
   // company it takes (FORMATION_MAX_TOTAL): answered before anything is written, or by the re-check
@@ -140,10 +148,11 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   legal_body_revoked:
     "This legal body was revoked by the operator: nothing more can be declared on it.",
   // `POST /legal-body-orders` and its grant preview, on a deployment whose agreement takes a grant,
-  // for a grant the form's rules or the product's offer refuse: its details list each field and
-  // the rule it breaks.
+  // and the two narrowing doors, for a grant the form's rules or the product's offer refuse (and,
+  // at the narrowing doors, a changed end before today): its details list each field and the rule
+  // it breaks. Answered before anything is written.
   grant_not_valid:
-    "The grant is not valid: each field named in the details breaks the rule given beside it, and no order was placed.",
+    "The grant is not valid: each field named in the details breaks the rule given beside it. Nothing was written.",
   // `POST /legal-body-orders` with a `grant` key, whatever its value, and the grant preview,
   // whatever grant its body holds, on a deployment whose agreement takes none.
   grant_not_taken: "This deployment's agreement takes no grant: an order is placed without one.",
@@ -159,6 +168,40 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // frozen agreement states.
   grant_unreadable:
     "This order's stored grant no longer reads back as the grant its agreement was frozen with, so it is neither served nor acted on.",
+  // A legal body whose grant the Guardian revoked (section 5.8 of the Charter): the pot's note door,
+  // for a NEW pot, an address the body has not declared or one it declared that is not on the
+  // chain yet (a pot on the chain is answered as before); and the four doors that narrow or revoke
+  // a grant. Answered before anything is written.
+  grant_revoked:
+    "The Guardian revoked this legal body's grant: a revoked grant takes no further change, and no new pot is noted under it. Nothing was written.",
+  // The four doors that narrow or revoke a grant (section 5.8 of the Charter), in the order they
+  // are checked, each answered before anything is written: an order whose agreement sets out no
+  // grant;
+  grant_none: "This order's agreement sets out no grant, so there is none to narrow or revoke.",
+  // …an order whose legal body was not created, a draft or an order reserved for its link: a
+  // draft's grant is changed by placing another order;
+  legal_body_not_created:
+    "This order's legal body has not been created, so there is no grant in force to narrow or revoke. A draft's grant is changed by abandoning it and placing a new order.",
+  // …the two narrowing doors, for a grant whose last day is over;
+  grant_ended:
+    "The last day of this grant has passed, so it can no longer be narrowed. It can still be revoked.",
+  // …the two narrowing doors, for a grant at the most versions the record keeps for one grant
+  // (`GRANT_VERSIONS_MAX`, grantChangeDoors.ts, whose figure the sentence states);
+  grant_versions_exhausted:
+    "This grant has reached the 50 versions this record keeps for one grant, so it can no longer be narrowed. It can still be revoked.",
+  // …new choices that allow nothing;
+  grant_change_allows_nothing:
+    "A narrowed grant must still allow at least one act. To allow nothing, revoke the grant.",
+  // …new choices that are the grant as it stands;
+  grant_change_same:
+    "These choices are the grant as it stands: a narrowing changes at least one line of it.",
+  // …new choices that widen any line, named in the details, whatever else they narrow;
+  grant_change_not_narrower:
+    "This change is not a narrowing: each line named in the details would allow more than the grant as it stands, and a change that widens any line is not taken.",
+  // …the two acting doors, for a message signed for a version of the grant that another change
+  // replaced, before the door read the grant or between that read and its write.
+  grant_changed_meanwhile:
+    "The grant changed after this message was served: ask for a new message and sign that.",
   // `POST /legal-body-orders`, for a company the guardian declared under another version of the
   // wording than the declaration of the pair this deployment serves.
   declaration_outdated:
@@ -179,9 +222,13 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // contractors, where the order has a grant (Ruling R12).
   ceiling_above_grant:
     "The pot's ceiling in each thirty-day period cannot be above the total your agent's grant allows for buying, paying and engaging contractors. Nothing was noted.",
-  // …a grant that allows none of the three.
+  // …a grant that allows none of the three, for a NEW pot as `grant_revoked` says it.
   grant_allows_no_spending:
     "Your agent's grant allows no buying, no paying and no engaging of contractors, so a pot would have nothing to release in each thirty-day period. Nothing was noted.",
+  // …a grant whose last day has passed (`grantEndedAt`), for a NEW pot as `grant_revoked` says it.
+  // Not `grant_ended`, which speaks of narrowing.
+  pot_grant_ended:
+    "The last day of your agent's grant has passed, so no pot is set up under it. Nothing was noted.",
   // …an address that is not the one the server recomputes from the birth details, or a first key
   // that is not the wallet the registry names as the agent's.
   pot_address_mismatch:
@@ -215,9 +262,93 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // …a body that is not linked, or that the operator revoked (Ruling R17).
   pot_take_body_not_in_force:
     "This legal body is not in force, so no take is prepared for its agent.",
+  // …a body whose grant, as it stands, the Guardian revoked or whose last day has passed
+  // (`grantStanding`, pot.ts). The tool's refusal only: the chain is untouched, and the pot's
+  // allowance stays the Guardian's to change or stop.
+  pot_take_grant_not_in_force:
+    "The Guardian revoked this legal body's grant, or the grant's last day has passed, so no take is prepared for its agent.",
+  // …a body whose grant, as it stands, allows none of buying, paying and engaging contractors.
+  pot_take_grant_allows_no_spending:
+    "This legal body's grant allows no buying, no paying and no engaging of contractors, so no take is prepared for its agent.",
   // …a payee that is the pot itself, the token's contract or the AllowanceModule.
   pot_take_bad_payee:
     "A take cannot pay the pot itself, the token's own contract or the allowance feature's contract. Nothing was prepared.",
+  // The checks of names and wallets at the doors (src/screening/screen.ts), each answered before
+  // anything of its door is written: an account with a match an operator has not decided yet;
+  request_under_review:
+    "We are checking this request by hand, which can take up to two working days. Nothing was changed, and there is nothing you need to do for now.",
+  // …an account with a match an operator confirmed;
+  request_not_served:
+    "We cannot offer this service for this request. If you think this is a mistake, write to us.",
+  // …the two party doors, for an address in a country the deployment does not serve;
+  country_not_served: "We cannot offer this service for an address in this country.",
+  // …a subject with no verdict young enough, the provider not having answered;
+  request_check_pending:
+    "A check on this request could not be finished just now, and nothing was changed: try again in a few minutes.",
+  // …and an account whose new subjects at the doors in the last 24 hours would go past the day's
+  // count (`DOOR_ASKS_PER_ACCOUNT_PER_DAY`), before anything is asked.
+  request_too_many:
+    "You have sent as many new names and wallet addresses in the last 24 hours as you may, and nothing was changed: try again later.",
+  // The gate on where the Guardian lives (`identity/residence.ts`), at the identity check's start
+  // and at the doors that create a company or an order, and at the payment of a formed company,
+  // which writes nothing: a current declaration of a place the beta does not serve, or a served
+  // one an operator refused. The same at every door; it names no place.
+  residence_not_served: "During the beta, we do not offer this service where you live.",
+  // …a served declaration that follows one that was not, before an operator's decision;
+  residence_under_review:
+    "We are checking by hand what you told us about where you live, which can take up to two working days. Nothing was changed.",
+  // …and no current declaration.
+  residence_not_declared:
+    "Tell us where you live before this step. It is asked with the identity check.",
+  // The identity check's start, at a renewal: the current declaration is no newer than the
+  // tenant's pass, and each identity check starts with the place confirmed for it.
+  residence_to_confirm: "Confirm where you live before you start the identity check again.",
+  // The residence door (`identity/residenceDoors.ts`), `POST /guardian-residence`, each before its
+  // row is written: a deployment that does not ask where the Guardian lives…
+  residence_not_asked: "This deployment does not ask where you live.",
+  // …an account that declared five times in the last 24 hours…
+  residence_declared_too_often:
+    "You have told us where you live as often as you may in 24 hours, and nothing was changed: try again tomorrow.",
+  // …a version of the declaration's words that is not the one served…
+  residence_wording_outdated:
+    "The words of this declaration changed: read them again, then confirm.",
+  // …and a country, or a state, that is not one the declaration takes. Never echoes what was sent.
+  residence_not_valid: "Choose a country and, if it is the United States, a state.",
+  // The Guardian's notice, where a deployment shows it: no version of it sent back…
+  guardian_notice_required: "Read the notice about what we hold about you before this step.",
+  // …a version that is not the one served…
+  guardian_notice_outdated:
+    "The notice about what we hold about you changed: read it again before this step.",
+  // …and its public door, `GET /legal-bodies/texts/guardian-notice`, where none is shown.
+  guardian_notice_not_shown:
+    "This deployment does not show the Guardian's notice: the notice is for the production service.",
+  // Every door that starts something, first, where the access list is required
+  // (`src/access/access.ts`): an account whose sign-in wallet is not on the list.
+  access_by_invitation:
+    "This beta is by invitation, and this account's wallet is not on the list. To ask for access, write to support@novicorpus.com.",
+  // `PUT /guardian-email`, for anything but one email address of at most 254 characters, by the
+  // rule the formation party's email passes. Never echoes what was sent.
+  guardian_email_not_valid: "This is not an email address.",
+  // `PUT /guardian-email`, for a change of the address (not a first recording, not the same address
+  // again) once the Guardian's own budget of changes is spent: three in a burst, one more every
+  // hour. Nothing is written.
+  guardian_email_too_many_changes:
+    "The address for your notices was changed several times in a short while: try again in an hour.",
+  // The two adoption doors, where the notice to the Guardian's recorded email address is required
+  // before a grant is served for signature (`grantSafetyDoors.ts`): no address is recorded…
+  guardian_email_missing: "Record the email address for your notices before this step.",
+  // …the notice is queued and the provider has not taken it yet (sent with `Retry-After: 5`)…
+  grant_notice_pending:
+    "The notice to your recorded email address is being sent: try again in a few seconds.",
+  // …or the email to the recorded address failed for good.
+  grant_notice_failed:
+    "The notice could not be sent to your recorded email address: check the address, then try again.",
+  // The three doors of the link in that notice (`grantNoticeLink.ts`): a token no link holds, one
+  // not of a link's form, or one whose link is 30 days old or more, all one answer;
+  notice_not_found: "This link is not valid, or it is more than 30 days old.",
+  // and a cancel once the request is no longer a draft, or from a change notice's link (sent with
+  // the state).
+  notice_cannot_cancel: "This request can no longer be cancelled from this link.",
   // Not refusals: the two sentences a prepared take carries, how to send it and, when the agent's
   // key holds under the low fee-money mark, the warning.
   pot_take_how:
@@ -243,7 +374,7 @@ export function sentenceFor(code: string): string {
 export function refusal(
   code: string,
   status: ContentfulStatusCode,
-  details?: Record<string, string> | readonly FieldProblem[],
+  details?: Record<string, string | readonly string[]> | readonly FieldProblem[],
 ): ApiError {
   return new ApiError(code, status, sentenceFor(code), details);
 }

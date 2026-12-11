@@ -188,23 +188,40 @@ test("what each pair needs", () => {
     "email_notice_at_grant",
     "guardian_notice_before_adoption",
     "guardian_residence_scope",
+    "narrowing_and_revocation",
+    "act_form_published",
   ]);
   expect(CHARTER_LEGAL_TEXTS.productionNeeds).toEqual([...PRODUCTION_NEEDS]);
-  expect(PRODUCTION_NEEDS_BUILT.size).toBe(0);
+  // Every need is built but the presence check before a grant is served for signature. In the
+  // list's order.
+  expect([...PRODUCTION_NEEDS_BUILT]).toEqual([
+    "email_notice_at_grant",
+    "guardian_notice_before_adoption",
+    "guardian_residence_scope",
+    "narrowing_and_revocation",
+    "act_form_published",
+  ]);
+  expect(PRODUCTION_NEEDS.filter((need) => !PRODUCTION_NEEDS_BUILT.has(need))).toEqual([
+    "presence_check_at_grant",
+  ]);
 });
 
 test("a production deployment serves the Charter only once every need is built", () => {
   expect(() => assertProductionNeedsBuilt(CHARTER_LEGAL_TEXTS, "production", new Set())).toThrow(
     new Error(
-      "Invalid config: LEGAL_BODY_AGREEMENT_VERSION 2026-11-draft-6 cannot be served on a production deployment yet. Not built: the presence check before a grant is served for signature; the notice by email before a grant is served for signature; the Guardian's notice shown before the adoption; the check of where the Guardian lives",
+      "Invalid config: LEGAL_BODY_AGREEMENT_VERSION 2026-11-draft-6 cannot be served on a production deployment yet. Not built: the presence check before a grant is served for signature; the notice by email before a grant is served for signature; the Guardian's notice shown before the adoption; the check of where the Guardian lives; the Guardian's narrowing and revocation of a grant; the published form of an agent's signed act",
     ),
   );
-  const firstThree = new Set<ProductionNeed>([
+  const allButResidence = new Set<ProductionNeed>([
     "presence_check_at_grant",
     "email_notice_at_grant",
     "guardian_notice_before_adoption",
+    "narrowing_and_revocation",
+    "act_form_published",
   ]);
-  expect(() => assertProductionNeedsBuilt(CHARTER_LEGAL_TEXTS, "production", firstThree)).toThrow(
+  expect(() =>
+    assertProductionNeedsBuilt(CHARTER_LEGAL_TEXTS, "production", allButResidence),
+  ).toThrow(
     new Error(
       "Invalid config: LEGAL_BODY_AGREEMENT_VERSION 2026-11-draft-6 cannot be served on a production deployment yet. Not built: the check of where the Guardian lives",
     ),
@@ -214,6 +231,31 @@ test("a production deployment serves the Charter only once every need is built",
   expect(() => assertProductionNeedsBuilt(CHARTER_LEGAL_TEXTS, "sandbox", new Set())).not.toThrow();
   expect(() =>
     assertProductionNeedsBuilt(octoberLegalTexts(), "production", new Set()),
+  ).not.toThrow();
+});
+
+test("with what this build has built, a production deployment still refuses the Charter, and names what is not built", () => {
+  expect(() =>
+    assertProductionNeedsBuilt(CHARTER_LEGAL_TEXTS, "production", PRODUCTION_NEEDS_BUILT),
+  ).toThrow(
+    new Error(
+      "Invalid config: LEGAL_BODY_AGREEMENT_VERSION 2026-11-draft-6 cannot be served on a production deployment yet. Not built: the presence check before a grant is served for signature",
+    ),
+  );
+  // The presence check is the one need left: once it is built, the Charter passes this check.
+  expect(() =>
+    assertProductionNeedsBuilt(
+      CHARTER_LEGAL_TEXTS,
+      "production",
+      new Set<ProductionNeed>([...PRODUCTION_NEEDS_BUILT, "presence_check_at_grant"]),
+    ),
+  ).not.toThrow();
+  // A sandbox serves it, and a production deployment the October pair, as before.
+  expect(() =>
+    assertProductionNeedsBuilt(CHARTER_LEGAL_TEXTS, "sandbox", PRODUCTION_NEEDS_BUILT),
+  ).not.toThrow();
+  expect(() =>
+    assertProductionNeedsBuilt(octoberLegalTexts(), "production", PRODUCTION_NEEDS_BUILT),
   ).not.toThrow();
 });
 
@@ -234,7 +276,14 @@ test("the pair is chosen once, at start, by the setting", () => {
   const naming = (name: string) =>
     files.filter((f) => new RegExp(`\\b${name}\\b`).test(readFileSync(join(SRC, f), "utf8")));
   expect(naming("CHARTER_LEGAL_TEXTS")).toEqual(["legalBody/texts/sets.ts"]);
-  expect(naming("legalTextsOf").sort()).toEqual(["api/main.ts", "legalBody/texts/sets.ts"]);
+  // The API at its start, and the operator's identity commands, a process of their own that starts
+  // from the same setting: `identity:record` asks for the declaration of where the Guardian lives
+  // exactly where the API's identity check does.
+  expect(naming("legalTextsOf").sort()).toEqual([
+    "api/main.ts",
+    "cli/identityResidence.ts",
+    "legalBody/texts/sets.ts",
+  ]);
   expect(naming("octoberLegalTexts")).toEqual(["legalBody/texts/sets.ts"]);
   expect(naming("assertLegalBodyContractFacts").sort()).toEqual([
     "adapters/arc/bootVerify.ts",
@@ -248,7 +297,11 @@ test("the pair is chosen once, at start, by the setting", () => {
     "api/main.ts",
     "legalBody/texts/sets.ts",
   ]);
-  expect(naming("legalBodyAgreementVersion").sort()).toEqual(["api/main.ts", "config/env.ts"]);
+  expect(naming("legalBodyAgreementVersion").sort()).toEqual([
+    "api/main.ts",
+    "cli/identityResidence.ts",
+    "config/env.ts",
+  ]);
   expect(naming("LEGAL_BODY_OPERATING_AGREEMENT").sort()).toEqual([
     "legalBody/texts/operatingAgreement.ts",
     "legalBody/texts/sets.ts",
@@ -292,6 +345,21 @@ test("the pair is chosen once, at start, by the setting", () => {
     "legalBody/orders.ts",
     "legalBody/texts/sets.ts",
   ]);
+});
+
+test("the start checks what the pair's steps before a grant is served for signature need, right after the pair's needs", () => {
+  // Called once, by the composition root, on the pair it serves, the deployment's environment and
+  // the wired config; defined in its own module. Right after the needs check, so a production
+  // deployment on a pair not yet servable is refused with the needs it has not built first.
+  const calling = sourcesUnder(SRC).filter((f) =>
+    /\bassertGrantSafetyWiring\(/.test(readFileSync(join(SRC, f), "utf8")),
+  );
+  expect(calling.sort()).toEqual(["api/main.ts", "legalBody/grantSafety.ts"]);
+  const main = readFileSync(join(SRC, "api/main.ts"), "utf8");
+  expect(main.match(/\bassertGrantSafetyWiring\(/g)).toHaveLength(1);
+  expect(main).toMatch(
+    /\n {2}assertProductionNeedsBuilt\(legalTexts, legalBodyEnvironment\(cfg\), PRODUCTION_NEEDS_BUILT\);\n {2}assertGrantSafetyWiring\(legalTexts, legalBodyEnvironment\(cfg\), cfg\);\n/,
+  );
 });
 
 test("no file of src outside the texts names a version of a text", () => {

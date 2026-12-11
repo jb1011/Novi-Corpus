@@ -14,7 +14,9 @@ import {
  * doors read only whether the row exists; the row itself is evidence, holding exactly what the
  * guardian signed (the manifest hash, the text id and version, the guardian, the time it was
  * issued, and the words when the adoption was signed in the form that carries them) and the
- * signature and digest, so the signature can be checked again from the row alone.
+ * signature and digest, so the signature can be checked again from the row alone. Beside what was
+ * signed, it keeps the version of the Guardian's notice the adoption's screen named, where the
+ * deployment shows that notice: not signed, and not part of the digest.
  *
  * The table and the guards the database itself holds (one row per order, no update, no delete, no
  * replace) are `agreement_adoptions` in db.ts.
@@ -40,9 +42,19 @@ export interface AgreementAdoption {
   createdAt: string;
   /** The words that were signed, or null: an adoption signed by its six fields alone. */
   statement: string | null;
+  /** The version of the Guardian's notice the adoption's screen named, the one the deployment
+   *  served at the adoption; null where the deployment showed no notice, and for every adoption
+   *  stored before the column. */
+  guardianNoticeVersion: string | null;
 }
 
-export type NewAgreementAdoption = Omit<AgreementAdoption, "createdAt">;
+/** An adoption to store. `guardianNoticeVersion` absent is null: no notice was shown. */
+export type NewAgreementAdoption = Omit<
+  AgreementAdoption,
+  "createdAt" | "guardianNoticeVersion"
+> & {
+  guardianNoticeVersion?: string | null;
+};
 
 export interface LegalBodyAdoptionRepository {
   /** The order's adoption, if one was stored. */
@@ -67,6 +79,7 @@ interface Row {
   adopted_at: number;
   created_at: string;
   statement: string | null;
+  guardian_notice_version: string | null;
 }
 
 function toAdoption(r: Row): AgreementAdoption {
@@ -82,6 +95,7 @@ function toAdoption(r: Row): AgreementAdoption {
     adoptedAt: r.adopted_at,
     createdAt: r.created_at,
     statement: r.statement,
+    guardianNoticeVersion: r.guardian_notice_version,
   };
 }
 
@@ -99,6 +113,17 @@ function requireStatement(value: unknown): string | null {
   return value;
 }
 
+/** The version of the Guardian's notice: null (absent is null), or 1 to 100 characters of text, as
+ *  the column holds it. */
+function requireNoticeVersion(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string" || value.length < 1 || value.length > 100)
+    throw new LegalBodyInputError(
+      "guardianNoticeVersion must be null or 1 to 100 characters of text",
+    );
+  return value;
+}
+
 export class SqliteLegalBodyAdoptionRepository implements LegalBodyAdoptionRepository {
   private readonly stmts;
 
@@ -107,9 +132,9 @@ export class SqliteLegalBodyAdoptionRepository implements LegalBodyAdoptionRepos
       insert: db.prepare(
         `INSERT INTO agreement_adoptions
            (legal_body_id, manifest_hash, text_id, text_version, guardian, issued_at, signature,
-            digest, adopted_at, statement)
+            digest, adopted_at, statement, guardian_notice_version)
          VALUES (@legal_body_id, @manifest_hash, @text_id, @text_version, @guardian, @issued_at,
-                 @signature, @digest, @adopted_at, @statement)`,
+                 @signature, @digest, @adopted_at, @statement, @guardian_notice_version)`,
       ),
       find: db.prepare("SELECT * FROM agreement_adoptions WHERE legal_body_id = ?"),
     };
@@ -134,6 +159,7 @@ export class SqliteLegalBodyAdoptionRepository implements LegalBodyAdoptionRepos
       digest: requireHash("digest", a.digest),
       adopted_at: requireSeconds("adoptedAt", a.adoptedAt),
       statement: requireStatement(a.statement),
+      guardian_notice_version: requireNoticeVersion(a.guardianNoticeVersion),
     });
   }
 }

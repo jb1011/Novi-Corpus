@@ -7,14 +7,15 @@ import {
   isAddressEqual,
   zeroAddress,
 } from "viem";
-import type {
-  AgentSnapshot,
-  BodyCode,
-  BodySnapshot,
-  CodeKind,
-  PendingBodyUpgrade,
-  StatementChainPort,
-  StatementSnapshot,
+import {
+  type AgentSnapshot,
+  type BodyCode,
+  type BodySnapshot,
+  type CodeKind,
+  LegalBodyCodeMismatchError,
+  type PendingBodyUpgrade,
+  type StatementChainPort,
+  type StatementSnapshot,
 } from "../adapters/arc/legalBodyChain";
 import { type WorldIdDeps, realHumanState } from "../api/routes/worldId";
 import { companyFiled, einIssued } from "../formation/status";
@@ -70,7 +71,9 @@ import type { Standing } from "./standing";
  * chain links with no such row gets no statement, and an ops line.
  *
  * BY ADDRESS, THE DATABASE IS NEVER BELIEVED ALONE: an address is answered for an agent only when
- * the agent's wallet, read fresh, is that address, and again at the statement's own block.
+ * the agent's wallet, read fresh, is that address, and again at the statement's own block. A legal
+ * body's own address is answered only with the statement of the row's agent, made fresh, and only
+ * while that statement names that address.
  *
  * Every list read is bounded, and an agent or an address with no candidate row costs no chain read.
  *
@@ -102,8 +105,10 @@ export interface LegalBodyStatementDeps {
    *  does not. */
   readBudget: { take(): boolean };
   network: "testnet" | "mainnet";
-  /** `statementBase` ends with "/legal-bodies/by-agent/". */
-  links: { transparency: string; statementBase: string };
+  /** `statementBase` ends with "/legal-bodies/by-agent/". `actForm` is the address of the form of
+   *  an agent's signed act on the same public base, ending with "/legal-bodies/act-form/1": the
+   *  Charter block names it, and the statement does not. */
+  links: { transparency: string; statementBase: string; actForm: string };
   /** The clock, in milliseconds. Defaults to `Date.now`. */
   now?: () => number;
 }
@@ -271,9 +276,54 @@ async function attempt<T>(stage: Stage, run: () => Promise<T>): Promise<T> {
  *  a key inside it, or an address. */
 const nameOf = (e: unknown): string => (e instanceof Error ? e.name : "not_an_error");
 
-function unavailable(agentId: string | null, stage: Stage, failure: unknown): StatementOutcome {
+/** How often the line of one body's mismatch is written again, per check, in this process. */
+const CODE_MISMATCH_LINE_EVERY_MS = 60 * 60 * 1000;
+/** How many body and check pairs are remembered; the oldest is forgotten first. */
+const CODE_MISMATCH_LINES_REMEMBERED = 1024;
+/** `body:check` → when its line was last written, oldest first. */
+const codeMismatchLinesAt = new Map<string, number>();
+
+/**
+ * The error line of a body whose own code is not what its factory records: written at once, then
+ * at most once an hour per body and check in this process. Every request about such a body answers
+ * unknown and writes the statement's own line; this one says what is wrong with the body, and an
+ * hour keeps a lasting mismatch visible without a line per request. The page is the monitor's
+ * (`legal_body_code_mismatch`, CRITICAL, once per body and code seen).
+ */
+function codeMismatchLine(body: Address, check: "runtime" | "implementation", now: number): void {
+  const key = `${body.toLowerCase()}:${check}`;
+  const last = codeMismatchLinesAt.get(key);
+  if (last !== undefined && now - last < CODE_MISMATCH_LINE_EVERY_MS) return;
+  codeMismatchLinesAt.delete(key);
+  codeMismatchLinesAt.set(key, now);
+  if (codeMismatchLinesAt.size > CODE_MISMATCH_LINES_REMEMBERED) {
+    const oldest = codeMismatchLinesAt.keys().next().value;
+    if (oldest !== undefined) codeMismatchLinesAt.delete(oldest);
+  }
+  opsLog("legal_body_code_mismatch", { level: "error", body, check });
+}
+
+/** Forgets every mismatch line written. For tests, which run many cases in one process. */
+export function forgetCodeMismatchLines(): void {
+  codeMismatchLinesAt.clear();
+}
+
+/** The deps' clock, in milliseconds. */
+const nowOf = (deps: LegalBodyStatementDeps): number => (deps.now ?? Date.now)();
+
+function unavailable(
+  agentId: string | null,
+  stage: Stage,
+  failure: unknown,
+  now: number,
+): StatementOutcome {
   const errorName = nameOf(failure);
   opsLog("legal_body_statement_unavailable", { stage, errorName });
+  // A body that is not the proxy its factory creates, or that runs other code than the factory
+  // records: unlike a failed read, it points at the body itself, so it is said once more, as an
+  // error, at most once an hour.
+  if (failure instanceof LegalBodyCodeMismatchError)
+    codeMismatchLine(failure.body, failure.check, now);
   return { kind: "unknown", agentId, stage, errorName };
 }
 
@@ -391,7 +441,7 @@ export async function statementForAgent(
   try {
     return await stateAgent(deps, agentId);
   } catch (e) {
-    if (e instanceof StageFailed) return unavailable(agentId, e.stage, e.cause);
+    if (e instanceof StageFailed) return unavailable(agentId, e.stage, e.cause, nowOf(deps));
     if (e instanceof RowRefused) {
       refusedLine(e);
       return { kind: "none" };
@@ -641,9 +691,10 @@ function recordedFacts(deps: LegalBodyStatementDeps, row: PublicRow): RecordedFa
  * missing (doola reported no date with the filing) or is not such a date. A null makes the filing
  * facts `unverified`, so the standing reads `unknown`, and writes one ops line naming the body, the
  * company and the reason's code, never the stored value, so an operator knows why. Like this
- * module's other lines it is written by every statement and listing that reads it: the module
- * de-duplicates no line, the statement routes spend the shared read budget, and `/transparency`
- * computes its listing at most once per its ten-second cache.
+ * module's other lines but one it is written by every statement and listing that reads it: the
+ * module limits only the line of a body's code mismatch (`codeMismatchLine`), the statement routes
+ * spend the shared read budget, and `/transparency` computes its listing at most once per its
+ * ten-second cache.
  */
 function formedOn(row: PublicRow, company: CompanyRecord): string | null {
   const date = company.filedAt === null ? null : calendarDateOfUtcMidnight(company.filedAt);
@@ -738,7 +789,7 @@ export async function statementForAddress(
     );
   } catch (e) {
     if (!(e instanceof StageFailed)) throw e;
-    return unavailable(null, e.stage, e.cause);
+    return unavailable(null, e.stage, e.cause, nowOf(deps));
   }
   // `snapshotAt` answered: the snapshot holds every candidate, in the candidates' order, so an
   // agent missing from it is a failed read above, never an agent the chain does not confirm.
@@ -761,6 +812,36 @@ export async function statementForAddress(
       kept.push(out);
   }
   return kept.find((k) => k.standing === "active") ?? unknown ?? kept[0] ?? { kind: "none" };
+}
+
+/**
+ * The statement for a legal body's own address: the statement of the agent whose row records that
+ * body, read fresh, while it states that body. The database only proposes the agent; the agent's
+ * own statement confirms it.
+ *
+ *  1. A value that is not an address reads nothing at all: `none`.
+ *  2. The row this chain records for the body. None, a row that is not a public row of this
+ *     deployment, or a row with no agent: `none`, with no chain read.
+ *  3. The agent's statement (`statementForAgent`). An `unknown` is answered as it is, and so is a
+ *     `none`.
+ *  4. Kept only while the legal body it states is the address, in any letter case. An agent that
+ *     now states a newer legal body leaves the replaced body's address leading nowhere, as a
+ *     replaced body's pot does.
+ *  5. Whatever its standing, as by agent.
+ *
+ * A database read that fails throws.
+ */
+export async function statementForBodyAddress(
+  deps: LegalBodyStatementDeps,
+  address: Address,
+): Promise<StatementOutcome> {
+  if (!isAddress(address, { strict: false })) return { kind: "none" };
+  const row = deps.repo.findByBodyAddress(deps.deployment.chainId, address);
+  if (row === undefined || !isPublicRowOf(deps.deployment, row) || row.agentId === null)
+    return { kind: "none" };
+  const out = await statementForAgent(deps, row.agentId);
+  if (out.kind !== "statement") return out;
+  return isAddressEqual(out.statement.message.legalBody, address) ? out : { kind: "none" };
 }
 
 /** One linked legal body whose statement reads `active`, as `/transparency` lists it. */
@@ -807,9 +888,15 @@ function linkedRow(r: LegalBodyRecord): LinkedRow {
  *     are not listed. A row is listed exactly when that statement reads `active`, with the body
  *     and the names it states, so the statement's integrity refusals and its names rule decide
  *     here too. A refused row is skipped, with the statement's ops line.
+ *  4. ONE check of the listed bodies' own code (`bodyCodeFaults`), at the snapshot's block: a body
+ *     that is not the standard proxy, or whose slot names other code than its recorded version,
+ *     has no statement, so it is not listed either, with the limited `legal_body_code_mismatch`
+ *     line. A factory of fixed copies costs no read here.
  *
- * No signature, no code read, no row of the statement log. A chain read that fails answers
- * "unavailable", with the statement's ops line. A database read that fails throws.
+ * No signature, no row of the statement log, no read of the owners' and wallets' code. A chain
+ * read that fails, the code check's included, answers "unavailable", with the statement's ops
+ * line: a check that could not be made says nothing about a body. A database read that fails
+ * throws.
  *
  * A body the chain links before the binding check has recorded the link is listed once it has: only
  * rows recorded as linked are read.
@@ -838,7 +925,7 @@ export async function activeLegalBodies(
   } catch (e) {
     if (!(e instanceof StageFailed)) throw e;
     // The ops line of any statement whose chain read failed; a listing has no outcome to carry.
-    unavailable(null, e.stage, e.cause);
+    unavailable(null, e.stage, e.cause, nowOf(deps));
     return "unavailable";
   }
 
@@ -878,5 +965,26 @@ export async function activeLegalBodies(
       links: { statement: `${deps.links.statementBase}${row.agentId}` },
     });
   }
-  return listed;
+  if (listed.length === 0) return listed;
+
+  let faults: readonly ("runtime" | "implementation" | undefined)[];
+  try {
+    faults = await attempt("code", () =>
+      deps.chain.bodyCodeFaults(
+        listed.map((entry) => entry.legalBody),
+        snap.blockNumber,
+      ),
+    );
+  } catch (e) {
+    if (!(e instanceof StageFailed)) throw e;
+    unavailable(null, e.stage, e.cause, nowOf(deps));
+    return "unavailable";
+  }
+  const now = nowOf(deps);
+  return listed.filter((entry, i) => {
+    const check = faults[i];
+    if (check === undefined) return true;
+    codeMismatchLine(entry.legalBody, check, now);
+    return false;
+  });
 }

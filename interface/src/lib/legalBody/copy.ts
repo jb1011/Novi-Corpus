@@ -90,10 +90,29 @@ export const LEGAL_BODY_COPY = {
     retry: "Try again",
   },
 
+  /** The one line above the flow and the agent pages where the deployment's access list is on. */
+  access: {
+    /** A signed-in account not on the list: the server's doors answer the same sentence
+     *  (`access_by_invitation`), word for word. */
+    notListed:
+      "This beta is by invitation, and this account's wallet is not on the list. To ask for access, write to support@novicorpus.com.",
+    /** Before sign-in, on the flow only. */
+    byInvitation: "This beta is by invitation: sign in with the wallet you gave us for the list.",
+  },
+
   sandbox: {
     /** Above the choice of paths and on both doors: true of a formed company and a declared one. */
     banner: "Arc testnet. The company is a test, the wording is a draft, and nothing here is a filing.",
     noPaymentStep: "There is no payment step on this testnet deployment.",
+  },
+
+  /** The one line above the flow, the start and the agents pages while the account has an open
+   *  hold. */
+  review: {
+    under_review:
+      "Your account is under review: we are checking a request by hand, which can take up to two working days. Until then, we do not take new requests from this account. There is nothing you need to do for now.",
+    not_served:
+      "We cannot offer this service for this account. If you think this is a mistake, write to us at support@novicorpus.com.",
   },
 
   wallet: {
@@ -265,6 +284,28 @@ export const LEGAL_BODY_COPY = {
     },
   },
 
+  /**
+   * Where the Guardian lives: the rough step before the identity card, shown only where the
+   * server asks. Labels and buttons only. The question, its help, the statement, the Guardian's
+   * notice and every sentence of an answer or a refusal are the server's, shown as served. No
+   * word here names a place: the screen does not say beforehand which places are served.
+   */
+  residence: {
+    heading: "Where you live",
+    noticeHeading: "The Guardian's notice",
+    country: "Country",
+    chooseCountry: "Choose a country",
+    state: "State",
+    chooseState: "Choose a state",
+    /** Beside the statement, before the button: the chosen place in words. */
+    chosen: "You chose: {place}",
+    again: "Confirm your answer",
+    confirm: "Confirm where I live",
+    answered: "Your answer: {place}",
+    change: "Change my answer",
+    noAnswer: "No answer came back, so whether your answer was recorded is not known. Try again.",
+  },
+
   thread: {
     loading: "Reading your companies and orders…",
     unreadable: "Your companies and orders could not be read just now.",
@@ -334,6 +375,11 @@ export const LEGAL_BODY_COPY = {
     abandoned: {
       title: "This order was abandoned",
       body: "It can no longer move.",
+    },
+    /** An order abandoned from the link in the notice to the Guardian's recorded email address. */
+    cancelled_from_link: {
+      title: "This order was cancelled from the link in the notice sent to your email address",
+      body: "Nothing was created. It can no longer move.",
     },
     order_revoked: {
       title: "This order was revoked",
@@ -457,6 +503,10 @@ export const LEGAL_BODY_COPY = {
     wordingVersion: "wording {version}",
     renewed:
       "The statement was issued too long ago to be accepted, so a new one was asked for. Read it and sign again.",
+    /** Where the agreement served sets a rule on its adoption: the heading above that rule, shown
+     *  as served, and the button once the statement and the rule are on screen. */
+    adoptionRuleHeading: "Before you sign",
+    signShown: "Sign the declaration shown",
     declined: "Your wallet did not sign, so nothing was sent.",
     declinedOtherNetwork:
       "Your wallet did not sign, so nothing was sent. It is on another network than {network}, and a wallet may refuse to sign this statement until it is switched there.",
@@ -506,6 +556,11 @@ export const LEGAL_BODY_COPY = {
     introAfter:
       "This is the operating agreement of your order, frozen when the order was placed. Read it, then sign to adopt it for the company.",
     adopt: "Adopt this agreement: sign",
+    /** Above the Guardian's notice, where the agreement's answer carries it. The notice itself is
+     *  the server's, shown as served. */
+    guardianNoticeHeading: "The Guardian's notice",
+    /** Under the notice: pressed before the signature is offered. */
+    guardianNoticeContinue: "Continue",
     adoptSentence:
       "Your signature adopts this agreement for the company in place of the one filed at formation.",
     adoptWorking: "Asking your wallet to adopt the agreement…",
@@ -537,6 +592,86 @@ export const LEGAL_BODY_COPY = {
       minutes: "{n} minutes",
       second: "1 second",
       seconds: "{n} seconds",
+    },
+    /** The gate refused the served adoption message, so the wallet was not opened. The refusal's
+     *  code follows in small type. */
+    adoptRefused:
+      "The adoption message could not be checked against this order, so your wallet was not asked to sign it.",
+    /** The wallet did not change network, or did not sign: nothing was sent. */
+    adoptDeclined: "The wallet did not sign. Nothing was sent.",
+    /** Where the agreement's answer serves words of adoption. Today's labels above stay where it
+     *  serves none. */
+    inWords: {
+      titleAfter: "Read the Legal Body Charter",
+      introAfter:
+        "This is the Legal Body Charter of your order, with your choices in its Schedule A, frozen when the order was placed. Read it, then sign to adopt it.",
+      termsHeading: "The Legal Body Charter",
+      /** Above the words of adoption, which are the server's, shown as served. */
+      statementHeading: "The words you sign",
+      /** Under the adopt button, in place of `adoptSentence`. */
+      adoptSentence:
+        "Your wallet will show these words and this order's details. Signing sends nothing from your wallet.",
+      /** Before the order, where the agreement takes a grant. */
+      titleBefore: "Choose what the agent may do",
+      introBefore:
+        "This company's agreement states what the agent may do in the company's name. Make your choices, read them as the agreement will state them, then place the order. Placing it freezes the text, and sends nothing from your wallet.",
+    },
+    /** The grant's form before the order. A line is named by the server's words for it, or by its
+     *  path in the grant; these are the form's own labels beside them. What a choice means is said
+     *  by Schedule A, as served. */
+    grant: {
+      allowed: "Allowed",
+      perAct: "Amount per act (USD)",
+      per30Days: "Amount per thirty days (USD)",
+      above: "Above these amounts",
+      /** The first option of a select: nothing chosen yet. */
+      notChosen: "Choose",
+      counterparties: "Who the agent may deal with",
+      end: "How long the grant lasts",
+      untilRevoked: "Until revoked",
+      untilDay: "Until the end of this day (UTC)",
+      /** `{max}` is the served greatest amount, its digits grouped in threes. */
+      amounts: "Amounts are whole US dollars, up to {max}.",
+      preview: "Show Schedule A for these choices",
+      scheduleAHeading: "Schedule A, as the agreement would state it",
+      place: "Place the order and read the Charter",
+      formUnreadable: "The form could not be read just now, so no order can be placed.",
+      /** Under the agreement of an order adopted in words and not yet adopted. */
+      chooseAgainIntro:
+        "These choices are frozen with the order. To change them, abandon this draft and choose again.",
+      chooseAgain: "Abandon this draft and choose again",
+      /** The same button after its first click: the second abandons the draft. */
+      chooseAgainConfirm: "Abandon it: this cannot be undone",
+      /** The preview's click, with no answer of the API's: nothing was written. */
+      previewNoAnswer: "No answer came back for the preview. Try again.",
+      /** The abandon's click, with no answer of the API's: the orders are read again as it
+       *  settles, so a draft that was abandoned shows as such. */
+      chooseAgainNoAnswer:
+        "No answer came back, so whether the draft was abandoned is not known yet. Your orders are read again; if nothing changes, try again.",
+    },
+    /** The notice by email, before the signature, where the order's steps ask for it. The doors'
+     *  sentences are the server's, shown as served. A `{time}` is `utcMinute`'s, which names UTC. */
+    email: {
+      heading: "The notice by email",
+      intro:
+        "Before you sign, a notice about this grant is sent to you by email. Later notices about this grant go to the same address.",
+      fieldLabel: "Email address for your notices",
+      record: "Record this address",
+      /** The address the server proposes: shown beside its own button, never put in the field. */
+      proposedIntro: "An address is on record for this company's formation: {email}",
+      useProposed: "Use this address",
+      onRecord: "Notices go to {email}",
+      change: "Change the address",
+      alsoUntil: "Until {time}, notices also go to your earlier address.",
+      send: "Send the notice to this address",
+      checksItself: "This page checks again by itself.",
+      notYet: "The notice has not been sent yet.",
+      checkAgain: "Check again",
+      sent: "The notice was sent on {time}. You can sign now.",
+      sentNoTime: "The notice was sent. You can sign now.",
+      failed: "The notice could not be sent.",
+      /** A click or a read on this card with no answer of the API's. */
+      noAnswer: "No answer came back. Check again.",
     },
   },
 
@@ -763,6 +898,12 @@ export const LEGAL_BODY_COPY = {
       "Your agent's grant ends on {date}. The pot does not stop by itself on that day: stop the allowance then.",
     grantUnreadable:
       "Your agent's grant could not be read just now, so the ceiling's limit cannot be shown.",
+    /** The setup under a grant that holds the pot (design 3.5): the Guardian revoked it, or its
+     *  last day has passed. `{date}` is that day, as `grantEnds` says it; an ended grant whose day
+     *  does not read (a broken answer) says no day. */
+    grantRevokedNoPot: "Your agent's grant is revoked, so no pot is set up under it.",
+    grantEndedNoPot: "Your agent's grant ended on {date}, so no pot is set up under it.",
+    grantEndedNoPotNoDay: "Your agent's grant has ended, so no pot is set up under it.",
     ceilingProblems: {
       empty: "Give a ceiling.",
       not_whole: "Write a whole number of USDC, with no decimals.",
@@ -778,6 +919,10 @@ export const LEGAL_BODY_COPY = {
       "Your agent's key pays a small network fee each time it takes from the pot, so it needs a little USDC of its own first. This amount goes straight to the key and is outside the ceiling.",
     gasContract:
       "Your agent's wallet is a contract wallet. It pays its fees its own way, so nothing is sent to it here. It must be able to call a contract itself to take from the pot.",
+    /** A key that holds code because it is set up as a smart account (a delegated key): the page
+     *  sends it no fee money, as for a contract wallet, and it pays its own fees. */
+    gasDelegated:
+      "Your agent's key is set up as a smart account, so this page sends it no fee money. It still pays its own network fees: send it a little USDC from any wallet.",
     amountProblems: {
       not_amount: "Write an amount in USDC, such as 25 or 0.5.",
       too_precise: "USDC has six decimals at most.",
@@ -948,6 +1093,29 @@ export const LEGAL_BODY_COPY = {
     notYours: "The address noted for this legal body is not a pot that only your wallet owns.",
     onePot:
       "A legal body keeps one pot for its whole life. To give your agent an allowance again, use Start again on this pot.",
+    /** A pot that exists, under a grant that holds it (design 3.5, decision 2 (a)): the Guardian
+     *  revoked the grant, its last day has passed, or it allows no spending. Nothing on the chain
+     *  changes with it: the card keeps what the chain reads, says these two lines first, and offers
+     *  only the ways out. The first says why, `{date}` as `grantEnds` says it (no day when it does
+     *  not read); the second is `stopToo` while Stop the allowance is offered for a pot not read as
+     *  stopped (`stoppedLine` already says its allowance is switched off), else `exitsOnly`. The
+     *  email sent at a revocation or a narrowing carries the server's own pot sentence, not this
+     *  one (`back/backend/src/email/templates/grantChangeNotice.ts`): the server cannot read
+     *  whether the allowance is stopped, so its sentence is written to hold either way ("If the
+     *  allowance is still on, stop the allowance too"). */
+    grantOver: {
+      revoked: "Your agent's grant is revoked.",
+      ended: "Your agent's grant ended on {date}.",
+      endedNoDay: "Your agent's grant has ended.",
+      no_spending:
+        "Your agent's grant now allows no buying, no paying and no engaging of contractors.",
+      stopToo: "That does not stop the pot's allowance. Stop the allowance too.",
+      exitsOnly: "This page now offers only the ways out of the pot.",
+    },
+    /** A ceiling read from the chain above the grant as it stands (a grant narrowed since): said,
+     *  and Change the allowance is the way down. `{cap}` is the grant's thirty-day total. */
+    ceilingAboveGrantNow:
+      "The pot's ceiling is above the {cap} USDC your agent's grant now allows per thirty days. Use Change the allowance to lower it.",
 
     /* The guardian's actions on the pot. */
     changeTitle: "Change the allowance",
@@ -1305,6 +1473,15 @@ export const LEGAL_BODY_COPY = {
     sayTest: "A sandbox statement is a test: say so, and never present it as a filing.",
     sayWithSandbox:
       "Say it with the word sandbox: a sandbox statement is a test, and nothing in it is a filing.",
+    /** The grant on record, where the order's agreement takes one: the title above its Schedule A,
+     *  shown as served, and one line where it stands. A `{time}` is `utcMinute`'s, which names UTC. */
+    grant: {
+      title: "What this agent may do in the company's name",
+      revoked: "This grant was revoked on {time}.",
+      /** A revocation whose time cannot be read. */
+      revokedNoTime: "This grant was revoked.",
+      ended: "This grant's last day has passed.",
+    },
   },
 
   /** "My agents": the account's legal bodies beside its agents with a treasury. */
@@ -1323,6 +1500,40 @@ export const LEGAL_BODY_COPY = {
     treasuryUnreadable: "Your agents with a treasury could not be read.",
     /** Beside a linked row's standing, when its record still names the guardian's wallet or none. */
     walletOwed: "Agent's wallet not set",
+    /** Under the title of a replaced or superseded body's row, when a pot was ever noted for it. */
+    formerWithPot:
+      "An earlier legal body of this agent, for which a pot was noted. Its page shows what can still be done with the pot.",
+  },
+
+  /**
+   * The page a notice to the Guardian's recorded email address links to (`/legal-body/notice`): the
+   * words of each state, as the server's read door names it. `asked` is said in `waiting` and
+   * `adopted`, the grant as asked below it; `reported` follows the state's words once Novi Corpus
+   * was told. `notFound` is the link doors' own sentence for a token that names no working link,
+   * word for word (the backend's drift guard compares the two), followed by `signIn`.
+   */
+  grantNotice: {
+    asked:
+      "A grant of authority to an agent was asked for with your Guardian Wallet, for {company}. Nothing is in force. If this was not you, cancel the request.",
+    cancel: "Cancel this request",
+    cancelled:
+      "The request is cancelled. Nothing was created. If the request was not yours, your Guardian Wallet's key may be in someone else's hands: move what the wallet holds, and tell Novi Corpus.",
+    tell: "Tell Novi Corpus",
+    creating: "The legal body is being created right now. Open this page again in a minute.",
+    created:
+      "The legal body was created with this grant. Only the Guardian Wallet's signature can revoke the grant.",
+    createdRevoked:
+      "The legal body was created with this grant. The grant was revoked with your Guardian Wallet's signature on {time}. If this was not you, tell Novi Corpus.",
+    revoke: "Sign in and revoke the grant",
+    cannotSign: "I cannot sign: tell Novi Corpus",
+    closed: "This request was dropped. Nothing is in force.",
+    narrowed:
+      "This grant was narrowed with your Guardian Wallet's signature on {time}. If this was not you, tell Novi Corpus.",
+    revoked:
+      "This grant was revoked with your Guardian Wallet's signature on {time}. If this was not you, tell Novi Corpus.",
+    reported: "Novi Corpus has been told and will write to you.",
+    notFound: "This link is not valid, or it is more than 30 days old.",
+    signIn: "Sign in to see your legal bodies.",
   },
 
   transparency: {

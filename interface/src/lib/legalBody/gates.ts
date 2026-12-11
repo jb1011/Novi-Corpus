@@ -1,5 +1,7 @@
 import {
   ApiError,
+  type AccountAccessView,
+  type AccountReviewView,
   type GuardianIdentityView,
   type Hex,
   type LegalBodyConfig,
@@ -109,6 +111,32 @@ export function identityBlocksGate(identity: GuardianIdentityView | null | undef
   return identity?.required === true && identity.state !== "verified";
 }
 
+/** The list is on and this account is not on it. No block, or a block that says otherwise: false. */
+export function accessBlocks(access: AccountAccessView | null | undefined): boolean {
+  return access?.required === true && access.listed === false;
+}
+
+/**
+ * The one line above the flow and the agent pages: `notListed` for a blocked account; `byInvitation`
+ * before sign-in where the deployment's list is on; otherwise none. Signed in, the account's own
+ * `/world-id/me` decides, so a `/me` not read yet, or read without the block, says nothing.
+ */
+export function accessBannerLines(p: {
+  configRequired: boolean;
+  signedIn: boolean;
+  access: AccountAccessView | null | undefined;
+}): string[] {
+  const A = LEGAL_BODY_COPY.access;
+  if (!p.signedIn) return p.configRequired ? [A.byInvitation] : [];
+  return accessBlocks(p.access) ? [A.notListed] : [];
+}
+
+/** The deployment's access list switch, as `/config.legalBodies` says it before sign-in: only an
+ *  available arm that says true. An absent key, a closed door or no field at all: false. */
+export function accessListOn(legalBodies: LegalBodyConfig | null | undefined): boolean {
+  return legalBodies?.available === true && legalBodies.accessListRequired === true;
+}
+
 export function legalBodyGate(p: {
   signIn: SignInStepState;
   human: WorldIdGateState;
@@ -169,14 +197,19 @@ export type HumanStepView = {
 /**
  * The human gate's screen under this product's rule (`requireRealHuman`, `forceRequired`): a
  * record the real-human check refuses offers Verify and never Continue; a deployment without World
- * ID says so and offers no button at all. An accepted person's Continue waits, like the gate, on
- * an identity record that production requires and that is not verified (`identityBlocksGate`).
- * The identity card itself is `identityCardView`'s.
+ * ID says so and offers no button at all. An account the access list blocks is offered no
+ * verification (the server refuses it, and the line above the flow says why): where it would be
+ * asked to verify, the step shows nothing to do. Every other state is as it is, so a removed person
+ * whose World ID is on record goes on to what they made. An accepted person's Continue waits, like
+ * the gate, on an identity record that production requires and that is not verified
+ * (`identityBlocksGate`). The identity card itself is `identityCardView`'s.
  */
 export function humanStepView(
   state: WorldIdGateState,
   identity?: GuardianIdentityView | null,
+  access?: AccountAccessView | null,
 ): HumanStepView {
+  const blocked = accessBlocks(access);
   const none = {
     title: "ask" as const,
     points: false,
@@ -194,8 +227,10 @@ export function humanStepView(
     case "error":
       return { ...none, line: "unreadable", retry: true };
     case "verify":
+      if (blocked) return { ...none, line: null };
       return { ...none, line: null, points: true, verify: true };
     case "not_accepted":
+      if (blocked) return { ...none, line: null };
       return { ...none, line: "record", points: true, verify: true };
     case "accepted":
       return {
@@ -233,4 +268,20 @@ export function bannerLines(config: AvailableConfig): string[] {
   if (config.environment !== "sandbox") return [];
   const S = LEGAL_BODY_COPY.sandbox;
   return config.paymentRequired ? [S.banner] : [S.banner, S.noPaymentStep];
+}
+
+/**
+ * The account's open hold said out loud: one line while it is under review or not served. No
+ * review, none open, or a state this build does not know: nothing.
+ */
+export function reviewBannerLines(review: AccountReviewView | null | undefined): string[] {
+  const R = LEGAL_BODY_COPY.review;
+  switch (review?.state) {
+    case "under_review":
+      return [R.under_review];
+    case "not_served":
+      return [R.not_served];
+    default:
+      return [];
+  }
 }

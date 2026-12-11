@@ -14,9 +14,18 @@ vi.mock("@/components/onboarding/AuthProvider", () => ({
 
 import { useLegalBodyConfig } from "@/lib/api/legalBodyHooks";
 import { apiKeys } from "@/lib/api/keys";
-import { ApiError, type LegalBodyConfig, type PublicConfig } from "@/lib/api/types";
+import {
+  ApiError,
+  type AccountAccessView,
+  type GuardianIdentityView,
+  type LegalBodyConfig,
+  type PublicConfig,
+} from "@/lib/api/types";
 import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
 import {
+  accessBannerLines,
+  accessBlocks,
+  accessListOn,
   addressAfterContinue,
   anySignInRequired,
   arrivalGateView,
@@ -28,6 +37,7 @@ import {
   isSignInRequired,
   legalBodyDoor,
   legalBodyGate,
+  reviewBannerLines,
   signInStepState,
   type CodeRead,
   type SignInStepState,
@@ -204,6 +214,54 @@ describe("legalBodyGate", () => {
   });
 });
 
+describe("the access list", () => {
+  const A = LEGAL_BODY_COPY.access;
+  const BLOCKED: AccountAccessView = { required: true, listed: false };
+  const LISTED: AccountAccessView = { required: true, listed: true };
+  const NOT_REQUIRED: AccountAccessView = { required: false, listed: true };
+
+  test("accessBlocks is true only for { required: true, listed: false }", () => {
+    expect(accessBlocks(BLOCKED)).toBe(true);
+    expect(accessBlocks(undefined)).toBe(false);
+    expect(accessBlocks(null)).toBe(false);
+    expect(accessBlocks(NOT_REQUIRED)).toBe(false);
+    expect(accessBlocks({ required: false, listed: false })).toBe(false);
+    expect(accessBlocks(LISTED)).toBe(false);
+  });
+
+  test("accessListOn: the deployment's switch as /config says it, an absent key read as false", () => {
+    expect(accessListOn(available({ accessListRequired: true }))).toBe(true);
+    expect(accessListOn(available({ accessListRequired: false }))).toBe(false);
+    expect(accessListOn(available())).toBe(false);
+    expect(accessListOn({ available: false })).toBe(false);
+    expect(accessListOn(OLDER_CONFIG.legalBodies)).toBe(false);
+    expect(accessListOn(null)).toBe(false);
+  });
+
+  test("accessBannerLines: notListed for a blocked account, signed in", () => {
+    for (const configRequired of [true, false])
+      expect(accessBannerLines({ configRequired, signedIn: true, access: BLOCKED })).toEqual([
+        A.notListed,
+      ]);
+  });
+
+  test("accessBannerLines: byInvitation before sign-in where configRequired", () => {
+    expect(accessBannerLines({ configRequired: true, signedIn: false, access: null })).toEqual([
+      A.byInvitation,
+    ]);
+  });
+
+  test("accessBannerLines: none before sign-in where not required, none while /me is not read yet, none for a listed account", () => {
+    expect(accessBannerLines({ configRequired: false, signedIn: false, access: null })).toEqual([]);
+    expect(accessBannerLines({ configRequired: true, signedIn: true, access: undefined })).toEqual([]);
+    expect(accessBannerLines({ configRequired: true, signedIn: true, access: null })).toEqual([]);
+    expect(accessBannerLines({ configRequired: true, signedIn: true, access: LISTED })).toEqual([]);
+    expect(
+      accessBannerLines({ configRequired: false, signedIn: true, access: NOT_REQUIRED }),
+    ).toEqual([]);
+  });
+});
+
 describe("the return from the identity check", () => {
   // Review Focus 2: a person comes back to a tab with no session, or to a session that ended.
   test("back from the check: the human step is held on screen, after the sign-in step when there was one", () => {
@@ -312,6 +370,52 @@ describe("humanStepView", () => {
     });
   });
 
+  test("with a blocked account: no points, no Verify, no Continue and no line for verify and not_accepted", () => {
+    const blocked: AccountAccessView = { required: true, listed: false };
+    const nothing = {
+      title: "ask",
+      line: null,
+      points: false,
+      verify: false,
+      continue: false,
+      retry: false,
+    };
+    expect(humanStepView({ kind: "verify", required: true }, null, blocked)).toEqual(nothing);
+    expect(humanStepView({ kind: "not_accepted", credential: "waiver" }, null, blocked)).toEqual(nothing);
+  });
+
+  test("with a blocked account: accepted, loading, error and unavailable are as they are", () => {
+    const blocked: AccountAccessView = { required: true, listed: false };
+    for (const state of [
+      { kind: "accepted", credential: "orb" },
+      { kind: "loading" },
+      { kind: "error" },
+      { kind: "unavailable" },
+      { kind: "skip" },
+    ] as WorldIdGateState[]) {
+      expect(humanStepView(state, null, blocked)).toEqual(humanStepView(state));
+    }
+    // A removed person whose World ID is on record goes on to what they made.
+    expect(humanStepView({ kind: "accepted", credential: "orb" }, null, blocked).continue).toBe(true);
+  });
+
+  test("a listed account, and a /me with no block, see the step as before", () => {
+    const views: (AccountAccessView | null | undefined)[] = [
+      { required: true, listed: true },
+      { required: false, listed: true },
+      undefined,
+      null,
+    ];
+    for (const access of views) {
+      expect(humanStepView({ kind: "verify", required: true }, null, access)).toEqual(
+        humanStepView({ kind: "verify", required: true }),
+      );
+      expect(humanStepView({ kind: "not_accepted", credential: "waiver" }, null, access)).toEqual(
+        humanStepView({ kind: "not_accepted", credential: "waiver" }),
+      );
+    }
+  });
+
   test("the identity check: optional on the testnet, and on mainnet no Continue until it counts", () => {
     const accepted: WorldIdGateState = { kind: "accepted", credential: "orb" };
     expect(humanStepView(accepted, { required: false, automatic: true, state: "none" }).continue).toBe(true);
@@ -368,3 +472,30 @@ describe("bannerLines", () => {
   });
 });
 
+describe("reviewBannerLines", () => {
+  const R = LEGAL_BODY_COPY.review;
+
+  test("no review, or none open: no line", () => {
+    expect(reviewBannerLines(undefined)).toEqual([]);
+    expect(reviewBannerLines(null)).toEqual([]);
+    expect(reviewBannerLines({ state: "none" })).toEqual([]);
+  });
+
+  test("under review: the one line that says so", () => {
+    expect(reviewBannerLines({ state: "under_review" })).toEqual([R.under_review]);
+  });
+
+  test("not served: the one line that says so", () => {
+    expect(reviewBannerLines({ state: "not_served" })).toEqual([R.not_served]);
+  });
+
+  test.each([
+    ["an inherited name", { state: "constructor" }],
+    ["another inherited name", { state: "toString" }],
+    ["no state", {}],
+    ["a state that is not a string", { state: 1 }],
+    ["the bare string", "under_review"],
+  ])("a state this build does not know (%s): no line", (_label, review) => {
+    expect(reviewBannerLines(review as never)).toEqual([]);
+  });
+});

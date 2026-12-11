@@ -14,6 +14,7 @@ import {
   type ReserveOutcome,
   isDraftExpired,
 } from "../persistence/legalBodyRepository";
+import { screenAtDoor } from "../screening/screen";
 import { ownAgentWallet } from "./agentWalletRule";
 import { readVerifiedAgreement } from "./agreement";
 import { type LinkCheck, type LinkRefusalCode, checkLink } from "./checkLink";
@@ -29,7 +30,7 @@ import {
   linkFromWire,
   linkTypedDataWire,
 } from "./link";
-import { assertLinkWithinGrant, readOrderGrant } from "./orderGrant";
+import { assertLinkWithinGrant, readDraftGrant } from "./orderGrant";
 import {
   type LegalBodyOrderDeps,
   type LegalBodyOrderView,
@@ -51,10 +52,12 @@ import { type LegalText, LegalTextNotApprovedError, assertTextsServable } from "
  * the signed link, accepted up to the reserve, and the create that follows it.
  *
  *  - `linkMessage` serves the EIP-712 typed data of the order's link, its deadline counted from
- *    the chain's time, with the owner the registry names now. It writes nothing.
- *  - `submitLink` checks a signed link by simulation, lets the other orders for the same identity
- *    give way to the current owner's fresh signature, and reserves the identity for this order,
- *    all in one transaction; then it hands the reserved row to `after.create`.
+ *    the chain's time, with the owner the registry names now. It writes nothing but the door
+ *    checks' verdicts on the identity's owner and the agent's wallet.
+ *  - `submitLink` checks a signed link by simulation, checks the same two wallets again, lets the
+ *    other orders for the same identity give way to the current owner's fresh signature, and
+ *    reserves the identity for this order, all in one transaction; then it hands the reserved row
+ *    to `after.create`.
  *  - `createAfterReserve` is what the door does with the reserved row: it submits the create
  *    (`submitCreateFor`, recorded before it is sent), waits briefly for its receipt, and answers
  *    every outcome and every throw. `submitLinkAndCreate` is the two together: the door and the
@@ -126,16 +129,23 @@ const FACTORY_ERROR_NAMES: ReadonlySet<string> = new Set(
  * draft of this deployment, created less than 24 hours ago, not revoked, for a company still
  * eligible, whose stored agreement re-verifies and was written on the current text, the agreement
  * of the pair this deployment serves (`deps.texts`), which it may serve, and whose stored grant,
- * when its agreement takes one, reads back as the one that agreement states (`readOrderGrant`). In
- * that order, each its own refusal. Answers the frozen hash, the text id and version the stored
- * manifest states, the ones the adoption signs (`adoption.ts`), so a draft the link would refuse
- * is never adopted, and the grant read back (null for an agreement that takes none).
+ * when its agreement takes one, reads back as the one that agreement states, with no change: a
+ * change needs a created legal body (`readDraftGrant`). In that order, each its own refusal.
+ * Answers the frozen hash, the text id and version the stored manifest states, the ones the
+ * adoption signs (`adoption.ts`), so a draft the link would refuse is never adopted, the grant
+ * read back (null for an agreement that takes none), and the frozen text as it re-verified, which
+ * the notice before a grant is served for signature quotes (`grantSafetyDoors.ts`).
  */
 export function assertOpenDraft(
   deps: LegalBodyOrderDeps,
   row: LegalBodyRecord,
   nowMs: number,
-): { hash: Hex; frozen: { textId: string; textVersion: string }; grant: Grant | null } {
+): {
+  hash: Hex;
+  frozen: { textId: string; textVersion: string };
+  grant: Grant | null;
+  termsDoc: string;
+} {
   const hash = row.oaManifestHash;
   if (row.bindingState !== "draft" || hash === null) throw refusal("order_closed", 409);
   assertThisDeployment(deps, row);
@@ -153,11 +163,12 @@ export function assertOpenDraft(
   )
     throw refusal("agreement_outdated", 409);
   // A failure has already written its error line, naming the order and a fixed reason.
-  const grant = readOrderGrant(deps, row.legalBodyId, verified);
+  const grant = readDraftGrant(deps, row, verified);
   return {
     hash,
     frozen: { textId: verified.terms.textId, textVersion: verified.terms.textVersion },
     grant,
+    termsDoc: verified.termsDoc,
   };
 }
 
@@ -204,10 +215,14 @@ function servable(environment: LegalBodyOrderDeps["environment"], text: LegalTex
  *  3. the head, then the identity's owner at that head: none is a 422 `identity_not_found`; then
  *     the wallet the identity names at that head: none, or the guardian's own, is a 409
  *     `agent_wallet_required` (`ownAgentWallet`), as `checkLink` refuses it at the submit;
+ *  3a. the door checks (`screenAtDoor`), on the identity's owner and the agent's wallet, both on
+ *     the guardian's account: a possible match is a 409 `request_under_review`, a confirmed one a
+ *     403 `request_not_served`, a wallet with no verdict young enough a 503
+ *     `request_check_pending`. Nothing to sign is served to a held account;
  *  4. the link: this agent, the tenant as guardian, the order's delay and agreement, and a
  *     deadline counted from the CHAIN's time; a deadline from the first second of the grant's last
  *     day on is a 409 `link_outlasts_grant` (`assertLinkWithinGrant`).
- * Writes nothing.
+ * Writes nothing but the checks' verdicts.
  */
 export async function linkMessage(
   deps: LegalBodyOrderDeps,
@@ -242,6 +257,12 @@ export async function linkMessage(
     deps.chain.agentWallet(agentId, head.number),
   );
   if (!ownAgentWallet(agentWallet, tenantId)) throw refusal("agent_wallet_required", 409);
+
+  // 3a. One gate, both wallets.
+  await screenAtDoor(deps.screening, deps.environment, tenantId, [
+    { kind: "wallet", address: identityOwner },
+    { kind: "wallet", address: agentWallet },
+  ]);
 
   // 4.
   const link: LegalBodyLink = {
@@ -304,6 +325,11 @@ class ReserveRefused extends Error {
  *     reverted and re-sent creates included;
  *  6. `checkLink`: a refusal is answered with its code, the order and a detail of hex and
  *     decimals, and the draft is kept;
+ *  6a. the door checks (`screenAtDoor`), on the identity's owner and the agent's wallet the
+ *     accepted link names, as `linkMessage` makes them: a held account, or a wallet with no
+ *     verdict young enough, is refused (409, 403 or 503) and the draft is kept. The wallets are
+ *     known only here, so the identity's token of step 4 is already spent: a retry within its
+ *     refill may be refused `rate_limited`;
  *  7. the head, read once: its time is the block time of any lapse below, and of `after.create`;
  *  8. ONE transaction: every `deployed` row for the identity, whoever ordered it, is superseded by
  *     this order; a `reserved` row of a previous owner is lapsed with `owner_changed`; a
@@ -382,6 +408,12 @@ export async function submitLink(
         order: toOrderView(row, orderViewFacts(deps, row)),
         detail: detailOf(check),
       };
+
+    // 6a. One gate, both wallets; a refusal is thrown, as before the reserve: the draft is kept.
+    await screenAtDoor(deps.screening, deps.environment, tenantId, [
+      { kind: "wallet", address: check.identityOwner },
+      { kind: "wallet", address: check.agentWallet },
+    ]);
 
     // 7.
     const head = await chainCall(orderId, "head", () => deps.chain.head());

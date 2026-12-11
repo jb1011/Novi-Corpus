@@ -21,7 +21,11 @@ import {
   StripeNotFound,
   StripeUnavailable,
 } from "../../src/adapters/stripe/identityClient";
-import type { ProviderSession } from "../../src/adapters/stripe/mapSession";
+import {
+  type ProviderSession,
+  type ProviderStatusRead,
+  statusOf,
+} from "../../src/adapters/stripe/mapSession";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import type { WorldIdDeps } from "../../src/api/routes/worldId";
 import { signSession } from "../../src/auth/session";
@@ -122,6 +126,11 @@ class FakeProvider implements IdentityProviderClient {
       outputs:
         s.outputs === null ? null : { ...s.outputs, dob: opts.withDob ? s.outputs.dob : null },
     };
+  }
+
+  /** The status read, counted as a read: the same session, its status alone. */
+  async retrieveStatus(ref: string): Promise<ProviderStatusRead> {
+    return statusOf(await this.retrieveSession(ref, { withDob: false }));
   }
 
   async cancelSession(ref: string): Promise<void> {

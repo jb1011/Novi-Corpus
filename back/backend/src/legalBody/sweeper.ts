@@ -1,6 +1,6 @@
 import { opsLog } from "../observability/opsLog";
 import { withKeyedLock } from "../payments/keyedMutex";
-import { isDraftExpired } from "../persistence/legalBodyRepository";
+import { type AbandonReason, isDraftExpired } from "../persistence/legalBodyRepository";
 import { checkBinding } from "./binding";
 import { type LegalBodyOrderDeps, orderLockKey } from "./orders";
 import { RESOLVE_FIRST_INTERVAL_MS, resolveOrder } from "./resolver";
@@ -15,7 +15,8 @@ import { RESOLVE_FIRST_INTERVAL_MS, resolveOrder } from "./resolver";
  *     (`checkBinding`);
  *  3. on the first tick and every `HOUSEKEEPING_EVERY_N_TICKS` after it, the housekeeping: the
  *     drafts no longer linkable are abandoned, then the customer companies' evidence bytes and
- *     stale companies are expired, at most `HOUSEKEEPING_BATCH` of each.
+ *     stale companies are expired, then the Guardians' previous email addresses whose seven days
+ *     are over are cleared, at most `HOUSEKEEPING_BATCH` of each.
  * The first tick runs when `start()` is called, and it is the boot reconcile: whatever a restart
  * interrupted is due already.
  *
@@ -53,7 +54,13 @@ export interface LegalBodySweeperDeps extends LegalBodyOrderDeps {
   maxPerTick: number;
   /** The customer-company housekeeping, each call bounded by its caller; each answers how many
    *  rows it changed. */
-  housekeeping: { expireEvidence: () => number; expireStaleCompanies: () => number };
+  housekeeping: {
+    expireEvidence: () => number;
+    expireStaleCompanies: () => number;
+    /** The Guardians' previous email addresses whose seven days are over at `nowMs` (the
+     *  sweeper's clock), cleared, bounded by its caller. Absent, none is cleared. */
+    clearExpiredPreviousEmails?: (nowMs: number) => number;
+  };
 }
 
 /** The two legs that work scheduled rows. */
@@ -171,8 +178,9 @@ export class LegalBodySweeper {
   }
 
   /**
-   * Abandons the drafts no longer linkable, then runs the two customer-company calls. One line
-   * says what changed, when anything did.
+   * Abandons the drafts no longer linkable, then runs the two customer-company calls, then clears
+   * the Guardians' previous email addresses whose seven days are over. One line says what changed,
+   * when anything did: counts only, never an address.
    */
   private async housekeep(): Promise<void> {
     const drafts = await this.guarded("drafts", () => this.abandonExpiredDrafts());
@@ -182,12 +190,24 @@ export class LegalBodySweeper {
     const companies = await this.guarded("stale_companies", async () =>
       this.d.housekeeping.expireStaleCompanies(),
     );
+    const clear = this.d.housekeeping.clearExpiredPreviousEmails;
+    const previous =
+      clear === undefined
+        ? 0
+        : await this.guarded("previous_emails", async () => clear(this.now()));
     const counts = {
       draftsAbandoned: drafts ?? 0,
       evidenceExpired: evidence ?? 0,
       companiesAbandoned: companies ?? 0,
+      previousEmailsCleared: previous ?? 0,
     };
-    if (counts.draftsAbandoned + counts.evidenceExpired + counts.companiesAbandoned > 0)
+    if (
+      counts.draftsAbandoned +
+        counts.evidenceExpired +
+        counts.companiesAbandoned +
+        counts.previousEmailsCleared >
+      0
+    )
       opsLog("legal_body_housekeeping", { level: "info", ...counts });
   }
 
@@ -205,7 +225,7 @@ export class LegalBodySweeper {
         const moved = await withKeyedLock(orderLockKey(id), async () => {
           const row = this.d.repo.findById(id);
           if (row === undefined || !isDraftExpired(row, this.now())) return false;
-          return this.d.repo.abandon(id, "expired", "system");
+          return this.d.repo.abandon(id, "expired" satisfies AbandonReason, "system");
         });
         if (moved) abandoned++;
       } catch (err) {

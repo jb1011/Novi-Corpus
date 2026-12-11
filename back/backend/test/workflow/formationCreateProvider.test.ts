@@ -27,6 +27,7 @@ import { FileDocumentStore } from "../../src/persistence/documentStore";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationPartyRepository } from "../../src/persistence/formationPartyRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
+import { SqliteResidenceRepository } from "../../src/persistence/residenceRepository";
 import type { AgentSpec } from "../../src/policy/agentSpec";
 import {
   type CreateProviderDetail,
@@ -35,6 +36,7 @@ import {
 } from "../../src/workflow/formationProvider";
 import { runOnboarding } from "../../src/workflow/onboarding";
 import { refuseLikeDoola } from "../helpers/formationFakes";
+import { declareResidence } from "../helpers/residenceFixtures";
 
 const TENANT = "0x000000000000000000000000000000000000000A";
 const KEY = "form-A";
@@ -303,6 +305,28 @@ test("files the company, claims all four steps, and confirms create_provider", a
   ]);
 });
 
+test("the onboarding's filing step parks while the account has an open hold, and sends nothing", async () => {
+  bindParty();
+  const { api, calls } = makeFakeDoola();
+  const asked: string[] = [];
+  const deps = baseDeps(makeFakeArc(), api);
+  await runOnboarding({
+    ...deps,
+    formation: {
+      ...deps.formation,
+      filingHeld: (tenantId: string) => {
+        asked.push(tenantId);
+        return true;
+      },
+    },
+  });
+  expect(asked).toEqual([TENANT]);
+  expect(calls).toEqual([]);
+  const row = requests.find(COMPANY_KEY, "create_provider")!;
+  expect(row).toMatchObject({ state: "failed", attempt: 0 });
+  expect(row.error).toBe("the filing waits for a manual review");
+});
+
 test("the company body: WY LLC, registered-agent addresses, one 100% member, name without its ending", async () => {
   bindParty();
   const { api, calls } = makeFakeDoola();
@@ -372,6 +396,28 @@ test("§9: a US party gets NO requestedServices — as a default it would break 
   await runOnboarding(baseDeps(makeFakeArc(), api));
   const body = calls.find((c) => c.method === "createCompany")!.body as Record<string, unknown>;
   expect(body.requestedServices).toBeUndefined();
+});
+
+test("the customer's country of residence is the address's, never where the Guardian declared they live: a declared United Kingdom and an address in the United States send USA", async () => {
+  // The declaration is written to show that the filer never reads it: the test passes without it,
+  // and that is what it pins.
+  declareResidence(
+    new SqliteResidenceRepository(db),
+    TENANT,
+    { country: "GBR" },
+    {
+      nullifier: null,
+      at: Date.now(),
+    },
+  );
+  bindParty({ country: "USA" });
+  const { api, calls } = makeFakeDoola();
+  await runOnboarding(baseDeps(makeFakeArc(), api));
+  const customer = calls.find((c) => c.method === "createCustomer")!.body as Record<
+    string,
+    unknown
+  >;
+  expect(customer.countryOfResidence).toBe("USA");
 });
 
 // ── non-fatal ───────────────────────────────────────────────────────────────────────────────

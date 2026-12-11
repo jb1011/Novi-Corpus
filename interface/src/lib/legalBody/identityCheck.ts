@@ -105,6 +105,10 @@ export type IdentityCardView =
  * 12. no session, a record verified;
  * 13. no session, by the record's state.
  * The start's refusal counts only in row 11: everywhere else the two reads already say it.
+ *
+ * For an account the access list blocks (`blocked`), the server refuses the check's start, so a
+ * card that offers one would promise what it refuses: a record that counts shows as verified, a
+ * fact and nothing more, and any other record shows no card. Rows 3 to 13 are not read.
  */
 export function identityCardView(p: {
   identity: GuardianIdentityView | null | undefined;
@@ -113,11 +117,14 @@ export function identityCardView(p: {
   arrival: Arrival;
   startRefused: string | null;
   nowMs: number;
+  /** The access list is on and does not hold this account (`accessBlocks`). */
+  blocked?: boolean;
 }): IdentityCardView {
   const identity = p.identity;
   const automatic = identity?.automatic === true;
   if (!identity || (identity.required !== true && !automatic)) return { kind: "hidden" };
   const counts = identity.state === "verified";
+  if (p.blocked === true && !counts) return { kind: "hidden" };
   const verifiedAt = counts ? (identity.verifiedAt ?? null) : null;
   if (!automatic) return { kind: "operator", state: identity.state, verifiedAt };
 
@@ -139,6 +146,8 @@ export function identityCardView(p: {
   // as unreadable before any other input is looked at, never as no card at all.
   if (!(GUARDIAN_IDENTITY_STATES as readonly unknown[]).includes(identity.state))
     return card("unreadable");
+  // A blocked account here holds a verified record (the others left above): the record, no button.
+  if (p.blocked === true) return card("verified");
   if (!p.worldAccepted) return card("locked");
   const session = p.session;
   if (session === "loading" || session === "unreadable") return card(session);

@@ -14,6 +14,7 @@ import type Database from "better-sqlite3";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { SqliteNonceStore } from "../../src/auth/nonceStore";
+import { companyForAgentsUnavailableMessage } from "../../src/custody";
 import { businessPurposeTooLongMessage } from "../../src/formation";
 import { PURPOSE_MAX_LENGTH } from "../../src/formation/intake";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
@@ -49,8 +50,8 @@ beforeEach(() => {
 afterEach(() => db.close());
 
 /** The API with formation on a sandbox deployment that takes real (test) parties: only the
- *  dependencies the MCP door reads, each of its declared type. */
-function buildTestApp() {
+ *  dependencies the MCP door reads, each of its declared type. `over` replaces any of them. */
+function buildTestApp(over: Partial<ApiDeps> = {}) {
   const requests = new SqliteFormationRepository(db);
   const pin = { provider: "doola", environment: "sandbox" } as const;
   const companyDeps = {
@@ -94,6 +95,7 @@ function buildTestApp() {
       feeUsdc: 399,
     },
     companies,
+    ...over,
   };
   return buildApiApp(deps as ApiDeps);
 }
@@ -121,9 +123,10 @@ const isError = (res: unknown) => (res as { isError?: boolean }).isError === tru
 
 async function withClient<T>(
   fn: (c: Awaited<ReturnType<typeof startMcpTestClient>>["client"]) => Promise<T>,
+  over: Partial<ApiDeps> = {},
 ): Promise<T> {
   const { key } = apiKeys.mint(TENANT, { capability: "provision" });
-  const { client, close } = await startMcpTestClient(buildTestApp(), key);
+  const { client, close } = await startMcpTestClient(buildTestApp(over), key);
   try {
     return await fn(client);
   } finally {
@@ -172,6 +175,21 @@ test("create_company without `for` creates a company for agents, and an unknown 
   expect(isError(extra)).toBe(false);
   const { companyId: extraId } = JSON.parse(textOf(extra)) as { companyId: string };
   expect(companies.find(extraId)!.purposeKind).toBe("agent");
+});
+
+test("on a deployment without the full product the tool answers the fixed sentence and creates nothing", async () => {
+  const partyId = newParty();
+  const res = await withClient(
+    (c) => c.callTool({ name: "create_company", arguments: { partyId, ...MCP_INTAKE } }),
+    { fullProductAvailable: false },
+  );
+  expect({ text: textOf(res), isError: isError(res) }).toEqual({
+    text: companyForAgentsUnavailableMessage(),
+    isError: true,
+  });
+  expect(companies.listByTenant(TENANT)).toHaveLength(0);
+  // The party is not spent: the same person can still be filed under a company for a legal body.
+  expect(parties.findOwned(TENANT, partyId)!.companyId).toBeNull();
 });
 
 test("create_company holds the purpose to doola's 50-character limit, says so, and refuses in the REST sentence", async () => {

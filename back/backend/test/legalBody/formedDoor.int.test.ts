@@ -81,6 +81,7 @@ import {
 } from "../../src/legalBody/sweeper";
 import { octoberLegalTexts } from "../../src/legalBody/texts/sets";
 import { createLegalBodyResolver } from "../../src/payments/legalBody";
+import { SqliteCharterGrantChangeRepository } from "../../src/persistence/charterGrantChangeRepository";
 import { SqliteCharterGrantRepository } from "../../src/persistence/charterGrantRepository";
 import { SqliteCompanyCheckRepository } from "../../src/persistence/companyCheckRepository";
 import { SqliteCompanyDeclarationRepository } from "../../src/persistence/companyDeclarationRepository";
@@ -131,6 +132,8 @@ const SIWE_DOMAIN = "app.example.test";
 const TRANSPARENCY = "https://www.example.test/transparency";
 const METADATA_BASE = "https://api.example.test";
 const STATEMENT_BASE = "https://api.example.test/legal-bodies/by-agent/";
+/** The form's address on the same base. */
+const ACT_FORM = "https://api.example.test/legal-bodies/act-form/1";
 
 /** The identity-metadata key the factory reads the pointer under. */
 const POINTER_KEY = "legalBody";
@@ -204,6 +207,8 @@ beforeAll(async () => {
     chainId: anvilChain.id,
     factory: stack.factory,
     identityRegistry: stack.registry,
+    // The stack deploys a factory that lists versions, proved so at start in production.
+    factoryListsVersions: true,
     maxHeadAgeSeconds: 120,
     now,
   });
@@ -268,6 +273,7 @@ function deploy(): Deployment {
     repo: legalBodies,
     adoptions: new SqliteLegalBodyAdoptionRepository(db),
     grants: new SqliteCharterGrantRepository(db),
+    grantChanges: new SqliteCharterGrantChangeRepository(db),
     companies,
     declarations,
     checks,
@@ -329,7 +335,7 @@ function deploy(): Deployment {
     signer: attestor,
     readBudget: publicReadBudget,
     network: "testnet",
-    links: { transparency: TRANSPARENCY, statementBase: STATEMENT_BASE },
+    links: { transparency: TRANSPARENCY, statementBase: STATEMENT_BASE, actForm: ACT_FORM },
     now,
   };
   /** The full product's two chain reads: never made, since no entity of the full product exists. */

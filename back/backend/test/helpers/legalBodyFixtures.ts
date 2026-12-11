@@ -3,11 +3,13 @@ import { type Address, type Hex, getAddress, keccak256, toHex } from "viem";
 import { vi } from "vitest";
 import type { LegalBodyChainPort } from "../../src/adapters/arc/legalBodyChain";
 import { signSession } from "../../src/auth/session";
+import type { EmailOutbox } from "../../src/email/outbox";
 import { adoptionDigest, buildAdoptionMessage, recordAdoption } from "../../src/legalBody/adoption";
 import { readVerifiedAgreement } from "../../src/legalBody/agreement";
 import { type BindingView, toBindingView } from "../../src/legalBody/binding";
 import type { LinkChainPort } from "../../src/legalBody/checkLink";
 import { CUSTOMER_COMPANY_PLACEHOLDER } from "../../src/legalBody/customerCompany";
+import type { GrantSafetyDeps } from "../../src/legalBody/grantSafety";
 import {
   type LegalBodyLink,
   buildLinkTypedData,
@@ -22,7 +24,12 @@ import {
 } from "../../src/legalBody/orders";
 import { CUSTOMER_PROVIDER } from "../../src/legalBody/provider";
 import type { LegalTextStatus } from "../../src/legalBody/texts/index";
-import { type LegalTextSet, octoberLegalTexts } from "../../src/legalBody/texts/sets";
+import {
+  CHARTER_LEGAL_TEXTS,
+  type LegalTextSet,
+  octoberLegalTexts,
+} from "../../src/legalBody/texts/sets";
+import { SqliteCharterGrantChangeRepository } from "../../src/persistence/charterGrantChangeRepository";
 import { SqliteCharterGrantRepository } from "../../src/persistence/charterGrantRepository";
 import {
   type CompanyCheckRepository,
@@ -38,6 +45,8 @@ import {
   SqliteCompanyRepository,
 } from "../../src/persistence/companyRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
+import { SqliteGrantNoticeLinkRepository } from "../../src/persistence/grantNoticeLinkRepository";
+import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEmailRepository";
 import { SqliteLegalBodyAdoptionRepository } from "../../src/persistence/legalBodyAdoptionRepository";
 import {
   type LegalBodyRecord,
@@ -52,6 +61,7 @@ import {
   worldFor,
 } from "./customerCompanyFixtures";
 import { MemoryDocumentStore } from "./formationFakes";
+import { clearScreening } from "./screeningFixtures";
 
 /**
  * The fixtures every test of the legal-body order doors shares: the stores over one test database,
@@ -81,6 +91,7 @@ export interface LegalBodyStores {
   repo: SqliteLegalBodyRepository;
   adoptions: SqliteLegalBodyAdoptionRepository;
   grants: SqliteCharterGrantRepository;
+  grantChanges: SqliteCharterGrantChangeRepository;
   docStore: MemoryDocumentStore;
 }
 
@@ -97,6 +108,7 @@ export function openLegalBodyStores(
     repo: new SqliteLegalBodyRepository(db),
     adoptions: new SqliteLegalBodyAdoptionRepository(db),
     grants: new SqliteCharterGrantRepository(db),
+    grantChanges: new SqliteCharterGrantChangeRepository(db),
     docStore,
   };
 }
@@ -112,16 +124,21 @@ export const noChain = new Proxy({} as LegalBodyChainPort, {
  *  sandbox serves), with no identity record, as on the testnet box, which holds no PII key; with
  *  room in every throttle and a sleep that returns at once, so a door's wait for a receipt takes
  *  no real time. A formed company's formation steps are read from the same database. The chain is
- *  whatever `over` gives. */
+ *  whatever `over` gives. Given a production deployment and no checks of its own, the door checks
+ *  answer clear on the same database and clock (`clearScreening`), as a production door with none
+ *  would answer 503. */
 export function legalBodyOrderDeps(
   s: LegalBodyStores,
   over: Partial<LegalBodyOrderDeps> = {},
 ): LegalBodyOrderDeps {
   const requests = new SqliteFormationRepository(s.db);
+  const checks =
+    over.environment === "production" ? { screening: clearScreening(s.db, over.now) } : {};
   return {
     repo: s.repo,
     adoptions: s.adoptions,
     grants: s.grants,
+    grantChanges: s.grantChanges,
     companies: s.companies,
     declarations: s.declarations,
     checks: s.checks,
@@ -146,6 +163,7 @@ export function legalBodyOrderDeps(
     identityBucket: () => ({ take: () => true }),
     transaction: (fn) => s.repo.transaction(fn),
     sleep: async () => {},
+    ...checks,
     ...over,
   };
 }
@@ -168,10 +186,55 @@ export function legalTextsWithStatus(over: {
   });
 }
 
+/** The Charter pair with its agreement copied as approved, as a production deployment serves a
+ *  pair once it may: a copy, so no module is replaced. */
+export function approvedCharterTexts(): LegalTextSet {
+  const charter = CHARTER_LEGAL_TEXTS.agreement;
+  if (charter.kind !== "charter") throw new Error("the Charter pair holds no Charter");
+  return Object.freeze({
+    ...CHARTER_LEGAL_TEXTS,
+    agreement: Object.freeze({
+      ...charter,
+      text: Object.freeze({ ...charter.text, status: "approved" as const }),
+    }),
+  });
+}
+
+/** The website and the postal address the notices of `grantSafetyDepsOf` are written with. */
+export const NOTICE_APP_URL = "https://www.example.com";
+export const NOTICE_POSTAL_ADDRESS = "1 Example Street, Suite 100, Dover, DE 19901, USA";
+
+/** The steps' deps over the test database, as the composition root builds them: the Guardians'
+ *  addresses, and the notice's queue over `outbox`, with the links and the transaction of the same
+ *  database (no outbox: a deployment with no email system). `onSandbox` is the setting that
+ *  requires the steps on a test deployment. */
+export function grantSafetyDepsOf(
+  db: Database.Database,
+  outbox: EmailOutbox | undefined,
+  onSandbox = false,
+): GrantSafetyDeps {
+  const emails = new SqliteGuardianEmailRepository(db);
+  return {
+    onSandbox,
+    emails,
+    notice:
+      outbox === undefined
+        ? undefined
+        : {
+            outbox,
+            emails,
+            links: new SqliteGrantNoticeLinkRepository(db),
+            publicAppUrl: NOTICE_APP_URL,
+            postalAddress: NOTICE_POSTAL_ADDRESS,
+            transaction: (fn) => db.transaction(fn).immediate(),
+          },
+  };
+}
+
 /** The order's view as a door answers it for the row as stored now, its facts read from the
- *  stores. */
+ *  stores (the pot's notes only when `deps` holds them, as the order deps may). */
 export function orderViewOf(
-  deps: Pick<LegalBodyOrderDeps, "repo" | "adoptions" | "declarations" | "companies">,
+  deps: Pick<LegalBodyOrderDeps, "repo" | "adoptions" | "declarations" | "companies" | "pots">,
   row: LegalBodyRecord,
 ): LegalBodyOrderView {
   return toOrderView(row, orderViewFacts(deps, row));

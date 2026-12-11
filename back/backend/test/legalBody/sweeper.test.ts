@@ -29,6 +29,10 @@ import {
 } from "../../src/legalBody/sweeper";
 import { withKeyedLock } from "../../src/payments/keyedMutex";
 import { migrate, openDatabase } from "../../src/persistence/db";
+import {
+  GUARDIAN_EMAIL_PREVIOUS_SECONDS,
+  SqliteGuardianEmailRepository,
+} from "../../src/persistence/guardianEmailRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { ANVIL_ACCOUNT_2, recordHuman } from "../helpers/customerCompanyFixtures";
 import {
@@ -556,6 +560,76 @@ describe("housekeeping", () => {
     clock += 10_000;
     await sw.tick();
     expect(rowOf(row.legalBodyId).bindingState).toBe("deployed");
+  });
+
+  test("it clears the Guardians' previous addresses whose seven days are over, on the sweeper's clock, and counts them in its line with no address", async () => {
+    const emails = new SqliteGuardianEmailRepository(db);
+    const other = "0x0000000000000000000000000000000000000002";
+    const start = nowSeconds();
+    emails.record(tenant, "first@example.test", start);
+    emails.record(tenant, "second@example.test", start + 1);
+    emails.record(other, "first@example.test", start);
+    emails.record(other, "second@example.test", start + 2);
+    const asked: number[] = [];
+    const sw = sweeper({
+      housekeeping: {
+        expireEvidence,
+        expireStaleCompanies,
+        clearExpiredPreviousEmails: (nowMs) => {
+          asked.push(nowMs);
+          return emails.clearExpiredPrevious(Math.floor(nowMs / 1000), HOUSEKEEPING_BATCH);
+        },
+      },
+    });
+
+    // Tick 0: both pairs are inside their seven days.
+    await sw.tick();
+    expect(emails.find(tenant)?.previousEmail).toBe("first@example.test");
+    expect(linesNamed("legal_body_housekeeping")).toEqual([]);
+
+    // The tick that runs the housekeeping next: the tenant's pair is over, the other's has one
+    // second left.
+    clock = (start + 1 + GUARDIAN_EMAIL_PREVIOUS_SECONDS) * 1000;
+    for (let tick = 1; tick <= HOUSEKEEPING_EVERY_N_TICKS; tick++) await sw.tick();
+    expect(asked).toEqual([expect.any(Number), clock]);
+    expect(emails.find(tenant)).toMatchObject({
+      email: "second@example.test",
+      version: 2,
+      previousEmail: null,
+      previousUntil: null,
+    });
+    expect(emails.find(other)?.previousEmail).toBe("first@example.test");
+    expect(linesNamed("legal_body_housekeeping")).toEqual([
+      expect.objectContaining({
+        level: "info",
+        draftsAbandoned: 0,
+        evidenceExpired: 0,
+        companiesAbandoned: 0,
+        previousEmailsCleared: 1,
+      }),
+    ]);
+    expect(lines.join("\n")).not.toContain("@");
+  });
+
+  test("a clear that throws does not stop the other housekeeping calls", async () => {
+    expireStaleCompanies.mockReturnValue(1);
+    const sw = sweeper({
+      housekeeping: {
+        expireEvidence,
+        expireStaleCompanies,
+        clearExpiredPreviousEmails: () => {
+          throw new DiskFault();
+        },
+      },
+    });
+    await sw.tick();
+    expect(expireEvidence).toHaveBeenCalledTimes(1);
+    expect(linesNamed("legal_body_sweep_failed")).toEqual([
+      expect.objectContaining({ level: "warn", leg: "previous_emails", errorName: "DiskFault" }),
+    ]);
+    expect(linesNamed("legal_body_housekeeping")).toEqual([
+      expect.objectContaining({ companiesAbandoned: 1, previousEmailsCleared: 0 }),
+    ]);
   });
 });
 

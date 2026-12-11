@@ -17,15 +17,14 @@
  * test keys.
  */
 import { mkdtempSync, rmSync } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Worker } from "node:worker_threads";
 import type DatabaseType from "better-sqlite3";
 import { getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { signSession } from "../../src/auth/session";
+import { companyForAgentsUnavailableMessage } from "../../src/custody";
 import type { CreateCompanyDeps } from "../../src/formation/company";
 import { DEFAULT_INDUSTRY, companyNameOptions } from "../../src/formation/intake";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
@@ -37,6 +36,7 @@ import { SqliteFormationPaymentRepository } from "../../src/persistence/formatio
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
+import { OPEN_ACCESS } from "../helpers/accessFixtures";
 import {
   TEST_PII_RING,
   identityOver,
@@ -46,6 +46,8 @@ import {
 } from "../helpers/customerCompanyFixtures";
 import { fakeChain, paymentCfg } from "../helpers/formationPayment";
 import { legalTextsWithStatus } from "../helpers/legalBodyFixtures";
+import { clearScreening } from "../helpers/screeningFixtures";
+import { holdWriteLock } from "../helpers/writeLock";
 import { startMcpTestClient } from "../mcp/helpers";
 
 const JWT_SECRET = "test-jwt-secret-that-is-long-enough-to-be-plausible";
@@ -93,9 +95,10 @@ afterEach(() => {
 });
 
 /** A production deployment that charges, with every gate of the formed door passing for TENANT
- *  (a real human with a passed identity record, the approved agreement, invites required) and a
- *  total cap of `maxTotal`. */
-function app(maxTotal: number) {
+ *  (a real human with a passed identity record, the approved agreement, the access list required,
+ *  given to the app and to the create door as one object, the door checks always clear) and a
+ *  total cap of `maxTotal`. `over` replaces any of the app's deps. */
+function app(maxTotal: number, over: Partial<ApiDeps> = {}) {
   const store = new SqliteWorldStore(db);
   const identityRepo = new SqliteIdentityRepository(db);
   const now = Date.now();
@@ -121,8 +124,9 @@ function app(maxTotal: number) {
     pii: TEST_PII_RING,
     world: worldFor(store),
     identity: identityOver(identityRepo, () => Date.now()),
-    invites: { required: true },
+    access: OPEN_ACCESS,
     payment,
+    screening: clearScreening(db),
   };
   const deps: Partial<ApiDeps> = {
     webOrigin: "*",
@@ -133,6 +137,7 @@ function app(maxTotal: number) {
     formationSteps: (id: string) => requests.stepsOf(id),
     company: (id: string) => companies.find(id),
     companyAgents: companies,
+    access: OPEN_ACCESS,
     formation: {
       environment: "production",
       required: true,
@@ -149,6 +154,7 @@ function app(maxTotal: number) {
       feeUsdc: 399,
       paymentExecutor: fakeChain().executor,
     },
+    ...over,
   };
   return buildApiApp(deps as ApiDeps);
 }
@@ -204,40 +210,6 @@ function anotherPersonsCompany(n: number): string {
   });
 }
 
-/**
- * Another connection to the same file, in a worker thread, that takes the write lock
- * (BEGIN IMMEDIATE), writes, holds the lock for HOLD_MS and commits. Resolves once the lock is
- * held; `released()` once the worker has committed and exited.
- */
-function holdWriteLock(): { flag: Int32Array; released: () => Promise<void> } {
-  const flag = new Int32Array(new SharedArrayBuffer(8));
-  const driver = createRequire(import.meta.url).resolve("better-sqlite3");
-  const worker = new Worker(
-    `
-    const { workerData } = require("node:worker_threads");
-    const Database = require(workerData.driver);
-    const flag = new Int32Array(workerData.flag);
-    const db = new Database(workerData.path);
-    db.exec("BEGIN IMMEDIATE");
-    db.prepare("INSERT INTO lock_probe (n) VALUES (1)").run();
-    Atomics.store(flag, 0, 1);
-    Atomics.notify(flag, 0);
-    Atomics.wait(flag, 1, 0, workerData.holdMs);
-    db.exec("COMMIT");
-    Atomics.store(flag, 0, 2);
-    db.close();
-    `,
-    { eval: true, workerData: { driver, path, flag: flag.buffer, holdMs: HOLD_MS } },
-  );
-  const exited = new Promise<void>((resolve, reject) => {
-    worker.once("error", reject);
-    worker.once("exit", () => resolve());
-  });
-  // Block this thread until the worker holds the lock (or five seconds pass).
-  Atomics.wait(flag, 0, 0, 5000);
-  return { flag, released: () => exited };
-}
-
 // ── the formed create's transaction ──────────────────────────────────────────────────────────
 
 describe("the formed create takes the write lock first", () => {
@@ -245,7 +217,8 @@ describe("the formed create takes the write lock first", () => {
     const application = app(10);
     const partyId = newParty();
 
-    const lock = holdWriteLock();
+    // Another connection to this file takes the write lock and holds it for HOLD_MS.
+    const lock = holdWriteLock(path, HOLD_MS);
     expect(Atomics.load(lock.flag, 0)).toBe(1);
     const started = Date.now();
     const res = await post(application, "/companies", formedIntake(partyId));
@@ -260,21 +233,50 @@ describe("the formed create takes the write lock first", () => {
     expect(Atomics.load(lock.flag, 0)).toBe(2);
     expect(db.prepare("SELECT COUNT(*) AS n FROM lock_probe").get()).toEqual({ n: 1 });
   });
+});
 
-  test("inside an outer transaction the immediate variant is a savepoint: it commits with the outer one, and a failure rolls back only its own writes", () => {
-    const rows = () =>
-      (db.prepare("SELECT n FROM lock_probe ORDER BY n").all() as { n: number }[]).map((r) => r.n);
-    repo.transaction(() => {
-      repo.immediateTransaction(() => db.prepare("INSERT INTO lock_probe (n) VALUES (1)").run());
-      expect(() =>
-        repo.immediateTransaction(() => {
-          db.prepare("INSERT INTO lock_probe (n) VALUES (2)").run();
-          throw new Error("the inner write fails");
-        }),
-      ).toThrow("the inner write fails");
-      db.prepare("INSERT INTO lock_probe (n) VALUES (3)").run();
+// ── a deployment without the full product ────────────────────────────────────────────────────
+
+describe("a deployment without the full product", () => {
+  test('POST /companies with no `for` answers 400 with the sentence on a deployment without the full product, and with `for: "legal_body"` goes on to the formed door\'s own gates', async () => {
+    const application = app(10, { fullProductAvailable: false });
+    const partyId = newParty();
+
+    const refused = await post(application, "/companies", {
+      ...formedIntake(partyId),
+      for: undefined,
     });
-    expect(rows()).toEqual([1, 3]);
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toEqual({
+      error: { code: "validation_error", message: companyForAgentsUnavailableMessage() },
+    });
+    expect(companies.listByTenant(TENANT)).toHaveLength(0);
+    expect(parties.findOwned(TENANT, partyId)!.companyId).toBeNull();
+
+    // The same party, for a legal body: every gate of the formed door passes on this box, so the
+    // company is created and owes its fee.
+    const formed = await post(application, "/companies", formedIntake(partyId));
+    expect(formed.status).toBe(201);
+    const { companyId } = (await formed.json()) as { companyId: string };
+    expect(companies.find(companyId)).toMatchObject({ purposeKind: "legal_body", status: "draft" });
+    expect(parties.findOwned(TENANT, partyId)!.companyId).toBe(companyId);
+  });
+
+  test('the check after the start, a body of {"partyId":"check"} and nothing else, answers 400 with the sentence and creates nothing', async () => {
+    const application = app(10, { fullProductAvailable: false });
+    // No party has this id: the refusal comes before the party is looked up, so the answer is the
+    // sentence and not the refusal of an unknown party.
+    const res = await post(application, "/companies", { partyId: "check" });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      error: { code: "validation_error", message: companyForAgentsUnavailableMessage() },
+    });
+    expect(companyForAgentsUnavailableMessage()).toMatch(
+      /^a company for agents is not available on this deployment: it serves the legal-body product only/,
+    );
+    expect(companies.listByTenant(TENANT)).toHaveLength(0);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM companies").get()).toEqual({ n: 0 });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM formation_requests").get()).toEqual({ n: 0 });
   });
 });
 

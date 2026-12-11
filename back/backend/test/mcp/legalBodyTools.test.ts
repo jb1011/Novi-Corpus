@@ -22,6 +22,7 @@ import { ContractRevertError } from "../../src/adapters/arc/relay";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { signSession } from "../../src/auth/session";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
+import { buildGrant } from "../../src/legalBody/grant";
 import type { LegalBodyOrderDeps } from "../../src/legalBody/orders";
 import { type LegalBodyPotDeps, potForAgent, prepareTake } from "../../src/legalBody/pot";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
@@ -42,6 +43,8 @@ import {
   recordHuman,
 } from "../helpers/customerCompanyFixtures";
 import type { MemoryDocumentStore } from "../helpers/formationFakes";
+import { signedChange } from "../helpers/grantChangeFixtures";
+import { A as GRANT_A } from "../helpers/grantFixtures";
 import {
   type FakeLinkChainMembers,
   H,
@@ -66,17 +69,21 @@ import {
 } from "../helpers/legalBodyFixtures";
 import {
   A,
+  BIRTH_V3,
   G,
   HEALTHY,
+  NO_SPENDING,
   P,
   REAL_STOPPED,
   V3_ADDRESS,
   fakePotChain,
   fakeRegistry,
   notePot,
+  potAddressOf,
   potBody,
   potDeps,
 } from "../helpers/potFixtures";
+import { clearScreening } from "../helpers/screeningFixtures";
 import { startMcpTestClient } from "./helpers";
 
 /** anvil's published accounts #2, #3 and #4: test keys, never real wallets. The guardian and a
@@ -417,6 +424,116 @@ describe("each tool answers what its door answers for the same input", () => {
     const answer = { code: "agent_wallet_required", message: S.agent_wallet_required };
     expect(viaDoor).toMatchObject({ status: 409, body: { error: answer } });
     expect(viaTool).toEqual({ isError: true, text: JSON.stringify(answer), body: answer });
+    expect(snapshot(w)).toEqual(before);
+  });
+
+  test("a held account gets request_under_review and its sentence, unchanged, from get_link_message and submit_link, as the doors answer it, and nothing is written", async () => {
+    // A sandbox whose door checks are switched on, every answer clear; the order is placed first.
+    const db = openDatabase(":memory:");
+    migrate(db);
+    const screening = { ...clearScreening(db), environment: "sandbox" as const };
+    const w = worldOver(db, undefined, { over: { screening } });
+    recordHuman(w.s.store, guardian.address, "3001", Date.now());
+    const row = await ordered(w);
+    // Then a possible match nobody has decided holds the account.
+    screening.repo.appendScreened({
+      tenantId: guardian.address,
+      kind: "wallet",
+      key: IDENTITY_OWNER.address,
+      moment: "operator",
+      provider: "sandbox",
+      providerScope: null,
+      result: "hit",
+      matches: [],
+      partial: false,
+      environment: "sandbox",
+      at: Date.now(),
+    });
+    expect(screening.repo.tenantHold(guardian.address)).toBe("under_review");
+    const key = keyOf(w, guardian.address);
+    const token = await sessionOf(guardian);
+    const signed = await signedLink(linkFor(row));
+    const before = snapshot(w);
+    const answer = { code: "request_under_review", message: S.request_under_review };
+
+    const doorMessage = await answerOf(
+      await call(w.app, "POST", messagePath(row.legalBodyId), token, { agentId: "42" }),
+    );
+    const toolMessage = await callTool(w, key, "get_link_message", {
+      orderId: row.legalBodyId,
+      agentId: "42",
+    });
+    const doorLink = await answerOf(
+      await call(w.app, "POST", linkPath(row.legalBodyId), token, signed),
+    );
+    const toolLink = await callTool(w, key, "submit_link", { orderId: row.legalBodyId, ...signed });
+
+    for (const viaDoor of [doorMessage, doorLink])
+      expect(viaDoor).toMatchObject({ status: 409, body: { error: answer } });
+    for (const viaTool of [toolMessage, toolLink])
+      expect(viaTool).toEqual({ isError: true, text: JSON.stringify(answer), body: answer });
+    expect(rowIn(w, row.legalBodyId).bindingState).toBe("draft");
+    expect(snapshot(w)).toEqual(before);
+  });
+
+  test("a link tool passes the day's count on with its sentence", async () => {
+    // A sandbox whose door checks are switched on, every answer clear and counted; the order is
+    // placed first.
+    const db = openDatabase(":memory:");
+    migrate(db);
+    const asked = { names: 0, wallets: 0 };
+    const clear = { verdict: "clear" as const, matches: [], partial: false };
+    const screening = {
+      ...clearScreening(db),
+      environment: "sandbox" as const,
+      names: {
+        provider: "sandbox" as const,
+        scope: null,
+        screenName: async () => {
+          asked.names += 1;
+          return clear;
+        },
+      },
+      wallets: {
+        provider: "sandbox" as const,
+        scope: null,
+        screenWallet: async () => {
+          asked.wallets += 1;
+          return clear;
+        },
+      },
+    };
+    const w = worldOver(db, undefined, { over: { screening } });
+    recordHuman(w.s.store, guardian.address, "3001", Date.now());
+    const row = await ordered(w);
+    expect(asked).toEqual({ names: 1, wallets: 1 });
+    // Then fifty names asked at the doors within the day, as the checks would have written them.
+    for (let i = 0; i < 50; i += 1)
+      screening.repo.appendScreened({
+        tenantId: guardian.address,
+        kind: "company_name",
+        key: `example asked ${i} holdings llc`,
+        moment: "door",
+        provider: "sandbox",
+        providerScope: null,
+        result: "clear",
+        matches: [],
+        partial: false,
+        environment: "sandbox",
+        at: Date.now(),
+      });
+    const before = snapshot(w);
+    const screenings = screening.repo.list({ limit: 100 }).length;
+
+    const viaTool = await callTool(w, keyOf(w, guardian.address), "get_link_message", {
+      orderId: row.legalBodyId,
+      agentId: "42",
+    });
+
+    const answer = { code: "request_too_many", message: S.request_too_many };
+    expect(viaTool).toEqual({ isError: true, text: JSON.stringify(answer), body: answer });
+    expect(asked).toEqual({ names: 1, wallets: 1 });
+    expect(screening.repo.list({ limit: 100 })).toHaveLength(screenings);
     expect(snapshot(w)).toEqual(before);
   });
 
@@ -949,6 +1066,73 @@ describe("the pot's two tools: get_pot and prepare_pot_take", () => {
     });
   });
 
+  test("prepare_pot_take answers a grant that holds the pot, and a grant that does not read back, with its code and its own sentence, never internal_error; get_pot still reads", async () => {
+    const w = potWorld();
+    const notes = new SqliteLegalBodyPotRepository(w.db);
+    const anHourAgo = Math.floor(Date.now() / 1000) - 3_600;
+    // A body of the guardian, whose key signs here, under grant A, with its own pot: the
+    // Guardian revoked the grant.
+    const revoked = potBody(w.s, { tenant: guardian.address, grant: structuredClone(GRANT_A) });
+    registry.wallets.set(revoked.agentId as string, A);
+    const revokedPot = potAddressOf({ guardian: guardian.address, ceilingUnits: 50_000_000n });
+    notePot(notes, revoked, { at: anHourAgo, address: revokedPot, birth: BIRTH_V3 });
+    await signedChange(
+      w.s.grantChanges,
+      revoked,
+      buildGrant(GRANT_A, { number: 1, version: 1 }),
+      null,
+      { signer: guardian, issuedAt: anHourAgo + 60, changedAt: anHourAgo + 120 },
+    );
+    // A body of G ordered with no buying, paying or engaging of contractors, with V3.
+    const none = potBody(w.s, { grant: structuredClone(NO_SPENDING) });
+    registry.wallets.set(none.agentId as string, A);
+    notePot(notes, none, { at: anHourAgo });
+    potChain.port.readPot.mockResolvedValue({ ...HEALTHY, owners: [guardian.address] });
+
+    const take = (row: LegalBodyRecord, tenant: Address) =>
+      callTool(w, keyOf(w, tenant), "prepare_pot_take", {
+        orderId: row.legalBodyId,
+        to: P,
+        amountUnits: "1000000",
+      });
+    lines.length = 0;
+    expect(await take(revoked, guardian.address)).toEqual(answerFor("pot_take_grant_not_in_force"));
+    expect(await take(none, G)).toEqual(answerFor("pot_take_grant_allows_no_spending"));
+    expectNoPotRead();
+    // A grant row that no longer checks, and an agreement that no longer reads back: their own
+    // codes and sentences, as every door that reads a grant answers them.
+    const real = w.s.grants.list(none.legalBodyId);
+    const rowsRead = vi
+      .spyOn(w.s.grants, "list")
+      .mockImplementation(() =>
+        real.map((r) => ({ ...r, digest: `0x${"00".repeat(32)}` as typeof r.digest })),
+      );
+    expect(await take(none, G)).toEqual(answerFor("grant_unreadable"));
+    rowsRead.mockRestore();
+    const store = vi.spyOn(w.s.docStore, "getBytes").mockImplementation(() => {
+      throw new Error("no such file");
+    });
+    expect(await take(none, G)).toEqual(answerFor("agreement_unreadable"));
+    store.mockRestore();
+    expectNoPotRead();
+    expect(opsLines().map((line) => line.opslog)).not.toContain("legal_body_tool_failed");
+    expect(
+      opsLines()
+        .filter((line) => line.opslog === "legal_body_pot_take_refused")
+        .map(({ legalBodyId, grant }) => ({ legalBodyId, grant })),
+    ).toEqual([
+      { legalBodyId: revoked.legalBodyId, grant: "revoked" },
+      { legalBodyId: none.legalBodyId, grant: "no_spending" },
+    ]);
+
+    // The read answers under any grant: the chain is untouched.
+    const read = await callTool(w, keyOf(w, guardian.address), "get_pot", {
+      orderId: revoked.legalBodyId,
+    });
+    expect(read.isError).toBe(false);
+    expect(read.body).toMatchObject({ pot: revokedPot, state: "ceiling_read" });
+  });
+
   test("prepare_pot_take declares its address and amount strings: a number or a missing one is answered by the schema, naming the field, before any read or write", async () => {
     const w = potWorld();
     const row = withPot(w);
@@ -1107,9 +1291,12 @@ describe("the pot's two tools: get_pot and prepare_pot_take", () => {
       "A take above what is left in the current period, or above what the pot holds, is refused here before anything is sent.",
       "This server holds no key and no money, and sends nothing.",
       "It is never the pot itself, the USDC token's contract or the allowance feature's contract.",
-      "No take is prepared for a legal body that is not in force.",
+      "No take is prepared for a legal body that is not in force, nor for one whose grant the Guardian revoked, whose grant's last day has passed, or whose grant allows no buying, paying or engaging of contractors.",
+      "This tool only prepares: the allowance on the chain is the Guardian's to change or stop.",
     ])
       expect(prepare).toContain(sentence);
+    // The sentence that spoke of the body alone, from before the grant was read, is gone.
+    expect(prepare).not.toContain("No take is prepared for a legal body that is not in force.");
     for (const [name, description] of [
       ["get_pot", getPot],
       ["prepare_pot_take", prepare],

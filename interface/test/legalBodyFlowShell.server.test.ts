@@ -26,6 +26,39 @@ function between(start: string, end: string, from = 0): string {
   return code.slice(at, to);
 }
 
+describe("the access list's line", () => {
+  test("FlowLayout renders AccessBanner under SandboxBanner", () => {
+    const layout = between("function FlowLayout({", "\n}\n");
+    expect(layout).toMatch(/\n\s*access\?: string\[\];\n/);
+    expect(layout).toContain("<AccessBanner lines={access ?? []} />");
+    expect(layout.indexOf("<AccessBanner")).toBeGreaterThan(layout.indexOf("<SandboxBanner"));
+    // Above the step itself, inside the same column as the sandbox banner.
+    expect(layout.indexOf("<AccessBanner")).toBeLessThan(layout.indexOf("{children}"));
+  });
+
+  /** The `access={accessBannerLines({ ... })}` prop inside one function's body, by its name. */
+  function accessPropIn(fn: string): string {
+    const body = between(`function ${fn}(`, "\n}\n");
+    const at = body.indexOf("access={accessBannerLines({");
+    expect(at, `${fn} hands FlowLayout accessBannerLines' answer`).toBeGreaterThan(-1);
+    return body.slice(at, body.indexOf("})}", at));
+  }
+
+  test("the signed-out layout and the session's layout each hand it accessBannerLines' answer", () => {
+    expect(code.split("access={accessBannerLines({")).toHaveLength(3);
+    const signedOut = accessPropIn("LegalBodyOpen");
+    expect(signedOut).toContain("configRequired: config.accessListRequired === true,");
+    expect(signedOut).toContain("signedIn: false,");
+    expect(signedOut).toContain("access: null,");
+    const session = accessPropIn("LegalBodySession");
+    expect(session).toContain("configRequired: config.accessListRequired === true,");
+    expect(session).toContain("signedIn: true,");
+    expect(session).toContain("access: me?.access,");
+    // The session's one read of /world-id/me: no second query for the line.
+    expect(code.match(/useWorldIdMeQuery\(/g)).toHaveLength(1);
+  });
+});
+
 describe("the registry's answer for the draft's identity", () => {
   test("one read of getAgentWallet, on only for a draft with an identity, never retried by itself", () => {
     expect(code.match(/useReadContract\(/g)).toHaveLength(1);
@@ -77,5 +110,45 @@ describe("the wallet phase", () => {
     const wallet = between('case "wallet":', "return;", sendBack);
     expect(wallet).toContain('setCarried({ to: "wallet", sentence });');
     expect(wallet).toContain("await refreshAgentWallet();");
+  });
+});
+
+describe("the account's review line", () => {
+  test("the session hands the frame its review lines, from the one read of /world-id/me", () => {
+    expect(code.split("review={reviewBannerLines(me?.review)}")).toHaveLength(2);
+  });
+
+  test("the frame renders them under the sandbox banner", () => {
+    const layout = between("function FlowLayout({", "\n}\n");
+    expect(layout).toContain("<ReviewBanner lines={review ?? []} />");
+    expect(layout.indexOf("<ReviewBanner")).toBeGreaterThan(layout.indexOf("<SandboxBanner"));
+  });
+});
+
+describe("the access line and the review line together", () => {
+  test("the frame renders each note once: the sandbox, then access, then review, above the step", () => {
+    const layout = between("function FlowLayout({", "\n}\n");
+    expect(layout.split("<SandboxBanner")).toHaveLength(2);
+    expect(layout.split("<AccessBanner")).toHaveLength(2);
+    expect(layout.split("<ReviewBanner")).toHaveLength(2);
+    expect(layout.indexOf("<SandboxBanner")).toBeLessThan(layout.indexOf("<AccessBanner"));
+    expect(layout.indexOf("<AccessBanner")).toBeLessThan(layout.indexOf("<ReviewBanner"));
+    expect(layout.indexOf("<ReviewBanner")).toBeLessThan(layout.indexOf("{children}"));
+  });
+});
+
+describe("where the Guardian lives holds the human gate", () => {
+  test("the shell reads the residence door once, and the gate holds while its answer is not served and no order is placed yet", () => {
+    expect(code.match(/useGuardianResidenceQuery\(/g)).toHaveLength(1);
+    expect(code).toContain("const residenceQuery = useGuardianResidenceQuery();");
+    // The residence step is the first screen of the identity step: it holds the gate the way the
+    // identity record does, only where the server asks (`residenceBlocksGate`), and only while a
+    // door that reads the declaration is still ahead of the thread (`residenceDoorAhead`).
+    expect(code).toContain("const residenceStillAhead = residenceDoorAhead(listsRead, refs);");
+    expect(between("const gate = legalBodyGate({", "});")).toContain(
+      "(residenceStillAhead && residenceBlocksGate(residenceQuery.data))",
+    );
+    // The human step's own Continue follows the same answer.
+    expect(code).toContain("residenceAhead={residenceStillAhead}");
   });
 });

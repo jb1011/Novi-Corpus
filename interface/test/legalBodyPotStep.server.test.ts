@@ -157,6 +157,7 @@ import {
 import { PotStep } from "@/components/legalBody/PotStep";
 import { LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
 import type { LegalBodyNotice } from "@/lib/legalBody/flow";
+import { formatDate } from "@/lib/format";
 import { potAddresses, SAFE_PROXY_RUNTIME_CODE_HASH, SAFE_SENTINEL, type PotAddresses } from "@/lib/legalBody/safePot";
 import type { PotRaw } from "@/lib/legalBody/safePotRules";
 import { potFormMoney } from "@/lib/legalBody/safePotRun";
@@ -324,9 +325,19 @@ const NOTED: OrderPotView = {
   birth: { saltNonce: "1", agentWallet: A, ceilingUnits: "50000000" },
 };
 
+/** What the order's grant door shows of a grant beside its choices. The Schedule A is made up:
+ *  the server writes the real one. */
+const GRANT_RECORD = {
+  number: 1,
+  version: 1,
+  digest: `0x${"9a".repeat(32)}` as Hex,
+  wording: "wording-for-tests",
+  scheduleA: "Grant 1, version 1. A made-up Schedule A for this test.",
+};
 /** A grant of 200 + 150 USDC per thirty days for buying and paying. */
 const GRANT: OrderGrantView = {
   grant: {
+    ...GRANT_RECORD,
     choices: {
       acts: {
         buy: { allowed: true, perAct: 50, per30Days: 200, above: "ask" },
@@ -336,7 +347,21 @@ const GRANT: OrderGrantView = {
       endsOn: null,
     },
   },
+  revokedAt: null,
+  ended: false,
 };
+/** The same grant, revoked by the Guardian. */
+const REVOKED: OrderGrantView = { ...GRANT, revokedAt: NOW_S - 60 };
+/** The same grant with a last day, 19 Nov 2026, that has passed at the server's clock. */
+const ENDED: OrderGrantView = {
+  grant: {
+    ...GRANT_RECORD,
+    choices: { ...(GRANT.grant as NonNullable<OrderGrantView["grant"]>).choices, endsOn: "2026-11-19" },
+  },
+  revokedAt: null,
+  ended: true,
+};
+const ENDED_DAY = formatDate(Date.parse("2026-11-19T12:00:00Z"));
 
 /** The proof's healthy pot right after its first take. */
 const HEALTHY: PotRaw = {
@@ -457,7 +482,7 @@ describe("the done page's pot card", () => {
     nothingSent();
   });
 
-  test("unless /config.legalBodies.pot is true, the full card is never offered: no note, no card and no chain read; a note off the record is read on the chain for its exit card only (Ruling R33), never the grant", () => {
+  test("unless /config.legalBodies.pot is true, the full card is never offered: no note, no card and no chain read; a note off the record is read on the chain for its exit card only (Ruling R33); the pot reads nothing of the grant, and the one enabled read of it is the done page's card", () => {
     for (const pot of [false, undefined])
       for (const noted of [null, { ...NOTED, onRecord: false }]) {
         calls.potQueries = [];
@@ -469,10 +494,33 @@ describe("the done page's pot card", () => {
         expect(text(m)).not.toContain(POT.title);
         expect(text(m)).not.toContain(POT.offRecordTitle);
         expect(calls.potQueries).toContain(true);
-        expect(calls.grantQueries.some(Boolean)).toBe(false);
+        // The grant is read once, by the card that shows it in the agreement's words; every read
+        // the pot asks for is off.
+        expect(calls.grantQueries.filter(Boolean)).toHaveLength(1);
+        expect(text(m)).toContain(LEGAL_BODY_COPY.done.grant.title);
         // The exit card reads the recomputed pot against the record's own wallet, A.
         expect(calls.rawQueries.filter((q) => q.pot !== null)).toEqual(noted === null ? [] : [{ pot: V3_POT, agentWallet: A }]);
       }
+    nothingSent();
+  });
+
+  test("a notice beside the body, the order or its company no longer standing: no grant on record and no read of the grant, whatever the pot's flag; with none, the card", () => {
+    const shown = (m: string) => text(m).includes(LEGAL_BODY_COPY.done.grant.title);
+    for (const kind of ["order_revoked", "company_revoked", "winding_down", "dissolved", "broken_reason_unknown"] as const)
+      for (const pot of [true, false]) {
+        calls.grantQueries = [];
+        const m = done(kit({ pot }, {}, { kind }));
+        expect(shown(m), `${kind}, pot ${String(pot)}`).toBe(false);
+        expect(text(m), kind).not.toContain(GRANT_RECORD.scheduleA);
+        expect(calls.grantQueries.some(Boolean), `${kind}, pot ${String(pot)}`).toBe(false);
+      }
+    for (const pot of [true, false]) {
+      calls.grantQueries = [];
+      const m = done(kit({ pot }));
+      expect(shown(m), `pot ${String(pot)}`).toBe(true);
+      expect(text(m)).toContain(GRANT_RECORD.scheduleA);
+      expect(calls.grantQueries).toContain(true);
+    }
     nothingSent();
   });
 
@@ -511,14 +559,14 @@ describe("the done page's pot card", () => {
       for (const s of NEVER) expect(t, `${what}: ${s}`).not.toContain(s);
     }
 
-    test("the pot flag off: the exit card, its pot read on the chain at the recomputed address whatever the flag, and no grant read", () => {
+    test("the pot flag off: the exit card, its pot read on the chain at the recomputed address whatever the flag; the pot reads nothing of the grant, and the one enabled read of it is the done page's card", () => {
       for (const pot of [false, undefined]) {
         calls.pot = { pot: NOTED };
         calls.raw = HEALTHY;
         calls.grantQueries = [];
         calls.rawQueries = [];
         exitCard(done(kit({ pot })), `pot ${String(pot)}`);
-        expect(calls.grantQueries.some(Boolean)).toBe(false);
+        expect(calls.grantQueries.filter(Boolean)).toHaveLength(1);
         expect(calls.rawQueries.filter((q) => q.pot !== null)).toEqual([{ pot: V3_POT, agentWallet: A }]);
       }
       // A stopped pot holding money: Take the money back as well.
@@ -644,11 +692,14 @@ describe("the done page's pot card", () => {
       // still gets no take off (the record never shows it).
       calls.grant = {
         grant: {
+          ...GRANT_RECORD,
           choices: {
             acts: { buy: { allowed: false }, pay: { allowed: false }, engageContractor: { allowed: false } },
             endsOn: null,
           },
         },
+        revokedAt: null,
+        ended: false,
       } satisfies OrderGrantView;
       const hidden = text(done(kit()));
       expect(hidden).not.toContain(POT.cardTitle);
@@ -667,13 +718,38 @@ describe("the done page's pot card", () => {
   test("a grant that allows no spending: no card at all", () => {
     calls.grant = {
       grant: {
+        ...GRANT_RECORD,
         choices: {
           acts: { buy: { allowed: false }, pay: { allowed: false }, engageContractor: { allowed: false } },
           endsOn: null,
         },
       },
+      revokedAt: null,
+      ended: false,
     } satisfies OrderGrantView;
     expect(text(done(kit()))).not.toContain(POT.cardTitle);
+  });
+
+  test("a grant the Guardian revoked, or whose last day has passed: no offer, with no note and with a noted pot never set up; a pot that exists keeps its card", () => {
+    for (const grant of [REVOKED, ENDED]) {
+      calls.grant = grant;
+      calls.pot = { pot: null };
+      calls.raw = undefined;
+      const none = done(kit());
+      expect(text(none)).not.toContain(POT.cardTitle);
+      expect(button(none, POT.cardTitle)).toBeNull();
+      calls.pot = { pot: NOTED };
+      calls.raw = ABSENT;
+      const never = text(done(kit()));
+      expect(never).not.toContain(POT.cardTitle);
+      // A pot the chain shows was never created gets no take off either (the record never shows it).
+      expect(never).not.toContain(POT.offRecordTitle);
+      calls.raw = HEALTHY;
+      const exists = done(kit());
+      expect(text(exists)).toContain(POT.stopTitle);
+      expect(text(exists)).not.toContain(POT.changeTitle);
+      nothingSent();
+    }
   });
 
   test("a noted pot with code: the pot's card with the reading's lines and the guardian's actions, read for the record's agent wallet", () => {
@@ -690,6 +766,8 @@ describe("the done page's pot card", () => {
       onRecord: true,
       onThisDeployment: true,
       nowSeconds: NOW_S,
+      hold: { kind: "none" },
+      cap: { kind: "capped", maxUsdc: 350, endsOn: null },
     });
     for (const line of reading.lines) expect(text(m)).toContain(line);
     // No offer: the card is the pot's, with its actions (Task 12), each a click's.
@@ -780,14 +858,31 @@ describe("the step, opened", () => {
     expect(/<input[^>]*id="legal-body-pot-gas"[^>]*>/.exec(m)?.[0]).toContain('value="0.1"');
   });
 
+  test("the step open under a revoked grant: the sentence that no pot is set up under it, and no form; the same for an ended grant, with its last day", () => {
+    calls.grant = REVOKED;
+    const revoked = step();
+    expect(text(revoked)).toContain(POT.grantRevokedNoPot);
+    expect(text(revoked)).not.toContain(POT.ceilingLabel);
+    expect(button(revoked, POT.review)).toBeNull();
+    calls.grant = ENDED;
+    const ended = step();
+    expect(text(ended)).toContain(fillCopy(POT.grantEndedNoPot, { date: ENDED_DAY }));
+    expect(text(ended)).not.toContain(POT.ceilingLabel);
+    expect(button(ended, POT.review)).toBeNull();
+    nothingSent();
+  });
+
   test("a grant that allows no spending: grantNoSpending, and no form", () => {
     calls.grant = {
       grant: {
+        ...GRANT_RECORD,
         choices: {
           acts: { buy: { allowed: false }, pay: { allowed: false }, engageContractor: { allowed: false } },
           endsOn: null,
         },
       },
+      revokedAt: null,
+      ended: false,
     } satisfies OrderGrantView;
     const m = step();
     expect(text(m)).toContain(POT.grantNoSpending);
@@ -845,12 +940,26 @@ describe("the form", () => {
     expect(button(m, POT.review)).not.toBeNull();
   });
 
+  test("a delegated key: gasDelegated in place of the fee field, and no fee field", () => {
+    const m = form({
+      form: { ceiling: "", fund: "", agentGas: "" },
+      money: potFormMoney({ kind: "delegated", noted: null, registryWallet: A }),
+    });
+    expect(text(m)).toContain(POT.gasDelegated);
+    expect(text(m)).not.toContain(POT.gasContract);
+    expect(text(m)).not.toContain(POT.gasLabel);
+    expect(text(m)).not.toContain(POT.gasLine);
+    expect(inputs(m)).toHaveLength(2);
+    expect(m).not.toContain('id="legal-body-pot-gas"');
+  });
+
   test("a contract wallet: gasContract in place of the fee field, and no fee field", () => {
     const m = form({
       form: { ceiling: "", fund: "", agentGas: "" },
       money: potFormMoney({ kind: "contract", noted: null, registryWallet: A }),
     });
     expect(text(m)).toContain(POT.gasContract);
+    expect(text(m)).not.toContain(POT.gasDelegated);
     expect(text(m)).not.toContain(POT.gasLabel);
     expect(text(m)).not.toContain(POT.gasLine);
     expect(inputs(m)).toHaveLength(2);

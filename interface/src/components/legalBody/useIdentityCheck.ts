@@ -10,8 +10,13 @@ import {
   useStartIdentityCheckMutation,
   useSyncIdentityCheckMutation,
 } from "@/lib/api/legalBodyHooks";
-import type { GuardianIdentityView, IdentitySessionView } from "@/lib/api/types";
+import type {
+  AccountAccessView,
+  GuardianIdentityView,
+  IdentitySessionView,
+} from "@/lib/api/types";
 import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
+import { accessBlocks } from "@/lib/legalBody/gates";
 import {
   arrivalAfter,
   arrivalOf,
@@ -82,6 +87,8 @@ const A = LEGAL_BODY_COPY.human.guardianIdentity.automatic;
  */
 export function useIdentityCheck(p: {
   identity: GuardianIdentityView | null | undefined;
+  /** `/world-id/me`'s access block: an account the list blocks is offered no check. */
+  access: AccountAccessView | null | undefined;
   worldAccepted: boolean;
   returnPath: IdentityReturnPath;
 }): {
@@ -102,7 +109,10 @@ export function useIdentityCheck(p: {
   const queryClient = useQueryClient();
   const token = useAuthToken();
   const invalidate = useInvalidateIdentity();
-  const sessionQuery = useIdentityCheckSessionQuery({ enabled: identity?.automatic === true });
+  // A blocked account's card never reads the session (`identityCardView`), so it is never asked.
+  const sessionQuery = useIdentityCheckSessionQuery({
+    enabled: identity?.automatic === true && !accessBlocks(p.access),
+  });
   const {
     mutateAsync: startCheck,
     isPending: starting,
@@ -213,7 +223,15 @@ export function useIdentityCheck(p: {
   const startRefused =
     refused !== null && refusalStands(refused.mark, session) ? refused.code : null;
   if (refused !== null && startRefused === null) setRefused(null);
-  const view = identityCardView({ identity, worldAccepted, session, arrival, startRefused, nowMs });
+  const view = identityCardView({
+    identity,
+    worldAccepted,
+    session,
+    arrival,
+    startRefused,
+    nowMs,
+    blocked: accessBlocks(p.access),
+  });
 
   /* ── The wait while the provider is processing ───────────────────────────────────────────── */
 
