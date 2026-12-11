@@ -77,7 +77,12 @@ function humanStep(me: WorldIdMe | undefined): string {
     createElement(
       QueryClientProvider,
       { client: new QueryClient() },
-      createElement(HumanStep, { onEngage: () => {}, onContinue: () => {}, onBack: () => {} }),
+      createElement(HumanStep, {
+        onEngage: () => {},
+        onContinue: () => {},
+        onBack: () => {},
+        returnPath: "/legal-body",
+      }),
     ),
   );
 }

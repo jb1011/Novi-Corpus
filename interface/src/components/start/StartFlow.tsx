@@ -19,7 +19,10 @@ import { arcTestnet } from "@/lib/chain";
 import {
   accessBannerLines,
   accessListOn,
+  addressAfterContinue,
   anySignInRequired,
+  arrivalGateView,
+  gateViewAfterSignIn,
   identityBlocksGate,
   legalBodyGate,
   reviewBannerLines,
@@ -27,6 +30,7 @@ import {
   type CodeRead,
   type GateView,
 } from "@/lib/legalBody/gates";
+import { returnedFromCheck } from "@/lib/legalBody/identityCheck";
 import { readLegalBodyMemory, writeLegalBodyMemory } from "@/lib/legalBody/storage";
 import { worldIdGateState, worldIdMeStatus } from "@/lib/legalBody/worldIdGate";
 import { readPersistedOnboarding } from "@/lib/onboarding/storage";
@@ -67,6 +71,14 @@ import { PathChoice } from "./PathChoice";
  * Once signed in, an account under review sees one line above every screen here, as above the
  * flow and the agent pages (`reviewBannerLines`, from the same read of `/me`), under the access
  * list's line when both show. Signed out, there is no review line: the review state needs a session.
+ *
+ * The identity check's provider sends the person back here (`?identityCheck=returned`) when the
+ * check was started from this page: the session reads the flag as it mounts and holds the human
+ * step, with the card's result, until its Continue (`arrivalGateView`), after the sign-in step
+ * when the person had to sign in first (`gateViewAfterSignIn`). The return is spent on that
+ * Continue, and the flag leaves the address then, in place, with no navigation
+ * (`addressAfterContinue`): before it, a reload holds the human step again, which only shows the
+ * result once more.
  */
 
 const NO_CODE: CodeRead = { status: "pending", data: undefined };
@@ -193,8 +205,14 @@ function StartSession({
 }) {
   const tenant = session.address;
   const router = useRouter();
-  const wanted = parsePathParam(useSearchParams().get("path"));
-  const [view, setView] = useState<GateView>(engaged ? "signin" : null);
+  const searchParams = useSearchParams();
+  const wanted = parsePathParam(searchParams.get("path"));
+  // Whether the provider sent the person back here from the identity check: read once, as this
+  // session mounts, which is after sign-in, so a tab that had no session still has it. Spent on
+  // the human step's Continue, with the flag in the address, so a later sign-in (a session that
+  // ended) goes back to the choice.
+  const [returned, setReturned] = useState(() => returnedFromCheck(searchParams));
+  const [view, setView] = useState<GateView>(() => arrivalGateView({ engaged, returned }));
 
   // Reads only.
   const code = useBytecode({ address: tenant, chainId: arcTestnet.id });
@@ -265,7 +283,7 @@ function StartSession({
           code={codeRead}
           expired={expired}
           onEngage={() => setView("signin")}
-          onContinue={() => setView(null)}
+          onContinue={() => setView(gateViewAfterSignIn(returned))}
           onRetryCheck={() => void code.refetch()}
         />
         {escape && <EscapeLink />}
@@ -278,8 +296,20 @@ function StartSession({
         {reviewLine}
         <HumanStep
           onEngage={() => setView("human")}
-          onContinue={() => setView(null)}
+          onContinue={() => {
+            // The return is spent here: the flag leaves the address in place, with no navigation
+            // and no new history entry, and every other part of the query stays.
+            const address = addressAfterContinue({
+              returned,
+              path: "/start",
+              search: window.location.search,
+            });
+            if (address !== null) window.history.replaceState(null, "", address);
+            setReturned(false);
+            setView(null);
+          }}
           onBack={() => setView("signin")}
+          returnPath="/start"
         />
         {escape && <EscapeLink />}
       </>

@@ -19,6 +19,9 @@ export const apiKeys = {
   worldIdMe: (token: string) => [...apiKeys.all, "worldIdMe", token] as const,
   /** Where the Guardian lives: one account's declaration, token-scoped like `/world-id/me`. */
   guardianResidence: (token: string) => [...apiKeys.all, "guardianResidence", token] as const,
+  /** The identity check's open session: token-scoped, and never the typed name. */
+  identityCheckSession: (token: string) =>
+    [...apiKeys.all, "identityCheckSession", token] as const,
   /* COMPANIES (design §7). Token-scoped like every other authenticated key, so a sign-out cannot
    * leave one tenant's legal bodies in another's cache. */
   companies: (token: string) => [...apiKeys.all, "companies", token] as const,

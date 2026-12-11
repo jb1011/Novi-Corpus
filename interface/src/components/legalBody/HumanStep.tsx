@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { GetWorldIdHelp } from "@/components/guardian/GetWorldIdHelp";
 import { PersonhoodSeal } from "@/components/guardian/PersonhoodSeal";
 import { useWorldIdGate, WorldIdStatusRow } from "@/components/guardian/WorldIdGate";
@@ -10,9 +10,11 @@ import { Button, Callout, Card, Spinner, StepHeader } from "@/components/onboard
 import { useGuardianResidenceQuery } from "@/lib/api/legalBodyHooks";
 import { LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
 import { humanErrorSentence, humanStepView, identityBlocksGate } from "@/lib/legalBody/gates";
+import { identityCardOffersStart, type IdentityReturnPath } from "@/lib/legalBody/identityCheck";
 import { residenceBlocksGate } from "@/lib/legalBody/residence";
 import { GuardianIdentityCard } from "./GuardianIdentityCard";
 import { ResidenceStep } from "./ResidenceStep";
+import { useIdentityCheck } from "./useIdentityCheck";
 
 const H = LEGAL_BODY_COPY.human;
 
@@ -27,31 +29,59 @@ const H = LEGAL_BODY_COPY.human;
  *
  * Where the server asks where the Guardian lives, that step stands before the identity card
  * (`ResidenceStep`), and Continue waits for an answer the beta serves (`residenceBlocksGate`)
- * while a door that reads it is still ahead of the thread (`residenceAhead`).
+ * while a door that reads it is still ahead of the thread (`residenceAhead`). The same doors read
+ * the identity record, so Continue waits for a record that counts on the same condition
+ * (`humanStepView`): a record that expires or is revoked never holds a thread that names an order.
+ *
+ * Under the World ID card, the identity check card (`useIdentityCheck`), where the deployment
+ * requires the record or runs the check automatically. `returnPath` is the page hosting the step:
+ * the provider sends the person back there. While the check is under way (`cardUnderWay`), the
+ * step calls `onEngage` once, so the page holds it and the result shows here until Continue,
+ * even where nothing else would hold it once the check passes.
  */
 export function HumanStep({
   residenceAhead = true,
   onEngage,
   onContinue,
   onBack,
+  returnPath,
 }: {
-  /** Whether a door that reads where the Guardian lives is still ahead of the thread: false once
-   *  the thread names an order, and then Continue is never held for it. */
+  /** Whether a door that reads where the Guardian lives, and the identity record, is still ahead
+   *  of the thread: false once the thread names an order, and then Continue is never held for
+   *  either. */
   residenceAhead?: boolean;
   onEngage: () => void;
   onContinue: () => void;
   onBack: () => void;
+  /** The page hosting the step, where the identity check's provider sends the person back. */
+  returnPath: IdentityReturnPath;
 }) {
   const { address } = useAuth();
   const { state, me, begin, busy, error, widget, refetch, struck } = useWorldIdGate({
     requireRealHuman: true,
     forceRequired: true,
   });
-  const view = humanStepView(state, me?.identity, me?.access);
+  const view = humanStepView(state, me?.identity, me?.access, residenceAhead);
   const accepted = view.title === "accepted";
   const problem = humanErrorSentence(error);
   const residence = useGuardianResidenceQuery();
   const residenceHolds = residenceAhead && residenceBlocksGate(residence.data);
+  const identityCheck = useIdentityCheck({
+    identity: me?.identity,
+    access: me?.access,
+    worldAccepted: state.kind === "accepted",
+    returnPath,
+  });
+  const identityCard = identityCheck.view;
+
+  // Once per mount. Each page's `onEngage` sets its view to this step, a constant: called again it
+  // changes nothing, and a click that leaves the step unmounts it first.
+  const engagedForCheck = useRef(false);
+  useEffect(() => {
+    if (!identityCheck.underWay || engagedForCheck.current) return;
+    engagedForCheck.current = true;
+    onEngage();
+  }, [identityCheck.underWay, onEngage]);
 
   return (
     <div>
@@ -90,13 +120,10 @@ export function HumanStep({
                 acceptedLine={(credential) => fillCopy(H.verifiedAs, { credential })}
               />
             )}
-            <ResidenceStep accepted={accepted} checkAhead={identityBlocksGate(me?.identity)} />
-            {me?.identity?.required && view.guardianIdentity && (
-              <GuardianIdentityCard
-                state={view.guardianIdentity}
-                verifiedAt={me.identity.verifiedAt}
-              />
-            )}
+            <ResidenceStep
+              accepted={accepted}
+              checkAhead={identityBlocksGate(me?.identity) || identityCardOffersStart(identityCard)}
+            />
 
             {view.points && (
               <>
@@ -113,6 +140,22 @@ export function HumanStep({
           </div>
         </div>
       </Card>
+
+      {identityCard.kind !== "hidden" && (
+        <div className="mt-4">
+          <GuardianIdentityCard
+            view={identityCard}
+            busy={identityCheck.busy}
+            leaving={identityCheck.leaving}
+            problem={identityCheck.problem}
+            longWait={identityCheck.longWait}
+            canCheckAgain={identityCheck.canCheckAgain}
+            onStart={identityCheck.start}
+            onCheckAgain={identityCheck.checkAgain}
+            onRetryRead={identityCheck.retryRead}
+          />
+        </div>
+      )}
 
       <StepNav onBack={onBack} backLabel={H.back}>
         {view.retry && (

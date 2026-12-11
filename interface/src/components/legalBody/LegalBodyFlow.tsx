@@ -55,8 +55,11 @@ import {
 } from "@/lib/legalBody/flow";
 import {
   accessBannerLines,
+  addressAfterContinue,
   anySignInRequired,
+  arrivalGateView,
   bannerLines,
+  gateViewAfterSignIn,
   identityBlocksGate,
   isSignInRequired,
   legalBodyDoor,
@@ -67,6 +70,7 @@ import {
   type GateView,
   type LegalBodyDoor,
 } from "@/lib/legalBody/gates";
+import { returnedFromCheck } from "@/lib/legalBody/identityCheck";
 import { afterOrderRefused, linkScreen, type LinkSendBack } from "@/lib/legalBody/link";
 import { closedSentence, noticeSentence } from "@/lib/legalBody/notice";
 import { pointerScreen } from "@/lib/legalBody/paste";
@@ -148,6 +152,13 @@ import { ThreadChooser } from "./ThreadChooser";
  * (`arrivalMemory`) written to the store, and the address cleaned; the memory's write once a
  * thread is on screen; and the scroll to the top when the screen changes.
  *
+ * The identity check's provider sends the person back here (`?identityCheck=returned`) when the
+ * check was started from this page: the session reads the flag as it mounts and holds the human
+ * step, with the card's result, until its Continue (`arrivalGateView`), after the sign-in step
+ * when the person had to sign in first (`gateViewAfterSignIn`); never the chooser or the thread
+ * before it. The return is spent on that Continue, and only the flag leaves the address then, in
+ * place (`addressAfterContinue`): an order or a company the address names is the arrival's.
+ *
  * Three facts live in this visit's memory only, never in the store: that a draft's agreement was
  * read (so the draft moves on to the identity step, and a reload shows the agreement again); a
  * door's sentence carried back to the step it sends the person to; and the identity already
@@ -216,7 +227,9 @@ function LegalBodyHydrated() {
   return <LegalBodyFrame />;
 }
 
-function LegalBodyFrame() {
+/** The page under the hydration guard: the deployment's door, then the flow. Exported for its
+ *  test. */
+export function LegalBodyFrame() {
   const door = legalBodyDoor(useLegalBodyConfig());
   const { refetch } = usePublicConfigQuery();
   return (
@@ -291,7 +304,12 @@ function LegalBodySession({
   // facts from it.
   const { data: publicConfig } = usePublicConfigQuery();
 
-  const [view, setView] = useState<GateView>(engaged ? "signin" : null);
+  // Whether the provider sent the person back here from the identity check: read once, as this
+  // session mounts, which is after sign-in, so a tab that had no session still has it. Spent on
+  // the human step's Continue, with the flag in the address, so a later sign-in (a step's refusal
+  // that means sign in) goes back to the thread, not to the human step.
+  const [returned, setReturned] = useState(() => returnedFromCheck(searchParams));
+  const [view, setView] = useState<GateView>(() => arrivalGateView({ engaged, returned }));
   // The token a step's request was refused under: that session is over, whatever it still says.
   const [refusedToken, setRefusedToken] = useState<string | null>(null);
   // An order or a company named in the address, read as this session mounts: the memory it hands
@@ -418,11 +436,15 @@ function LegalBodySession({
     view,
     // Where the Guardian lives is the identity step's first screen. While a door that reads it is
     // still ahead (no order placed on this thread yet), an answer the beta does not serve yet
-    // holds the person on the human step, as the identity record does. A thread that names an
-    // order is not held: what exists stays usable.
+    // holds the person on the human step, and so does an identity record that production requires
+    // and that is not verified: the same doors read both. A thread that names an order is not
+    // held: what exists stays usable, through a record that expired or was revoked. Until both
+    // lists are read nothing holds, and the flow shows its own loading screen, so the step never
+    // flashes, nor stays on a failed read, for a Guardian it would not hold.
     identityBlocks:
-      identityBlocksGate(me?.identity) ||
-      (residenceStillAhead && residenceBlocksGate(residenceQuery.data)),
+      listsRead &&
+      residenceStillAhead &&
+      (identityBlocksGate(me?.identity) || residenceBlocksGate(residenceQuery.data)),
   });
 
   // The address's arrival, once the gates are passed, so the session really used takes it (a
@@ -590,7 +612,7 @@ function LegalBodySession({
           code={codeRead}
           expired={expired}
           onEngage={() => setView("signin")}
-          onContinue={() => setView(null)}
+          onContinue={() => setView(gateViewAfterSignIn(returned))}
           onRetryCheck={() => void code.refetch()}
         />
       );
@@ -599,8 +621,21 @@ function LegalBodySession({
         <HumanStep
           residenceAhead={residenceStillAhead}
           onEngage={() => setView("human")}
-          onContinue={() => setView(null)}
+          onContinue={() => {
+            // The return is spent here: the flag leaves the address in place, with no navigation
+            // and no new history entry. An order or a company the address names stays, for the
+            // arrival once the gates are passed.
+            const address = addressAfterContinue({
+              returned,
+              path: "/legal-body",
+              search: window.location.search,
+            });
+            if (address !== null) window.history.replaceState(null, "", address);
+            setReturned(false);
+            setView(null);
+          }}
           onBack={() => setView("signin")}
+          returnPath="/legal-body"
         />
       );
 
