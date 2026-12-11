@@ -641,6 +641,14 @@ export type ApiErrorBody = {
   };
 };
 
+/** `GET /world-id/me`'s `access` block. Absent on a backend from before the access list. */
+export interface AccountAccessView {
+  /** The deployment's access list is on: only an account on it starts anything. */
+  required: boolean;
+  /** This account is on the list. True wherever `required` is false. */
+  listed: boolean;
+}
+
 /** World ID guardian verification (proof-of-personhood for the legally required human). */
 export type WorldIdMe = {
   verified: boolean;
@@ -656,6 +664,8 @@ export type WorldIdMe = {
   /** True when a live document-backed attestation is on file. */
   formationReady?: boolean;
   attestation?: { minAge: number; credential?: string | null; verifiedAt: number };
+  /** Whether this account may start anything where the deployment's access list is on. */
+  access?: AccountAccessView;
   /** Whether the legal-body doors' real-human check accepts this guardian, by that check's own
    *  rule. Absent where this deployment mounts no legal-body door. */
   realHuman?: boolean;
@@ -1270,6 +1280,11 @@ export type LegalBodyConfig =
       gasSeedOffered: boolean;
       /** A new customer company lands `draft` and owes a payment. */
       paymentRequired: boolean;
+      /** What a declared company costs, in whole USDC, served whether or not the deployment
+       *  charges (`paymentRequired` says whether it is owed). Null where no price is set, and
+       *  where the server has no formation provider set up. Absent from a backend before this
+       *  field, read as null. */
+      declaredCompanyFeeUsdc?: number | null;
       /** The guardian must pass the identity check first (production). Absent from a backend
        *  before PR 1, read as false. */
       identityRequired?: boolean;
@@ -1305,6 +1320,7 @@ export const LEGAL_BODY_CONFIG_KEYS = [
   "factory",
   "gasSeedOffered",
   "paymentRequired",
+  "declaredCompanyFeeUsdc",
   "identityRequired",
   "identityCheckAutomatic",
   "accessListRequired",

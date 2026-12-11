@@ -4,6 +4,7 @@ import { Suspense, useEffect, useState, useSyncExternalStore, type ReactNode } f
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useBytecode } from "wagmi";
+import { AccessBanner } from "@/components/legalBody/AccessBanner";
 import { Blank, FlowBackground, FlowHeader } from "@/components/legalBody/FlowFrame";
 import { HumanStep } from "@/components/legalBody/HumanStep";
 import { ReviewBanner } from "@/components/legalBody/ReviewBanner";
@@ -16,6 +17,8 @@ import { useCompaniesQuery, usePublicConfigQuery, useWorldIdMeQuery } from "@/li
 import type { AuthSession, PublicConfig } from "@/lib/api/types";
 import { arcTestnet } from "@/lib/chain";
 import {
+  accessBannerLines,
+  accessListOn,
   anySignInRequired,
   identityBlocksGate,
   legalBodyGate,
@@ -50,6 +53,11 @@ import { PathChoice } from "./PathChoice";
  * functions `/legal-body` uses, so a person who passes them here passes them there. Where the
  * full product is offered, a gate that stops a legal body shows one link past it
  * (`escapeToFullProduct`).
+ *
+ * Where the deployment's access list is on, one line sits above every screen here, as above the
+ * flow and the agent pages (`accessBannerLines`): before sign-in, which wallet to sign in with; once
+ * signed in, for an account the list does not hold, the sentence the server's doors answer. The
+ * human step then offers that account no verification, and the line says why.
  *
  * The choice hands over and leaves (`startContinue`): a legal-body path writes the per-account
  * memory (`newCompanyHandover`, which knows the companies there are at the click) and opens
@@ -143,13 +151,22 @@ function StartOpen({ cards, config }: { cards: PathCard[]; config: PublicConfig 
 
   if (!session) {
     return (
-      <SignInStep
-        code={NO_CODE}
-        expired={false}
-        onEngage={() => setEngaged(true)}
-        onContinue={() => {}}
-        onRetryCheck={() => {}}
-      />
+      <>
+        <AccessBanner
+          lines={accessBannerLines({
+            configRequired: accessListOn(config?.legalBodies),
+            signedIn: false,
+            access: null,
+          })}
+        />
+        <SignInStep
+          code={NO_CODE}
+          expired={false}
+          onEngage={() => setEngaged(true)}
+          onContinue={() => {}}
+          onRetryCheck={() => {}}
+        />
+      </>
     );
   }
   return (
@@ -202,6 +219,16 @@ function StartSession({
     identityBlocks: identityBlocksGate(me?.identity),
   });
   const escape = escapeToFullProduct({ cards, gate, signIn });
+  // The access list's line, above whichever screen this returns, from the same read of `/me`.
+  const accessLine = (
+    <AccessBanner
+      lines={accessBannerLines({
+        configRequired: accessListOn(config?.legalBodies),
+        signedIn: true,
+        access: me?.access,
+      })}
+    />
+  );
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -232,6 +259,7 @@ function StartSession({
   if (gate === "signin")
     return (
       <>
+        {accessLine}
         {reviewLine}
         <SignInStep
           code={codeRead}
@@ -246,6 +274,7 @@ function StartSession({
   if (gate === "human")
     return (
       <>
+        {accessLine}
         {reviewLine}
         <HumanStep
           onEngage={() => setView("human")}
@@ -260,6 +289,7 @@ function StartSession({
   if (!companies && companiesQuery.error)
     return (
       <div>
+        {accessLine}
         {reviewLine}
         <Callout tone="warn">{START_COPY.companiesUnreadable}</Callout>
         <StepNav>
@@ -269,6 +299,7 @@ function StartSession({
     );
   return (
     <>
+      {accessLine}
       {reviewLine}
       <PathChoice
         cards={cards}

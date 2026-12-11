@@ -90,6 +90,16 @@ export const LEGAL_BODY_COPY = {
     retry: "Try again",
   },
 
+  /** The one line above the flow and the agent pages where the deployment's access list is on. */
+  access: {
+    /** A signed-in account not on the list: the server's doors answer the same sentence
+     *  (`access_by_invitation`), word for word. */
+    notListed:
+      "This beta is by invitation, and this account's wallet is not on the list. To ask for access, write to support@novicorpus.com.",
+    /** Before sign-in, on the flow only. */
+    byInvitation: "This beta is by invitation: sign in with the wallet you gave us for the list.",
+  },
+
   sandbox: {
     /** Above the choice of paths and on both doors: true of a formed company and a declared one. */
     banner: "Arc testnet. The company is a test, the wording is a draft, and nothing here is a filing.",

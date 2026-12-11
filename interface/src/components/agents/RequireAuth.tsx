@@ -2,8 +2,11 @@
 
 import dynamic from "next/dynamic";
 import { useCallback, useState, useSyncExternalStore, type ReactNode } from "react";
+import { AccessBanner } from "@/components/legalBody/AccessBanner";
 import { Button, Callout, Card, Spinner } from "@/components/onboarding/primitives";
 import { useAuth } from "@/components/onboarding/AuthProvider";
+import { usePublicConfigQuery } from "@/lib/api/hooks";
+import { accessBannerLines, accessListOn } from "@/lib/legalBody/gates";
 import { authPanelState } from "./authPanel";
 import { shortenErr } from "@/lib/errors";
 
@@ -14,9 +17,7 @@ const PeekingVoxel = dynamic(
 );
 
 export function RequireAuth({ children }: { children: ReactNode }) {
-  const { session, isConnected, isConnecting, isLoggingIn, connectWallet, login } =
-    useAuth();
-  const [error, setError] = useState<string | null>(null);
+  const { session } = useAuth();
 
   // Session lives in sessionStorage; the server always sees "logged out". So the server and the
   // hydration pass render the loading state, and the branch below is taken only once the client
@@ -28,6 +29,30 @@ export function RequireAuth({ children }: { children: ReactNode }) {
     () => true,
     () => false,
   );
+
+  if (!hydrated) {
+    return <LoadingState />;
+  }
+
+  if (session) return <>{children}</>;
+
+  return <SignInWall />;
+}
+
+/**
+ * The sign-in wall, once hydrated and with no session. Exported for its test. Where the
+ * deployment's access list is on, the line before sign-in sits above the card, as on the flow and
+ * the start: which wallet to sign in with.
+ */
+export function SignInWall() {
+  const { isConnected, isConnecting, isLoggingIn, connectWallet, login } = useAuth();
+  const [error, setError] = useState<string | null>(null);
+  const { data: config } = usePublicConfigQuery();
+  const access = accessBannerLines({
+    configRequired: accessListOn(config?.legalBodies),
+    signedIn: false,
+    access: null,
+  });
 
   const panel = authPanelState({ isConnected, isConnecting, isLoggingIn });
 
@@ -49,14 +74,14 @@ export function RequireAuth({ children }: { children: ReactNode }) {
     [],
   );
 
-  if (!hydrated) {
-    return <LoadingState />;
-  }
-
-  if (session) return <>{children}</>;
-
   return (
-    <div className="flex min-h-screen items-center justify-center px-5 py-24">
+    <div className="flex min-h-screen flex-col items-center justify-center px-5 py-24">
+      {access.length > 0 && (
+        // Clear of the face that peeks over the card's top edge (`.voxel-peek`, 4.35rem tall).
+        <div className="w-full max-w-md pb-10">
+          <AccessBanner lines={access} />
+        </div>
+      )}
       <div className="relative z-10 w-full max-w-md">
         <PeekingVoxel />
         <Card className="relative z-10 w-full p-6 text-center">

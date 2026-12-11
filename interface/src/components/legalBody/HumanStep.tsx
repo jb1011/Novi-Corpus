@@ -47,7 +47,7 @@ export function HumanStep({
     requireRealHuman: true,
     forceRequired: true,
   });
-  const view = humanStepView(state, me?.identity);
+  const view = humanStepView(state, me?.identity, me?.access);
   const accepted = view.title === "accepted";
   const problem = humanErrorSentence(error);
   const residence = useGuardianResidenceQuery();

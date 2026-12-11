@@ -54,6 +54,7 @@ import {
   type LegalBodyThreadRef,
 } from "@/lib/legalBody/flow";
 import {
+  accessBannerLines,
   anySignInRequired,
   bannerLines,
   identityBlocksGate,
@@ -108,6 +109,7 @@ import { worldIdGateState, worldIdMeStatus } from "@/lib/legalBody/worldIdGate";
 import { readPersistedOnboarding } from "@/lib/onboarding/storage";
 import { START_COPY } from "@/lib/start/copy";
 import { fullProductHref, pathCards, pathFacts, preselectedPath } from "@/lib/start/paths";
+import { AccessBanner } from "./AccessBanner";
 import { AgentWalletStep } from "./AgentWalletStep";
 import { AgreementStep } from "./AgreementStep";
 import { ClosedNotice } from "./ClosedNotice";
@@ -246,6 +248,11 @@ function LegalBodyOpen({ config }: { config: AvailableConfig }) {
         current="signin"
         done={railDoneOf(visibleLegalBodyPhases(config), "signin", null)}
         onJump={() => {}}
+        access={accessBannerLines({
+          configRequired: config.accessListRequired === true,
+          signedIn: false,
+          access: null,
+        })}
       >
         <SignInStep
           code={NO_CODE}
@@ -662,6 +669,11 @@ function LegalBodySession({
       current={current}
       done={railDoneOf(phases, gate, derivation)}
       onJump={jump}
+      access={accessBannerLines({
+        configRequired: config.accessListRequired === true,
+        signedIn: true,
+        access: me?.access,
+      })}
       door={door}
       review={reviewBannerLines(me?.review)}
     >
@@ -912,6 +924,7 @@ function FlowLayout({
   current,
   done,
   onJump,
+  access,
   door = "declare",
   review,
   children,
@@ -923,6 +936,9 @@ function FlowLayout({
   /** `railDoneOf`'s answer: a closed order ticks the gates only, the done page itself too. */
   done: Record<string, boolean>;
   onJump: (phase: LegalBodyRailPhase) => void;
+  /** `accessBannerLines`' answer: the before-sign-in line, or the sentence for an account the
+   *  deployment's access list does not hold; none otherwise. */
+  access?: string[];
   door?: "declare" | "form";
   /** `reviewBannerLines`' answer for the account: none while signed out or with no hold open. */
   review?: string[];
@@ -932,6 +948,7 @@ function FlowLayout({
   const content = (
     <div className="min-w-0">
       <SandboxBanner lines={bannerLines(config)} />
+      <AccessBanner lines={access ?? []} />
       <ReviewBanner lines={review ?? []} />
       <div key={current} className="anim-line" style={{ animationDuration: "0.4s" }}>
         {children}
