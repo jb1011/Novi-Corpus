@@ -38,7 +38,7 @@
     "@turnkey/sdk-server": "^6.1.1",
     "@turnkey/viem": "^0.14.31",
     "@worldcoin/agentkit": "^0.2.0",
-    "@worldcoin/idkit-core": "^4.2.2",
+    "@worldcoin/idkit-core": "^4.6.0",
     "@x402/core": "2.25.0",
     "@x402/evm": "^2.25.0",
     "@x402/hedera": "2.25.0",
