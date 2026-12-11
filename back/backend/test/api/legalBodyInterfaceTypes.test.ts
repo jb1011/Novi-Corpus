@@ -591,6 +591,19 @@ test("the website's notice page says notice_not_found's sentence, word for word 
 });
 
 /**
+ * The website says the access list's sentence above the flow and the agent pages, from its own
+ * copy: it must be the doors' sentence, word for word, so a person reads one sentence wherever they
+ * meet the list.
+ */
+test("the website's access line is access_by_invitation's sentence, word for word (interface/src/lib/legalBody/copy.ts)", () => {
+  const source = readFileSync(INTERFACE_COPY, "utf8");
+  const notListed = /\bnotListed:\s*"([^"]*)"/.exec(source);
+  expect(notListed?.[1], "the access section must hold notListed").toBe(
+    LEGAL_BODY_SENTENCES.access_by_invitation,
+  );
+});
+
+/**
  * The residence step lists every place a declaration takes and no other: a country the website
  * lists that the door refuses would be an answer nobody can give, and one it leaves out would make
  * the list lead the answer (plan decision 3).

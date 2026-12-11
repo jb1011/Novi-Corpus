@@ -3,10 +3,12 @@
 import Link from "next/link";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Wordmark } from "@/components/landing/Wordmark";
+import { AccessBanner } from "@/components/legalBody/AccessBanner";
 import { useAuth } from "@/components/onboarding/AuthProvider";
 import { cx } from "@/components/onboarding/primitives";
 import { useWorldIdMeQuery } from "@/lib/api/hooks";
 import { ApiError } from "@/lib/api/types";
+import { accessBannerLines } from "@/lib/legalBody/gates";
 
 export function AgentShell({ children }: { children: ReactNode }) {
   return (
@@ -34,6 +36,7 @@ export function AgentShell({ children }: { children: ReactNode }) {
         </div>
       </header>
       <main className="mx-auto max-w-[1180px] px-5 pb-24 pt-8 lg:px-8">
+        <AccountAccess />
         {children}
       </main>
     </div>
@@ -50,6 +53,21 @@ function NavLink({ href, children }: { href: string; children: ReactNode }) {
     >
       {children}
     </Link>
+  );
+}
+
+/** The access list's sentence, one line above every page here, for a signed-in account the list
+ *  does not hold. It reads `/world-id/me` as the profile menu does, under the same key, so the page
+ *  makes one request for both. These pages are behind sign-in: the line before sign-in is on the
+ *  sign-in wall in front of them (`SignInWall`), so the deployment's switch is not read here. */
+function AccountAccess() {
+  const { session } = useAuth();
+  const signedIn = !!session?.token;
+  const { data: me } = useWorldIdMeQuery({ enabled: signedIn });
+  return (
+    <AccessBanner
+      lines={accessBannerLines({ configRequired: false, signedIn, access: me?.access })}
+    />
   );
 }
 
