@@ -131,9 +131,20 @@ describe("the agents shell", () => {
     expect(html).not.toContain('role="status"');
   });
 
+  test("an account the list does not hold that is also under review: both lines, once each, access first, above the page", () => {
+    const html = shell({ verified: false, required: true, access: BLOCKED, review: { state: "under_review" } });
+    const access = escaped(A.notListed);
+    const review = escaped(LEGAL_BODY_COPY.review.under_review);
+    expect(html.split(access)).toHaveLength(2);
+    expect(html.split(review)).toHaveLength(2);
+    expect(html.split('role="status"')).toHaveLength(3);
+    expect(html.indexOf(access)).toBeLessThan(html.indexOf(review));
+    expect(html.indexOf(review)).toBeLessThan(html.indexOf("the page"));
+  });
+
   test("nothing signed out, whatever a /me left in a cache says", () => {
     state.session = null;
-    const html = shell({ verified: false, required: true, access: BLOCKED });
+    const html = shell({ verified: false, required: true, access: BLOCKED, review: { state: "under_review" } });
     expect(html).toContain("the page");
     expect(html).not.toContain(escaped(A.notListed));
     expect(html).not.toContain(A.byInvitation);

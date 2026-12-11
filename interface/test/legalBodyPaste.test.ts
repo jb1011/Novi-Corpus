@@ -399,9 +399,13 @@ describe("pasteErrorOutcome", () => {
     ["identity_not_found", 422, { kind: "back", to: "identity", sentence: "the sentence of identity_not_found" }],
     ["agent_wallet_required", 409, { kind: "back", to: "wallet", sentence: "the sentence of agent_wallet_required" }],
     ["rate_limited", 429, { kind: "wait", sentence: "the sentence of rate_limited" }],
+    ["request_too_many", 429, { kind: "wait", sentence: "the sentence of request_too_many" }],
     ["chain_unavailable", 503, { kind: "retry", sentence: "the sentence of chain_unavailable" }],
+    ["request_check_pending", 503, { kind: "retry", sentence: "the sentence of request_check_pending" }],
     ["link_already_used", 409, { kind: "new_message", sentence: "the sentence of link_already_used" }],
     ["invalid_link_ttl", 400, { kind: "sentence", sentence: "the sentence of invalid_link_ttl" }],
+    ["request_under_review", 409, { kind: "sentence", sentence: "the sentence of request_under_review" }],
+    ["request_not_served", 403, { kind: "sentence", sentence: "the sentence of request_not_served" }],
   ])("%s is routed as on the other branch", (code, status, expected) => {
     expect(pasteErrorOutcome(apiError(status, code), "submit")).toEqual(expected);
   });

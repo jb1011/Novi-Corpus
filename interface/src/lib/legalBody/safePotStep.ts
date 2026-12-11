@@ -757,6 +757,11 @@ export const POT_SERVER_CODES = [
   "pot_grant_ended",
   "grant_unreadable",
   "agreement_unreadable",
+  // The door's checks on the account and on the request.
+  "request_under_review",
+  "request_not_served",
+  "request_check_pending",
+  "request_too_many",
 ] as const;
 export type PotServerCode = (typeof POT_SERVER_CODES)[number];
 
@@ -767,7 +772,8 @@ export type PotServerCode = (typeof POT_SERVER_CODES)[number];
  *  record again (the agent's wallet changed); go back to the form (an address the server will not
  *  note); try again; or stop, where no retry can ever work (the pot is not offered here, the body
  *  is revoked, closed, of another deployment or not this tenant's, this page sent what the door
- *  does not take, or the body's grant or agreement no longer reads back until an operator acts). */
+ *  does not take, the body's grant or agreement no longer reads back until an operator acts, or
+ *  the account is not served). */
 export type PotServerNext =
   | "reread_pot"
   | "reread_grant"
@@ -799,6 +805,10 @@ const SERVER_NEXT: Readonly<Record<PotServerCode, PotServerNext>> = {
   pot_grant_ended: "reread_grant",
   grant_unreadable: "stop",
   agreement_unreadable: "stop",
+  request_under_review: "try_again",
+  request_not_served: "stop",
+  request_check_pending: "try_again",
+  request_too_many: "try_again",
 };
 
 /** The next step after a refusal of the server's pot doors, by its code; any other code, or none

@@ -113,6 +113,30 @@ describe("the wallet phase", () => {
   });
 });
 
+describe("the account's review line", () => {
+  test("the session hands the frame its review lines, from the one read of /world-id/me", () => {
+    expect(code.split("review={reviewBannerLines(me?.review)}")).toHaveLength(2);
+  });
+
+  test("the frame renders them under the sandbox banner", () => {
+    const layout = between("function FlowLayout({", "\n}\n");
+    expect(layout).toContain("<ReviewBanner lines={review ?? []} />");
+    expect(layout.indexOf("<ReviewBanner")).toBeGreaterThan(layout.indexOf("<SandboxBanner"));
+  });
+});
+
+describe("the access line and the review line together", () => {
+  test("the frame renders each note once: the sandbox, then access, then review, above the step", () => {
+    const layout = between("function FlowLayout({", "\n}\n");
+    expect(layout.split("<SandboxBanner")).toHaveLength(2);
+    expect(layout.split("<AccessBanner")).toHaveLength(2);
+    expect(layout.split("<ReviewBanner")).toHaveLength(2);
+    expect(layout.indexOf("<SandboxBanner")).toBeLessThan(layout.indexOf("<AccessBanner"));
+    expect(layout.indexOf("<AccessBanner")).toBeLessThan(layout.indexOf("<ReviewBanner"));
+    expect(layout.indexOf("<ReviewBanner")).toBeLessThan(layout.indexOf("{children}"));
+  });
+});
+
 describe("where the Guardian lives holds the human gate", () => {
   test("the shell reads the residence door once, and the gate holds while its answer is not served and no order is placed yet", () => {
     expect(code.match(/useGuardianResidenceQuery\(/g)).toHaveLength(1);

@@ -4,11 +4,12 @@ import Link from "next/link";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Wordmark } from "@/components/landing/Wordmark";
 import { AccessBanner } from "@/components/legalBody/AccessBanner";
+import { ReviewBanner } from "@/components/legalBody/ReviewBanner";
 import { useAuth } from "@/components/onboarding/AuthProvider";
 import { cx } from "@/components/onboarding/primitives";
 import { useWorldIdMeQuery } from "@/lib/api/hooks";
 import { ApiError } from "@/lib/api/types";
-import { accessBannerLines } from "@/lib/legalBody/gates";
+import { accessBannerLines, reviewBannerLines } from "@/lib/legalBody/gates";
 
 export function AgentShell({ children }: { children: ReactNode }) {
   return (
@@ -37,10 +38,20 @@ export function AgentShell({ children }: { children: ReactNode }) {
       </header>
       <main className="mx-auto max-w-[1180px] px-5 pb-24 pt-8 lg:px-8">
         <AccountAccess />
+        <AccountReview />
         {children}
       </main>
     </div>
   );
+}
+
+/** The account's open hold, one line above every page here. It reads `/world-id/me` as the profile
+ *  menu does, under the same key, so the page makes one request for both. */
+function AccountReview() {
+  const { session } = useAuth();
+  const signedIn = !!session?.token;
+  const { data: me } = useWorldIdMeQuery({ enabled: signedIn });
+  return <ReviewBanner lines={reviewBannerLines(signedIn ? me?.review : null)} />;
 }
 
 function NavLink({ href, children }: { href: string; children: ReactNode }) {

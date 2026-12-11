@@ -61,6 +61,7 @@ import {
   isSignInRequired,
   legalBodyDoor,
   legalBodyGate,
+  reviewBannerLines,
   signInStepState,
   type CodeRead,
   type GateView,
@@ -123,6 +124,7 @@ import { LinkStep } from "./LinkStep";
 import { PasteLinkPanel } from "./PasteLinkPanel";
 import { PastePointerPanel } from "./PastePointerPanel";
 import { PointerStep } from "./PointerStep";
+import { ReviewBanner } from "./ReviewBanner";
 import { SandboxBanner } from "./SandboxBanner";
 import { SignInStep } from "./SignInStep";
 import { ThreadChooser } from "./ThreadChooser";
@@ -673,6 +675,7 @@ function LegalBodySession({
         access: me?.access,
       })}
       door={door}
+      review={reviewBannerLines(me?.review)}
     >
       {arrival && (
         <Callout tone="warn" className="mb-6">
@@ -923,6 +926,7 @@ function FlowLayout({
   onJump,
   access,
   door = "declare",
+  review,
   children,
 }: {
   config: AvailableConfig;
@@ -936,6 +940,8 @@ function FlowLayout({
    *  deployment's access list does not hold; none otherwise. */
   access?: string[];
   door?: "declare" | "form";
+  /** `reviewBannerLines`' answer for the account: none while signed out or with no hold open. */
+  review?: string[];
   children: ReactNode;
 }) {
   const phases = visibleLegalBodyPhases(config, door ?? "declare");
@@ -943,6 +949,7 @@ function FlowLayout({
     <div className="min-w-0">
       <SandboxBanner lines={bannerLines(config)} />
       <AccessBanner lines={access ?? []} />
+      <ReviewBanner lines={review ?? []} />
       <div key={current} className="anim-line" style={{ animationDuration: "0.4s" }}>
         {children}
       </div>
