@@ -1,3 +1,5 @@
+import type { QueryKey } from "@tanstack/react-query";
+import { apiKeys } from "@/lib/api/keys";
 import {
   ApiError,
   GUARDIAN_IDENTITY_STATES,
@@ -209,6 +211,15 @@ const FORM_BUTTONS: Partial<Record<IdentityCardKind, string>> = {
 };
 
 /**
+ * Whether the card offers a start of the check: a kind with the name form, a renewal included.
+ * The start then asks where the Guardian lives as its rule 1b does (a place to confirm, the
+ * notice read again), so the residence step above the card asks it first.
+ */
+export function identityCardOffersStart(view: IdentityCardView): boolean {
+  return hasOwn(FORM_BUTTONS, view.kind);
+}
+
+/**
  * What the card says in a state: the record line, the status sentence, the notes under it, and
  * the form. A production check is required and reads the document; a test check is optional,
  * reads nothing, and says it counts on the testnet only.
@@ -347,12 +358,6 @@ export function readingStep(p: { elapsedMs: number; sinceSyncMs: number }): "syn
 /* ── How a refusal reads ───────────────────────────────────────────────────────────────────── */
 
 /**
- * A start the server refused, as the card says it: the code, kept for the card's state (row 11),
- * and the card's own sentence for it, never the server's words. A refusal of the session sends
- * the person to sign in instead. A code without its own sentence, and anything that is not the
- * server's refusal, reads as the general sentence.
- */
-/**
  * The start's refusals about where the Guardian lives and the Guardian's notice. Each carries a
  * sentence of the server's own, shown as served, and the residence step above the card reads
  * where the Guardian stands again, so it shows what to do next.
@@ -372,6 +377,14 @@ export const START_ACCESS_REFUSAL_CODES = ["access_by_invitation"] as const;
 /** What a refused start reads again: the residence read, `/world-id/me`, or nothing. */
 export type StartReread = "residence" | "me" | null;
 
+/**
+ * A start the server refused, as the card says it: the code, kept for the card's state (row 11),
+ * and the sentence. The six refusals about where the Guardian lives, the notice and the access
+ * list show the server's own sentence, as served, and say what to read again; every other code
+ * shows the card's own sentence, never the server's words. A refusal of the session sends the
+ * person to sign in instead. A code without its own sentence, and anything that is not the
+ * server's refusal, reads as the general sentence.
+ */
 export function startRefusal(error: unknown): {
   code: string | null;
   sentence: string | null;
@@ -393,6 +406,20 @@ export function startRefusal(error: unknown): {
     ? A.refusals[key as keyof typeof A.refusals]
     : A.refusals.other;
   return { code, sentence, signIn: false, reread: null };
+}
+
+/** The reads a refused start asks again, by their query keys: `/world-id/me` on a refusal of the
+ *  session (the page's sign-in gate takes over) or of the access list (the line above the flow
+ *  says it), the residence read on a refusal about where the Guardian lives or the notice (the
+ *  step above the card shows what to do next). */
+export function keysToReadAgain(
+  refusal: { signIn: boolean; reread: StartReread },
+  token: string,
+): QueryKey[] {
+  const keys: QueryKey[] = [];
+  if (refusal.signIn || refusal.reread === "me") keys.push(apiKeys.worldIdMe(token));
+  if (refusal.reread === "residence") keys.push(apiKeys.guardianResidence(token));
+  return keys;
 }
 
 /**

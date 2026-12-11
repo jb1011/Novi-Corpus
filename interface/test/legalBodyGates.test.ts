@@ -397,6 +397,10 @@ describe("humanStepView", () => {
     }
     // A removed person whose World ID is on record goes on to what they made.
     expect(humanStepView({ kind: "accepted", credential: "orb" }, null, blocked).continue).toBe(true);
+    // A record that is not verified still holds Continue on an accepted World ID, while a door is
+    // ahead, as for any account.
+    const notVerified: GuardianIdentityView = { required: true, state: "none" };
+    expect(humanStepView({ kind: "accepted", credential: "orb" }, notVerified, blocked).continue).toBe(false);
   });
 
   test("a listed account, and a /me with no block, see the step as before", () => {

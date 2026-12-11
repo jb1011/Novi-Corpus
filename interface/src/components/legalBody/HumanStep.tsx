@@ -10,7 +10,7 @@ import { Button, Callout, Card, Spinner, StepHeader } from "@/components/onboard
 import { useGuardianResidenceQuery } from "@/lib/api/legalBodyHooks";
 import { LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
 import { humanErrorSentence, humanStepView, identityBlocksGate } from "@/lib/legalBody/gates";
-import type { IdentityReturnPath } from "@/lib/legalBody/identityCheck";
+import { identityCardOffersStart, type IdentityReturnPath } from "@/lib/legalBody/identityCheck";
 import { residenceBlocksGate } from "@/lib/legalBody/residence";
 import { GuardianIdentityCard } from "./GuardianIdentityCard";
 import { ResidenceStep } from "./ResidenceStep";
@@ -120,7 +120,10 @@ export function HumanStep({
                 acceptedLine={(credential) => fillCopy(H.verifiedAs, { credential })}
               />
             )}
-            <ResidenceStep accepted={accepted} checkAhead={identityBlocksGate(me?.identity)} />
+            <ResidenceStep
+              accepted={accepted}
+              checkAhead={identityBlocksGate(me?.identity) || identityCardOffersStart(identityCard)}
+            />
 
             {view.points && (
               <>

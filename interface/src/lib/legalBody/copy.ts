@@ -241,7 +241,8 @@ export const LEGAL_BODY_COPY = {
           retry: "Try again",
           renew: "Renew now",
         },
-        /** One sentence per code the start can refuse with; the server's own words never show. */
+        /** One sentence per code the start can refuse with. The six about where the Guardian
+         *  lives, the notice and the access list show the server's own sentence instead. */
         refusals: {
           identity_already_verified:
             "Your identity is already verified. A renewal opens 90 days before it is due.",

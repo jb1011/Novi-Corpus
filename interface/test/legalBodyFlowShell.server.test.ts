@@ -146,7 +146,7 @@ describe("where the Guardian lives holds the human gate", () => {
     // door that reads the declaration is still ahead of the thread (`residenceDoorAhead`).
     expect(code).toContain("const residenceStillAhead = residenceDoorAhead(listsRead, refs);");
     expect(between("const gate = legalBodyGate({", "});").replace(/\s+/g, " ")).toContain(
-      "residenceStillAhead && (identityBlocksGate(me?.identity) || residenceBlocksGate(residenceQuery.data))",
+      "listsRead && residenceStillAhead && (identityBlocksGate(me?.identity) || residenceBlocksGate(residenceQuery.data))",
     );
     // The human step's own Continue follows the same answer.
     expect(code).toContain("residenceAhead={residenceStillAhead}");
@@ -158,7 +158,9 @@ describe("an identity record that no longer counts holds the human gate only whi
     // The server reads the identity record where a company or an order is created, and nowhere
     // after, so a record that expired or was revoked never keeps a Guardian off what they hold.
     const gate = between("const gate = legalBodyGate({", "});").replace(/\s+/g, " ");
-    expect(gate).toContain("identityBlocks: residenceStillAhead && (identityBlocksGate(me?.identity) ||");
+    expect(gate).toContain(
+      "identityBlocks: listsRead && residenceStillAhead && (identityBlocksGate(me?.identity) ||",
+    );
     expect(gate.match(/identityBlocksGate\(/g)).toHaveLength(1);
   });
 });

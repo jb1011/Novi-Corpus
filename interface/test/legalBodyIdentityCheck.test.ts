@@ -22,7 +22,9 @@ import {
   cardUnderWay,
   clickLeftUnread,
   identityCardText,
+  identityCardOffersStart,
   identityCardView,
+  keysToReadAgain,
   providerPageUrl,
   providerReadStep,
   readingStep,
@@ -105,6 +107,32 @@ describe("which state the card is in", () => {
       expect(view({ identity, worldAccepted: false }).kind).toBe("unreadable");
       expect(identityCardText(view({ identity }) as AutomaticCardView, { longWait: false, formatDate: () => "" }))
         .toEqual({ record: null, status: A.unreadable, notes: [A.required], form: null });
+    }
+  });
+
+  test("the card offers a start exactly where it shows the name form", () => {
+    for (const [over, offers] of [
+      [{}, true],
+      [{ identity: id("failed") }, true],
+      [{ identity: id("expired") }, true],
+      [{ identity: id("revoked") }, true],
+      [{ identity: due(30) }, true],
+      [{ session: open() }, true],
+      [{ session: open({ lastErrorCode: "document_expired", attemptsLeft: 2 }) }, true],
+      [{ identity: due(200) }, false],
+      [{ identity: id("needs_review") }, false],
+      [{ session: open({ reading: true }) }, false],
+      [{ session: open({ held: "system" }) }, false],
+      [{ worldAccepted: false }, false],
+      [{ session: "loading" as const }, false],
+      [{ identity: undefined }, false],
+      [{ identity: id("failed", { required: true, automatic: false }) }, false],
+      [{ identity: due(30), blocked: true }, false],
+    ] as const) {
+      const v = view(over as Parameters<typeof view>[0]);
+      expect(identityCardOffersStart(v), v.kind).toBe(offers);
+      if (v.kind !== "hidden" && v.kind !== "operator")
+        expect(identityCardText(v, { longWait: false, formatDate: () => "" }).form !== null).toBe(offers);
     }
   });
 
@@ -260,6 +288,18 @@ describe("what the start may send, and how a refusal reads", () => {
     });
     // A served refusal with no words falls back to the card's general sentence.
     expect(startRefusal(new ApiError(409, { code: "residence_to_confirm", message: "  " })).sentence).toBe(A.refusals.other);
+  });
+
+  test("what a refused start reads again, by query key", () => {
+    const me = ["api", "worldIdMe", "t"];
+    const residence = ["api", "guardianResidence", "t"];
+    expect(keysToReadAgain({ signIn: false, reread: "residence" }, "t")).toEqual([residence]);
+    expect(keysToReadAgain({ signIn: false, reread: "me" }, "t")).toEqual([me]);
+    expect(keysToReadAgain({ signIn: true, reread: null }, "t")).toEqual([me]);
+    expect(keysToReadAgain({ signIn: false, reread: null }, "t")).toEqual([]);
+    // From a real refusal, end to end.
+    const refused = startRefusal(new ApiError(409, { code: "residence_to_confirm", message: "m" }));
+    expect(keysToReadAgain(refused, "t")).toEqual([residence]);
   });
 
   test("any other refusal never shows the server's own words", () => {

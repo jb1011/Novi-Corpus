@@ -438,8 +438,11 @@ function LegalBodySession({
     // still ahead (no order placed on this thread yet), an answer the beta does not serve yet
     // holds the person on the human step, and so does an identity record that production requires
     // and that is not verified: the same doors read both. A thread that names an order is not
-    // held: what exists stays usable, through a record that expired or was revoked.
+    // held: what exists stays usable, through a record that expired or was revoked. Until both
+    // lists are read nothing holds, and the flow shows its own loading screen, so the step never
+    // flashes, nor stays on a failed read, for a Guardian it would not hold.
     identityBlocks:
+      listsRead &&
       residenceStillAhead &&
       (identityBlocksGate(me?.identity) || residenceBlocksGate(residenceQuery.data)),
   });

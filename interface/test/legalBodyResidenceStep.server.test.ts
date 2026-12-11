@@ -28,6 +28,8 @@ const read = vi.hoisted(() => ({
   current: { data: undefined, error: null } as { data: unknown; error: unknown },
 }));
 const me = vi.hoisted(() => ({ current: undefined as unknown }));
+/** The identity check's open session, as the card reads it: unread unless a test says. */
+const identitySession = vi.hoisted(() => ({ current: undefined as unknown }));
 
 vi.mock("@/components/onboarding/AuthProvider", () => ({
   useAuth: () => ({
@@ -44,6 +46,13 @@ vi.mock("@/lib/api/hooks", async (importOriginal) => ({
 
 vi.mock("@/lib/api/legalBodyHooks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/legalBodyHooks")>()),
+  useIdentityCheckSessionQuery: () => ({
+    data: identitySession.current,
+    error: null,
+    dataUpdatedAt: 0,
+    isFetchedAfterMount: false,
+    refetch: async () => undefined,
+  }),
   useGuardianResidenceQuery: () => ({
     ...read.current,
     refetch: async () => {
@@ -405,6 +414,44 @@ describe("in the human step", () => {
       false,
     );
     expect(nav(html)).toEqual([`\u2190 ${H.back}`, H.continue]);
+  });
+
+  test("a renewal offered by the card: an answer to confirm is asked again above it, as the start will ask", () => {
+    // A verified record within its renewal window: the card offers "Renew now", and the start
+    // refuses until the Guardian confirms where they live (`residence_to_confirm`).
+    const DAY = 86_400_000;
+    const renewal = (days: number): GuardianIdentityView => ({
+      required: true,
+      automatic: true,
+      state: "verified",
+      verifiedAt: Date.now() - DAY,
+      expiresAt: Date.now() + days * DAY,
+    });
+    identitySession.current = { status: "none" };
+    try {
+      const due = human(asked({ declared: declared({ toConfirm: true }) }), accepted(renewal(30)));
+      expect(textOf(due)).toContain(R.again);
+      expect(buttons(due)).toContain(R.confirm);
+      // Far from its renewal the card offers no start, and the answer stands as recorded.
+      const far = human(asked({ declared: declared({ toConfirm: true }) }), accepted(renewal(200)));
+      expect(textOf(far)).not.toContain(R.again);
+      expect(buttons(far)).not.toContain(R.confirm);
+    } finally {
+      identitySession.current = undefined;
+    }
+  });
+
+  test("an identity record that no longer counts holds Continue only while a door is ahead", () => {
+    const expired: GuardianIdentityView = { required: true, automatic: true, state: "expired" };
+    // A thread that names an order: what exists stays usable.
+    expect(nav(human(asked({ declared: declared() }), accepted(expired), false))).toEqual([
+      `\u2190 ${H.back}`,
+      H.continue,
+    ]);
+    // A creation still ahead: held, as the door would refuse.
+    expect(nav(human(asked({ declared: declared() }), accepted(expired), true))).toEqual([
+      `\u2190 ${H.back}`,
+    ]);
   });
 
   test("not asked: the human step reads as before, Continue included", () => {
