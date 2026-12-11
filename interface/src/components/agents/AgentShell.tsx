@@ -49,8 +49,9 @@ export function AgentShell({ children }: { children: ReactNode }) {
  *  menu does, under the same key, so the page makes one request for both. */
 function AccountReview() {
   const { session } = useAuth();
-  const { data: me } = useWorldIdMeQuery({ enabled: !!session?.token });
-  return <ReviewBanner lines={reviewBannerLines(me?.review)} />;
+  const signedIn = !!session?.token;
+  const { data: me } = useWorldIdMeQuery({ enabled: signedIn });
+  return <ReviewBanner lines={reviewBannerLines(signedIn ? me?.review : null)} />;
 }
 
 function NavLink({ href, children }: { href: string; children: ReactNode }) {

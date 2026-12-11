@@ -65,8 +65,8 @@ import { PathChoice } from "./PathChoice";
  * selected, among the cards there are. Nothing here writes to the server.
  *
  * Once signed in, an account under review sees one line above every screen here, as above the
- * flow and the agent pages (`reviewBannerLines`, from the same read of `/me`). Signed out, there is
- * no line: the review state needs a session.
+ * flow and the agent pages (`reviewBannerLines`, from the same read of `/me`), under the access
+ * list's line when both show. Signed out, there is no review line: the review state needs a session.
  */
 
 const NO_CODE: CodeRead = { status: "pending", data: undefined };

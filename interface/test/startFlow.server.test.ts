@@ -571,3 +571,50 @@ describe("the review line, above every screen of the start once signed in", () =
     noLine(html);
   });
 });
+
+describe("the access line and the review line together, on the start", () => {
+  const A = LEGAL_BODY_COPY.access;
+  const R = LEGAL_BODY_COPY.review;
+  const LISTED_ONLY: PublicConfig = {
+    ...MAINNET,
+    legalBodies: lb({ environment: "production", formedDoor: "hidden", accessListRequired: true }),
+  };
+  /** Not on the list and under review at once: the server answers the two blocks independently. */
+  const BOTH = { access: { required: true, listed: false }, review: { state: "under_review" } } as const;
+  const NOBODY: WorldIdMe = { verified: false, required: true, realHuman: false };
+
+  /** Each sentence once, the access line first, both above the given text. */
+  function both(html: string, text: string) {
+    expect(html.split(A.notListed)).toHaveLength(2);
+    expect(html.split(R.under_review)).toHaveLength(2);
+    expect(html.split('role="status"')).toHaveLength(3);
+    expect(html).toContain(text);
+    expect(html.indexOf(A.notListed)).toBeLessThan(html.indexOf(R.under_review));
+    expect(html.indexOf(R.under_review)).toBeLessThan(html.indexOf(text));
+  }
+
+  test("an account the list does not hold that is also under review: both lines on each of the four screens", () => {
+    given({ config: LISTED_ONLY, me: { ...ACCEPTED, ...BOTH }, code: { status: "pending", data: undefined } });
+    both(render(StartDestination), S.checking);
+    given({ config: LISTED_ONLY, me: { ...NOBODY, ...BOTH } });
+    both(render(StartDestination), H.titleAsk);
+    given({
+      config: LISTED_ONLY,
+      me: { ...ACCEPTED, ...BOTH },
+      companies: undefined,
+      companiesError: new ApiError(500, { code: "internal", message: "boom" }),
+    });
+    both(render(StartDestination), START_COPY.companiesUnreadable);
+    given({ config: LISTED_ONLY, me: { ...ACCEPTED, ...BOTH } });
+    both(render(StartDestination), START_COPY.title);
+  });
+
+  test("signed out where the list is on, whatever a /me says: the line before sign-in alone", () => {
+    given({ session: null, config: LISTED_ONLY, me: { ...ACCEPTED, ...BOTH } });
+    const html = render(StartDestination);
+    expect(html.split(A.byInvitation)).toHaveLength(2);
+    expect(html.split('role="status"')).toHaveLength(2);
+    expect(html).not.toContain(A.notListed);
+    expect(html).not.toContain(R.under_review);
+  });
+});
