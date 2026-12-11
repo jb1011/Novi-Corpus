@@ -497,7 +497,8 @@ export interface ApiDeps extends EntityViewDeps {
  *
  * Every field is a projection of the deps that mount the doors, so the answer cannot offer a door
  * that is not there. Public facts only: the chain id, and the identity registry and the factory,
- * which every manifest and signed statement already carries. No key, no URL, no price, no attestor.
+ * which every manifest and signed statement already carries; one price, what a declared company
+ * costs; and no key, no URL, no attestor.
  */
 export type LegalBodyConfig =
   | { available: false }
@@ -515,6 +516,13 @@ export type LegalBodyConfig =
       gasSeedOffered: boolean;
       /** A new customer company lands `draft` and owes a payment. */
       paymentRequired: boolean;
+      /**
+       * What a declared company costs, in whole USDC: the fee its quote asks, read from the
+       * payment config the quote reads. Null where no price is set, and where this deployment
+       * has no payment config. Served whether or not the deployment charges: `paymentRequired`
+       * says whether it is owed.
+       */
+      declaredCompanyFeeUsdc: number | null;
       /** The guardian must pass the identity check before a door files: on production only. */
       identityRequired: boolean;
       /**
@@ -606,6 +614,9 @@ export function legalBodyConfigOf(
 ): LegalBodyConfig {
   const orders = deps.legalBodyOrders;
   if (!orders) return { available: false };
+  // The fee the declared company's quote asks (`feeAtomicFor`), in the whole USDC the quote
+  // shows (`quoteOf`): one source, one conversion.
+  const declaredFee = deps.formation?.payment?.byoFeeAtomic;
   return {
     available: true,
     declarations: Boolean(deps.customerCompanies),
@@ -616,6 +627,7 @@ export function legalBodyConfigOf(
     factory: orders.deployment.factory,
     gasSeedOffered: (deps.legalBodyGasSeed?.amountWei ?? 0n) > 0n,
     paymentRequired: deps.customerCompanies?.paymentRequired ?? false,
+    declaredCompanyFeeUsdc: declaredFee === undefined ? null : Number(declaredFee / 1_000_000n),
     identityRequired: orders.environment === "production",
     identityCheckAutomatic: deps.identityCheck !== undefined,
     accessListRequired: deps.access?.required === true,
@@ -694,8 +706,8 @@ export function buildApiApp(deps: ApiDeps) {
   // secrets, no addresses, nothing a caller couldn't learn by attempting an onboard.
   // The `legalBodies` section departs from this on purpose: it carries the chain id and two public
   // contract addresses, the identity registry and the factory, which every manifest and signed
-  // statement already carries, and otherwise only booleans, the environment and the link window:
-  // no key, no URL, no price, no attestor.
+  // statement already carries, and otherwise only booleans, the environment and the link window;
+  // one price, what a declared company costs; and no key, no URL, no attestor.
   app.get("/config", (c) =>
     c.json({
       walletProviderDefault: deps.walletProviderDefault,
@@ -721,7 +733,9 @@ export function buildApiApp(deps: ApiDeps) {
        * step exists at all, and `formationFeeUsdc` is the number in the beta sentence
        * ("included during the beta, normally $399") on every deployment where it is FALSE. A fee
        * bundled into the browser build would drift from the fee the backend actually quotes,
-       * silently, which is the same failure `formationCopy` exists to prevent.
+       * silently, which is the same failure `formationCopy` exists to prevent. The declared
+       * company's price is served for the same reason, in `legalBodies.declaredCompanyFeeUsdc`,
+       * beside the flag that says whether it is owed.
        *
        * ⚠ The REVENUE ADDRESS stays off this route. It is not secret, but this document is public
        * and unauthenticated, and the payee belongs on the QUOTE — which is authenticated, and

@@ -21,7 +21,7 @@ This is a map, not an OpenAPI dump. Field level schemas live in the backend and 
 | --- | --- | --- | --- |
 | `GET` | `/auth/nonce` | SIWE nonce | public |
 | `POST` | `/auth/verify` | Exchange signature for JWT | public |
-| `GET` | `/config` | Chain, formation flags, custody availability, public URLs | public |
+| `GET` | `/config` | Chain, formation flags, custody availability, public URLs, public prices | public |
 
 `GET /config` is how the wizard knows whether to show legal identity and which custody options exist.
 
