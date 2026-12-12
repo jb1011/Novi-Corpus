@@ -7,6 +7,13 @@ export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "/backend";
  */
 export const PUBLIC_API_ORIGIN = (process.env.NEXT_PUBLIC_PUBLIC_API_ORIGIN ?? API_URL).replace(/\/+$/, "");
 
+/**
+ * The address that signs the record's statements, as the website's host sets it. The page where
+ * the Guardian signs an act beside the agent checks the record's statement against it, and checks
+ * and signs nothing when it is unset or not an address (`recordPins` reads it). The raw value.
+ */
+export const RECORD_ATTESTOR = process.env.NEXT_PUBLIC_RECORD_ATTESTOR;
+
 export const SIWE_DOMAIN =
   process.env.NEXT_PUBLIC_SIWE_DOMAIN ??
   (process.env.NODE_ENV === "production" ? "" : "localhost");
