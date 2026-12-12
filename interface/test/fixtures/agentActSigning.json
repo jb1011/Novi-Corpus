@@ -1,0 +1,639 @@
+{
+  "note": "Written by back/backend/test/api/legalBodyActForm.routes.test.ts from the answers of the backend's test app, and held equal to them there: WRITE_WEBSITE_FIXTURE=1 writes it again. Every company, name, filing number, amount and address is made up. Every signature is made with anvil's published test accounts, which the backend's test helpers name: this file holds no key.",
+  "clockSeconds": 1791396060,
+  "chainId": 31337,
+  "attestor": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+  "recordBase": "https://api.example.test",
+  "guardianWallet": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
+  "answer": {
+    "agentId": "42",
+    "legalBody": true,
+    "standing": "active",
+    "publicId": "c015fb74-ce31-43d8-bda0-48ac1221f7ca",
+    "network": "testnet",
+    "links": {
+      "transparency": "https://www.example.test/transparency",
+      "statement": "https://api.example.test/legal-bodies/by-agent/42"
+    },
+    "checkedAt": "2026-10-07T18:00:00.000Z",
+    "bodyCode": {
+      "kind": "fixed"
+    },
+    "statement": {
+      "domain": {
+        "name": "Novi Corpus Attestation",
+        "version": "2",
+        "chainId": 31337
+      },
+      "primaryType": "LegalBodyStatement",
+      "message": {
+        "chainId": "31337",
+        "identityRegistry": "0x0000000000000000000000000000000000008004",
+        "factory": "0x00000000000000000000000000000000000fAc70",
+        "legalBody": "0x00000000000000000000000000000000B0D1e001",
+        "agentId": "42",
+        "agentWallet": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
+        "identityOwnerAtCreation": "0x00000000000000000000000000000000000a0001",
+        "bindingState": "linked",
+        "identityOwnerIsContract": false,
+        "agentWalletIsContract": false,
+        "standing": "active",
+        "attestationState": "active",
+        "jurisdiction": "WY",
+        "entityType": "LLC",
+        "legalName": "Example Holdings LLC",
+        "filingNumber": "TEST-0001",
+        "source": "customer",
+        "environment": "sandbox",
+        "controlVerified": true,
+        "existenceCheckedAt": "1791392400",
+        "filedAt": "2026-01-15",
+        "einIssued": false,
+        "filingStatus": "not_yet_due",
+        "lastFiledPeriod": "0",
+        "lastFiledAt": "",
+        "lastFiledConfirmedBy": "",
+        "nextDue": "2027-01-01",
+        "oaManifestHash": "0x7fa097e11b0edbd69e8e994e5605db729a65b537e2d9aa74e83666d2e8e838e7",
+        "oaManifestVersion": "1",
+        "guardianHumanVerified": true,
+        "observedAtBlock": "4242",
+        "issuedAt": "1791396000",
+        "expiresAt": "1791396300"
+      },
+      "attestor": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+      "signature": "0x1175f36fbbb109432cd0c09914d02ec5794adc6a58e048c7a749d6f0a02f2b0d2143f2bd53fe8f846db2e573b193071e54f27053a4b28c53eb9d8618b30821c91b"
+    },
+    "treasury": null,
+    "pot": null,
+    "charter": {
+      "status": "published",
+      "asOf": 1791396000,
+      "publishedAt": 1791396000,
+      "legalBodyCreatedAt": 1790000001,
+      "text": {
+        "id": "legal-body-operating-agreement",
+        "version": "2026-11-draft-6",
+        "status": "draft",
+        "manifestHash": "0x7fa097e11b0edbd69e8e994e5605db729a65b537e2d9aa74e83666d2e8e838e7",
+        "url": "https://api.example.test/legal-bodies/by-agent/42/charter"
+      },
+      "grants": [
+        {
+          "number": 1,
+          "version": 1,
+          "digest": "0xb88cefedad48bffc885596dc29fb3c8f935774498147ed74e48395e110eb4dc1",
+          "wording": "2026-11-draft-4",
+          "state": "in_force",
+          "stateNote": null,
+          "publishedAt": 1791396000,
+          "choices": {
+            "acts": {
+              "provideServices": {
+                "allowed": true,
+                "perAct": 2000,
+                "above": "guardian_signature"
+              },
+              "acceptEngagement": {
+                "allowed": true,
+                "perAct": 2000,
+                "above": "guardian_signature"
+              },
+              "issueInvoice": {
+                "allowed": true,
+                "perAct": 2000,
+                "above": "not_allowed"
+              },
+              "receivePayment": {
+                "allowed": true
+              },
+              "buy": {
+                "allowed": true,
+                "perAct": 200,
+                "per30Days": 1000,
+                "above": "guardian_signature"
+              },
+              "pay": {
+                "allowed": true,
+                "perAct": 200,
+                "per30Days": 1000,
+                "above": "not_allowed"
+              },
+              "engageContractor": {
+                "allowed": true,
+                "perAct": 500,
+                "per30Days": 1000,
+                "above": "guardian_signature"
+              }
+            },
+            "heavyActs": {
+              "employ": {
+                "mode": "not_allowed"
+              },
+              "borrow": {
+                "mode": "not_allowed"
+              },
+              "guarantee": {
+                "mode": "not_allowed"
+              },
+              "transferProperty": {
+                "mode": "guardian_signature"
+              }
+            },
+            "counterparties": "anyone",
+            "endsOn": null
+          },
+          "limits": {
+            "acts.provideServices": "declared",
+            "acts.acceptEngagement": "declared",
+            "acts.issueInvoice": "declared",
+            "acts.receivePayment": "declared",
+            "acts.buy": "declared",
+            "acts.pay": "declared",
+            "acts.engageContractor": "declared",
+            "heavyActs.employ": "declared",
+            "heavyActs.borrow": "declared",
+            "heavyActs.guarantee": "declared",
+            "heavyActs.transferProperty": "declared",
+            "counterparties": "declared",
+            "endsOn": "declared"
+          },
+          "limitsNote": "Every limit in this grant is declared (section 5.5): nothing of Novi Corpus's stops the agent from exceeding it.",
+          "canonical": "{\"choices\":{\"acts\":{\"acceptEngagement\":{\"above\":\"guardian_signature\",\"allowed\":true,\"perAct\":2000},\"buy\":{\"above\":\"guardian_signature\",\"allowed\":true,\"per30Days\":1000,\"perAct\":200},\"engageContractor\":{\"above\":\"guardian_signature\",\"allowed\":true,\"per30Days\":1000,\"perAct\":500},\"issueInvoice\":{\"above\":\"not_allowed\",\"allowed\":true,\"perAct\":2000},\"pay\":{\"above\":\"not_allowed\",\"allowed\":true,\"per30Days\":1000,\"perAct\":200},\"provideServices\":{\"above\":\"guardian_signature\",\"allowed\":true,\"perAct\":2000},\"receivePayment\":{\"allowed\":true}},\"counterparties\":\"anyone\",\"endsOn\":null,\"heavyActs\":{\"borrow\":{\"mode\":\"not_allowed\"},\"employ\":{\"mode\":\"not_allowed\"},\"guarantee\":{\"mode\":\"not_allowed\"},\"transferProperty\":{\"mode\":\"guardian_signature\"}}},\"number\":1,\"schema\":\"novi.legal-body-grant/1\",\"version\":1}",
+          "scheduleA": "Grant 1, version 1. Digest 0xb88cefedad48bffc885596dc29fb3c8f935774498147ed74e48395e110eb4dc1. In force from the time stated in section 5.3(a) until revoked. Counterparties: anyone.\n\nActs of section 5.2:\n\n- (a) entering agreements for services the Company provides: the agent alone, up to USD 2,000 per agreement; above that amount, only with the Guardian Wallet's signature beside the agent's;\n- (b) accepting engagements: the agent alone, up to USD 2,000 per engagement; above that amount, only with the Guardian Wallet's signature beside the agent's;\n- (c) issuing invoices in the Company's name: the agent alone, up to USD 2,000 per invoice, payable only to the wallet named in Schedule B; above that amount, not allowed;\n- (d) receiving payment to the wallet named in Schedule B: allowed;\n- (e) buying goods or services: the agent alone, up to USD 200 per purchase and USD 1,000 per thirty days; above those amounts, only with the Guardian Wallet's signature beside the agent's;\n- (f) paying: the agent alone, up to USD 200 per payment and USD 1,000 per thirty days; above those amounts, not allowed;\n- (g) engaging a contractor for work: the agent alone, up to USD 500 per engagement and USD 1,000 per thirty days; above those amounts, only with the Guardian Wallet's signature beside the agent's.\n\nActs of section 5.6:\n\n- (h) employing a person: not allowed;\n- (i) borrowing: not allowed;\n- (j) guaranteeing anyone's obligation: not allowed;\n- (k) transferring or encumbering the Company's property, other than paying within this grant: only with the Guardian Wallet's signature beside the agent's.\n\nAmounts are in US dollars (USD); one USDC counts as one US dollar (section 5.2). Every limit in this grant is declared (section 5.5): nothing of Novi Corpus's stops the agent from exceeding it.",
+          "revokedAt": null,
+          "change": null,
+          "history": [],
+          "revocation": null,
+          "versionNote": null
+        }
+      ],
+      "agentKey": {
+        "state": "separate",
+        "address": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
+        "readAtBlock": "4242",
+        "note": null
+      },
+      "guardianWallet": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
+      "actForm": {
+        "status": "published",
+        "form": "novi.agent-act/1",
+        "url": "https://api.example.test/legal-bodies/act-form/1",
+        "record": "https://api.example.test/legal-bodies/by-agent/42",
+        "note": "The form of an agent's signed act (sections 5.4 and 5.6 of the Charter) is published at the address in this block. This record keeps no list of the acts an agent signs and checks none of them: a counterparty checks an act against this record itself."
+      }
+    }
+  },
+  "charterDoor": {
+    "agentId": "42",
+    "publicId": "c015fb74-ce31-43d8-bda0-48ac1221f7ca",
+    "asOf": 1791396000,
+    "publishedAt": 1791396000,
+    "manifestHash": "0x7fa097e11b0edbd69e8e994e5605db729a65b537e2d9aa74e83666d2e8e838e7",
+    "manifest": "{\"amendmentDelay\":172800,\"chain\":{\"chainId\":31337,\"factory\":\"0x00000000000000000000000000000000000fAc70\",\"identityRegistry\":\"0x0000000000000000000000000000000000008004\"},\"company\":{\"entityType\":\"LLC\",\"jurisdiction\":\"WY\",\"source\":\"customer\"},\"guardian\":\"0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC\",\"schema\":\"novi.legal-body-manifest/1\",\"terms\":{\"hash\":\"0x073d9031b2bbf0c4d1329ebb98b7ac3d57e221a00eb45fca9dae76818377cf7c\",\"textId\":\"legal-body-operating-agreement\",\"textStatus\":\"draft\",\"textVersion\":\"2026-11-draft-6\"},\"version\":1}\n",
+    "termsDoc": "# Legal Body Charter of \"Example Holdings LLC\"\n## A supplement to the Company's operating agreement, for one agent\n\nStatus: draft. This wording is not yet approved for use with a real company.\n\nNotice: this document is a fixed form. It is not a substitute for the advice of an attorney. Novi Corpus is not a law firm and does not give legal advice (section 12).\n\n# Part 1. The Company and the Guardian\n\n## 1. What this Charter is\n\n\"Example Holdings LLC\" (the \"Company\") is a Wyoming limited liability company with filing number \"TEST-0001\". The Company adopts this Charter as a supplement to its operating agreement. It is the Company's rulebook for one agent: the agent identity recorded in the Company's legal body described in section 3 (the \"Agent Identity\"), and that legal body itself (the \"Legal Body\"). It says who answers for the agent, what the agent may do in the Company's name, with what means, what backs its acts, and how anyone can check all of that at any time.\n\nThis Charter adds to the Company's operating agreement and replaces nothing in it. That agreement may be written, produced when the Company was formed, or implied by law. As regards the Legal Body and the Agent Identity, this Charter prevails over any conflicting term of that agreement. In every other matter, including who the members are, how the Company is managed and how the Company is dissolved, that agreement is unchanged.\n\nNothing in this Charter changes the Company's articles of organization. Where Wyoming law gives the articles precedence over an operating agreement, the articles prevail. If the Company's articles elect decentralized autonomous organization status under Wyoming law, this Charter does not alter that election. The Company alone remains responsible for what Wyoming law then requires of it: any statement or identifier its articles must carry because of this Charter or of the Legal Body, any amendment of its articles, including one that an upgrade of the Legal Body's code may call for, and the rules that law sets for the smart contracts such a company uses. Novi Corpus makes none of those filings and does not state that the Legal Body meets those rules.\n\nThe Company adopts one charter of this form for each legal body recorded for it. Each charter governs its own legal body and agent identity. A grant to one agent is never a grant to another.\n\nThis template is written by NoviCorpus, Inc., a Delaware corporation (\"Novi Corpus\"), which also operates the service that records the Legal Body and publishes the record described in section 11. Novi Corpus is not a party to this Charter (section 12).\n\n## 2. The Guardian\n\nThe Company acts under this Charter through the wallet 0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC (the \"Guardian Wallet\"). The Guardian Wallet is controlled by one natural person whom the Company has authorised to act for it as regards the Legal Body (the \"Guardian\"). Every act of the Company under this Charter that is recorded on chain is a signature of the Guardian Wallet. This Charter does not make the Guardian a manager of the Company and does not change how the Company is managed. Nothing in it provides that the Company is or will be manager-managed, is managed by managers, or has its management vested in managers.\n\nThe Company answers for every act the agent makes within a grant under this Charter. The Guardian is the person the Company has put in charge of the agent. Only the Guardian Wallet's signature can give the agent authority or widen it, name the wallet it pays from, or record what backs its acts.\n\nThe Guardian Wallet is recorded once, when the Legal Body is created, in the Legal Body and in the Factory that creates it (section 3). The Factory's record, which decides who approves an upgrade of the Legal Body's code (section 9), can never be changed. The Legal Body's own record cannot be changed while the Legal Body runs the Version it was created on (section 3). If the Company wants to act through another wallet, it records a new legal body under a new charter.\n\nBefore Novi Corpus publishes any signed statement about the Legal Body on its production service, it checks that the Guardian is one unique person and verifies the Guardian's identity under its published policy. On that service, before it serves a grant, or a widening of a grant, for the Guardian Wallet's signature, it checks again that this person is present, and it sends a notice to the Guardian's recorded email address. Novi Corpus keeps those records and does not publish the Guardian's name.\n\n# Part 2. The instrument\n\n## 3. The Legal Body\n\nThe Legal Body is a contract on the Arc blockchain. It is created by the factory contract at 0x00000000000000000000000000000000000fAc70 (the \"Factory\"), which Novi Corpus operates, from a request signed by the owner of the Agent Identity. The Factory records that it created the Legal Body and who owned the Agent Identity at that time.\n\nThe Legal Body records the Guardian Wallet, the amendment delay of section 9, the Agent Identity's number, its own status (active, winding down or dissolved) and the hash of a manifest. The manifest names the chain, the Factory, the identity registry, the Guardian Wallet, the amendment delay, the kind of company and whether it was declared or formed through Novi Corpus, and the hash of this Charter's text, Schedule A included. The Legal Body therefore commits to this exact text and to the grants set out in it.\n\nThe Legal Body is this Charter's procedure. This Charter is amended only through it (section 9), its status is kept in it, and its dissolution runs through it (section 10). Anyone can read its state on the Arc blockchain without asking Novi Corpus. The chain shows the text the Legal Body commits to; the grants in force at a given time are read in the record of section 11, because a narrowing or a revocation shows there first (5.8).\n\nThe Legal Body keeps one address for its whole life. The code that runs at that address is one version from a list the Factory keeps (each a \"Version\"). Novi Corpus publishes a Version by adding it to that list, which changes no legal body, and may withdraw a Version it has published, other than the first; a withdrawal is for good. Through the Factory, Novi Corpus can do nothing else about the code of the Legal Body. The Legal Body is created on the Factory's first Version, whatever has been published since, and moves to a later one only by an upgrade under section 9. The Factory keeps its own record of the Guardian Wallet, of the amendment delay and of the Version the Legal Body runs, and the Factory's own code cannot be changed. Anyone can read on the Arc blockchain the list of Versions, which Version the Legal Body runs, and any upgrade recorded for it.\n\nWhere this Charter says what the Legal Body records, does or cannot do, in this section and in sections 2, 7, 9 and 10, it describes the Version the Legal Body is created on. A later Version may work differently. The Legal Body runs a later Version only if the Guardian Wallet has signed the upgrade to it, and section 9 says what then becomes of this text.\n\nThe Legal Body records the Factory as its on-chain \"manager\". That is a technical role: the Factory is not a manager of the Company. The Factory has two powers over the Legal Body and no other: to schedule and execute an amendment the Guardian Wallet has signed, and to carry out an upgrade the Guardian Wallet has signed, both as section 9 says. The Factory has no function to dissolve the Legal Body or to move anything it holds, and it changes neither this Charter nor the code of the Legal Body without the Guardian Wallet's signature. While the Legal Body runs the Version it was created on, no key held by Novi Corpus can do any of those things. The Legal Body leaves that Version only with the Guardian Wallet's signature.\n\n## 4. The Agent Identity and the Agent Key\n\nThe Agent Identity is an entry in the identity registry at 0x0000000000000000000000000000000000008004. The Legal Body is linked to the Agent Identity when the identity's owner writes a pointer to the Legal Body in the identity's metadata. The identity's owner may remove the pointer or transfer the identity; the Legal Body's standing then reads inactive in Novi Corpus's record.\n\nThe Agent Identity is property of the Company. It is held for the Company by the Guardian, or by a key the Guardian designates for the Company and may replace, and it is transferred only as the Company directs.\n\nThe wallet recorded for the Agent Identity in the identity registry is the key the agent signs with (the \"Agent Key\"). It must be a different wallet from the Guardian Wallet. The Company designates the Agent Key as the key through which the agent signs for it. A signature of the Agent Key on an act within a grant in force is the Company's signature, made through the agent as the Company's electronic agent. A signature of the Agent Key on anything else is not the Company's signature under this Charter. A signature of the Guardian Wallet is never the agent's act; it is the Company's own act under section 2 for what this Charter gives the Guardian Wallet to sign, and for nothing else. While no Agent Key distinct from the Guardian Wallet is recorded, the agent can make no act under this Charter, whatever Schedule A says.\n\n# Part 3. Authority: what the agent may do in the Company's name\n\n## 5. The rules every grant obeys\n\n5.1 The agent has only the authority Schedule A grants it. Neither the existence of the Legal Body, nor anything Novi Corpus publishes about it, nor the Agent Identity itself, is evidence of any other authority. An act of the agent outside a grant is not the Company's act under this Charter, whether or not the Guardian Wallet also signs it. An act that a grant in force allows only with the Guardian Wallet's signature beside the agent's is within that grant when it is so signed, and outside it when it is not.\n\n5.2 A grant is positive, bounded and specific. It states, for each of the following kinds of act, whether the agent may do it: entering agreements for services the Company provides; accepting an engagement; issuing an invoice in the Company's name; receiving payment to the wallet named in Schedule B; buying goods or services; paying; engaging a contractor for work. For each kind it allows, other than receiving payment, it names the amount up to which the agent may act alone, per act and, for buying, paying and engaging a contractor, per thirty days; and whether, above that amount, the act is allowed with the Guardian Wallet's signature beside the agent's or is not allowed. An invoice is payable only to the wallet named in Schedule B, as the record shows it at the time of payment. An invoice issued within a grant is the Company's statement of what is owed and its direction where to pay, and payment of it to that wallet discharges the payer toward the Company for the amount paid. The amount of an act is the whole value the Company commits to or receives by it; an act whose whole value cannot be stated when it is made is above every amount. Thirty days are counted back from the time of the act. Amounts are stated in US dollars. One USDC counts as one US dollar, whatever its market price. An act in any other asset or currency is valued in US dollars once, at the time stated in the signed act, by the price source the record names for that purpose; where the record names none, or that source gives no value for that time, the act is above every amount. A grant is bounded when each act it allows, other than receiving payment, is limited by an amount or by the requirement of the Guardian Wallet's signature. A grant names the counterparties it covers, by class or by legal body and never by a natural person's name, and when it starts and ends. What a grant does not name is not granted.\n\n5.3 A grant comes into force in one of two ways, and in no other. (a) At adoption: a grant set out in Schedule A of this Charter as the Company adopts it under section 13 is in force from the moment the Legal Body is created with the manifest that commits to this text and Novi Corpus has published the text in the record of section 11. (b) By amendment: a grant added after adoption, and any widening of a grant, exists only as an amendment of this Charter under section 9: signed by the Guardian Wallet, executed on chain after the amendment delay, and published in the record with its full text and its digest. Until a grant is in force, Novi Corpus's record says so.\n\n5.4 Every act the agent makes under a grant is signed with the Agent Key, in the form published in the record. That form states the Company's legal name and filing number, the Agent Identity's number, the kind of act, the digest of the grant it is made under, and where the record can be read. An act within a grant in force when it is made is the Company's act, whether or not the counterparty checked the record. The record is the Company's notice to every counterparty of what the agent may and may not do. Before it gives value, a counterparty is expected to check that: (a) the Legal Body's standing in the record reads active; (b) the grant is published in the record and has not been narrowed or revoked as regards that act; and (c) the act is within the grant. A counterparty that gives value without that check, or relies on a check made later, cannot say that the Company or the record misled it about the agent's authority.\n\n5.5 Each grant says, limit by limit, whether something enforces it or whether it is declared. A limit is enforced when a contract on chain, or a check Novi Corpus runs before the act, stops the agent from exceeding it. A limit is declared when nothing of Novi Corpus's stops the agent: it is the Company's instruction to the agent and the Company's published notice to counterparties, and it is not a promise that the agent cannot exceed it. Novi Corpus never describes a declared limit as enforced.\n\n5.6 Four kinds of act bind the Company for long: employing a person; borrowing; guaranteeing anyone's obligation; and transferring or encumbering the Company's property, other than paying within a grant. A grant states, for each of them, one of three things: that it is not allowed; that it is allowed only with the Guardian Wallet's signature beside the agent's; or that the agent may do it alone up to an amount the grant names, per act, and above that amount only with the Guardian Wallet's signature beside the agent's. Where a grant says nothing about one of them, it is not allowed. A term of any agreement that has the effect of one of these four kinds of act counts as that act: in particular, an indemnity with no stated ceiling and an assurance about another person's credit count as guaranteeing, and engaging a natural person to work under the Company's direction and control, as an employee would, counts as employing, whatever the agreement calls it. Engaging a contractor (5.2) means engaging a person who decides how the work is done, whether a natural person who works on their own account or a legal entity, for a defined piece of work or a defined mission. Where a grant allows employing, the Guardian remains responsible for every step the law requires an employer to take in person. A grant under this section is the Company's consent to the acts made within it, for the purposes of its operating agreement and of any rule that asks for the consent of its members. An act is made \"with the Guardian Wallet's signature beside the agent's\" when the Guardian Wallet and the Agent Key each sign the same digest of the same document, in the form published in the record, which recites the grant's digest and the kind of act and states the time before which both must sign, and each signs before that time. A signature given for one document counts for no other, and a signature given after that time has no effect.\n\n5.7 No grant can give the agent any of the following, which belong to the Guardian Wallet alone: amending this Charter; approving or cancelling an upgrade of the Legal Body's code; giving, widening, narrowing or revoking a grant; starting, cancelling or completing the dissolution of the Legal Body; naming the wallet of Schedule B or the backing of Schedule C; transferring the Agent Identity or replacing the Agent Key; giving the Guardian Wallet's signature; and giving any other person or agent authority to act for the Company. If Schedule A and this section 5 conflict, this section prevails. A term of a grant contrary to this 5.7 has no effect, and the rest of the grant stands. This 5.7 is changed only by an amendment under section 9 whose text names it and states the change.\n\n5.8 The Guardian may narrow or revoke a grant at any time. A narrowing or a revocation is the exercise of a power this Charter gives the Company; it is not itself an amendment. It takes effect when it is published in the record under the Guardian Wallet's signature, and from then the record shows it to every counterparty who checks. It stands even if the amendment that records it under section 9 is cancelled or never executed, and it does not undo an act that was within the grant when it was made. A counterparty the Company knows to be dealing with the agent under that grant should also be told directly; publication does not replace that. Moving a kind of act from \"not allowed\" to \"only with the Guardian Wallet's signature\", raising an amount, adding a counterparty or setting a later end are widenings; the reverse of each is a narrowing. A change that widens in one respect and narrows in another is a widening as a whole. Giving a new grant and widening a grant are never immediate after adoption: they follow 5.3(b). The Guardian may also start the dissolution of the Legal Body under section 10, which turns its standing inactive at once; a counterparty must not rely on any grant while the standing is not active.\n\n5.9 Novi Corpus keeps a log of every adoption, amendment, declaration under Schedules B and C, narrowing, revocation and operator check that concerns the Legal Body, with its time, and discloses it only under its published lawful-request policy. The Company may use that log as evidence.\n\n## 6. Schedule A: the grants in force\n\nSee Schedule A at the end of this Charter. It is part of this text.\n\n# Part 4. Capacity: the means to act\n\n## 7. No treasury in the Legal Body; the wallet the agent pays from\n\nThe Legal Body is not a treasury. While it is active, nothing in the Version it is created on lets the Company, the agent, Novi Corpus or anyone else move what is at its address, and this Charter gives no person, wallet or contract a right to spend or move the Company's funds through it. Its address can nonetheless receive the chain's native currency and tokens of the ERC-20 kind, and it cannot refuse them. Nothing should be sent to it. What arrives stays locked there. Only the Guardian Wallet can move it, only once a dissolution has been started under section 10 and its delay has passed, and only the native currency and ERC-20 tokens: any other kind of asset sent to that address has no way out under that Version, and if control of the Guardian Wallet is lost nothing there can ever be moved. Arriving at that address does not make an asset the Company's property. An asset that was owed to the Company is the Company's. For any other asset, this Charter gives the Company no right to keep it: if the Guardian Wallet comes to move it under section 10, the Company returns it to whoever sent it, where the sender can be identified.\n\nThe agent's means to pay and to be paid is the wallet named in Schedule B, if any. The Guardian names it, and who provides it, by a declaration to Novi Corpus; Novi Corpus records the declaration once the identity registry shows that wallet as the Agent Identity's wallet, publishes it, and does not check the provider, the limits or the link the Guardian gives, unless the provider's limits can be read on chain and the record says so. That wallet is not the Legal Body and is not held by it. The Guardian may change the declaration without amending this Charter. Naming a wallet gives no one any authority; authority comes only from Schedule A.\n\n# Part 5. Recourse: what backs the agent's acts\n\n## 8. Backing\n\nNothing backs the agent's acts under this Charter unless the record publishes it in Schedule C as one of the following: money locked for a particular deal in an escrow contract the record names; a floor the Company keeps in a wallet the record names and whose balance can be read on chain; or a signed statement of cover by an insurer, with its amount and dates. Novi Corpus publishes backing as a floor, with the date it was last checked, and never as a guarantee. Backing published for one deal backs that deal only. The Guardian records and withdraws backing by a declaration to Novi Corpus, without amending this Charter.\n\n# Part 6. How this Charter lives\n\n## 9. Amendments and upgrades\n\nThis Charter is amended only when all of the following have happened: (a) the Guardian Wallet has signed the amendment, which names the hash of the new text; (b) Novi Corpus, as the Factory's operator, has scheduled it on chain through the Factory; and (c) the amendment delay has passed since it was scheduled, without the Guardian Wallet cancelling it.\n\nThe amendment delay is fixed when the Legal Body is created, at no less than forty-eight hours and no more than thirty days, and is recorded in the Legal Body. The Guardian Wallet may cancel a scheduled amendment at any time before it is executed; a cancelled amendment stays blocked until the Guardian Wallet lifts the block. Once the delay has passed, anyone may execute the amendment, and only the amendment scheduled last can be executed. The Factory cannot amend this Charter without the Guardian Wallet's signature, and the Guardian Wallet cannot amend it unless the Factory's operator schedules the amendment.\n\nA grant given after adoption, a widening of a grant, and the recording of a narrowing or a revocation are amendments. A declaration under Schedule B or Schedule C is not.\n\nThe code of the Legal Body is upgraded only when all of the following have happened: (a) the Guardian Wallet has signed the upgrade, which names the Legal Body, the Version it moves to and the address of that Version's code; (b) that signature has been recorded on chain through the Factory, which anyone may do while the signature is valid; and (c) the amendment delay, as the Factory recorded it when the Legal Body was created, has passed since the signature was recorded, without the Guardian Wallet cancelling the upgrade and without Novi Corpus withdrawing the Version. Once the delay has passed, anyone may carry out the upgrade, for thirty days; after that it lapses, and the Guardian Wallet must sign again. The Factory carries it out only if the code at the Version's address is still the code that was published, and only if the Version's one-time setup step runs to its end and is counted under that Version's number; if not, nothing changes and the upgrade stays recorded. Only the upgrade recorded last can be carried out: recording another replaces it and starts the delay again. An upgrade moves the Legal Body to a later Version, never to an earlier one, and Versions may be skipped. An upgrade can be recorded and carried out whatever the Legal Body's status.\n\nThe Guardian Wallet may cancel a recorded upgrade at any time before it is carried out, by a transaction of its own or by a signed message that anyone may send. Each signature the Guardian Wallet gives for an upgrade or for a cancel carries a number the Factory keeps for the Legal Body, and works once. Recording an upgrade and cancelling one each move that number on, so a cancel also ends every upgrade the Guardian Wallet had signed under the same number and that was not yet recorded.\n\nThe Factory carries out no upgrade the Guardian Wallet has not signed, so Novi Corpus cannot upgrade the Legal Body on its own, and the Guardian Wallet cannot move the Legal Body to code Novi Corpus has not published. Novi Corpus cannot stop an upgrade the Guardian Wallet has signed to a Version it has published, except by withdrawing that Version for good; a legal body that already runs a withdrawn Version stays on it and can move to a later one. The Company is never required to accept a Version: the Legal Body may run the Version it was created on for its whole life, and that Version can never be withdrawn. If control of the Guardian Wallet is lost, no upgrade can be approved or cancelled.\n\nAn upgrade is not an amendment of this Charter and changes none of its terms. It keeps the Legal Body's address, and it leaves the Factory's record of the Guardian Wallet and of the amendment delay as it was: the wallet that approves an upgrade, and the delay an upgrade waits, are the same for the Legal Body's whole life. What an upgrade does to what the Legal Body itself records (the Guardian Wallet, the amendment delay, the Agent Identity's number, its status and the manifest hash), and to how the Legal Body works, is what the Version's code says; nothing on chain checks that a Version leaves them as they were. If a Version works differently from what this Charter says while the Legal Body is active, the Company amends this Charter under this section so that the text matches the code, and Novi Corpus, on its service, serves the upgrade for signature only together with that amendment.\n\n## 10. Dissolution of the Legal Body\n\nThe Guardian Wallet may start the dissolution of the Legal Body at any time. While a dissolution is pending, the Legal Body's status is winding down and Novi Corpus's record reads inactive. The dissolution can be completed no sooner than the amendment delay after it was started. Before it is completed, the Guardian Wallet may cancel it, and the Legal Body returns to active. Once the delay has passed, the Guardian Wallet may move the native currency and the ERC-20 tokens at the Legal Body's address to an address of its choice, subject to section 7, and may complete the dissolution, after which the Legal Body's status is dissolved for good. The Guardian Wallet can still move what arrives after that.\n\nWhile a dissolution is pending, no grant under this Charter can be relied on. If the dissolution is cancelled, the grants then set out in Schedule A, as narrowed or revoked meanwhile, are in force again from the moment the standing reads active. If it is completed, every grant has ended for good, from the moment the dissolution was started. Dissolving the Legal Body does not dissolve the Company and does not end the Company's operating agreement. The Factory can neither start, cancel nor complete a dissolution. The code of the Legal Body can still be upgraded under section 9 while a dissolution is pending and after it is completed, so that the code that moves what is left at its address can still be repaired.\n\n## 11. Public record\n\nThe Company consents to Novi Corpus publishing, in signed statements and lookups that anyone may read and check: the Company's legal name and filing number; whether the Company was declared by the Guardian or formed through Novi Corpus; the filing facts Novi Corpus checked, such as the formation date and whether an employer identification number was issued; the Guardian Wallet's address; the Legal Body's address, status and standing; the Version the Legal Body runs, and any upgrade recorded for it that has not been carried out; the Agent Identity's number, the address that owned it when the Legal Body was created, and the Agent Key; the hash of this Charter's manifest; the text of this Charter as adopted and as amended, with every grant, narrowing, revocation and schedule entry; what the Guardian declares under Schedules B and C; and whether Novi Corpus verified that the Guardian is one unique person. The Guardian's name and identity are not published.\n\n## 12. Notice\n\nNovi Corpus is not a law firm and does not give legal advice. This Charter is a fixed template; the choices in Schedule A are the Company's own. Novi Corpus did not choose this template for the Company and does not recommend an entity type, a clause or a grant. The Company chose to adopt it. This form is not a substitute for the advice of an attorney. Novi Corpus is not a party to this Charter or to the Company's operating agreement.\n\n## 13. Adoption\n\nThe Company adopts this Charter, with the grants set out in Schedule A, when the Guardian Wallet signs the adoption message that Novi Corpus serves for the Company's order. That message names the order, this Charter's identifier and version, the hash of the manifest that commits to this text, the Guardian Wallet and the time of signing, and it states in words that the signer adopts this Charter for the Company. The adoption takes effect for the Legal Body when the Legal Body is created with that manifest's hash. If no Legal Body is created for that order, the adoption has no effect.\n\nBy signing, the Guardian confirms each of the following. (a) The Guardian is the Company's only member, or every member of the Company has consented to this adoption or has appointed the Guardian, in a signed record, to make it. (b) The Guardian intends this signature as a signature, and as the Company's written and signed adoption of this Charter as a supplement to its operating agreement, and agrees that it is made by electronic means. (c) The Company authorises the Guardian to give the agent the authority set out in Schedule A, to fill the other schedules under this Charter's rules, to approve or cancel an upgrade of the Legal Body's code under section 9, and to give the Guardian Wallet's signature beside the agent's where a grant in force calls for it; an act so signed binds the Company. (d) The Company designates the Agent Key under section 4.\n\n# Schedules\n\n## Schedule A. Grants in force\n\nGrant 1, version 1. Digest 0xb88cefedad48bffc885596dc29fb3c8f935774498147ed74e48395e110eb4dc1. In force from the time stated in section 5.3(a) until revoked. Counterparties: anyone.\n\nActs of section 5.2:\n\n- (a) entering agreements for services the Company provides: the agent alone, up to USD 2,000 per agreement; above that amount, only with the Guardian Wallet's signature beside the agent's;\n- (b) accepting engagements: the agent alone, up to USD 2,000 per engagement; above that amount, only with the Guardian Wallet's signature beside the agent's;\n- (c) issuing invoices in the Company's name: the agent alone, up to USD 2,000 per invoice, payable only to the wallet named in Schedule B; above that amount, not allowed;\n- (d) receiving payment to the wallet named in Schedule B: allowed;\n- (e) buying goods or services: the agent alone, up to USD 200 per purchase and USD 1,000 per thirty days; above those amounts, only with the Guardian Wallet's signature beside the agent's;\n- (f) paying: the agent alone, up to USD 200 per payment and USD 1,000 per thirty days; above those amounts, not allowed;\n- (g) engaging a contractor for work: the agent alone, up to USD 500 per engagement and USD 1,000 per thirty days; above those amounts, only with the Guardian Wallet's signature beside the agent's.\n\nActs of section 5.6:\n\n- (h) employing a person: not allowed;\n- (i) borrowing: not allowed;\n- (j) guaranteeing anyone's obligation: not allowed;\n- (k) transferring or encumbering the Company's property, other than paying within this grant: only with the Guardian Wallet's signature beside the agent's.\n\nAmounts are in US dollars (USD); one USDC counts as one US dollar (section 5.2). Every limit in this grant is declared (section 5.5): nothing of Novi Corpus's stops the agent from exceeding it.\n\n## Schedule B. The wallet the agent pays from and is paid to\n\nAs declared by the Guardian and published in the record under section 7. No entry is part of this text.\n\n## Schedule C. Backing\n\nAs declared by the Guardian and published in the record under section 8. No entry is part of this text.\n",
+    "textId": "legal-body-operating-agreement",
+    "textVersion": "2026-11-draft-6",
+    "textStatus": "draft",
+    "notice": "Notice: this document is a fixed form. It is not a substitute for the advice of an attorney. Novi Corpus is not a law firm and does not give legal advice (section 12).",
+    "grantNote": null
+  },
+  "acts": {
+    "waitsForGuardian": {
+      "typedData": {
+        "domain": {
+          "name": "Novi Corpus Agent Act",
+          "version": "1",
+          "chainId": 31337,
+          "verifyingContract": "0x00000000000000000000000000000000000fAc70"
+        },
+        "types": {
+          "EIP712Domain": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "version",
+              "type": "string"
+            },
+            {
+              "name": "chainId",
+              "type": "uint256"
+            },
+            {
+              "name": "verifyingContract",
+              "type": "address"
+            }
+          ],
+          "AgentAct": [
+            {
+              "name": "statement",
+              "type": "string"
+            },
+            {
+              "name": "legalName",
+              "type": "string"
+            },
+            {
+              "name": "filingNumber",
+              "type": "string"
+            },
+            {
+              "name": "agentId",
+              "type": "uint256"
+            },
+            {
+              "name": "legalBody",
+              "type": "address"
+            },
+            {
+              "name": "record",
+              "type": "string"
+            },
+            {
+              "name": "grantDigest",
+              "type": "bytes32"
+            },
+            {
+              "name": "kind",
+              "type": "string"
+            },
+            {
+              "name": "amountUsd",
+              "type": "string"
+            },
+            {
+              "name": "counterpartyLegalBody",
+              "type": "address"
+            },
+            {
+              "name": "contentHash",
+              "type": "bytes32"
+            },
+            {
+              "name": "guardianWallet",
+              "type": "address"
+            },
+            {
+              "name": "issuedAt",
+              "type": "uint256"
+            },
+            {
+              "name": "signBefore",
+              "type": "uint256"
+            }
+          ]
+        },
+        "primaryType": "AgentAct",
+        "message": {
+          "statement": "This document is an act made in the name of the Company named here, through the agent named here, under the grant whose digest is recited here, in the form of sections 5.4 and 5.6 of the Legal Body Charter of the Legal Body named here. It is signed with the Agent Key. Where a Guardian Wallet is named here, it is signed with the Guardian Wallet too: each signs this same document before the time stated here, a signature given after that time has no effect, and an act so signed binds the Company where a grant in force calls for that signature. A signature on this document counts for no other document. What the agent may do is read in the record named here.",
+          "legalName": "Example Holdings LLC",
+          "filingNumber": "TEST-0001",
+          "agentId": "42",
+          "legalBody": "0x00000000000000000000000000000000B0D1e001",
+          "record": "https://api.example.test/legal-bodies/by-agent/42",
+          "grantDigest": "0xb88cefedad48bffc885596dc29fb3c8f935774498147ed74e48395e110eb4dc1",
+          "kind": "buy",
+          "amountUsd": "200.01",
+          "counterpartyLegalBody": "0x0000000000000000000000000000000000000000",
+          "contentHash": "0xf716cf5fbbd3b94d3e917f641bb224593c05e571548f8dc00b975c7e2453e3ce",
+          "guardianWallet": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
+          "issuedAt": "1791396000",
+          "signBefore": "1791399600"
+        }
+      },
+      "signatures": {
+        "agentKey": "0x64f74a669222c2da9b23df55878ea38ab589d79b2e56b41113cfcb1a7ed516e66f946d6d72b5ac7ca89ea817024cc179a65b6edc367be2fc49480eedc20a2ae61c",
+        "guardianWallet": null
+      }
+    },
+    "signedByBoth": {
+      "typedData": {
+        "domain": {
+          "name": "Novi Corpus Agent Act",
+          "version": "1",
+          "chainId": 31337,
+          "verifyingContract": "0x00000000000000000000000000000000000fAc70"
+        },
+        "types": {
+          "EIP712Domain": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "version",
+              "type": "string"
+            },
+            {
+              "name": "chainId",
+              "type": "uint256"
+            },
+            {
+              "name": "verifyingContract",
+              "type": "address"
+            }
+          ],
+          "AgentAct": [
+            {
+              "name": "statement",
+              "type": "string"
+            },
+            {
+              "name": "legalName",
+              "type": "string"
+            },
+            {
+              "name": "filingNumber",
+              "type": "string"
+            },
+            {
+              "name": "agentId",
+              "type": "uint256"
+            },
+            {
+              "name": "legalBody",
+              "type": "address"
+            },
+            {
+              "name": "record",
+              "type": "string"
+            },
+            {
+              "name": "grantDigest",
+              "type": "bytes32"
+            },
+            {
+              "name": "kind",
+              "type": "string"
+            },
+            {
+              "name": "amountUsd",
+              "type": "string"
+            },
+            {
+              "name": "counterpartyLegalBody",
+              "type": "address"
+            },
+            {
+              "name": "contentHash",
+              "type": "bytes32"
+            },
+            {
+              "name": "guardianWallet",
+              "type": "address"
+            },
+            {
+              "name": "issuedAt",
+              "type": "uint256"
+            },
+            {
+              "name": "signBefore",
+              "type": "uint256"
+            }
+          ]
+        },
+        "primaryType": "AgentAct",
+        "message": {
+          "statement": "This document is an act made in the name of the Company named here, through the agent named here, under the grant whose digest is recited here, in the form of sections 5.4 and 5.6 of the Legal Body Charter of the Legal Body named here. It is signed with the Agent Key. Where a Guardian Wallet is named here, it is signed with the Guardian Wallet too: each signs this same document before the time stated here, a signature given after that time has no effect, and an act so signed binds the Company where a grant in force calls for that signature. A signature on this document counts for no other document. What the agent may do is read in the record named here.",
+          "legalName": "Example Holdings LLC",
+          "filingNumber": "TEST-0001",
+          "agentId": "42",
+          "legalBody": "0x00000000000000000000000000000000B0D1e001",
+          "record": "https://api.example.test/legal-bodies/by-agent/42",
+          "grantDigest": "0xb88cefedad48bffc885596dc29fb3c8f935774498147ed74e48395e110eb4dc1",
+          "kind": "buy",
+          "amountUsd": "200.01",
+          "counterpartyLegalBody": "0x0000000000000000000000000000000000000000",
+          "contentHash": "0xf716cf5fbbd3b94d3e917f641bb224593c05e571548f8dc00b975c7e2453e3ce",
+          "guardianWallet": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
+          "issuedAt": "1791396000",
+          "signBefore": "1791399600"
+        }
+      },
+      "signatures": {
+        "agentKey": "0x64f74a669222c2da9b23df55878ea38ab589d79b2e56b41113cfcb1a7ed516e66f946d6d72b5ac7ca89ea817024cc179a65b6edc367be2fc49480eedc20a2ae61c",
+        "guardianWallet": "0x534ad1b7094fbf9445fe71cc3ddecc330971253f647bf6f5b4dd1f40f1f82d1a6777c9a2f2d9542e799640a4caadd672db0d3f165fe2ffce8ab91e959203e3531b"
+      }
+    },
+    "agentAlone": {
+      "typedData": {
+        "domain": {
+          "name": "Novi Corpus Agent Act",
+          "version": "1",
+          "chainId": 31337,
+          "verifyingContract": "0x00000000000000000000000000000000000fAc70"
+        },
+        "types": {
+          "EIP712Domain": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "version",
+              "type": "string"
+            },
+            {
+              "name": "chainId",
+              "type": "uint256"
+            },
+            {
+              "name": "verifyingContract",
+              "type": "address"
+            }
+          ],
+          "AgentAct": [
+            {
+              "name": "statement",
+              "type": "string"
+            },
+            {
+              "name": "legalName",
+              "type": "string"
+            },
+            {
+              "name": "filingNumber",
+              "type": "string"
+            },
+            {
+              "name": "agentId",
+              "type": "uint256"
+            },
+            {
+              "name": "legalBody",
+              "type": "address"
+            },
+            {
+              "name": "record",
+              "type": "string"
+            },
+            {
+              "name": "grantDigest",
+              "type": "bytes32"
+            },
+            {
+              "name": "kind",
+              "type": "string"
+            },
+            {
+              "name": "amountUsd",
+              "type": "string"
+            },
+            {
+              "name": "counterpartyLegalBody",
+              "type": "address"
+            },
+            {
+              "name": "contentHash",
+              "type": "bytes32"
+            },
+            {
+              "name": "guardianWallet",
+              "type": "address"
+            },
+            {
+              "name": "issuedAt",
+              "type": "uint256"
+            },
+            {
+              "name": "signBefore",
+              "type": "uint256"
+            }
+          ]
+        },
+        "primaryType": "AgentAct",
+        "message": {
+          "statement": "This document is an act made in the name of the Company named here, through the agent named here, under the grant whose digest is recited here, in the form of sections 5.4 and 5.6 of the Legal Body Charter of the Legal Body named here. It is signed with the Agent Key. Where a Guardian Wallet is named here, it is signed with the Guardian Wallet too: each signs this same document before the time stated here, a signature given after that time has no effect, and an act so signed binds the Company where a grant in force calls for that signature. A signature on this document counts for no other document. What the agent may do is read in the record named here.",
+          "legalName": "Example Holdings LLC",
+          "filingNumber": "TEST-0001",
+          "agentId": "42",
+          "legalBody": "0x00000000000000000000000000000000B0D1e001",
+          "record": "https://api.example.test/legal-bodies/by-agent/42",
+          "grantDigest": "0xb88cefedad48bffc885596dc29fb3c8f935774498147ed74e48395e110eb4dc1",
+          "kind": "buy",
+          "amountUsd": "150.00",
+          "counterpartyLegalBody": "0x0000000000000000000000000000000000000000",
+          "contentHash": "0xf716cf5fbbd3b94d3e917f641bb224593c05e571548f8dc00b975c7e2453e3ce",
+          "guardianWallet": "0x0000000000000000000000000000000000000000",
+          "issuedAt": "1791396000",
+          "signBefore": "1791399600"
+        }
+      },
+      "signatures": {
+        "agentKey": "0x65ce4270f1dbfd1c6081fd64cc9c66e86798579a4268e4221714a5f8ecb53ac8669f8c85fa02073e010920f91e72c0080a2ddce5cc49de2c6312ff6adc6dab841b",
+        "guardianWallet": null
+      }
+    },
+    "namesCounterparty": {
+      "typedData": {
+        "domain": {
+          "name": "Novi Corpus Agent Act",
+          "version": "1",
+          "chainId": 31337,
+          "verifyingContract": "0x00000000000000000000000000000000000fAc70"
+        },
+        "types": {
+          "EIP712Domain": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "version",
+              "type": "string"
+            },
+            {
+              "name": "chainId",
+              "type": "uint256"
+            },
+            {
+              "name": "verifyingContract",
+              "type": "address"
+            }
+          ],
+          "AgentAct": [
+            {
+              "name": "statement",
+              "type": "string"
+            },
+            {
+              "name": "legalName",
+              "type": "string"
+            },
+            {
+              "name": "filingNumber",
+              "type": "string"
+            },
+            {
+              "name": "agentId",
+              "type": "uint256"
+            },
+            {
+              "name": "legalBody",
+              "type": "address"
+            },
+            {
+              "name": "record",
+              "type": "string"
+            },
+            {
+              "name": "grantDigest",
+              "type": "bytes32"
+            },
+            {
+              "name": "kind",
+              "type": "string"
+            },
+            {
+              "name": "amountUsd",
+              "type": "string"
+            },
+            {
+              "name": "counterpartyLegalBody",
+              "type": "address"
+            },
+            {
+              "name": "contentHash",
+              "type": "bytes32"
+            },
+            {
+              "name": "guardianWallet",
+              "type": "address"
+            },
+            {
+              "name": "issuedAt",
+              "type": "uint256"
+            },
+            {
+              "name": "signBefore",
+              "type": "uint256"
+            }
+          ]
+        },
+        "primaryType": "AgentAct",
+        "message": {
+          "statement": "This document is an act made in the name of the Company named here, through the agent named here, under the grant whose digest is recited here, in the form of sections 5.4 and 5.6 of the Legal Body Charter of the Legal Body named here. It is signed with the Agent Key. Where a Guardian Wallet is named here, it is signed with the Guardian Wallet too: each signs this same document before the time stated here, a signature given after that time has no effect, and an act so signed binds the Company where a grant in force calls for that signature. A signature on this document counts for no other document. What the agent may do is read in the record named here.",
+          "legalName": "Example Holdings LLC",
+          "filingNumber": "TEST-0001",
+          "agentId": "42",
+          "legalBody": "0x00000000000000000000000000000000B0D1e001",
+          "record": "https://api.example.test/legal-bodies/by-agent/42",
+          "grantDigest": "0xb88cefedad48bffc885596dc29fb3c8f935774498147ed74e48395e110eb4dc1",
+          "kind": "buy",
+          "amountUsd": "200.01",
+          "counterpartyLegalBody": "0x00000000000000000000000000000000b0D1E002",
+          "contentHash": "0xf716cf5fbbd3b94d3e917f641bb224593c05e571548f8dc00b975c7e2453e3ce",
+          "guardianWallet": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
+          "issuedAt": "1791396000",
+          "signBefore": "1791399600"
+        }
+      },
+      "signatures": {
+        "agentKey": "0xf51a7912ef924eda4b74ee75cdd5cdcd6d226d0e93102f0ded881b72004250491072bd99707c1fba7058bf0fcb8ab34050b6cfa163d1c7ea294d298a3141b00b1b",
+        "guardianWallet": null
+      }
+    }
+  }
+}

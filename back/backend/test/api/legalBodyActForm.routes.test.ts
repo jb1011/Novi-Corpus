@@ -9,16 +9,34 @@
  * form's builder), signs it with the agent's key, and the reference check passes it; then the same
  * with the Guardian Wallet's key beside it, for an amount above the agent's own.
  *
+ * First of all, the website's fixture (`interface/test/fixtures/agentActSigning.json`): the same
+ * two public answers and four acts built from them, written by this file and held equal to what it
+ * builds, so the website's tests run the reference check on the record's own answers.
+ *
  * The statement service over a real in-memory database and a fake chain, on a fixed clock. Every
  * key that signs is one of anvil's published test accounts, taken from the helpers: the Agent Key
  * is account 3, the Guardian Wallet account 2 (the statement fixtures' tenant). Every other address
  * is a placeholder, and every name, company, filing number and amount an invention.
  */
-import { type Address, type Hex, hashTypedData, keccak256, stringToBytes, zeroAddress } from "viem";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import {
+  type Address,
+  type Hex,
+  hashTypedData,
+  isAddressEqual,
+  keccak256,
+  stringToBytes,
+  zeroAddress,
+} from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { buildApiApp } from "../../src/api/app";
 import { AGENT_ACT_FORM_DOCUMENT } from "../../src/legalBody/agentAct";
-import { checkAgentAct } from "../../src/legalBody/agentActCheck";
+import {
+  type ActCheckInput,
+  checkAgentAct,
+  checkAgentActWithReasons,
+} from "../../src/legalBody/agentActCheck";
 import { CHARTER_RECORD_NOTES, type CharterRecordDeps } from "../../src/legalBody/charterRecord";
 import { verifyPublicStatement } from "../../src/legalBody/publicStatement";
 import { charterBody, octoberBody, recordDeps } from "../helpers/charterRecordFixtures";
@@ -30,6 +48,7 @@ import {
   type StatementStores,
   TENANT,
   TEST_ATTESTOR,
+  bodyAddressOf,
   openStatementStores,
   passedCheck,
   readyCompany,
@@ -173,6 +192,164 @@ function linkedCharterBody() {
   chain.link(made.row, { wallet: ANVIL_ACCOUNT_3.address });
   return made;
 }
+
+// ── The website's fixture ──────────────────────────────────────────────────────────────────────
+//
+// The page where the Guardian signs an act beside the agent is tested on the record's own answers
+// and on acts built from them by the round trip's table (below), signed with the helpers' accounts:
+// the website's tests run the real check on real signatures and hold no key.
+//
+// FIRST IN THE FILE. The helpers number the legal bodies they make, and a body's address and its
+// creation time follow from that number, inside the statement's and every act's signature. Run
+// first, the fixture's body is the helpers' first in every run, of the whole file or of this block.
+
+/** The file the website's tests read: written by this block, never by hand. */
+const WEBSITE_FIXTURE = join(
+  import.meta.dirname,
+  "..",
+  "..",
+  "..",
+  "..",
+  "interface",
+  "test",
+  "fixtures",
+  "agentActSigning.json",
+);
+const WRITE_IT =
+  "run `WRITE_WEBSITE_FIXTURE=1 ./node_modules/.bin/vitest run test/api/legalBodyActForm.routes.test.ts` in back/backend, then commit interface/test/fixtures/agentActSigning.json";
+/** The base the website's tests read the record at: the base of every address the app serves. */
+const RECORD_BASE = "https://api.example.test";
+/** The legal body `namesCounterparty` names for the counterparty: a placeholder of the helpers
+ *  that no row of the fixture's record holds. */
+const COUNTERPARTY_LEGAL_BODY = bodyAddressOf(2);
+const FIXTURE_NOTE =
+  "Written by back/backend/test/api/legalBodyActForm.routes.test.ts from the answers of the backend's test app, and held equal to them there: WRITE_WEBSITE_FIXTURE=1 writes it again. Every company, name, filing number, amount and address is made up. Every signature is made with anvil's published test accounts, which the backend's test helpers name: this file holds no key.";
+
+/** The act as sent: signed by the Agent Key, and by the Guardian Wallet beside it when
+ *  `byGuardian`. */
+async function signedAct(typedData: Json, byGuardian: boolean): Promise<Json> {
+  return {
+    typedData,
+    signatures: {
+      agentKey: await ANVIL_ACCOUNT_3.signTypedData(typedData),
+      guardianWallet: byGuardian ? await ANVIL_ACCOUNT_2.signTypedData(typedData) : null,
+    },
+  };
+}
+
+/** The fixture, built now: the pins the website's tests give, the lookup by agent and the Charter
+ *  door as served for the linked Charter body, and four acts built from the two public answers. */
+async function websiteFixture(): Promise<Json> {
+  const { row } = linkedCharterBody();
+  expect(
+    row.bodyAddress,
+    "the fixture's legal body is not the first the helpers made: keep the website's fixture first in this file",
+  ).toBe(bodyAddressOf(1));
+  const app = makeApp();
+  const { answer, form } = await publicAnswers(app);
+  const door = await app.request("/legal-bodies/by-agent/42/charter");
+  expect(door.status).toBe(200);
+  const charterDoor = await door.json();
+  const withGuardian = documentFrom(form, answer, own(form, "200.01", true));
+  const namingCounterparty = documentFrom(form, answer, {
+    ...own(form, "200.01", true),
+    counterpartyLegalBody: COUNTERPARTY_LEGAL_BODY,
+  });
+  return {
+    note: FIXTURE_NOTE,
+    clockSeconds: NOW,
+    chainId: CHAIN_ID,
+    attestor: TEST_ATTESTOR.address,
+    recordBase: RECORD_BASE,
+    guardianWallet: ANVIL_ACCOUNT_2.address,
+    answer,
+    charterDoor,
+    acts: {
+      waitsForGuardian: await signedAct(withGuardian, false),
+      signedByBoth: await signedAct(withGuardian, true),
+      agentAlone: await signedAct(documentFrom(form, answer, own(form, "150.00", false)), false),
+      namesCounterparty: await signedAct(namingCounterparty, false),
+    },
+  };
+}
+
+/**
+ * The fixture with its legal body's public id set aside, kept as its type: the record draws a
+ * public id at random (`randomUUID`), so it is the one value two builds do not share; the lookup
+ * and the Charter door both serve it. Kept as its type, an answer that stops serving it still
+ * differs.
+ */
+function publicIdAside(fixture: Json): Json {
+  return {
+    ...fixture,
+    answer: { ...fixture.answer, publicId: typeof fixture.answer?.publicId },
+    charterDoor: { ...fixture.charterDoor, publicId: typeof fixture.charterDoor?.publicId },
+  };
+}
+
+/** The check's input as the website's tests build it from the fixture: the act and the answer as
+ *  written, the lookup by agent's address on the fixture's base (as `act:check` builds it from
+ *  `--record-base`), the fixture's clock, and the Charter door's manifest for an act that names a
+ *  Guardian Wallet (as `act:check` reads it). */
+function inputFrom(fixture: Json, act: Json): ActCheckInput {
+  const m = act.typedData.message;
+  return {
+    act,
+    answer: fixture.answer,
+    recordUrl: `${fixture.recordBase}/legal-bodies/by-agent/${m.agentId}`,
+    nowSeconds: fixture.clockSeconds,
+    manifest: isAddressEqual(m.guardianWallet, zeroAddress)
+      ? undefined
+      : fixture.charterDoor.manifest,
+  };
+}
+
+/** The committed fixture, as the website's tests read it. */
+function committedFixture(): Json {
+  expect(existsSync(WEBSITE_FIXTURE), `the website's fixture is missing: ${WRITE_IT}`).toBe(true);
+  return JSON.parse(readFileSync(WEBSITE_FIXTURE, "utf8"));
+}
+
+describe("the website's fixture", () => {
+  test("the committed file is the record's two answers and the acts built from them now (WRITE_WEBSITE_FIXTURE=1 writes it)", async () => {
+    const built = await websiteFixture();
+    if (process.env.WRITE_WEBSITE_FIXTURE === "1") {
+      mkdirSync(dirname(WEBSITE_FIXTURE), { recursive: true });
+      writeFileSync(WEBSITE_FIXTURE, `${JSON.stringify(built, null, 2)}\n`);
+    }
+    expect(
+      publicIdAside(committedFixture()),
+      `the website's fixture is not the record's answers: ${WRITE_IT}`,
+    ).toEqual(publicIdAside(built));
+  });
+
+  test("its statement verifies against its attestor at its clock, and the reference check answers its acts as the website's tests read them", async () => {
+    const fixture = committedFixture();
+    expect(
+      await verifyPublicStatement(fixture.answer.statement, {
+        attestor: fixture.attestor,
+        expectedChainId: fixture.chainId,
+        nowSeconds: fixture.clockSeconds,
+      }),
+    ).toBe(true);
+
+    // Only the Guardian Wallet's signature is missing: the page opens the wallet on that reason
+    // alone.
+    const waiting = await checkAgentActWithReasons(
+      inputFrom(fixture, fixture.acts.waitsForGuardian),
+    );
+    expect([waiting.result.verdict, waiting.result.reason]).toEqual([
+      "fails",
+      "guardian_signature_missing",
+    ]);
+    expect(waiting.found).toEqual(["guardian_signature_missing"]);
+
+    for (const name of ["signedByBoth", "agentAlone"]) {
+      const result = await checkAgentAct(inputFrom(fixture, fixture.acts[name]));
+      expect([result.verdict, result.reason], name).toEqual(["passes", null]);
+    }
+  });
+});
 
 describe("the form's address", () => {
   test("GET /legal-bodies/act-form/1: 200, the form's document, its keys in order, public for an hour, CORS *", async () => {
@@ -348,41 +525,41 @@ const NOW = CLOCK_S + 60;
 /** The bytes of what the act is about, as the two parties hold them. */
 const CONTENT = stringToBytes("purchase order 1: two hours of compute");
 
+/** The two public answers, read from the app as a counterparty reads them: the lookup by agent,
+ *  then the form at the address its Charter block names. */
+async function publicAnswers(app: App): Promise<{ answer: Json; form: Json }> {
+  const lookup = await app.request("/legal-bodies/by-agent/42");
+  expect(lookup.status).toBe(200);
+  const answer = await lookup.json();
+  expect(answer.charter.status).toBe("published");
+  const formUrl = new URL(answer.charter.actForm.url);
+  expect(formUrl.href).toBe(ACT_FORM);
+  const res = await app.request(formUrl.pathname);
+  expect(res.status).toBe(200);
+  return { answer, form: await res.json() };
+}
+
+/** The agent's choices: a purchase of `amountUsd` of `CONTENT`, no counterparty named, issued at
+ *  the fixed clock, to be signed within the hour; each held to the rules the form publishes. */
+function own(form: Json, amountUsd: string, withGuardian: boolean): Own {
+  const choices: Own = {
+    kind: "buy",
+    amountUsd,
+    counterpartyLegalBody: zeroAddress,
+    contentHash: keccak256(CONTENT),
+    withGuardian,
+    issuedAt: String(CLOCK_S),
+    signBefore: String(CLOCK_S + 3_600),
+  };
+  expect(form.kinds).toContain(choices.kind);
+  expect(new RegExp(form.amount.pattern).test(choices.amountUsd)).toBe(true);
+  expect(Number(choices.signBefore) - Number(choices.issuedAt)).toBeLessThanOrEqual(
+    form.maxSignWindowSeconds,
+  );
+  return choices;
+}
+
 describe("the round trip from public data alone", () => {
-  /** The two public answers, read from the app as a counterparty reads them: the lookup by agent,
-   *  then the form at the address its Charter block names. */
-  async function publicAnswers(app: App): Promise<{ answer: Json; form: Json }> {
-    const lookup = await app.request("/legal-bodies/by-agent/42");
-    expect(lookup.status).toBe(200);
-    const answer = await lookup.json();
-    expect(answer.charter.status).toBe("published");
-    const formUrl = new URL(answer.charter.actForm.url);
-    expect(formUrl.href).toBe(ACT_FORM);
-    const res = await app.request(formUrl.pathname);
-    expect(res.status).toBe(200);
-    return { answer, form: await res.json() };
-  }
-
-  /** The agent's choices: a purchase of `amountUsd` of `CONTENT`, no counterparty named, issued at
-   *  the fixed clock, to be signed within the hour; each held to the rules the form publishes. */
-  function own(form: Json, amountUsd: string, withGuardian: boolean): Own {
-    const choices: Own = {
-      kind: "buy",
-      amountUsd,
-      counterpartyLegalBody: zeroAddress,
-      contentHash: keccak256(CONTENT),
-      withGuardian,
-      issuedAt: String(CLOCK_S),
-      signBefore: String(CLOCK_S + 3_600),
-    };
-    expect(form.kinds).toContain(choices.kind);
-    expect(new RegExp(form.amount.pattern).test(choices.amountUsd)).toBe(true);
-    expect(Number(choices.signBefore) - Number(choices.issuedAt)).toBeLessThanOrEqual(
-      form.maxSignWindowSeconds,
-    );
-    return choices;
-  }
-
   /** The check as a counterparty runs it: the act and the answer as received, read at the lookup
    *  by agent's address on the base it pins, with the content it holds. */
   const checked = (act: Json, answer: Json) =>
