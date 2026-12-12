@@ -551,7 +551,7 @@ export function useCompanyComplianceQuery(companyId: string | null | undefined, 
  * the client, and keeps nothing.
  *
  * The legal-body page's formed door asks for `rereadCompanies`; the full-product wizard does not.
- * What each does to the tenant's companies list is `createCompanyMutationOptions`'s.
+ * See `createCompanyMutationOptions` for what each does to the tenant's companies list.
  */
 export function useCreateCompanyMutation(options: CreateCompanyOptions = {}) {
   const queryClient = useQueryClient();

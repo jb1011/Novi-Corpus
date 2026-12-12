@@ -1,13 +1,7 @@
 /**
- * The create's options (`createCompanyMutationOptions`), run on a real `QueryClient`: what the
- * tenant's companies list does once a company is created.
- *
- * The legal-body page's formed door reads the list again before the create settles. The page
- * follows a remembered company only once the list names it, so without the read it stayed on the
- * filled form with the button live, and a second press could create a second company (found in a
- * headless browser pass on 11 December). The full-product wizard only marks the list stale: its
- * next screen does not read it, and a read there held its button in its loading state. On both
- * paths a failed read of the list never makes the create look failed: the company exists.
+ * The create's options (`createCompanyMutationOptions`, whose comment tells why), run on a real
+ * `QueryClient`: what the tenant's companies list does once a company is created, on the formed
+ * door's path and on the full-product wizard's.
  */
 import { MutationObserver, QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";

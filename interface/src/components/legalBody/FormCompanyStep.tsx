@@ -37,9 +37,8 @@ import {
 } from "@/lib/formation/companyIntake";
 import { LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
 import {
-  formedAttemptAfter,
   formedCreateControls,
-  mayStartFormedCreate,
+  runFormedCreate,
   type FormedCreateAttempt,
 } from "@/lib/legalBody/formedCreate";
 import type { LegalBodyStepKit } from "./LegalBodyFlow";
@@ -49,12 +48,8 @@ const C = LEGAL_BODY_COPY.company.formed;
 /**
  * The formed door's company step. Production names are read from the identity record and are not
  * sent. Sandbox sends a synthetic party and collects no name and no tax number. The marketing box
- * is production only: testnet does not store the consent.
- *
- * One company per mount (`formedCreate`): a formed company is a filing. The create reads the
- * tenant's companies list again before it settles, so the flow moves on to the company's next
- * step; a page that is still here once the company exists keeps the button locked and says to
- * reload.
+ * is production only: testnet does not store the consent. One company per mount: see
+ * `formedCreate`.
  */
 export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
   const production = kit.config.environment === "production";
@@ -74,8 +69,7 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
   const [marketing, setMarketing] = useState(false);
   const [showErrors, setShowErrors] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
-  // A click's attempt, held from the first line of its handler: a double click, or a click between
-  // the party's create and the company's, starts nothing. `created` is the same fact for the render.
+  // The click's attempt (`runFormedCreate`); `created` is the same fact for the render.
   const attempt = useRef<FormedCreateAttempt>("idle");
   const [created, setCreated] = useState(false);
 
@@ -99,18 +93,12 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
     setParty((current) => ({ ...current, [key]: value }));
   }
 
-  async function create() {
-    if (!mayStartFormedCreate(attempt.current)) return;
-    attempt.current = "running";
-    try {
-      await createOnce();
-    } finally {
-      attempt.current = formedAttemptAfter(attempt.current);
-    }
+  function create() {
+    return runFormedCreate(attempt, createOnce);
   }
 
   /** The click's chain: the checks, the party, the company, then the memory. */
-  async function createOnce() {
+  async function createOnce(hold: () => void) {
     setShowErrors(true);
     setSaid(null);
     if (!isCompanyIntakeValid(intake, rules, industries.known)) return;
@@ -142,10 +130,9 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
       setSaid(sentenceOf(e));
       return;
     }
-    // The company exists: no click on this mount creates another. The lock and the memory are set
-    // in this one continuation, so React renders them together: the flow re-derives from the list
-    // the create read again, and the created sentence shows only on a page that did not move on.
-    attempt.current = "created";
+    // The company exists: held first, then the lock and the memory in this one continuation, so
+    // React renders them together and the created sentence shows only on a page that stays.
+    hold();
     setSsn("");
     setCreated(true);
     kit.remember({ companyId, orderId: null });
@@ -163,43 +150,45 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
           <AmberPill size="label">{LEGAL_BODY_COPY.company.testLabel}</AmberPill>
         </div>
       )}
-      <Card className="p-6">
-        <CompanyIntakeFields
-          form={intake}
-          errors={intakeErrors}
-          showErrors={showErrors}
-          industries={industries}
-          loading={rulesQuery.isPending}
-          idPrefix="formed-company"
-          onChange={setIntake}
-        />
-      </Card>
-      {production && (
-        <div className="mt-6">
-          <PartyFields
-            party={party}
-            errors={showErrors ? partyErrors : {}}
-            set={setPartyField}
-            readOnlyNames={names ?? undefined}
-            namesNote={C.namesNote}
-            ssn={usa ? ssn : undefined}
-            onSsn={setSsn}
-            ssnCopy={copy.ssn}
+      <fieldset disabled={controls.fieldsDisabled} className="m-0 min-w-0 border-0 p-0">
+        <Card className="p-6">
+          <CompanyIntakeFields
+            form={intake}
+            errors={intakeErrors}
+            showErrors={showErrors}
+            industries={industries}
+            loading={rulesQuery.isPending}
+            idPrefix="formed-company"
+            onChange={setIntake}
           />
-          {!usa && party.country.trim() !== "" && (
-            <p className="mt-3 text-[12.5px] leading-[1.6] text-muted">{C.nonUs}</p>
-          )}
-          <label className="mt-5 flex cursor-pointer items-start gap-3 text-[13px] text-ink">
-            <input
-              type="checkbox"
-              checked={marketing}
-              onChange={(e) => setMarketing(e.target.checked)}
-              className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--accent)]"
+        </Card>
+        {production && (
+          <div className="mt-6">
+            <PartyFields
+              party={party}
+              errors={showErrors ? partyErrors : {}}
+              set={setPartyField}
+              readOnlyNames={names ?? undefined}
+              namesNote={C.namesNote}
+              ssn={usa ? ssn : undefined}
+              onSsn={setSsn}
+              ssnCopy={copy.ssn}
             />
-            <span className="text-muted">{C.marketing}</span>
-          </label>
-        </div>
-      )}
+            {!usa && party.country.trim() !== "" && (
+              <p className="mt-3 text-[12.5px] leading-[1.6] text-muted">{C.nonUs}</p>
+            )}
+            <label className="mt-5 flex cursor-pointer items-start gap-3 text-[13px] text-ink">
+              <input
+                type="checkbox"
+                checked={marketing}
+                onChange={(e) => setMarketing(e.target.checked)}
+                className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--accent)]"
+              />
+              <span className="text-muted">{C.marketing}</span>
+            </label>
+          </div>
+        )}
+      </fieldset>
       {production && typeof fee === "number" && kit.config.paymentRequired && (
         <p className="mt-4 text-[12.5px] leading-[1.6] text-muted">
           {fillCopy(C.fee, { fee: String(fee) })}
