@@ -1,3 +1,4 @@
+import type { Address } from "viem";
 import { type BuiltAgreement, buildAgreement, storeAgreement } from "../../src/legalBody/agreement";
 import type { CharterRecordDeps } from "../../src/legalBody/charterRecord";
 import { type Grant, type GrantChoices, buildGrant } from "../../src/legalBody/grant";
@@ -78,6 +79,9 @@ export function charterBody(
     agentId?: string;
     text?: LegalText<CharterFields>;
     storedGrant?: Grant | null;
+    /** The body's address and its creation time, as `bodyIn` takes them. */
+    body?: Address;
+    deployedAt?: number;
   } = {},
 ): MadeBody & { grant: Grant } {
   const grant = buildGrant(o.choices ?? A, { number: 1, version: 1 });
@@ -89,6 +93,8 @@ export function charterBody(
   const row = bodyIn(o.state ?? "linked", s, companyId, {
     agentId: o.agentId,
     oaHash: built.manifestHash,
+    body: o.body,
+    deployedAt: o.deployedAt,
   });
   storeAgreement(s.docStore, row.legalBodyId, built);
   const stored = o.storedGrant === undefined ? grant : o.storedGrant;

@@ -1,6 +1,7 @@
 /**
  * The check a counterparty runs on an agent's signed act (`checkAgentAct`): its verdict, its 39
- * reasons in their order with their sentences, and the sentences of what a check cannot tell.
+ * reasons in their order with their sentences, the sentences of what a check cannot tell, and every
+ * reason it found (`checkAgentActWithReasons`).
  *
  * Each case makes the answer of the lookup by agent for a linked, checked Charter body with the
  * statement service, over the statement fixtures' fake chain, a real in-memory database and the
@@ -48,6 +49,7 @@ import {
   type ActCheckReason,
   type ActCheckResult,
   checkAgentAct,
+  checkAgentActWithReasons,
 } from "../../src/legalBody/agentActCheck";
 import type { BuiltAgreement } from "../../src/legalBody/agreement";
 import {
@@ -482,9 +484,15 @@ const accepting = () => new FakeReader({ hasCode: true, accepted: true });
 const refusing = () => new FakeReader({ hasCode: true, accepted: false });
 const findingNoCode = () => new FakeReader({ hasCode: false, accepted: false });
 
+/** What a check of `theAct` against `answer` is given: read at the agent's lookup, on the
+ *  checker's clock. */
+function inputOf(answer: Json, theAct: Json, over: Partial<ActCheckInput> = {}): ActCheckInput {
+  return { act: theAct, answer, recordUrl: RECORD_URL, nowSeconds: NOW, ...over };
+}
+
 /** The check of `theAct` against `answer`, read at the agent's lookup, on the checker's clock. */
 function check(answer: Json, theAct: Json, over: Partial<ActCheckInput> = {}) {
-  return checkAgentAct({ act: theAct, answer, recordUrl: RECORD_URL, nowSeconds: NOW, ...over });
+  return checkAgentAct(inputOf(answer, theAct, over));
 }
 
 /** The result's keys, in their order. */
@@ -1461,6 +1469,93 @@ describe("the order", () => {
       notTold: [...ALWAYS, CONTENT_NOT_GIVEN, THIRTY_DAYS],
     });
     expect(reader.asked).toEqual([]);
+  });
+});
+
+describe("every reason found", () => {
+  /** The check with every reason it found, held to the rule that ties the two: `found` in the
+   *  order of the reasons, each once, and the result's reason the first of `found` that fails,
+   *  else the first of `found`. */
+  async function checkedWithReasons(input: ActCheckInput) {
+    const answered = await checkAgentActWithReasons(input);
+    const { result, found } = answered;
+    expect(found).toEqual(REASONS.filter((r) => (found as string[]).includes(r)));
+    expect(result.reason).toBe(found.find((r) => !CANNOT_TELL.includes(r)) ?? found[0] ?? null);
+    return answered;
+  }
+
+  /** Buy 200.01 under fixture A, naming the Guardian Wallet, signed by `agent` (the Agent Key
+   *  unless told otherwise) and not by the Guardian Wallet. */
+  const guardianNotSigned = (answer: Json, agent: Key = AGENT_KEY) =>
+    act(valuesFrom(answer, withGuardian({ amountUsd: "200.01" })), { agent });
+
+  test("an act that passes: nothing found, and the result the check answers for the same input", async () => {
+    const b = await body();
+    const input = inputOf(b.answer, await act(valuesFrom(b.answer)));
+    const { result, found } = await checkedWithReasons(input);
+    expect(found).toEqual([]);
+    expect(result.verdict).toBe("passes");
+    expect(result).toEqual(await checkAgentAct(input));
+  });
+
+  test("buy 200.01 under fixture A, naming the Guardian Wallet, signed by the agent alone: only the Guardian Wallet's signature", async () => {
+    const b = await body();
+    const { result, found } = await checkedWithReasons(
+      inputOf(b.answer, await guardianNotSigned(b.answer)),
+    );
+    expect(result.reason).toBe("guardian_signature_missing");
+    expect(found).toEqual(["guardian_signature_missing"]);
+  });
+
+  test("the same act under a grant the Guardian revoked: the same reason, and the revocation behind it", async () => {
+    const b = await revokedBody();
+    expect(b.answer.charter.grants[0].state).toBe("revoked");
+    const { result, found } = await checkedWithReasons(
+      inputOf(b.answer, await guardianNotSigned(b.answer)),
+    );
+    expect(result.reason).toBe("guardian_signature_missing");
+    expect(found).toEqual(["guardian_signature_missing", "grant_revoked"]);
+  });
+
+  test("the same, the Agent Key's signature not a plain one and no node: the cannot tell first in found, and the verdict fails", async () => {
+    const b = await revokedBody({ contract: true });
+    const { result, found } = await checkedWithReasons(
+      inputOf(b.answer, await guardianNotSigned(b.answer, THIRD_KEY)),
+    );
+    expect(found).toEqual(["node_needed", "guardian_signature_missing", "grant_revoked"]);
+    expect(result).toMatchObject({ verdict: "fails", reason: "guardian_signature_missing" });
+  });
+
+  test("a kind that is not one of the eleven: the one refusal of the document's own checks", async () => {
+    const b = await body();
+    const theAct = edited(await act(valuesFrom(b.answer)), (w) => {
+      w.typedData.message.kind = "lend";
+    });
+    const { result, found } = await checkedWithReasons(inputOf(b.answer, theAct));
+    expect(found).toEqual(["kind_unknown"]);
+    expect(result.reason).toBe("kind_unknown");
+  });
+
+  test("a document whose time has passed: only that", async () => {
+    const b = await body();
+    const { found } = await checkedWithReasons(
+      inputOf(b.answer, await act(valuesFrom(b.answer)), { nowSeconds: CLOCK_S + HOUR }),
+    );
+    expect(found).toEqual(["time_passed"]);
+  });
+
+  test("in the order of the reasons, not the order the check came on them: a grant whose state reads standing_not_active, and a document that recites no version of it", async () => {
+    const b = await body();
+    const answer = edited(b.answer, (a) => {
+      a.charter.grants[0].state = "standing_not_active";
+      a.charter.grants[0].stateNote = CHARTER_RECORD_NOTES.standingNotActive;
+    });
+    const theAct = await act(
+      valuesFrom(answer, { grantDigest: keccak256(stringToBytes("no grant")) }),
+    );
+    // The check reads the grant's state (check 32) after the digest it recites (check 30).
+    const { found } = await checkedWithReasons(inputOf(answer, theAct));
+    expect(found).toEqual(["standing_not_active", "grant_unknown"]);
   });
 });
 

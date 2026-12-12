@@ -1482,6 +1482,9 @@ export const LEGAL_BODY_COPY = {
       /** A revocation whose time cannot be read. */
       revokedNoTime: "This grant was revoked.",
       ended: "This grant's last day has passed.",
+      /** Under Schedule A of a grant in force: the page where the Guardian signs an act beside
+       *  the agent (`/legal-body/sign-act`). */
+      signAct: "Sign an act beside the agent",
     },
   },
 
@@ -1535,6 +1538,99 @@ export const LEGAL_BODY_COPY = {
     reported: "Novi Corpus has been told and will write to you.",
     notFound: "This link is not valid, or it is more than 30 days old.",
     signIn: "Sign in to see your legal bodies.",
+  },
+
+  /**
+   * The page where the Guardian signs an act beside the agent (`/legal-body/sign-act`). Every
+   * sentence of the check itself (a reason, or what the check does not tell) is the reference's,
+   * shown as it holds it, never written here; of what a grant allows, the page says only
+   * `grantAlone` and `grantWithGuardian`. `{wallet}` and `{connected}` are addresses, `{document}`
+   * and `{website}` chain ids, `{amount}` the document's amount in US dollars.
+   */
+  signAct: {
+    title: "Sign an act beside your agent",
+    intro:
+      "For the Guardian of a legal body. Your agent made a document and signed it. Where the grant asks for your signature too, you sign the same document here, with the Guardian Wallet. This page keeps nothing: the document stays in this browser tab and is never sent to Novi Corpus.",
+    notSetUp:
+      "This website is not set up to read the record here, so this page checks and signs nothing.",
+    notJson: "This is not a JSON document.",
+    tooLarge: "This is too large to be a signed act.",
+    noGuardianNamed:
+      "This document names no Guardian Wallet: the agent signs it alone. There is nothing to sign here.",
+    otherChain: "This document is made for chain {document}. This website works on chain {website}.",
+    connect: "Connect the Guardian Wallet the document names: {wallet}",
+    otherWallet:
+      "This page is for the Guardian Wallet the document names, {wallet}. The wallet connected is {connected}. Change the account in your wallet.",
+    notRead: "The record could not be read just now. Try again.",
+    statementNotChecked:
+      "The record's statement is not signed by the address this website pins, or is not valid now. Nothing is signed.",
+    /** What the grant says, for a document that names the Guardian Wallet: the command's two lines,
+     *  the first with one sentence added. */
+    grantAlone:
+      "What the grant says: the agent may make this act alone. The document names your wallet all the same, so it needs your signature.",
+    grantWithGuardian:
+      "What the grant says: only with the Guardian Wallet's signature beside the agent's.",
+    wordsHeading: "The words you sign",
+    notToldHeading: "What this check does not tell",
+    testRecord: "This is a test record.",
+    declined: "The wallet did not sign. Nothing changed.",
+    /** Followed by the check's own sentence. */
+    notPassing: "The signature the wallet gave does not pass the check, so it is not shown.",
+    notPlainSignature:
+      "The wallet did not give a plain signature of its key. The form takes no other from a Guardian Wallet.",
+    /** After the wallet signed, and for a document already signed by both. */
+    signed:
+      "Signed by both. Give this document back to your agent. It is not kept here: once you leave or reload this page it is gone.",
+    contentFile:
+      "The file the act is about (optional). It is hashed in this browser and compared with the document. It is not sent anywhere.",
+    /** A content file over 5 MB: refused, and no file kept. */
+    contentTooLarge: "This file is too large: this page reads files of at most 5 MB.",
+    /** A content file chosen that the browser cannot read at the click (changed or removed
+     *  since): nothing of the record is read, and the page lets the file go. */
+    contentNotRead: "This file could not be read. Choose it again.",
+    /** The "Sign before" line: the time in UTC, and the time left at the clock of the check. */
+    signBeforeLeft: "{time} UTC ({left} after this check)",
+    /** The time left: whole minutes under an hour, hours and minutes under two days, days and
+     *  hours beyond. A part that reads zero is left out. */
+    left: {
+      minute: "1 minute",
+      minutes: "{count} minutes",
+      hour: "1 hour",
+      hours: "{count} hours",
+      day: "1 day",
+      days: "{count} days",
+      pair: "{larger} and {smaller}",
+    },
+    documentLabel: "The document your agent signed",
+    documentFile: "Or choose its file",
+    walletConnected: "Wallet connected",
+    connectWallet: "Connect a wallet",
+    check: "Check this document",
+    sign: "Sign with the Guardian Wallet",
+    /** The document's fields, each beside its value. */
+    fields: {
+      legalName: "Company",
+      filingNumber: "Filing number",
+      agentId: "Agent number",
+      legalBody: "Legal body",
+      record: "Record",
+      grantDigest: "Grant digest",
+      kind: "Kind",
+      amountUsd: "Amount",
+      counterpartyLegalBody: "Counterparty's legal body",
+      contentHash: "Content hash",
+      guardianWallet: "Guardian Wallet",
+      issuedAt: "Issued",
+      signBefore: "Sign before",
+      digest: "Digest of this document",
+    },
+    amount: "{amount} US dollars",
+    noCounterparty: "none named",
+    documentHeading: "The document, signed by both",
+    signatureHeading: "The Guardian Wallet's signature alone",
+    copyDocument: "Copy the document",
+    copySignature: "Copy the signature",
+    download: "Download",
   },
 
   transparency: {
