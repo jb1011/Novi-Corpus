@@ -4,7 +4,8 @@
 #
 #   scripts/local-chain.sh up     start the chain, deploy, write .local-chain/api.env
 #   scripts/local-chain.sh down   stop the chain
-#   scripts/local-chain.sh status say whether the chain is up and what was deployed
+#   scripts/local-chain.sh status say whether the chain is up, what was deployed, and the address
+#                                 that signs the statements
 #
 # Then start the API with `npm run api:local`. Run from back/backend. See
 # back/docs/runbooks/local-chain.md.
@@ -182,8 +183,13 @@ EOF
   else
     say "no $EXTRA_ENV: the doors that need World ID answer 503 (see the runbook)"
   fi
-  printf 'FACTORY=%s\nCONTROLLER=%s\nCONTROLLER_DEPLOY_BLOCK=%s\n' "$factory" "$controller" "$controller_block" \
-    >"$STATE_DIR/addresses.env"
+  # The address of the statement key, for the website's NEXT_PUBLIC_RECORD_ATTESTOR. The address
+  # only: the key stays in keys.env.
+  local attestor
+  attestor="$(cast to-check-sum-address "$ATTESTATION_ADDRESS")" ||
+    fail "the statement key's address could not be read"
+  printf 'FACTORY=%s\nCONTROLLER=%s\nCONTROLLER_DEPLOY_BLOCK=%s\nATTESTOR=%s\n' \
+    "$factory" "$controller" "$controller_block" "$attestor" >"$STATE_DIR/addresses.env"
 
   say "ready: legal-body factory $factory, controller $controller (block $controller_block)"
   say "texts served: $AGREEMENT_VERSION"

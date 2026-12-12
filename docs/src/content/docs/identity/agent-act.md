@@ -3,7 +3,7 @@ title: "An agent's signed act"
 description: "The form an agent signs an act in, and how to check one against the record."
 section: "minimal-novi"
 register: "technical"
-reviewed: 2026-12-03
+reviewed: 2026-12-12
 network: arc-testnet
 ---
 
@@ -259,6 +259,8 @@ act.signatures.guardianWallet = signature;
 Some wallets sign typed data only for the chain they are switched to: switch the Guardian Wallet to the chain the document's domain names (`chainId`) before asking for the signature.
 
 The Guardian Wallet signs with its own key: a plain 65-byte signature, never an account's answer. The agent hands the document to the Guardian, and the Guardian hands the signature back, by a channel of their own: the service keeps no list of acts that wait for the Guardian. Before signing, the Guardian can check the document as a counterparty would, below: a document that waits for the Guardian, and is right in every other way, fails with `guardian_signature_missing`.
+
+The web app has a page where the Guardian does this, at `/legal-body/sign-act`. The Guardian pastes the document the agent made and signed, or chooses its file, and connects the Guardian Wallet. In the browser, the page runs the check described under [How to check one](#how-to-check-one), from the record. It asks the wallet for a signature only when the Guardian Wallet's signature is the one thing the check finds missing, and it reads the record again before it asks. It reads the record with public requests only, stores nothing and sends the document nowhere: only the wallet receives it, to sign it. The file the act is about can be given too, at most 5 MB: it is hashed in the browser and compared with `contentHash`. The signed document comes back to copy or download, and is shown only when it passes the check. The page signs a document the Agent Key has already signed.
 
 A document that names the Guardian Wallet needs both signatures, also where the grant would let the agent act alone. A kind or an amount the grant does not allow is refused also when the Guardian Wallet signed.
 
@@ -581,7 +583,7 @@ A check tells what the record showed at the moment it was made. A check made lat
 
 | What | What stands in for it |
 | --- | --- |
-| A list of the acts that wait for the Guardian, and a page of the service where the Guardian signs beside the agent | The agent and the Guardian pass the document and the signature between them, as above. |
+| A list of the acts that wait for the Guardian | The agent hands the document to the Guardian by a channel of their own, and the Guardian signs it on the page `/legal-body/sign-act` (see [How the Guardian signs beside the agent](#how-the-guardian-signs-beside-the-agent)) and hands it back. |
 | Receipts of a check, signed by the record | Your own check, at the moment you rely on the act, and what you keep. |
 | A route of the API or an MCP tool that checks an act | The script, the reference check and this page. |
 | Invoices: their numbers, a page to pay, matching a payment to an invoice | An invoice is an act of kind `issueInvoice` whose content is the invoice. The form says nothing of where it is paid: read the wallet to pay in the record at the time of payment, in the `treasury` block of the lookup. |
