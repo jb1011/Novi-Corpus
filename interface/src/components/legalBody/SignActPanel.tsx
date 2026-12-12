@@ -21,6 +21,7 @@ export type ActOnScreen = {
  * - `none`: nothing checked, or a check that no longer applies;
  * - `text`, `not_in_form`, `no_guardian_named`, `other_chain`, `connect`, `other_wallet`: a stop
  *   before anything was read;
+ * - `content_too_large`: the content file chosen is over 5 MB, and the page keeps none;
  * - `not_read`, `statement_not_checked`: the record could not be read, or its statement was not
  *   signed by the pinned attestor;
  * - `ready`: the Guardian Wallet's signature is the one thing missing, so the wallet may open;
@@ -33,6 +34,7 @@ export type ActOnScreen = {
 export type SignActShown =
   | { kind: "none" }
   | { kind: "text"; problem: "not_json" | "too_large" }
+  | { kind: "content_too_large" }
   | { kind: "not_in_form"; sentence: string }
   | { kind: "no_guardian_named" }
   | { kind: "other_chain"; documentChainId: number; websiteChainId: number }
@@ -72,7 +74,8 @@ export type SignActPageState =
 export type SignActClicks = {
   text: (text: string) => void;
   documentFile: (file: File | null) => void;
-  contentFile: (file: File | null) => void;
+  /** Whether the page keeps the file chosen (or none, for none chosen). */
+  contentFile: (file: File | null) => boolean;
   connect: () => void;
   check: () => void;
   sign: () => void;
@@ -152,7 +155,10 @@ function openPage(page: Extract<SignActPageState, { kind: "open" }>, on: SignAct
         <input
           type="file"
           disabled={held}
-          onChange={(e) => on.contentFile(e.target.files?.[0] ?? null)}
+          onChange={(e) => {
+            // A file the page does not keep is not left named in the field.
+            if (!on.contentFile(e.target.files?.[0] ?? null)) e.target.value = "";
+          }}
           className="text-[12.5px] text-muted"
         />
       </label>
@@ -192,6 +198,8 @@ function shownPart(shown: SignActShown, busy: SignActBusy | null, on: SignActCli
       return null;
     case "text":
       return line(shown.problem === "not_json" ? W.notJson : W.tooLarge);
+    case "content_too_large":
+      return line(W.contentTooLarge);
     case "not_in_form":
       return line(shown.sentence);
     case "no_guardian_named":

@@ -37,8 +37,10 @@ vi.mock("react", async (importOriginal) => {
 import SignActRoute, { metadata } from "@/app/legal-body/sign-act/page";
 import { LegalText } from "@/components/legalBody/LegalText";
 import {
+  MAX_CONTENT_FILE_BYTES,
   SignActPage,
   checkDocument,
+  contentChosen,
   shownNow,
   signDocument,
 } from "@/components/legalBody/SignActPage";
@@ -178,7 +180,7 @@ const DOWNLOAD_HREF = "blob:https://www.example.test/made-up-download";
 const NO_CLICKS: SignActClicks = {
   text: () => {},
   documentFile: () => {},
-  contentFile: () => {},
+  contentFile: () => true,
   connect: () => {},
   check: () => {},
   sign: () => {},
@@ -292,6 +294,7 @@ describe("the words of ours, word for word", () => {
         "Signed by both. Give this document back to your agent. It is not kept here: once you leave or reload this page it is gone.",
       contentFile:
         "The file the act is about (optional). It is hashed in this browser and compared with the document. It is not sent anywhere.",
+      contentTooLarge: "This file is too large: this page reads files of at most 5 MB.",
       check: "Check this document",
       sign: "Sign with the Guardian Wallet",
     });
@@ -409,6 +412,30 @@ describe("each state, rendered", () => {
     const notGiven = "The content was not given, so its hash was not compared.";
     expect(without.act.notTold).toContain(notGiven);
     expect(withIt.act.notTold).not.toContain(notGiven);
+  });
+
+  test("a content file over 5 MB: refused with its sentence, and no file kept; 5 MB itself, or no file, is taken", () => {
+    expect(MAX_CONTENT_FILE_BYTES).toBe(5 * 1024 * 1024);
+    const atLimit = { size: 5 * 1024 * 1024 };
+    const over = { size: 5 * 1024 * 1024 + 1 };
+    expect(contentChosen(atLimit)).toEqual({ content: atLimit, shown: { kind: "none" } });
+    expect(contentChosen(null)).toEqual({ content: null, shown: { kind: "none" } });
+    expect(contentChosen(over)).toEqual({ content: null, shown: { kind: "content_too_large" } });
+
+    const html = render(open({ kind: "content_too_large" }));
+    expect(paragraphs(html)).toEqual([W.intro, W.contentTooLarge]);
+    expectNothingOfTheRecord(html);
+  });
+
+  test("the content field: a file the page does not keep is not left named in it", () => {
+    for (const kept of [true, false]) {
+      const tree = SignActPanel({ page: open({ kind: "none" }), on: { ...NO_CLICKS, contentFile: () => kept } });
+      const field = fileFields(tree).find((el) => el.props.accept === undefined);
+      if (field === undefined) throw new Error("no content field");
+      const target = { files: [{ size: 1 }], value: "C:\\fakepath\\content.bin" };
+      field.props.onChange({ target });
+      expect(target.value, `kept ${String(kept)}`).toBe(kept ? "C:\\fakepath\\content.bin" : "");
+    }
   });
 
   test("refused: each reason's sentence, in the check's order, and no sign button", async () => {
@@ -608,6 +635,16 @@ function clickables(node: ReactNode): Clickable[] {
   const el = node as Clickable;
   return [...(el.props.onClick ? [el] : []), ...clickables(el.props.children)];
 }
+type FileField = {
+  props: { type?: string; accept?: string; onChange: (e: { target: { files: unknown; value: string } }) => void };
+};
+/** Every file field of `node`, depth first. */
+function fileFields(node: ReactNode): FileField[] {
+  if (Array.isArray(node)) return node.flatMap(fileFields);
+  if (!isValidElement(node)) return [];
+  const el = node as unknown as FileField & { props: { children?: ReactNode } };
+  return [...(el.props.type === "file" ? [el] : []), ...fileFields(el.props.children)];
+}
 /** The click of the element whose words are `label`. */
 function clickOf(tree: ReactNode, label: string): () => void {
   const onClick = clickables(tree).find((el) => textOf(el.props.children) === label)?.props.onClick;
@@ -677,6 +714,20 @@ describe("the page's files", () => {
         "console.",
       ])
         expect(source(file), `${file}: ${word}`).not.toContain(word);
+  });
+
+  test("the wallet signs through wagmi's core action with the site's config: no mutation keeps the signature", () => {
+    // The runner has no browser, so the page's clicks never run here: what is pinned is the
+    // structure that leaves no mutation to hold a signature (no mutation hook signs, the core
+    // action does, with the config of the site's provider).
+    const page = source("SignActPage.tsx");
+    expect(page).not.toContain("useSignTypedData");
+    expect(page).not.toContain("useMutation");
+    expect(page).toMatch(/import \{[^}]*\bsignTypedData\b[^}]*\} from "wagmi\/actions";/);
+    expect(page).toMatch(/import \{[^}]*\buseConfig\b[^}]*\} from "wagmi";/);
+    expect(page).toContain("const config = useConfig();");
+    expect(page).toContain("sign: (typedData) => signTypedData(config, typedData),");
+    expect(page.match(/\bsignTypedData\(/g)).toHaveLength(1);
   });
 
   test("the page reads on a click only: no effect in either file", () => {

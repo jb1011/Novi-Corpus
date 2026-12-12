@@ -1583,6 +1583,8 @@ export const LEGAL_BODY_COPY = {
       "Signed by both. Give this document back to your agent. It is not kept here: once you leave or reload this page it is gone.",
     contentFile:
       "The file the act is about (optional). It is hashed in this browser and compared with the document. It is not sent anywhere.",
+    /** A content file over 5 MB: refused, and no file kept. */
+    contentTooLarge: "This file is too large: this page reads files of at most 5 MB.",
     documentLabel: "The document your agent signed",
     documentFile: "Or choose its file",
     walletConnected: "Wallet connected",

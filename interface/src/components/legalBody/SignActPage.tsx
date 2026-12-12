@@ -2,7 +2,8 @@
 
 import { useState, useSyncExternalStore } from "react";
 import { type Address, type Hex, http } from "viem";
-import { useConnect, useConnection, useConnectors, useSignTypedData, useSwitchChain } from "wagmi";
+import { useConfig, useConnect, useConnection, useConnectors, useSwitchChain } from "wagmi";
+import { signTypedData } from "wagmi/actions";
 import { Wordmark } from "@/components/landing/Wordmark";
 import { Web3Provider } from "@/components/providers/Web3Provider";
 import { PUBLIC_API_ORIGIN, RECORD_ATTESTOR } from "@/lib/api/config";
@@ -43,9 +44,10 @@ import {
  * and to the panel.
  *
  * The page holds the text, the optional content file and the last outcome in memory only, and
- * writes them nowhere: a reload empties it. Every read of the record and every wallet request
- * follows a click ("Connect a wallet", "Check this document", "Sign with the Guardian Wallet");
- * no effect reads or asks anything.
+ * writes them nowhere: a reload empties it. The wallet signs through wagmi's core action, not a
+ * mutation hook, so no query cache keeps a signature either. Every read of the record and every
+ * wallet request follows a click ("Connect a wallet", "Check this document", "Sign with the
+ * Guardian Wallet"); no effect reads or asks anything.
  */
 
 /** The website's pins: the record's base and the attestor of its statements, for its chain.
@@ -64,6 +66,9 @@ const nowSeconds = () => Math.floor(Date.now() / 1000);
  *  at most), so it is not read. */
 const MAX_DOCUMENT_FILE_BYTES = 400_000;
 
+/** The largest content file the page reads: 5 MB. */
+export const MAX_CONTENT_FILE_BYTES = 5 * 1024 * 1024;
+
 const NOTHING: SignActShown = { kind: "none" };
 const NOT_READ: SignActShown = { kind: "not_read" };
 
@@ -81,6 +86,16 @@ export function shownNow(last: LastShown, connected: Address | null): SignActSho
   if (last.shown.kind === "signed") return last.shown;
   const same = last.by === null ? connected === null : sameAddress(last.by, connected);
   return same ? last.shown : NOTHING;
+}
+
+/** A content file chosen: kept when it is at most 5 MB, or none for none chosen; a larger one is
+ *  refused with its sentence, and no file is kept. */
+export function contentChosen<F extends { size: number }>(
+  file: F | null,
+): { content: F | null; shown: SignActShown } {
+  if (file !== null && file.size > MAX_CONTENT_FILE_BYTES)
+    return { content: null, shown: { kind: "content_too_large" } };
+  return { content: file, shown: NOTHING };
 }
 
 function shownBefore(
@@ -332,7 +347,8 @@ function SignAct() {
   const connectors = useConnectors();
   const connect = useConnect();
   const switchChain = useSwitchChain();
-  const signTypedData = useSignTypedData();
+  // The site's wagmi config, for the core action that signs: it keeps no mutation of its own.
+  const config = useConfig();
   const connected: Address | null = address ?? null;
 
   const [text, setText] = useState("");
@@ -373,8 +389,10 @@ function SignAct() {
       );
     },
     contentFile: (file) => {
-      setContent(file);
-      show({ by: connected, shown: NOTHING });
+      const chosen = contentChosen(file);
+      setContent(chosen.content);
+      show({ by: connected, shown: chosen.shown });
+      return chosen.content === file;
     },
     connect: () => {
       const connector = connectors[0];
@@ -425,7 +443,7 @@ function SignAct() {
             chain: NODE,
             content: bytes,
             switchChain: (chainId) => switchChain.mutateAsync({ chainId }),
-            sign: (typedData) => signTypedData.mutateAsync(typedData),
+            sign: (typedData) => signTypedData(config, typedData),
             downloadHref: (signed) =>
               URL.createObjectURL(new Blob([signed], { type: "application/json" })),
           });
@@ -452,7 +470,7 @@ function SignAct() {
 const NO_CLICKS: SignActClicks = {
   text: () => {},
   documentFile: () => {},
-  contentFile: () => {},
+  contentFile: () => false,
   connect: () => {},
   check: () => {},
   sign: () => {},
