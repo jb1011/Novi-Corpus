@@ -98,6 +98,28 @@ const NODE: ActChainReader = {
 };
 const AT = { nowSeconds: NOW, chain: NODE };
 
+/** The node, for an Agent Key that is an account holding code: it accepts the account's
+ *  signature `answers` times, then cannot be read. */
+function nodeAnswering(answers: number) {
+  const node = {
+    calls: 0,
+    erc1271: async () => {
+      node.calls += 1;
+      if (node.calls > answers) throw new Error("the node did not answer");
+      return { chainId: fixture.chainId, block: BigInt(4242), hasCode: true, accepted: true };
+    },
+  };
+  return node;
+}
+
+/** The fixture's act waiting for the Guardian, with an Agent Key's signature that is not a plain
+ *  signature of a key: the check asks the node about it. */
+function signedByAccount(): Loose {
+  const doc = actCopy("waitsForGuardian");
+  doc.signatures.agentKey = `0x${"ab".repeat(70)}`;
+  return doc;
+}
+
 const shown = (reason: string) => ({ reason, sentence: ACT_CHECK_SENTENCES[reason] });
 
 // ── The pins ───────────────────────────────────────────────────────────────────────────────────
@@ -243,6 +265,8 @@ describe("the reads", () => {
       expect(init?.headers).toBeUndefined();
       expect(init?.redirect).toBe("error");
       expect(init?.cache).toBe("no-store");
+      // Each read gives up after the shared timeout.
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
     }
   });
 
@@ -319,7 +343,8 @@ describe("the reads", () => {
     });
     expect(record.urls()).toEqual([LOOKUP, DOOR, COUNTERPARTY]);
 
-    // A statement that does not verify: the attestor signed another legal body's.
+    // A statement that does not verify: the agent's statement with its legal body changed to the
+    // counterparty's, so the attestor's signature over it fails.
     const forged = answerCopy();
     forged.statement.message.legalBody = COUNTERPARTY_ADDRESS;
     const second = theRecord({ [COUNTERPARTY]: json(forged) });
@@ -397,6 +422,8 @@ describe("signing beside the agent", () => {
       sign?: (typedData: WagmiAgentActTypedData) => Promise<Hex>;
       served?: Record<string, Served>;
       connected?: string | null;
+      now?: () => number;
+      chain?: ActChainReader;
     } = {},
   ) {
     const record = theRecord(o.served);
@@ -409,9 +436,9 @@ describe("signing beside the agent", () => {
       pins: PINS,
       connected: o.connected === undefined ? fixture.guardianWallet : o.connected,
       walletChainId: "walletChainId" in o ? o.walletChainId : fixture.chainId,
-      now: () => NOW,
+      now: o.now ?? (() => NOW),
       fetchFn: record.fetchFn,
-      chain: NODE,
+      chain: o.chain ?? NODE,
       switchChain,
       sign,
     };
@@ -522,6 +549,50 @@ describe("signing beside the agent", () => {
       sign: async () => `${GUARDIAN_SIGNATURE}00`,
     });
     expect(await signBesideAgent(s.params)).toEqual({ kind: "dropped", ...shown("act_malformed") });
+  });
+
+  it("the sign-before time reached while the wallet signs: dropped, the time passed, and the outcome holds no signature", async () => {
+    const signBefore = Number(fixture.acts.waitsForGuardian.typedData.message.signBefore);
+    // The gate's clock, then the clock of the check after signing.
+    const clocks = [NOW, signBefore];
+    const now = vi.fn(() => clocks.shift() ?? signBefore);
+    const s = signing(fixture.acts.waitsForGuardian, { now });
+    const outcome = await signBesideAgent(s.params);
+    expect(outcome).toEqual({ kind: "dropped", ...shown("time_passed") });
+    expect(s.sign).toHaveBeenCalledTimes(1);
+    expect(now).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(outcome).toLowerCase()).not.toContain(
+      GUARDIAN_SIGNATURE.slice(2).toLowerCase(),
+    );
+  });
+
+  it("the node read before the gate, then not after the wallet signed: it throws, the wallet asked once, and nothing returned holds the signature", async () => {
+    const doc = signedByAccount();
+    // The node accepts the Agent Key's signature at the gate: the wallet may open.
+    expect((await afterReading(doc, readOf(), { ...AT, chain: nodeAnswering(1) })).kind).toBe(
+      "ready",
+    );
+    const node = nodeAnswering(1);
+    const s = signing(doc, { chain: node });
+    const thrown = await signBesideAgent(s.params).then(
+      (outcome) => ({ returned: outcome }),
+      (error: unknown) => ({ thrown: error }),
+    );
+    expect(thrown).toHaveProperty("thrown");
+    expect(s.sign).toHaveBeenCalledTimes(1);
+    expect(node.calls).toBe(2);
+    const error = (thrown as { thrown: unknown }).thrown;
+    const told = `${String(error)} ${JSON.stringify(error, Object.getOwnPropertyNames(error))}`;
+    expect(told.toLowerCase()).not.toContain(GUARDIAN_SIGNATURE.slice(2).toLowerCase());
+  });
+
+  it("a node that cannot be read before the gate: it throws, and the wallet is neither moved nor asked", async () => {
+    const node = nodeAnswering(0);
+    const s = signing(signedByAccount(), { chain: node, walletChainId: 1 });
+    await expect(signBesideAgent(s.params)).rejects.toThrow("the node did not answer");
+    expect(node.calls).toBe(1);
+    expect(s.switchChain).not.toHaveBeenCalled();
+    expect(s.sign).not.toHaveBeenCalled();
   });
 });
 

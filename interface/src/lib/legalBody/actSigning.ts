@@ -360,7 +360,8 @@ const WAITS_FOR_GUARDIAN = "guardian_signature_missing";
  * Agent Key's valid signature is already on the document, and a revoked grant behind the missing
  * signature keeps the wallet closed. Any other finding is refused with every reason, in the
  * check's order, each with the reference's sentence. For a document `beforeReading` sent to the
- * record (it names a Guardian Wallet).
+ * record (it names a Guardian Wallet). It throws when the chain's node cannot be read, as the
+ * check does: the page catches it and says the record could not be read.
  */
 export async function afterReading(
   act: unknown,
@@ -414,6 +415,8 @@ export type SignActOutcome =
  * gate: the wallet is moved to the document's chain when it is on another, then asked to sign
  * the gate's typed data (`signThroughGate`). The signature is set on a copy of the pasted value,
  * nothing else changed, and the completed document is checked again at the clock after signing.
+ * It throws when the chain's node cannot be read, before the gate or after the wallet signed, and
+ * returns nothing then: the page catches it and says the record could not be read.
  */
 export async function signBesideAgent(p: {
   act: unknown;

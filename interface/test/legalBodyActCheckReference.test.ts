@@ -7,6 +7,8 @@
  * The worked example is the document printed under "The worked example" on the docs page
  * `identity/agent-act.md`, copied as it stands, with the digest the page prints for it.
  */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import * as reference from "@/lib/legalBody/actCheck/reference.gen.js";
 import {
@@ -126,5 +128,20 @@ describe("the website's copy of the reference check", () => {
     expect(result.verdict).toBe("fails");
     expect(result.reason).toBe("act_malformed");
     expect(found).toEqual(["act_malformed"]);
+    // The result carries the fields the website's types declare for it, no more and no fewer.
+    expect(Object.keys(result).sort()).toEqual(declaredFields("ActCheckResult"));
   });
 });
+
+/** The field names `reference.gen.d.ts` declares for the interface `name`, sorted. */
+function declaredFields(name: string): string[] {
+  const types = readFileSync(
+    join(import.meta.dirname, "..", "src", "lib", "legalBody", "actCheck", "reference.gen.d.ts"),
+    "utf8",
+  );
+  const body = new RegExp(`export interface ${name} \\{\\n([\\s\\S]*?)\\n\\}`).exec(types)?.[1];
+  if (body === undefined) throw new Error(`reference.gen.d.ts declares no interface ${name}`);
+  const fields = [...body.matchAll(/^\s*([A-Za-z]+)\??:/gm)].map((m) => m[1] ?? "");
+  expect(fields.length).toBeGreaterThan(0);
+  return fields.sort();
+}
