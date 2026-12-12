@@ -184,11 +184,12 @@ const formAt = (app: App, path = FORM_PATH, headers?: Record<string, string>) =>
   app.request(path, headers ? { headers } : undefined);
 
 /** A Charter body of a checked company, for agent 42, under the pair's grant fixture A, linked on
- *  chain with the Agent Key (anvil's account 3) as the agent's wallet. */
-function linkedCharterBody() {
+ *  chain with the Agent Key (anvil's account 3) as the agent's wallet; at the address and creation
+ *  time `o` gives, else the helpers' next. */
+function linkedCharterBody(o: { body?: Address; deployedAt?: number } = {}) {
   const companyId = readyCompany(s);
   s.checks.append(passedCheck(companyId));
-  const made = charterBody(s, companyId);
+  const made = charterBody(s, companyId, o);
   chain.link(made.row, { wallet: ANVIL_ACCOUNT_3.address });
   return made;
 }
@@ -198,10 +199,6 @@ function linkedCharterBody() {
 // The page where the Guardian signs an act beside the agent is tested on the record's own answers
 // and on acts built from them by the round trip's table (below), signed with the helpers' accounts:
 // the website's tests run the real check on real signatures and hold no key.
-//
-// FIRST IN THE FILE. The helpers number the legal bodies they make, and a body's address and its
-// creation time follow from that number, inside the statement's and every act's signature. Run
-// first, the fixture's body is the helpers' first in every run, of the whole file or of this block.
 
 /** The file the website's tests read: written by this block, never by hand. */
 const WEBSITE_FIXTURE = join(
@@ -219,6 +216,10 @@ const WRITE_IT =
   "run `WRITE_WEBSITE_FIXTURE=1 ./node_modules/.bin/vitest run test/api/legalBodyActForm.routes.test.ts` in back/backend, then commit interface/test/fixtures/agentActSigning.json";
 /** The base the website's tests read the record at: the base of every address the app serves. */
 const RECORD_BASE = "https://api.example.test";
+/** The fixture's legal body and the time the chain saw it created, pinned: both are inside the
+ *  statement's and every act's signature, so they are the same wherever this block runs. */
+const FIXTURE_LEGAL_BODY = bodyAddressOf(1);
+const FIXTURE_CREATED_AT = 1_790_000_001;
 /** The legal body `namesCounterparty` names for the counterparty: a placeholder of the helpers
  *  that no row of the fixture's record holds. */
 const COUNTERPARTY_LEGAL_BODY = bodyAddressOf(2);
@@ -240,11 +241,7 @@ async function signedAct(typedData: Json, byGuardian: boolean): Promise<Json> {
 /** The fixture, built now: the pins the website's tests give, the lookup by agent and the Charter
  *  door as served for the linked Charter body, and four acts built from the two public answers. */
 async function websiteFixture(): Promise<Json> {
-  const { row } = linkedCharterBody();
-  expect(
-    row.bodyAddress,
-    "the fixture's legal body is not the first the helpers made: keep the website's fixture first in this file",
-  ).toBe(bodyAddressOf(1));
+  linkedCharterBody({ body: FIXTURE_LEGAL_BODY, deployedAt: FIXTURE_CREATED_AT });
   const app = makeApp();
   const { answer, form } = await publicAnswers(app);
   const door = await app.request("/legal-bodies/by-agent/42/charter");
