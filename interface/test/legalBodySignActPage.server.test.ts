@@ -49,6 +49,7 @@ import {
   type SignActPageState,
   SignActPanel,
   type SignActShown,
+  timeLeft,
 } from "@/components/legalBody/SignActPanel";
 import {
   ACT_CHECK_SENTENCES,
@@ -124,6 +125,34 @@ const NO_NODE: ActChainReader = {
     throw new Error("the node did not answer");
   },
 };
+/** The node, for an Agent Key that is an account holding code: it accepts the account's
+ *  signature `answers` times, then cannot be read. */
+function nodeAnswering(answers: number) {
+  const node = {
+    calls: 0,
+    erc1271: async () => {
+      node.calls += 1;
+      if (node.calls > answers) throw new Error("the node did not answer");
+      return { chainId: CHAIN, block: BigInt(4242), hasCode: true, accepted: true };
+    },
+  };
+  return node;
+}
+/** The fixture's act waiting for the Guardian, with an Agent Key's signature that is not a plain
+ *  signature of a key: the check asks the node about it. */
+function signedByAccount(): Loose {
+  const doc = actCopy("waitsForGuardian");
+  doc.signatures.agentKey = `0x${"ab".repeat(70)}`;
+  return doc;
+}
+
+/** A content file as the browser hands it. */
+const contentFileOf = (bytes: Uint8Array) => new Blob([bytes.slice()]);
+/** A content file the browser can no longer read: changed or removed since it was chosen. */
+const UNREADABLE = {
+  arrayBuffer: (): Promise<ArrayBuffer> =>
+    Promise.reject(new DOMException("The file could not be read.", "NotReadableError")),
+};
 
 /** The click "Check this document", on the fixture's record unless `o` says otherwise. */
 function check(
@@ -134,7 +163,7 @@ function check(
     pins?: typeof PINS;
     chain?: ActChainReader;
     nowSeconds?: number;
-    content?: Uint8Array;
+    contentFile?: { arrayBuffer(): Promise<ArrayBuffer> };
   } = {},
 ) {
   const record = theRecord(o.served);
@@ -145,13 +174,18 @@ function check(
     nowSeconds: o.nowSeconds ?? NOW,
     fetchFn: record.fetchFn,
     chain: o.chain ?? NODE,
-    content: o.content,
+    contentFile: o.contentFile,
   });
   return { shown, record };
 }
 
-/** The click "Sign with the Guardian Wallet", the wallet's signature given by `signed`. */
-function signing(text: string, signed: () => Promise<Hex>) {
+/** The click "Sign with the Guardian Wallet", the wallet's signature given by `signed`, on the
+ *  fixture's record and node unless `o` says otherwise. */
+function signing(
+  text: string,
+  signed: () => Promise<Hex>,
+  o: { chain?: ActChainReader; contentFile?: { arrayBuffer(): Promise<ArrayBuffer> } } = {},
+) {
   const record = theRecord();
   const sign = vi.fn<(typedData: WagmiAgentActTypedData) => Promise<Hex>>(signed);
   const switchChain = vi.fn<(chainId: number) => Promise<unknown>>(async () => undefined);
@@ -163,7 +197,8 @@ function signing(text: string, signed: () => Promise<Hex>) {
     walletChainId: CHAIN,
     now: () => NOW,
     fetchFn: record.fetchFn,
-    chain: NODE,
+    chain: o.chain ?? NODE,
+    contentFile: o.contentFile,
     switchChain,
     sign,
     downloadHref: (t) => {
@@ -197,6 +232,7 @@ const open = (
   connected: GUARDIAN,
   busy: null,
   shown,
+  contentField: 0,
   ...over,
 });
 
@@ -295,6 +331,17 @@ describe("the words of ours, word for word", () => {
       contentFile:
         "The file the act is about (optional). It is hashed in this browser and compared with the document. It is not sent anywhere.",
       contentTooLarge: "This file is too large: this page reads files of at most 5 MB.",
+      contentNotRead: "This file could not be read. Choose it again.",
+      signBeforeLeft: "{time} UTC ({left} after this check)",
+      left: {
+        minute: "1 minute",
+        minutes: "{count} minutes",
+        hour: "1 hour",
+        hours: "{count} hours",
+        day: "1 day",
+        days: "{count} days",
+        pair: "{larger} and {smaller}",
+      },
       check: "Check this document",
       sign: "Sign with the Guardian Wallet",
     });
@@ -357,7 +404,7 @@ describe("each state, rendered", () => {
         [F.kind, "buy"],
         [F.amountUsd, "200.01 US dollars"],
         [F.issuedAt, "2026-10-07 18:00:00 UTC"],
-        [F.signBefore, "2026-10-07 19:00:00 UTC"],
+        [F.signBefore, "2026-10-07 19:00:00 UTC (59 minutes after this check)"],
         [F.digest, agentActDigest(WAITING.typedData)],
       ]),
     );
@@ -404,10 +451,25 @@ describe("each state, rendered", () => {
     expect(alone).not.toContain(W.grantWithGuardian);
   });
 
+  test("ready: the time left to sign is counted from the clock of the check", async () => {
+    // The fixture's clock is 18:01:00, 59 minutes before the sign-before time. A second later,
+    // 58 minutes and 59 seconds are left: 58 whole minutes.
+    expect(Number(WAITING.typedData.message.signBefore) - NOW).toBe(59 * 60);
+    const later = await check(WAITING_TEXT, { nowSeconds: NOW + 1 }).shown;
+    if (later.kind !== "ready") throw new Error(later.kind);
+    expect(later.act.checkedAt).toBe(NOW + 1);
+    expect(rows(render(open(later)))).toContainEqual([
+      W.fields.signBefore,
+      "2026-10-07 19:00:00 UTC (58 minutes after this check)",
+    ]);
+    // The document's other time is shown alone.
+    expect(rows(render(open(later)))).toContainEqual([W.fields.issuedAt, "2026-10-07 18:00:00 UTC"]);
+  });
+
   test("ready with the content given: hashed and compared, so the check no longer says it was not given", async () => {
     expect(keccak256(CONTENT)).toBe(WAITING.typedData.message.contentHash);
     const without = await check(WAITING_TEXT).shown;
-    const withIt = await check(WAITING_TEXT, { content: CONTENT }).shown;
+    const withIt = await check(WAITING_TEXT, { contentFile: contentFileOf(CONTENT) }).shown;
     if (without.kind !== "ready" || withIt.kind !== "ready") throw new Error("not ready");
     const notGiven = "The content was not given, so its hash was not compared.";
     expect(without.act.notTold).toContain(notGiven);
@@ -427,6 +489,36 @@ describe("each state, rendered", () => {
     expectNothingOfTheRecord(html);
   });
 
+  test("a content file the browser cannot read at the check: its sentence, and nothing of the record is read", async () => {
+    const { shown, record } = check(WAITING_TEXT, { contentFile: UNREADABLE });
+    const at = await shown;
+    expect(at).toEqual({ kind: "content_not_read" });
+    expect(record.urls).toEqual([]);
+    const html = render(open(at));
+    expect(paragraphs(html)).toEqual([W.intro, W.contentNotRead]);
+    expectNothingOfTheRecord(html);
+  });
+
+  test("a content file the browser cannot read at the sign click: its sentence, nothing of the record is read, and the wallet is neither moved nor asked", async () => {
+    const s = signing(WAITING_TEXT, async () => GUARDIAN_SIGNATURE, { contentFile: UNREADABLE });
+    expect(await s.shown).toEqual({ kind: "content_not_read" });
+    expect(s.record.urls).toEqual([]);
+    expect(s.switchChain).not.toHaveBeenCalled();
+    expect(s.sign).not.toHaveBeenCalled();
+    expect(s.downloads).toEqual([]);
+  });
+
+  test("the content field: a new turn is a new field, so a file let go can be chosen again", () => {
+    const keyOf = (contentField: number) => {
+      const tree = SignActPanel({ page: open({ kind: "content_not_read" }, { contentField }), on: NO_CLICKS });
+      const field = fileFields(tree).find((el) => el.props.accept === undefined);
+      if (field === undefined) throw new Error("no content field");
+      return (field as unknown as { key: string | null }).key;
+    };
+    expect(keyOf(0)).toBe("0");
+    expect(keyOf(1)).toBe("1");
+  });
+
   test("the content field: a file the page does not keep is not left named in it", () => {
     for (const kept of [true, false]) {
       const tree = SignActPanel({ page: open({ kind: "none" }), on: { ...NO_CLICKS, contentFile: () => kept } });
@@ -436,6 +528,31 @@ describe("each state, rendered", () => {
       field.props.onChange({ target });
       expect(target.value, `kept ${String(kept)}`).toBe(kept ? "C:\\fakepath\\content.bin" : "");
     }
+  });
+
+  test("Schedule A is the one of the grant as it stands, read as the check reads it: the first grant, its digest the document's exactly", async () => {
+    const scheduleA: string = fixture.answer.charter.grants[0].scheduleA;
+    // Another entry after the first, with the same digest: its Schedule A is never shown.
+    const second = answerCopy();
+    const elsewhere = { ...second.charter.grants[0], scheduleA: "Another grant's Schedule A." };
+    delete second.charter.grants[0].scheduleA;
+    second.charter.grants.push(elsewhere);
+    // The first grant's digest served in capitals: the check still reads the grant, and the page
+    // shows no Schedule A, since the digest is not the document's exactly.
+    const capitals = answerCopy();
+    const digest: string = capitals.charter.grants[0].digest;
+    capitals.charter.grants[0].digest = `0x${digest.slice(2).toUpperCase()}`;
+    expect(capitals.charter.grants[0].digest).not.toBe(digest);
+
+    const asServed = await check(WAITING_TEXT).shown;
+    const notFirst = await check(WAITING_TEXT, { served: { [LOOKUP]: json(second) } }).shown;
+    const notExactly = await check(WAITING_TEXT, { served: { [LOOKUP]: json(capitals) } }).shown;
+    if (asServed.kind !== "ready" || notFirst.kind !== "ready" || notExactly.kind !== "ready")
+      throw new Error("not ready");
+    expect(asServed.act.scheduleA).toBe(scheduleA);
+    expect(notFirst.act.scheduleA).toBeNull();
+    expect(notExactly.act.scheduleA).toBeNull();
+    expect(render(open(notFirst))).not.toContain("Another grant&#x27;s Schedule A.");
   });
 
   test("refused: each reason's sentence, in the check's order, and no sign button", async () => {
@@ -605,6 +722,23 @@ describe("each state, rendered", () => {
     expect(html.toLowerCase()).not.toContain(theirs.slice(2, 40).toLowerCase());
   });
 
+  test("the node read before the gate, then not after the wallet signed: not read, no download, and the signature appears nowhere", async () => {
+    const node = nodeAnswering(1);
+    const s = signing(pasted(signedByAccount()), async () => GUARDIAN_SIGNATURE, { chain: node });
+    const shown = await s.shown;
+    expect(shown).toEqual({ kind: "not_read" });
+    // The wallet signed, then the check of the completed document could not ask the node.
+    expect(s.sign).toHaveBeenCalledTimes(1);
+    expect(node.calls).toBe(2);
+    expect(s.downloads).toEqual([]);
+    const signature = GUARDIAN_SIGNATURE.slice(2).toLowerCase();
+    expect(JSON.stringify(shown).toLowerCase()).not.toContain(signature);
+    const html = render(open(shown));
+    expect(paragraphs(html)).toEqual([W.intro, W.notRead]);
+    expect(html.toLowerCase()).not.toContain(signature);
+    expect(html.toLowerCase()).not.toContain(signature.slice(0, 40));
+  });
+
   test("not a plain signature of a key: its sentence, and the signature appears nowhere", async () => {
     const long: Hex = `${GUARDIAN_SIGNATURE}00`;
     const s = signing(WAITING_TEXT, async () => long);
@@ -674,24 +808,76 @@ describe("the clicks", () => {
   });
 });
 
+// ── The time left to sign ──────────────────────────────────────────────────────────────────────
+
+describe("the time left to sign", () => {
+  const MINUTE = 60;
+  const HOUR = 60 * MINUTE;
+  const DAY = 24 * HOUR;
+
+  test("whole minutes under an hour", () => {
+    expect(timeLeft(MINUTE)).toBe("1 minute");
+    expect(timeLeft(58 * MINUTE)).toBe("58 minutes");
+    expect(timeLeft(59 * MINUTE)).toBe("59 minutes");
+    expect(timeLeft(HOUR - 1)).toBe("59 minutes");
+    expect(timeLeft(2 * MINUTE - 1)).toBe("1 minute");
+  });
+
+  test("hours and minutes from an hour to under two days", () => {
+    expect(timeLeft(HOUR)).toBe("1 hour");
+    expect(timeLeft(HOUR + MINUTE)).toBe("1 hour and 1 minute");
+    expect(timeLeft(5 * HOUR + 12 * MINUTE)).toBe("5 hours and 12 minutes");
+    expect(timeLeft(2 * HOUR)).toBe("2 hours");
+    expect(timeLeft(47 * HOUR + 59 * MINUTE)).toBe("47 hours and 59 minutes");
+    expect(timeLeft(2 * DAY - 1)).toBe("47 hours and 59 minutes");
+  });
+
+  test("days and hours from two days on", () => {
+    expect(timeLeft(2 * DAY)).toBe("2 days");
+    expect(timeLeft(2 * DAY + HOUR)).toBe("2 days and 1 hour");
+    expect(timeLeft(3 * DAY + 4 * HOUR)).toBe("3 days and 4 hours");
+    expect(timeLeft(3 * DAY + 4 * HOUR + 59 * MINUTE)).toBe("3 days and 4 hours");
+  });
+
+  test("the words are the copy's", () => {
+    expect(timeLeft(3 * DAY + 4 * HOUR)).toBe(
+      fillCopy(W.left.pair, {
+        larger: fillCopy(W.left.days, { count: "3" }),
+        smaller: fillCopy(W.left.hours, { count: "4" }),
+      }),
+    );
+  });
+});
+
 // ── What is shown, for the wallet connected now ────────────────────────────────────────────────
 
 describe("the wallet connected now", () => {
-  test("a check is shown only to the wallet it was made for, in any letter case; the signed document stays", async () => {
+  test("a check is shown only to the wallet it was made for, in any letter case, and for the text it checked; the signed document stays", async () => {
     const ready = await check(WAITING_TEXT).shown;
     const signed = await signing(WAITING_TEXT, async () => GUARDIAN_SIGNATURE).shown;
     const other = stranger().address;
-    const last = { by: GUARDIAN, shown: ready };
-    expect(shownNow(last, GUARDIAN)).toBe(ready);
-    expect(shownNow(last, GUARDIAN.toLowerCase() as Address)).toBe(ready);
-    expect(shownNow(last, other)).toEqual({ kind: "none" });
-    expect(shownNow(last, null)).toEqual({ kind: "none" });
+    const last = { by: GUARDIAN, text: WAITING_TEXT, shown: ready };
+    expect(shownNow(last, GUARDIAN, WAITING_TEXT)).toBe(ready);
+    expect(shownNow(last, GUARDIAN.toLowerCase() as Address, WAITING_TEXT)).toBe(ready);
+    expect(shownNow(last, other, WAITING_TEXT)).toEqual({ kind: "none" });
+    expect(shownNow(last, null, WAITING_TEXT)).toEqual({ kind: "none" });
     // The stop for no wallet goes once a wallet is connected.
-    expect(shownNow({ by: null, shown: { kind: "connect", guardianWallet: GUARDIAN } }, GUARDIAN)).toEqual({
-      kind: "none",
-    });
+    expect(
+      shownNow(
+        { by: null, text: WAITING_TEXT, shown: { kind: "connect", guardianWallet: GUARDIAN } },
+        GUARDIAN,
+        WAITING_TEXT,
+      ),
+    ).toEqual({ kind: "none" });
+    // Another text in the box than the one checked (a file read that ended after the check
+    // began): nothing of that check is shown.
+    expect(shownNow(last, GUARDIAN, pasted(fixture.acts.signedByBoth))).toEqual({ kind: "none" });
+    expect(shownNow(last, GUARDIAN, `${WAITING_TEXT}\n`)).toEqual({ kind: "none" });
     for (const connected of [GUARDIAN, other, null])
-      expect(shownNow({ by: GUARDIAN, shown: signed }, connected)).toBe(signed);
+      for (const text of [WAITING_TEXT, ""])
+        expect(shownNow({ by: GUARDIAN, text: WAITING_TEXT, shown: signed }, connected, text)).toBe(
+          signed,
+        );
   });
 });
 
@@ -716,22 +902,25 @@ describe("the page's files", () => {
         expect(source(file), `${file}: ${word}`).not.toContain(word);
   });
 
-  test("the wallet signs through wagmi's core action with the site's config: no mutation keeps the signature", () => {
+  test("the wallet signs through wagmi's core action with the site's config, for the Guardian Wallet the document names: no mutation keeps the signature", () => {
     // The runner has no browser, so the page's clicks never run here: what is pinned is the
     // structure that leaves no mutation to hold a signature (no mutation hook signs, the core
-    // action does, with the config of the site's provider).
+    // action does, with the config of the site's provider), and the account the request is for,
+    // which wagmi holds to the wallet's accounts before the wallet opens.
     const page = source("SignActPage.tsx");
     expect(page).not.toContain("useSignTypedData");
     expect(page).not.toContain("useMutation");
     expect(page).toMatch(/import \{[^}]*\bsignTypedData\b[^}]*\} from "wagmi\/actions";/);
     expect(page).toMatch(/import \{[^}]*\buseConfig\b[^}]*\} from "wagmi";/);
     expect(page).toContain("const config = useConfig();");
-    expect(page).toContain("sign: (typedData) => signTypedData(config, typedData),");
+    expect(page).toMatch(
+      /\bsign: \(typedData\) =>\s*signTypedData\(config, \{\s*\.\.\.typedData,\s*account: typedData\.message\.guardianWallet,?\s*\}\)/,
+    );
     expect(page.match(/\bsignTypedData\(/g)).toHaveLength(1);
   });
 
   test("the page reads on a click only: no effect in either file", () => {
-    for (const file of FILES) expect(source(file), file).not.toContain("useEffect");
+    for (const file of FILES) expect(source(file), file).not.toMatch(/use(Layout|Insertion)?Effect\b/);
   });
 
   test("import the check only from the generated file", () => {

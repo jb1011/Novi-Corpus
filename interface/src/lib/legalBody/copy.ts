@@ -1585,6 +1585,22 @@ export const LEGAL_BODY_COPY = {
       "The file the act is about (optional). It is hashed in this browser and compared with the document. It is not sent anywhere.",
     /** A content file over 5 MB: refused, and no file kept. */
     contentTooLarge: "This file is too large: this page reads files of at most 5 MB.",
+    /** A content file chosen that the browser cannot read at the click (changed or removed
+     *  since): nothing of the record is read, and the page lets the file go. */
+    contentNotRead: "This file could not be read. Choose it again.",
+    /** The "Sign before" line: the time in UTC, and the time left at the clock of the check. */
+    signBeforeLeft: "{time} UTC ({left} after this check)",
+    /** The time left: whole minutes under an hour, hours and minutes under two days, days and
+     *  hours beyond. A part that reads zero is left out. */
+    left: {
+      minute: "1 minute",
+      minutes: "{count} minutes",
+      hour: "1 hour",
+      hours: "{count} hours",
+      day: "1 day",
+      days: "{count} days",
+      pair: "{larger} and {smaller}",
+    },
     documentLabel: "The document your agent signed",
     documentFile: "Or choose its file",
     walletConnected: "Wallet connected",

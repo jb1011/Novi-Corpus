@@ -46,7 +46,7 @@ import {
  * The page holds the text, the optional content file and the last outcome in memory only, and
  * writes them nowhere: a reload empties it. The wallet signs through wagmi's core action, not a
  * mutation hook, so no query cache keeps a signature either. Every read of the record and every
- * wallet request follows a click ("Connect a wallet", "Check this document", "Sign with the
+ * wallet prompt follows a click ("Connect a wallet", "Check this document", "Sign with the
  * Guardian Wallet"); no effect reads or asks anything.
  */
 
@@ -71,21 +71,39 @@ export const MAX_CONTENT_FILE_BYTES = 5 * 1024 * 1024;
 
 const NOTHING: SignActShown = { kind: "none" };
 const NOT_READ: SignActShown = { kind: "not_read" };
+const CONTENT_NOT_READ: SignActShown = { kind: "content_not_read" };
+
+/** A content file as the page holds it: the click reads its bytes from it. */
+type ContentFile = { arrayBuffer(): Promise<ArrayBuffer> };
+
+/** The content file's bytes, read at the click: undefined for no file chosen, null for a file the
+ *  browser cannot read now (changed or removed since it was chosen). */
+async function bytesOf(file: ContentFile | null | undefined): Promise<Uint8Array | null | undefined> {
+  if (file === null || file === undefined) return undefined;
+  try {
+    return new Uint8Array(await file.arrayBuffer());
+  } catch {
+    return null;
+  }
+}
 
 // ── From the rules' answers to what the page shows ───────────────────────────────────────────
 
-/** What the page shows, and the wallet connected at the click that made it. */
-export type LastShown = { by: Address | null; shown: SignActShown };
+/** What the page shows, and the wallet connected and the text in the box at the click that made
+ *  it. */
+export type LastShown = { by: Address | null; text: string; shown: SignActShown };
 
 /**
- * What the page shows for the wallet connected now: a click's outcome only while the wallet of
- * that click is still the one connected, in any letter case, so a check of the record is never
- * left on screen for another wallet. The signed document stays: it is the Guardian's own.
+ * What the page shows for the wallet connected and the text in the box now: a click's outcome only
+ * while the wallet of that click is still the one connected, in any letter case, so a check of the
+ * record is never left on screen for another wallet, and while the box holds the text that click
+ * read, so a check is never shown beside another document. The signed document stays: it is the
+ * Guardian's own.
  */
-export function shownNow(last: LastShown, connected: Address | null): SignActShown {
+export function shownNow(last: LastShown, connected: Address | null, text: string): SignActShown {
   if (last.shown.kind === "signed") return last.shown;
   const same = last.by === null ? connected === null : sameAddress(last.by, connected);
-  return same ? last.shown : NOTHING;
+  return same && last.text === text ? last.shown : NOTHING;
 }
 
 /** A content file chosen: kept when it is at most 5 MB, or none for none chosen; a larger one is
@@ -128,12 +146,13 @@ function shownAfter(
   after: AfterReading,
   wire: AgentActWire,
   read: Extract<RecordRead, { kind: "read" }>,
+  checkedAt: number,
 ): SignActShown {
   switch (after.kind) {
     case "ready":
-      return { kind: "ready", act: onScreen(wire, after.result, read) };
+      return { kind: "ready", act: onScreen(wire, after.result, read, checkedAt) };
     case "signed_by_both":
-      return { kind: "signed_by_both", act: onScreen(wire, after.result, read) };
+      return { kind: "signed_by_both", act: onScreen(wire, after.result, read, checkedAt) };
     case "refused":
       return { kind: "refused", sentences: after.reasons.map((r) => r.sentence) };
   }
@@ -143,6 +162,7 @@ function onScreen(
   wire: AgentActWire,
   result: ActCheckResult,
   read: Extract<RecordRead, { kind: "read" }>,
+  checkedAt: number,
 ): ActOnScreen {
   const message = wire.typedData.message;
   return {
@@ -152,25 +172,19 @@ function onScreen(
     scheduleA: scheduleAOf(read.answer, message.grantDigest),
     notTold: result.notTold,
     testRecord: read.testRecord,
+    checkedAt,
   };
 }
 
-/** The Schedule A the record serves for the grant whose digest the document recites, as served;
- *  null when the record serves none. */
+/** The Schedule A the record serves for the grant as it stands, the first of the block's grants
+ *  as the check reads it, as served, when its digest is the one the document recites, exactly;
+ *  null otherwise. */
 function scheduleAOf(answer: unknown, grantDigest: string): string | null {
   const grants = field(field(answer, "charter"), "grants");
   if (!Array.isArray(grants)) return null;
-  for (const grant of grants) {
-    const digest = field(grant, "digest");
-    const scheduleA = field(grant, "scheduleA");
-    if (
-      typeof digest === "string" &&
-      digest.toLowerCase() === grantDigest.toLowerCase() &&
-      typeof scheduleA === "string"
-    )
-      return scheduleA;
-  }
-  return null;
+  const grant: unknown = grants[0];
+  const scheduleA = field(grant, "scheduleA");
+  return field(grant, "digest") === grantDigest && typeof scheduleA === "string" ? scheduleA : null;
 }
 
 function field(v: unknown, key: string): unknown {
@@ -185,11 +199,13 @@ function downloadName(digest: Hex | null): string {
 }
 
 /**
- * The click "Check this document": the text read as JSON; the document alone and the page's own
- * rules, before anything is read (`beforeReading`); then the record, read from the pinned base
- * (`readRecordForAct`); then the reference check and the gate (`afterReading`), at the click's
- * clock. A chain node that cannot be read makes the check throw, by design: that, and any read
- * that failed, is "the record could not be read just now", with nothing to sign.
+ * The click "Check this document": the content file chosen, read first, and a file the browser
+ * cannot read stops here, before anything of the record is read; the text read as JSON; the
+ * document alone and the page's own rules, before anything is read (`beforeReading`); then the
+ * record, read from the pinned base (`readRecordForAct`); then the reference check and the gate
+ * (`afterReading`), at the click's clock. A chain node that cannot be read makes the check throw,
+ * by design: that, and any read that failed, is "the record could not be read just now", with
+ * nothing to sign.
  */
 export async function checkDocument(p: {
   text: string;
@@ -198,8 +214,10 @@ export async function checkDocument(p: {
   nowSeconds: number;
   fetchFn: typeof fetch;
   chain: ActChainReader;
-  content?: Uint8Array;
+  contentFile?: ContentFile | null;
 }): Promise<SignActShown> {
+  const content = await bytesOf(p.contentFile);
+  if (content === null) return CONTENT_NOT_READ;
   const parsed = actFromText(p.text);
   if (!parsed.ok) return { kind: "text", problem: parsed.problem };
   try {
@@ -214,19 +232,21 @@ export async function checkDocument(p: {
     const after = await afterReading(parsed.act, read, {
       nowSeconds: p.nowSeconds,
       chain: p.chain,
-      content: p.content,
+      content,
     });
-    return shownAfter(after, before.wire, read);
+    return shownAfter(after, before.wire, read, p.nowSeconds);
   } catch {
     return NOT_READ;
   }
 }
 
 /**
- * The click "Sign with the Guardian Wallet" (`signBesideAgent`): every rule and the record again,
- * then the wallet, then the check of the completed document. Only a document that passes is
- * shown, with a link to it made in this browser (`downloadHref`); a signature that does not pass
- * is dropped, and a node that cannot be read drops it too.
+ * The click "Sign with the Guardian Wallet" (`signBesideAgent`): the content file chosen, read
+ * first, and a file the browser cannot read stops here, before anything of the record is read and
+ * before the wallet is asked; then every rule and the record again, then the wallet, then the
+ * check of the completed document. Only a document that passes is shown, with a link to it made
+ * in this browser (`downloadHref`); a signature that does not pass is dropped, and a node that
+ * cannot be read drops it too.
  */
 export async function signDocument(p: {
   text: string;
@@ -236,11 +256,13 @@ export async function signDocument(p: {
   now: () => number;
   fetchFn: typeof fetch;
   chain: ActChainReader;
-  content?: Uint8Array;
+  contentFile?: ContentFile | null;
   switchChain: (chainId: number) => Promise<unknown>;
   sign: (typedData: WagmiAgentActTypedData) => Promise<Hex>;
   downloadHref: (text: string) => string;
 }): Promise<SignActShown> {
+  const content = await bytesOf(p.contentFile);
+  if (content === null) return CONTENT_NOT_READ;
   const parsed = actFromText(p.text);
   if (!parsed.ok) return { kind: "text", problem: parsed.problem };
   let outcome: SignActOutcome;
@@ -253,7 +275,7 @@ export async function signDocument(p: {
       now: p.now,
       fetchFn: p.fetchFn,
       chain: p.chain,
-      content: p.content,
+      content,
       switchChain: p.switchChain,
       sign: p.sign,
     });
@@ -331,17 +353,6 @@ function SignActFrame() {
   );
 }
 
-/** The content file's bytes, for the check to hash; none when no file is chosen or it cannot be
- *  read (the check then says the content was not given). */
-async function bytesOf(file: File | null): Promise<Uint8Array | undefined> {
-  if (file === null) return undefined;
-  try {
-    return new Uint8Array(await file.arrayBuffer());
-  } catch {
-    return undefined;
-  }
-}
-
 function SignAct() {
   const { address, chainId: walletChainId } = useConnection();
   const connectors = useConnectors();
@@ -353,16 +364,23 @@ function SignAct() {
 
   const [text, setText] = useState("");
   const [content, setContent] = useState<File | null>(null);
-  const [last, setLast] = useState<LastShown>({ by: null, shown: NOTHING });
+  const [contentField, setContentField] = useState(0);
+  const [last, setLast] = useState<LastShown>({ by: null, text: "", shown: NOTHING });
   const [busy, setBusy] = useState<SignActBusy | null>(null);
 
-  /** The outcome shown from now on; the link to a signed document shown before is let go. */
+  /** The outcome shown from now on; the link to a signed document shown before is let go. A
+   *  content file the click could not read is let go too, and its field emptied, so it can be
+   *  chosen again. */
   function show(next: LastShown) {
     setLast((before) => {
       if (before.shown.kind === "signed" && before.shown !== next.shown)
         URL.revokeObjectURL(before.shown.download.href);
       return next;
     });
+    if (next.shown.kind === "content_not_read") {
+      setContent(null);
+      setContentField((n) => n + 1);
+    }
   }
 
   if (PINS === null) return <SignActPanel page={{ kind: "not_set_up" }} on={NO_CLICKS} />;
@@ -371,19 +389,19 @@ function SignAct() {
   const on: SignActClicks = {
     text: (next) => {
       setText(next);
-      show({ by: connected, shown: NOTHING });
+      show({ by: connected, text: next, shown: NOTHING });
     },
     documentFile: (file) => {
       if (file === null) return;
       if (file.size > MAX_DOCUMENT_FILE_BYTES) {
         setText("");
-        show({ by: connected, shown: { kind: "text", problem: "too_large" } });
+        show({ by: connected, text: "", shown: { kind: "text", problem: "too_large" } });
         return;
       }
       file.text().then(
         (read) => {
           setText(read);
-          show({ by: connected, shown: NOTHING });
+          show({ by: connected, text: read, shown: NOTHING });
         },
         () => {},
       );
@@ -391,7 +409,7 @@ function SignAct() {
     contentFile: (file) => {
       const chosen = contentChosen(file);
       setContent(chosen.content);
-      show({ by: connected, shown: chosen.shown });
+      show({ by: connected, text, shown: chosen.shown });
       return chosen.content === file;
     },
     connect: () => {
@@ -407,20 +425,20 @@ function SignAct() {
     check: () => {
       if (busy !== null) return;
       const by = connected;
+      const checked = text;
       setBusy("check");
       void (async () => {
         try {
-          const bytes = await bytesOf(content);
           const shown = await checkDocument({
-            text,
+            text: checked,
             connected: by,
             pins,
             nowSeconds: nowSeconds(),
             fetchFn: browserFetch,
             chain: NODE,
-            content: bytes,
+            contentFile: content,
           });
-          show({ by, shown });
+          show({ by, text: checked, shown });
         } finally {
           setBusy(null);
         }
@@ -429,25 +447,28 @@ function SignAct() {
     sign: () => {
       if (busy !== null) return;
       const by = connected;
+      const signing = text;
       setBusy("sign");
       void (async () => {
         try {
-          const bytes = await bytesOf(content);
           const shown = await signDocument({
-            text,
+            text: signing,
             pins,
             connected: by,
             walletChainId,
             now: nowSeconds,
             fetchFn: browserFetch,
             chain: NODE,
-            content: bytes,
+            contentFile: content,
             switchChain: (chainId) => switchChain.mutateAsync({ chainId }),
-            sign: (typedData) => signTypedData(config, typedData),
+            // For the Guardian Wallet the document names: wagmi refuses an account the wallet
+            // does not hold before the wallet opens.
+            sign: (typedData) =>
+              signTypedData(config, { ...typedData, account: typedData.message.guardianWallet }),
             downloadHref: (signed) =>
               URL.createObjectURL(new Blob([signed], { type: "application/json" })),
           });
-          show({ by, shown });
+          show({ by, text: signing, shown });
         } finally {
           setBusy(null);
         }
@@ -460,7 +481,14 @@ function SignAct() {
 
   return (
     <SignActPanel
-      page={{ kind: "open", text, connected, busy, shown: shownNow(last, connected) }}
+      page={{
+        kind: "open",
+        text,
+        connected,
+        busy,
+        shown: shownNow(last, connected, text),
+        contentField,
+      }}
       on={on}
     />
   );

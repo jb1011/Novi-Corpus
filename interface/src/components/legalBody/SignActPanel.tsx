@@ -14,6 +14,9 @@ export type ActOnScreen = {
   scheduleA: string | null;
   notTold: string[];
   testRecord: boolean;
+  /** The clock of the check that let it through, in unix seconds: the time left is counted from
+   *  it, with no timer. */
+  checkedAt: number;
 };
 
 /**
@@ -22,6 +25,8 @@ export type ActOnScreen = {
  * - `text`, `not_in_form`, `no_guardian_named`, `other_chain`, `connect`, `other_wallet`: a stop
  *   before anything was read;
  * - `content_too_large`: the content file chosen is over 5 MB, and the page keeps none;
+ * - `content_not_read`: the content file chosen could not be read at the click, so nothing of the
+ *   record was read, and the page let the file go;
  * - `not_read`, `statement_not_checked`: the record could not be read, or its statement was not
  *   signed by the pinned attestor;
  * - `ready`: the Guardian Wallet's signature is the one thing missing, so the wallet may open;
@@ -35,6 +40,7 @@ export type SignActShown =
   | { kind: "none" }
   | { kind: "text"; problem: "not_json" | "too_large" }
   | { kind: "content_too_large" }
+  | { kind: "content_not_read" }
   | { kind: "not_in_form"; sentence: string }
   | { kind: "no_guardian_named" }
   | { kind: "other_chain"; documentChainId: number; websiteChainId: number }
@@ -68,6 +74,9 @@ export type SignActPageState =
       connected: Address | null;
       busy: SignActBusy | null;
       shown: SignActShown;
+      /** The content field's turn: a new number is a new, empty field, once the page let the
+       *  file go, so the same file can be chosen again. */
+      contentField: number;
     };
 
 /** What a control hands the page. */
@@ -153,6 +162,7 @@ function openPage(page: Extract<SignActPageState, { kind: "open" }>, on: SignAct
       <label className="flex flex-col gap-1.5">
         <span className={LABEL}>{W.contentFile}</span>
         <input
+          key={page.contentField}
           type="file"
           disabled={held}
           onChange={(e) => {
@@ -200,6 +210,8 @@ function shownPart(shown: SignActShown, busy: SignActBusy | null, on: SignActCli
       return line(shown.problem === "not_json" ? W.notJson : W.tooLarge);
     case "content_too_large":
       return line(W.contentTooLarge);
+    case "content_not_read":
+      return line(W.contentNotRead);
     case "not_in_form":
       return line(shown.sentence);
     case "no_guardian_named":
@@ -286,7 +298,7 @@ function actPart(act: ActOnScreen) {
     [F.contentHash, m.contentHash],
     [F.guardianWallet, m.guardianWallet],
     [F.issuedAt, utcSecond(m.issuedAt)],
-    [F.signBefore, utcSecond(m.signBefore)],
+    [F.signBefore, signBeforeLine(m.signBefore, act.checkedAt)],
   ];
   if (act.digest !== null) fields.push([F.digest, act.digest]);
   const grantLine =
@@ -365,7 +377,57 @@ function signedPart(shown: Extract<SignActShown, { kind: "signed" }>, on: SignAc
 /** A time of the document (unix seconds, as the form writes it) in UTC, to the second; as the
  *  seconds themselves when no calendar holds it. */
 function utcSecond(seconds: string): string {
+  const time = utcCalendar(seconds);
+  return time === null ? seconds : `${time} UTC`;
+}
+
+/** The sign-before time in UTC, and the time left at the clock of the check; as the seconds
+ *  themselves when no calendar holds it. */
+function signBeforeLine(signBefore: string, checkedAt: number): string {
+  const time = utcCalendar(signBefore);
+  if (time === null) return signBefore;
+  return fillCopy(W.signBeforeLeft, { time, left: timeLeft(Number(signBefore) - checkedAt) });
+}
+
+/** A time (unix seconds) as its UTC date and time to the second, or null when no calendar holds
+ *  it. */
+function utcCalendar(seconds: string): string | null {
   const at = new Date(Number(seconds) * 1000);
-  if (Number.isNaN(at.getTime())) return seconds;
-  return `${at.toISOString().slice(0, 19).replace("T", " ")} UTC`;
+  if (Number.isNaN(at.getTime())) return null;
+  return at.toISOString().slice(0, 19).replace("T", " ");
+}
+
+const MINUTE = 60;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+/**
+ * The time left, `seconds` of it, in words: whole minutes under an hour ("58 minutes"), hours and
+ * minutes under two days ("5 hours and 12 minutes"), days and hours from two days on ("3 days and
+ * 4 hours"). Each part is rounded down, so it never says more time is left than there is, and a
+ * second part that reads zero is left out ("1 hour", "2 days"). The check refuses a time already
+ * passed, so no time the page shows has none left.
+ */
+export function timeLeft(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds));
+  if (s < HOUR) return counted(Math.floor(s / MINUTE), "minute");
+  if (s < 2 * DAY)
+    return inTwoParts(counted(Math.floor(s / HOUR), "hour"), Math.floor((s % HOUR) / MINUTE), "minute");
+  return inTwoParts(counted(Math.floor(s / DAY), "day"), Math.floor((s % DAY) / HOUR), "hour");
+}
+
+type TimeUnit = "minute" | "hour" | "day";
+
+/** `n` of a unit, in the copy's words: one, or many. */
+function counted(n: number, unit: TimeUnit): string {
+  const L = W.left;
+  const [one, many] =
+    unit === "minute" ? [L.minute, L.minutes] : unit === "hour" ? [L.hour, L.hours] : [L.day, L.days];
+  return n === 1 ? one : fillCopy(many, { count: String(n) });
+}
+
+/** The larger part, then the smaller one when it is not zero. */
+function inTwoParts(larger: string, smaller: number, unit: TimeUnit): string {
+  if (smaller === 0) return larger;
+  return fillCopy(W.left.pair, { larger, smaller: counted(smaller, unit) });
 }
