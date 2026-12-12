@@ -144,6 +144,7 @@ describe("the render", () => {
   test("production: the party's fields and the marketing box sit in the same fieldset", () => {
     const { inside } = fieldset(markup("production"));
     expect(inside).toContain('id="formed-company');
+    expect(inside).toContain('id="party-email"');
     expect(text(inside)).toContain(C.marketing);
   });
 
