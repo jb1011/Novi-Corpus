@@ -476,18 +476,20 @@ read is an ordinary public request, counted against the lookups' rate limits lik
 signs, with the Guardian Wallet, an act the agent already signed. Everything runs in the browser, on a click: the page
 reads what the script reads, with plain public GETs built from the base the website pins (never the act's own
 `record`), checks the statements against the attestor it pins, runs the reference check (the website's copy,
-`interface/src/lib/legalBody/actCheck/reference.gen.js`, made by `npm run gen:act-check`), and opens the wallet only
-when the check's one finding is `guardian_signature_missing`. An Agent Key that holds code is asked through the
-website's own node (`NEXT_PUBLIC_ARC_RPC_URL`, Arc testnet's public node by default). The server sees only those
-public reads, as it sees a counterparty's (the lookups' own lines and rate limits), and writes no line for an act: the
-page sends it no act and stores nothing. The page has two settings of its own, read when the website is built (a
-change takes a new build):
+`interface/src/lib/legalBody/actCheck/reference.gen.js`, made by `npm run gen:act-check` from `back/backend`), and
+opens the wallet only when the check's one finding is `guardian_signature_missing`. When the Agent Key's signature is
+not a plain signature of its key (an Agent Key that holds code, or a signature that does not recover to it), the page
+asks the website's own node (`NEXT_PUBLIC_ARC_RPC_URL`, Arc testnet's public node by default), which sees the
+document's digest and that signature, not the document. The server sees only those public reads, as it sees a
+counterparty's (the lookups' own lines and rate limits), and writes no line for an act: the page sends it no act and
+stores nothing. The page has two settings it needs, read when the website is built (a change takes a new build):
 
 - `NEXT_PUBLIC_PUBLIC_API_ORIGIN`: the API's own absolute address, https (plain http only on this machine:
   `localhost`, `127.0.0.1` or `[::1]`), with no user, query or fragment. It must equal the base of `actForm.record`
   in the lookup's `charter` block, that is the API's `PUBLIC_API_URL`, else `METADATA_BASE_URL`: with another base
   every act fails `record_mismatch`. Unset, it follows `NEXT_PUBLIC_API_URL`, whose default `/backend` is not an
-  absolute address.
+  absolute address. Setting it also moves the website's two existing public reads from the `/backend` proxy to the
+  API's own origin.
 - `NEXT_PUBLIC_RECORD_ATTESTOR`: the address that signs the record's statements, the address `attestation_key_loaded`
   logs at boot, in lower case or EIP-55. With another address, a check stops at "The record's statement is not signed
   by the address this website pins, or is not valid now. Nothing is signed."

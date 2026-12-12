@@ -339,7 +339,9 @@ export async function checkAgentAct(input: ActCheckInput): Promise<ActCheckResul
 /**
  * The check (`checkAgentAct`) and every reason it found, in the order of `ACT_CHECK_REASONS`: for
  * checks 1 to 7, the one that refused. `result.reason` is the first of `found` that fails, else the
- * first of `found`.
+ * first of `found`. Throws for a clock (`nowSeconds`) that is not a finite number, the caller's
+ * mistake, and passes on what the reader (`chain`) throws: a node that could not be read is not
+ * an answer about the act, so no result is given then.
  */
 export async function checkAgentActWithReasons(
   input: ActCheckInput,

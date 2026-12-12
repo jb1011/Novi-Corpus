@@ -28,12 +28,13 @@ instance, which may be down. To run against your own, start the brain locally (s
 Other env vars (all optional, sensible testnet defaults in `src/lib/chain.ts` and
 `src/lib/api/config.ts`): `NEXT_PUBLIC_CHAIN_ID`, `NEXT_PUBLIC_ARC_RPC_URL`,
 `NEXT_PUBLIC_ARC_EXPLORER`, `NEXT_PUBLIC_SIWE_DOMAIN`, `NEXT_PUBLIC_MANAGER_ADDRESS`,
-`NEXT_PUBLIC_PUBLIC_API_ORIGIN` (the API's own origin for the two public legal-body reads;
-unset, they follow `NEXT_PUBLIC_API_URL` (the proxy by default)),
-`NEXT_PUBLIC_RECORD_ATTESTOR` (the address that signs the record's statements; without it, and
-without an absolute `NEXT_PUBLIC_PUBLIC_API_ORIGIN`, the page where the Guardian signs an act,
-`/legal-body/sign-act`, checks and signs nothing: see the
-[legal-body runbook](../back/docs/runbooks/legal-body-check.md)).
+`NEXT_PUBLIC_PUBLIC_API_ORIGIN` (the API's own origin for the two public legal-body reads and
+for the page where the Guardian signs an act, which reads the record through it; unset, they
+follow `NEXT_PUBLIC_API_URL` (the proxy by default)),
+`NEXT_PUBLIC_RECORD_ATTESTOR` (the address that signs the record's statements; without it, or
+without a well-formed absolute API origin (see the
+[legal-body runbook](../back/docs/runbooks/legal-body-check.md)), the page where the Guardian
+signs an act, `/legal-body/sign-act`, checks and signs nothing).
 
 ## Layout
 
