@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { StepNav } from "@/components/onboarding/OnboardingFlow";
 import {
   emptyParty,
@@ -36,6 +36,12 @@ import {
   type CompanyIntakeForm,
 } from "@/lib/formation/companyIntake";
 import { LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
+import {
+  formedAttemptAfter,
+  formedCreateControls,
+  mayStartFormedCreate,
+  type FormedCreateAttempt,
+} from "@/lib/legalBody/formedCreate";
 import type { LegalBodyStepKit } from "./LegalBodyFlow";
 
 const C = LEGAL_BODY_COPY.company.formed;
@@ -44,6 +50,11 @@ const C = LEGAL_BODY_COPY.company.formed;
  * The formed door's company step. Production names are read from the identity record and are not
  * sent. Sandbox sends a synthetic party and collects no name and no tax number. The marketing box
  * is production only: testnet does not store the consent.
+ *
+ * One company per mount (`formedCreate`): a formed company is a filing. The create reads the
+ * tenant's companies list again before it settles, so the flow moves on to the company's next
+ * step; a page that is still here once the company exists keeps the button locked and says to
+ * reload.
  */
 export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
   const production = kit.config.environment === "production";
@@ -56,13 +67,17 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
   const configQuery = usePublicConfigQuery();
   const rulesQuery = useFormationRulesQuery();
   const createParty = useCreateFormationPartyMutation();
-  const createCompany = useCreateCompanyMutation();
+  const createCompany = useCreateCompanyMutation({ rereadCompanies: true });
   const [party, setParty] = useState<FormationParty>(emptyParty);
   const [intake, setIntake] = useState<CompanyIntakeForm>(emptyCompanyIntake);
   const [ssn, setSsn] = useState("");
   const [marketing, setMarketing] = useState(false);
   const [showErrors, setShowErrors] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
+  // A click's attempt, held from the first line of its handler: a double click, or a click between
+  // the party's create and the company's, starts nothing. `created` is the same fact for the render.
+  const attempt = useRef<FormedCreateAttempt>("idle");
+  const [created, setCreated] = useState(false);
 
   const rules = intakeRulesOf(rulesQuery.data);
   const industries = useMemo(
@@ -72,7 +87,11 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
   const partyErrors = validateParty(party, { names: !production });
   const intakeErrors = validateCompanyIntake(intake, rules, industries.known);
   const copy = formationCopyOf(configQuery.data);
-  const busy = createParty.isPending || createCompany.isPending;
+  const controls = formedCreateControls({
+    created,
+    pending: createParty.isPending || createCompany.isPending,
+    namesMissing: production && !names,
+  });
   const usa = party.country.trim().toUpperCase() === "USA";
   const fee = configQuery.data?.formationFeeUsdc;
 
@@ -81,7 +100,17 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
   }
 
   async function create() {
-    if (busy) return;
+    if (!mayStartFormedCreate(attempt.current)) return;
+    attempt.current = "running";
+    try {
+      await createOnce();
+    } finally {
+      attempt.current = formedAttemptAfter(attempt.current);
+    }
+  }
+
+  /** The click's chain: the checks, the party, the company, then the memory. */
+  async function createOnce() {
     setShowErrors(true);
     setSaid(null);
     if (!isCompanyIntakeValid(intake, rules, industries.known)) return;
@@ -90,6 +119,7 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
       return;
     }
     if (production && !isPartyValid(party, { names: false })) return;
+    let companyId: string;
     try {
       const { partyId } = await createParty.mutateAsync(
         production
@@ -99,7 +129,7 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
             })
           : { synthetic: true },
       );
-      const { companyId } = await createCompany.mutateAsync({
+      ({ companyId } = await createCompany.mutateAsync({
         partyId,
         names: intake.names.map((name) => name.trim()),
         businessPurpose: intake.businessPurpose.trim(),
@@ -107,12 +137,18 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
         for: "legal_body",
         ...(production && usa && ssn.trim() ? { ssn: ssn.trim() } : {}),
         ...(!production ? { synthetic: true as const } : {}),
-      });
-      setSsn("");
-      kit.remember({ companyId, orderId: null });
+      }));
     } catch (e) {
       setSaid(sentenceOf(e));
+      return;
     }
+    // The company exists: no click on this mount creates another. The lock and the memory are set
+    // in this one continuation, so React renders them together: the flow re-derives from the list
+    // the create read again, and the created sentence shows only on a page that did not move on.
+    attempt.current = "created";
+    setSsn("");
+    setCreated(true);
+    kit.remember({ companyId, orderId: null });
   }
 
   return (
@@ -174,8 +210,17 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
           {said}
         </Callout>
       )}
+      {controls.createdSentence && (
+        <Callout tone="info" className="mt-6">
+          {C.created}
+        </Callout>
+      )}
       <StepNav>
-        <Button onClick={() => void create()} loading={busy} disabled={production && !names}>
+        <Button
+          onClick={() => void create()}
+          loading={controls.loading}
+          disabled={controls.disabled}
+        >
           {C.create}
         </Button>
       </StepNav>
