@@ -4,6 +4,7 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
+  type QueryClient,
   type UseQueryOptions,
 } from "@tanstack/react-query";
 import { useCallback } from "react";
@@ -548,30 +549,62 @@ export function useCompanyComplianceQuery(companyId: string | null | undefined, 
  * React Query keys live in memory for the life of the page and are the first thing a devtools
  * panel prints, and a query would put the intake in one. The hook takes the value, hands it to
  * the client, and keeps nothing.
+ *
+ * The legal-body page's formed door asks for `rereadCompanies`; the full-product wizard does not.
+ * See `createCompanyMutationOptions` for what each does to the tenant's companies list.
  */
-export function useCreateCompanyMutation() {
+export function useCreateCompanyMutation(options: CreateCompanyOptions = {}) {
   const queryClient = useQueryClient();
   const ensureToken = useEnsureAuthToken();
-  return useMutation({
+  return useMutation(createCompanyMutationOptions(queryClient, ensureToken, options));
+}
+
+export type CreateCompanyOptions = {
+  /** Read the tenant's companies list again, and wait for it, before the create settles. */
+  rereadCompanies?: boolean;
+};
+
+/**
+ * The create's options, apart from the hook so a test can run them on a real `QueryClient`.
+ *
+ * Once the company exists, what happens to the tenant's companies list depends on who reads it
+ * next:
+ *
+ * - THE LEGAL-BODY PAGE'S FORMED DOOR (`rereadCompanies`) reads it again and WAITS for the read,
+ *   so the list holds the new company before `mutateAsync` resolves. That page follows a
+ *   remembered company only once the list names it (`selectLegalBodyThread`): without the read it
+ *   stayed on the filled form with the button live, and a second press could create a second
+ *   company. The declared door does the same (`useCreateCustomerCompanyMutation`).
+ *
+ * - THE FULL-PRODUCT WIZARD marks it stale and does not refetch, nor wait for one.
+ *   `invalidateQueries` refetches every ACTIVE observer of the key and returns a promise that
+ *   resolves when they have all answered; waiting for it inside `onSuccess` holds
+ *   `mutation.isPending` open until then. So the wizard's "Create the company" button stayed in its
+ *   loading state through a second round trip for a list the very next screen does not read. The
+ *   list it marks stale is read again when something mounts it, the next time it is looked at.
+ *
+ * On both paths a failed read never looks like a failed create: the company exists. With these
+ * options `invalidateQueries` does not reject when a refetch fails (query-core 5 swallows each
+ * fetch's failure unless `throwOnError`), but the token read before it can, and a rejected
+ * `onSuccess` turns the whole mutation into an error. So the step after the create is caught.
+ */
+export function createCompanyMutationOptions(
+  queryClient: QueryClient,
+  ensureToken: () => Promise<string>,
+  { rereadCompanies = false }: CreateCompanyOptions = {},
+) {
+  return {
     mutationFn: async (intake: CompanyIntakeInput) => createCompany(await ensureToken(), intake),
     onSuccess: async () => {
-      const token = await ensureToken();
-      // MARK STALE, do not refetch — and do not AWAIT one.
-      //
-      // `invalidateQueries` refetches every ACTIVE observer of the key and returns a promise that
-      // resolves when they have all answered; awaiting it inside `onSuccess` holds
-      // `mutation.isPending` open until then. So the wizard's "Create the company" button stayed
-      // in its loading state through a second round trip for a list the very next screen does not
-      // read — and if that refetch failed, the create looked like it had failed too.
-      //
-      // The list this marks stale is re-read when something mounts it, which is the next time it
-      // is actually looked at.
-      queryClient.invalidateQueries({
-        queryKey: apiKeys.companies(token),
-        refetchType: "none",
-      });
+      try {
+        const queryKey = apiKeys.companies(await ensureToken());
+        if (rereadCompanies) await queryClient.invalidateQueries({ queryKey });
+        else void queryClient.invalidateQueries({ queryKey, refetchType: "none" });
+      } catch {
+        // The company exists. The list is read again on its next mount, or on a reload.
+      }
     },
-  });
+  };
 }
 
 /** The §4.7 edit-and-retry. A mutation for the same reason the create is one — it can carry an
