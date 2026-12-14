@@ -476,6 +476,8 @@ export const LEGAL_BODY_COPY = {
       nonUs: "A US tax number is not needed. The EIN takes a few weeks longer.",
       marketing: "You may also email me about Novi Corpus news and the launch.",
       create: "Create the company",
+      /** Once the company exists, on a page that did not move on to its next step. */
+      created: "The company is created. Reload the page to continue.",
       sandboxIntro:
         "This deployment files a test company. No real name or tax number is collected.",
       cap: "The formed companies this deployment takes are all spoken for.",
