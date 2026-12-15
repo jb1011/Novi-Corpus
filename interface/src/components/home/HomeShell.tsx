@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 
 const THEME_KEY = 'novi-mock-theme';
 
-export function HomeShell({ children }: { children?: ReactNode }) {
+export function HomeShell({ children, variant = "site" }: { children?: ReactNode; variant?: "site" | "record" }) {
   const pathname = usePathname();
   const onHome = pathname === '/';
   const how = onHome ? '#how' : '/#how';
@@ -73,6 +73,9 @@ export function HomeShell({ children }: { children?: ReactNode }) {
             <img src="/home/lockup.svg" alt="Novi Corpus" />
           </Link>
 
+          {variant === "record" ? (
+            <span className="badge" style={{ marginLeft: 6 }}>Public record</span>
+          ) : (
           <nav className="nav" style={{ gap: 22 }}>
             <button
               ref={btnRef}
@@ -97,8 +100,9 @@ export function HomeShell({ children }: { children?: ReactNode }) {
             </button>
             <a className="nav-link" href={how}>How it works</a>
             <Link className={pathname === '/pricing' ? 'nav-link on' : 'nav-link'} href="/pricing">Pricing</Link>
-            <a className="nav-link" href="#">Records</a>
+            <Link className={pathname === '/records' ? 'nav-link on' : 'nav-link'} href="/records">Records</Link>
           </nav>
+          )}
 
           <div className="top-actions">
             <div className="switch" data-switch>
@@ -114,12 +118,19 @@ export function HomeShell({ children }: { children?: ReactNode }) {
                 </svg>
               </button>
             </div>
-            <a className="btn sm" href="#">Sign in</a>
-            <a className="btn sm primary" href="#">Get started</a>
+            {variant === "record" ? (
+              <a className="btn sm" href="#">Open app</a>
+            ) : (
+              <>
+                <a className="btn sm" href="#">Sign in</a>
+                <a className="btn sm primary" href="#">Get started</a>
+              </>
+            )}
           </div>
         </div>
       </header>
 
+      {variant === "site" && (
       <div
         className={open ? 'mega open' : 'mega'}
         id="mega"
@@ -134,7 +145,7 @@ export function HomeShell({ children }: { children?: ReactNode }) {
             <span className="tag">Company</span>
             <a className="item" href="#"><b>Form a company</b><span>A Wyoming DAO LLC, filed and linked to the agent.</span></a>
             <a className="item" href="#"><b>Bring your own company</b><span>Link an entity you already own.</span></a>
-            <a className="item" href="#"><b>Public records</b><span>Standing anyone can check, on a public page.</span></a>
+            <Link className="item" href="/records"><b>Public records</b><span>Standing anyone can check, on a public page.</span></Link>
           </div>
           <div className="col">
             <span className="tag">Agents</span>
@@ -157,9 +168,11 @@ export function HomeShell({ children }: { children?: ReactNode }) {
           </div>
         </div>
       </div>
+      )}
 
       <main>
         {children}
+        {variant === "site" && (
         <footer className="f2">
           <div className="wrap">
             <div className="cols">
@@ -174,7 +187,7 @@ export function HomeShell({ children }: { children?: ReactNode }) {
                 <h5>Product</h5>
                 <a href="#">Form a company</a>
                 <a href="#">Bring your own</a>
-                <a href="#">Public records</a>
+                <Link href="/records">Public records</Link>
               </div>
               <div>
                 <h5>Money</h5>
@@ -200,6 +213,7 @@ export function HomeShell({ children }: { children?: ReactNode }) {
             </div>
           </div>
         </footer>
+        )}
       </main>
     </div>
   );

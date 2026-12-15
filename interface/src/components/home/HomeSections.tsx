@@ -455,7 +455,7 @@ export function HomeSections() {
           <a className="pill-link" href="#how">
             Wallet options
           </a>
-          <a className="pill-link" href="#">
+          <a className="pill-link" href="/records">
             Public records
           </a>
           <a className="pill-link" href="#how">
@@ -543,7 +543,7 @@ export function HomeSections() {
                   <span style={{ fontSize: 12, color: "var(--dim)" }}>
                     Open to anyone
                   </span>
-                  <a className="btn sm" href="#">
+                  <a className="btn sm" href="/records">
                     Open record
                   </a>
                 </div>

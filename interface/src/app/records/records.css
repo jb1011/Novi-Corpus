@@ -1,0 +1,28 @@
+.home2 main:has(.pub),.home2 main:has(.rec-index){min-width:0;flex:1 1 auto}
+.home2 .rec-index{max-width:1080px;margin:0 auto;padding:72px 32px 88px;min-width:0;box-sizing:border-box}
+.home2 .rec-index h1{margin-top:16px;font-size:clamp(40px,5vw,60px);letter-spacing:-.04em;line-height:1.05}
+.home2 .rec-index .lead{max-width:640px;margin-top:16px}
+.home2 .rec-index .sub{margin-top:28px}
+.home2 .rec-list{display:grid;gap:12px;margin-top:32px}
+.home2 .rec-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:18px;align-items:center;padding:20px 22px;border:1px solid var(--line);border-radius:16px;background:var(--panel);color:inherit;min-width:0}
+.home2 .rec-row:hover{border-color:color-mix(in srgb,var(--blue) 42%,var(--line))}
+.home2 .rec-row b{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-weight:500;font-size:18px;letter-spacing:-.02em}
+.home2 .rec-row .meta{display:block;margin-top:6px;color:var(--dim);font-size:13px}
+.home2 .rec-row .pill{justify-self:end}
+
+@media(max-width:720px){
+  .home2 .rec-index{padding:48px 16px 64px}
+  .home2 .rec-index h1{font-size:34px}
+  .home2 .rec-row{grid-template-columns:minmax(0,1fr)}
+  .home2 .rec-row .pill{justify-self:start}
+}
+.home2 .pub{min-width:0;box-sizing:border-box}
+.home2 .pub-grid{grid-template-columns:minmax(0,1.5fr) minmax(0,1fr)}
+.home2 .pub-grid>*{min-width:0}
+.home2 .kv .row{min-width:0}
+.home2 .kv .k{flex:none}
+.home2 .kv .v{min-width:0;overflow-wrap:anywhere}
+
+@media(max-width:1080px){
+  .home2 .pub-grid{grid-template-columns:minmax(0,1fr)}
+}
