@@ -565,7 +565,7 @@ export function HomeSections() {
               From $99 <span>plus the state fee</span>
             </div>
           </div>
-          <a className="btn primary" href="#">
+          <a className="btn primary" href="/pricing">
             See pricing and packages
           </a>
         </div>

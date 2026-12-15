@@ -15,3 +15,4 @@ Deliberate differences from `design/mockup/home.html`. One line of reasoning eac
 - The HUMAN and FILED stamps rotate around themselves. The mockup rotates them around the corner of the diagram, which clips the border.
 - The payment dot travels along the line by its center. The mockup shifts it with a CSS translation, which lands it outside the diagram.
 - The legal body diagram is a seal. The mockup is two cards joined by a plus.
+- Pricing lives at `/pricing` and uses the home shell. `design/mockup/pricing.css` is not in the folder, so the layout is built from `pricing.html` and the home tokens. The sample pricing line on the page stays. The mockup badge and the sample data footer line stay off.

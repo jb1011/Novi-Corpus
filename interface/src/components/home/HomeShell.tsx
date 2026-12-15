@@ -1,11 +1,15 @@
 'use client';
 
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 const THEME_KEY = 'novi-mock-theme';
 
 export function HomeShell({ children }: { children?: ReactNode }) {
+  const pathname = usePathname();
+  const onHome = pathname === '/';
+  const how = onHome ? '#how' : '/#how';
   const [open, setOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
@@ -91,8 +95,8 @@ export function HomeShell({ children }: { children?: ReactNode }) {
                 <path d="M6 9l6 6 6-6" />
               </svg>
             </button>
-            <a className="nav-link" href="#how">How it works</a>
-            <a className="nav-link" href="#">Pricing</a>
+            <a className="nav-link" href={how}>How it works</a>
+            <Link className={pathname === '/pricing' ? 'nav-link on' : 'nav-link'} href="/pricing">Pricing</Link>
             <a className="nav-link" href="#">Records</a>
           </nav>
 
@@ -135,14 +139,14 @@ export function HomeShell({ children }: { children?: ReactNode }) {
           <div className="col">
             <span className="tag">Agents</span>
             <a className="item" href="#"><b>Bring your own agent</b><span>Attach an agent you already run.</span></a>
-            <a className="item" href="#how"><b>Identity link</b><span>Its identity is bound to the company.</span></a>
-            <a className="item" href="#how"><b>Guardianship</b><span>One verified human, named in the filing.</span></a>
+            <a className="item" href={how}><b>Identity link</b><span>Its identity is bound to the company.</span></a>
+            <a className="item" href={how}><b>Guardianship</b><span>One verified human, named in the filing.</span></a>
           </div>
           <div className="col">
             <span className="tag">Money</span>
-            <a className="item" href="#how"><b>Wallet options</b><span>Custody with us, with you, or with a guardian.</span></a>
-            <a className="item" href="#how"><b>Payments</b><span>Paid per call, final in under a second.</span></a>
-            <a className="item" href="#how"><b>Settlement</b><span>Invoices and jobs, settled on Arc.</span></a>
+            <a className="item" href={how}><b>Wallet options</b><span>Custody with us, with you, or with a guardian.</span></a>
+            <a className="item" href={how}><b>Payments</b><span>Paid per call, final in under a second.</span></a>
+            <a className="item" href={how}><b>Settlement</b><span>Invoices and jobs, settled on Arc.</span></a>
           </div>
           <div className="promo">
             <div>
@@ -174,21 +178,21 @@ export function HomeShell({ children }: { children?: ReactNode }) {
               </div>
               <div>
                 <h5>Money</h5>
-                <a href="#how">Wallet options</a>
-                <a href="#how">Payments</a>
-                <a href="#how">Settlement</a>
+                <a href={how}>Wallet options</a>
+                <a href={how}>Payments</a>
+                <a href={how}>Settlement</a>
               </div>
               <div>
                 <h5>Platform</h5>
-                <a href="#">Pricing</a>
-                <a href="#how">Docs</a>
-                <a href="#how">API</a>
+                <Link href="/pricing">Pricing</Link>
+                <a href={how}>Docs</a>
+                <a href={how}>API</a>
               </div>
               <div>
                 <h5>Company</h5>
-                <a href="#how">About</a>
-                <a href="#how">Careers</a>
-                <a href="#how">Legal</a>
+                <a href={how}>About</a>
+                <a href={how}>Careers</a>
+                <a href={how}>Legal</a>
               </div>
             </div>
             <div className="base">
