@@ -1,0 +1,17 @@
+# Notes
+
+Deliberate differences from `design/mockup/home.html`. One line of reasoning each.
+
+- Mockup badge removed from the top bar. It marks the static mockup, not the product home.
+- Footer line "Mockup · sample data, not a live product" removed. Same reason.
+- Links to formation, pricing, records, sign in, and the dashboard point at `#`. Those pages are not in this pass.
+- Home CSS is scoped under `.home2` instead of `:root` and `body`. The app already uses `--ink`, and unscoped resets would restyle other routes.
+- The logo points at `/`. This route is the home.
+- Products opens when the pointer enters the button, and on click. The mockup script opens it on click and keeps it open while the pointer is on the menu. The brief also asks for hover.
+- A first visit opens in light mode. A saved choice still wins. The mockup opens in dark.
+- The money diagram shows the USDC mark. The mockup shows the word USDC.
+- The theme switch shows a moon and a sun. The mockup shows the words Dark and Light.
+- The section title is "The four parts of a legal body." The mockup says "Four pieces. No jargon." Other lines that set a thing against what it is not were rewritten the same way.
+- The HUMAN and FILED stamps rotate around themselves. The mockup rotates them around the corner of the diagram, which clips the border.
+- The payment dot travels along the line by its center. The mockup shifts it with a CSS translation, which lands it outside the diagram.
+- The legal body diagram is a seal. The mockup is two cards joined by a plus.

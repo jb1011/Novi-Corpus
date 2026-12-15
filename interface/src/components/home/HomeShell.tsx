@@ -1,0 +1,202 @@
+'use client';
+
+import Link from 'next/link';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+
+const THEME_KEY = 'novi-mock-theme';
+
+export function HomeShell({ children }: { children?: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const megaRef = useRef<HTMLDivElement>(null);
+  const hideTimer = useRef<number | null>(null);
+
+  useLayoutEffect(() => {
+    const saved = localStorage.getItem(THEME_KEY);
+    const next = saved === 'light' || saved === 'dark' ? saved : 'light';
+    document.documentElement.setAttribute('data-theme', next);
+  }, []);
+
+  useEffect(() => {
+    const onScroll = () => {
+      setScrolled(window.scrollY > 8);
+      if (window.scrollY > 60) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    const onClick = (e: MouseEvent) => {
+      const target = e.target;
+      if (!(target instanceof Node)) return;
+      if (megaRef.current?.contains(target) || btnRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('click', onClick);
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('click', onClick);
+      if (hideTimer.current) window.clearTimeout(hideTimer.current);
+    };
+  }, []);
+
+  function openMenu() {
+    if (hideTimer.current) window.clearTimeout(hideTimer.current);
+    setOpen(true);
+  }
+
+  function closeMenu(delay = 0) {
+    if (hideTimer.current) window.clearTimeout(hideTimer.current);
+    hideTimer.current = window.setTimeout(() => setOpen(false), delay);
+  }
+
+  function chooseTheme(next: 'dark' | 'light') {
+    document.documentElement.setAttribute('data-theme', next);
+    localStorage.setItem(THEME_KEY, next);
+  }
+
+  return (
+    <div className="home2">
+      <header className={scrolled ? 'topbar scrolled' : 'topbar'} id="topbar">
+        <div className="in">
+          <Link className="brand" href="/">
+            {/* Plain img so the lockup keeps the mockup height and the light theme invert. */}
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/home/lockup.svg" alt="Novi Corpus" />
+          </Link>
+
+          <nav className="nav" style={{ gap: 22 }}>
+            <button
+              ref={btnRef}
+              className="nav-link"
+              id="prodBtn"
+              type="button"
+              aria-expanded={open}
+              aria-controls="mega"
+              onMouseEnter={openMenu}
+              onMouseLeave={() => closeMenu(160)}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (hideTimer.current) window.clearTimeout(hideTimer.current);
+                setOpen((value) => !value);
+              }}
+            >
+              Products
+              <svg className="cv" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M6 9l6 6 6-6" />
+              </svg>
+            </button>
+            <a className="nav-link" href="#how">How it works</a>
+            <a className="nav-link" href="#">Pricing</a>
+            <a className="nav-link" href="#">Records</a>
+          </nav>
+
+          <div className="top-actions">
+            <div className="switch" data-switch>
+              <button type="button" data-theme-set="dark" aria-label="Dark" onClick={() => chooseTheme('dark')}>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                  <path d="M20 14.5A8 8 0 1 1 9.5 4 6.5 6.5 0 0 0 20 14.5z" />
+                </svg>
+              </button>
+              <button type="button" data-theme-set="light" aria-label="Light" onClick={() => chooseTheme('light')}>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                  <circle cx="12" cy="12" r="4" />
+                  <path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6 16.8 7.2M7.2 16.8 5.6 18.4" />
+                </svg>
+              </button>
+            </div>
+            <a className="btn sm" href="#">Sign in</a>
+            <a className="btn sm primary" href="#">Get started</a>
+          </div>
+        </div>
+      </header>
+
+      <div
+        className={open ? 'mega open' : 'mega'}
+        id="mega"
+        role="menu"
+        aria-label="Products"
+        ref={megaRef}
+        onMouseEnter={openMenu}
+        onMouseLeave={() => closeMenu(160)}
+      >
+        <div className="sheet">
+          <div className="col">
+            <span className="tag">Company</span>
+            <a className="item" href="#"><b>Form a company</b><span>A Wyoming DAO LLC, filed and linked to the agent.</span></a>
+            <a className="item" href="#"><b>Bring your own company</b><span>Link an entity you already own.</span></a>
+            <a className="item" href="#"><b>Public records</b><span>Standing anyone can check, on a public page.</span></a>
+          </div>
+          <div className="col">
+            <span className="tag">Agents</span>
+            <a className="item" href="#"><b>Bring your own agent</b><span>Attach an agent you already run.</span></a>
+            <a className="item" href="#how"><b>Identity link</b><span>Its identity is bound to the company.</span></a>
+            <a className="item" href="#how"><b>Guardianship</b><span>One verified human, named in the filing.</span></a>
+          </div>
+          <div className="col">
+            <span className="tag">Money</span>
+            <a className="item" href="#how"><b>Wallet options</b><span>Custody with us, with you, or with a guardian.</span></a>
+            <a className="item" href="#how"><b>Payments</b><span>Paid per call, final in under a second.</span></a>
+            <a className="item" href="#how"><b>Settlement</b><span>Invoices and jobs, settled on Arc.</span></a>
+          </div>
+          <div className="promo">
+            <div>
+              <div className="mini">Start here</div>
+              <h4>A legal body for your agent, in minutes.</h4>
+            </div>
+            <a className="btn primary" href="#">Create a legal body</a>
+          </div>
+        </div>
+      </div>
+
+      <main>
+        {children}
+        <footer className="f2">
+          <div className="wrap">
+            <div className="cols">
+              <div>
+                <Link className="brand" href="/">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src="/home/lockup.svg" alt="Novi Corpus" />
+                </Link>
+                <p className="small" style={{ marginTop: 14, maxWidth: 260 }}>Legal bodies for AI agents. Built on Arc, settled in USDC.</p>
+              </div>
+              <div>
+                <h5>Product</h5>
+                <a href="#">Form a company</a>
+                <a href="#">Bring your own</a>
+                <a href="#">Public records</a>
+              </div>
+              <div>
+                <h5>Money</h5>
+                <a href="#how">Wallet options</a>
+                <a href="#how">Payments</a>
+                <a href="#how">Settlement</a>
+              </div>
+              <div>
+                <h5>Platform</h5>
+                <a href="#">Pricing</a>
+                <a href="#how">Docs</a>
+                <a href="#how">API</a>
+              </div>
+              <div>
+                <h5>Company</h5>
+                <a href="#how">About</a>
+                <a href="#how">Careers</a>
+                <a href="#how">Legal</a>
+              </div>
+            </div>
+            <div className="base">
+              <span>© 2026 NoviCorpus, Inc.</span>
+            </div>
+          </div>
+        </footer>
+      </main>
+    </div>
+  );
+}
