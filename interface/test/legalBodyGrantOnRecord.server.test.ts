@@ -1,7 +1,8 @@
 /**
  * The done page's grant on record, as the server renders it: what the agent may do in the
  * company's name, in the words of the order's frozen agreement (its Schedule A, as served, every
- * word of it), with one line where the grant was revoked or its last day has passed. Nothing shows
+ * word of it), with one line where the grant was revoked or its last day has passed, and under a
+ * grant in force the link to the page where the Guardian signs an act beside the agent. Nothing shows
  * for an order whose agreement takes no grant (today's kind), while the read is out, when it
  * failed, or for an answer that does not read as a grant.
  *
@@ -114,21 +115,32 @@ beforeEach(() => {
 });
 
 describe("the words of ours", () => {
-  test("the card's title and its three lines, word for word", () => {
+  test("the card's title, its three lines and its link, word for word", () => {
     expect(D.grant).toEqual({
       title: "What this agent may do in the company's name",
       revoked: "This grant was revoked on {time}.",
       revokedNoTime: "This grant was revoked.",
       ended: "This grant's last day has passed.",
+      signAct: "Sign an act beside the agent",
     });
   });
 });
 
+/** Where the card's link leads: the page where the Guardian signs an act beside the agent. */
+const SIGN_ACT = "/legal-body/sign-act";
+/** The links of the markup: each one's words and where it leads. */
+const links = (html: string) =>
+  [...html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)].map((m) => ({
+    words: decode((m[2] ?? "").replace(/<[^>]*>/g, "")),
+    href: /href="([^"]*)"/.exec(m[1] ?? "")?.[1],
+  }));
+
 describe("the grant on record", () => {
-  test("in force: the title, then Schedule A with every word and nothing else; read once, for this order", () => {
+  test("in force: the title, then Schedule A with every word, then the link to sign an act beside the agent; read once, for this order", () => {
     calls.grant = onRecord();
     const html = card();
-    expect(textLines(html)).toEqual([D.grant.title, ...SHOWN_LINES]);
+    expect(textLines(html)).toEqual([D.grant.title, ...SHOWN_LINES, D.grant.signAct]);
+    expect(links(html)).toEqual([{ words: D.grant.signAct, href: SIGN_ACT }]);
     // The list is a list: one item per line, and no line keeps its mark.
     expect(html.match(/<li\b/g)).toHaveLength(2);
     expect(textLines(html).filter((line) => line.startsWith("- "))).toEqual([]);
@@ -138,26 +150,34 @@ describe("the grant on record", () => {
     expect(calls.grantReads).toEqual([{ id: ORDER_ID, enabled: true }]);
   });
 
-  test("revoked: the server's seconds as a time to the minute in UTC, said once, under the title and above Schedule A; it wins over ended", () => {
+  test("revoked: the server's seconds as a time to the minute in UTC, said once, under the title and above Schedule A; it wins over ended; no link to sign", () => {
     for (const ended of [false, true]) {
       calls.grant = onRecord({ revokedAt: 1_796_472_180, ended });
-      expect(textLines(card()), `ended ${String(ended)}`).toEqual([
+      const html = card();
+      expect(textLines(html), `ended ${String(ended)}`).toEqual([
         D.grant.title,
         "This grant was revoked on 2026-12-05 12:03 UTC.",
         ...SHOWN_LINES,
       ]);
+      expect(links(html)).toEqual([]);
+      expect(html).not.toContain(SIGN_ACT);
     }
   });
 
-  test("revoked at a time that cannot be read: the line without a time", () => {
+  test("revoked at a time that cannot be read: the line without a time, and no link to sign", () => {
     // Seconds past the last moment a date can hold.
     calls.grant = onRecord({ revokedAt: 9_000_000_000_000 });
-    expect(textLines(card())).toEqual([D.grant.title, D.grant.revokedNoTime, ...SHOWN_LINES]);
+    const html = card();
+    expect(textLines(html)).toEqual([D.grant.title, D.grant.revokedNoTime, ...SHOWN_LINES]);
+    expect(html).not.toContain(SIGN_ACT);
   });
 
-  test("ended: its line, under the title and above Schedule A", () => {
+  test("ended: its line, under the title and above Schedule A, and no link to sign", () => {
     calls.grant = onRecord({ ended: true });
-    expect(textLines(card())).toEqual([D.grant.title, D.grant.ended, ...SHOWN_LINES]);
+    const html = card();
+    expect(textLines(html)).toEqual([D.grant.title, D.grant.ended, ...SHOWN_LINES]);
+    expect(links(html)).toEqual([]);
+    expect(html).not.toContain(SIGN_ACT);
   });
 
   test("nothing at all: the read out, today's order (no grant), a failed read, and an answer that does not read as a grant", () => {

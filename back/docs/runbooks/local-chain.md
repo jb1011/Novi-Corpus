@@ -1,7 +1,8 @@
 # Runbook: a local chain for the legal-body screens
 
-*2026-11-17, updated 2026-11-25 and 2026-11-30. For working on the legal-body screens against a
-backend on today's contracts, on your own machine, without touching the testnet box.*
+*2026-11-17, updated 2026-11-25, 2026-11-30 and 2026-12-12. For working on the legal-body
+screens against a backend on today's contracts, on your own machine, without touching the
+testnet box.*
 
 ## What it gives you
 
@@ -80,7 +81,13 @@ Wizard API listening on :8789
 ```
 
 To stop: `Ctrl-C` the API, then `scripts/local-chain.sh down`. `scripts/local-chain.sh status`
-says whether a chain is up and what was deployed.
+says whether a chain is up, what was deployed, and the address that signs the statements
+(`ATTESTOR`).
+
+**The page where the Guardian signs an act** (`/legal-body/sign-act`, on the Charter texts: see
+"Other texts") needs the website started with `NEXT_PUBLIC_PUBLIC_API_ORIGIN=http://localhost:8789`
+and `NEXT_PUBLIC_RECORD_ATTESTOR=<the ATTESTOR address status prints>`. That address is new after
+each `up`: start `npm run dev` again with the new one.
 
 **Every `up` starts from nothing**: a new chain, new keys, new contracts and an empty database.
 The API stores the controller it first verified and refuses another one later, so the database of
@@ -158,6 +165,9 @@ The API then serves the Legal Body Charter, and its start prints these lines amo
    deploy's broadcast record and its receipts.
 6. Writes `.local-chain/api.env` (the chain, the keys, the addresses, the texts, a database in
    `.local-chain/data`), then adds `back/backend/.env.local-chain` if you wrote one.
+7. Writes `.local-chain/addresses.env`, which `status` prints: the factory, the controller, the
+   block that created it, and the address of the key that signs statements (`ATTESTOR`), never
+   the key.
 
 `npm run api:local` is `npm run api` with `DOTENV_CONFIG_PATH=.local-chain/api.env`.
 

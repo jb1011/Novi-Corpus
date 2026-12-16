@@ -159,6 +159,8 @@ export function bodyIn(
     agentId?: string;
     owner?: Address;
     body?: Address;
+    /** When the chain saw the body created (unix seconds); later for each row made unless given. */
+    deployedAt?: number;
     seenAt?: number | null;
     tenant?: Address;
     oaHash?: Hex;
@@ -192,7 +194,7 @@ export function bodyIn(
   moved(
     s.repo.markDeployed(legalBodyId, {
       txHash: keccak256(toHex(`create:${n}`)),
-      deployedAt: 1_790_000_000 + n,
+      deployedAt: o.deployedAt ?? 1_790_000_000 + n,
     }),
     "markDeployed",
   );

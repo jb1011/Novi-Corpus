@@ -45,7 +45,11 @@ import { AGENT_ACT_STATEMENTS_ACCEPTED } from "./texts/agentActStatement";
  * but one that has nothing left to read because an earlier one refused: no statement, no published
  * Charter block, no Agent Key the record shows, a grant that cannot be read, or a document that
  * does not recite the grant as it stands. A refusal wins over a "cannot tell": the reason is the
- * first refusal in the order, or, with none, the first "cannot tell".
+ * first refusal in the order, or, with none, the first "cannot tell". `found`, which
+ * `checkAgentActWithReasons` answers beside the result, is every reason the check found, in the
+ * order of `ACT_CHECK_REASONS`: the one refusal for checks 1 to 7, every reason found from check 8
+ * on. A caller reads it to tell "only the Guardian Wallet's signature is missing" from "that, and
+ * more".
  *
  * Once the time the document states has passed, its signatures are not read at all: a signature
  * shown then cannot be told from one given after that time, so the document is answered as not
@@ -329,6 +333,19 @@ const HASH = /^0x[0-9a-fA-F]{64}$/;
  * header). Throws for a clock that is not a finite number, and passes on what the reader throws.
  */
 export async function checkAgentAct(input: ActCheckInput): Promise<ActCheckResult> {
+  return (await checkAgentActWithReasons(input)).result;
+}
+
+/**
+ * The check (`checkAgentAct`) and every reason it found, in the order of `ACT_CHECK_REASONS`: for
+ * checks 1 to 7, the one that refused. `result.reason` is the first of `found` that fails, else the
+ * first of `found`. Throws for a clock (`nowSeconds`) that is not a finite number, the caller's
+ * mistake, and passes on what the reader (`chain`) throws: a node that could not be read is not
+ * an answer about the act, so no result is given then.
+ */
+export async function checkAgentActWithReasons(
+  input: ActCheckInput,
+): Promise<{ result: ActCheckResult; found: ActCheckReason[] }> {
   if (!Number.isFinite(input.nowSeconds))
     throw new Error("checkAgentAct: nowSeconds is not a finite number");
   const now = BigInt(Math.floor(input.nowSeconds));
@@ -525,33 +542,44 @@ export async function checkAgentAct(input: ActCheckInput): Promise<ActCheckResul
     notTold.push(ACT_CHECK_NOT_TOLD.manifestNotGiven);
   if (counterpartyNamed) notTold.push(ACT_CHECK_NOT_TOLD.counterpartyAsStated);
   return {
-    verdict: refusal !== null ? "fails" : unknown !== null ? "cannot_tell" : "passes",
-    reason: refusal ?? unknown,
-    digest,
-    signedBy:
-      agentSignature === null
-        ? null
-        : namesGuardian && guardianSigned && guardianHeld
-          ? "agent_key_and_guardian_wallet"
-          : "agent_key",
-    agentSignature,
-    readAtBlock,
-    grantSays,
-    notTold,
+    result: {
+      verdict: refusal !== null ? "fails" : unknown !== null ? "cannot_tell" : "passes",
+      reason: refusal ?? unknown,
+      digest,
+      signedBy:
+        agentSignature === null
+          ? null
+          : namesGuardian && guardianSigned && guardianHeld
+            ? "agent_key_and_guardian_wallet"
+            : "agent_key",
+      agentSignature,
+      readAtBlock,
+      grantSays,
+      notTold,
+    },
+    // In the order of the reasons: the grant's state (32 and 33) can add `standing_not_active` (27)
+    // after the checks of the digest the document recites.
+    found: ACT_CHECK_REASONS.filter((r) => found.has(r)),
   };
 }
 
-/** A refusal by one of checks 1 to 7: nothing after it ran. */
-function refusedAlone(reason: ActCheckReason, digest: Hex | null): ActCheckResult {
+/** A refusal by one of checks 1 to 7: nothing after it ran, and it is the one reason found. */
+function refusedAlone(
+  reason: ActCheckReason,
+  digest: Hex | null,
+): { result: ActCheckResult; found: ActCheckReason[] } {
   return {
-    verdict: "fails",
-    reason,
-    digest,
-    signedBy: null,
-    agentSignature: null,
-    readAtBlock: null,
-    grantSays: null,
-    notTold: [...ACT_CHECK_NOT_TOLD_ALWAYS],
+    result: {
+      verdict: "fails",
+      reason,
+      digest,
+      signedBy: null,
+      agentSignature: null,
+      readAtBlock: null,
+      grantSays: null,
+      notTold: [...ACT_CHECK_NOT_TOLD_ALWAYS],
+    },
+    found: [reason],
   };
 }
 
