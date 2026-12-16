@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import {
   useEffect,
   useRef,
@@ -455,9 +456,9 @@ export function HomeSections() {
           <a className="pill-link" href="#how">
             Wallet options
           </a>
-          <a className="pill-link" href="/records">
+          <Link className="pill-link" href="/records">
             Public records
-          </a>
+          </Link>
           <a className="pill-link" href="#how">
             Payments
           </a>
@@ -543,9 +544,9 @@ export function HomeSections() {
                   <span style={{ fontSize: 12, color: "var(--dim)" }}>
                     Open to anyone
                   </span>
-                  <a className="btn sm" href="/records">
+                  <Link className="btn sm" href="/records">
                     Open record
-                  </a>
+                  </Link>
                 </div>
               </div>
             </div>
@@ -565,9 +566,9 @@ export function HomeSections() {
               From $99 <span>plus the state fee</span>
             </div>
           </div>
-          <a className="btn primary" href="/pricing">
+          <Link className="btn primary" href="/pricing">
             See pricing and packages
-          </a>
+          </Link>
         </div>
       </section>
 

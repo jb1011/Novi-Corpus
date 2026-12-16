@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 function Tick() {
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
@@ -162,7 +164,7 @@ export function PricingPage() {
           <p>Add agents, companies and custody when you need them, not before.</p>
           <div className="cta" style={{ justifyContent: "center", marginTop: 34 }}>
             <a className="btn primary" href="#">Create a legal body</a>
-            <a className="btn" href="/#how">How it works</a>
+            <Link className="btn" href="/#how">How it works</Link>
           </div>
         </div>
       </section>

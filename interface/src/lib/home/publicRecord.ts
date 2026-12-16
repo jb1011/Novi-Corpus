@@ -95,24 +95,21 @@ function standingLabel(standing: string): string {
 }
 
 function potOf(pot: unknown): PublicRecordView["pot"] {
-  if (pot === null || pot === undefined) {
-    return {
-      badge: "Not on this record",
-      rows: [],
-      note: "The guardian has not put a pot on this record.",
-    };
-  }
-  if (!isObject(pot) || !str(pot.address)) {
-    return {
-      badge: "Not on this record",
-      rows: [],
-      note: "The guardian has not put a pot on this record.",
-    };
-  }
-  const rows: RecordRow[] = [{ k: "Address", v: shortAddress(pot.address), mono: true }];
-  if (str(pot.ceilingUnits)) rows.push({ k: "Ceiling", v: `${usdc(pot.ceilingUnits)} per 30 days` });
-  if (str(pot.spentUnits)) rows.push({ k: "Taken", v: usdc(pot.spentUnits) });
-  if (str(pot.balanceUnits)) rows.push({ k: "Holds", v: usdc(pot.balanceUnits) });
+  const absent: PublicRecordView["pot"] = {
+    badge: "Not on this record",
+    rows: [],
+    note: "The guardian has not put a pot on this record.",
+  };
+  if (!isObject(pot)) return absent;
+  const address = str(pot.address);
+  if (!address) return absent;
+  const rows: RecordRow[] = [{ k: "Address", v: shortAddress(address), mono: true }];
+  const ceiling = str(pot.ceilingUnits);
+  const spent = str(pot.spentUnits);
+  const balance = str(pot.balanceUnits);
+  if (ceiling) rows.push({ k: "Ceiling", v: `${usdc(ceiling)} per 30 days` });
+  if (spent) rows.push({ k: "Taken", v: usdc(spent) });
+  if (balance) rows.push({ k: "Holds", v: usdc(balance) });
   rows.push({ k: "Network", v: "Arc" });
   return {
     badge: "On the record by choice",
@@ -228,9 +225,8 @@ function toView(listRow: Record<string, unknown>, body: Record<string, unknown>)
     .filter(Boolean)
     .join(" · ");
   const guardian =
-    isObject(body.charter) && str(body.charter.guardianWallet)
-      ? body.charter.guardianWallet
-      : str(message?.identityOwnerAtCreation);
+    (isObject(body.charter) ? str(body.charter.guardianWallet) : null) ??
+    str(message?.identityOwnerAtCreation);
   const legalBody = str(message?.legalBody) ?? str(listRow.legalBody);
   const statementHref = str(isObject(body.links) ? body.links.statement : null) ?? str(isObject(listRow.links) ? listRow.links.statement : null);
   const charter = isObject(body.charter) && body.charter.status === "published" ? body.charter : null;
