@@ -1487,6 +1487,41 @@ export const LEGAL_BODY_COPY = {
       /** Under Schedule A of a grant in force: the page where the Guardian signs an act beside
        *  the agent (`/legal-body/sign-act`). */
       signAct: "Sign an act beside the agent",
+      /** The Guardian's revocation of the grant, on the card (`GrantRevokePanel`). The words the
+       *  Guardian signs are the server's, shown as served; these are the page's own around them.
+       *  `{legalBody}` is the contract, `{number}` and `{version}` the grant's, all from the checked
+       *  message; `{time}` is `utcMinute`'s. */
+      revoke: {
+        open: "Revoke this grant",
+        grantLine: "Legal body {legalBody}. Grant {number}, version {version}.",
+        digestLabel: "Digest of this version",
+        wordsHeading: "The words you sign",
+        beforeHeading: "Before you sign",
+        final:
+          "This is final. It takes effect as soon as Novi Corpus writes it in its record: from then the public record shows this grant as revoked, and it gives your agent no authority.",
+        noUndoing: "It does not undo anything your agent did within the grant before then.",
+        noWayBack:
+          "It cannot be undone on this website. Giving your agent authority again is an amendment of the Charter, and that is not offered yet.",
+        pot: "Revoking the grant does not stop the pot's allowance. Stop the allowance too.",
+        wallet:
+          "Your wallet will ask you to sign a message of the type GrantRevocation. It is a signature, not a transaction: no money moves and there is no fee. The wallet shows the words above, the legal body's address, the grant's number, version and digest, and your own address.",
+        sign: "Sign the revocation",
+        keep: "Keep the grant",
+        refused:
+          "The revocation message could not be checked against this legal body and the grant shown here, so your wallet was not asked to sign it.",
+        grantMoved:
+          "The grant shown here is not the grant as it stands now, so your wallet was not asked to sign. It is read again now: check what it shows, then try again.",
+        wordsMoved:
+          "The words to sign changed since you read them, so your wallet was not asked to sign. Read them again.",
+        notRead:
+          "The revocation could not be prepared just now. Nothing was signed and nothing was sent. Try again.",
+        noAnswer:
+          "No answer came back, so this page does not know whether the revocation was written. Send it again: your signature is kept on this page, your wallet is not asked again, and a revocation already written is not written twice.",
+        sendAgain: "Send it again",
+        done: "The grant is revoked. The public record shows it from {time}.",
+        doneNoTime: "The grant is revoked. The public record shows it from now.",
+        tell: "If you know someone who is dealing with your agent under this grant, tell them directly too: the public record does not replace that.",
+      },
     },
   },
 

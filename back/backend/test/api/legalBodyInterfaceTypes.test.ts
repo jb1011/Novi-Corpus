@@ -54,6 +54,11 @@ import type { VerificationState } from "../../src/legalBody/attestation";
 import type { BindingView } from "../../src/legalBody/binding";
 import type { FilingStatus } from "../../src/legalBody/filings";
 import { grantFormWords } from "../../src/legalBody/grant";
+import { GRANT_REVOCATION_FIELDS } from "../../src/legalBody/grantChange";
+import type {
+  GrantRevocationMessageResult,
+  GrantRevocationResult,
+} from "../../src/legalBody/grantChangeDoors";
 import type { GrantFormView, GrantView, OrderGrantView } from "../../src/legalBody/grantDoors";
 import type {
   GrantNoticeGrant,
@@ -366,6 +371,19 @@ const ORDER_GRANT_VIEW_KEYS: Record<keyof OrderGrantView, true> = {
   ended: true,
 };
 
+/** `POST /legal-body-orders/:id/grant/revocation-message`, written in the order the door answers
+ *  its keys: the typed data and its time, then the grant as it stands. */
+const GRANT_REVOCATION_MESSAGE_KEYS: Record<keyof GrantRevocationMessageResult, true> = {
+  typedData: true,
+  issuedAt: true,
+  from: true,
+};
+
+/** `POST /legal-body-orders/:id/grant/revocation`. */
+const GRANT_REVOCATION_RESULT_KEYS: Record<keyof GrantRevocationResult, true> = {
+  revokedAt: true,
+};
+
 /** Where a notice to the Guardian's recorded email address stands, as its link's read door says. */
 const GRANT_NOTICE_STATES: Record<GrantNoticeState, true> = {
   waiting: true,
@@ -643,9 +661,26 @@ test("the interface's Charter adoption fields are this backend's, by name and ty
   );
 });
 
+test("the interface's grant revocation fields are this backend's, by name and type, in order", () => {
+  // The order is the type string's: a field moved changes the digest a wallet signs.
+  expect(interfaceFields("GRANT_REVOCATION_FIELDS")).toEqual(
+    GRANT_REVOCATION_FIELDS.map(({ name, type }) => ({ name, type })),
+  );
+});
+
 test("the website's ORDER_GRANT_VIEW_KEYS are the keys of the order's grant door's answer, in order", () => {
   // The door's own test pins its answer's keys in this order (legalBodyGrant.routes.test.ts).
   expect(interfaceList("ORDER_GRANT_VIEW_KEYS")).toEqual(Object.keys(ORDER_GRANT_VIEW_KEYS));
+});
+
+test("the website's keys of the two revocation doors' answers are this backend's, in order", () => {
+  // The doors' own test pins both answers' keys (legalBodyGrantChange.routes.test.ts).
+  expect(interfaceList("GRANT_REVOCATION_MESSAGE_KEYS")).toEqual(
+    Object.keys(GRANT_REVOCATION_MESSAGE_KEYS),
+  );
+  expect(interfaceList("GRANT_REVOCATION_RESULT_KEYS")).toEqual(
+    Object.keys(GRANT_REVOCATION_RESULT_KEYS),
+  );
 });
 
 test("every start refusal the identity check card shows as served is a code with a sentence of this backend's", () => {
