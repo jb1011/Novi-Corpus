@@ -30,9 +30,12 @@ import {
   useCreateLegalBodyOrderMutation,
   useGrantFormQuery,
   useGrantPreviewMutation,
+  useGrantRevocationMessageMutation,
   useGrantSafetyQuery,
   useGuardianEmailQuery,
+  useReadOrderGrantNow,
   useRecordGuardianEmailMutation,
+  useRevokeOrderGrantMutation,
 } from "@/lib/api/legalBodyHooks";
 import type { PublicRead } from "@/lib/api/legalBodyClient";
 import type {
@@ -314,6 +317,18 @@ const GRANT_VIEW: GrantView = {
   choices: GRANT_INPUT,
   scheduleA: "Schedule A, made up for this test.",
 };
+/** The two doors of a grant's revocation, as they answer. The words, the time and the grant are
+ *  made up for these tests: the calls pass them through untouched. */
+const REVOCATION = { issuedAt: "1796000000", signature: SIGNATURE };
+const REVOCATION_MESSAGE = {
+  typedData: {
+    primaryType: "GrantRevocation",
+    message: { statement: "Words of a revocation, made up for this test." },
+  },
+  issuedAt: "1796000000",
+  from: GRANT_VIEW,
+};
+const REVOKED_AT = 1_796_000_001;
 const GRANT_SAFETY: GrantSafetyView = {
   needed: true,
   presence: { required: false, enrolled: false, status: "none", passedAt: null, validUntil: null },
@@ -718,6 +733,62 @@ describe("the authenticated doors go through API_URL with the bearer token", () 
     expect((err as InstanceType<typeof ApiError>).code).toBe("real_human_required");
     expect((err as InstanceType<typeof ApiError>).status).toBe(403);
   });
+});
+
+describe("the two doors of a grant's revocation", () => {
+  test("the message is a POST to the order's encoded path, with the bearer token, no body and no content type", async () => {
+    const { API_URL, calls } = await load();
+    const seen = stubFetch(() => json(200, REVOCATION_MESSAGE));
+
+    await expect(calls.grantRevocationMessage(TOKEN, "ord/1?x")).resolves.toEqual(
+      REVOCATION_MESSAGE,
+    );
+
+    expect(seen).toHaveLength(1);
+    const [request] = seen;
+    expect(request!.url).toBe(`${API_URL}/legal-body-orders/ord%2F1%3Fx/grant/revocation-message`);
+    expect(request!.init.method).toBe("POST");
+    const headers = headersOf(request!);
+    expect(headers.get("authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(request!.init.body).toBeUndefined();
+    expect(headers.get("content-type")).toBeNull();
+  });
+
+  test("the revocation sends exactly { issuedAt, signature }, whatever else the caller's object carries", async () => {
+    const { API_URL, calls } = await load();
+    const seen = stubFetch(() => json(200, { revokedAt: REVOKED_AT }));
+    const carried = { ...REVOCATION, extra: "x" } as Parameters<Calls["revokeOrderGrant"]>[2];
+
+    await expect(calls.revokeOrderGrant(TOKEN, "ord/1?x", carried)).resolves.toEqual({
+      revokedAt: REVOKED_AT,
+    });
+
+    expect(seen).toHaveLength(1);
+    const [request] = seen;
+    expect(request!.url).toBe(`${API_URL}/legal-body-orders/ord%2F1%3Fx/grant/revocation`);
+    expect(request!.init.method).toBe("POST");
+    const headers = headersOf(request!);
+    expect(headers.get("authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(headers.get("content-type")).toBe("application/json");
+    // The text as sent, not its parse: these two keys and no other.
+    expect(request!.init.body).toBe(`{"issuedAt":"1796000000","signature":"${SIGNATURE}"}`);
+  });
+
+  const refusals: [door: string, call: (c: Calls) => Promise<unknown>, code: string][] = [
+    ["the message", (c) => c.grantRevocationMessage(TOKEN, "ord_1"), "grant_revoked"],
+    ["the revocation", (c) => c.revokeOrderGrant(TOKEN, "ord_1", REVOCATION), "grant_changed_meanwhile"],
+  ];
+  test.each(refusals)(
+    "%s: a 409 in the house envelope is an ApiError with the code and the server's sentence",
+    async (_door, call, code) => {
+      const { calls, ApiError } = await load();
+      const sentence = "A refusal's sentence, made up for this test.";
+      stubFetch(() => json(409, { error: { code, message: sentence } }));
+      const err = await call(calls).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ApiError);
+      expect(err).toMatchObject({ status: 409, code, message: sentence });
+    },
+  );
 });
 
 describe("submitLink reads the link door's own answers", () => {
@@ -1142,5 +1213,75 @@ describe("the hooks over the grant's doors and the Guardian's email address", ()
     const invalidate = vi.spyOn(client, "invalidateQueries");
     await expect(result.mutateAsync(GRANT_INPUT)).resolves.toEqual({ grant: GRANT_VIEW });
     expect(invalidate).not.toHaveBeenCalled();
+  });
+});
+
+describe("the hooks over the grant's revocation", () => {
+  const KEY = apiKeys.legalBodyOrderGrant(SESSION, "lb_1");
+  const NO_GRANT: OrderGrantView = { grant: null, revokedAt: null, ended: false };
+
+  test("asking the message and sending the revocation read nothing again and write nothing kept", async () => {
+    const message = renderHookOnce(() => useGrantRevocationMessageMutation("lb_1"));
+    const revoke = renderHookOnce(() => useRevokeOrderGrantMutation("lb_1"));
+    const spies = [message.client, revoke.client].flatMap((client) => [
+      vi.spyOn(client, "invalidateQueries"),
+      vi.spyOn(client, "setQueryData"),
+    ]);
+
+    const asked = stubFetch(() => json(200, REVOCATION_MESSAGE));
+    await expect(message.result.mutateAsync()).resolves.toEqual(REVOCATION_MESSAGE);
+    const sent = stubFetch(() => json(200, { revokedAt: REVOKED_AT }));
+    await expect(revoke.result.mutateAsync(REVOCATION)).resolves.toEqual({ revokedAt: REVOKED_AT });
+
+    expect(asked[0]!.url).toMatch(/\/legal-body-orders\/lb_1\/grant\/revocation-message$/);
+    expect(sent[0]!.url).toMatch(/\/legal-body-orders\/lb_1\/grant\/revocation$/);
+    for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+  });
+
+  test("the grant read now is a request of its own, and its answer becomes the grant query's data", async () => {
+    const revoked: OrderGrantView = { ...GRANT, revokedAt: REVOKED_AT };
+    const seen = stubFetch(() => json(200, revoked));
+    const { client, result } = renderHookOnce(() => useReadOrderGrantNow("lb_1"));
+    client.setQueryData(KEY, GRANT);
+
+    await expect(result(REVOKED_AT)).resolves.toEqual(revoked);
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.url).toMatch(/\/legal-body-orders\/lb_1\/grant$/);
+    expect(client.getQueryData(KEY)).toEqual(revoked);
+  });
+
+  const failures: [name: string, fail: () => void][] = [
+    ["a refusal", () => void stubFetch(() => json(503, { error: { code: "unavailable", message: "Down." } }))],
+    ["no answer", () => stubFetchThrowing(new TypeError("Failed to fetch"))],
+  ];
+  test.each(failures)(
+    "%s: null, never a throw, and the door's time written into the kept grant",
+    async (_name, fail) => {
+      fail();
+      const { client, result } = renderHookOnce(() => useReadOrderGrantNow("lb_1"));
+      client.setQueryData(KEY, GRANT);
+
+      await expect(result(REVOKED_AT)).resolves.toBeNull();
+
+      expect(client.getQueryData(KEY)).toEqual({ ...GRANT, revokedAt: REVOKED_AT });
+    },
+  );
+
+  test("a failed read writes nothing without a time, without a grant kept, or with nothing kept", async () => {
+    const cases: [kept: OrderGrantView | undefined, fallback: number | null][] = [
+      [GRANT, null],
+      [NO_GRANT, REVOKED_AT],
+      [undefined, REVOKED_AT],
+    ];
+    for (const [kept, fallback] of cases) {
+      stubFetch(() => json(503, { error: { code: "unavailable", message: "Down." } }));
+      const { client, result } = renderHookOnce(() => useReadOrderGrantNow("lb_1"));
+      if (kept !== undefined) client.setQueryData(KEY, kept);
+
+      await expect(result(fallback)).resolves.toBeNull();
+
+      expect(client.getQueryData(KEY)).toEqual(kept);
+    }
   });
 });

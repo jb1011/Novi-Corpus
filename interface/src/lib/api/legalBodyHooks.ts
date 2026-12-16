@@ -60,6 +60,7 @@ import {
   getLegalBodyOrder,
   getOrderGrant,
   getOrderPot,
+  grantRevocationMessage,
   listLegalBodyOrders,
   previewGrant,
   recordGuardianEmail,
@@ -67,6 +68,7 @@ import {
   requestGasSeed,
   requestLinkMessage,
   requestStatementMessage,
+  revokeOrderGrant,
   startIdentityCheck,
   submitLink,
   syncIdentityCheck,
@@ -84,6 +86,7 @@ import type {
   LegalBodyByAgent,
   LegalBodyConfig,
   LinkTypedDataWire,
+  OrderGrantView,
   OrderPotView,
 } from "./types";
 
@@ -637,6 +640,60 @@ export function useRecordGuardianEmailMutation(orderId: string) {
       ]);
     },
   });
+}
+
+/* ── The grant's revocation ──────────────────────────────────────────────────────────────── */
+
+/** The revocation of the order's grant as it stands, to sign, asked in a click. Writes nothing, so
+ *  nothing is read again; the answer is untrusted JSON for the screen to check. */
+export function useGrantRevocationMessageMutation(orderId: string) {
+  const token = useAuthToken();
+  return useMutation({
+    mutationFn: () => grantRevocationMessage(requireToken(token), orderId),
+  });
+}
+
+/** The Guardian's signed revocation, sent in a click. Nothing is read again here: the screen reads
+ *  the grant now (`useReadOrderGrantNow`) with the time this answers. */
+export function useRevokeOrderGrantMutation(orderId: string) {
+  const token = useAuthToken();
+  return useMutation({
+    mutationFn: (body: { issuedAt: string; signature: Hex }) =>
+      revokeOrderGrant(requireToken(token), orderId, body),
+  });
+}
+
+/**
+ * `GET /grant` read now, a click's own read after a revocation: a request made in the click, never
+ * the cached answer. Its answer becomes the grant query's data, so the cards read what the click
+ * read. A read that fails, or that has no session to read with, answers null and never throws;
+ * where it fails, `fallbackRevokedAt` (the time the revocation door answered, or null) is written
+ * into the kept answer when that holds a grant and the time is a number, so the card shows the
+ * grant revoked without a second read.
+ */
+export function useReadOrderGrantNow(id: string) {
+  const queryClient = useQueryClient();
+  const token = useAuthToken();
+  return useCallback(
+    async (fallbackRevokedAt: number | null): Promise<OrderGrantView | null> => {
+      if (!token) return null;
+      const key = apiKeys.legalBodyOrderGrant(token, id);
+      try {
+        const answer = await getOrderGrant(token, id);
+        queryClient.setQueryData(key, answer);
+        return answer;
+      } catch {
+        if (typeof fallbackRevokedAt === "number")
+          queryClient.setQueryData<OrderGrantView>(key, (kept) =>
+            kept !== undefined && kept.grant !== null
+              ? { ...kept, revokedAt: fallbackRevokedAt }
+              : kept,
+          );
+        return null;
+      }
+    },
+    [queryClient, token, id],
+  );
 }
 
 /* ── Public reads ────────────────────────────────────────────────────────────────────────── */

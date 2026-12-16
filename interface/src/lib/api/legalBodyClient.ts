@@ -28,6 +28,7 @@ import type {
   GrantNoticeReported,
   GrantNoticeView,
   GrantRequestCancelled,
+  GrantRevocationResult,
   GrantSafetyView,
   GuardianEmailView,
   GuardianNoticeEcho,
@@ -348,6 +349,25 @@ export function takePotOffRecord(token: string, id: string): Promise<OrderPotVie
  *  none. */
 export function getOrderGrant(token: string, id: string): Promise<OrderGrantView> {
   return request(`${orderPath(id)}/grant`, { token });
+}
+
+/** `POST /legal-body-orders/:id/grant/revocation-message`: the revocation of the order's grant as
+ *  it stands, to sign. No body, and it writes nothing. Read as untrusted JSON before anything of it
+ *  is shown or signed. */
+export function grantRevocationMessage(token: string, id: string): Promise<unknown> {
+  return request(`${orderPath(id)}/grant/revocation-message`, { method: "POST", token });
+}
+
+/** `POST /legal-body-orders/:id/grant/revocation`: the Guardian's signature. The door takes these
+ *  two fields and no other, so exactly these two leave. The same post again answers the stored
+ *  time. */
+export function revokeOrderGrant(
+  token: string,
+  id: string,
+  body: { issuedAt: string; signature: Hex },
+): Promise<GrantRevocationResult> {
+  const sent = { issuedAt: body.issuedAt, signature: body.signature };
+  return request(`${orderPath(id)}/grant/revocation`, { method: "POST", token, body: sent });
 }
 
 /* ── The grant at the order, and the steps before its signature ──────────────────────────── */
