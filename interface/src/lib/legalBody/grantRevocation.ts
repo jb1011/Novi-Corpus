@@ -261,9 +261,13 @@ export async function revokeWithWallet(
 
 /* ── After a post that failed ────────────────────────────────────────────────────────────── */
 
-/** The statuses on which no answer of the server's came back, or it asked for time: the signed
- *  revocation may have been written, and is sent again as it is. */
-const SEND_AGAIN_STATUSES: readonly number[] = [0, 429, 502, 503, 504];
+/** The statuses on which no answer of the server's came back: a timeout of the client's (0), and
+ *  the gateway's 502, 503 and 504. The panel reads the message door's failures by the same list. */
+export const NO_ANSWER_STATUSES: readonly number[] = [0, 502, 503, 504];
+
+/** The statuses on which no answer of the server's came back, or it asked for time (429): the
+ *  signed revocation may have been written, and is sent again as it is. */
+const SEND_AGAIN_STATUSES: readonly number[] = [...NO_ANSWER_STATUSES, 429];
 
 /**
  * What the page does with a signed revocation whose post failed:

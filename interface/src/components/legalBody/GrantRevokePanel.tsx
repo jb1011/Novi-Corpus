@@ -15,6 +15,7 @@ import { LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
 import { declinedSentence, statementWalletSentence } from "@/lib/legalBody/declaration";
 import type { GrantOnRecord } from "@/lib/legalBody/grantForm";
 import {
+  NO_ANSWER_STATUSES,
   grantRevocationSignGate,
   postRevocation,
   revocationPostFailure,
@@ -60,9 +61,6 @@ export type GrantRevokeContext = {
 };
 
 const CLOSED: GrantRevokeState = { at: "closed", said: null };
-
-/** Statuses on which no answer of the server's came back, as `revocationPostFailure` reads them. */
-const NO_ANSWER_STATUSES: readonly number[] = [0, 502, 503, 504];
 
 const saying = (sentence: string, problem: string | null = null): RevokeSaid => ({ sentence, problem });
 
@@ -138,7 +136,9 @@ export function postFailure(
  * signed twice. After the server's answer, the grant is read again now and becomes the card's and
  * the pot card's data (`useReadOrderGrantNow`, with the door's time where that read fails), and
  * `onRevoked` reads the public record again. The done lines stay though the grant then reads
- * revoked; before that, the panel shows only while `revokeOffered` says so.
+ * revoked, and so does what the last press said with the panel closed (the server's sentence where
+ * the grant turned out revoked), with no button; otherwise the panel shows only while
+ * `revokeOffered` says so.
  */
 export function GrantRevokePanel({
   grant,
@@ -196,10 +196,13 @@ export function GrantRevokePanel({
     onRevoked();
   }
 
+  /** A post that failed: a refusal that means "sign in" is the shell's, asked first, and then
+   *  nothing is set here; otherwise `postFailure` says the state and whether the grant is read
+   *  again. */
   async function failedPost(body: SignedRevocation, error: unknown) {
+    if (routeSignIn(error)) return;
     const next = postFailure(body, error);
     setState(next.state);
-    if (routeSignIn(error)) return;
     if (next.readAgain) await readAgain();
   }
 
@@ -343,9 +346,10 @@ function SaidLine({ said }: { said: RevokeSaid | null }) {
 }
 
 /**
- * The panel as drawn from its state. Nothing for a grant the card does not offer to revoke, unless
- * the revocation was just taken: the done lines stay though the grant now reads revoked. `busy`
- * turns every button off. Exported for its render test.
+ * The panel as drawn from its state. For a grant the card does not offer to revoke: the done lines
+ * where the revocation was just taken, as they stay though the grant now reads revoked; closed with
+ * something said, that line alone, with no button; nothing otherwise. `busy` turns every button
+ * off. Exported for its render test.
  */
 export function GrantRevokePanelView({
   state,
@@ -375,7 +379,9 @@ export function GrantRevokePanelView({
       </div>
     );
   }
-  if (!offered) return null;
+  // Not offered: what the last press said stays alone, with no button (the server's sentence where
+  // the grant turned out revoked); nothing otherwise.
+  if (!offered) return state.at === "closed" ? <SaidLine said={state.said} /> : null;
 
   if (state.at === "closed")
     return (

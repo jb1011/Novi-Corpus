@@ -64,7 +64,7 @@ export function GrantOnRecordCard({
         </Link>
       )}
       {revoke !== undefined && (
-        <GrantRevokePanel grant={shown} context={revoke} onRevoked={revoke.onRevoked} />
+        <GrantRevokePanel key={revoke.order.id} grant={shown} context={revoke} onRevoked={revoke.onRevoked} />
       )}
     </Card>
   );

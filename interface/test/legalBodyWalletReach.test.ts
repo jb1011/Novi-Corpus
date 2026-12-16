@@ -79,6 +79,11 @@ describe("GrantRevokePanel.tsx signs only through revokeWithWallet", () => {
     expect(code).not.toContain("signMessage");
   });
 
+  test("the second press holds the fresh message to the grant reviewed and the words read", () => {
+    expect(code.split("...gateContext(review.grant)").length - 1).toBe(1);
+    expect(code.split("reviewed: { statement: review.typedData.message.statement }").length - 1).toBe(1);
+  });
+
   test("no transaction, no key, and nothing asked on mount", () => {
     for (const reach of [...NO_WRITE, "useAllowedWrite", ...NO_KEY, "useEffect"])
       expect(code).not.toContain(reach);

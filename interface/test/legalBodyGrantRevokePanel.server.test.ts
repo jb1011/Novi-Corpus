@@ -263,8 +263,17 @@ describe("the panel, state by state", () => {
     expect(view(DONE, { offered: false })).toBe(view(DONE));
   });
 
-  test("not offered and not done: nothing at all", () => {
-    for (const state of [CLOSED, REVIEW, UNSENT]) expect(view(state, { offered: false }), state.at).toBe("");
+  test("not offered, and closed with nothing said, in review or unsent: nothing at all", () => {
+    const reviewSaid: GrantRevokeState = { ...REVIEW, said: { sentence: R.wordsMoved, problem: null } };
+    for (const state of [CLOSED, REVIEW, reviewSaid, UNSENT])
+      expect(view(state, { offered: false }), state.at).toBe("");
+  });
+
+  test("not offered and closed with a sentence (the grant turned out revoked): the sentence alone, no button", () => {
+    const sentence = "A made-up grant_revoked sentence. Nothing was written.";
+    const html = view({ at: "closed", said: { sentence, problem: null } }, { offered: false });
+    expect(textLines(html)).toEqual([sentence]);
+    expect(html).not.toContain("<button");
   });
 
   test("busy: every button is off, in every state with one", () => {
