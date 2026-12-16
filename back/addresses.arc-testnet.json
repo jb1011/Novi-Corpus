@@ -3,13 +3,18 @@
   "chainId": 5042002,
   "rpc": "https://rpc.testnet.arc.io",
   "explorer": "https://explorer.testnet.arc.io",
-  "updatedAt": "2026-10-20",
-  "note": "Contracts in use today, read from the chain on 2026-10-20; all are verified on the explorer. noviController owns legalManagerFactory, beacon and legalBodyFactory. Per-agent LegalManager proxies and AgentTreasury contracts are created at runtime by legalManagerFactory.createEntity, and Minimal Novi legal bodies (EIP-1167 clones of legalManagerImpl) by legalBodyFactory; none is listed here.",
+  "updatedAt": "2026-12-16",
+  "note": "Contracts in use today, read from the chain on 2026-10-20 (legalBodyFactory and legalBodyImpl on 2026-12-16; in use since 2026-12-15); all are verified on the explorer. noviController owns legalManagerFactory, beacon and legalBodyFactory. Per-agent LegalManager proxies and AgentTreasury contracts are created at runtime by legalManagerFactory.createEntity, and Minimal Novi legal bodies (ERC-1967 proxies of a published version of the LegalBody code; version 1 is legalBodyImpl) by legalBodyFactory; none is listed here.",
   "ours": {
     "noviController": "0x9526E228E94A125843B2d010c1155780CBBAFb5c",
     "legalManagerFactory": "0x83D529E813Fe825b84250034A7A63f460A2ECA77",
     "beacon": "0x432ed0814FcDDd03330add098093482128Ad2CfD",
     "legalManagerImpl": "0xc2e89ABf562f2EB366e4dde42325af16EeF542a6",
+    "legalBodyFactory": "0xa578B5f1ded68483e650628569c109FeeF8DeD16",
+    "legalBodyImpl": "0x20Ebe161e675b18c646DA42af38E21C742845aFE"
+  },
+  "replaced": {
+    "note": "The first Minimal Novi factory, in use from 2026-09-29 to 2026-12-15. Its legal bodies are fixed EIP-1167 clones of legalManagerImpl; noviController still owns it, and the public record no longer lists its legal bodies.",
     "legalBodyFactory": "0x069f4ADEabcBEd3ffFe2cB6Aaf9e7a66E8731456"
   },
   "legacy": {
@@ -22,7 +27,8 @@
   "deployers": {
     "0xb43CbdA374e3CD2a3d67827683F81462BaCF703b": "2026-06-12: legalManagerImpl and the legacy factory (a testnet-only key)",
     "0xbF2CEb1b4e02026DD9c489CDC30Df61C32aAd240": "2026-08-17: noviController and legalManagerFactory (a one-time key with no roles)",
-    "0x01392702dA9487a1E3B49BeC9c6Fb1DD676fF6F1": "2026-09-29: legalBodyFactory (a one-time key with no roles)"
+    "0x01392702dA9487a1E3B49BeC9c6Fb1DD676fF6F1": "2026-09-29: the replaced legalBodyFactory (a one-time key with no roles)",
+    "0x4D556486a08e702bCAe9AaD492bda17d5E9014e0": "2026-12-14: legalBodyImpl and legalBodyFactory (a one-time key with no roles)"
   },
   "reused": {
     "identityRegistry": "0x8004A818BFB912233c491871b3d84c89A494BD9e",
