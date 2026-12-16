@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 export function Hero() {
   return (
     <section className="hero3">
@@ -26,7 +28,7 @@ export function Hero() {
           </p>
           <div className="cta">
             <a className="btn primary" href="#">Create a legal body</a>
-            <a className="btn" href="#how">See how it works</a>
+            <Link className="btn" href="/demo">Request a demo</Link>
           </div>
           <div className="trust">
             <span><b>Wyoming</b> company</span>

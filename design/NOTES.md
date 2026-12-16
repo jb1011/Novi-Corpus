@@ -16,4 +16,5 @@ Deliberate differences from `design/mockup/home.html`. One line of reasoning eac
 - The payment dot travels along the line by its center. The mockup shifts it with a CSS translation, which lands it outside the diagram.
 - The legal body diagram is a seal. The mockup is two cards joined by a plus.
 - Pricing lives at `/pricing` and uses the home shell. `design/mockup/pricing.css` is not in the folder, so the layout is built from `pricing.html` and the home tokens. The sample pricing line on the page stays. The mockup badge and the sample data footer line stay off.
+- Request a demo lives at `/demo`. The hero button opens it. The form mails martin.barral@novicorpus.com through Resend when `RESEND_API_KEY` and `EMAIL_FROM` are set.
 - `/records` lists every linked legal body. `/records/:id` is one company's public record, with the public record header from `record.html`. The id is the agent id. The mockup sample Scout stays off both pages. The Mockup badge and the closing sample data line stay off. Open app stays unwired.
