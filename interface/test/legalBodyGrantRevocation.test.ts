@@ -216,6 +216,19 @@ describe("one change each, and the problem named", () => {
     ],
     ["guardian", "an order of another Guardian", () => ({ ...ctx, order: { ...order, guardian: OTHER } })],
     ["grant", "the grant at version 2 while the card shows 1", (s) => { s.from.version = 2; }],
+    ["grant", "the card at version 2 while the grant served is at 1", () => ({ ...ctx, grant: { ...card, version: 2 } })],
+    ["grant", "the grant numbered 2 while the card shows 1", (s) => { s.from.number = 2; }],
+    [
+      "grant",
+      "the grant and the digest signed both at another digest than the card's",
+      (s) => {
+        const other = `0x${"7a".repeat(32)}`;
+        s.from.digest = other;
+        s.typedData.message.fromDigest = other;
+      },
+    ],
+    ["grant", "a message for version 2 while the grant and the card are at 1", (s) => { s.typedData.message.fromVersion = 2; }],
+    ["grant", "a message for grant 2 while the grant and the card are grant 1", (s) => { s.typedData.message.grantNumber = 2; }],
     ["grant", "one character of the Schedule A changed", (s) => { s.from.scheduleA = oneCharacterChanged(SCHEDULE_A); }],
     ["grant", "a digest signed other than the grant's", (s) => { s.typedData.message.fromDigest = `0x${"6f".repeat(32)}`; }],
     ["grant", "the grant's number as a string", (s) => { s.typedData.message.grantNumber = "1"; }],
