@@ -163,9 +163,8 @@
 }/* resting depth, so the tiles look crafted before you touch them */.home2 .acts .act{background:linear-gradient(180deg,color-mix(in srgb,var(--panel-3) 45%,transparent),var(--panel));
   box-shadow:inset 0 1px 0 rgba(255,255,255,.035)}.home2 .acts .ai{width:40px;height:40px;border-radius:12px}.home2 .acts .ai svg{width:18px;height:18px}.home2 .acts .act b{margin-top:2px}.home2 .acts .act span{margin-top:-2px}.home2 .feat .attest{box-shadow:inset 0 1px 0 rgba(255,255,255,.03),var(--shadow)}.home2 .pills{gap:9px}.home2 .pills .pill-link{padding:9px 16px;background:color-mix(in srgb,var(--panel) 80%,transparent)}
 
-.home2{flex:1 0 auto;width:100%;min-height:100vh;display:flex;flex-direction:column;color-scheme:light}
+.home2{flex:1 0 auto;width:100%;min-height:100vh;display:flex;flex-direction:column}
 .home2 main{flex:1 0 auto;display:flex;flex-direction:column}
-html[data-theme="dark"] .home2{color-scheme:dark}
 html[data-theme="dark"] .home2 .switch [data-theme-set="dark"],
 html:not([data-theme="dark"]) .home2 .switch [data-theme-set="light"]{background:color-mix(in srgb,var(--blue) 18%,transparent);color:var(--blue-hi)}
 .home2 .switch button{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;padding:0}
