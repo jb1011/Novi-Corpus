@@ -129,9 +129,9 @@ code that `LegalBodyFactory` has published.
 
 **Replaced (15 December 2026):** the first `LegalBodyFactory`
 [`0x069f4ADEabcBEd3ffFe2cB6Aaf9e7a66E8731456`](https://explorer.testnet.arc.io/address/0x069f4ADEabcBEd3ffFe2cB6Aaf9e7a66E8731456),
-in use from 2026-09-29. Its legal bodies are fixed EIP-1167 clones of the `LegalManager`
-implementation. The controller still owns it, and the public record no longer lists its legal
-bodies.
+deployed 2026-09-29. Its legal bodies are fixed EIP-1167 clones of the `LegalManager`
+implementation. The controller still owns it, and the public record no longer serves its legal
+bodies: a lookup of one of their agents answers that it has no legal body.
 
 **Legacy (June 2026):** the first `LegalManagerFactory`
 [`0x91997dFcDE0046eA4AbE67a5De9E1DF54c9B6902`](https://explorer.testnet.arc.io/address/0x91997dFcDE0046eA4AbE67a5De9E1DF54c9B6902)

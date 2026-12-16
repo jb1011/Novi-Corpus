@@ -14,7 +14,7 @@
     "legalBodyImpl": "0x20Ebe161e675b18c646DA42af38E21C742845aFE"
   },
   "replaced": {
-    "note": "The first Minimal Novi factory, in use from 2026-09-29 to 2026-12-15. Its legal bodies are fixed EIP-1167 clones of legalManagerImpl; noviController still owns it, and the public record no longer lists its legal bodies.",
+    "note": "The first Minimal Novi factory, deployed 2026-09-29, replaced 2026-12-15. Its legal bodies are fixed EIP-1167 clones of legalManagerImpl; noviController still owns it, and the public record no longer serves its legal bodies: a lookup of one of their agents answers that it has no legal body.",
     "legalBodyFactory": "0x069f4ADEabcBEd3ffFe2cB6Aaf9e7a66E8731456"
   },
   "legacy": {

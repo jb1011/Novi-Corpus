@@ -33,7 +33,7 @@ reviewed: 2026-12-16
 | `LegalManagerFactory` (Novi Managed) | [`0x83D529E813Fe825b84250034A7A63f460A2ECA77`](https://explorer.testnet.arc.io/address/0x83D529E813Fe825b84250034A7A63f460A2ECA77) |
 | Upgrade beacon (Novi Managed) | [`0x432ed0814FcDDd03330add098093482128Ad2CfD`](https://explorer.testnet.arc.io/address/0x432ed0814FcDDd03330add098093482128Ad2CfD) |
 
-Replaced on 15 December 2026: the first Minimal Novi `LegalBodyFactory` `0x069f4ADEabcBEd3ffFe2cB6Aaf9e7a66E8731456`, in use from 29 September 2026. Its legal bodies are immutable clones of the `LegalManager` implementation: their code is fixed, and Novi Corpus cannot upgrade them. The public record no longer lists them.
+Replaced on 15 December 2026: the first Minimal Novi `LegalBodyFactory` `0x069f4ADEabcBEd3ffFe2cB6Aaf9e7a66E8731456`, deployed on 29 September 2026. Its legal bodies are immutable clones of the `LegalManager` implementation: their code is fixed, and Novi Corpus cannot upgrade them. The public record no longer serves them: a lookup of one of their agents answers that it has no legal body.
 
 Legacy (the June 2026 generation, which creates no new agents): `LegalManagerFactory` `0x91997dFcDE0046eA4AbE67a5De9E1DF54c9B6902` and its beacon `0xCbE36eC37673805a185a6883f9597613ABB41c97`.
 
