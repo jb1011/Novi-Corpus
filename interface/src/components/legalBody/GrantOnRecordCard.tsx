@@ -6,6 +6,7 @@ import { useOrderGrantQuery } from "@/lib/api/legalBodyHooks";
 import { utcMinute } from "@/lib/legalBody/agreement";
 import { LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
 import { type GrantOnRecord, grantOnRecord } from "@/lib/legalBody/grantForm";
+import { GrantRevokePanel, type GrantRevokeContext } from "./GrantRevokePanel";
 import { LegalText } from "./LegalText";
 
 const G = LEGAL_BODY_COPY.done.grant;
@@ -30,9 +31,21 @@ function stateLine(shown: Extract<GrantOnRecord, { kind: "grant" }>): string | n
  * where the Guardian signs an act beside the agent. The order's grant is read once, as the page shows
  * it (the pot's card reads the same answer). Nothing shows while the read is out, when it failed,
  * for an order whose agreement takes no grant, or for an answer that does not read as a grant
- * (`grantOnRecord`). Writes nothing.
+ * (`grantOnRecord`). The card itself writes nothing.
+ *
+ * With `revoke`, the Guardian's revocation of the grant stands under the link (`GrantRevokePanel`):
+ * its button shows to the order's Guardian, for a legal body that was created, while the grant is
+ * in force or past its last day. Without it, the card is drawn as before.
  */
-export function GrantOnRecordCard({ orderId }: { orderId: string }) {
+export function GrantOnRecordCard({
+  orderId,
+  revoke,
+}: {
+  orderId: string;
+  /** The order on the page, the wallet in session, the deployment's network, the shell's sign-in,
+   *  and what the page reads again once the revocation was taken. */
+  revoke?: GrantRevokeContext & { onRevoked: () => void };
+}) {
   const query = useOrderGrantQuery(orderId, true);
   const shown = query.isError ? null : grantOnRecord(query.data);
   if (shown === null || shown.kind === "none") return null;
@@ -49,6 +62,9 @@ export function GrantOnRecordCard({ orderId }: { orderId: string }) {
         >
           {G.signAct}
         </Link>
+      )}
+      {revoke !== undefined && (
+        <GrantRevokePanel grant={shown} context={revoke} onRevoked={revoke.onRevoked} />
       )}
     </Card>
   );

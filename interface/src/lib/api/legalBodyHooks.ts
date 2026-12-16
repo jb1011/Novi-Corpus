@@ -425,9 +425,10 @@ export function useOrderPotQuery(id: string | null | undefined, enabled: boolean
 }
 
 /** The order's grant as it stands, which caps the pot's ceiling and says whether it holds the pot
- *  (`potGrantHold`: revoked, ended, or allowing no spending). The Guardian can narrow or revoke it,
- *  and a screen that does so drops this key, so the next read is the grant as it stands then. A
- *  failure is shown with its retry, never retried by itself. */
+ *  (`potGrantHold`: revoked, ended, or allowing no spending). The Guardian can revoke it from the
+ *  grant card: the card's panel then reads the grant again in the click and writes the answer into
+ *  this key (`useReadOrderGrantNow`), so the card and the pot's card show the grant as it stands
+ *  then, with no read of their own. A failure is shown with its retry, never retried by itself. */
 export function useOrderGrantQuery(id: string | null | undefined, enabled: boolean) {
   const token = useAuthToken();
   return useQuery({

@@ -60,6 +60,44 @@ describe("CompanyStep.tsx asks only the session wallet", () => {
   });
 });
 
+describe("GrantRevokePanel.tsx signs only through revokeWithWallet", () => {
+  const code = source("GrantRevokePanel.tsx");
+
+  test("the revocation is checked by its gate, never converted here", () => {
+    expect(callsOf(code, "revokeWithWallet")).toBe(1);
+    expect(callsOf(code, "grantRevocationSignGate")).toBeGreaterThan(0);
+    expect(code).not.toContain("signThroughGate(");
+  });
+
+  test("the wallet's signature is asked for only as revokeWithWallet's sign argument", () => {
+    // Every mention, not only calls: the one taken from the hook and the one handed on. A bare
+    // reference or a renamed destructure changes the count.
+    expect(code.split("signTypedDataAsync").length - 1).toBe(2);
+    expect(code).toContain("const { signTypedDataAsync } = useSignTypedData();");
+    expect(code.split("sign: (typedData) => signTypedDataAsync(typedData),").length - 1).toBe(1);
+    expect(code).not.toContain("signTypedData(");
+    expect(code).not.toContain("signMessage");
+  });
+
+  test("no transaction, no key, and nothing asked on mount", () => {
+    for (const reach of [...NO_WRITE, "useAllowedWrite", ...NO_KEY, "useEffect"])
+      expect(code).not.toContain(reach);
+  });
+
+  test("the connected account is checked against the session before any door", () => {
+    const check = code.indexOf("statementWalletSentence(");
+    expect(check).toBeGreaterThan(0);
+    expect(check).toBeLessThan(code.indexOf("mutateAsync("));
+  });
+
+  test("the grant card asks no signature of its own", () => {
+    const card = source("GrantOnRecordCard.tsx");
+    expect(card).not.toContain("useSignTypedData");
+    expect(card).not.toContain("signTypedData");
+    expect(card).not.toContain("mutateAsync(");
+  });
+});
+
 describe("IdentityStep.tsx sends only through the allowlist", () => {
   const code = source("IdentityStep.tsx");
 

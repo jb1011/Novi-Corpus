@@ -57,7 +57,8 @@ const CARD_LINES: Record<DoneWalletCard, string> = {
  * public link before it. It is never polled and never retried on its own; Try again reads it once
  * more, on a click. The two ways on set the shell's intents: a new order on the same company, or a
  * new declaration. Nothing on this page writes; the wallet step below, once opened, sends its one
- * transaction through the allowlist on its own click.
+ * transaction through the allowlist on its own click, and the grant card's revocation asks its one
+ * signature and sends it on its own clicks.
  *
  * A body linked before the agent's wallet rule may have an identity that still names the guardian's
  * own wallet, or none. For a linked, not revoked order with no notice beside it, whose record was
@@ -70,8 +71,10 @@ const CARD_LINES: Record<DoneWalletCard, string> = {
  * stale).
  *
  * Under it, the grant on record where the order's agreement takes one (`GrantOnRecordCard`): its
- * Schedule A, as served. An order whose agreement takes none answers no grant, and nothing shows.
- * Beside a notice the card is not rendered, and the grant is not read (`grantOnRecordShown`).
+ * Schedule A, as served, and for the order's Guardian the button to revoke the grant, whose
+ * signature and post are the card's own clicks. An order whose agreement takes none answers no
+ * grant, and nothing shows. Beside a notice the card is not rendered, and the grant is not read
+ * (`grantOnRecordShown`).
  *
  * Under it, the company's pot (`DonePot`): its card where `/config.legalBodies.pot` is true, and
  * wherever the server says a pot is on the record, at least the way to take it off (Ruling R24).
@@ -117,7 +120,19 @@ export function DoneStep({ kit }: { kit: LegalBodyStepKit }) {
           walletCard && <WalletCard card={walletCard} onOpen={() => setWalletOpen(true)} />
         ))}
       {order !== null && grantOnRecordShown(kit.derivation.notice) && (
-        <GrantOnRecordCard orderId={order.id} />
+        <GrantOnRecordCard
+          orderId={order.id}
+          revoke={{
+            order,
+            sessionAddress: kit.tenant,
+            config: kit.config,
+            routeSignIn: kit.routeSignIn,
+            // Once the revocation was taken, the public record is read again where it is read.
+            onRevoked: () => {
+              if (publicReadAllowed(order)) void byAgent.refetch();
+            },
+          }}
+        />
       )}
       {order !== null && (
         <DonePot
