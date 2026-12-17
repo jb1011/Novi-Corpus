@@ -7,7 +7,17 @@
  * published test accounts, every other address a placeholder, and every name, company and filing
  * number an invention.
  */
-import { type Address, type LocalAccount, getAddress, zeroAddress } from "viem";
+import {
+  http,
+  type Address,
+  type Hex,
+  type LocalAccount,
+  createPublicClient,
+  encodeErrorResult,
+  getAddress,
+  parseAbi,
+  zeroAddress,
+} from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   LegalBodyCodeMismatchError,
@@ -17,6 +27,7 @@ import { verifyPublicStatement } from "../../src/legalBody/publicStatement";
 import {
   type StatementOutcome,
   bodyCodeView,
+  errorFactsOf,
   forgetCodeMismatchLines,
   isCanonicalAgentId,
   pendingUpgradeState,
@@ -945,6 +956,293 @@ describe("when the chain or the signer fails", () => {
       throw new Error("SQLITE_IOERR: disk I/O error");
     });
     await expect(agent42()).rejects.toThrow("SQLITE_IOERR");
+  });
+});
+
+describe("the line of a failed read: the errors beneath its name", () => {
+  /** A provider's URL with keys in its path and its query: no part of it may reach a line. */
+  const KEYED_URL = "https://rpc.example/v2/key-in-path?apikey=query-secret-123";
+  const URL_SECRETS = ["rpc.example", "key-in-path", "query-secret-123"];
+  const MULTICALL3 = getAddress("0xcA11bde05977b3631167028862bE2a173976CA11");
+  const ABI = parseAbi(["function linkedLegalBody(uint256) view returns (address)"]);
+
+  type NodeAnswer =
+    | { error: { code: number; message: string; data?: Hex } }
+    | { httpStatus: number; body: string; json?: boolean }
+    | { hang: true }
+    | { fetchFails: true };
+
+  /** What viem's own http transport throws for a snapshot's multicall (`allowFailure: false`, at
+   *  one block, as `readStatementSnapshot` reads) when the node answers its `eth_call` with
+   *  `answer`: whatever chain of errors viem builds, never one written here by hand. */
+  async function thrownByNode(answer: NodeAnswer): Promise<unknown> {
+    const fetchFn = async (_url: string | URL | Request, init?: RequestInit) => {
+      const { id, method } = JSON.parse(String(init?.body)) as { id: number; method: string };
+      if (method === "eth_call") {
+        if ("hang" in answer)
+          return new Promise<Response>((_resolve, reject) =>
+            init?.signal?.addEventListener("abort", () =>
+              reject(new DOMException("The operation was aborted.", "AbortError")),
+            ),
+          );
+        if ("fetchFails" in answer)
+          throw Object.assign(new TypeError("fetch failed"), {
+            cause: Object.assign(new Error("connect ECONNREFUSED rpc.example:443"), {
+              code: "ECONNREFUSED",
+            }),
+          });
+        if ("httpStatus" in answer)
+          return new Response(answer.body, {
+            status: answer.httpStatus,
+            headers: { "Content-Type": answer.json ? "application/json" : "text/plain" },
+          });
+      }
+      const payload =
+        method === "eth_call" && "error" in answer
+          ? { error: answer.error }
+          : { error: { code: -32601, message: `the method ${method} does not exist` } };
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id, ...payload }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+    const client = createPublicClient({
+      transport: http(KEYED_URL, { fetchFn, retryCount: 0, timeout: 50 }),
+    });
+    try {
+      await client.multicall({
+        contracts: [{ address: FACTORY, abi: ABI, functionName: "linkedLegalBody", args: [42n] }],
+        allowFailure: false,
+        multicallAddress: MULTICALL3,
+        blockNumber: 77_808_934n,
+      });
+    } catch (e) {
+      return e;
+    }
+    throw new Error("the node's answer did not fail the read");
+  }
+
+  /** The one line of a snapshot that failed with `failure`, after the answer's own checks. */
+  async function lineOfSnapshotFailing(failure: unknown): Promise<OpsLine> {
+    linkedBody();
+    chain.beforeSnapshot = () => {
+      throw failure;
+    };
+    const outcome = await agent42();
+    expect(outcome).toMatchObject({ kind: "unknown", agentId: "42", stage: "snapshot" });
+    const lines = opsLines("legal_body_statement_unavailable");
+    expect(lines).toHaveLength(1);
+    // Never a part of the node's URL, nor the request: messages are not read, and a node's own
+    // words are cleaned of every part of the URL the chain's errors name.
+    const all = printed.join("\n");
+    for (const quoted of [...URL_SECRETS, "eth_call", "Request body"])
+      expect(all).not.toContain(quoted);
+    return lines[0] as OpsLine;
+  }
+
+  test("a node that does not have the block yet: the names down the chain, its JSON-RPC code and its own words", async () => {
+    const line = await lineOfSnapshotFailing(
+      await thrownByNode({ error: { code: -32000, message: "header not found" } }),
+    );
+    expect(line).toMatchObject({
+      stage: "snapshot",
+      errorName: "ContractFunctionExecutionError",
+      errorCode: -32000,
+      nodeSaid: "header not found",
+    });
+    expect(line.errorNames[0]).toBe("ContractFunctionExecutionError");
+    expect(line.errorNames).toContain("RpcRequestError");
+    expect(line.httpStatus).toBeUndefined();
+    expect(line.revert).toBeUndefined();
+  });
+
+  test("a node that throttles with a JSON-RPC limit: its code and its words", async () => {
+    const line = await lineOfSnapshotFailing(
+      await thrownByNode({ error: { code: -32005, message: "rate limit exceeded" } }),
+    );
+    expect(line).toMatchObject({ errorCode: -32005, nodeSaid: "rate limit exceeded" });
+  });
+
+  test("a node whose words quote its own address without a scheme: every part of the URL taken out", async () => {
+    const line = await lineOfSnapshotFailing(
+      await thrownByNode({
+        error: {
+          code: -32603,
+          message: "upstream rpc.example/v2/key-in-path?apikey=query-secret-123 failed",
+        },
+      }),
+    );
+    expect(line.errorCode).toBe(-32603);
+    expect(line.nodeSaid).toBe("upstream <url>/v2/<url>?apikey=<url> failed");
+  });
+
+  test("an HTTP 429 whose body is a JSON-RPC error: the node's code and words, cleaned", async () => {
+    const body = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      error: { code: -32005, message: "too many requests for key-in-path" },
+    });
+    const line = await lineOfSnapshotFailing(
+      await thrownByNode({ httpStatus: 429, body, json: true }),
+    );
+    expect(line).toMatchObject({ errorCode: -32005, nodeSaid: "too many requests for <url>" });
+  });
+
+  test("a node's server that answers an HTTP status with text: the status, and none of its body", async () => {
+    const line = await lineOfSnapshotFailing(
+      await thrownByNode({ httpStatus: 429, body: "Too many requests to /v2/key-in-path" }),
+    );
+    expect(line).toMatchObject({ httpStatus: 429 });
+    expect(line.errorNames).toContain("HttpRequestError");
+    expect(line.nodeSaid).toBeUndefined();
+  });
+
+  test("a node that does not answer in time: the names down to the timeout", async () => {
+    const line = await lineOfSnapshotFailing(await thrownByNode({ hang: true }));
+    expect(line.errorNames).toContain("TimeoutError");
+    expect(line.nodeSaid).toBeUndefined();
+  });
+
+  test("a connection that fails: the system's code", async () => {
+    const line = await lineOfSnapshotFailing(await thrownByNode({ fetchFails: true }));
+    expect(line).toMatchObject({ errorCode: "ECONNREFUSED" });
+    expect(line.errorNames).toContain("HttpRequestError");
+    expect(line.nodeSaid).toBeUndefined();
+  });
+
+  test("a call that reverts: the revert's reason", async () => {
+    const data = encodeErrorResult({
+      abi: [{ type: "error", name: "Error", inputs: [{ name: "message", type: "string" }] }],
+      errorName: "Error",
+      args: ["Multicall3: call failed"],
+    });
+    const line = await lineOfSnapshotFailing(
+      await thrownByNode({ error: { code: 3, message: "execution reverted", data } }),
+    );
+    expect(line).toMatchObject({ errorCode: 3, revert: "Multicall3: call failed" });
+    expect(line.errorNames).toContain("ContractFunctionRevertedError");
+  });
+
+  test("an error with nothing beneath its name and nothing of its own: the line as before", async () => {
+    const line = await lineOfSnapshotFailing(
+      Object.assign(new Error(`the snapshot read at ${KEYED_URL}`), { name: "SnapshotError" }),
+    );
+    expect(line).toEqual({ stage: "snapshot", errorName: "SnapshotError" });
+  });
+
+  test("errorFactsOf: the names, at most twelve, a loop read once; each fact from the deepest error that has it", () => {
+    let deep: Error = new Error("bottom");
+    for (let i = 0; i < 19; i++)
+      deep = Object.assign(new Error("up"), { name: `E${i}`, cause: deep });
+    expect(errorFactsOf(deep).errorNames).toHaveLength(12);
+
+    const a = new Error("a");
+    const b = Object.assign(new Error("b"), { name: "B", cause: a });
+    a.cause = b;
+    expect(errorFactsOf(a).errorNames).toEqual(["Error", "B"]);
+
+    const inner = Object.assign(new Error("RPC Request failed."), {
+      name: "RpcRequestError",
+      code: -32000,
+      details: "inner words",
+      cause: { code: -32000, message: "inner words" },
+    });
+    const outer = Object.assign(new Error("Missing or invalid parameters."), {
+      name: "InvalidInputRpcError",
+      code: -32000,
+      details: "outer words",
+      cause: inner,
+    });
+    expect(errorFactsOf(outer)).toEqual({
+      errorNames: ["InvalidInputRpcError", "RpcRequestError"],
+      errorCode: -32000,
+      nodeSaid: "inner words",
+    });
+    expect(errorFactsOf("not an error")).toEqual({ errorNames: [] });
+  });
+
+  test("errorFactsOf: codes, statuses and texts only in their safe shapes", () => {
+    // A string code only in a system code's shape; a number only whole, and the node's words only
+    // beside such a code.
+    const system = Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+    expect(errorFactsOf(system)).toEqual({ errorNames: ["Error"], errorCode: "ECONNRESET" });
+    const oddCode = Object.assign(new Error("odd"), { code: `not a code ${KEYED_URL}` });
+    expect(errorFactsOf(oddCode)).toEqual({ errorNames: ["Error"] });
+    const fraction = Object.assign(new Error("odd"), { code: 1.5, details: "words" });
+    expect(errorFactsOf(fraction)).toEqual({ errorNames: ["Error"] });
+    // `details` beside no JSON-RPC code is not read: an HTTP body can quote the URL's path.
+    const http429 = Object.assign(new Error("HTTP request failed."), {
+      name: "HttpRequestError",
+      status: 429,
+      details: "Too many requests to /v2/key-in-path",
+    });
+    expect(errorFactsOf(http429)).toEqual({ errorNames: ["HttpRequestError"], httpStatus: 429 });
+    // A custom error has no reason: its name is what the revert says.
+    const custom = Object.assign(new Error("reverted"), {
+      name: "ContractFunctionRevertedError",
+      data: { errorName: "ERC721NonexistentToken", args: [42n] },
+    });
+    expect(errorFactsOf(custom)).toEqual({
+      errorNames: ["ContractFunctionRevertedError"],
+      revert: "ERC721NonexistentToken",
+    });
+  });
+
+  test("errorFactsOf: a node's words lose every part of the URL the chain names, any URL, anything SSN-shaped, and stay short", () => {
+    const url = "https://user:pa55word@node.example/v2/abcdefgh12345678?apikey=qqqqqqqqqqqq&x=1";
+    const words =
+      "failed at node.example/v2/abcdefgh12345678 as user:pa55word, key qqqqqqqqqqqq, " +
+      "see http://other.example/x, id 123-45-6789\n";
+    const rpc = Object.assign(new Error("RPC Request failed."), {
+      name: "RpcRequestError",
+      code: -32000,
+      url,
+      details: words + "x".repeat(200),
+    });
+    const { nodeSaid } = errorFactsOf(rpc);
+    for (const secret of ["node.example", "abcdefgh12345678", "pa55word", "qqqqqqqqqqqq"])
+      expect(nodeSaid).not.toContain(secret);
+    expect(nodeSaid).not.toContain("other.example");
+    expect(nodeSaid).not.toContain("123-45-6789");
+    expect(nodeSaid).toContain("[redacted]");
+    expect(
+      nodeSaid?.startsWith("failed at <url>/v2/<url> as <url>:<url>, key <url>, see <url>"),
+    ).toBe(true);
+    expect(nodeSaid).toHaveLength(120);
+  });
+
+  test("errorFactsOf: a key in a host's label, a query key echoed as sent, and a URL deeper than the names", () => {
+    const url = "https://sub-label-key9.node.example/v2?apikey=SECRETKEY%2Bplus";
+    const rpc = Object.assign(new Error("RPC Request failed."), {
+      name: "RpcRequestError",
+      code: -32603,
+      url,
+      details: "refused sub-label-key9 with SECRETKEY%2Bplus (SECRETKEY+plus)",
+    });
+    const { nodeSaid } = errorFactsOf(rpc);
+    expect(nodeSaid).toBe("refused <url> with <url> (<url>)");
+
+    // Twelve wrappers above the error that carries the URL, which has no words of its own: the
+    // names stop at twelve, the walk does not, so the nearest wrapper's words are cleaned of the
+    // URL found beneath them.
+    const carrier = Object.assign(new Error("RPC Request failed."), {
+      name: "RpcRequestError",
+      code: -32000,
+      url: "https://rpc.example/v2/deep-key-12345",
+      details: "",
+    });
+    let top: Error = carrier;
+    for (let i = 0; i < 12; i++)
+      top = Object.assign(new Error("up"), {
+        name: `Wrapper${i}`,
+        code: -32000,
+        details: `wrapper at rpc.example/v2/deep-key-12345 (${i})`,
+        cause: top,
+      });
+    const facts = errorFactsOf(top);
+    expect(facts.errorNames).toHaveLength(12);
+    expect(facts.nodeSaid).toBe("wrapper at <url>/v2/<url> (0)");
+    expect(JSON.stringify(facts)).not.toContain("deep-key-12345");
   });
 });
 
