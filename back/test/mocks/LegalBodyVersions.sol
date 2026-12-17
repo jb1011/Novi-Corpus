@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
+import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
+import {UUPSUpgradeable} from "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
 import {LegalBody} from "../../src/LegalBody.sol";
 import {LegalBodyFactory} from "../../src/LegalBodyFactory.sol";
+import {ILegalBody} from "../../src/interfaces/ILegalBody.sol";
 
-// Stand-ins for later versions of the legal body's code, for the upgrade tests. Each inherits
-// LegalBody, so none can replace the upgrade lock, and each appends state after LegalBody's.
+// Stand-ins for later versions of the legal body's code, for the upgrade tests. Each but
+// LegalBodyDeafGuardianMock inherits LegalBody, so none can replace the upgrade lock, and each
+// appends state after LegalBody's. LegalBodyDeafGuardianMock stands alone, because a version
+// that must misbehave where LegalBody's functions are sealed cannot inherit it.
 // Each but LegalBodyNoMigrateMock implements `migrate` with ILegalBodyVersion's signature,
 // without listing that interface as a base: it extends ILegalBody, which LegalBody already
 // implements with a sealed `upgradeToAndCall`, and a contract cannot inherit that function along
@@ -158,4 +163,46 @@ contract LegalBodyNumberedMock is LegalBody {
         migrations += 1;
         lastFromVersion = fromVersion;
     }
+}
+
+/// @dev A version 2 whose `setGuardian` answers like a body's and writes nothing. LegalBody's
+///      functions are not virtual, so it stands alone: it keeps LegalBody's first storage slots,
+///      is locked at construction, and passes the three checks `publishVersion` makes (an empty
+///      `registrar()` on the logic contract, an `initialize` that reverts
+///      `InvalidInitialization`, and `proxiableUUID`), so it can be published and a body on
+///      version 1 can move to it. Its own upgrade entry point is guarded by the registrar, so a
+///      body on it can move on to a later version.
+contract LegalBodyDeafGuardianMock is Initializable, UUPSUpgradeable {
+    address public registrar;
+    address public guardian;
+    uint256 public amendmentDelay;
+    ILegalBody.Status public status;
+    bytes32 public operatingAgreementHash;
+    uint256 public agentId;
+
+    error NotRegistrar();
+
+    modifier onlyRegistrar() {
+        if (msg.sender != registrar) revert NotRegistrar();
+        _;
+    }
+
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor() {
+        _disableInitializers();
+    }
+
+    /// @dev Never runs: the logic contract is locked, and a body is set up by version 1.
+    function initialize(address, address, uint256, uint256, bytes32) external initializer {}
+
+    function migrate(uint256) external onlyRegistrar reinitializer(2) {}
+
+    /// @dev The registrar's call succeeds and the guardian stays as it was.
+    function setGuardian(address) external view onlyRegistrar {}
+
+    function initializedVersion() external view returns (uint64) {
+        return _getInitializedVersion();
+    }
+
+    function _authorizeUpgrade(address) internal view override onlyRegistrar {}
 }

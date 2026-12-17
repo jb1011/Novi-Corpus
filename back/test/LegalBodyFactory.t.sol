@@ -868,14 +868,19 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
     /// The factory's whole external surface, exactly. Anything added (a dissolution, sweep or
     /// veto path, or anything else) fails this test until it is reviewed and listed. The
     /// amendment and upgrade functions are listed: the two schedules need the guardian's
-    /// approval, and the three cancels are the guardian's own. The guardian's veto of a
-    /// text stays on the body.
-    function _expectedSignatures() internal pure returns (string[58] memory) {
+    /// approval, and the three cancels are the guardian's own. The change of guardian is
+    /// listed: its schedule needs both the guardian's and the new wallet's approval, its cancel
+    /// is the guardian's own, and its completion only carries out what both approved. The
+    /// guardian's veto of a text stays on the body.
+    function _expectedSignatures() internal pure returns (string[70] memory) {
         return [
             "ADOPTION_TYPEHASH()",
             "AMENDMENT_CANCEL_TYPEHASH()",
             "AMENDMENT_TYPEHASH()",
             "EXECUTION_WINDOW()",
+            "GUARDIAN_CHANGE_CANCEL_TYPEHASH()",
+            "GUARDIAN_CHANGE_MIN_DELAY()",
+            "GUARDIAN_CHANGE_TYPEHASH()",
             "LINK_TYPEHASH()",
             "MAX_ADOPTION_AGE()",
             "MAX_AMENDMENT_DELAY()",
@@ -894,6 +899,7 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
             "amendmentDigest(address,bytes32,uint256,uint256)",
             "amendmentNonce(address)",
             "bodyRecord(address)",
+            "cancelGuardianChange(address,uint256,bytes)",
             "cancelLegalBodyUpgrade(address)",
             "cancelLegalBodyUpgradeBySig(address,uint256,bytes)",
             "cancelOperatingAgreementUpdate(address,uint256,bytes)",
@@ -901,8 +907,12 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
             "creationCount()",
             "eip712Domain()",
             "encodePointer(address)",
+            "executeGuardianChange(address)",
             "executeLegalBodyUpgrade(address)",
             "executeOperatingAgreementUpdate(address,bytes32)",
+            "guardianChangeCancelDigest(address,address,uint256,uint256)",
+            "guardianChangeDigest(string,address,address,address,bytes32,uint256,uint256)",
+            "guardianNonce(address)",
             "identityOwnerOf(address)",
             "identityRegistry()",
             "implementation()",
@@ -913,12 +923,16 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
             "linkedLegalBody(uint256)",
             "owner()",
             "pendingAmendment(address)",
+            "pendingGuardianChange(address)",
             "pendingOwner()",
             "pendingUpgrade(address)",
             "predictLegalBody(bytes32)",
             "proxyInitCodeHash()",
             "publishVersion(address)",
+            "recoveryWallet(address)",
+            "relinkNonce(address)",
             "renounceOwnership()",
+            "scheduleGuardianChange(address,address,string,uint256,bytes,bytes)",
             "scheduleLegalBodyUpgrade(address,uint256,uint256,bytes)",
             "scheduleOperatingAgreementUpdate(address,bytes32,uint256,bytes)",
             "transferOwnership(address)",
@@ -936,7 +950,7 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
     function test_factoryExposesNoDissolutionSweepOrVetoPath() public {
         string memory json = vm.readFile("out/LegalBodyFactory.sol/LegalBodyFactory.json");
         string[] memory actual = vm.parseJsonKeys(json, ".methodIdentifiers");
-        string[58] memory expected = _expectedSignatures();
+        string[70] memory expected = _expectedSignatures();
         // Same size, and every expected signature present exactly once: the two sets are equal.
         assertEq(actual.length, expected.length, "the factory's external surface changed");
         for (uint256 i = 0; i < expected.length; i++) {

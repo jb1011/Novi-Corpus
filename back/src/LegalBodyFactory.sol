@@ -25,12 +25,14 @@ import {IIdentityRegistry} from "./interfaces/IIdentityRegistry.sol";
 ///         metadata. This contract never holds, moves or is approved for any identity.
 /// @dev    This factory is the `registrar` of every body it creates, on purpose. A body gives
 ///         its registrar no right to dissolve it or to move what it holds: those belong to its
-///         guardian alone. This contract uses two powers over a body and no other: to carry out
-///         an operating-agreement amendment the body's guardian has approved, and to carry out
-///         an upgrade of the body's code the body's guardian has approved. The guardian
+///         guardian alone. This contract uses three powers over a body and no other: to carry
+///         out an operating-agreement amendment the body's guardian has approved, an upgrade of
+///         the body's code the body's guardian has approved, and a change of the body's
+///         guardian that both the guardian and the wallet taking over have approved. A wallet
 ///         approves by a signature anyone may send, or by its own call. So no key held by the
 ///         platform (the owner of this factory, or any key granted roles on it) can amend,
-///         dissolve, sweep or upgrade a body on its own. Only the guardian can dissolve.
+///         dissolve, sweep, upgrade or change the guardian of a body on its own. Only the
+///         guardian can dissolve.
 ///         Bodies are deterministic proxies salted by the link digest: one signature can
 ///         create at most one body. Several bodies may exist for one identity over time. The
 ///         live one is the body the identity owner's pointer names (see `linkedLegalBody`).
@@ -51,6 +53,16 @@ import {IIdentityRegistry} from "./interfaces/IIdentityRegistry.sol";
 ///         start version must have been published at least `MIN_VERSION_AGE` before, so a
 ///         faulty release can be withdrawn before it reaches new bodies. A body may stay on its
 ///         start version for life.
+///         The guardian wallet can change. The guardian and the wallet taking over approve one
+///         message, which carries the words by which the new wallet takes the body over and the
+///         fingerprint of the operating agreement in force. The change waits the body's delay or
+///         `GUARDIAN_CHANGE_MIN_DELAY`, whichever is longer, and the guardian can cancel it until
+///         it completes: someone who holds the guardian's key too gains the body only if the
+///         real guardian lets the whole wait pass. Completing it voids everything the old wallet
+///         approved through this factory and that was not finished; what the old wallet did on
+///         the body itself, such as a dissolution under way or a veto, stays. The body must then
+///         name the new guardian, so a completed change leaves this factory's record and the
+///         body naming the same guardian.
 contract LegalBodyFactory is Ownable2Step, EIP712 {
     bytes32 public constant LINK_TYPEHASH = keccak256(
         "LegalBodyLink(uint256 agentId,address guardian,uint256 amendmentDelay,bytes32 operatingAgreementHash,uint256 deadline)"
@@ -73,6 +85,13 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         "LegalBodyAdoption(string statement,uint256 agentId,address agentKey,address guardian,uint256 amendmentDelay,bytes32 operatingAgreementHash,uint256 version,address implementation,uint256 issuedAt)"
     );
 
+    bytes32 public constant GUARDIAN_CHANGE_TYPEHASH = keccak256(
+        "GuardianChange(string statement,address legalBody,address currentGuardian,address newGuardian,bytes32 operatingAgreementHash,uint256 nonce,uint256 deadline)"
+    );
+
+    bytes32 public constant GUARDIAN_CHANGE_CANCEL_TYPEHASH =
+        keccak256("GuardianChangeCancel(address legalBody,address newGuardian,uint256 nonce,uint256 deadline)");
+
     /// @notice Amendments wait at least this long, so the guardian always has two days to veto
     ///         one. The same delay sets how long a dissolution waits before it can be finalized.
     uint256 public constant MIN_AMENDMENT_DELAY = 48 hours;
@@ -81,16 +100,22 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     uint256 public constant MAX_AMENDMENT_DELAY = 30 days;
     /// @notice A signature may be used at most this long before its deadline.
     uint256 public constant MAX_SIGNATURE_WINDOW = 24 hours;
-    /// @notice A scheduled amendment or upgrade may be executed until this long after the end of
-    ///         its recorded delay. After that it lapses and the guardian must approve it again.
+    /// @notice A scheduled amendment, upgrade or change of guardian may be carried out until this
+    ///         long after the end of its wait. After that it lapses and must be approved again.
     uint256 public constant EXECUTION_WINDOW = 30 days;
+    /// @notice A change of guardian waits the body's delay or this, whichever is longer. Someone
+    ///         who holds the guardian's key too can schedule a change to a wallet of their own,
+    ///         again and again; this is how long the real guardian has to see each one and
+    ///         cancel it.
+    uint256 public constant GUARDIAN_CHANGE_MIN_DELAY = 14 days;
     /// @notice An adoption creates a body at most this long after it was signed.
     uint256 public constant MAX_ADOPTION_AGE = 7 days;
     /// @notice A body starts on a version other than 1 only once that version has been
     ///         published this long. A body that starts on a later version gets no upgrade
     ///         delay, so this is the time in which a faulty release can be withdrawn.
     uint256 public constant MIN_VERSION_AGE = 7 days;
-    /// @notice The longest words of adoption, in bytes of their UTF-8 encoding.
+    /// @notice The longest words of adoption or of a change of guardian, in bytes of their UTF-8
+    ///         encoding.
     uint256 public constant MAX_STATEMENT_BYTES = 2048;
 
     /// @notice The identity-metadata key the owner writes the pointer under.
@@ -139,13 +164,15 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         bytes32 codehash; // the implementation's code hash when it was published
     }
 
-    /// @notice What this factory itself remembers about a body, in one storage slot. The
-    ///         guardian and the delay are written at creation and never change. The upgrade
-    ///         rules read this record and never the body, so no version of the body's code,
-    ///         faulty or not, can change who approves its next upgrade or how long it waits.
-    ///         The amendment rules read the guardian here too, so no version can change who
-    ///         approves an amendment either. For an amendment the recorded delay only sets when
-    ///         its execution window starts: the wait itself is enforced by the body.
+    /// @notice What this factory itself remembers about a body, in one storage slot. The delay
+    ///         is written at creation and never changes. The guardian is written at creation and
+    ///         changes only by a completed change of guardian, which tells the body in the same
+    ///         step. The upgrade rules read this record and never the body, so no version of the
+    ///         body's code, faulty or not, can change who approves its next upgrade or how long
+    ///         it waits. The amendment and guardian-change rules read the guardian here too, so
+    ///         no version can change who approves those either. For an amendment the recorded
+    ///         delay only sets when its execution window starts: the wait itself is enforced by
+    ///         the body.
     struct BodyRecord {
         address guardian;
         uint64 delay;
@@ -162,6 +189,17 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         uint64 executableAt;
     }
 
+    /// @notice A change of guardian waiting to complete: the wallet taking over, the time from
+    ///         which it can complete, whether a recovery wallet started it, and the fingerprint
+    ///         of the operating agreement the wallet taking over accepted. `byRecovery` is false
+    ///         for every change `scheduleGuardianChange` records: both wallets approved it.
+    struct PendingGuardian {
+        address newGuardian;
+        uint64 executableAt;
+        bool byRecovery;
+        bytes32 operatingAgreementHash;
+    }
+
     /// @notice Version 1 of the body's code: the logic contract every body is created on.
     address public immutable implementation;
     IIdentityRegistry public immutable identityRegistry;
@@ -174,13 +212,14 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     mapping(address => LinkRecord) public linkRecord;
 
     /// @notice body => the nonce the guardian's next amendment or amendment cancel must carry.
-    ///         Every approval uses it up, a direct call as much as a signature.
+    ///         Every approval uses it up, a direct call as much as a signature, and so does a
+    ///         completed change of guardian.
     mapping(address => uint256) public amendmentNonce;
 
     /// @notice body => the only amendment that may execute: the one scheduled last, and its
     ///         `executableAt` (the time it was scheduled plus the recorded delay), where its
     ///         execution window starts. A new schedule supersedes any older pending one;
-    ///         executing or cancelling it clears this slot.
+    ///         executing or cancelling it, or a completed change of guardian, clears this slot.
     /// @dev    An amendment whose execution window has passed stays here with no event until a
     ///         new schedule or a cancel. To know whether it can still execute, a reader also
     ///         checks `executableAt + EXECUTION_WINDOW`.
@@ -195,11 +234,13 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     /// @notice body => this factory's own record of it.
     mapping(address => BodyRecord) public bodyRecord;
 
-    /// @notice body => the nonce its guardian's next upgrade or cancel signature must carry.
+    /// @notice body => the nonce its guardian's next upgrade or cancel signature must carry. A
+    ///         completed change of guardian moves it on.
     mapping(address => uint256) public upgradeNonce;
 
     /// @notice body => the only upgrade that may execute: the one scheduled last. A new
-    ///         schedule supersedes it; executing or cancelling it clears this slot.
+    ///         schedule supersedes it; executing or cancelling it, or a completed change of
+    ///         guardian, clears this slot.
     /// @dev    An upgrade whose execution window has passed, or whose version was withdrawn,
     ///         stays here with no event until a new schedule or a cancel. To know whether it
     ///         can still execute, a reader also checks `executableAt + EXECUTION_WINDOW`
@@ -209,6 +250,27 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     /// @notice adoption digest => whether it created a body. One adoption creates at most one
     ///         body: it does not name the link's deadline, so it would fit several links.
     mapping(bytes32 => bool) public adoptionUsed;
+
+    /// @notice body => the nonce the next change of guardian or its cancel must carry. Every
+    ///         approval uses it up, a direct call as much as a signature, and so does a completed
+    ///         change.
+    mapping(address => uint256) public guardianNonce;
+
+    /// @notice body => the change of guardian waiting to complete. A new schedule replaces it
+    ///         and restarts the wait; a cancel or a completion clears it.
+    /// @dev    A change whose window has passed stays here with no event until a new schedule
+    ///         or a cancel. To know whether it can still complete, a reader also checks
+    ///         `executableAt + EXECUTION_WINDOW`, and that the body's fingerprint still equals
+    ///         the one recorded here.
+    mapping(address => PendingGuardian) public pendingGuardianChange;
+
+    /// @notice body => its recovery wallet, or address(0). No function of this contract sets it;
+    ///         a completed change of guardian clears it.
+    mapping(address => address) public recoveryWallet;
+
+    /// @notice body => its re-link nonce. No function of this contract checks an approval
+    ///         against it; a completed change of guardian moves it on.
+    mapping(address => uint256) public relinkNonce;
 
     /// @notice How many bodies this factory created, and the block of the last creation. Each
     ///         `LegalBodyCreated` carries its number and the block of the creation before it, so
@@ -255,8 +317,24 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     event LegalBodyUpgraded(address indexed legalBody, uint256 indexed version, address indexed implementation);
     event VersionPublished(uint256 indexed version, address indexed implementation, bytes32 codehash);
     event VersionWithdrawn(uint256 indexed version, address indexed implementation);
+    event GuardianChangeScheduled(
+        address indexed legalBody,
+        address indexed currentGuardian,
+        address indexed newGuardian,
+        uint256 executableAt,
+        bytes32 operatingAgreementHash,
+        string statement,
+        bytes currentGuardianSignature,
+        bytes newGuardianSignature
+    );
+    event GuardianChangeCancelled(address indexed legalBody, address indexed newGuardian);
+    event GuardianChanged(
+        address indexed legalBody, address indexed previousGuardian, address indexed newGuardian, bool byRecovery
+    );
+    event RecoveryWalletSet(address indexed legalBody, address indexed previousWallet, address indexed wallet);
 
     error AdoptionAlreadyUsed();
+    error AgreementChanged();
     error AmendmentExpired();
     error BadAdoptionSignature();
     error BadAdoptionTime();
@@ -267,9 +345,13 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     error BadSignature();
     error BadStatement();
     error FirstVersionCannotBeWithdrawn();
+    error GuardianChangeExpired();
+    error GuardianChangeTooEarly();
+    error GuardianNotSet();
     error LegalBodyExists(address legalBody);
     error MigrationNumberMismatch(uint256 version, uint256 initialized);
     error NoPendingAmendment();
+    error NoPendingGuardianChange();
     error NoPendingUpgrade();
     error NotContract(address account);
     error NotGuardian();
@@ -675,6 +757,125 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     }
 
     // ------------------------------------------------------------------
+    // The guardian wallet: changed with both wallets' approval, after a wait
+    // ------------------------------------------------------------------
+
+    /// @notice Schedule a change of a body's guardian to `newGuardian`. Callable by anyone: the
+    ///         current guardian and the new one each approve the same message, by a signature,
+    ///         or, with an empty signature, by being the caller.
+    /// @dev    The current guardian is this factory's record, never the body's answer. The
+    ///         message carries `statement`, the words by which the new wallet takes the body
+    ///         over, and the fingerprint the body anchors now, so the chain shows that the new
+    ///         guardian accepted the operating agreement in force. The new wallet's approval
+    ///         also shows that someone could approve with it on that day, so a mistyped address
+    ///         cannot lock the body. The change waits the recorded delay or
+    ///         `GUARDIAN_CHANGE_MIN_DELAY`, whichever is longer, and replaces any change already
+    ///         pending, a recovery included, with the wait started again. Both approvals use up
+    ///         the body's `guardianNonce`. Allowed in any status of the body.
+    function scheduleGuardianChange(
+        address legalBody,
+        address newGuardian,
+        string calldata statement,
+        uint256 deadline,
+        bytes calldata currentGuardianSignature,
+        bytes calldata newGuardianSignature
+    ) external {
+        (address currentGuardian, bytes32 hash, bytes32 digest) =
+            _checkGuardianChange(legalBody, newGuardian, statement, deadline);
+        _requireApproval(currentGuardian, digest, currentGuardianSignature);
+        _requireApproval(newGuardian, digest, newGuardianSignature);
+        uint256 executableAt = _recordGuardianChange(legalBody, newGuardian, hash);
+        _emitGuardianChangeScheduled(
+            legalBody,
+            currentGuardian,
+            newGuardian,
+            executableAt,
+            hash,
+            statement,
+            currentGuardianSignature,
+            newGuardianSignature
+        );
+    }
+
+    /// @notice Cancel the pending change of a body's guardian, with the current guardian's
+    ///         approval: a signature anyone may send, or the guardian's own call with an empty
+    ///         signature. The wallet that was to take over cannot cancel.
+    /// @dev    The approval names the wallet that was to take over and carries the body's
+    ///         current `guardianNonce`, which it uses up: every change or cancel approved before
+    ///         it and not yet sent is void. It can be given until someone completes the change.
+    function cancelGuardianChange(address legalBody, uint256 deadline, bytes calldata guardianSignature) external {
+        address newGuardian = pendingGuardianChange[legalBody].newGuardian;
+        if (newGuardian == address(0)) revert NoPendingGuardianChange();
+        _checkDeadline(deadline);
+        uint256 nonce = guardianNonce[legalBody];
+        _requireApproval(
+            bodyRecord[legalBody].guardian,
+            guardianChangeCancelDigest(legalBody, newGuardian, nonce, deadline),
+            guardianSignature
+        );
+        guardianNonce[legalBody] = nonce + 1;
+        delete pendingGuardianChange[legalBody];
+        emit GuardianChangeCancelled(legalBody, newGuardian);
+    }
+
+    /// @notice Complete the pending change of a body's guardian once its wait is over, and for
+    ///         `EXECUTION_WINDOW` after that. Callable by anyone, in any status of the body: a
+    ///         dissolved body may still hold something only its guardian can sweep.
+    /// @dev    The new guardian meets the refusals again, because this factory's owner may have
+    ///         changed during the wait. The change is refused when the body's fingerprint is no
+    ///         longer the one the new guardian accepted, so the wallet that takes over is never
+    ///         bound to a text it did not accept; the wallets approve again over the new one.
+    function executeGuardianChange(address legalBody) external {
+        PendingGuardian memory pending = pendingGuardianChange[legalBody];
+        address newGuardian = pending.newGuardian;
+        if (newGuardian == address(0)) revert NoPendingGuardianChange();
+        if (block.timestamp < pending.executableAt) revert GuardianChangeTooEarly();
+        if (block.timestamp > uint256(pending.executableAt) + EXECUTION_WINDOW) revert GuardianChangeExpired();
+        _checkNewGuardian(legalBody, newGuardian);
+        if (ILegalBody(legalBody).operatingAgreementHash() != pending.operatingAgreementHash) {
+            revert AgreementChanged();
+        }
+        _completeGuardianChange(legalBody, newGuardian, pending.byRecovery);
+    }
+
+    /// @notice The EIP-712 digest both wallets sign to change a body's guardian.
+    function guardianChangeDigest(
+        string calldata statement,
+        address legalBody,
+        address currentGuardian,
+        address newGuardian,
+        bytes32 operatingAgreementHash,
+        uint256 nonce,
+        uint256 deadline
+    ) public view returns (bytes32) {
+        return _hashTypedDataV4(
+            keccak256(
+                abi.encode(
+                    GUARDIAN_CHANGE_TYPEHASH,
+                    keccak256(bytes(statement)),
+                    legalBody,
+                    currentGuardian,
+                    newGuardian,
+                    operatingAgreementHash,
+                    nonce,
+                    deadline
+                )
+            )
+        );
+    }
+
+    /// @notice The EIP-712 digest the guardian signs to cancel the pending change of guardian.
+    function guardianChangeCancelDigest(address legalBody, address newGuardian, uint256 nonce, uint256 deadline)
+        public
+        view
+        returns (bytes32)
+    {
+        return _hashTypedDataV4(
+            keccak256(abi.encode(GUARDIAN_CHANGE_CANCEL_TYPEHASH, legalBody, newGuardian, nonce, deadline))
+        );
+    }
+
+    // ------------------------------------------------------------------
     // Views
     // ------------------------------------------------------------------
 
@@ -812,8 +1013,7 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     {
         uint256 issuedAt = adoption.issuedAt;
         if (issuedAt > block.timestamp || block.timestamp - issuedAt > MAX_ADOPTION_AGE) revert BadAdoptionTime();
-        uint256 statementBytes = bytes(adoption.statement).length;
-        if (statementBytes == 0 || statementBytes > MAX_STATEMENT_BYTES) revert BadStatement();
+        _checkStatement(adoption.statement);
         // The agent's key is never the guardian's: the guardian answers for the agent.
         if (adoption.agentKey == address(0) || adoption.agentKey == link.guardian) revert BadAgentKey();
 
@@ -856,6 +1056,131 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         uint256 initialized = ILegalBody(legalBody).initializedVersion();
         if (initialized != version) revert MigrationNumberMismatch(version, initialized);
         emit LegalBodyUpgraded(legalBody, version, implementation_);
+    }
+
+    /// @dev Completes a change of guardian whose checks have passed. This factory's record names
+    ///      the new guardian first. Then every nonce the old guardian could have approved over
+    ///      moves on, and the pending amendment, the pending upgrade, the pending change and the
+    ///      recovery wallet are cleared, each that was set with its event, so nothing the old
+    ///      wallet approved through this factory and that was not finished survives the change.
+    ///      Then the body is told, and must name the new guardian afterwards; otherwise everything
+    ///      reverts and the change stays pending, so a change never leaves the record and the
+    ///      body naming different guardians.
+    function _completeGuardianChange(address legalBody, address newGuardian, bool byRecovery) private {
+        BodyRecord storage record = bodyRecord[legalBody];
+        address previousGuardian = record.guardian;
+        record.guardian = newGuardian;
+
+        amendmentNonce[legalBody] += 1;
+        upgradeNonce[legalBody] += 1;
+        guardianNonce[legalBody] += 1;
+        relinkNonce[legalBody] += 1;
+
+        bytes32 pendingHash = pendingAmendment[legalBody].newHash;
+        if (pendingHash != bytes32(0)) {
+            delete pendingAmendment[legalBody];
+            emit OperatingAgreementUpdateCancelled(legalBody, pendingHash);
+        }
+        uint256 pendingVersion = pendingUpgrade[legalBody].version;
+        if (pendingVersion != 0) {
+            delete pendingUpgrade[legalBody];
+            emit LegalBodyUpgradeCancelled(legalBody, pendingVersion);
+        }
+        delete pendingGuardianChange[legalBody];
+        address previousWallet = recoveryWallet[legalBody];
+        if (previousWallet != address(0)) {
+            delete recoveryWallet[legalBody];
+            emit RecoveryWalletSet(legalBody, previousWallet, address(0));
+        }
+
+        ILegalBody(legalBody).setGuardian(newGuardian);
+        if (ILegalBody(legalBody).guardian() != newGuardian) revert GuardianNotSet();
+        emit GuardianChanged(legalBody, previousGuardian, newGuardian, byRecovery);
+    }
+
+    /// @dev The checks of a change of guardian before its approvals, in order: the body, the
+    ///      deadline, the refusals and the words. Then it reads the fingerprint the body anchors
+    ///      now and the guardian this factory records, and returns them with the digest both
+    ///      wallets approve, over the body's current `guardianNonce`.
+    ///      This function, `_recordGuardianChange` and `_emitGuardianChangeScheduled` are the
+    ///      three steps of `scheduleGuardianChange`, apart only so that it fits the stack.
+    function _checkGuardianChange(address legalBody, address newGuardian, string calldata statement, uint256 deadline)
+        private
+        view
+        returns (address currentGuardian, bytes32 hash, bytes32 digest)
+    {
+        if (!isLegalBody(legalBody)) revert NotLegalBody(legalBody);
+        _checkDeadline(deadline);
+        _checkNewGuardian(legalBody, newGuardian);
+        _checkStatement(statement);
+        hash = ILegalBody(legalBody).operatingAgreementHash();
+        currentGuardian = bodyRecord[legalBody].guardian;
+        digest = guardianChangeDigest(
+            statement, legalBody, currentGuardian, newGuardian, hash, guardianNonce[legalBody], deadline
+        );
+    }
+
+    /// @dev Uses up the body's `guardianNonce` and records the change of its guardian to
+    ///      `newGuardian` over `hash`. It waits the recorded delay or
+    ///      `GUARDIAN_CHANGE_MIN_DELAY`, whichever is longer, and replaces any change pending.
+    ///      Returns when it can complete.
+    function _recordGuardianChange(address legalBody, address newGuardian, bytes32 hash)
+        private
+        returns (uint256 executableAt)
+    {
+        guardianNonce[legalBody] += 1;
+        uint256 wait = bodyRecord[legalBody].delay;
+        if (wait < GUARDIAN_CHANGE_MIN_DELAY) wait = GUARDIAN_CHANGE_MIN_DELAY;
+        executableAt = block.timestamp + wait;
+        pendingGuardianChange[legalBody] = PendingGuardian({
+            newGuardian: newGuardian,
+            // Safe: a timestamp plus at most 30 days fits in 64 bits.
+            // forge-lint: disable-next-line(unsafe-typecast)
+            executableAt: uint64(executableAt),
+            byRecovery: false,
+            operatingAgreementHash: hash
+        });
+    }
+
+    function _emitGuardianChangeScheduled(
+        address legalBody,
+        address currentGuardian,
+        address newGuardian,
+        uint256 executableAt,
+        bytes32 hash,
+        string calldata statement,
+        bytes calldata currentGuardianSignature,
+        bytes calldata newGuardianSignature
+    ) private {
+        emit GuardianChangeScheduled(
+            legalBody,
+            currentGuardian,
+            newGuardian,
+            executableAt,
+            hash,
+            statement,
+            currentGuardianSignature,
+            newGuardianSignature
+        );
+    }
+
+    /// @dev The refusals for a wallet that would become a body's guardian. The zero address
+    ///      would leave the body with no guardian, and in `pendingGuardianChange` it means that
+    ///      nothing is pending. The guardian already recorded would change nothing. This factory
+    ///      and the body itself cannot act as a guardian, and this factory's owner is the
+    ///      platform's own key, which must never answer for a body.
+    function _checkNewGuardian(address legalBody, address candidate) private view {
+        if (
+            candidate == address(0) || candidate == bodyRecord[legalBody].guardian || candidate == address(this)
+                || candidate == owner() || candidate == legalBody
+        ) revert BadGuardian();
+    }
+
+    /// @dev Words of adoption or of a change of guardian: not empty, and at most
+    ///      `MAX_STATEMENT_BYTES` bytes.
+    function _checkStatement(string calldata statement) private pure {
+        uint256 length = bytes(statement).length;
+        if (length == 0 || length > MAX_STATEMENT_BYTES) revert BadStatement();
     }
 
     /// @dev Whether `legalBody` reports the Active status. Read as a raw word: a later version of
