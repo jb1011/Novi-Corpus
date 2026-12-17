@@ -320,6 +320,29 @@ contract DeployMinimalTest is DeployMinimalChecks {
         _assertReleaseAndGuardianUpgrade(_createBodyViaExecutor(agentId));
     }
 
+    /// Taking a body back is pinned to the factory and held by no one: neither the executor nor
+    /// the administrator can relay it as deployed.
+    function test_deploy_takeBackSelectorPinnedAndGrantedToNoOne() public {
+        bytes4[] memory takeBack = ControllerSelectors.minimalTakeBackSelectors();
+        assertEq(takeBack.length, 1);
+        assertEq(takeBack[0], LegalBodyFactory.disavowLegalBody.selector);
+        bytes32 role = bytes32(takeBack[0]);
+        assertEq(controller.boundTarget(takeBack[0]), address(d.factory), "take-back selector pinned to the factory");
+        assertFalse(controller.hasRole(role, executor), "executor holds no take-back selector");
+        assertFalse(controller.hasRole(role, admin), "admin holds no take-back selector");
+        assertFalse(controller.hasRole(role, deployer), "deployer holds no take-back selector");
+
+        address body = _createBodyViaExecutor(agentId);
+        bytes memory takeBackCall = abi.encodeCall(LegalBodyFactory.disavowLegalBody, (body, "a reason"));
+        address[2] memory callers = [executor, admin];
+        for (uint256 i = 0; i < callers.length; i++) {
+            (bool ok, bytes memory ret) = _relay(callers[i], address(d.factory), takeBackCall);
+            assertFalse(ok, "disavowLegalBody relayed");
+            assertEq(ret, abi.encodeWithSelector(NoviController.NotAuthorized.selector, takeBack[0], callers[i]));
+        }
+        assertTrue(d.factory.isLegalBody(body));
+    }
+
     function test_run_readsTheEnvironment() public {
         (, uint256 pk) = makeAddrAndKey("envDeployer");
         vm.deal(vm.addr(pk), 100 ether);
@@ -386,6 +409,42 @@ contract DeployMinimalTest is DeployMinimalChecks {
         vm.prank(admin);
         e.controller.grantRole(bytes32(LegalBodyFactory.publishVersion.selector), executor);
         vm.expectRevert(bytes("a release selector is granted"));
+        script.verify(address(e.implementation), address(e.factory), address(e.controller));
+    }
+
+    function test_verify_revertsWhenTheTakeBackSelectorIsGranted() public {
+        DeployMinimal.Deployment memory e = _deployWithTwoDayDelay(admin);
+        _setVerifyEnv();
+        vm.prank(admin);
+        e.controller.grantRole(bytes32(LegalBodyFactory.disavowLegalBody.selector), executor);
+        vm.expectRevert(bytes("a take-back selector is granted"));
+        script.verify(address(e.implementation), address(e.factory), address(e.controller));
+    }
+
+    function test_verify_revertsWhenTheTakeBackSelectorIsGrantedToTheAdmin() public {
+        DeployMinimal.Deployment memory e = _deployWithTwoDayDelay(admin);
+        _setVerifyEnv();
+        vm.prank(admin);
+        e.controller.grantRole(bytes32(LegalBodyFactory.disavowLegalBody.selector), admin);
+        vm.expectRevert(bytes("a take-back selector is granted"));
+        script.verify(address(e.implementation), address(e.factory), address(e.controller));
+    }
+
+    function test_verify_revertsWhenTheTakeBackSelectorIsGrantedToTheDeployer() public {
+        DeployMinimal.Deployment memory e = _deployWithTwoDayDelay(admin);
+        _setVerifyEnv();
+        vm.prank(admin);
+        e.controller.grantRole(bytes32(LegalBodyFactory.disavowLegalBody.selector), deployer);
+        vm.expectRevert(bytes("a take-back selector is granted"));
+        script.verify(address(e.implementation), address(e.factory), address(e.controller));
+    }
+
+    function test_verify_revertsWhenTheTakeBackSelectorIsUnpinned() public {
+        DeployMinimal.Deployment memory e = _deployWithTwoDayDelay(admin);
+        _setVerifyEnv();
+        vm.prank(admin);
+        e.controller.setBoundTarget(LegalBodyFactory.disavowLegalBody.selector, address(0));
+        vm.expectRevert(bytes("take-back selector not pinned to the factory"));
         script.verify(address(e.implementation), address(e.factory), address(e.controller));
     }
 

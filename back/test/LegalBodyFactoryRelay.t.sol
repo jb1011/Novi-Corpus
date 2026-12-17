@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
+import {Vm} from "forge-std/Vm.sol";
 import {ControllerRelayHarness} from "./helpers/ControllerRelayHarness.sol";
 import {ControllerSelectors} from "../src/libraries/ControllerSelectors.sol";
 import {NoviController} from "../src/NoviController.sol";
@@ -78,22 +79,28 @@ contract LegalBodyFactoryRelayTest is ControllerRelayHarness {
         assertEq(s[1], LegalBodyFactory.withdrawVersion.selector);
     }
 
-    /// The pins are the grants followed by the release selectors, each once, each to the factory.
+    /// The pins are the grants, then the release selectors, then the take-back selector, each
+    /// once, each to the factory.
     function test_minimalPinsPairEverySelectorWithTheFactory() public view {
         bytes4[] memory grants = ControllerSelectors.minimalGrants();
         bytes4[] memory release = ControllerSelectors.minimalReleaseSelectors();
+        bytes4[] memory takeBack = ControllerSelectors.minimalTakeBackSelectors();
         (bytes4[] memory s, address[] memory t) = ControllerSelectors.minimalPins(address(factory));
-        assertEq(s.length, 4);
-        assertEq(t.length, 4);
+        assertEq(s.length, 5);
+        assertEq(t.length, 5);
         assertEq(s[0], LegalBodyFactory.createLegalBody.selector);
         assertEq(s[1], LegalBodyFactory.scheduleOperatingAgreementUpdate.selector);
         assertEq(s[2], LegalBodyFactory.publishVersion.selector);
         assertEq(s[3], LegalBodyFactory.withdrawVersion.selector);
+        assertEq(s[4], LegalBodyFactory.disavowLegalBody.selector);
         for (uint256 i = 0; i < grants.length; i++) {
             assertEq(s[i], grants[i]);
         }
         for (uint256 i = 0; i < release.length; i++) {
             assertEq(s[grants.length + i], release[i]);
+        }
+        for (uint256 i = 0; i < takeBack.length; i++) {
+            assertEq(s[grants.length + release.length + i], takeBack[i]);
         }
         for (uint256 i = 0; i < s.length; i++) {
             assertEq(t[i], address(factory));
@@ -161,6 +168,77 @@ contract LegalBodyFactoryRelayTest is ControllerRelayHarness {
                 NoviController.TargetNotBound.selector, LegalBodyFactory.publishVersion.selector, address(decoy)
             )
         );
+    }
+
+    // ── the take-back: pinned to the factory, granted to no one ──────────
+
+    /// The hot key cannot take a body back.
+    function test_takeBack_executorCannotRelayIt() public {
+        address body = _createViaRelay();
+        (bool ok, bytes memory ret) = _relay(
+            executor, address(factory), abi.encodeCall(LegalBodyFactory.disavowLegalBody, (body, "a reason"))
+        );
+        assertFalse(ok);
+        assertEq(
+            ret,
+            abi.encodeWithSelector(
+                NoviController.NotAuthorized.selector, LegalBodyFactory.disavowLegalBody.selector, executor
+            )
+        );
+        assertTrue(factory.isLegalBody(body));
+    }
+
+    /// Even a holder of the take-back selector can reach nothing but the factory with it.
+    function test_takeBack_isPinnedToTheFactory() public {
+        address body = _createViaRelay();
+        LegalBodyFactory decoy = new LegalBodyFactory(address(impl), address(registry), address(controller));
+        address takeBackKey = makeAddr("takeBackKey");
+        _grant(LegalBodyFactory.disavowLegalBody.selector, takeBackKey);
+        (bool ok, bytes memory ret) = _relay(
+            takeBackKey, address(decoy), abi.encodeCall(LegalBodyFactory.disavowLegalBody, (body, "a reason"))
+        );
+        assertFalse(ok);
+        assertEq(
+            ret,
+            abi.encodeWithSelector(
+                NoviController.TargetNotBound.selector, LegalBodyFactory.disavowLegalBody.selector, address(decoy)
+            )
+        );
+        assertTrue(factory.isLegalBody(body));
+    }
+
+    /// A take-back is one ceremony: a single-use helper holds the selector for one call, and
+    /// afterwards no account holds it.
+    function test_takeBack_coldCeremony() public {
+        address body = _createViaRelay();
+        bytes4 selector = LegalBodyFactory.disavowLegalBody.selector;
+        bytes32 role = bytes32(selector);
+        assertEq(controller.boundTarget(selector), address(factory), "pinned to the factory");
+        assertFalse(controller.hasRole(role, executor), "the executor does not hold it");
+        assertFalse(controller.hasRole(role, admin), "the administrator does not hold it");
+
+        vm.recordLogs();
+        _breakGlass(
+            address(factory), abi.encodeCall(LegalBodyFactory.disavowLegalBody, (body, "created with a stolen key"))
+        );
+        assertFalse(factory.isLegalBody(body), "taken back");
+        (,, bool disavowed) = factory.linkRecord(body);
+        assertTrue(disavowed);
+
+        // Every account the ceremony granted the role to gave it back; the helper is the only one.
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bytes32 roleGranted = keccak256("RoleGranted(bytes32,address,address)");
+        uint256 grants;
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter != address(controller) || logs[i].topics[0] != roleGranted) continue;
+            assertEq(logs[i].topics[1], role, "the ceremony grants only the take-back role");
+            address account = address(uint160(uint256(logs[i].topics[2])));
+            assertFalse(controller.hasRole(role, account), "the grant outlived the ceremony");
+            grants++;
+        }
+        assertEq(grants, 1, "one single-use helper");
+        assertFalse(controller.hasRole(role, executor), "the executor does not hold it");
+        assertFalse(controller.hasRole(role, admin), "the administrator does not hold it");
     }
 
     function test_executorRelaysCreate() public {

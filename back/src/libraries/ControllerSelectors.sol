@@ -48,23 +48,38 @@ library ControllerSelectors {
         s[1] = LegalBodyFactory.withdrawVersion.selector;
     }
 
+    /// @notice The factory's take-back selector: taking back, in a legal body's first 14 days,
+    ///         what the factory says about it. It is pinned to the LegalBodyFactory and granted to
+    ///         no one, like the release selectors. The executor never holds it: a take-back is a
+    ///         one-off ceremony of the role administrator, who grants the selector to a single-use
+    ///         helper for one call.
+    function minimalTakeBackSelectors() internal pure returns (bytes4[] memory s) {
+        s = new bytes4[](1);
+        s[0] = LegalBodyFactory.disavowLegalBody.selector;
+    }
+
     /// @notice Every Minimal selector the controller pins, paired with its only target: the
     ///         selectors of `minimalGrants()` first, then those of `minimalReleaseSelectors()`,
-    ///         each exactly once and each pinned to `factory`. No deploy script or test can grant
-    ///         one of them without naming where it may go. They can be passed to the controller's
-    ///         constructor as its pin arrays when the factory exists first.
+    ///         then that of `minimalTakeBackSelectors()`, each exactly once and each pinned to
+    ///         `factory`. No deploy script or test can grant one of them without naming where it
+    ///         may go. They can be passed to the controller's constructor as its pin arrays when
+    ///         the factory exists first.
     /// @dev    These are the PINS, not the grants: only `minimalGrants()` is ever granted to the
     ///         executor.
     function minimalPins(address factory) internal pure returns (bytes4[] memory selectors, address[] memory targets) {
         bytes4[] memory grants = minimalGrants();
         bytes4[] memory release = minimalReleaseSelectors();
-        selectors = new bytes4[](grants.length + release.length);
+        bytes4[] memory takeBack = minimalTakeBackSelectors();
+        selectors = new bytes4[](grants.length + release.length + takeBack.length);
         targets = new address[](selectors.length);
         for (uint256 i = 0; i < grants.length; i++) {
             selectors[i] = grants[i];
         }
         for (uint256 i = 0; i < release.length; i++) {
             selectors[grants.length + i] = release[i];
+        }
+        for (uint256 i = 0; i < takeBack.length; i++) {
+            selectors[grants.length + release.length + i] = takeBack[i];
         }
         for (uint256 i = 0; i < selectors.length; i++) {
             targets[i] = factory;

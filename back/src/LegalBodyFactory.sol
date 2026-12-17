@@ -76,6 +76,11 @@ import {IIdentityRegistry} from "./interfaces/IIdentityRegistry.sol";
 ///         pending and has not lapsed, and a change the guardian schedules replaces a pending
 ///         recovery. It is never a second approval: nothing the guardian does waits for it. It
 ///         does nothing against a stolen guardian key, whose holder can remove it at once.
+///         In a body's first `DISAVOWAL_WINDOW` the owner can take it back, for good and with a
+///         public reason: this factory then no longer names it, in `isLegalBody` or in
+///         `linkedLegalBody`. That is all a take-back does: the body and every right of its
+///         guardian stay. After the window the owner can never again change what this factory
+///         says about the body.
 contract LegalBodyFactory is Ownable2Step, EIP712 {
     bytes32 public constant LINK_TYPEHASH = keccak256(
         "LegalBodyLink(uint256 agentId,address guardian,uint256 amendmentDelay,bytes32 operatingAgreementHash,uint256 deadline)"
@@ -145,6 +150,12 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     /// @notice The longest words of adoption, of a change of guardian or of a recovery, in bytes of
     ///         their UTF-8 encoding.
     uint256 public constant MAX_STATEMENT_BYTES = 2048;
+    /// @notice How long after a body's creation the owner can take it back with
+    ///         `disavowLegalBody`. After that the owner can never again change what this factory
+    ///         says about it.
+    uint256 public constant DISAVOWAL_WINDOW = 14 days;
+    /// @notice The longest reason for a take-back, in bytes of its UTF-8 encoding.
+    uint256 public constant MAX_REASON_BYTES = 512;
 
     /// @notice The identity-metadata key the owner writes the pointer under.
     string public constant POINTER_KEY = "legalBody";
@@ -177,8 +188,9 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
 
     /// @notice What this factory remembers about a body's link, in one storage slot: the
     ///         identity owner, the one who signed the link or the one the last re-link recorded,
-    ///         and when the body was created. `disavowed` is always false here: no function of
-    ///         this contract sets it.
+    ///         when the body was created, and whether the owner took the body back. `disavowed`
+    ///         is set by `disavowLegalBody`, in the body's first `DISAVOWAL_WINDOW`, and never
+    ///         cleared: `isLegalBody` and `linkedLegalBody` then no longer name the body.
     struct LinkRecord {
         address identityOwner;
         uint64 createdAt;
@@ -384,9 +396,11 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     event LegalBodyRelinked(
         address indexed legalBody, uint256 indexed agentId, address indexed previousOwner, address newOwner
     );
+    event LegalBodyDisavowed(address indexed legalBody, string reason);
 
     error AdoptionAlreadyUsed();
     error AgreementChanged();
+    error AlreadyDisavowed();
     error AmendmentExpired();
     error BadAdoptionSignature();
     error BadAdoptionTime();
@@ -394,8 +408,10 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     error BadDeadline();
     error BadDelay();
     error BadGuardian();
+    error BadReason();
     error BadSignature();
     error BadStatement();
+    error DisavowalWindowClosed();
     error FirstVersionCannotBeWithdrawn();
     error GuardianChangeExpired();
     error GuardianChangePending();
@@ -592,7 +608,7 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         uint256 deadline,
         bytes calldata guardianSignature
     ) external {
-        if (!isLegalBody(legalBody)) revert NotLegalBody(legalBody);
+        _requireCreatedHere(legalBody);
         _checkDeadline(deadline);
         if (newHash == bytes32(0)) revert ZeroHash();
         BodyRecord storage record = bodyRecord[legalBody];
@@ -644,7 +660,7 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     ///         months later; the guardian approves it again if it still wants it. State is
     ///         written before the call.
     function executeOperatingAgreementUpdate(address legalBody, bytes32 newHash) external {
-        if (!isLegalBody(legalBody)) revert NotLegalBody(legalBody);
+        _requireCreatedHere(legalBody);
         PendingAmendment memory pending = pendingAmendment[legalBody];
         if (newHash == bytes32(0) || pending.newHash != newHash) revert NotPendingAmendment(newHash);
         if (block.timestamp > uint256(pending.executableAt) + EXECUTION_WINDOW) revert AmendmentExpired();
@@ -722,7 +738,7 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         uint256 deadline,
         bytes calldata guardianSignature
     ) external {
-        if (!isLegalBody(legalBody)) revert NotLegalBody(legalBody);
+        _requireCreatedHere(legalBody);
         _checkDeadline(deadline);
         Version storage v = _version(version);
         if (v.withdrawn) revert VersionIsWithdrawn(version);
@@ -760,7 +776,7 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     function cancelLegalBodyUpgradeBySig(address legalBody, uint256 deadline, bytes calldata guardianSignature)
         external
     {
-        if (!isLegalBody(legalBody)) revert NotLegalBody(legalBody);
+        _requireCreatedHere(legalBody);
         uint256 version = pendingUpgrade[legalBody].version;
         if (version == 0) revert NoPendingUpgrade();
         _checkDeadline(deadline);
@@ -949,7 +965,7 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     function setRecoveryWallet(address legalBody, address wallet, uint256 deadline, bytes calldata guardianSignature)
         external
     {
-        if (!isLegalBody(legalBody)) revert NotLegalBody(legalBody);
+        _requireCreatedHere(legalBody);
         _checkDeadline(deadline);
         if (wallet != address(0)) _checkNewGuardian(legalBody, wallet);
         uint256 nonce = guardianNonce[legalBody];
@@ -979,7 +995,7 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         uint256 deadline,
         bytes calldata recoverySignature
     ) external {
-        if (!isLegalBody(legalBody)) revert NotLegalBody(legalBody);
+        _requireCreatedHere(legalBody);
         address wallet = recoveryWallet[legalBody];
         if (wallet == address(0)) revert NoRecoveryWallet();
         PendingGuardian storage pending = pendingGuardianChange[legalBody];
@@ -1074,7 +1090,7 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         bytes calldata identityOwnerSignature,
         bytes calldata guardianSignature
     ) external {
-        if (!isLegalBody(legalBody)) revert NotLegalBody(legalBody);
+        _requireCreatedHere(legalBody);
         _checkDeadline(deadline);
         (bool ok, uint256 agentId) = _readWord(legalBody, ILegalBody.agentId.selector);
         if (!ok) revert UnreadableBody(legalBody);
@@ -1104,11 +1120,39 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     }
 
     // ------------------------------------------------------------------
+    // The take-back: the owner's, in a body's first 14 days, with a public reason
+    // ------------------------------------------------------------------
+
+    /// @notice Take back, for good, what this factory says about a body it created: afterwards
+    ///         `isLegalBody` answers false and `linkedLegalBody` answers address(0) for it. Owner
+    ///         only, within `DISAVOWAL_WINDOW` of the body's creation, with a reason of 1 to
+    ///         `MAX_REASON_BYTES` bytes that the event makes public. On the controller this
+    ///         selector is pinned to this factory and granted to no one, so a use is a one-off
+    ///         ceremony of the role administrator.
+    /// @dev    Nothing else changes, and the body is not called: the body, this factory's other
+    ///         records of it and every right of its guardian stay, through this factory (amend,
+    ///         upgrade, change guardian, recovery, re-link) and on the body itself (dissolve,
+    ///         sweep). There is no way to clear the mark. A body taken back by mistake is created
+    ///         again, with a new link signature and a new adoption.
+    function disavowLegalBody(address legalBody, string calldata reason) external onlyOwner {
+        _requireCreatedHere(legalBody);
+        LinkRecord storage record = linkRecord[legalBody];
+        if (record.disavowed) revert AlreadyDisavowed();
+        if (block.timestamp > uint256(record.createdAt) + DISAVOWAL_WINDOW) revert DisavowalWindowClosed();
+        uint256 length = bytes(reason).length;
+        if (length == 0 || length > MAX_REASON_BYTES) revert BadReason();
+        record.disavowed = true;
+        emit LegalBodyDisavowed(legalBody, reason);
+    }
+
+    // ------------------------------------------------------------------
     // Views
     // ------------------------------------------------------------------
 
+    /// @notice Whether this factory created `legalBody` and has not taken it back.
     function isLegalBody(address legalBody) public view returns (bool) {
-        return linkRecord[legalBody].identityOwner != address(0);
+        LinkRecord storage record = linkRecord[legalBody];
+        return record.identityOwner != address(0) && !record.disavowed;
     }
 
     /// @notice The identity owner this factory records for the body: the one who signed its link,
@@ -1159,9 +1203,9 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     /// @notice The legal body `agentId` is linked to right now, or address(0).
     /// @dev    One predicate for everyone (this platform's backend and any third party). Linked
     ///         means all of these hold: the owner's pointer is exactly the 96-byte encoding for
-    ///         this chain; it names a body this factory created and is still the registrar of;
-    ///         that body names this agentId and is Active; and the identity belongs to the owner
-    ///         this factory records for the body (see `identityOwnerOf`).
+    ///         this chain; it names a body this factory created, did not take back and is still
+    ///         the registrar of; that body names this agentId and is Active; and the identity
+    ///         belongs to the owner this factory records for the body (see `identityOwnerOf`).
     ///         The pointer is written by the identity owner, so it can hold any bytes: this
     ///         function decodes by hand and never reverts on anything the identity owner can
     ///         write under the pointer key. The body's agent, status and registrar are each read
@@ -1193,8 +1237,9 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         // Safe: the line above returned early unless every bit above the low 160 is zero.
         // forge-lint: disable-next-line(unsafe-typecast)
         address candidate = address(uint160(bodyWord));
-        address identityOwner = linkRecord[candidate].identityOwner;
-        if (identityOwner == address(0)) return address(0);
+        LinkRecord storage record = linkRecord[candidate];
+        address identityOwner = record.identityOwner;
+        if (identityOwner == address(0) || record.disavowed) return address(0);
 
         (bool ok, uint256 word) = _readWord(candidate, ILegalBody.agentId.selector);
         if (!ok || word != agentId || !_isActive(candidate)) return address(0);
@@ -1345,7 +1390,7 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         view
         returns (address currentGuardian, bytes32 hash, bytes32 digest)
     {
-        if (!isLegalBody(legalBody)) revert NotLegalBody(legalBody);
+        _requireCreatedHere(legalBody);
         _checkDeadline(deadline);
         _checkNewGuardian(legalBody, newGuardian);
         _checkStatement(statement);
@@ -1411,6 +1456,12 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
             candidate == address(0) || candidate == bodyRecord[legalBody].guardian || candidate == address(this)
                 || candidate == owner() || candidate == legalBody
         ) revert BadGuardian();
+    }
+
+    /// @dev Refuses an address this factory did not create. A body the owner took back passes: it
+    ///      is still this factory's, and its guardian keeps every right this factory gives.
+    function _requireCreatedHere(address legalBody) private view {
+        if (linkRecord[legalBody].identityOwner == address(0)) revert NotLegalBody(legalBody);
     }
 
     /// @dev Words of adoption, of a change of guardian or of a recovery: not empty, and at most

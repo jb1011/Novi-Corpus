@@ -874,13 +874,15 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
     /// recovery wallet is listed: the guardian alone names it, and all it can do is start a
     /// change of guardian to itself, which the guardian can cancel during its wait. The re-link
     /// is listed: it needs both the identity's owner, read from the registry, and the guardian,
-    /// and it changes only which owner the factory records. The guardian's veto of a text stays
-    /// on the body.
-    function _expectedSignatures() internal pure returns (string[80] memory) {
+    /// and it changes only which owner the factory records. The take-back is listed: it is the
+    /// owner's, only in a body's first 14 days, and it changes only what the factory says about the
+    /// body, never the body. The guardian's veto of a text stays on the body.
+    function _expectedSignatures() internal pure returns (string[83] memory) {
         return [
             "ADOPTION_TYPEHASH()",
             "AMENDMENT_CANCEL_TYPEHASH()",
             "AMENDMENT_TYPEHASH()",
+            "DISAVOWAL_WINDOW()",
             "EXECUTION_WINDOW()",
             "GUARDIAN_CHANGE_CANCEL_TYPEHASH()",
             "GUARDIAN_CHANGE_MIN_DELAY()",
@@ -890,6 +892,7 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
             "LINK_TYPEHASH()",
             "MAX_ADOPTION_AGE()",
             "MAX_AMENDMENT_DELAY()",
+            "MAX_REASON_BYTES()",
             "MAX_SIGNATURE_WINDOW()",
             "MAX_STATEMENT_BYTES()",
             "MIN_AMENDMENT_DELAY()",
@@ -913,6 +916,7 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
             "cancelOperatingAgreementUpdate(address,uint256,bytes)",
             "createLegalBody((uint256,address,uint256,bytes32,uint256),bytes,(string,address,uint256,uint256,bytes))",
             "creationCount()",
+            "disavowLegalBody(address,string)",
             "eip712Domain()",
             "encodePointer(address)",
             "executeGuardianChange(address)",
@@ -964,7 +968,7 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
     function test_factoryExposesNoDissolutionSweepOrVetoPath() public {
         string memory json = vm.readFile("out/LegalBodyFactory.sol/LegalBodyFactory.json");
         string[] memory actual = vm.parseJsonKeys(json, ".methodIdentifiers");
-        string[80] memory expected = _expectedSignatures();
+        string[83] memory expected = _expectedSignatures();
         // Same size, and every expected signature present exactly once: the two sets are equal.
         assertEq(actual.length, expected.length, "the factory's external surface changed");
         for (uint256 i = 0; i < expected.length; i++) {
