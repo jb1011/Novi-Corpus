@@ -15,16 +15,16 @@ import {
 import {DeployMinimal} from "../script/DeployMinimal.s.sol";
 import {LegalBody} from "../src/LegalBody.sol";
 import {LegalBodyFactory} from "../src/LegalBodyFactory.sol";
-import {LegalManager} from "../src/LegalManager.sol";
 import {NoviController} from "../src/NoviController.sol";
 import {IIdentityRegistry} from "../src/interfaces/IIdentityRegistry.sol";
+import {ILegalBody} from "../src/interfaces/ILegalBody.sol";
 import {ILegalBodyVersion} from "../src/interfaces/ILegalBodyVersion.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {Errors} from "@openzeppelin/contracts/utils/Errors.sol";
 
 /// @notice A dress rehearsal of a release: it publishes the candidate version the way the
 ///         administrator will, moves fresh legal bodies to it with a guardian's signature, and
-///         checks that each body ends on the candidate's number with its guardian, delay, manager
+///         checks that each body ends on the candidate's number with its guardian, delay, registrar
 ///         and identity unchanged, its functions still working and its upgrade lock still in
 ///         place. The concrete contracts differ only in where the deployed stack and the
 ///         candidate come from (`_stack`).
@@ -134,14 +134,13 @@ abstract contract LegalBodyReleaseRehearsal is ControllerRelayHarness {
         );
         assertEq(LegalBody(payable(body)).initializedVersion(), version, "the body's counter");
 
-        LegalManager lm = LegalManager(payable(body));
-        assertEq(lm.manager(), address(factory), "the manager");
-        assertEq(lm.guardian(), guardian, "the guardian");
-        assertEq(lm.amendmentDelay(), delay, "the delay");
-        assertEq(uint8(lm.status()), uint8(LegalManager.Status.Active), "the status");
-        (,, bytes32 oa, uint256 id) = lm.meta();
-        assertEq(oa, OA, "the operating agreement hash");
-        assertEq(id, agentId, "the identity");
+        LegalBody lb = LegalBody(body);
+        assertEq(lb.registrar(), address(factory), "the registrar");
+        assertEq(lb.guardian(), guardian, "the guardian");
+        assertEq(lb.amendmentDelay(), delay, "the delay");
+        assertEq(uint8(lb.status()), uint8(ILegalBody.Status.Active), "the status");
+        assertEq(lb.operatingAgreementHash(), OA, "the operating agreement hash");
+        assertEq(lb.agentId(), agentId, "the identity");
         (address recordedGuardian, uint64 recordedDelay,) = factory.bodyRecord(body);
         assertEq(recordedGuardian, guardian, "the factory's record of the guardian");
         assertEq(recordedDelay, delay, "the factory's record of the delay");
@@ -162,23 +161,22 @@ abstract contract LegalBodyReleaseRehearsal is ControllerRelayHarness {
         vm.warp(block.timestamp + delay);
         vm.prank(stranger);
         factory.executeOperatingAgreementUpdate(body, newHash);
-        (,, bytes32 oa,) = LegalManager(payable(body)).meta();
-        assertEq(oa, newHash, "the amendment took effect");
+        LegalBody lb = LegalBody(body);
+        assertEq(lb.operatingAgreementHash(), newHash, "the amendment took effect");
 
-        LegalManager lm = LegalManager(payable(body));
         vm.prank(guardian);
-        lm.initiateDissolution();
-        assertEq(uint8(lm.status()), uint8(LegalManager.Status.WindingDown));
+        lb.initiateDissolution();
+        assertEq(uint8(lb.status()), uint8(ILegalBody.Status.WindingDown));
         vm.prank(guardian);
-        lm.cancelDissolution();
-        assertEq(uint8(lm.status()), uint8(LegalManager.Status.Active));
+        lb.cancelDissolution();
+        assertEq(uint8(lb.status()), uint8(ILegalBody.Status.Active));
     }
 
     /// @dev The upgrade lock still holds on the candidate's code. The direct calls below use a
     ///      bare `vm.expectRevert()`: the candidate is known only by its address and may word its
     ///      refusals differently from the first version, so only the fact of the revert can be
     ///      required. Each call would succeed if the lock were gone: the upgrade targets version
-    ///      1's code, a valid logic contract, and the second migration comes from the manager.
+    ///      1's code, a valid logic contract, and the second migration comes from the registrar.
     function _assertLockHolds(address body) internal {
         address older = factory.versionInfo(1).implementation;
         address[3] memory callers = [guardian, stranger, executor];
@@ -187,9 +185,9 @@ abstract contract LegalBodyReleaseRehearsal is ControllerRelayHarness {
             vm.expectRevert();
             LegalBody(payable(body)).upgradeToAndCall(older, "");
         }
-        assertEq(LegalManager(payable(body)).manager(), address(factory), "the manager after the move");
+        assertEq(LegalBody(body).registrar(), address(factory), "the registrar after the move");
 
-        // The one-time step cannot run a second time, not even when the manager calls it.
+        // The one-time step cannot run a second time, not even when the registrar calls it.
         vm.prank(address(factory));
         vm.expectRevert();
         ILegalBodyVersion(body).migrate(1);
@@ -225,7 +223,7 @@ abstract contract LegalBodyReleaseRehearsal is ControllerRelayHarness {
         for (uint256 i = 0; i < count; i++) {
             address body = bodies[i];
             assertEq(factory.versionOf(body), startedOn[i], "publishing moves no body");
-            (,,, uint256 agentId) = LegalManager(payable(body)).meta();
+            uint256 agentId = LegalBody(body).agentId();
             _moveTo(body, candidateVersion);
             _assertOnVersion(body, candidateVersion, agentId);
             _assertStillWorks(body);
@@ -399,12 +397,12 @@ contract LegalBodyReleaseRehearsalLocalCandidateTwoTest is LegalBodyReleaseRehea
     function test_rehearsal_failsWhenTheMigrationChangesTheGuardian() public {
         candidate = address(new LegalBodyFaultyMock());
         address body = _bodyWaitingForCandidate();
-        (,,, uint256 agentId) = LegalManager(payable(body)).meta();
+        uint256 agentId = LegalBody(body).agentId();
         factory.executeLegalBodyUpgrade(body);
 
         vm.expectRevert();
         this.assertOnCandidate(body, agentId);
-        assertEq(LegalManager(payable(body)).guardian(), address(0xBAD), "the migration rewrote the guardian");
+        assertEq(LegalBody(body).guardian(), address(0xBAD), "the migration rewrote the guardian");
     }
 }
 

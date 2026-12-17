@@ -2,7 +2,7 @@
 pragma solidity ^0.8.24;
 
 import {LegalBodyFactory} from "../src/LegalBodyFactory.sol";
-import {LegalManager} from "../src/LegalManager.sol";
+import {LegalBody} from "../src/LegalBody.sol";
 import {LegalBodyUpgradeTestBase} from "./helpers/LegalBodyUpgradeBase.sol";
 import {LegalBodyNumberedMock} from "./mocks/LegalBodyVersions.sol";
 import {MockERC1271Wallet} from "./mocks/MockERC1271Wallet.sol";
@@ -234,7 +234,7 @@ contract LegalBodyUpgradeFuzzTest is LegalBodyUpgradeTestBase {
         assertEq(recordedGuardian, guardian);
         assertEq(recordedDelay, delay);
         assertEq(recordedVersion, 1);
-        assertEq(LegalManager(payable(lb)).amendmentDelay(), delay);
+        assertEq(LegalBody(lb).amendmentDelay(), delay);
 
         vm.warp(block.timestamp + later);
         uint256 deadline = block.timestamp + 1 hours;

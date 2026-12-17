@@ -5,7 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {LegalBody} from "../src/LegalBody.sol";
 import {LegalBodyFactory} from "../src/LegalBodyFactory.sol";
-import {LegalManager} from "../src/LegalManager.sol";
+import {ILegalBody} from "../src/interfaces/ILegalBody.sol";
 import {LegalBodyUpgradeTestBase} from "./helpers/LegalBodyUpgradeBase.sol";
 import {LegalBodyNumberedMock} from "./mocks/LegalBodyVersions.sol";
 
@@ -300,7 +300,7 @@ contract UpgradeHandler is Test {
         address b = _body(bodySeed);
         bytes32 newHash = factory.pendingAmendment(b);
         if (newHash == bytes32(0)) return;
-        uint256 at = LegalManager(payable(b)).scheduledAt(newHash);
+        uint256 at = LegalBody(b).scheduledAt(newHash);
         if (at > block.timestamp) vm.warp(at);
         vm.prank(stranger);
         try factory.executeOperatingAgreementUpdate(b, newHash) {
@@ -311,7 +311,7 @@ contract UpgradeHandler is Test {
     function initiateDissolution(uint256 bodySeed) external tracked(address(0)) {
         address b = _body(bodySeed);
         vm.prank(guardianOf[b]);
-        try LegalManager(payable(b)).initiateDissolution() {
+        try LegalBody(b).initiateDissolution() {
             initiateDissolutionOk++;
         } catch {}
     }
@@ -319,7 +319,7 @@ contract UpgradeHandler is Test {
     function cancelDissolution(uint256 bodySeed) external tracked(address(0)) {
         address b = _body(bodySeed);
         vm.prank(guardianOf[b]);
-        try LegalManager(payable(b)).cancelDissolution() {
+        try LegalBody(b).cancelDissolution() {
             cancelDissolutionOk++;
         } catch {}
     }
@@ -327,12 +327,12 @@ contract UpgradeHandler is Test {
     /// Waits out the dissolution delay if needed, then finalizes as the guardian.
     function finalizeDissolution(uint256 bodySeed) external tracked(address(0)) {
         address b = _body(bodySeed);
-        LegalManager lm = LegalManager(payable(b));
-        if (lm.status() != LegalManager.Status.WindingDown) return;
-        uint256 at = lm.dissolutionExecutableAt();
+        LegalBody lb = LegalBody(b);
+        if (lb.status() != ILegalBody.Status.WindingDown) return;
+        uint256 at = lb.dissolutionExecutableAt();
         if (at > block.timestamp) vm.warp(at);
         vm.prank(guardianOf[b]);
-        try lm.finalizeDissolution() {
+        try lb.finalizeDissolution() {
             finalizeDissolutionOk++;
         } catch {}
     }
@@ -430,17 +430,16 @@ contract LegalBodyUpgradeInvariantTest is LegalBodyUpgradeTestBase {
         assertFalse(handler.executeLandedElsewhere());
     }
 
-    /// The factory stays every body's manager; the body's guardian, delay and agent id, and the
+    /// The factory stays every body's registrar; the body's guardian, delay and agent id, and the
     /// factory's record of the guardian and delay, never change.
     function invariant_bodyConfigNeverChanges() public view {
         for (uint256 i; i < handler.bodyCount(); i++) {
             address b = handler.bodies(i);
-            LegalManager lm = LegalManager(payable(b));
-            assertEq(lm.manager(), address(factory));
-            assertEq(lm.guardian(), handler.guardianOf(b));
-            assertEq(lm.amendmentDelay(), handler.delayOf(b));
-            (,,, uint256 id) = lm.meta();
-            assertEq(id, agentId);
+            LegalBody lb = LegalBody(b);
+            assertEq(lb.registrar(), address(factory));
+            assertEq(lb.guardian(), handler.guardianOf(b));
+            assertEq(lb.amendmentDelay(), handler.delayOf(b));
+            assertEq(lb.agentId(), agentId);
             (address recordedGuardian, uint64 recordedDelay,) = factory.bodyRecord(b);
             assertEq(recordedGuardian, handler.guardianOf(b));
             assertEq(recordedDelay, handler.delayOf(b));

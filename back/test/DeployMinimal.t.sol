@@ -8,7 +8,7 @@ import {ControllerSelectors} from "../src/libraries/ControllerSelectors.sol";
 import {NoviController} from "../src/NoviController.sol";
 import {LegalBody} from "../src/LegalBody.sol";
 import {LegalBodyFactory} from "../src/LegalBodyFactory.sol";
-import {LegalManager} from "../src/LegalManager.sol";
+import {ILegalBody} from "../src/interfaces/ILegalBody.sol";
 import {LegalManagerFactory} from "../src/LegalManagerFactory.sol";
 import {IIdentityRegistry} from "../src/interfaces/IIdentityRegistry.sol";
 import {LegalBodyV2Mock} from "./mocks/LegalBodyVersions.sol";
@@ -72,7 +72,7 @@ abstract contract DeployMinimalChecks is ControllerRelayHarness {
         assertEq(factory.pendingOwner(), address(0), "no pending factory owner");
         assertEq(factory.implementation(), address(d.implementation), "factory implementation");
         assertEq(address(factory.identityRegistry()), registry, "factory registry");
-        assertEq(d.implementation.manager(), address(0), "implementation is uninitialised");
+        assertEq(d.implementation.registrar(), address(0), "implementation is uninitialised");
 
         bytes4[] memory minimal = ControllerSelectors.minimalGrants();
         assertEq(minimal.length, 2);
@@ -217,8 +217,8 @@ abstract contract DeployMinimalChecks is ControllerRelayHarness {
         assertEq(address(uint160(uint256(vm.load(body, ERC1967Utils.IMPLEMENTATION_SLOT)))), address(v2));
         assertEq(LegalBody(payable(body)).initializedVersion(), 2);
         assertEq(LegalBodyV2Mock(payable(body)).added(), 42, "the version's one-time step ran");
-        assertEq(LegalManager(payable(body)).guardian(), guardian);
-        assertEq(LegalManager(payable(body)).manager(), address(factory));
+        assertEq(LegalBody(body).guardian(), guardian);
+        assertEq(LegalBody(body).registrar(), address(factory));
         (address recordedGuardian, uint64 recordedDelay, uint32 recordedVersion) = factory.bodyRecord(body);
         assertEq(recordedGuardian, guardian);
         assertEq(recordedDelay, DELAY);
@@ -230,14 +230,14 @@ abstract contract DeployMinimalChecks is ControllerRelayHarness {
     }
 
     function _assertGuardianInitiatesAndCancels(address body) internal {
-        LegalManager lm = LegalManager(payable(body));
-        assertEq(uint8(lm.status()), uint8(LegalManager.Status.Active));
+        LegalBody lb = LegalBody(body);
+        assertEq(uint8(lb.status()), uint8(ILegalBody.Status.Active));
         vm.prank(guardian);
-        lm.initiateDissolution();
-        assertEq(uint8(lm.status()), uint8(LegalManager.Status.WindingDown));
+        lb.initiateDissolution();
+        assertEq(uint8(lb.status()), uint8(ILegalBody.Status.WindingDown));
         vm.prank(guardian);
-        lm.cancelDissolution();
-        assertEq(uint8(lm.status()), uint8(LegalManager.Status.Active), "back to Active");
+        lb.cancelDissolution();
+        assertEq(uint8(lb.status()), uint8(ILegalBody.Status.Active), "back to Active");
     }
 }
 
@@ -284,7 +284,7 @@ contract DeployMinimalTest is DeployMinimalChecks {
 
     function test_executorRelaysCreateLegalBody_andPointerLinks() public {
         address body = _createBodyViaExecutor(agentId);
-        assertEq(LegalManager(payable(body)).manager(), address(d.factory));
+        assertEq(LegalBody(body).registrar(), address(d.factory));
         assertEq(d.factory.identityOwnerAtCreation(body), idOwner);
 
         bytes memory pointer = d.factory.encodePointer(body); // read before the prank

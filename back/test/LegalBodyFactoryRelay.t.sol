@@ -153,7 +153,7 @@ contract LegalBodyFactoryRelayTest is ControllerRelayHarness {
 
     function test_executorRelaysCreate() public {
         address body = _createViaRelay();
-        assertEq(LegalManager(payable(body)).manager(), address(factory));
+        assertEq(LegalBody(body).registrar(), address(factory));
         assertEq(factory.identityOwnerAtCreation(body), vm.addr(ownerPk));
     }
 
@@ -191,8 +191,7 @@ contract LegalBodyFactoryRelayTest is ControllerRelayHarness {
         vm.warp(block.timestamp + DELAY);
         vm.prank(stranger);
         factory.executeOperatingAgreementUpdate(body, h);
-        (,, bytes32 oa,) = LegalManager(payable(body)).meta();
-        assertEq(oa, h);
+        assertEq(LegalBody(body).operatingAgreementHash(), h);
     }
 
     function test_executorCannotAmendWithoutGuardian() public {
@@ -211,12 +210,12 @@ contract LegalBodyFactoryRelayTest is ControllerRelayHarness {
 
     function test_standingLegalManagerGrantDoesNotReachMinimalBodies() public {
         // The executor already holds LegalManager.scheduleOperatingAgreementUpdate for
-        // full-product bodies. A Minimal body's manager is the factory, so the relay is refused.
+        // full-product bodies. A Minimal body's registrar is the factory, so the relay is refused.
         address body = _createViaRelay();
         (bool ok, bytes memory ret) =
             _relay(executor, body, abi.encodeCall(LegalManager.scheduleOperatingAgreementUpdate, (keccak256("x"))));
         assertFalse(ok);
-        assertEq(ret, abi.encodeWithSelector(LegalManager.NotManager.selector));
+        assertEq(ret, abi.encodeWithSelector(LegalBody.NotRegistrar.selector));
     }
 
     function test_adminWithWildcardCannotDissolveOrSweep() public {
@@ -225,25 +224,25 @@ contract LegalBodyFactoryRelayTest is ControllerRelayHarness {
         vm.prank(admin);
         controller.grantRole(wildcard, admin);
 
-        (bool ok, bytes memory ret) = _relay(admin, body, abi.encodeCall(LegalManager.initiateDissolution, ()));
+        (bool ok, bytes memory ret) = _relay(admin, body, abi.encodeCall(LegalBody.initiateDissolution, ()));
         assertFalse(ok);
-        assertEq(ret, abi.encodeWithSelector(LegalManager.NotAuthorized.selector));
+        assertEq(ret, abi.encodeWithSelector(LegalBody.NotGuardian.selector));
 
         // Relaying a dissolution selector at the factory finds no such function.
-        (ok,) = _relay(admin, address(factory), abi.encodeCall(LegalManager.initiateDissolution, ()));
+        (ok,) = _relay(admin, address(factory), abi.encodeCall(LegalBody.initiateDissolution, ()));
         assertFalse(ok);
 
         // The guardian dissolves alone; nobody can cancel it.
         vm.prank(guardian);
-        LegalManager(payable(body)).initiateDissolution();
-        (ok, ret) = _relay(admin, body, abi.encodeCall(LegalManager.cancelDissolution, ()));
+        LegalBody(body).initiateDissolution();
+        (ok, ret) = _relay(admin, body, abi.encodeCall(LegalBody.cancelDissolution, ()));
         assertFalse(ok);
-        assertEq(ret, abi.encodeWithSelector(LegalManager.NotAuthorized.selector));
+        assertEq(ret, abi.encodeWithSelector(LegalBody.NotGuardian.selector));
 
         vm.warp(block.timestamp + DELAY);
         address[] memory tokens = new address[](0);
-        (ok, ret) = _relay(admin, body, abi.encodeCall(LegalManager.sweep, (tokens, admin)));
+        (ok, ret) = _relay(admin, body, abi.encodeCall(LegalBody.sweep, (tokens, admin)));
         assertFalse(ok);
-        assertEq(ret, abi.encodeWithSelector(LegalManager.NotAuthorized.selector));
+        assertEq(ret, abi.encodeWithSelector(LegalBody.NotGuardian.selector));
     }
 }

@@ -11,8 +11,7 @@ import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
-import {LegalBody} from "./LegalBody.sol";
-import {LegalManager} from "./LegalManager.sol";
+import {ILegalBody} from "./interfaces/ILegalBody.sol";
 import {ILegalBodyVersion} from "./interfaces/ILegalBodyVersion.sol";
 import {IIdentityRegistry} from "./interfaces/IIdentityRegistry.sol";
 
@@ -23,11 +22,11 @@ import {IIdentityRegistry} from "./interfaces/IIdentityRegistry.sol";
 ///         EIP-712 `LegalBodyLink`, and later writes a pointer to the body in their own
 ///         identity's metadata. This contract never holds, moves or is approved for any
 ///         identity.
-/// @dev    This factory is the `manager` of every body it creates, on purpose. LegalManager
-///         gives its manager the right to initiate or cancel a dissolution and to sweep assets.
-///         This contract exposes none of those. It has two powers over a body and no other: to
-///         schedule an operating-agreement amendment the body's guardian has signed, and to
-///         carry out an upgrade of the body's code the body's guardian has signed. So no key
+/// @dev    This factory is the `registrar` of every body it creates, on purpose. A body gives
+///         its registrar no right to dissolve it or to move what it holds: those belong to its
+///         guardian alone. This contract uses two powers over a body and no other: to schedule
+///         an operating-agreement amendment the body's guardian has signed, and to carry out an
+///         upgrade of the body's code the body's guardian has signed. So no key
 ///         held by the platform (the owner of this factory, or any key granted roles on it)
 ///         can amend, dissolve, sweep or upgrade a body on its own. Only the guardian can
 ///         dissolve.
@@ -60,11 +59,11 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     bytes32 public constant UPGRADE_CANCEL_TYPEHASH =
         keccak256("LegalBodyUpgradeCancel(address legalBody,uint256 version,uint256 nonce,uint256 deadline)");
 
-    /// @notice Amendments and dissolutions wait at least this long, so the guardian always has
-    ///         two days to react.
+    /// @notice Amendments wait at least this long, so the guardian always has two days to veto
+    ///         one. The same delay sets how long a dissolution waits before it can be finalized.
     uint256 public constant MIN_AMENDMENT_DELAY = 48 hours;
     /// @notice Upper bound: a very large delay would overflow the dissolution timestamp inside
-    ///         LegalManager and leave the guardian unable to ever dissolve.
+    ///         the body and leave the guardian unable to ever dissolve.
     uint256 public constant MAX_AMENDMENT_DELAY = 30 days;
     /// @notice A signature may be used at most this long before its deadline.
     uint256 public constant MAX_SIGNATURE_WINDOW = 24 hours;
@@ -229,8 +228,7 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         if (predicted.code.length != 0) revert LegalBodyExists(predicted);
 
         legalBody = address(new ERC1967Proxy{salt: digest}(implementation, ""));
-        LegalManager(payable(legalBody))
-            .initialize(address(this), guardian, amendmentDelay, agentId, "", 0, operatingAgreementHash);
+        ILegalBody(legalBody).initialize(address(this), guardian, amendmentDelay, agentId, operatingAgreementHash);
         identityOwnerAtCreation[legalBody] = identityOwner;
         // Safe: the delay was bounded to MAX_AMENDMENT_DELAY (30 days) above.
         // forge-lint: disable-next-line(unsafe-typecast)
@@ -258,12 +256,12 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         if (!isLegalBody(legalBody)) revert NotLegalBody(legalBody);
         _checkDeadline(deadline);
         uint256 nonce = amendmentNonce[legalBody];
-        address guardian = LegalManager(payable(legalBody)).guardian();
+        address guardian = ILegalBody(legalBody).guardian();
         bytes32 digest = amendmentDigest(legalBody, newHash, nonce, deadline);
         if (!_isValidSignature(guardian, digest, guardianSignature)) revert BadSignature();
         amendmentNonce[legalBody] = nonce + 1;
         pendingAmendment[legalBody] = newHash;
-        LegalManager(payable(legalBody)).scheduleOperatingAgreementUpdate(newHash);
+        ILegalBody(legalBody).scheduleOperatingAgreementUpdate(newHash);
     }
 
     /// @notice Execute the pending amendment once its delay has passed. Callable by anyone:
@@ -276,7 +274,7 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         if (!isLegalBody(legalBody)) revert NotLegalBody(legalBody);
         if (newHash == bytes32(0) || pendingAmendment[legalBody] != newHash) revert NotPendingAmendment(newHash);
         delete pendingAmendment[legalBody];
-        LegalManager(payable(legalBody)).executeOperatingAgreementUpdate(newHash);
+        ILegalBody(legalBody).executeOperatingAgreementUpdate(newHash);
     }
 
     /// @notice The EIP-712 digest the guardian signs to approve an amendment.
@@ -415,12 +413,12 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         // forge-lint: disable-next-line(unsafe-typecast)
         record.version = uint32(version);
 
-        LegalBody(payable(legalBody))
+        ILegalBody(legalBody)
             .upgradeToAndCall(implementation_, abi.encodeCall(ILegalBodyVersion.migrate, (fromVersion)));
         // The version's one-time step must have run, under the version's own number. A step
         // numbered lower or higher, or one that did not count itself, would leave the body out
         // of step with the list: unable to take a later version, or able to repeat a step.
-        uint256 initialized = LegalBody(payable(legalBody)).initializedVersion();
+        uint256 initialized = ILegalBody(legalBody).initializedVersion();
         if (initialized != version) revert MigrationNumberMismatch(version, initialized);
         emit LegalBodyUpgraded(legalBody, version, implementation_);
     }
@@ -495,9 +493,9 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     /// @notice The legal body `agentId` is linked to right now, or address(0).
     /// @dev    One predicate for everyone (this platform's backend and any third party). Linked
     ///         means all of these hold: the owner's pointer is exactly the 96-byte encoding for
-    ///         this chain; it names a body this factory created and still manages; that body
-    ///         names this agentId and is Active; and the identity still belongs to the owner
-    ///         who signed the link.
+    ///         this chain; it names a body this factory created and is still the registrar of;
+    ///         that body names this agentId and is Active; and the identity still belongs to
+    ///         the owner who signed the link.
     ///         The pointer is written by the identity owner, so it can hold any bytes: this
     ///         function decodes by hand and never reverts on anything the identity owner can
     ///         write under the pointer key. It does rely on the registry itself returning
@@ -526,12 +524,11 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         address creator = identityOwnerAtCreation[candidate];
         if (creator == address(0)) return address(0);
 
-        LegalManager lm = LegalManager(payable(candidate));
-        (,,, uint256 bodyAgentId) = lm.meta();
-        if (bodyAgentId != agentId || !_isActive(candidate)) return address(0);
+        ILegalBody body = ILegalBody(candidate);
+        if (body.agentId() != agentId || !_isActive(candidate)) return address(0);
         // True for every body today. It keeps two factories from both calling one body linked
-        // if a later version ever hands a body to another manager.
-        if (lm.manager() != address(this)) return address(0);
+        // if a later version ever hands a body to another registrar.
+        if (body.registrar() != address(this)) return address(0);
 
         try identityRegistry.ownerOf(agentId) returns (address currentOwner) {
             if (currentOwner != creator) return address(0);
@@ -572,11 +569,10 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
 
     /// @dev Whether `legalBody` reports the Active status. Read as a raw word: a later version of
     ///      the body's code may add a status this factory does not know, and decoding that as
-    ///      `LegalManager.Status` would revert where the answer is "not Active".
+    ///      `ILegalBody.Status` would revert where the answer is "not Active".
     function _isActive(address legalBody) private view returns (bool) {
-        (bool ok, bytes memory ret) =
-            legalBody.staticcall(abi.encodeWithSelector(LegalManager(payable(legalBody)).status.selector));
-        return ok && ret.length == 32 && abi.decode(ret, (uint256)) == uint256(LegalManager.Status.Active);
+        (bool ok, bytes memory ret) = legalBody.staticcall(abi.encodeWithSelector(ILegalBody.status.selector));
+        return ok && ret.length == 32 && abi.decode(ret, (uint256)) == uint256(ILegalBody.Status.Active);
     }
 
     function _version(uint256 version) private view returns (Version storage) {
@@ -587,20 +583,20 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     /// @dev Every version of the body's code must be a locked UUPS logic contract, never a
     ///      proxy or a live body: a body pointed at a proxy would run whatever that proxy's
     ///      controller chose, without its guardian. Three checks, all needed:
-    ///      1. `manager()` is empty. A proxy of a live body has a manager; a contract that is
-    ///         not a LegalManager at all reverts here, which also refuses it.
+    ///      1. `registrar()` is empty. A proxy of a live body has a registrar; a contract that
+    ///         has no `registrar()` at all reverts here, which also refuses it.
     ///      2. `initialize` reverts with exactly `InvalidInitialization`, which proves the
     ///         target's initialisers were disabled at construction. An uninitialised proxy
     ///         would accept the call instead; the revert below then undoes that
     ///         initialisation along with the whole transaction, so the probe leaves no trace.
     ///      3. `proxiableUUID()` returns the ERC-1967 implementation slot. OpenZeppelin makes
     ///         that function revert when it is reached through a proxy, so this refuses a
-    ///         proxy of a real logic contract too, and a LegalManager with no upgrade entry
+    ///         proxy of a real logic contract too, and a logic contract with no upgrade entry
     ///         point, which a body could never leave.
     function _requireLockedImplementation(address implementation_) private {
-        LegalManager lm = LegalManager(payable(implementation_));
-        if (lm.manager() != address(0)) revert NotImplementation(implementation_);
-        try lm.initialize(address(1), address(2), MIN_AMENDMENT_DELAY, 0, "", 0, bytes32(0)) {
+        ILegalBody candidate = ILegalBody(implementation_);
+        if (candidate.registrar() != address(0)) revert NotImplementation(implementation_);
+        try candidate.initialize(address(1), address(2), MIN_AMENDMENT_DELAY, 0, bytes32(0)) {
             revert NotImplementation(implementation_);
         } catch (bytes memory reason) {
             // Truncating to the first 4 bytes is the point: it reads the error selector.

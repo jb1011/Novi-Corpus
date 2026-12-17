@@ -103,8 +103,8 @@ contract LegalBodyFactoryForkTest is ControllerRelayHarness {
         );
         assertEq(factory.versionOf(body), 1);
         assertEq(LegalBody(payable(body)).initializedVersion(), 1);
-        assertEq(LegalManager(payable(body)).manager(), address(factory));
-        assertEq(uint8(LegalManager(payable(body)).status()), 0);
+        assertEq(LegalBody(body).registrar(), address(factory));
+        assertEq(uint8(LegalBody(body).status()), 0);
     }
 
     function test_fork_ownerPointerLinks_transferAndClearUnlink() public onlyFork {
@@ -139,8 +139,7 @@ contract LegalBodyFactoryForkTest is ControllerRelayHarness {
         );
         vm.warp(block.timestamp + DELAY);
         factory.executeOperatingAgreementUpdate(body, h);
-        (,, bytes32 oa,) = LegalManager(payable(body)).meta();
-        assertEq(oa, h);
+        assertEq(LegalBody(body).operatingAgreementHash(), h);
     }
 
     /// The guardian approves A, then B to replace it; B runs. A stranger can never run A later
@@ -166,8 +165,7 @@ contract LegalBodyFactoryForkTest is ControllerRelayHarness {
         vm.prank(stranger);
         vm.expectRevert(abi.encodeWithSelector(LegalBodyFactory.NotPendingAmendment.selector, hs[0]));
         factory.executeOperatingAgreementUpdate(body, hs[0]);
-        (,, bytes32 oa,) = LegalManager(payable(body)).meta();
-        assertEq(oa, hs[1]);
+        assertEq(LegalBody(body).operatingAgreementHash(), hs[1]);
     }
 
     function test_fork_freshLegalBodyImplementationConstructs() public onlyFork {
@@ -178,20 +176,23 @@ contract LegalBodyFactoryForkTest is ControllerRelayHarness {
     }
 
     /// The live LegalManager implementation has no upgrade entry point: a body created on it
-    /// could never leave it, so it is refused.
+    /// could never leave it, so it is refused. It has no `registrar()`, so the first check's
+    /// call itself reverts, with no factory error.
     function test_fork_liveLegalManagerRefusedAsImplementation() public onlyFork {
-        vm.expectRevert(abi.encodeWithSelector(LegalBodyFactory.NotImplementation.selector, liveImpl));
+        vm.expectRevert();
         new LegalBodyFactory(liveImpl, LIVE_REGISTRY, LIVE_CONTROLLER);
     }
 
     /// A live full-product body is a BeaconProxy behind the live, upgradeable beacon. Used as
-    /// the implementation, it would make every clone upgradeable by the beacon's owner.
+    /// the implementation, it would make every clone upgradeable by the beacon's owner. The
+    /// LegalManager behind it has no `registrar()`, so the first check's call itself reverts,
+    /// with no factory error.
     function test_fork_liveFullProductBodyRefusedAsImplementation() public onlyFork {
         uint256 n = LegalManagerFactory(LIVE_FULL_FACTORY).entitiesCount();
         require(n > 0, "no live full-product body");
         address liveBody = LegalManagerFactory(LIVE_FULL_FACTORY).entities(0);
         assertGt(liveBody.code.length, 0);
-        vm.expectRevert(abi.encodeWithSelector(LegalBodyFactory.NotImplementation.selector, liveBody));
+        vm.expectRevert();
         new LegalBodyFactory(liveBody, LIVE_REGISTRY, LIVE_CONTROLLER);
     }
 
@@ -200,9 +201,9 @@ contract LegalBodyFactoryForkTest is ControllerRelayHarness {
         bytes32 wildcard = controller.WILDCARD_ROLE(); // read BEFORE the prank
         vm.prank(admin);
         controller.grantRole(wildcard, admin);
-        (bool ok, bytes memory ret) = _relay(admin, body, abi.encodeCall(LegalManager.initiateDissolution, ()));
+        (bool ok, bytes memory ret) = _relay(admin, body, abi.encodeCall(LegalBody.initiateDissolution, ()));
         assertFalse(ok);
-        assertEq(ret, abi.encodeWithSelector(LegalManager.NotAuthorized.selector));
+        assertEq(ret, abi.encodeWithSelector(LegalBody.NotGuardian.selector));
     }
 
     function test_fork_liveStandingGrantDoesNotReachMinimalBody() public onlyFork {
@@ -211,7 +212,7 @@ contract LegalBodyFactoryForkTest is ControllerRelayHarness {
         (bool ok, bytes memory ret) =
             _relay(executor, body, abi.encodeCall(LegalManager.scheduleOperatingAgreementUpdate, (keccak256("x"))));
         assertFalse(ok);
-        assertEq(ret, abi.encodeWithSelector(LegalManager.NotManager.selector));
+        assertEq(ret, abi.encodeWithSelector(LegalBody.NotRegistrar.selector));
     }
 }
 

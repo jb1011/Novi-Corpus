@@ -2,21 +2,24 @@
 pragma solidity ^0.8.24;
 
 import {LegalBody} from "../../src/LegalBody.sol";
-import {ILegalBodyVersion} from "../../src/interfaces/ILegalBodyVersion.sol";
 
 // Stand-ins for later versions of the legal body's code, for the upgrade tests. Each inherits
-// LegalBody, so none can replace the upgrade lock, and each appends state after LegalManager's.
+// LegalBody, so none can replace the upgrade lock, and each appends state after LegalBody's.
+// Each but LegalBodyNoMigrateMock implements `migrate` with ILegalBodyVersion's signature,
+// without listing that interface as a base: it extends ILegalBody, which LegalBody already
+// implements with a sealed `upgradeToAndCall`, and a contract cannot inherit that function along
+// two paths it is not allowed to override.
 //
 // A version's `reinitializer(N)` number must be the number it is published under. A test that
 // publishes these in another order than their numbers gets a migration that reverts.
 
 /// @dev Version 2: one appended variable and a one-time step. `+=` and the counter make a step
 ///      that ran twice visible.
-contract LegalBodyV2Mock is LegalBody, ILegalBodyVersion {
+contract LegalBodyV2Mock is LegalBody {
     uint256 public added;
     uint256 public migrations;
 
-    function migrate(uint256 fromVersion) external virtual onlyManager reinitializer(2) {
+    function migrate(uint256 fromVersion) external virtual onlyRegistrar reinitializer(2) {
         _stepTwo(fromVersion);
         migrations += 1;
     }
@@ -34,7 +37,7 @@ contract LegalBodyV2Mock is LegalBody, ILegalBodyVersion {
 contract LegalBodyV3Mock is LegalBodyV2Mock {
     uint256 public addedThree;
 
-    function migrate(uint256 fromVersion) external override onlyManager reinitializer(3) {
+    function migrate(uint256 fromVersion) external override onlyRegistrar reinitializer(3) {
         _stepTwo(fromVersion);
         if (fromVersion < 3) addedThree += 7;
         migrations += 1;
@@ -46,11 +49,11 @@ contract LegalBodyV3Mock is LegalBodyV2Mock {
 }
 
 /// @dev A faulty version 2: its migration overwrites the guardian and the delay in the body.
-contract LegalBodyFaultyMock is LegalBody, ILegalBodyVersion {
+contract LegalBodyFaultyMock is LegalBody {
     address public constant WRONG_GUARDIAN = address(0xBAD);
     uint256 public constant WRONG_DELAY = 1 hours;
 
-    function migrate(uint256) external onlyManager reinitializer(2) {
+    function migrate(uint256) external onlyRegistrar reinitializer(2) {
         guardian = WRONG_GUARDIAN;
         amendmentDelay = WRONG_DELAY;
     }
@@ -64,32 +67,32 @@ contract LegalBodyNoMigrateMock is LegalBody {
 }
 
 /// @dev A version 2 whose migration always reverts.
-contract LegalBodyRevertingMigrateMock is LegalBody, ILegalBodyVersion {
+contract LegalBodyRevertingMigrateMock is LegalBody {
     error MigrationFailed();
 
-    function migrate(uint256) external view onlyManager {
+    function migrate(uint256) external view onlyRegistrar {
         revert MigrationFailed();
     }
 }
 
 /// @dev A version whose migration does not count itself: it has no `reinitializer`.
-contract LegalBodyUncountedMigrateMock is LegalBody, ILegalBodyVersion {
+contract LegalBodyUncountedMigrateMock is LegalBody {
     uint256 public migrations;
 
-    function migrate(uint256) external onlyManager {
+    function migrate(uint256) external onlyRegistrar {
         migrations += 1;
     }
 }
 
 /// @dev A version 2 whose migration calls back into the factory that is upgrading the body, and
 ///      records whether the factory let it execute the same upgrade a second time.
-contract LegalBodyReentrantMigrateMock is LegalBody, ILegalBodyVersion {
+contract LegalBodyReentrantMigrateMock is LegalBody {
     bool public reentered;
     bytes public refusal;
 
-    function migrate(uint256) external onlyManager reinitializer(2) {
+    function migrate(uint256) external onlyRegistrar reinitializer(2) {
         (bool ok, bytes memory ret) =
-            manager.call(abi.encodeWithSignature("executeLegalBodyUpgrade(address)", address(this)));
+            registrar.call(abi.encodeWithSignature("executeLegalBodyUpgrade(address)", address(this)));
         reentered = ok;
         refusal = ret;
     }
@@ -97,8 +100,8 @@ contract LegalBodyReentrantMigrateMock is LegalBody, ILegalBodyVersion {
 
 /// @dev A version 2 that leaves in the status slot a value the first version's code cannot read:
 ///      the body's own `status()` reverts from then on.
-contract LegalBodyExtraStatusMock is LegalBody, ILegalBodyVersion {
-    function migrate(uint256) external onlyManager reinitializer(2) {
+contract LegalBodyExtraStatusMock is LegalBody {
+    function migrate(uint256) external onlyRegistrar reinitializer(2) {
         assembly {
             let shift := mul(status.offset, 8)
             let word := and(sload(status.slot), not(shl(shift, 0xff)))
@@ -107,23 +110,23 @@ contract LegalBodyExtraStatusMock is LegalBody, ILegalBodyVersion {
     }
 }
 
-/// @dev A version 2 that hands the body to another manager, as a move to a later factory would.
-contract LegalBodyMovesManagerMock is LegalBody, ILegalBodyVersion {
-    address public immutable NEW_MANAGER;
+/// @dev A version 2 that hands the body to another registrar, as a move to a later factory would.
+contract LegalBodyMovesRegistrarMock is LegalBody {
+    address public immutable NEW_REGISTRAR;
 
-    constructor(address newManager_) {
-        NEW_MANAGER = newManager_;
+    constructor(address newRegistrar_) {
+        NEW_REGISTRAR = newRegistrar_;
     }
 
-    function migrate(uint256) external onlyManager reinitializer(2) {
-        manager = NEW_MANAGER;
+    function migrate(uint256) external onlyRegistrar reinitializer(2) {
+        registrar = NEW_REGISTRAR;
     }
 }
 
 /// @dev A version whose number is chosen at deployment, for tests that publish many versions
 ///      (fuzz and invariant handlers). Deploy it with the number it will be published under.
 ///      Every instance has the same layout, so a body can move from one to a later one.
-contract LegalBodyNumberedMock is LegalBody, ILegalBodyVersion {
+contract LegalBodyNumberedMock is LegalBody {
     uint64 public immutable NUMBER;
     uint256 public migrations;
     uint256 public lastFromVersion;
@@ -132,7 +135,7 @@ contract LegalBodyNumberedMock is LegalBody, ILegalBodyVersion {
         NUMBER = number_;
     }
 
-    function migrate(uint256 fromVersion) external onlyManager reinitializer(NUMBER) {
+    function migrate(uint256 fromVersion) external onlyRegistrar reinitializer(NUMBER) {
         migrations += 1;
         lastFromVersion = fromVersion;
     }

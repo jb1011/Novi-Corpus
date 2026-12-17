@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {LegalBody} from "../src/LegalBody.sol";
 import {LegalBodyFactory} from "../src/LegalBodyFactory.sol";
 import {LegalManager} from "../src/LegalManager.sol";
+import {ILegalBody} from "../src/interfaces/ILegalBody.sol";
 import {MockIdentityRegistry} from "./mocks/MockIdentityRegistry.sol";
 import {MockERC1271Wallet} from "./mocks/MockERC1271Wallet.sol";
 import {RevertingInitializer} from "./mocks/RevertingInitializer.sol";
@@ -112,22 +113,21 @@ contract LegalBodyFactoryConstructionTest is LegalBodyFactoryTestBase {
     /// upgradeable beacon, so it must be refused.
     function test_constructor_refusesInitialisedBeaconProxy() public {
         UpgradeableBeacon beacon = new UpgradeableBeacon(address(impl), address(this));
-        bytes memory init = abi.encodeCall(
-            LegalManager.initialize, (makeAddr("platform"), makeAddr("fpGuardian"), 1 hours, 7, "", 0, bytes32(0))
-        );
+        bytes memory init =
+            abi.encodeCall(LegalBody.initialize, (makeAddr("platform"), makeAddr("fpGuardian"), 1 hours, 7, bytes32(0)));
         address proxy = address(new BeaconProxy(address(beacon), init));
         vm.expectRevert(abi.encodeWithSelector(LegalBodyFactory.NotImplementation.selector, proxy));
         new LegalBodyFactory(proxy, address(registry), novi);
     }
 
-    /// An uninitialised proxy has an empty `manager` too; the initialisation probe catches it,
+    /// An uninitialised proxy has an empty `registrar` too; the initialisation probe catches it,
     /// and the constructor's revert rolls the probe's initialisation back.
     function test_constructor_refusesUninitialisedBeaconProxy() public {
         UpgradeableBeacon beacon = new UpgradeableBeacon(address(impl), address(this));
         address proxy = address(new BeaconProxy(address(beacon), ""));
         vm.expectRevert(abi.encodeWithSelector(LegalBodyFactory.NotImplementation.selector, proxy));
         new LegalBodyFactory(proxy, address(registry), novi);
-        assertEq(LegalManager(payable(proxy)).manager(), address(0), "the probe left no trace");
+        assertEq(LegalBody(proxy).registrar(), address(0), "the probe left no trace");
     }
 
     function test_constructor_refusesUninitialisedClone() public {
@@ -137,13 +137,13 @@ contract LegalBodyFactoryConstructionTest is LegalBodyFactoryTestBase {
     }
 
     function test_constructor_refusesNonLegalManager() public {
-        vm.expectRevert(); // the registry has no manager(): the call itself reverts
+        vm.expectRevert(); // the registry has no registrar(): the call itself reverts
         new LegalBodyFactory(address(registry), address(registry), novi);
     }
 
     function test_constructor_refusesBeaconItself() public {
         UpgradeableBeacon beacon = new UpgradeableBeacon(address(impl), address(this));
-        vm.expectRevert(); // a beacon has no manager(): the call itself reverts
+        vm.expectRevert(); // a beacon has no registrar(): the call itself reverts
         new LegalBodyFactory(address(beacon), address(registry), novi);
     }
 
@@ -204,7 +204,7 @@ contract LegalBodyFactoryConstructorRefusalTest is Test {
         new LegalBodyFactory(address(0xBEEF), address(registry), novi);
     }
 
-    /// @notice A target with an empty `manager` whose `initialize` reverts with any error other
+    /// @notice A target with an empty `registrar` whose `initialize` reverts with any error other
     ///         than `InvalidInitialization` has not proven its initialisers are locked, so it is
     ///         refused.
     function test_constructor_refusesImplementationWhoseInitializeRevertsOtherwise() public {
@@ -214,22 +214,22 @@ contract LegalBodyFactoryConstructorRefusalTest is Test {
     }
 
     /// @notice A locked LegalManager with no upgrade entry point is refused: a body created
-    ///         on it could never leave it. Only the `proxiableUUID` check refuses it.
+    ///         on it could never leave it. It has no `registrar()`, so the first check's call
+    ///         itself reverts, with no factory error.
     function test_constructor_refusesPlainLegalManager() public {
         LegalManager plain = new LegalManager();
-        vm.expectRevert(abi.encodeWithSelector(LegalBodyFactory.NotImplementation.selector, address(plain)));
+        vm.expectRevert();
         new LegalBodyFactory(address(plain), address(registry), novi);
     }
 
-    /// @notice A locked target that already has a manager is refused on the manager check
+    /// @notice A locked target that already has a registrar is refused on the registrar check
     ///         alone: an initialised beacon proxy passes the initialisation probe (a second
-    ///         `initialize` reverts with `InvalidInitialization`), so only the empty-manager
+    ///         `initialize` reverts with `InvalidInitialization`), so only the empty-registrar
     ///         check refuses it.
-    function test_constructor_refusesLockedTargetWithManagerSet() public {
+    function test_constructor_refusesLockedTargetWithRegistrarSet() public {
         UpgradeableBeacon beacon = new UpgradeableBeacon(address(impl), address(this));
-        bytes memory init = abi.encodeCall(
-            LegalManager.initialize, (makeAddr("platform"), makeAddr("fpGuardian"), 1 hours, 7, "", 0, bytes32(0))
-        );
+        bytes memory init =
+            abi.encodeCall(LegalBody.initialize, (makeAddr("platform"), makeAddr("fpGuardian"), 1 hours, 7, bytes32(0)));
         address proxy = address(new BeaconProxy(address(beacon), init));
         vm.expectRevert(abi.encodeWithSelector(LegalBodyFactory.NotImplementation.selector, proxy));
         new LegalBodyFactory(proxy, address(registry), novi);
@@ -267,16 +267,15 @@ contract LegalBodyFactoryCreateTest is LegalBodyFactoryTestBase {
         address body = _createWith(deadline);
 
         assertEq(body, predicted, "deterministic address");
-        LegalManager lm = LegalManager(payable(body));
-        assertEq(lm.manager(), address(factory));
-        assertEq(lm.guardian(), guardian);
-        assertEq(lm.amendmentDelay(), DELAY);
-        assertEq(uint8(lm.status()), uint8(LegalManager.Status.Active));
-        (string memory ein, uint64 formationDate, bytes32 oaHash, uint256 bodyAgentId) = lm.meta();
-        assertEq(bytes(ein).length, 0);
-        assertEq(formationDate, 0);
-        assertEq(oaHash, OA);
-        assertEq(bodyAgentId, agentId);
+        LegalBody lb = LegalBody(body);
+        assertEq(lb.registrar(), address(factory));
+        assertEq(lb.guardian(), guardian);
+        assertEq(lb.amendmentDelay(), DELAY);
+        assertEq(uint8(lb.status()), uint8(ILegalBody.Status.Active));
+        assertEq(lb.operatingAgreementHash(), OA);
+        assertEq(lb.agentId(), agentId);
+        assertEq(lb.recordCount(), 1, "creation is the body's first record");
+        assertEq(lb.lastRecordBlock(), block.number, "recorded in the creation block");
         assertEq(factory.identityOwnerAtCreation(body), idOwner);
         assertTrue(factory.isLegalBody(body));
         assertEq(
@@ -289,7 +288,7 @@ contract LegalBodyFactoryCreateTest is LegalBodyFactoryTestBase {
     function test_create_cloneCannotBeReinitialised() public {
         address body = _create();
         vm.expectRevert(); // Initializable: InvalidInitialization
-        LegalManager(payable(body)).initialize(stranger, stranger, DELAY, agentId, "", 0, OA);
+        LegalBody(body).initialize(stranger, stranger, DELAY, agentId, OA);
     }
 
     function test_create_onlyOwner() public {
@@ -339,11 +338,11 @@ contract LegalBodyFactoryCreateTest is LegalBodyFactoryTestBase {
         vm.prank(novi);
         address body = factory.createLegalBody(agentId, guardian, 30 days, OA, deadline, sig);
         vm.prank(guardian);
-        LegalManager(payable(body)).initiateDissolution();
+        LegalBody(body).initiateDissolution();
         vm.warp(block.timestamp + 30 days);
         vm.prank(guardian);
-        LegalManager(payable(body)).finalizeDissolution();
-        assertEq(uint8(LegalManager(payable(body)).status()), uint8(LegalManager.Status.Dissolved));
+        LegalBody(body).finalizeDissolution();
+        assertEq(uint8(LegalBody(body).status()), uint8(ILegalBody.Status.Dissolved));
     }
 
     function test_create_refusesUnusableGuardians() public {
@@ -362,7 +361,7 @@ contract LegalBodyFactoryCreateTest is LegalBodyFactoryTestBase {
         bytes memory sig = _signLink(ownerPk, agentId, idOwner, DELAY, OA, deadline);
         vm.prank(novi);
         address body = factory.createLegalBody(agentId, idOwner, DELAY, OA, deadline, sig);
-        assertEq(LegalManager(payable(body)).guardian(), idOwner);
+        assertEq(LegalBody(body).guardian(), idOwner);
     }
 
     function test_create_everySignedFieldIsBinding() public {
@@ -495,9 +494,10 @@ contract LegalBodyFactoryCreateTest is LegalBodyFactoryTestBase {
         uint256 before = gasleft();
         factory.createLegalBody(agentId, guardian, DELAY, OA, deadline, sig);
         uint256 used = before - gasleft();
-        // About 317,000 measured: a body is a full ERC-1967 proxy with a record in the factory,
-        // roughly 65,000 more than the minimal clone it replaced. The bound leaves about 5 %.
-        assertLt(used, 333_000, "createLegalBody grew; re-measure and justify");
+        // About 335,300 measured: a body is a full ERC-1967 proxy with a record in the factory,
+        // and the body records its own creation (one storage slot and the Recorded event).
+        // The bound leaves about 5 %.
+        assertLt(used, 353_000, "createLegalBody grew; re-measure and justify");
     }
 }
 
@@ -549,17 +549,16 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
     function test_schedule_thenStrangerExecutesAfterDelay() public {
         _schedule(NEW);
         assertEq(factory.amendmentNonce(body), 1);
-        assertEq(LegalManager(payable(body)).scheduledAt(NEW), block.timestamp + DELAY);
+        assertEq(LegalBody(body).scheduledAt(NEW), block.timestamp + DELAY);
 
         vm.prank(stranger);
-        vm.expectRevert(LegalManager.TooEarly.selector);
+        vm.expectRevert(LegalBody.TooEarly.selector);
         factory.executeOperatingAgreementUpdate(body, NEW);
 
         vm.warp(block.timestamp + DELAY);
         vm.prank(stranger); // permissionless: nobody can sit on a guardian-approved amendment
         factory.executeOperatingAgreementUpdate(body, NEW);
-        (,, bytes32 oaHash,) = LegalManager(payable(body)).meta();
-        assertEq(oaHash, NEW);
+        assertEq(LegalBody(body).operatingAgreementHash(), NEW);
     }
 
     function test_schedule_onlyOwner() public {
@@ -611,8 +610,8 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
     }
 
     function test_schedule_andExecute_refuseForeignBodies() public {
-        LegalManager foreign = LegalManager(payable(Clones_clone(address(impl))));
-        foreign.initialize(address(factory), guardian, DELAY, agentId, "", 0, OA); // look-alike naming us as manager
+        LegalBody foreign = LegalBody(Clones_clone(address(impl)));
+        foreign.initialize(address(factory), guardian, DELAY, agentId, OA); // look-alike naming us as registrar
         uint256 deadline = block.timestamp + 1 hours;
         bytes memory sig = _signAmendment(guardianPk, address(foreign), NEW, 0, deadline);
         vm.prank(novi);
@@ -625,25 +624,25 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
     function test_guardianVetoAfterScheduleBlocksExecute() public {
         _schedule(NEW);
         vm.prank(guardian);
-        LegalManager(payable(body)).cancelOperatingAgreementUpdate(NEW);
+        LegalBody(body).cancelOperatingAgreementUpdate(NEW);
         vm.warp(block.timestamp + DELAY);
-        vm.expectRevert(LegalManager.NotScheduled.selector);
+        vm.expectRevert(LegalBody.NotScheduled.selector);
         factory.executeOperatingAgreementUpdate(body, NEW);
         // A vetoed hash cannot be scheduled again, even with a fresh guardian signature...
         uint256 deadline = block.timestamp + 1 hours;
         bytes memory sig = _signAmendment(guardianPk, body, NEW, factory.amendmentNonce(body), deadline);
         vm.prank(novi);
-        vm.expectRevert(LegalManager.Vetoed.selector);
+        vm.expectRevert(LegalBody.Vetoed.selector);
         factory.scheduleOperatingAgreementUpdate(body, NEW, deadline, sig);
         // ...until the guardian lifts the veto; then a signature for the current nonce works.
         vm.prank(guardian);
-        LegalManager(payable(body)).liftVeto(NEW);
+        LegalBody(body).liftVeto(NEW);
         vm.prank(novi);
         factory.scheduleOperatingAgreementUpdate(body, NEW, deadline, sig);
     }
 
-    function _oa() internal view returns (bytes32 h) {
-        (,, h,) = LegalManager(payable(body)).meta();
+    function _oa() internal view returns (bytes32) {
+        return LegalBody(body).operatingAgreementHash();
     }
 
     /// The guardian approves A, then approves B to replace it and never vetoes A. Once B has run,
@@ -696,9 +695,9 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
     function test_vetoedPendingAmendment_thenNewScheduleWorks() public {
         _schedule(NEW);
         vm.prank(guardian);
-        LegalManager(payable(body)).cancelOperatingAgreementUpdate(NEW);
+        LegalBody(body).cancelOperatingAgreementUpdate(NEW);
         vm.warp(block.timestamp + DELAY);
-        vm.expectRevert(LegalManager.NotScheduled.selector);
+        vm.expectRevert(LegalBody.NotScheduled.selector);
         factory.executeOperatingAgreementUpdate(body, NEW);
 
         bytes32 other = keccak256("oa-manifest-v3");
@@ -816,18 +815,18 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
             }
             assertEq(hits, 1, expected[i]);
         }
-        // Behavioural half: the body's manager-only dissolution powers are unreachable.
+        // Behavioural half: the factory's owner cannot start or cancel a dissolution.
         vm.prank(novi);
-        vm.expectRevert(LegalManager.NotAuthorized.selector);
-        LegalManager(payable(body)).initiateDissolution();
+        vm.expectRevert(LegalBody.NotGuardian.selector);
+        LegalBody(body).initiateDissolution();
         vm.prank(guardian);
-        LegalManager(payable(body)).initiateDissolution();
-        vm.prank(novi); // novi owns the factory but is not the body's manager (the factory is)
-        vm.expectRevert(LegalManager.NotAuthorized.selector);
-        LegalManager(payable(body)).cancelDissolution();
+        LegalBody(body).initiateDissolution();
+        vm.prank(novi); // novi owns the factory, which is the body's registrar, not its guardian
+        vm.expectRevert(LegalBody.NotGuardian.selector);
+        LegalBody(body).cancelDissolution();
         vm.prank(guardian); // the guardian withdraws its own dissolution
-        LegalManager(payable(body)).cancelDissolution();
-        assertEq(uint8(LegalManager(payable(body)).status()), uint8(LegalManager.Status.Active));
+        LegalBody(body).cancelDissolution();
+        assertEq(uint8(LegalBody(body).status()), uint8(ILegalBody.Status.Active));
     }
 
     function Clones_clone(address implementation_) internal returns (address) {
@@ -907,7 +906,7 @@ contract LegalBodyFactoryPredicateTest is LegalBodyFactoryTestBase {
     function test_dissolutionBreaksLink() public {
         _point(factory.encodePointer(body));
         vm.prank(guardian);
-        LegalManager(payable(body)).initiateDissolution();
+        LegalBody(body).initiateDissolution();
         assertEq(factory.linkedLegalBody(agentId), address(0), "winding down is not linked");
     }
 
@@ -915,10 +914,10 @@ contract LegalBodyFactoryPredicateTest is LegalBodyFactoryTestBase {
         _point(factory.encodePointer(body));
         assertEq(factory.linkedLegalBody(agentId), body);
         vm.prank(guardian);
-        LegalManager(payable(body)).initiateDissolution();
+        LegalBody(body).initiateDissolution();
         assertEq(factory.linkedLegalBody(agentId), address(0), "winding down is not linked");
         vm.prank(guardian);
-        LegalManager(payable(body)).cancelDissolution();
+        LegalBody(body).cancelDissolution();
         assertEq(factory.linkedLegalBody(agentId), body, "a cancelled dissolution links again");
     }
 
