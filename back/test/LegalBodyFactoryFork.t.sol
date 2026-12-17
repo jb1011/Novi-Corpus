@@ -84,11 +84,20 @@ contract LegalBodyFactoryForkTest is ControllerRelayHarness {
     function _createViaLiveController() internal returns (address body) {
         uint256 deadline = block.timestamp + 1 hours;
         _lastLinkDigest = factory.linkDigest(agentId, guardian, DELAY, OA, deadline);
-        bytes memory link = _sig(ownerPk, _lastLinkDigest);
+        bytes memory linkSig = _sig(ownerPk, _lastLinkDigest);
+        LegalBodyFactory.Link memory link = LegalBodyFactory.Link({
+            agentId: agentId, guardian: guardian, amendmentDelay: DELAY, operatingAgreementHash: OA, deadline: deadline
+        });
+        // The guardian adopts version 1 now.
+        string memory words = "I adopt this Charter for this agent.";
+        address agentKey = vm.addr(0xA6E7);
+        bytes memory adoptionSig =
+            _sig(guardianPk, factory.adoptionDigest(link, words, agentKey, 1, address(impl), block.timestamp));
+        LegalBodyFactory.Adoption memory adoption = LegalBodyFactory.Adoption({
+            statement: words, agentKey: agentKey, version: 1, issuedAt: block.timestamp, signature: adoptionSig
+        });
         bytes memory ret = _relayOk(
-            executor,
-            address(factory),
-            abi.encodeCall(LegalBodyFactory.createLegalBody, (agentId, guardian, DELAY, OA, deadline, link))
+            executor, address(factory), abi.encodeCall(LegalBodyFactory.createLegalBody, (link, linkSig, adoption))
         );
         body = abi.decode(ret, (address));
     }

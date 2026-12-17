@@ -2,6 +2,7 @@
 pragma solidity ^0.8.24;
 
 import {LegalBody} from "../../src/LegalBody.sol";
+import {LegalBodyFactory} from "../../src/LegalBodyFactory.sol";
 
 // Stand-ins for later versions of the legal body's code, for the upgrade tests. Each inherits
 // LegalBody, so none can replace the upgrade lock, and each appends state after LegalBody's.
@@ -120,6 +121,24 @@ contract LegalBodyMovesRegistrarMock is LegalBody {
 
     function migrate(uint256) external onlyRegistrar reinitializer(2) {
         registrar = NEW_REGISTRAR;
+    }
+}
+
+/// @dev A version 2 whose one-time step reads what its registrar records about the body and
+///      keeps it, so a test can show the records exist before a body moves to the version its
+///      guardian adopted.
+contract LegalBodyReadsFactoryMock is LegalBody {
+    address public seenGuardian;
+    uint64 public seenDelay;
+    uint32 public seenVersion;
+    address public seenIdentityOwner;
+    uint256 public seenFromVersion;
+
+    function migrate(uint256 fromVersion) external onlyRegistrar reinitializer(2) {
+        LegalBodyFactory factory = LegalBodyFactory(registrar);
+        (seenGuardian, seenDelay, seenVersion) = factory.bodyRecord(address(this));
+        seenIdentityOwner = factory.identityOwnerOf(address(this));
+        seenFromVersion = fromVersion;
     }
 }
 

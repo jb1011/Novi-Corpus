@@ -18,10 +18,11 @@ import {IIdentityRegistry} from "./interfaces/IIdentityRegistry.sol";
 /// @title LegalBodyFactory
 /// @notice Creates a legal body for an ERC-8004 identity that its customer owns and keeps.
 ///         Each body is an ERC-1967 proxy of the LegalBody logic contract, with no treasury.
-///         It keeps one address for life. The identity owner authorises the creation with an
-///         EIP-712 `LegalBodyLink`, and later writes a pointer to the body in their own
-///         identity's metadata. This contract never holds, moves or is approved for any
-///         identity.
+///         It keeps one address for life. Two signatures create it: the identity owner's
+///         EIP-712 `LegalBodyLink`, and the guardian's `LegalBodyAdoption`, which carries the
+///         words of adoption, the agent's key and the version of the code the body starts on.
+///         The identity owner later writes a pointer to the body in their own identity's
+///         metadata. This contract never holds, moves or is approved for any identity.
 /// @dev    This factory is the `registrar` of every body it creates, on purpose. A body gives
 ///         its registrar no right to dissolve it or to move what it holds: those belong to its
 ///         guardian alone. This contract uses two powers over a body and no other: to carry out
@@ -44,8 +45,12 @@ import {IIdentityRegistry} from "./interfaces/IIdentityRegistry.sol";
 ///         approves that body and that version, the body's own delay has passed without the
 ///         guardian cancelling, and the version has not been withdrawn. The owner cannot move
 ///         a body without its guardian, and a guardian cannot move a body to code the owner
-///         did not publish. Every body is created on version 1, the `implementation` this
-///         factory was deployed with, and may stay on it for life.
+///         did not publish. A body starts on the version its guardian adopted: it is created as
+///         a proxy of version 1, the `implementation` this factory was deployed with, and, when
+///         the adoption names a later version, moved to it in the same transaction. A later
+///         start version must have been published at least `MIN_VERSION_AGE` before, so a
+///         faulty release can be withdrawn before it reaches new bodies. A body may stay on its
+///         start version for life.
 contract LegalBodyFactory is Ownable2Step, EIP712 {
     bytes32 public constant LINK_TYPEHASH = keccak256(
         "LegalBodyLink(uint256 agentId,address guardian,uint256 amendmentDelay,bytes32 operatingAgreementHash,uint256 deadline)"
@@ -64,6 +69,10 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     bytes32 public constant UPGRADE_CANCEL_TYPEHASH =
         keccak256("LegalBodyUpgradeCancel(address legalBody,uint256 version,uint256 nonce,uint256 deadline)");
 
+    bytes32 public constant ADOPTION_TYPEHASH = keccak256(
+        "LegalBodyAdoption(string statement,uint256 agentId,address agentKey,address guardian,uint256 amendmentDelay,bytes32 operatingAgreementHash,uint256 version,address implementation,uint256 issuedAt)"
+    );
+
     /// @notice Amendments wait at least this long, so the guardian always has two days to veto
     ///         one. The same delay sets how long a dissolution waits before it can be finalized.
     uint256 public constant MIN_AMENDMENT_DELAY = 48 hours;
@@ -75,11 +84,52 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     /// @notice A scheduled amendment or upgrade may be executed until this long after the end of
     ///         its recorded delay. After that it lapses and the guardian must approve it again.
     uint256 public constant EXECUTION_WINDOW = 30 days;
+    /// @notice An adoption creates a body at most this long after it was signed.
+    uint256 public constant MAX_ADOPTION_AGE = 7 days;
+    /// @notice A body starts on a version other than 1 only once that version has been
+    ///         published this long. A body that starts on a later version gets no upgrade
+    ///         delay, so this is the time in which a faulty release can be withdrawn.
+    uint256 public constant MIN_VERSION_AGE = 7 days;
+    /// @notice The longest words of adoption, in bytes of their UTF-8 encoding.
+    uint256 public constant MAX_STATEMENT_BYTES = 2048;
 
     /// @notice The identity-metadata key the owner writes the pointer under.
     string public constant POINTER_KEY = "legalBody";
     uint8 public constant POINTER_VERSION = 1;
     uint256 private constant POINTER_LENGTH = 96;
+
+    /// @notice What the identity owner signs as a `LegalBodyLink`: the body's identity,
+    ///         guardian, amendment delay and starting operating agreement, and the deadline
+    ///         after which the signature can no longer be used.
+    struct Link {
+        uint256 agentId;
+        address guardian;
+        uint256 amendmentDelay;
+        bytes32 operatingAgreementHash;
+        uint256 deadline;
+    }
+
+    /// @notice The guardian's adoption. With the link's identity, guardian, delay and
+    ///         fingerprint, these are the fields of the `LegalBodyAdoption` the guardian signs,
+    ///         plus the signature. `statement` is the words of adoption, `agentKey` the key the
+    ///         agent signs with, `version` the version of the code the body starts on, and
+    ///         `issuedAt` the time of signing.
+    struct Adoption {
+        string statement;
+        address agentKey;
+        uint256 version;
+        uint256 issuedAt;
+        bytes signature;
+    }
+
+    /// @notice What this factory remembers about a body's link, in one storage slot: the
+    ///         identity owner who signed it, and when the body was created. `disavowed` is
+    ///         always false here: no function of this contract sets it.
+    struct LinkRecord {
+        address identityOwner;
+        uint64 createdAt;
+        bool disavowed;
+    }
 
     /// @notice One published version of the body's code. Ordered to take two storage slots.
     struct Version {
@@ -119,9 +169,9 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     ///         With the link digest as salt it gives the body's address.
     bytes32 public immutable proxyInitCodeHash;
 
-    /// @notice body => the identity owner who signed its LegalBodyLink. Non-zero means this
-    ///         factory created the body.
-    mapping(address => address) public identityOwnerAtCreation;
+    /// @notice body => the record of its link. A non-zero identity owner means this factory
+    ///         created the body.
+    mapping(address => LinkRecord) public linkRecord;
 
     /// @notice body => the nonce the guardian's next amendment or amendment cancel must carry.
     ///         Every approval uses it up, a direct call as much as a signature.
@@ -156,12 +206,39 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     ///         and `versionInfo(version).withdrawn`.
     mapping(address => PendingUpgrade) public pendingUpgrade;
 
+    /// @notice adoption digest => whether it created a body. One adoption creates at most one
+    ///         body: it does not name the link's deadline, so it would fit several links.
+    mapping(bytes32 => bool) public adoptionUsed;
+
+    /// @notice How many bodies this factory created, and the block of the last creation. Each
+    ///         `LegalBodyCreated` carries its number and the block of the creation before it, so
+    ///         anyone can walk back from the last one and list every body, one block at a time.
+    uint64 public creationCount;
+    uint64 public lastCreationBlock;
+
     event LegalBodyCreated(
         uint256 indexed agentId,
         address indexed legalBody,
         address indexed identityOwner,
         address guardian,
-        bytes32 linkDigest
+        bytes32 linkDigest,
+        uint256 amendmentDelay,
+        bytes32 operatingAgreementHash,
+        uint256 deadline,
+        bytes linkSignature,
+        uint64 number,
+        uint64 previousCreationBlock
+    );
+    event LegalBodyAdopted(
+        address indexed legalBody,
+        address indexed guardian,
+        address indexed agentKey,
+        bytes32 adoptionDigest,
+        string statement,
+        uint256 version,
+        address implementation,
+        uint256 issuedAt,
+        bytes signature
     );
     event OperatingAgreementUpdateRecorded(
         address indexed legalBody,
@@ -179,11 +256,16 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     event VersionPublished(uint256 indexed version, address indexed implementation, bytes32 codehash);
     event VersionWithdrawn(uint256 indexed version, address indexed implementation);
 
+    error AdoptionAlreadyUsed();
     error AmendmentExpired();
+    error BadAdoptionSignature();
+    error BadAdoptionTime();
+    error BadAgentKey();
     error BadDeadline();
     error BadDelay();
     error BadGuardian();
     error BadSignature();
+    error BadStatement();
     error FirstVersionCannotBeWithdrawn();
     error LegalBodyExists(address legalBody);
     error MigrationNumberMismatch(uint256 version, uint256 initialized);
@@ -199,9 +281,11 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     error UnknownVersion(uint256 version);
     error UpgradeExpired();
     error UpgradeTooEarly();
+    error VersionBrokeBody(uint256 version);
     error VersionCodeChanged(uint256 version);
     error VersionExists(address implementation);
     error VersionIsWithdrawn(uint256 version);
+    error VersionTooYoung(uint256 version);
     error ZeroHash();
 
     /// @param implementation_   the deployed, locked LegalBody logic contract every body is
@@ -228,42 +312,125 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     // Creation
     // ------------------------------------------------------------------
 
-    /// @notice Create a legal body for `agentId`, authorised by its current owner's signature.
-    /// @dev    The owner is read from the registry, never passed in, so a link signed before an
-    ///         identity transfer stops working after it. The body is a deterministic proxy
-    ///         salted by the link digest; the collision check before creating it turns a
-    ///         replay into a cheap, explicit revert instead of a CREATE2 failure that burns the
-    ///         gas. The proxy is created with no init data and initialised in the next line, in
-    ///         the same transaction. It always starts on version 1, whatever was published
-    ///         since: from its first block a body's code changes only with its guardian's
-    ///         signature.
-    function createLegalBody(
-        uint256 agentId,
-        address guardian,
-        uint256 amendmentDelay,
-        bytes32 operatingAgreementHash,
-        uint256 deadline,
-        bytes calldata signature
-    ) external onlyOwner returns (address legalBody) {
-        _checkDeadline(deadline);
-        if (amendmentDelay < MIN_AMENDMENT_DELAY || amendmentDelay > MAX_AMENDMENT_DELAY) revert BadDelay();
+    /// @notice Create a legal body for `link.agentId`, authorised by its current owner's link
+    ///         signature and by its guardian's adoption, on the version the guardian adopted.
+    /// @dev    The link is checked first, then the adoption. The identity owner is read from the
+    ///         registry, never passed in, so a link signed before an identity transfer stops
+    ///         working after it. The body is a deterministic proxy salted by the link digest;
+    ///         the collision check before creating it turns a replay into a cheap, explicit
+    ///         revert instead of a CREATE2 failure that burns the gas.
+    ///         The adoption must name the link's identity, guardian, delay and fingerprint. It
+    ///         is checked as a signature only, never as the caller, since the caller is this
+    ///         factory's owner, and it is used up so it creates one body. The agent's key is
+    ///         taken as signed: the factory does not ask the registry for it.
+    ///         The proxy is created on version 1 with no init data and initialised in the next
+    ///         line, so the address never depends on the version. The records are written next.
+    ///         When the adoption names a later version, the body then moves to it through the
+    ///         same step an upgrade uses, with no wait, and must still answer the guardian, the
+    ///         agent, the fingerprint, the Active status and this factory as its registrar.
+    ///         Otherwise the whole creation reverts.
+    function createLegalBody(Link calldata link, bytes calldata linkSignature, Adoption calldata adoption)
+        external
+        onlyOwner
+        returns (address legalBody)
+    {
+        _checkDeadline(link.deadline);
+        if (link.amendmentDelay < MIN_AMENDMENT_DELAY || link.amendmentDelay > MAX_AMENDMENT_DELAY) {
+            revert BadDelay();
+        }
+        address guardian = link.guardian;
         // A guardian that is the caller or this factory could never veto or dissolve.
         if (guardian == address(0) || guardian == msg.sender || guardian == address(this)) revert BadGuardian();
 
-        address identityOwner = identityRegistry.ownerOf(agentId);
-        bytes32 digest = linkDigest(agentId, guardian, amendmentDelay, operatingAgreementHash, deadline);
-        if (!_isValidSignature(identityOwner, digest, signature)) revert BadSignature();
+        address identityOwner = identityRegistry.ownerOf(link.agentId);
+        bytes32 digest =
+            linkDigest(link.agentId, guardian, link.amendmentDelay, link.operatingAgreementHash, link.deadline);
+        if (!_isValidSignature(identityOwner, digest, linkSignature)) revert BadSignature();
 
         address predicted = predictLegalBody(digest);
         if (predicted.code.length != 0) revert LegalBodyExists(predicted);
 
+        (bytes32 adopted, address startImplementation) = _useAdoption(link, adoption);
+
         legalBody = address(new ERC1967Proxy{salt: digest}(implementation, ""));
-        ILegalBody(legalBody).initialize(address(this), guardian, amendmentDelay, agentId, operatingAgreementHash);
-        identityOwnerAtCreation[legalBody] = identityOwner;
+        ILegalBody(legalBody)
+            .initialize(address(this), guardian, link.amendmentDelay, link.agentId, link.operatingAgreementHash);
+
+        linkRecord[legalBody] =
+            LinkRecord({identityOwner: identityOwner, createdAt: uint64(block.timestamp), disavowed: false});
         // Safe: the delay was bounded to MAX_AMENDMENT_DELAY (30 days) above.
         // forge-lint: disable-next-line(unsafe-typecast)
-        bodyRecord[legalBody] = BodyRecord({guardian: guardian, delay: uint64(amendmentDelay), version: 1});
-        emit LegalBodyCreated(agentId, legalBody, identityOwner, guardian, digest);
+        bodyRecord[legalBody] = BodyRecord({guardian: guardian, delay: uint64(link.amendmentDelay), version: 1});
+        uint64 previousCreationBlock = lastCreationBlock;
+        uint64 number = creationCount + 1;
+        creationCount = number;
+        lastCreationBlock = uint64(block.number);
+
+        uint256 version = adoption.version;
+        if (version != 1) {
+            _applyVersion(legalBody, version);
+            ILegalBody body = ILegalBody(legalBody);
+            if (
+                body.guardian() != guardian || body.agentId() != link.agentId
+                    || body.operatingAgreementHash() != link.operatingAgreementHash || !_isActive(legalBody)
+                    || body.registrar() != address(this)
+            ) revert VersionBrokeBody(version);
+        }
+
+        emit LegalBodyCreated(
+            link.agentId,
+            legalBody,
+            identityOwner,
+            guardian,
+            digest,
+            link.amendmentDelay,
+            link.operatingAgreementHash,
+            link.deadline,
+            linkSignature,
+            number,
+            previousCreationBlock
+        );
+        emit LegalBodyAdopted(
+            legalBody,
+            guardian,
+            adoption.agentKey,
+            adopted,
+            adoption.statement,
+            version,
+            startImplementation,
+            adoption.issuedAt,
+            adoption.signature
+        );
+    }
+
+    /// @notice The EIP-712 digest the guardian signs to adopt the operating agreement for a
+    ///         body: the words, the link's identity, the agent's key, the link's guardian, delay
+    ///         and fingerprint, the version and its implementation, and the time of signing. The
+    ///         link's deadline is not part of it.
+    function adoptionDigest(
+        Link calldata link,
+        string calldata statement,
+        address agentKey,
+        uint256 version,
+        address implementation_,
+        uint256 issuedAt
+    ) public view returns (bytes32) {
+        return _hashTypedDataV4(
+            keccak256(
+                abi.encode(
+                    ADOPTION_TYPEHASH,
+                    keccak256(bytes(statement)),
+                    link.agentId,
+                    agentKey,
+                    link.guardian,
+                    link.amendmentDelay,
+                    link.operatingAgreementHash,
+                    version,
+                    implementation_,
+                    issuedAt
+                )
+            )
+        );
     }
 
     // ------------------------------------------------------------------
@@ -370,7 +537,8 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     // ------------------------------------------------------------------
 
     /// @notice Add a version of the body's code to the list. It changes no body: a body moves
-    ///         to it only by an upgrade its guardian approves.
+    ///         to it only by an upgrade its guardian approves, and a new body starts on it only
+    ///         when its guardian adopts it, `MIN_VERSION_AGE` after this call at the earliest.
     /// @dev    Refuses an address with no code, one already published, and anything that is
     ///         not a locked UUPS logic contract (see `_requireLockedImplementation`). That
     ///         check proves what the address is. It cannot prove the version is sound: in
@@ -384,9 +552,9 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         version = _addVersion(implementation_);
     }
 
-    /// @notice Withdraw a published version, for good. It can no longer be scheduled or
-    ///         executed, even when an upgrade to it is already waiting. Bodies already on it
-    ///         stay on it and can move to a later one.
+    /// @notice Withdraw a published version, for good. It can no longer be scheduled, executed
+    ///         or adopted as a start version, even when an upgrade to it is already waiting.
+    ///         Bodies already on it stay on it and can move to a later one.
     /// @dev    Version 1 cannot be withdrawn: it is what bodies are created on and is never
     ///         the target of an upgrade.
     function withdrawVersion(uint256 version) external onlyOwner {
@@ -468,39 +636,21 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     /// @notice Carry out the pending upgrade of a body once its delay has passed, and for
     ///         `EXECUTION_WINDOW` after that. Callable by anyone, so nobody can hold back an
     ///         upgrade the guardian approved.
-    /// @dev    The version must still be listed, not withdrawn, and its code must be the code
-    ///         that was published. The body then moves to it and runs its `migrate` in one
-    ///         step, told which version it is leaving. Afterwards the body's initialisation
-    ///         counter must equal the version's number, which holds only if the migration ran
-    ///         as `reinitializer(version)`. If the migration reverts or the counter differs,
-    ///         everything reverts and the upgrade stays pending. State is written before the
-    ///         call.
+    /// @dev    The version must still be listed and not withdrawn, and its code must still be the
+    ///         code that was published. The body then moves to it and runs its one-time step, as
+    ///         `_applyVersion` describes, and afterwards the body's initialisation counter must
+    ///         equal the version's number. If any of this fails, everything reverts and the
+    ///         upgrade stays pending. State is written before the call.
     function executeLegalBodyUpgrade(address legalBody) external {
         PendingUpgrade memory pending = pendingUpgrade[legalBody];
         uint256 version = pending.version;
         if (version == 0) revert NoPendingUpgrade();
         if (block.timestamp < pending.executableAt) revert UpgradeTooEarly();
         if (block.timestamp > uint256(pending.executableAt) + EXECUTION_WINDOW) revert UpgradeExpired();
-        Version storage v = _versions[version - 1];
-        if (v.withdrawn) revert VersionIsWithdrawn(version);
-        address implementation_ = v.implementation;
-        if (implementation_.codehash != v.codehash) revert VersionCodeChanged(version);
+        if (_versions[version - 1].withdrawn) revert VersionIsWithdrawn(version);
 
         delete pendingUpgrade[legalBody];
-        BodyRecord storage record = bodyRecord[legalBody];
-        uint256 fromVersion = record.version;
-        // Safe: `version` came from a pending upgrade, which holds a listed version number.
-        // forge-lint: disable-next-line(unsafe-typecast)
-        record.version = uint32(version);
-
-        ILegalBody(legalBody)
-            .upgradeToAndCall(implementation_, abi.encodeCall(ILegalBodyVersion.migrate, (fromVersion)));
-        // The version's one-time step must have run, under the version's own number. A step
-        // numbered lower or higher, or one that did not count itself, would leave the body out
-        // of step with the list: unable to take a later version, or able to repeat a step.
-        uint256 initialized = ILegalBody(legalBody).initializedVersion();
-        if (initialized != version) revert MigrationNumberMismatch(version, initialized);
-        emit LegalBodyUpgraded(legalBody, version, implementation_);
+        _applyVersion(legalBody, version);
     }
 
     /// @notice The EIP-712 digest the guardian signs to approve an upgrade.
@@ -529,7 +679,13 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     // ------------------------------------------------------------------
 
     function isLegalBody(address legalBody) public view returns (bool) {
-        return identityOwnerAtCreation[legalBody] != address(0);
+        return linkRecord[legalBody].identityOwner != address(0);
+    }
+
+    /// @notice The identity owner who signed the body's link, or address(0) for an address
+    ///         this factory did not create.
+    function identityOwnerOf(address legalBody) external view returns (address) {
+        return linkRecord[legalBody].identityOwner;
     }
 
     /// @notice The EIP-712 digest the identity owner signs to authorise a body.
@@ -545,8 +701,8 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         );
     }
 
-    /// @notice The address the body for this link digest has, or will have. Publishing a
-    ///         version does not move it.
+    /// @notice The address the body for this link digest has, or will have. Neither publishing
+    ///         a version nor the version the guardian adopts moves it.
     function predictLegalBody(bytes32 linkDigest_) public view returns (address) {
         return Create2.computeAddress(linkDigest_, proxyInitCodeHash);
     }
@@ -601,7 +757,7 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         // Safe: the line above returned early unless every bit above the low 160 is zero.
         // forge-lint: disable-next-line(unsafe-typecast)
         address candidate = address(uint160(bodyWord));
-        address creator = identityOwnerAtCreation[candidate];
+        address creator = linkRecord[candidate].identityOwner;
         if (creator == address(0)) return address(0);
 
         ILegalBody body = ILegalBody(candidate);
@@ -645,6 +801,61 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         upgradeNonce[legalBody] += 1;
         delete pendingUpgrade[legalBody];
         emit LegalBodyUpgradeCancelled(legalBody, version);
+    }
+
+    /// @dev The adoption's checks, in order: its age, its words, the agent's key, the version,
+    ///      the guardian's signature, and that it was never used. Then it is marked used.
+    ///      Returns its digest and the implementation of the version it names.
+    function _useAdoption(Link calldata link, Adoption calldata adoption)
+        private
+        returns (bytes32 digest, address implementation_)
+    {
+        uint256 issuedAt = adoption.issuedAt;
+        if (issuedAt > block.timestamp || block.timestamp - issuedAt > MAX_ADOPTION_AGE) revert BadAdoptionTime();
+        uint256 statementBytes = bytes(adoption.statement).length;
+        if (statementBytes == 0 || statementBytes > MAX_STATEMENT_BYTES) revert BadStatement();
+        // The agent's key is never the guardian's: the guardian answers for the agent.
+        if (adoption.agentKey == address(0) || adoption.agentKey == link.guardian) revert BadAgentKey();
+
+        uint256 version = adoption.version;
+        Version storage v = _version(version);
+        if (v.withdrawn) revert VersionIsWithdrawn(version);
+        if (version != 1 && block.timestamp < uint256(v.publishedAt) + MIN_VERSION_AGE) {
+            revert VersionTooYoung(version);
+        }
+        implementation_ = v.implementation;
+
+        digest = adoptionDigest(link, adoption.statement, adoption.agentKey, version, implementation_, issuedAt);
+        if (!_isValidSignature(link.guardian, digest, adoption.signature)) revert BadAdoptionSignature();
+        if (adoptionUsed[digest]) revert AdoptionAlreadyUsed();
+        adoptionUsed[digest] = true;
+    }
+
+    /// @dev Moves `legalBody` to the listed `version` and runs that version's one-time step, in
+    ///      one call, telling it which version the body leaves. Used by an upgrade, and by a
+    ///      creation on a later version. The version's code must be the code that was
+    ///      published. The record is written before the call. Afterwards the body's
+    ///      initialisation counter must equal the version's number, which holds only if the
+    ///      step ran as `reinitializer(version)`.
+    function _applyVersion(address legalBody, uint256 version) private {
+        Version storage v = _versions[version - 1];
+        address implementation_ = v.implementation;
+        if (implementation_.codehash != v.codehash) revert VersionCodeChanged(version);
+
+        BodyRecord storage record = bodyRecord[legalBody];
+        uint256 fromVersion = record.version;
+        // Safe: `version` is a listed version number, which `_addVersion` keeps within 32 bits.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        record.version = uint32(version);
+
+        ILegalBody(legalBody)
+            .upgradeToAndCall(implementation_, abi.encodeCall(ILegalBodyVersion.migrate, (fromVersion)));
+        // The version's one-time step must have run, under the version's own number. A step
+        // numbered lower or higher, or one that did not count itself, would leave the body out
+        // of step with the list: unable to take a later version, or able to repeat a step.
+        uint256 initialized = ILegalBody(legalBody).initializedVersion();
+        if (initialized != version) revert MigrationNumberMismatch(version, initialized);
+        emit LegalBodyUpgraded(legalBody, version, implementation_);
     }
 
     /// @dev Whether `legalBody` reports the Active status. Read as a raw word: a later version of

@@ -15,12 +15,12 @@ contract LegalBodyUpgradeFuzzTest is LegalBodyUpgradeTestBase {
         body = _create();
     }
 
-    /// @dev A body for `g` with `delay`; `oa` keeps each link digest distinct.
-    function _createFor(address g, uint256 delay, bytes32 oa) internal returns (address lb) {
+    /// @dev A body for `g` with `delay`, adopted with `adopterPk`'s signature; `oa` keeps each
+    ///      link digest distinct.
+    function _createFor(address g, uint256 adopterPk, uint256 delay, bytes32 oa) internal returns (address lb) {
         uint256 deadline = block.timestamp + 1 hours;
         bytes memory sig = _signLink(ownerPk, agentId, g, delay, oa, deadline);
-        vm.prank(novi);
-        lb = factory.createLegalBody(agentId, g, delay, oa, deadline, sig);
+        lb = _createFrom(_linkOf(agentId, g, delay, oa, deadline), sig, adopterPk);
     }
 
     /// @dev Publishes `LegalBodyNumberedMock`s until `count` versions are listed.
@@ -138,7 +138,7 @@ contract LegalBodyUpgradeFuzzTest is LegalBodyUpgradeTestBase {
         pk = boundPrivateKey(pk);
         vm.assume(pk != walletSignerPk);
         MockERC1271Wallet wallet = new MockERC1271Wallet(vm.addr(walletSignerPk));
-        address lb = _createFor(address(wallet), DELAY, keccak256("oa-1271"));
+        address lb = _createFor(address(wallet), walletSignerPk, DELAY, keccak256("oa-1271"));
         _publishV2();
         uint256 deadline = block.timestamp + 1 hours;
 
@@ -226,7 +226,7 @@ contract LegalBodyUpgradeFuzzTest is LegalBodyUpgradeTestBase {
     function testFuzz_executableAtIsNowPlusRecordedDelay(uint256 delay, uint256 later) public {
         delay = bound(delay, factory.MIN_AMENDMENT_DELAY(), factory.MAX_AMENDMENT_DELAY());
         later = bound(later, 0, 3650 days);
-        address lb = _createFor(guardian, delay, keccak256(abi.encode("oa", delay)));
+        address lb = _createFor(guardian, guardianPk, delay, keccak256(abi.encode("oa", delay)));
         LegalBodyNumberedMock v2 = new LegalBodyNumberedMock(2);
         _publish(address(v2));
 

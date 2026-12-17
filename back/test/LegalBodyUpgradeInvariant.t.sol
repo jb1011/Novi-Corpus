@@ -21,6 +21,8 @@ contract UpgradeHandler is Test {
     address public stranger;
     uint256 public ownerPk;
     uint256 public agentId;
+    /// @dev The key the agent signs with, named in every adoption.
+    address internal agentKey;
 
     uint256 internal constant MAX_BODIES = 6;
     uint256 internal constant MAX_VERSIONS = 16;
@@ -69,6 +71,7 @@ contract UpgradeHandler is Test {
         ownerPk = ownerPk_;
         agentId = agentId_;
         guardianPks = guardianPks_;
+        agentKey = vm.addr(0xA6E7);
     }
 
     /// @dev Snapshots every existing body before the action; afterwards flags an implementation
@@ -123,15 +126,26 @@ contract UpgradeHandler is Test {
     /// from setUp, which is how the run starts with three bodies.
     function create(uint256 guardianSeed, uint256 delaySeed) public tracked(address(0)) {
         if (bodies.length >= MAX_BODIES) return;
-        address g = vm.addr(guardianPks[guardianSeed % guardianPks.length]);
+        uint256 gPk = guardianPks[guardianSeed % guardianPks.length];
+        address g = vm.addr(gPk);
         // Delays stay in the lower part of the range: a run's clock moves in days, and a body
         // whose delay is a month would rarely see its upgrade executed.
         uint256 delay = bound(delaySeed, factory.MIN_AMENDMENT_DELAY(), factory.MIN_AMENDMENT_DELAY() + 8 days);
         bytes32 oa = keccak256(abi.encode("oa", bodies.length));
         uint256 deadline = block.timestamp + 1 hours;
         bytes memory sig = _sign(ownerPk, factory.linkDigest(agentId, g, delay, oa, deadline));
+        LegalBodyFactory.Link memory link = LegalBodyFactory.Link({
+            agentId: agentId, guardian: g, amendmentDelay: delay, operatingAgreementHash: oa, deadline: deadline
+        });
+        // The guardian adopts version 1 now.
+        string memory words = "I adopt this Charter for this agent.";
+        bytes32 adopted =
+            factory.adoptionDigest(link, words, agentKey, 1, factory.implementation(), block.timestamp);
+        LegalBodyFactory.Adoption memory adoption = LegalBodyFactory.Adoption({
+            statement: words, agentKey: agentKey, version: 1, issuedAt: block.timestamp, signature: _sign(gPk, adopted)
+        });
         vm.prank(novi);
-        try factory.createLegalBody(agentId, g, delay, oa, deadline, sig) returns (address b) {
+        try factory.createLegalBody(link, sig, adoption) returns (address b) {
             bodies.push(b);
             guardianOf[b] = g;
             delayOf[b] = delay;

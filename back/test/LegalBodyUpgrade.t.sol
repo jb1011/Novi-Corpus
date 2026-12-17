@@ -82,11 +82,11 @@ abstract contract LegalBodyUpgradeUnitBase is LegalBodyUpgradeTestBase {
         body = _create();
     }
 
-    /// @dev A body of this factory for the same identity, with guardian `g`.
-    function _createFor(address g, uint256 deadline) internal returns (address created) {
+    /// @dev A body of this factory for the same identity, with guardian `g`, who adopts with
+    ///      `adopterPk`'s signature.
+    function _createFor(address g, uint256 adopterPk, uint256 deadline) internal returns (address created) {
         bytes memory sig = _signLink(ownerPk, agentId, g, DELAY, OA, deadline);
-        vm.prank(novi);
-        created = factory.createLegalBody(agentId, g, DELAY, OA, deadline, sig);
+        created = _createFrom(_linkOf(agentId, g, DELAY, OA, deadline), sig, adopterPk);
     }
 
     function _record(address b) internal view returns (address g, uint64 delay, uint32 version) {
@@ -122,16 +122,32 @@ contract LegalBodyUpgradeCreationTest is LegalBodyUpgradeUnitBase {
         assertEq(_createWith(deadline), predicted);
     }
 
-    function test_creation_predictionUnmovedByPublication() public {
-        uint256 deadline = block.timestamp + 2 hours;
+    /// A body starts on the version its guardian adopted, at the address predicted before any
+    /// publication: version 1 when the guardian adopts it after a publication, version 2 when
+    /// the guardian adopts that.
+    function test_creation_startsOnAdoptedVersion_predictionUnmovedByPublication() public {
+        uint256 start = vm.getBlockTimestamp();
+        uint256 deadline = start + 2 hours;
         bytes32 digest = factory.linkDigest(agentId, guardian, DELAY, OA, deadline);
         address before = factory.predictLegalBody(digest);
-        _publishV2();
+        // A link the identity owner signs a week later, once version 2 is old enough.
+        uint256 otherDeadline = start + 7 days + 1 hours;
+        bytes32 otherDigest = factory.linkDigest(agentId, guardian, DELAY, OA, otherDeadline);
+        address otherBefore = factory.predictLegalBody(otherDigest);
+        LegalBodyV2Mock published = _publishV2();
         assertEq(factory.predictLegalBody(digest), before);
+        assertEq(factory.predictLegalBody(otherDigest), otherBefore);
+
         address created = _createWith(deadline);
         assertEq(created, before);
-        assertEq(_implementationOf(created), address(impl), "created on version 1 after a publication");
+        assertEq(_implementationOf(created), address(impl), "adopted version 1 after a publication");
         assertEq(factory.versionOf(created), 1);
+
+        vm.warp(start + 7 days);
+        address onTwo = _createAt(otherDeadline, 2);
+        assertEq(onTwo, otherBefore, "the adopted version does not move the address");
+        assertEq(_implementationOf(onTwo), address(published), "adopted version 2");
+        assertEq(factory.versionOf(onTwo), 2);
     }
 
     function test_creation_bodiesShareCodeHash() public {
@@ -464,8 +480,14 @@ contract LegalBodyUpgradeScheduleTest is LegalBodyUpgradeUnitBase {
     function test_schedule_refusesBodyOfAnotherFactory() public {
         LegalBodyFactory other = new LegalBodyFactory(address(impl), address(registry), novi);
         bytes memory link = _sign(ownerPk, other.linkDigest(agentId, guardian, DELAY, OA, deadline));
+        LegalBodyFactory.Link memory otherLink = _link(deadline);
+        bytes memory adoptionSig =
+            _sign(guardianPk, other.adoptionDigest(otherLink, WORDS, agentKey, 1, address(impl), block.timestamp));
+        LegalBodyFactory.Adoption memory adoption = LegalBodyFactory.Adoption({
+            statement: WORDS, agentKey: agentKey, version: 1, issuedAt: block.timestamp, signature: adoptionSig
+        });
         vm.prank(novi);
-        address foreign = other.createLegalBody(agentId, guardian, DELAY, OA, deadline, link);
+        address foreign = other.createLegalBody(otherLink, link, adoption);
         bytes memory sig = _sign(guardianPk, factory.upgradeDigest(foreign, 2, address(v2), 0, deadline));
         _expectScheduleRevert(
             foreign, 2, deadline, sig, abi.encodeWithSelector(LegalBodyFactory.NotLegalBody.selector, foreign)
@@ -493,7 +515,7 @@ contract LegalBodyUpgradeScheduleTest is LegalBodyUpgradeUnitBase {
     function test_schedule_acceptsERC1271Guardian() public {
         uint256 walletPk = 0xC0FFEE;
         MockERC1271Wallet wallet = new MockERC1271Wallet(vm.addr(walletPk));
-        address walletBody = _createFor(address(wallet), block.timestamp + 2 hours);
+        address walletBody = _createFor(address(wallet), walletPk, block.timestamp + 2 hours);
         bytes memory sig = _sign(walletPk, factory.upgradeDigest(walletBody, 2, address(v2), 0, deadline));
         vm.prank(stranger);
         factory.scheduleLegalBodyUpgrade(walletBody, 2, deadline, sig);
@@ -560,7 +582,7 @@ contract LegalBodyUpgradeScheduleTest is LegalBodyUpgradeUnitBase {
     /// again by plain calls.
     function test_scheduleUpgrade_byDirectCallOfContractGuardian() public {
         MockForwarder wallet = new MockForwarder();
-        address wBody = _createFor(address(wallet), block.timestamp + 2 hours);
+        address wBody = _createForCallOnlyGuardian(address(wallet), block.timestamp + 2 hours);
         _expectScheduleRevert(wBody, 2, deadline, "", _badSignature());
 
         wallet.forward(

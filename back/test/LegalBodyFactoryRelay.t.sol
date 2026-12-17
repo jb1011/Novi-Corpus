@@ -43,8 +43,20 @@ contract LegalBodyFactoryRelayTest is ControllerRelayHarness {
     }
 
     function _createCall(uint256 deadline) internal view returns (bytes memory) {
-        bytes memory link = _sig(ownerPk, factory.linkDigest(agentId, guardian, DELAY, OA, deadline));
-        return abi.encodeCall(LegalBodyFactory.createLegalBody, (agentId, guardian, DELAY, OA, deadline, link));
+        bytes memory linkSig = _sig(ownerPk, factory.linkDigest(agentId, guardian, DELAY, OA, deadline));
+        LegalBodyFactory.Link memory link = LegalBodyFactory.Link({
+            agentId: agentId, guardian: guardian, amendmentDelay: DELAY, operatingAgreementHash: OA, deadline: deadline
+        });
+        // The guardian adopts version 1 now.
+        string memory words = "I adopt this Charter for this agent.";
+        address agentKey = vm.addr(0xA6E7);
+        bytes memory adoptionSig = _sig(
+            guardianPk, factory.adoptionDigest(link, words, agentKey, 1, address(impl), block.timestamp)
+        );
+        LegalBodyFactory.Adoption memory adoption = LegalBodyFactory.Adoption({
+            statement: words, agentKey: agentKey, version: 1, issuedAt: block.timestamp, signature: adoptionSig
+        });
+        return abi.encodeCall(LegalBodyFactory.createLegalBody, (link, linkSig, adoption));
     }
 
     function _createViaRelay() internal returns (address body) {
@@ -154,7 +166,7 @@ contract LegalBodyFactoryRelayTest is ControllerRelayHarness {
     function test_executorRelaysCreate() public {
         address body = _createViaRelay();
         assertEq(LegalBody(body).registrar(), address(factory));
-        assertEq(factory.identityOwnerAtCreation(body), vm.addr(ownerPk));
+        assertEq(factory.identityOwnerOf(body), vm.addr(ownerPk));
     }
 
     function test_createIsPinnedToTheFactory() public {

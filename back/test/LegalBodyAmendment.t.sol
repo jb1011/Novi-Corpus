@@ -39,11 +39,11 @@ contract LegalBodyAmendmentTest is LegalBodyUpgradeTestBase {
         deadline = block.timestamp + 1 hours;
     }
 
-    /// @dev A body of this factory for the same identity, with guardian `g`.
-    function _bodyFor(address g, uint256 linkDeadline) internal returns (address created) {
+    /// @dev A body of this factory for the same identity, with guardian `g`, who adopts with
+    ///      `adopterPk`'s signature.
+    function _bodyFor(address g, uint256 adopterPk, uint256 linkDeadline) internal returns (address created) {
         bytes memory link = _signLink(ownerPk, agentId, g, DELAY, OA, linkDeadline);
-        vm.prank(novi);
-        created = factory.createLegalBody(agentId, g, DELAY, OA, linkDeadline, link);
+        created = _createFrom(_linkOf(agentId, g, DELAY, OA, linkDeadline), link, adopterPk);
     }
 
     /// @dev The fixture guardian signs an amendment of `b` to `h`; `sender` sends it. Returns
@@ -154,7 +154,7 @@ contract LegalBodyAmendmentTest is LegalBodyUpgradeTestBase {
         (bool answers,) = address(wallet)
             .staticcall(abi.encodeWithSelector(IERC1271.isValidSignature.selector, bytes32(0), bytes("")));
         assertFalse(answers, "the wallet has no ERC-1271");
-        address wBody = _bodyFor(address(wallet), block.timestamp + 2 hours);
+        address wBody = _createForCallOnlyGuardian(address(wallet), block.timestamp + 2 hours);
 
         // Nobody else can approve for it, with or without bytes that look like a signature.
         bytes memory forged = _sign(0xBAD, factory.amendmentDigest(wBody, NEW, 0, deadline));
@@ -414,7 +414,7 @@ contract LegalBodyAmendmentTest is LegalBodyUpgradeTestBase {
     function test_cancel_bySignatureOfERC1271Guardian() public {
         uint256 walletPk = 0xD00D;
         MockERC1271Wallet wallet = new MockERC1271Wallet(vm.addr(walletPk));
-        address wBody = _bodyFor(address(wallet), block.timestamp + 2 hours);
+        address wBody = _bodyFor(address(wallet), walletPk, block.timestamp + 2 hours);
         bytes memory approval = _signAmendment(walletPk, wBody, NEW, deadline);
         vm.prank(stranger);
         factory.scheduleOperatingAgreementUpdate(wBody, NEW, deadline, approval);

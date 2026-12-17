@@ -89,11 +89,22 @@ abstract contract LegalBodyReleaseRehearsal is ControllerRelayHarness {
         vm.prank(idOwner);
         uint256 agentId = registry.register(uri);
         uint256 deadline = block.timestamp + 1 hours;
-        bytes memory link = _sig(idOwnerPk, factory.linkDigest(agentId, guardian, delay, OA, deadline));
+        bytes memory linkSig = _sig(idOwnerPk, factory.linkDigest(agentId, guardian, delay, OA, deadline));
+        LegalBodyFactory.Link memory link = LegalBodyFactory.Link({
+            agentId: agentId, guardian: guardian, amendmentDelay: delay, operatingAgreementHash: OA, deadline: deadline
+        });
+        // The guardian adopts version 1 now, the version a body of the deployed factory starts on
+        // before the candidate is published.
+        string memory words = "I adopt this Charter for this agent.";
+        address agentKey = vm.addr(0xA6E7);
+        bytes memory adoptionSig = _sig(
+            guardianPk, factory.adoptionDigest(link, words, agentKey, 1, factory.implementation(), block.timestamp)
+        );
+        LegalBodyFactory.Adoption memory adoption = LegalBodyFactory.Adoption({
+            statement: words, agentKey: agentKey, version: 1, issuedAt: block.timestamp, signature: adoptionSig
+        });
         bytes memory ret = _relayOk(
-            executor,
-            address(factory),
-            abi.encodeCall(LegalBodyFactory.createLegalBody, (agentId, guardian, delay, OA, deadline, link))
+            executor, address(factory), abi.encodeCall(LegalBodyFactory.createLegalBody, (link, linkSig, adoption))
         );
         body = abi.decode(ret, (address));
     }

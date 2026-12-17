@@ -132,11 +132,22 @@ abstract contract DeployMinimalChecks is ControllerRelayHarness {
 
     function _createBodyViaExecutor(uint256 agentId) internal returns (address body) {
         uint256 deadline = block.timestamp + 1 hours;
-        bytes memory link = _sig(idOwnerPk, d.factory.linkDigest(agentId, guardian, DELAY, OA, deadline));
+        bytes memory linkSig = _sig(idOwnerPk, d.factory.linkDigest(agentId, guardian, DELAY, OA, deadline));
+        LegalBodyFactory.Link memory link = LegalBodyFactory.Link({
+            agentId: agentId, guardian: guardian, amendmentDelay: DELAY, operatingAgreementHash: OA, deadline: deadline
+        });
+        // The guardian adopts version 1 now.
+        string memory words = "I adopt this Charter for this agent.";
+        address agentKey = vm.addr(0xA6E7);
+        bytes memory adoptionSig = _sig(
+            guardianPk,
+            d.factory.adoptionDigest(link, words, agentKey, 1, d.factory.implementation(), block.timestamp)
+        );
+        LegalBodyFactory.Adoption memory adoption = LegalBodyFactory.Adoption({
+            statement: words, agentKey: agentKey, version: 1, issuedAt: block.timestamp, signature: adoptionSig
+        });
         bytes memory ret = _relayOk(
-            executor,
-            address(d.factory),
-            abi.encodeCall(LegalBodyFactory.createLegalBody, (agentId, guardian, DELAY, OA, deadline, link))
+            executor, address(d.factory), abi.encodeCall(LegalBodyFactory.createLegalBody, (link, linkSig, adoption))
         );
         body = abi.decode(ret, (address));
     }
@@ -285,7 +296,7 @@ contract DeployMinimalTest is DeployMinimalChecks {
     function test_executorRelaysCreateLegalBody_andPointerLinks() public {
         address body = _createBodyViaExecutor(agentId);
         assertEq(LegalBody(body).registrar(), address(d.factory));
-        assertEq(d.factory.identityOwnerAtCreation(body), idOwner);
+        assertEq(d.factory.identityOwnerOf(body), idOwner);
 
         bytes memory pointer = d.factory.encodePointer(body); // read before the prank
         vm.prank(idOwner);
