@@ -1293,8 +1293,9 @@ contract LegalBodyGuardianChangeTest is LegalBodyUpgradeTestBase {
         }
     }
 
-    /// A recovery wallet does not outlive a completed change. No function of the factory sets
-    /// one in this suite, so it is written straight into the factory's storage.
+    /// A recovery wallet does not outlive a completed change. It is written straight into the
+    /// factory's storage, so this suite does not depend on how a wallet is named; the recovery
+    /// suite names one with `setRecoveryWallet`.
     function test_change_clearsTheRecoveryWallet() public {
         address body = _create();
         address wallet = makeAddr("recoveryWallet");

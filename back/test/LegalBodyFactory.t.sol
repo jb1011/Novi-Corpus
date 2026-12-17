@@ -871,8 +871,10 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
     /// approval, and the three cancels are the guardian's own. The change of guardian is
     /// listed: its schedule needs both the guardian's and the new wallet's approval, its cancel
     /// is the guardian's own, and its completion only carries out what both approved. The
+    /// recovery wallet is listed: the guardian alone names it, and all it can do is start a
+    /// change of guardian to itself, which the guardian can cancel during its wait. The
     /// guardian's veto of a text stays on the body.
-    function _expectedSignatures() internal pure returns (string[70] memory) {
+    function _expectedSignatures() internal pure returns (string[77] memory) {
         return [
             "ADOPTION_TYPEHASH()",
             "AMENDMENT_CANCEL_TYPEHASH()",
@@ -881,6 +883,8 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
             "GUARDIAN_CHANGE_CANCEL_TYPEHASH()",
             "GUARDIAN_CHANGE_MIN_DELAY()",
             "GUARDIAN_CHANGE_TYPEHASH()",
+            "GUARDIAN_RECOVERY_DELAY()",
+            "GUARDIAN_RECOVERY_TYPEHASH()",
             "LINK_TYPEHASH()",
             "MAX_ADOPTION_AGE()",
             "MAX_AMENDMENT_DELAY()",
@@ -890,6 +894,7 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
             "MIN_VERSION_AGE()",
             "POINTER_KEY()",
             "POINTER_VERSION()",
+            "RECOVERY_WALLET_TYPEHASH()",
             "UPGRADE_CANCEL_TYPEHASH()",
             "UPGRADE_TYPEHASH()",
             "acceptOwnership()",
@@ -913,6 +918,7 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
             "guardianChangeCancelDigest(address,address,uint256,uint256)",
             "guardianChangeDigest(string,address,address,address,bytes32,uint256,uint256)",
             "guardianNonce(address)",
+            "guardianRecoveryDigest(string,address,address,address,bytes32,uint256,uint256)",
             "identityOwnerOf(address)",
             "identityRegistry()",
             "implementation()",
@@ -930,11 +936,14 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
             "proxyInitCodeHash()",
             "publishVersion(address)",
             "recoveryWallet(address)",
+            "recoveryWalletDigest(address,address,uint256,uint256)",
             "relinkNonce(address)",
             "renounceOwnership()",
             "scheduleGuardianChange(address,address,string,uint256,bytes,bytes)",
+            "scheduleGuardianRecovery(address,string,uint256,bytes)",
             "scheduleLegalBodyUpgrade(address,uint256,uint256,bytes)",
             "scheduleOperatingAgreementUpdate(address,bytes32,uint256,bytes)",
+            "setRecoveryWallet(address,address,uint256,bytes)",
             "transferOwnership(address)",
             "upgradeCancelDigest(address,uint256,uint256,uint256)",
             "upgradeDigest(address,uint256,address,uint256,uint256)",
@@ -950,7 +959,7 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
     function test_factoryExposesNoDissolutionSweepOrVetoPath() public {
         string memory json = vm.readFile("out/LegalBodyFactory.sol/LegalBodyFactory.json");
         string[] memory actual = vm.parseJsonKeys(json, ".methodIdentifiers");
-        string[70] memory expected = _expectedSignatures();
+        string[77] memory expected = _expectedSignatures();
         // Same size, and every expected signature present exactly once: the two sets are equal.
         assertEq(actual.length, expected.length, "the factory's external surface changed");
         for (uint256 i = 0; i < expected.length; i++) {

@@ -1,0 +1,1058 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+import {Vm} from "forge-std/Vm.sol";
+import {LegalBody} from "../src/LegalBody.sol";
+import {LegalBodyFactory} from "../src/LegalBodyFactory.sol";
+import {ILegalBody} from "../src/interfaces/ILegalBody.sol";
+import {LegalBodyUpgradeTestBase} from "./helpers/LegalBodyUpgradeBase.sol";
+import {MockForwarder} from "./mocks/MockForwarder.sol";
+
+/// @dev The optional recovery wallet. The guardian names, replaces or removes it at once. It can
+///      do one thing: schedule a change of guardian to itself, which waits 30 days whatever the
+///      body's delay. The guardian cancels it as it cancels its own change, and anyone completes
+///      it as any other change. It is never a second approval.
+contract LegalBodyRecoveryTest is LegalBodyUpgradeTestBase {
+    bytes32 internal constant NEW = keccak256("oa-manifest-v2");
+    /// @dev The words of every recovery in this suite.
+    string internal constant RECOVERY_WORDS =
+        "The recovery wallet takes this legal body over, under the Charter now in force.";
+    /// @dev The words of every change of guardian in this suite.
+    string internal constant STATEMENT =
+        "The guardian of this legal body changes to the new wallet, which takes it under the Charter now in force.";
+
+    /// @dev The recovery wallet: a plain key kept apart from the guardian's.
+    uint256 internal recoveryPk = 0x5AFE;
+    address internal recovery;
+    uint256 internal newGuardianPk = 0xC0FFEE;
+    address internal newGuardian;
+
+    function setUp() public override {
+        super.setUp();
+        recovery = vm.addr(recoveryPk);
+        newGuardian = vm.addr(newGuardianPk);
+    }
+
+    // ------------------------------------------------------------------
+    // Helpers
+    // ------------------------------------------------------------------
+
+    /// @dev The time now, read through the cheatcode: under the IR pipeline the optimizer may
+    ///      reuse a `block.timestamp` read from before a `vm.warp`.
+    function _now() internal view returns (uint256) {
+        return vm.getBlockTimestamp();
+    }
+
+    function _deadline() internal view returns (uint256) {
+        return _now() + 1 hours;
+    }
+
+    function _pendingChange(address b) internal view returns (LegalBodyFactory.PendingGuardian memory p) {
+        (p.newGuardian, p.executableAt, p.byRecovery, p.operatingAgreementHash) = factory.pendingGuardianChange(b);
+    }
+
+    function _recordedGuardian(address b) internal view returns (address g) {
+        (g,,) = factory.bodyRecord(b);
+    }
+
+    function _assertNoChangePending(address b) internal view {
+        LegalBodyFactory.PendingGuardian memory p = _pendingChange(b);
+        assertEq(p.newGuardian, address(0), "no pending wallet");
+        assertEq(p.executableAt, 0, "no pending time");
+        assertFalse(p.byRecovery, "no pending recovery");
+        assertEq(p.operatingAgreementHash, bytes32(0), "no pending fingerprint");
+    }
+
+    /// @dev The fixture guardian names `recovery` as the recovery wallet of `b`, by its own call.
+    function _setRecovery(address b) internal {
+        uint256 d = _deadline();
+        vm.prank(guardian);
+        factory.setRecoveryWallet(b, recovery, d, "");
+        assertEq(factory.recoveryWallet(b), recovery);
+    }
+
+    /// @dev The digest of a recovery of `b` by `recovery` with `words`, over the guardian this
+    ///      factory records, the body's fingerprint and its guardian nonce now.
+    function _recoveryDigestOf(string memory words, address b, uint256 d) internal view returns (bytes32) {
+        return factory.guardianRecoveryDigest(
+            words, b, _recordedGuardian(b), recovery, LegalBody(b).operatingAgreementHash(), factory.guardianNonce(b), d
+        );
+    }
+
+    function _recoveryDigest(address b, uint256 d) internal view returns (bytes32) {
+        return _recoveryDigestOf(RECOVERY_WORDS, b, d);
+    }
+
+    /// @dev `recovery` signs a recovery of `b`; a stranger sends it. Returns when it can complete.
+    function _scheduleRecovery(address b) internal returns (uint256 executableAt) {
+        uint256 d = _deadline();
+        bytes memory sig = _sign(recoveryPk, _recoveryDigest(b, d));
+        vm.prank(stranger);
+        factory.scheduleGuardianRecovery(b, RECOVERY_WORDS, d, sig);
+        executableAt = _pendingChange(b).executableAt;
+    }
+
+    /// @dev `currentPk`'s key and `newPk`'s key each sign the change of `b` to `vm.addr(newPk)`;
+    ///      a stranger sends both. Returns when the change can complete.
+    function _scheduleChange(address b, uint256 currentPk, uint256 newPk) internal returns (uint256 executableAt) {
+        uint256 d = _deadline();
+        address next = vm.addr(newPk);
+        bytes32 digest = factory.guardianChangeDigest(
+            STATEMENT, b, vm.addr(currentPk), next, LegalBody(b).operatingAgreementHash(), factory.guardianNonce(b), d
+        );
+        bytes memory currentSig = _sign(currentPk, digest);
+        bytes memory nextSig = _sign(newPk, digest);
+        vm.prank(stranger);
+        factory.scheduleGuardianChange(b, next, STATEMENT, d, currentSig, nextSig);
+        executableAt = _pendingChange(b).executableAt;
+    }
+
+    /// @dev A body of this factory for the fixture's identity with guardian `g` and `delay`,
+    ///      adopted with `adopterPk`'s signature.
+    function _bodyFor(address g, uint256 adopterPk, uint256 delay, uint256 linkDeadline) internal returns (address) {
+        LegalBodyFactory.Link memory link = _linkOf(agentId, g, delay, OA, linkDeadline);
+        return _createFrom(link, _signLinkOf(ownerPk, link), adopterPk);
+    }
+
+    /// @dev `count` bytes: the two-byte character "é" repeated, then one "a" if `count` is odd.
+    function _statementOfBytes(uint256 count) internal pure returns (string memory) {
+        bytes memory b = new bytes(count);
+        uint256 i;
+        for (; i + 1 < count; i += 2) {
+            b[i] = 0xC3;
+            b[i + 1] = 0xA9;
+        }
+        if (i < count) b[i] = "a";
+        return string(b);
+    }
+
+    function _topic(address a) internal pure returns (bytes32) {
+        return bytes32(uint256(uint160(a)));
+    }
+
+    // ------------------------------------------------------------------
+    // The typed messages
+    // ------------------------------------------------------------------
+
+    function test_recoveryDigests_matchIndependentEncoding() public view {
+        address body = address(0xB0D1);
+        uint256 d = 1_700_003_600;
+        bytes32 domainSeparator = keccak256(
+            abi.encode(
+                keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+                keccak256(bytes("Novi LegalBodyFactory")),
+                keccak256(bytes("1")),
+                block.chainid,
+                address(factory)
+            )
+        );
+
+        bytes32 walletType =
+            keccak256("RecoveryWallet(address legalBody,address recoveryWallet,uint256 nonce,uint256 deadline)");
+        bytes32 wallet = keccak256(
+            abi.encodePacked("\x19\x01", domainSeparator, keccak256(abi.encode(walletType, body, recovery, uint256(5), d)))
+        );
+        assertEq(factory.RECOVERY_WALLET_TYPEHASH(), walletType);
+        assertEq(factory.recoveryWalletDigest(body, recovery, 5, d), wallet);
+
+        bytes32 recoveryType = keccak256(
+            "GuardianRecovery(string statement,address legalBody,address currentGuardian,address recoveryWallet,bytes32 operatingAgreementHash,uint256 nonce,uint256 deadline)"
+        );
+        bytes32 recoveryStruct = keccak256(
+            abi.encode(recoveryType, keccak256(bytes(RECOVERY_WORDS)), body, guardian, recovery, OA, uint256(5), d)
+        );
+        bytes32 recoveryDigest = keccak256(abi.encodePacked("\x19\x01", domainSeparator, recoveryStruct));
+        assertEq(factory.GUARDIAN_RECOVERY_TYPEHASH(), recoveryType);
+        assertEq(factory.guardianRecoveryDigest(RECOVERY_WORDS, body, guardian, recovery, OA, 5, d), recoveryDigest);
+
+        // The words, the fingerprint, the current guardian and the wallet are each part of what is
+        // signed.
+        assertTrue(recoveryDigest != factory.guardianRecoveryDigest("Other words.", body, guardian, recovery, OA, 5, d));
+        assertTrue(recoveryDigest != factory.guardianRecoveryDigest(RECOVERY_WORDS, body, guardian, recovery, NEW, 5, d));
+        assertTrue(
+            recoveryDigest != factory.guardianRecoveryDigest(RECOVERY_WORDS, body, newGuardian, recovery, OA, 5, d)
+        );
+        assertTrue(
+            recoveryDigest != factory.guardianRecoveryDigest(RECOVERY_WORDS, body, guardian, newGuardian, OA, 5, d)
+        );
+        // Each message has its own type: a recovery is not a change of guardian over the same
+        // fields, and naming a wallet is not cancelling a change to it.
+        assertTrue(recoveryDigest != factory.guardianChangeDigest(RECOVERY_WORDS, body, guardian, recovery, OA, 5, d));
+        assertTrue(wallet != factory.guardianChangeCancelDigest(body, recovery, 5, d));
+        assertEq(factory.GUARDIAN_RECOVERY_DELAY(), 30 days);
+    }
+
+    function test_noRecoveryWalletByDefault() public {
+        address body = _create();
+        assertEq(factory.recoveryWallet(body), address(0));
+        uint256 d = _deadline();
+
+        // No one can start a recovery: not by a plain call, the guardian's included, and not with
+        // a signature.
+        address[3] memory callers = [stranger, guardian, recovery];
+        for (uint256 i = 0; i < callers.length; i++) {
+            vm.prank(callers[i]);
+            vm.expectRevert(LegalBodyFactory.NoRecoveryWallet.selector);
+            factory.scheduleGuardianRecovery(body, RECOVERY_WORDS, d, "");
+        }
+        bytes memory sig = _sign(recoveryPk, _recoveryDigest(body, d));
+        vm.prank(stranger);
+        vm.expectRevert(LegalBodyFactory.NoRecoveryWallet.selector);
+        factory.scheduleGuardianRecovery(body, RECOVERY_WORDS, d, sig);
+        _assertNoChangePending(body);
+        assertEq(factory.guardianNonce(body), 0);
+
+        // An address this factory did not create is refused as such first.
+        address notABody = makeAddr("notABody");
+        vm.prank(stranger);
+        vm.expectRevert(abi.encodeWithSelector(LegalBodyFactory.NotLegalBody.selector, notABody));
+        factory.scheduleGuardianRecovery(notABody, RECOVERY_WORDS, d, "");
+    }
+
+    // ------------------------------------------------------------------
+    // Naming, replacing and removing the wallet
+    // ------------------------------------------------------------------
+
+    function test_set_bySignature_sentByStranger() public {
+        address body = _create();
+        uint256 d = _deadline();
+        bytes memory sig = _sign(guardianPk, factory.recoveryWalletDigest(body, recovery, 0, d));
+
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.RecoveryWalletSet(body, address(0), recovery);
+        vm.prank(stranger);
+        factory.setRecoveryWallet(body, recovery, d, sig);
+
+        assertEq(factory.recoveryWallet(body), recovery);
+        assertEq(factory.guardianNonce(body), 1, "naming a wallet uses a nonce");
+        // It starts nothing: no change of guardian is pending, and the guardian stays the same in
+        // the record and on the body.
+        _assertNoChangePending(body);
+        assertEq(_recordedGuardian(body), guardian);
+        assertEq(LegalBody(body).guardian(), guardian);
+    }
+
+    function test_set_byDirectCallOfGuardian() public {
+        address body = _create();
+        uint256 d = _deadline();
+
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.RecoveryWalletSet(body, address(0), recovery);
+        vm.prank(guardian);
+        factory.setRecoveryWallet(body, recovery, d, "");
+
+        assertEq(factory.recoveryWallet(body), recovery);
+        assertEq(factory.guardianNonce(body), 1, "naming a wallet uses a nonce");
+        _assertNoChangePending(body);
+    }
+
+    /// A guardian that is a contract with no signing feature names and removes a recovery wallet
+    /// by plain calls. The wallet it names is such a contract too: it starts a recovery by a plain
+    /// call, and the guardian cancels it the same way.
+    function test_set_byDirectCallOfContractGuardian() public {
+        MockForwarder current = new MockForwarder();
+        address body = _createForCallOnlyGuardian(address(current), _now() + 2 hours);
+        MockForwarder drawer = new MockForwarder();
+        uint256 d = _deadline();
+        bytes memory forged = _sign(0xBAD, factory.recoveryWalletDigest(body, address(drawer), 0, d));
+
+        // Nobody else approves for the guardian, with or without bytes that look like a signature.
+        vm.prank(stranger);
+        vm.expectRevert(LegalBodyFactory.BadSignature.selector);
+        factory.setRecoveryWallet(body, address(drawer), d, forged);
+        vm.prank(stranger);
+        vm.expectRevert(LegalBodyFactory.BadSignature.selector);
+        factory.setRecoveryWallet(body, address(drawer), d, "");
+        assertEq(factory.recoveryWallet(body), address(0));
+
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.RecoveryWalletSet(body, address(0), address(drawer));
+        current.forward(
+            address(factory), abi.encodeCall(LegalBodyFactory.setRecoveryWallet, (body, address(drawer), d, bytes("")))
+        );
+        assertEq(factory.recoveryWallet(body), address(drawer));
+        assertEq(factory.guardianNonce(body), 1);
+
+        // The wallet it named starts a recovery by a plain call, and the guardian cancels it the
+        // same way.
+        drawer.forward(
+            address(factory),
+            abi.encodeCall(LegalBodyFactory.scheduleGuardianRecovery, (body, RECOVERY_WORDS, d, bytes("")))
+        );
+        LegalBodyFactory.PendingGuardian memory p = _pendingChange(body);
+        assertEq(p.newGuardian, address(drawer));
+        assertTrue(p.byRecovery);
+        assertEq(factory.guardianNonce(body), 2);
+        current.forward(address(factory), abi.encodeCall(LegalBodyFactory.cancelGuardianChange, (body, d, bytes(""))));
+        _assertNoChangePending(body);
+        assertEq(factory.guardianNonce(body), 3);
+
+        // It removes the wallet by a plain call too.
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.RecoveryWalletSet(body, address(drawer), address(0));
+        current.forward(
+            address(factory), abi.encodeCall(LegalBodyFactory.setRecoveryWallet, (body, address(0), d, bytes("")))
+        );
+        assertEq(factory.recoveryWallet(body), address(0));
+        assertEq(factory.guardianNonce(body), 4);
+    }
+
+    /// The guardian names a wallet, replaces it and removes it, each at once, and each event names
+    /// the wallet it replaces.
+    function test_set_replaceAndRemoveAtOnce() public {
+        address body = _create();
+        address second = makeAddr("secondRecoveryWallet");
+        uint256 d = _deadline();
+
+        vm.recordLogs();
+        vm.prank(guardian);
+        factory.setRecoveryWallet(body, recovery, d, "");
+        assertEq(factory.recoveryWallet(body), recovery);
+        vm.prank(guardian);
+        factory.setRecoveryWallet(body, second, d, "");
+        assertEq(factory.recoveryWallet(body), second);
+        vm.prank(guardian);
+        factory.setRecoveryWallet(body, address(0), d, "");
+        assertEq(factory.recoveryWallet(body), address(0));
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        address[3] memory previous = [address(0), recovery, second];
+        address[3] memory next = [recovery, second, address(0)];
+        assertEq(logs.length, 3);
+        for (uint256 i = 0; i < logs.length; i++) {
+            assertEq(logs[i].emitter, address(factory));
+            assertEq(logs[i].topics.length, 4);
+            assertEq(logs[i].topics[0], LegalBodyFactory.RecoveryWalletSet.selector);
+            assertEq(logs[i].topics[1], _topic(body));
+            assertEq(logs[i].topics[2], _topic(previous[i]), "previousWallet");
+            assertEq(logs[i].topics[3], _topic(next[i]), "wallet");
+        }
+        assertEq(factory.guardianNonce(body), 3);
+        _assertNoChangePending(body);
+    }
+
+    /// Each refused wallet is named with the guardian's real approval, by its call and by its
+    /// signature, so only the refusal stands in the way.
+    function test_set_refusals() public {
+        address body = _create();
+        uint256 d = _deadline();
+        address[4] memory candidates = [guardian, address(factory), novi, body];
+        for (uint256 i = 0; i < candidates.length; i++) {
+            vm.prank(guardian);
+            vm.expectRevert(LegalBodyFactory.BadGuardian.selector);
+            factory.setRecoveryWallet(body, candidates[i], d, "");
+            bytes memory sig = _sign(guardianPk, factory.recoveryWalletDigest(body, candidates[i], 0, d));
+            vm.prank(stranger);
+            vm.expectRevert(LegalBodyFactory.BadGuardian.selector);
+            factory.setRecoveryWallet(body, candidates[i], d, sig);
+        }
+        assertEq(factory.recoveryWallet(body), address(0));
+        assertEq(factory.guardianNonce(body), 0);
+
+        // An address this factory did not create.
+        address notABody = makeAddr("notABody");
+        vm.prank(stranger);
+        vm.expectRevert(abi.encodeWithSelector(LegalBodyFactory.NotLegalBody.selector, notABody));
+        factory.setRecoveryWallet(notABody, recovery, d, "");
+    }
+
+    /// Only the guardian names the wallet. A stranger, the factory's owner, the identity owner and
+    /// the wallet itself are refused, by a plain call and by their own signature.
+    function test_set_strangerRefused() public {
+        address body = _create();
+        uint256 d = _deadline();
+        bytes memory err = abi.encodeWithSelector(LegalBodyFactory.BadSignature.selector);
+
+        address[4] memory callers = [stranger, novi, idOwner, recovery];
+        for (uint256 i = 0; i < callers.length; i++) {
+            vm.prank(callers[i]);
+            vm.expectRevert(err);
+            factory.setRecoveryWallet(body, recovery, d, "");
+        }
+        bytes32 digest = factory.recoveryWalletDigest(body, recovery, 0, d);
+        bytes[5] memory sigs = [
+            _sign(0xBAD, digest),
+            _sign(ownerPk, digest),
+            _sign(recoveryPk, digest),
+            // The guardian's approval of a change of guardian to the wallet does not name it.
+            _sign(guardianPk, factory.guardianChangeDigest(STATEMENT, body, guardian, recovery, OA, 0, d)),
+            // Nor does the guardian's naming of another wallet.
+            _sign(guardianPk, factory.recoveryWalletDigest(body, makeAddr("other"), 0, d))
+        ];
+        for (uint256 i = 0; i < sigs.length; i++) {
+            vm.prank(stranger);
+            vm.expectRevert(err);
+            factory.setRecoveryWallet(body, recovery, d, sigs[i]);
+        }
+        assertEq(factory.recoveryWallet(body), address(0));
+        assertEq(factory.guardianNonce(body), 0);
+    }
+
+    /// A signature names the wallet once. Sent again it is refused, also after the guardian removed
+    /// the wallet. Naming a wallet shares its nonce with the change of guardian, so a change
+    /// scheduled after the guardian signed voids that signature too.
+    function test_set_replayRefused() public {
+        address body = _create();
+        uint256 d = _deadline();
+        bytes memory sig = _sign(guardianPk, factory.recoveryWalletDigest(body, recovery, 0, d));
+        vm.prank(stranger);
+        factory.setRecoveryWallet(body, recovery, d, sig);
+
+        vm.prank(stranger);
+        vm.expectRevert(LegalBodyFactory.BadSignature.selector);
+        factory.setRecoveryWallet(body, recovery, d, sig);
+
+        vm.prank(guardian);
+        factory.setRecoveryWallet(body, address(0), d, "");
+        vm.prank(stranger);
+        vm.expectRevert(LegalBodyFactory.BadSignature.selector);
+        factory.setRecoveryWallet(body, recovery, d, sig);
+        assertEq(factory.recoveryWallet(body), address(0));
+        assertEq(factory.guardianNonce(body), 2);
+
+        // Signed over nonce 2, then a change of guardian uses nonce 2: the signature is void.
+        bytes memory unsent = _sign(guardianPk, factory.recoveryWalletDigest(body, recovery, 2, d));
+        _scheduleChange(body, guardianPk, newGuardianPk);
+        assertEq(factory.guardianNonce(body), 3);
+        vm.prank(stranger);
+        vm.expectRevert(LegalBodyFactory.BadSignature.selector);
+        factory.setRecoveryWallet(body, recovery, d, unsent);
+        assertEq(factory.recoveryWallet(body), address(0));
+    }
+
+    /// Naming and then replacing the wallet leave a change the guardian scheduled exactly as it
+    /// was, and that change still completes.
+    function test_set_leavesAGuardiansChangeUntouched() public {
+        address body = _create();
+        uint256 at = _scheduleChange(body, guardianPk, newGuardianPk);
+        LegalBodyFactory.PendingGuardian memory before = _pendingChange(body);
+        address second = makeAddr("secondRecoveryWallet");
+
+        uint256 d = _deadline();
+        vm.prank(guardian);
+        factory.setRecoveryWallet(body, recovery, d, "");
+        vm.prank(guardian);
+        factory.setRecoveryWallet(body, second, d, "");
+        assertEq(factory.recoveryWallet(body), second);
+
+        LegalBodyFactory.PendingGuardian memory afterwards = _pendingChange(body);
+        assertEq(afterwards.newGuardian, before.newGuardian);
+        assertEq(afterwards.newGuardian, newGuardian);
+        assertEq(afterwards.executableAt, before.executableAt);
+        assertEq(afterwards.executableAt, at);
+        assertFalse(afterwards.byRecovery);
+        assertEq(afterwards.operatingAgreementHash, before.operatingAgreementHash);
+
+        vm.warp(at);
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.RecoveryWalletSet(body, second, address(0));
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.GuardianChanged(body, guardian, newGuardian, false);
+        vm.prank(stranger);
+        factory.executeGuardianChange(body);
+        assertEq(_recordedGuardian(body), newGuardian);
+        assertEq(LegalBody(body).guardian(), newGuardian);
+    }
+
+    // ------------------------------------------------------------------
+    // The recovery
+    // ------------------------------------------------------------------
+
+    /// The story the wallet exists for. The guardian names a wallet and later loses its key, which
+    /// is never used again. The wallet starts a recovery by its own call; 30 days later a stranger
+    /// completes it; the wallet is the guardian, the recovery wallet is cleared, and the new
+    /// guardian amends.
+    function test_recovery_lostKeyStory() public {
+        address body = _create();
+        _setRecovery(body);
+        // The guardian's key is lost from here on.
+        vm.warp(_now() + 200 days);
+
+        uint256 d = _deadline();
+        uint256 at = _now() + 30 days;
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.GuardianRecoveryScheduled(body, guardian, recovery, at, OA, RECOVERY_WORDS, "");
+        vm.prank(recovery);
+        factory.scheduleGuardianRecovery(body, RECOVERY_WORDS, d, "");
+
+        LegalBodyFactory.PendingGuardian memory p = _pendingChange(body);
+        assertEq(p.newGuardian, recovery);
+        assertEq(p.executableAt, at);
+        assertTrue(p.byRecovery);
+        assertEq(p.operatingAgreementHash, OA);
+        assertEq(factory.guardianNonce(body), 2);
+
+        vm.warp(at - 1);
+        vm.prank(stranger);
+        vm.expectRevert(LegalBodyFactory.GuardianChangeTooEarly.selector);
+        factory.executeGuardianChange(body);
+
+        vm.warp(at);
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.RecoveryWalletSet(body, recovery, address(0));
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.GuardianChanged(body, guardian, recovery, true);
+        vm.prank(stranger);
+        factory.executeGuardianChange(body);
+
+        assertEq(_recordedGuardian(body), recovery);
+        assertEq(LegalBody(body).guardian(), recovery);
+        assertEq(factory.recoveryWallet(body), address(0));
+        _assertNoChangePending(body);
+
+        // The new guardian amends by its own call, and the amendment executes after the delay.
+        uint256 d2 = _deadline();
+        vm.prank(recovery);
+        factory.scheduleOperatingAgreementUpdate(body, NEW, d2, "");
+        (bytes32 h, uint256 hAt) = _pendingAmendment(body);
+        assertEq(h, NEW);
+        vm.warp(hAt);
+        vm.prank(stranger);
+        factory.executeOperatingAgreementUpdate(body, NEW);
+        assertEq(LegalBody(body).operatingAgreementHash(), NEW);
+    }
+
+    function test_recovery_bySignature_sentByStranger() public {
+        address body = _create();
+        _setRecovery(body);
+        uint256 d = _deadline();
+        bytes memory sig = _sign(recoveryPk, _recoveryDigest(body, d));
+        uint256 at = _now() + 30 days;
+
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.GuardianRecoveryScheduled(body, guardian, recovery, at, OA, RECOVERY_WORDS, sig);
+        vm.prank(stranger);
+        factory.scheduleGuardianRecovery(body, RECOVERY_WORDS, d, sig);
+
+        LegalBodyFactory.PendingGuardian memory p = _pendingChange(body);
+        assertEq(p.newGuardian, recovery);
+        assertEq(p.executableAt, at);
+        assertTrue(p.byRecovery);
+        assertEq(p.operatingAgreementHash, OA);
+        assertEq(factory.guardianNonce(body), 2);
+        // Nothing changes during the wait.
+        assertEq(_recordedGuardian(body), guardian);
+        assertEq(LegalBody(body).guardian(), guardian);
+        assertEq(factory.recoveryWallet(body), recovery);
+
+        vm.warp(at);
+        vm.recordLogs();
+        vm.prank(stranger);
+        factory.executeGuardianChange(body);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        // The factory's record and the body agree, and the factory's event says the change came by
+        // recovery.
+        assertEq(_recordedGuardian(body), recovery);
+        assertEq(LegalBody(body).guardian(), recovery);
+        assertEq(factory.recoveryWallet(body), address(0));
+        Vm.Log memory last = logs[logs.length - 1];
+        assertEq(last.emitter, address(factory));
+        assertEq(last.topics[0], LegalBodyFactory.GuardianChanged.selector);
+        assertEq(last.topics[2], _topic(guardian));
+        assertEq(last.topics[3], _topic(recovery));
+        assertTrue(abi.decode(last.data, (bool)), "byRecovery");
+    }
+
+    /// The wait is 30 days, for a body whose delay is 48 hours, whose own change of guardian
+    /// would wait 14 days, and for one whose delay is 30 days.
+    function test_recovery_waitIsThirtyDaysWhateverTheDelay() public {
+        address shortBody = _create();
+        address longBody = _bodyFor(guardian, guardianPk, 30 days, _now() + 2 hours);
+        (, uint64 shortDelay,) = factory.bodyRecord(shortBody);
+        (, uint64 longDelay,) = factory.bodyRecord(longBody);
+        assertEq(shortDelay, 48 hours);
+        assertEq(longDelay, 30 days);
+        _setRecovery(shortBody);
+        _setRecovery(longBody);
+
+        uint256 start = _now();
+        assertEq(_scheduleRecovery(shortBody), start + 30 days);
+        assertEq(_scheduleRecovery(longBody), start + 30 days);
+
+        vm.warp(start + 14 days);
+        vm.expectRevert(LegalBodyFactory.GuardianChangeTooEarly.selector);
+        factory.executeGuardianChange(shortBody);
+        vm.warp(start + 30 days - 1);
+        vm.expectRevert(LegalBodyFactory.GuardianChangeTooEarly.selector);
+        factory.executeGuardianChange(shortBody);
+        vm.expectRevert(LegalBodyFactory.GuardianChangeTooEarly.selector);
+        factory.executeGuardianChange(longBody);
+
+        vm.warp(start + 30 days);
+        factory.executeGuardianChange(shortBody);
+        factory.executeGuardianChange(longBody);
+        assertEq(_recordedGuardian(shortBody), recovery);
+        assertEq(_recordedGuardian(longBody), recovery);
+        assertEq(LegalBody(shortBody).guardian(), recovery);
+        assertEq(LegalBody(longBody).guardian(), recovery);
+    }
+
+    /// The guardian cancels a recovery as it cancels its own change: by a signature a stranger
+    /// sends, and by its own call, here once the recovery is ripe. Then it removes the wallet,
+    /// which can no longer start one.
+    function test_recovery_guardianCancels() public {
+        address body = _create();
+        _setRecovery(body);
+        uint256 at = _scheduleRecovery(body);
+        uint256 d = _deadline();
+
+        // The recovery wallet cannot cancel, by its call or by its signature.
+        vm.prank(recovery);
+        vm.expectRevert(LegalBodyFactory.BadSignature.selector);
+        factory.cancelGuardianChange(body, d, "");
+        bytes32 cancelDigest = factory.guardianChangeCancelDigest(body, recovery, factory.guardianNonce(body), d);
+        bytes memory walletCancel = _sign(recoveryPk, cancelDigest);
+        vm.prank(stranger);
+        vm.expectRevert(LegalBodyFactory.BadSignature.selector);
+        factory.cancelGuardianChange(body, d, walletCancel);
+
+        // By the guardian's signature, sent by a stranger.
+        bytes memory sig = _sign(guardianPk, cancelDigest);
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.GuardianChangeCancelled(body, recovery);
+        vm.prank(stranger);
+        factory.cancelGuardianChange(body, d, sig);
+        _assertNoChangePending(body);
+        assertEq(factory.guardianNonce(body), 3, "the cancel uses a nonce");
+        assertEq(factory.recoveryWallet(body), recovery, "a cancel leaves the wallet named");
+        vm.warp(at);
+        vm.expectRevert(LegalBodyFactory.NoPendingGuardianChange.selector);
+        factory.executeGuardianChange(body);
+
+        // The wallet starts again; the guardian cancels by its own call once that one is ripe.
+        vm.warp(_scheduleRecovery(body));
+        uint256 d2 = _deadline();
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.GuardianChangeCancelled(body, recovery);
+        vm.prank(guardian);
+        factory.cancelGuardianChange(body, d2, "");
+        _assertNoChangePending(body);
+        vm.expectRevert(LegalBodyFactory.NoPendingGuardianChange.selector);
+        factory.executeGuardianChange(body);
+
+        // The guardian removes the wallet, which can no longer start a recovery.
+        vm.prank(guardian);
+        factory.setRecoveryWallet(body, address(0), d2, "");
+        vm.prank(recovery);
+        vm.expectRevert(LegalBodyFactory.NoRecoveryWallet.selector);
+        factory.scheduleGuardianRecovery(body, RECOVERY_WORDS, d2, "");
+        bytes memory walletSig = _sign(recoveryPk, _recoveryDigest(body, d2));
+        vm.prank(stranger);
+        vm.expectRevert(LegalBodyFactory.NoRecoveryWallet.selector);
+        factory.scheduleGuardianRecovery(body, RECOVERY_WORDS, d2, walletSig);
+        assertEq(_recordedGuardian(body), guardian);
+        assertEq(LegalBody(body).guardian(), guardian);
+    }
+
+    /// The guardian's own change comes first. While it is pending, ripe or not and up to the last
+    /// second of its window, no recovery can start. One second after it lapsed, a recovery
+    /// replaces it.
+    function test_recovery_refusedWhileAChangeIsPending() public {
+        address body = _create();
+        _setRecovery(body);
+        uint256 at = _scheduleChange(body, guardianPk, newGuardianPk);
+        uint256 nonce = factory.guardianNonce(body);
+
+        uint256[3] memory times = [_now(), at, at + 30 days];
+        for (uint256 i = 0; i < times.length; i++) {
+            vm.warp(times[i]);
+            uint256 d = _deadline();
+            vm.prank(recovery);
+            vm.expectRevert(LegalBodyFactory.GuardianChangePending.selector);
+            factory.scheduleGuardianRecovery(body, RECOVERY_WORDS, d, "");
+            bytes memory sig = _sign(recoveryPk, _recoveryDigest(body, d));
+            vm.prank(stranger);
+            vm.expectRevert(LegalBodyFactory.GuardianChangePending.selector);
+            factory.scheduleGuardianRecovery(body, RECOVERY_WORDS, d, sig);
+        }
+        LegalBodyFactory.PendingGuardian memory p = _pendingChange(body);
+        assertEq(p.newGuardian, newGuardian, "the guardian's change stays pending");
+        assertFalse(p.byRecovery);
+        assertEq(factory.guardianNonce(body), nonce);
+
+        vm.warp(at + 30 days + 1);
+        vm.expectRevert(LegalBodyFactory.GuardianChangeExpired.selector);
+        factory.executeGuardianChange(body);
+        uint256 recoveryAt = _scheduleRecovery(body);
+        assertEq(recoveryAt, _now() + 30 days);
+        p = _pendingChange(body);
+        assertEq(p.newGuardian, recovery);
+        assertTrue(p.byRecovery);
+        assertEq(factory.guardianNonce(body), nonce + 1);
+    }
+
+    /// One recovery at a time: while one is pending, ripe or not and up to the last second of its
+    /// window, a second is refused. One second after the first lapsed, a new one starts with a
+    /// new wait of 30 days.
+    function test_recovery_refusedWhileARecoveryIsPending() public {
+        address body = _create();
+        _setRecovery(body);
+        uint256 at = _scheduleRecovery(body);
+        uint256 nonce = factory.guardianNonce(body);
+
+        uint256[3] memory times = [_now(), at, at + 30 days];
+        for (uint256 i = 0; i < times.length; i++) {
+            vm.warp(times[i]);
+            uint256 d = _deadline();
+            vm.prank(recovery);
+            vm.expectRevert(LegalBodyFactory.GuardianChangePending.selector);
+            factory.scheduleGuardianRecovery(body, RECOVERY_WORDS, d, "");
+            bytes memory sig = _sign(recoveryPk, _recoveryDigest(body, d));
+            vm.prank(stranger);
+            vm.expectRevert(LegalBodyFactory.GuardianChangePending.selector);
+            factory.scheduleGuardianRecovery(body, RECOVERY_WORDS, d, sig);
+        }
+        assertEq(_pendingChange(body).executableAt, at, "the first recovery is untouched");
+        assertEq(factory.guardianNonce(body), nonce);
+
+        vm.warp(at + 30 days + 1);
+        vm.expectRevert(LegalBodyFactory.GuardianChangeExpired.selector);
+        factory.executeGuardianChange(body);
+        uint256 again = _scheduleRecovery(body);
+        assertEq(again, _now() + 30 days, "the wait starts again");
+        assertTrue(_pendingChange(body).byRecovery);
+        assertEq(factory.guardianNonce(body), nonce + 1);
+
+        vm.warp(again);
+        factory.executeGuardianChange(body);
+        assertEq(_recordedGuardian(body), recovery);
+        assertEq(LegalBody(body).guardian(), recovery);
+    }
+
+    /// A guardian's new change replaces a pending recovery, with its own wait and both wallets'
+    /// approval; it is not a recovery, and completing it clears the recovery wallet.
+    function test_recovery_guardiansScheduleReplacesIt() public {
+        address body = _create();
+        _setRecovery(body);
+        uint256 recoveryAt = _scheduleRecovery(body);
+        vm.warp(_now() + 20 days);
+
+        uint256 at = _scheduleChange(body, guardianPk, newGuardianPk);
+        assertEq(at, _now() + 14 days);
+        LegalBodyFactory.PendingGuardian memory p = _pendingChange(body);
+        assertEq(p.newGuardian, newGuardian);
+        assertFalse(p.byRecovery, "no longer a recovery");
+        assertEq(p.executableAt, at);
+        assertEq(p.operatingAgreementHash, OA);
+        assertTrue(at > recoveryAt, "the change's wait outlasts the recovery's");
+
+        // At the recovery's time, the change pending is the guardian's and is not ripe yet.
+        vm.warp(recoveryAt);
+        vm.expectRevert(LegalBodyFactory.GuardianChangeTooEarly.selector);
+        factory.executeGuardianChange(body);
+
+        vm.warp(at);
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.RecoveryWalletSet(body, recovery, address(0));
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.GuardianChanged(body, guardian, newGuardian, false);
+        vm.prank(stranger);
+        factory.executeGuardianChange(body);
+        assertEq(_recordedGuardian(body), newGuardian);
+        assertEq(LegalBody(body).guardian(), newGuardian);
+        assertEq(factory.recoveryWallet(body), address(0));
+    }
+
+    /// Removing the wallet does not touch a recovery it already started: the guardian cancels
+    /// that too. The guardian signs both answers at once and a stranger sends them, the removal
+    /// first. Neither while its recovery is pending nor once it is removed can the wallet start
+    /// anything that would use up the nonce the cancel carries. Then nothing is pending, and the
+    /// removed wallet can neither complete a recovery nor start one.
+    function test_recovery_removedWalletCannotComplete() public {
+        address body = _create();
+        _setRecovery(body);
+        uint256 at = _scheduleRecovery(body);
+        uint256 nonce = factory.guardianNonce(body);
+
+        uint256 d = _deadline();
+        bytes memory removal = _sign(guardianPk, factory.recoveryWalletDigest(body, address(0), nonce, d));
+        bytes memory cancel = _sign(guardianPk, factory.guardianChangeCancelDigest(body, recovery, nonce + 1, d));
+
+        vm.prank(recovery);
+        vm.expectRevert(LegalBodyFactory.GuardianChangePending.selector);
+        factory.scheduleGuardianRecovery(body, RECOVERY_WORDS, d, "");
+        vm.prank(stranger);
+        factory.setRecoveryWallet(body, address(0), d, removal);
+        assertEq(factory.recoveryWallet(body), address(0));
+        LegalBodyFactory.PendingGuardian memory p = _pendingChange(body);
+        assertEq(p.newGuardian, recovery, "removing the wallet leaves its recovery pending");
+        assertTrue(p.byRecovery);
+        assertEq(p.executableAt, at);
+
+        vm.prank(recovery);
+        vm.expectRevert(LegalBodyFactory.NoRecoveryWallet.selector);
+        factory.scheduleGuardianRecovery(body, RECOVERY_WORDS, d, "");
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.GuardianChangeCancelled(body, recovery);
+        vm.prank(stranger);
+        factory.cancelGuardianChange(body, d, cancel);
+        _assertNoChangePending(body);
+        assertEq(factory.guardianNonce(body), nonce + 2);
+
+        vm.warp(at);
+        vm.prank(recovery);
+        vm.expectRevert(LegalBodyFactory.NoPendingGuardianChange.selector);
+        factory.executeGuardianChange(body);
+        uint256 d2 = _deadline();
+        vm.prank(recovery);
+        vm.expectRevert(LegalBodyFactory.NoRecoveryWallet.selector);
+        factory.scheduleGuardianRecovery(body, RECOVERY_WORDS, d2, "");
+        assertEq(_recordedGuardian(body), guardian);
+        assertEq(LegalBody(body).guardian(), guardian);
+    }
+
+    /// Pins the current rule: removing or replacing the wallet, without a cancel, leaves the
+    /// recovery it started pending, and that recovery completes to the wallet no longer named.
+    function test_recovery_removalOrReplacementAloneDoesNotCancelIt() public {
+        address removed = _create();
+        address replaced = _createWith(_now() + 2 hours);
+        _setRecovery(removed);
+        _setRecovery(replaced);
+        uint256 at = _scheduleRecovery(removed);
+        assertEq(_scheduleRecovery(replaced), at);
+
+        address second = makeAddr("secondRecoveryWallet");
+        uint256 d = _deadline();
+        vm.prank(guardian);
+        factory.setRecoveryWallet(removed, address(0), d, "");
+        vm.prank(guardian);
+        factory.setRecoveryWallet(replaced, second, d, "");
+        assertEq(factory.recoveryWallet(removed), address(0));
+        assertEq(factory.recoveryWallet(replaced), second);
+
+        vm.warp(at);
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.GuardianChanged(removed, guardian, recovery, true);
+        vm.prank(stranger);
+        factory.executeGuardianChange(removed);
+        assertEq(_recordedGuardian(removed), recovery);
+        assertEq(LegalBody(removed).guardian(), recovery);
+
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.RecoveryWalletSet(replaced, second, address(0));
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.GuardianChanged(replaced, guardian, recovery, true);
+        vm.prank(stranger);
+        factory.executeGuardianChange(replaced);
+        assertEq(_recordedGuardian(replaced), recovery);
+        assertEq(LegalBody(replaced).guardian(), recovery);
+        assertEq(factory.recoveryWallet(replaced), address(0));
+    }
+
+    /// A recovery is allowed in any status: here the body is dissolved before its wallet is named,
+    /// and the wallet, once guardian, sweeps what the body still holds.
+    function test_recovery_onADissolvedBody() public {
+        address body = _create();
+        vm.prank(guardian);
+        LegalBody(body).initiateDissolution();
+        vm.warp(_now() + DELAY);
+        vm.prank(guardian);
+        LegalBody(body).finalizeDissolution();
+        assertEq(uint8(LegalBody(body).status()), uint8(ILegalBody.Status.Dissolved));
+
+        _setRecovery(body);
+        uint256 at = _scheduleRecovery(body);
+        assertEq(at, _now() + 30 days);
+        vm.warp(at);
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.GuardianChanged(body, guardian, recovery, true);
+        vm.prank(stranger);
+        factory.executeGuardianChange(body);
+        assertEq(_recordedGuardian(body), recovery);
+        assertEq(LegalBody(body).guardian(), recovery);
+        assertEq(uint8(LegalBody(body).status()), uint8(ILegalBody.Status.Dissolved));
+
+        vm.deal(body, 1 ether);
+        address payee = makeAddr("payee");
+        vm.prank(guardian);
+        vm.expectRevert(LegalBody.NotGuardian.selector);
+        LegalBody(body).sweepNative(payee);
+        vm.prank(recovery);
+        LegalBody(body).sweepNative(payee);
+        assertEq(body.balance, 0);
+        assertEq(payee.balance, 1 ether);
+    }
+
+    /// Only the recovery wallet starts a recovery. The guardian, a stranger, the factory's owner
+    /// and the identity owner are refused, by a plain call and by their own signature, and so is
+    /// a signature of the wallet over another message.
+    function test_recovery_strangerCannotSchedule() public {
+        address body = _create();
+        _setRecovery(body);
+        uint256 d = _deadline();
+        uint256 nonce = factory.guardianNonce(body);
+        bytes memory err = abi.encodeWithSelector(LegalBodyFactory.BadSignature.selector);
+
+        address[4] memory callers = [stranger, guardian, novi, idOwner];
+        for (uint256 i = 0; i < callers.length; i++) {
+            vm.prank(callers[i]);
+            vm.expectRevert(err);
+            factory.scheduleGuardianRecovery(body, RECOVERY_WORDS, d, "");
+        }
+        bytes32 digest = _recoveryDigest(body, d);
+        bytes[5] memory sigs = [
+            _sign(0xBAD, digest),
+            _sign(guardianPk, digest),
+            _sign(ownerPk, digest),
+            // The wallet's approval of a change of guardian to itself is not a recovery.
+            _sign(recoveryPk, factory.guardianChangeDigest(RECOVERY_WORDS, body, guardian, recovery, OA, nonce, d)),
+            // Nor are other words than the ones sent.
+            _sign(recoveryPk, _recoveryDigestOf("Other words.", body, d))
+        ];
+        for (uint256 i = 0; i < sigs.length; i++) {
+            vm.prank(stranger);
+            vm.expectRevert(err);
+            factory.scheduleGuardianRecovery(body, RECOVERY_WORDS, d, sigs[i]);
+        }
+        _assertNoChangePending(body);
+        assertEq(factory.guardianNonce(body), nonce);
+    }
+
+    /// The limit is in bytes: 1,024 two-byte characters are exactly the limit.
+    function test_recovery_statementLimits() public {
+        address body = _create();
+        _setRecovery(body);
+        uint256 d = _deadline();
+        string[2] memory refused = ["", _statementOfBytes(2049)];
+        assertEq(bytes(refused[1]).length, 2049);
+        for (uint256 i = 0; i < refused.length; i++) {
+            bytes memory sig = _sign(recoveryPk, _recoveryDigestOf(refused[i], body, d));
+            vm.prank(stranger);
+            vm.expectRevert(LegalBodyFactory.BadStatement.selector);
+            factory.scheduleGuardianRecovery(body, refused[i], d, sig);
+            vm.prank(recovery);
+            vm.expectRevert(LegalBodyFactory.BadStatement.selector);
+            factory.scheduleGuardianRecovery(body, refused[i], d, "");
+        }
+        _assertNoChangePending(body);
+
+        string memory atLimit = _statementOfBytes(2048);
+        assertEq(bytes(atLimit).length, 2048);
+        assertEq(bytes(atLimit)[2046], bytes1(0xC3));
+        assertEq(bytes(atLimit)[2047], bytes1(0xA9));
+        bytes memory atLimitSig = _sign(recoveryPk, _recoveryDigestOf(atLimit, body, d));
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.GuardianRecoveryScheduled(body, guardian, recovery, _now() + 30 days, OA, atLimit, atLimitSig);
+        vm.prank(stranger);
+        factory.scheduleGuardianRecovery(body, atLimit, d, atLimitSig);
+        assertEq(_pendingChange(body).newGuardian, recovery);
+    }
+
+    /// With a recovery wallet named, the guardian alone amends, upgrades and changes guardian
+    /// (with the new wallet's approval), and none of it needs the recovery wallet. The recovery
+    /// wallet, for its part, can do none of these, nor anything on the body.
+    function test_recovery_isNeverASecondApproval() public {
+        address body = _create();
+        _publishV2();
+        _setRecovery(body);
+        uint256 d = _deadline();
+        bytes memory err = abi.encodeWithSelector(LegalBodyFactory.BadSignature.selector);
+
+        // The recovery wallet cannot act as the guardian.
+        vm.prank(recovery);
+        vm.expectRevert(err);
+        factory.scheduleOperatingAgreementUpdate(body, NEW, d, "");
+        vm.prank(recovery);
+        vm.expectRevert(err);
+        factory.scheduleLegalBodyUpgrade(body, 2, d, "");
+        vm.prank(recovery);
+        vm.expectRevert(LegalBody.NotGuardian.selector);
+        LegalBody(body).initiateDissolution();
+        vm.prank(recovery);
+        vm.expectRevert(LegalBody.NotGuardian.selector);
+        LegalBody(body).sweepNative(recovery);
+        vm.prank(recovery);
+        vm.expectRevert(LegalBody.NotGuardian.selector);
+        LegalBody(body).cancelOperatingAgreementUpdate(NEW);
+
+        // The guardian amends alone, by a signature a stranger sends.
+        bytes memory amendment = _signAmendment(guardianPk, body, NEW, d);
+        vm.prank(stranger);
+        factory.scheduleOperatingAgreementUpdate(body, NEW, d, amendment);
+        (, uint256 amendAt) = _pendingAmendment(body);
+        vm.warp(amendAt);
+        vm.prank(stranger);
+        factory.executeOperatingAgreementUpdate(body, NEW);
+        assertEq(LegalBody(body).operatingAgreementHash(), NEW);
+
+        // The guardian upgrades alone.
+        uint256 d2 = _deadline();
+        bytes memory upgrade = _signUpgrade(guardianPk, body, 2, d2);
+        vm.prank(stranger);
+        factory.scheduleLegalBodyUpgrade(body, 2, d2, upgrade);
+        vm.warp(_executableAt(body));
+        vm.prank(stranger);
+        factory.executeLegalBodyUpgrade(body);
+        assertEq(factory.versionOf(body), 2);
+
+        // The guardian changes guardian with the new wallet's approval only.
+        uint256 at = _scheduleChange(body, guardianPk, newGuardianPk);
+        vm.warp(at);
+        vm.prank(stranger);
+        factory.executeGuardianChange(body);
+        assertEq(_recordedGuardian(body), newGuardian);
+        assertEq(LegalBody(body).guardian(), newGuardian);
+        assertEq(factory.recoveryWallet(body), address(0), "the completed change cleared the wallet");
+    }
+
+    /// The refusals apply to the wallet again when it starts a recovery, because this factory's
+    /// owner may have changed since the wallet was named; and again at completion.
+    function test_recovery_refusalsAreCheckedAgain() public {
+        address body = _create();
+        _setRecovery(body);
+        vm.prank(novi);
+        factory.transferOwnership(recovery);
+        vm.prank(recovery);
+        factory.acceptOwnership();
+
+        uint256 d = _deadline();
+        bytes memory sig = _sign(recoveryPk, _recoveryDigest(body, d));
+        vm.prank(stranger);
+        vm.expectRevert(LegalBodyFactory.BadGuardian.selector);
+        factory.scheduleGuardianRecovery(body, RECOVERY_WORDS, d, sig);
+        _assertNoChangePending(body);
+
+        // Once the ownership has passed on again, the wallet starts a recovery. If the wallet
+        // becomes the owner during the wait, the recovery cannot complete.
+        vm.prank(recovery);
+        factory.transferOwnership(novi);
+        vm.prank(novi);
+        factory.acceptOwnership();
+        uint256 at = _scheduleRecovery(body);
+        vm.prank(novi);
+        factory.transferOwnership(recovery);
+        vm.prank(recovery);
+        factory.acceptOwnership();
+        vm.warp(at);
+        vm.prank(stranger);
+        vm.expectRevert(LegalBodyFactory.BadGuardian.selector);
+        factory.executeGuardianChange(body);
+        assertEq(_recordedGuardian(body), guardian);
+        assertEq(LegalBody(body).guardian(), guardian);
+    }
+
+    /// Both approvals carry a deadline at most 24 hours ahead, as every other approval does.
+    function test_recovery_deadlineWindow() public {
+        address body = _create();
+        uint256[2] memory refused = [_now() - 1, _now() + 24 hours + 1];
+        for (uint256 i = 0; i < refused.length; i++) {
+            vm.prank(guardian);
+            vm.expectRevert(LegalBodyFactory.BadDeadline.selector);
+            factory.setRecoveryWallet(body, recovery, refused[i], "");
+        }
+        uint256 last = _now() + 24 hours;
+        vm.prank(guardian);
+        factory.setRecoveryWallet(body, recovery, last, "");
+        assertEq(factory.recoveryWallet(body), recovery);
+
+        for (uint256 i = 0; i < refused.length; i++) {
+            vm.prank(recovery);
+            vm.expectRevert(LegalBodyFactory.BadDeadline.selector);
+            factory.scheduleGuardianRecovery(body, RECOVERY_WORDS, refused[i], "");
+        }
+        vm.prank(recovery);
+        factory.scheduleGuardianRecovery(body, RECOVERY_WORDS, last, "");
+        assertTrue(_pendingChange(body).byRecovery);
+    }
+}
