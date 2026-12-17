@@ -11,7 +11,8 @@ import {
     LegalBodyFaultyMock,
     LegalBodyMovesRegistrarMock,
     LegalBodyNumberedMock,
-    LegalBodyReadsFactoryMock
+    LegalBodyReadsFactoryMock,
+    LegalBodyUnreadableMock
 } from "./mocks/LegalBodyVersions.sol";
 import {MockERC1271Wallet} from "./mocks/MockERC1271Wallet.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
@@ -656,6 +657,25 @@ contract LegalBodyAdoptionTest is LegalBodyUpgradeTestBase {
             abi.encodeWithSelector(LegalBodyFactory.VersionBrokeBody.selector, 2)
         );
         assertEq(factory.predictLegalBody(_linkDigestOf(link)).code.length, 0);
+    }
+
+    /// A version whose reads of the agent and the registrar revert through a body is refused as a
+    /// start version, once it is old enough to be adopted: the check after the move reads the
+    /// body's agent, the read reverts, and the whole creation with it. Nothing is left behind.
+    function test_create_versionWhoseReadsRevertIsRefused() public {
+        _publish(address(new LegalBodyUnreadableMock()));
+        uint256 t = vm.getBlockTimestamp() + factory.MIN_VERSION_AGE();
+        vm.warp(t);
+        LegalBodyFactory.Link memory link = _link(t + 1 hours);
+        LegalBodyFactory.Adoption memory adoption = _adoption(guardianPk, link, 2, t);
+        address predicted = factory.predictLegalBody(_linkDigestOf(link));
+
+        // The body's own read error, from the check after the move.
+        _expectRefused(link, adoption, abi.encodeWithSelector(LegalBodyUnreadableMock.Unreadable.selector));
+        assertEq(predicted.code.length, 0, "no body at the predicted address");
+        assertFalse(factory.isLegalBody(predicted));
+        assertFalse(factory.adoptionUsed(_adoptionDigestOf(link, adoption)), "the adoption is not used up");
+        assertEq(factory.creationCount(), 0);
     }
 
     /// The factory's records exist when the start version's one-time step runs: the step reads

@@ -872,9 +872,11 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
     /// listed: its schedule needs both the guardian's and the new wallet's approval, its cancel
     /// is the guardian's own, and its completion only carries out what both approved. The
     /// recovery wallet is listed: the guardian alone names it, and all it can do is start a
-    /// change of guardian to itself, which the guardian can cancel during its wait. The
-    /// guardian's veto of a text stays on the body.
-    function _expectedSignatures() internal pure returns (string[77] memory) {
+    /// change of guardian to itself, which the guardian can cancel during its wait. The re-link
+    /// is listed: it needs both the identity's owner, read from the registry, and the guardian,
+    /// and it changes only which owner the factory records. The guardian's veto of a text stays
+    /// on the body.
+    function _expectedSignatures() internal pure returns (string[80] memory) {
         return [
             "ADOPTION_TYPEHASH()",
             "AMENDMENT_CANCEL_TYPEHASH()",
@@ -895,6 +897,7 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
             "POINTER_KEY()",
             "POINTER_VERSION()",
             "RECOVERY_WALLET_TYPEHASH()",
+            "RELINK_TYPEHASH()",
             "UPGRADE_CANCEL_TYPEHASH()",
             "UPGRADE_TYPEHASH()",
             "acceptOwnership()",
@@ -937,6 +940,8 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
             "publishVersion(address)",
             "recoveryWallet(address)",
             "recoveryWalletDigest(address,address,uint256,uint256)",
+            "relink(address,uint256,bytes,bytes)",
+            "relinkDigest(address,uint256,address,uint256,uint256)",
             "relinkNonce(address)",
             "renounceOwnership()",
             "scheduleGuardianChange(address,address,string,uint256,bytes,bytes)",
@@ -959,7 +964,7 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
     function test_factoryExposesNoDissolutionSweepOrVetoPath() public {
         string memory json = vm.readFile("out/LegalBodyFactory.sol/LegalBodyFactory.json");
         string[] memory actual = vm.parseJsonKeys(json, ".methodIdentifiers");
-        string[77] memory expected = _expectedSignatures();
+        string[80] memory expected = _expectedSignatures();
         // Same size, and every expected signature present exactly once: the two sets are equal.
         assertEq(actual.length, expected.length, "the factory's external surface changed");
         for (uint256 i = 0; i < expected.length; i++) {
@@ -1055,6 +1060,12 @@ contract LegalBodyFactoryPredicateTest is LegalBodyFactoryTestBase {
         registry.transferFrom(idOwner, buyer, agentId);
         assertEq(registry.getMetadata(agentId, "legalBody"), p);
         assertEq(factory.linkedLegalBody(agentId), address(0));
+        // The buyer and the guardian re-link the body, and the pointer that stayed links again.
+        uint256 deadline = block.timestamp + 1 hours;
+        bytes memory guardianSig = _sign(guardianPk, factory.relinkDigest(body, agentId, buyer, 0, deadline));
+        vm.prank(buyer);
+        factory.relink(body, deadline, "", guardianSig);
+        assertEq(factory.linkedLegalBody(agentId), body, "linked again after a re-link");
     }
 
     function test_dissolutionBreaksLink() public {

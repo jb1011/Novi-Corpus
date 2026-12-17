@@ -32,11 +32,16 @@ import {IIdentityRegistry} from "./interfaces/IIdentityRegistry.sol";
 ///         recovery wallet the guardian named started and the guardian did not cancel. A wallet
 ///         approves by a signature anyone may send, or by its own call. So no key held by the
 ///         platform (the owner of this factory, or any key granted roles on it) can amend,
-///         dissolve, sweep, upgrade or change the guardian of a body on its own. Only the
-///         guardian can dissolve.
+///         dissolve, sweep, upgrade or re-link a body, or change its guardian, on its own. Only
+///         the guardian can dissolve.
 ///         Bodies are deterministic proxies salted by the link digest: one signature can
 ///         create at most one body. Several bodies may exist for one identity over time. The
 ///         live one is the body the identity owner's pointer names (see `linkedLegalBody`).
+///         The link can follow the identity, by a re-link both sides approve. When the identity
+///         moves to another wallet, the body is no longer linked and the pointer stays. The
+///         identity's new owner and the guardian then approve a re-link together, which records
+///         the new owner and links the same body again. A re-link never changes the agent a
+///         body names.
 ///         An amendment needs its guardian and no one else: the platform's relay only sends
 ///         what the guardian approved. Only the amendment scheduled last may execute, only
 ///         once, and only within `EXECUTION_WINDOW` after its recorded delay: a new schedule
@@ -107,6 +112,10 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         "GuardianRecovery(string statement,address legalBody,address currentGuardian,address recoveryWallet,bytes32 operatingAgreementHash,uint256 nonce,uint256 deadline)"
     );
 
+    bytes32 public constant RELINK_TYPEHASH = keccak256(
+        "LegalBodyRelink(address legalBody,uint256 agentId,address identityOwner,uint256 nonce,uint256 deadline)"
+    );
+
     /// @notice Amendments wait at least this long, so the guardian always has two days to veto
     ///         one. The same delay sets how long a dissolution waits before it can be finalized.
     uint256 public constant MIN_AMENDMENT_DELAY = 48 hours;
@@ -167,8 +176,9 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     }
 
     /// @notice What this factory remembers about a body's link, in one storage slot: the
-    ///         identity owner who signed it, and when the body was created. `disavowed` is
-    ///         always false here: no function of this contract sets it.
+    ///         identity owner, the one who signed the link or the one the last re-link recorded,
+    ///         and when the body was created. `disavowed` is always false here: no function of
+    ///         this contract sets it.
     struct LinkRecord {
         address identityOwner;
         uint64 createdAt;
@@ -229,7 +239,7 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     bytes32 public immutable proxyInitCodeHash;
 
     /// @notice body => the record of its link. A non-zero identity owner means this factory
-    ///         created the body.
+    ///         created the body. A re-link changes the owner and never sets it to zero.
     mapping(address => LinkRecord) public linkRecord;
 
     /// @notice body => the nonce the guardian's next amendment or amendment cancel must carry.
@@ -297,8 +307,9 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     ///         up the `guardianNonce` the cancel carries.
     mapping(address => address) public recoveryWallet;
 
-    /// @notice body => its re-link nonce. No function of this contract checks an approval
-    ///         against it; a completed change of guardian moves it on.
+    /// @notice body => the nonce the next re-link must carry. Every re-link uses it up, and so does
+    ///         a completed change of guardian, so no re-link approved before the change can be
+    ///         sent after it.
     mapping(address => uint256) public relinkNonce;
 
     /// @notice How many bodies this factory created, and the block of the last creation. Each
@@ -370,6 +381,9 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         address indexed legalBody, address indexed previousGuardian, address indexed newGuardian, bool byRecovery
     );
     event RecoveryWalletSet(address indexed legalBody, address indexed previousWallet, address indexed wallet);
+    event LegalBodyRelinked(
+        address indexed legalBody, uint256 indexed agentId, address indexed previousOwner, address newOwner
+    );
 
     error AdoptionAlreadyUsed();
     error AgreementChanged();
@@ -400,7 +414,9 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     error NotNewerVersion(uint256 version);
     error NotPendingAmendment(bytes32 newHash);
     error OwnershipRenounceDisabled();
+    error SameIdentityOwner();
     error UnknownVersion(uint256 version);
+    error UnreadableBody(address legalBody);
     error UpgradeExpired();
     error UpgradeTooEarly();
     error VersionBrokeBody(uint256 version);
@@ -1037,6 +1053,57 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     }
 
     // ------------------------------------------------------------------
+    // The link: re-linked after the identity moves to another wallet
+    // ------------------------------------------------------------------
+
+    /// @notice Record the identity's owner now as the owner of a body's link, after the identity
+    ///         moved to another wallet, so that the body can be linked again at the same address.
+    ///         Callable by anyone: the identity's owner and the body's guardian each approve the
+    ///         same message, by a signature, or, with an empty signature, by being the caller. A
+    ///         wallet that is both approves by one plain call with two empty signatures.
+    /// @dev    The identity's owner is read from the registry, never passed in, for the agent the
+    ///         body names, so a re-link can never point a body at another agent. The guardian is
+    ///         this factory's record. There is no wait: a re-link only restores a link both sides
+    ///         approve, and the two could create a new body together anyway. Refused when the
+    ///         registry already names the recorded owner. The approval uses up the body's
+    ///         `relinkNonce`. Allowed in any status of the body. The recorded owner never becomes
+    ///         address(0), since nothing can approve for it.
+    function relink(
+        address legalBody,
+        uint256 deadline,
+        bytes calldata identityOwnerSignature,
+        bytes calldata guardianSignature
+    ) external {
+        if (!isLegalBody(legalBody)) revert NotLegalBody(legalBody);
+        _checkDeadline(deadline);
+        (bool ok, uint256 agentId) = _readWord(legalBody, ILegalBody.agentId.selector);
+        if (!ok) revert UnreadableBody(legalBody);
+        address identityOwner = identityRegistry.ownerOf(agentId);
+        LinkRecord storage record = linkRecord[legalBody];
+        address previousOwner = record.identityOwner;
+        if (identityOwner == previousOwner) revert SameIdentityOwner();
+        uint256 nonce = relinkNonce[legalBody];
+        bytes32 digest = relinkDigest(legalBody, agentId, identityOwner, nonce, deadline);
+        _requireApproval(identityOwner, digest, identityOwnerSignature);
+        _requireApproval(bodyRecord[legalBody].guardian, digest, guardianSignature);
+        relinkNonce[legalBody] = nonce + 1;
+        record.identityOwner = identityOwner;
+        emit LegalBodyRelinked(legalBody, agentId, previousOwner, identityOwner);
+    }
+
+    /// @notice The EIP-712 digest the identity's owner and the guardian both sign to re-link a
+    ///         body.
+    function relinkDigest(address legalBody, uint256 agentId, address identityOwner, uint256 nonce, uint256 deadline)
+        public
+        view
+        returns (bytes32)
+    {
+        return _hashTypedDataV4(
+            keccak256(abi.encode(RELINK_TYPEHASH, legalBody, agentId, identityOwner, nonce, deadline))
+        );
+    }
+
+    // ------------------------------------------------------------------
     // Views
     // ------------------------------------------------------------------
 
@@ -1044,8 +1111,9 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         return linkRecord[legalBody].identityOwner != address(0);
     }
 
-    /// @notice The identity owner who signed the body's link, or address(0) for an address
-    ///         this factory did not create.
+    /// @notice The identity owner this factory records for the body: the one who signed its link,
+    ///         or the one its last re-link recorded. address(0) for an address this factory did
+    ///         not create.
     function identityOwnerOf(address legalBody) external view returns (address) {
         return linkRecord[legalBody].identityOwner;
     }
@@ -1092,13 +1160,19 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     /// @dev    One predicate for everyone (this platform's backend and any third party). Linked
     ///         means all of these hold: the owner's pointer is exactly the 96-byte encoding for
     ///         this chain; it names a body this factory created and is still the registrar of;
-    ///         that body names this agentId and is Active; and the identity still belongs to
-    ///         the owner who signed the link.
+    ///         that body names this agentId and is Active; and the identity belongs to the owner
+    ///         this factory records for the body (see `identityOwnerOf`).
     ///         The pointer is written by the identity owner, so it can hold any bytes: this
     ///         function decodes by hand and never reverts on anything the identity owner can
-    ///         write under the pointer key. It does rely on the registry itself returning
-    ///         well-formed data: a registry that answered with undecodable return data could
-    ///         still make it revert.
+    ///         write under the pointer key. The body's agent, status and registrar are each read
+    ///         as one raw word, so no answer or revert of the body's code makes it revert either:
+    ///         a read that fails, or answers anything but one 32-byte word, means not linked. It
+    ///         does rely on the registry itself returning well-formed data: a registry that
+    ///         answered with undecodable return data could still make it revert. The registry
+    ///         loads the whole pointer before it answers, and a body's code can make its reads
+    ///         costly, by burning gas or by a very long answer this function copies, so a
+    ///         contract that calls this for an agent it does not know passes a gas limit of its
+    ///         own.
     function linkedLegalBody(uint256 agentId) external view returns (address) {
         bytes memory pointer;
         try identityRegistry.getMetadata(agentId, POINTER_KEY) returns (bytes memory p) {
@@ -1119,17 +1193,18 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         // Safe: the line above returned early unless every bit above the low 160 is zero.
         // forge-lint: disable-next-line(unsafe-typecast)
         address candidate = address(uint160(bodyWord));
-        address creator = linkRecord[candidate].identityOwner;
-        if (creator == address(0)) return address(0);
+        address identityOwner = linkRecord[candidate].identityOwner;
+        if (identityOwner == address(0)) return address(0);
 
-        ILegalBody body = ILegalBody(candidate);
-        if (body.agentId() != agentId || !_isActive(candidate)) return address(0);
+        (bool ok, uint256 word) = _readWord(candidate, ILegalBody.agentId.selector);
+        if (!ok || word != agentId || !_isActive(candidate)) return address(0);
         // True for every body today. It keeps two factories from both calling one body linked
         // if a later version ever hands a body to another registrar.
-        if (body.registrar() != address(this)) return address(0);
+        (ok, word) = _readWord(candidate, ILegalBody.registrar.selector);
+        if (!ok || word != uint256(uint160(address(this)))) return address(0);
 
         try identityRegistry.ownerOf(agentId) returns (address currentOwner) {
-            if (currentOwner != creator) return address(0);
+            if (currentOwner != identityOwner) return address(0);
         } catch {
             return address(0);
         }
@@ -1349,8 +1424,17 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     ///      the body's code may add a status this factory does not know, and decoding that as
     ///      `ILegalBody.Status` would revert where the answer is "not Active".
     function _isActive(address legalBody) private view returns (bool) {
-        (bool ok, bytes memory ret) = legalBody.staticcall(abi.encodeWithSelector(ILegalBody.status.selector));
-        return ok && ret.length == 32 && abi.decode(ret, (uint256)) == uint256(ILegalBody.Status.Active);
+        (bool ok, uint256 word) = _readWord(legalBody, ILegalBody.status.selector);
+        return ok && word == uint256(ILegalBody.Status.Active);
+    }
+
+    /// @dev Calls the getter `selector` of `legalBody`, which takes no arguments, and returns its
+    ///      answer as one raw word. `ok` is true only when the call succeeded and returned exactly
+    ///      32 bytes. Anything else, a revert of the body included, gives `ok` false instead of
+    ///      reverting here. The caller decides what a failed read means.
+    function _readWord(address legalBody, bytes4 selector) private view returns (bool ok, uint256 word) {
+        (bool success, bytes memory ret) = legalBody.staticcall(abi.encodeWithSelector(selector));
+        if (success && ret.length == 32) return (true, abi.decode(ret, (uint256)));
     }
 
     function _version(uint256 version) private view returns (Version storage) {

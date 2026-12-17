@@ -8,9 +8,9 @@ import {LegalBodyFactory} from "../../src/LegalBodyFactory.sol";
 import {ILegalBody} from "../../src/interfaces/ILegalBody.sol";
 
 // Stand-ins for later versions of the legal body's code, for the upgrade tests. Each but
-// LegalBodyDeafGuardianMock inherits LegalBody, so none can replace the upgrade lock, and each
-// appends state after LegalBody's. LegalBodyDeafGuardianMock stands alone, because a version
-// that must misbehave where LegalBody's functions are sealed cannot inherit it.
+// LegalBodyDeafGuardianMock and LegalBodyUnreadableMock inherits LegalBody, so none can replace
+// the upgrade lock, and each appends state after LegalBody's. Those two stand alone, because a
+// version that must misbehave where LegalBody's functions are sealed cannot inherit it.
 // Each but LegalBodyNoMigrateMock implements `migrate` with ILegalBodyVersion's signature,
 // without listing that interface as a base: it extends ILegalBody, which LegalBody already
 // implements with a sealed `upgradeToAndCall`, and a contract cannot inherit that function along
@@ -199,6 +199,58 @@ contract LegalBodyDeafGuardianMock is Initializable, UUPSUpgradeable {
 
     /// @dev The registrar's call succeeds and the guardian stays as it was.
     function setGuardian(address) external view onlyRegistrar {}
+
+    function initializedVersion() external view returns (uint64) {
+        return _getInitializedVersion();
+    }
+
+    function _authorizeUpgrade(address) internal view override onlyRegistrar {}
+}
+
+/// @dev A version 2 whose `agentId()` and `registrar()` revert when they are read through a body.
+///      On the logic contract itself they answer as LegalBody's do, so it passes the three checks
+///      `publishVersion` makes and can be published. It stands alone, as
+///      LegalBodyDeafGuardianMock does, keeps LegalBody's first storage slots, and its own checks
+///      read the registrar from storage.
+contract LegalBodyUnreadableMock is Initializable, UUPSUpgradeable {
+    address private _registrar;
+    address public guardian;
+    uint256 public amendmentDelay;
+    ILegalBody.Status public status;
+    bytes32 public operatingAgreementHash;
+    uint256 private _agentId;
+
+    /// @dev The logic contract's own address, to tell a direct read from a read through a body.
+    address private immutable SELF;
+
+    error NotRegistrar();
+    error Unreadable();
+
+    modifier onlyRegistrar() {
+        if (msg.sender != _registrar) revert NotRegistrar();
+        _;
+    }
+
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor() {
+        SELF = address(this);
+        _disableInitializers();
+    }
+
+    /// @dev Never runs: the logic contract is locked, and a body is set up by version 1.
+    function initialize(address, address, uint256, uint256, bytes32) external initializer {}
+
+    function migrate(uint256) external onlyRegistrar reinitializer(2) {}
+
+    function registrar() external view returns (address) {
+        if (address(this) != SELF) revert Unreadable();
+        return _registrar;
+    }
+
+    function agentId() external view returns (uint256) {
+        if (address(this) != SELF) revert Unreadable();
+        return _agentId;
+    }
 
     function initializedVersion() external view returns (uint64) {
         return _getInitializedVersion();
