@@ -561,14 +561,6 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
         assertEq(LegalBody(body).operatingAgreementHash(), NEW);
     }
 
-    function test_schedule_onlyOwner() public {
-        uint256 deadline = block.timestamp + 1 hours;
-        bytes memory sig = _signAmendment(guardianPk, body, NEW, 0, deadline);
-        vm.prank(stranger);
-        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, stranger));
-        factory.scheduleOperatingAgreementUpdate(body, NEW, deadline, sig);
-    }
-
     function test_schedule_requiresGuardianSignature() public {
         uint256 deadline = block.timestamp + 1 hours;
         uint256[2] memory wrongKeys = [ownerPk, uint256(0xBAD)];
@@ -645,16 +637,21 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
         return LegalBody(body).operatingAgreementHash();
     }
 
+    /// @dev The hash pending on `lb` in the factory.
+    function _pending(address lb) internal view returns (bytes32 newHash) {
+        (newHash,) = factory.pendingAmendment(lb);
+    }
+
     /// The guardian approves A, then approves B to replace it and never vetoes A. Once B has run,
     /// A must never run, however long anyone waits.
     function test_supersededAmendmentNeverExecutes() public {
         bytes32 a = keccak256("oa-v2-with-typo");
         bytes32 b = keccak256("oa-v2-fixed");
         _schedule(a);
-        assertEq(factory.pendingAmendment(body), a);
+        assertEq(_pending(body), a);
         vm.warp(block.timestamp + 1 hours);
         _schedule(b);
-        assertEq(factory.pendingAmendment(body), b, "a new schedule supersedes the older one");
+        assertEq(_pending(body), b, "a new schedule supersedes the older one");
         vm.warp(block.timestamp + DELAY);
         factory.executeOperatingAgreementUpdate(body, b);
         assertEq(_oa(), b);
@@ -686,7 +683,9 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
         _schedule(NEW);
         vm.warp(block.timestamp + DELAY);
         factory.executeOperatingAgreementUpdate(body, NEW);
-        assertEq(factory.pendingAmendment(body), bytes32(0), "cleared on execution");
+        (bytes32 pendingHash, uint64 pendingAt) = factory.pendingAmendment(body);
+        assertEq(pendingHash, bytes32(0), "cleared on execution");
+        assertEq(pendingAt, 0, "cleared on execution");
         vm.expectRevert(abi.encodeWithSelector(LegalBodyFactory.NotPendingAmendment.selector, NEW));
         factory.executeOperatingAgreementUpdate(body, NEW);
     }
@@ -702,7 +701,7 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
 
         bytes32 other = keccak256("oa-manifest-v3");
         _schedule(other);
-        assertEq(factory.pendingAmendment(body), other);
+        assertEq(_pending(body), other);
         vm.warp(block.timestamp + DELAY);
         factory.executeOperatingAgreementUpdate(body, other);
         assertEq(_oa(), other);
@@ -731,7 +730,7 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
         bytes memory sig = _sign(pk7702, factory.amendmentDigest(gBody, NEW, 0, deadline));
         vm.prank(novi);
         factory.scheduleOperatingAgreementUpdate(gBody, NEW, deadline, sig);
-        assertEq(factory.pendingAmendment(gBody), NEW);
+        assertEq(_pending(gBody), NEW);
     }
 
     function test_erc1271Guardian() public {
@@ -749,11 +748,14 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
 
     /// The factory's whole external surface, exactly. Anything added (a dissolution, sweep or
     /// veto path, or anything else) fails this test until it is reviewed and listed. The
-    /// upgrade functions are listed: the two that act on a body's code need its guardian's
-    /// signature, and the two cancels are the guardian's own.
-    function _expectedSignatures() internal pure returns (string[46] memory) {
+    /// amendment and upgrade functions are listed: the two schedules need the guardian's
+    /// approval, and the three cancels are the guardian's own. The guardian's veto of a
+    /// text stays on the body.
+    function _expectedSignatures() internal pure returns (string[49] memory) {
         return [
+            "AMENDMENT_CANCEL_TYPEHASH()",
             "AMENDMENT_TYPEHASH()",
+            "EXECUTION_WINDOW()",
             "LINK_TYPEHASH()",
             "MAX_AMENDMENT_DELAY()",
             "MAX_SIGNATURE_WINDOW()",
@@ -761,14 +763,15 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
             "POINTER_KEY()",
             "POINTER_VERSION()",
             "UPGRADE_CANCEL_TYPEHASH()",
-            "UPGRADE_EXECUTION_WINDOW()",
             "UPGRADE_TYPEHASH()",
             "acceptOwnership()",
+            "amendmentCancelDigest(address,bytes32,uint256,uint256)",
             "amendmentDigest(address,bytes32,uint256,uint256)",
             "amendmentNonce(address)",
             "bodyRecord(address)",
             "cancelLegalBodyUpgrade(address)",
             "cancelLegalBodyUpgradeBySig(address,uint256,bytes)",
+            "cancelOperatingAgreementUpdate(address,uint256,bytes)",
             "createLegalBody(uint256,address,uint256,bytes32,uint256,bytes)",
             "eip712Domain()",
             "encodePointer(address)",
@@ -805,7 +808,7 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
     function test_factoryExposesNoDissolutionSweepOrVetoPath() public {
         string memory json = vm.readFile("out/LegalBodyFactory.sol/LegalBodyFactory.json");
         string[] memory actual = vm.parseJsonKeys(json, ".methodIdentifiers");
-        string[46] memory expected = _expectedSignatures();
+        string[49] memory expected = _expectedSignatures();
         // Same size, and every expected signature present exactly once: the two sets are equal.
         assertEq(actual.length, expected.length, "the factory's external surface changed");
         for (uint256 i = 0; i < expected.length; i++) {

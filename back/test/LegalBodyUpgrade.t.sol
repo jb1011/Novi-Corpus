@@ -19,6 +19,7 @@ import {
     LegalBodyExtraStatusMock
 } from "./mocks/LegalBodyVersions.sol";
 import {MockERC1271Wallet} from "./mocks/MockERC1271Wallet.sol";
+import {MockForwarder} from "./mocks/MockForwarder.sol";
 import {RevertingInitializer} from "./mocks/RevertingInitializer.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IERC1967} from "@openzeppelin/contracts/interfaces/IERC1967.sol";
@@ -530,6 +531,61 @@ contract LegalBodyUpgradeScheduleTest is LegalBodyUpgradeUnitBase {
         assertEq(factory.upgradeNonce(body), 2);
     }
 
+    /// The guardian approves an upgrade by calling, with an empty signature. Nobody else can
+    /// send an empty one, the factory's owner included.
+    function test_scheduleUpgrade_byDirectCallOfGuardian() public {
+        address[3] memory callers = [stranger, novi, idOwner];
+        for (uint256 i = 0; i < callers.length; i++) {
+            vm.prank(callers[i]);
+            vm.expectRevert(LegalBodyFactory.BadSignature.selector);
+            factory.scheduleLegalBodyUpgrade(body, 2, deadline, "");
+        }
+        assertEq(factory.upgradeNonce(body), 0);
+
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.LegalBodyUpgradeScheduled(body, 2, address(v2), block.timestamp + DELAY);
+        vm.prank(guardian);
+        factory.scheduleLegalBodyUpgrade(body, 2, deadline, "");
+        assertEq(_pendingVersion(body), 2);
+        assertEq(_executableAt(body), block.timestamp + DELAY);
+        assertEq(factory.upgradeNonce(body), 1, "a direct call uses the nonce");
+
+        vm.warp(_executableAt(body));
+        vm.prank(stranger);
+        factory.executeLegalBodyUpgrade(body);
+        assertEq(factory.versionOf(body), 2);
+    }
+
+    /// A guardian that is a contract with no signing feature schedules, cancels and schedules
+    /// again by plain calls.
+    function test_scheduleUpgrade_byDirectCallOfContractGuardian() public {
+        MockForwarder wallet = new MockForwarder();
+        address wBody = _createFor(address(wallet), block.timestamp + 2 hours);
+        _expectScheduleRevert(wBody, 2, deadline, "", _badSignature());
+
+        wallet.forward(
+            address(factory), abi.encodeCall(LegalBodyFactory.scheduleLegalBodyUpgrade, (wBody, 2, deadline, bytes("")))
+        );
+        assertEq(_pendingVersion(wBody), 2);
+        assertEq(factory.upgradeNonce(wBody), 1);
+
+        wallet.forward(address(factory), abi.encodeCall(LegalBodyFactory.cancelLegalBodyUpgrade, (wBody)));
+        assertEq(_pendingVersion(wBody), 0);
+        assertEq(factory.upgradeNonce(wBody), 2);
+
+        wallet.forward(
+            address(factory), abi.encodeCall(LegalBodyFactory.scheduleLegalBodyUpgrade, (wBody, 3, deadline, bytes("")))
+        );
+        assertEq(_pendingVersion(wBody), 3);
+        assertEq(factory.upgradeNonce(wBody), 3);
+
+        vm.warp(_executableAt(wBody));
+        vm.prank(stranger);
+        factory.executeLegalBodyUpgrade(wBody);
+        assertEq(factory.versionOf(wBody), 3);
+        assertEq(_implementationOf(wBody), address(v3));
+    }
+
     function test_upgradeDigest_matchesIndependentEncoding() public view {
         bytes32 typeHash = keccak256(
             "LegalBodyUpgrade(address legalBody,uint256 version,address implementation,uint256 nonce,uint256 deadline)"
@@ -616,7 +672,7 @@ contract LegalBodyUpgradeCancelTest is LegalBodyUpgradeUnitBase {
     /// again.
     function test_schedule_againAfterTheWindowLapsed() public {
         uint256 executableAt = _schedule(body, 2);
-        vm.warp(executableAt + factory.UPGRADE_EXECUTION_WINDOW() + 1);
+        vm.warp(executableAt + factory.EXECUTION_WINDOW() + 1);
         vm.expectRevert(LegalBodyFactory.UpgradeExpired.selector);
         factory.executeLegalBodyUpgrade(body);
         assertEq(_pendingVersion(body), 2, "the lapsed upgrade is still recorded");
@@ -789,7 +845,7 @@ contract LegalBodyUpgradeExecuteTest is LegalBodyUpgradeUnitBase {
 
     function test_execute_atLastSecondOfWindow() public {
         uint256 executableAt = _schedule(body, 2);
-        vm.warp(executableAt + factory.UPGRADE_EXECUTION_WINDOW());
+        vm.warp(executableAt + factory.EXECUTION_WINDOW());
         _execute(stranger);
         assertEq(factory.versionOf(body), 2);
     }
@@ -1231,7 +1287,8 @@ contract LegalBodyUpgradeCoexistenceTest is LegalBodyUpgradeUnitBase {
         vm.warp(executableAt);
         factory.executeLegalBodyUpgrade(body);
 
-        assertEq(factory.pendingAmendment(body), NEW, "the factory still holds the amendment");
+        (bytes32 pendingHash,) = _pendingAmendment(body);
+        assertEq(pendingHash, NEW, "the factory still holds the amendment");
         assertEq(LegalBody(body).scheduledAt(NEW), amendmentAt, "the body still holds its time");
         factory.executeOperatingAgreementUpdate(body, NEW);
         assertEq(_oa(), NEW);

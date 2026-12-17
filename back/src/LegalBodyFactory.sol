@@ -24,22 +24,24 @@ import {IIdentityRegistry} from "./interfaces/IIdentityRegistry.sol";
 ///         identity.
 /// @dev    This factory is the `registrar` of every body it creates, on purpose. A body gives
 ///         its registrar no right to dissolve it or to move what it holds: those belong to its
-///         guardian alone. This contract uses two powers over a body and no other: to schedule
-///         an operating-agreement amendment the body's guardian has signed, and to carry out an
-///         upgrade of the body's code the body's guardian has signed. So no key
-///         held by the platform (the owner of this factory, or any key granted roles on it)
-///         can amend, dissolve, sweep or upgrade a body on its own. Only the guardian can
-///         dissolve.
+///         guardian alone. This contract uses two powers over a body and no other: to carry out
+///         an operating-agreement amendment the body's guardian has approved, and to carry out
+///         an upgrade of the body's code the body's guardian has approved. The guardian
+///         approves by a signature anyone may send, or by its own call. So no key held by the
+///         platform (the owner of this factory, or any key granted roles on it) can amend,
+///         dissolve, sweep or upgrade a body on its own. Only the guardian can dissolve.
 ///         Bodies are deterministic proxies salted by the link digest: one signature can
 ///         create at most one body. Several bodies may exist for one identity over time. The
 ///         live one is the body the identity owner's pointer names (see `linkedLegalBody`).
-///         Only the amendment scheduled last may execute, and only once: a new schedule
-///         supersedes any older pending one. The body itself never forgets a scheduled hash,
-///         so without this rule anyone could execute a superseded amendment later and roll the
-///         anchored agreement back.
+///         An amendment needs its guardian and no one else: the platform's relay only sends
+///         what the guardian approved. Only the amendment scheduled last may execute, only
+///         once, and only within `EXECUTION_WINDOW` after its recorded delay: a new schedule
+///         supersedes any older pending one, and the guardian can cancel the pending one. The
+///         body itself never forgets a scheduled hash, so without this rule anyone could
+///         execute a superseded amendment later and roll the anchored agreement back.
 ///         Upgrades take two keys. The owner publishes a version of the body's code, which
-///         changes no body. A body moves to a published version only when its guardian signs
-///         for that body and that version, the body's own delay has passed without the
+///         changes no body. A body moves to a published version only when its guardian
+///         approves that body and that version, the body's own delay has passed without the
 ///         guardian cancelling, and the version has not been withdrawn. The owner cannot move
 ///         a body without its guardian, and a guardian cannot move a body to code the owner
 ///         did not publish. Every body is created on version 1, the `implementation` this
@@ -51,6 +53,9 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
 
     bytes32 public constant AMENDMENT_TYPEHASH =
         keccak256("OperatingAgreementUpdate(address legalBody,bytes32 newHash,uint256 nonce,uint256 deadline)");
+
+    bytes32 public constant AMENDMENT_CANCEL_TYPEHASH =
+        keccak256("OperatingAgreementUpdateCancel(address legalBody,bytes32 newHash,uint256 nonce,uint256 deadline)");
 
     bytes32 public constant UPGRADE_TYPEHASH = keccak256(
         "LegalBodyUpgrade(address legalBody,uint256 version,address implementation,uint256 nonce,uint256 deadline)"
@@ -67,9 +72,9 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     uint256 public constant MAX_AMENDMENT_DELAY = 30 days;
     /// @notice A signature may be used at most this long before its deadline.
     uint256 public constant MAX_SIGNATURE_WINDOW = 24 hours;
-    /// @notice A scheduled upgrade may be executed for this long once its delay has passed.
-    ///         After that it lapses and the guardian must sign again.
-    uint256 public constant UPGRADE_EXECUTION_WINDOW = 30 days;
+    /// @notice A scheduled amendment or upgrade may be executed until this long after the end of
+    ///         its recorded delay. After that it lapses and the guardian must approve it again.
+    uint256 public constant EXECUTION_WINDOW = 30 days;
 
     /// @notice The identity-metadata key the owner writes the pointer under.
     string public constant POINTER_KEY = "legalBody";
@@ -88,10 +93,18 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     ///         guardian and the delay are written at creation and never change. The upgrade
     ///         rules read this record and never the body, so no version of the body's code,
     ///         faulty or not, can change who approves its next upgrade or how long it waits.
+    ///         The amendment rules read the guardian here too, so no version can change who
+    ///         approves an amendment either. For an amendment the recorded delay only sets when
+    ///         its execution window starts: the wait itself is enforced by the body.
     struct BodyRecord {
         address guardian;
         uint64 delay;
         uint32 version; // the version the body runs
+    }
+
+    struct PendingAmendment {
+        bytes32 newHash;
+        uint64 executableAt;
     }
 
     struct PendingUpgrade {
@@ -110,12 +123,18 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     ///         factory created the body.
     mapping(address => address) public identityOwnerAtCreation;
 
-    /// @notice body => the nonce the guardian's next amendment signature must carry.
+    /// @notice body => the nonce the guardian's next amendment or amendment cancel must carry.
+    ///         Every approval uses it up, a direct call as much as a signature.
     mapping(address => uint256) public amendmentNonce;
 
-    /// @notice body => the only amendment that may execute: the one scheduled last. A new
-    ///         schedule supersedes any older pending one, and executing it clears this slot.
-    mapping(address => bytes32) public pendingAmendment;
+    /// @notice body => the only amendment that may execute: the one scheduled last, and its
+    ///         `executableAt` (the time it was scheduled plus the recorded delay), where its
+    ///         execution window starts. A new schedule supersedes any older pending one;
+    ///         executing or cancelling it clears this slot.
+    /// @dev    An amendment whose execution window has passed stays here with no event until a
+    ///         new schedule or a cancel. To know whether it can still execute, a reader also
+    ///         checks `executableAt + EXECUTION_WINDOW`.
+    mapping(address => PendingAmendment) public pendingAmendment;
 
     /// @dev Version n is `_versions[n - 1]`. Version 1 is `implementation`.
     Version[] private _versions;
@@ -133,7 +152,7 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     ///         schedule supersedes it; executing or cancelling it clears this slot.
     /// @dev    An upgrade whose execution window has passed, or whose version was withdrawn,
     ///         stays here with no event until a new schedule or a cancel. To know whether it
-    ///         can still execute, a reader also checks `executableAt + UPGRADE_EXECUTION_WINDOW`
+    ///         can still execute, a reader also checks `executableAt + EXECUTION_WINDOW`
     ///         and `versionInfo(version).withdrawn`.
     mapping(address => PendingUpgrade) public pendingUpgrade;
 
@@ -144,6 +163,14 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         address guardian,
         bytes32 linkDigest
     );
+    event OperatingAgreementUpdateRecorded(
+        address indexed legalBody,
+        bytes32 indexed newHash,
+        address indexed recordedBy,
+        uint256 nonce,
+        uint256 executableAt
+    );
+    event OperatingAgreementUpdateCancelled(address indexed legalBody, bytes32 indexed newHash);
     event LegalBodyUpgradeCancelled(address indexed legalBody, uint256 indexed version);
     event LegalBodyUpgradeScheduled(
         address indexed legalBody, uint256 indexed version, address indexed implementation, uint256 executableAt
@@ -152,6 +179,7 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     event VersionPublished(uint256 indexed version, address indexed implementation, bytes32 codehash);
     event VersionWithdrawn(uint256 indexed version, address indexed implementation);
 
+    error AmendmentExpired();
     error BadDeadline();
     error BadDelay();
     error BadGuardian();
@@ -159,6 +187,7 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     error FirstVersionCannotBeWithdrawn();
     error LegalBodyExists(address legalBody);
     error MigrationNumberMismatch(uint256 version, uint256 initialized);
+    error NoPendingAmendment();
     error NoPendingUpgrade();
     error NotContract(address account);
     error NotGuardian();
@@ -173,6 +202,7 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     error VersionCodeChanged(uint256 version);
     error VersionExists(address implementation);
     error VersionIsWithdrawn(uint256 version);
+    error ZeroHash();
 
     /// @param implementation_   the deployed, locked LegalBody logic contract every body is
     ///                          created on; it becomes version 1
@@ -237,42 +267,82 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     }
 
     // ------------------------------------------------------------------
-    // Amendments: guardian-signed, platform-recorded, guardian-vetoable
+    // Amendments: guardian-approved, sent by anyone, guardian-cancellable
     // ------------------------------------------------------------------
 
-    /// @notice Schedule an operating-agreement amendment the body's guardian signed.
-    /// @dev    Both parties are needed. The platform alone cannot amend (it needs the
-    ///         guardian's signature), and the guardian alone cannot either (only the owner
-    ///         schedules), so the anchored agreement changes only when both agree. The body
-    ///         still enforces its delay, and the guardian can still veto during it. This hash
-    ///         becomes the body's only pending amendment and supersedes any older one, which
-    ///         can then never execute.
+    /// @notice Schedule an operating-agreement amendment the body's guardian approved. Callable
+    ///         by anyone: the guardian's signature is the authority, or, with an empty
+    ///         signature, the guardian's own call.
+    /// @dev    The guardian alone decides the text; the platform alone cannot amend. The
+    ///         guardian comes from this factory's record of the body, never from the body. The
+    ///         recorded delay sets `executableAt`, where the `EXECUTION_WINDOW` starts. The wait
+    ///         itself is enforced by the body, which refuses an execution before its own delay
+    ///         has passed, and the guardian can veto on the body during that wait. This hash
+    ///         becomes the body's only pending amendment and supersedes any older one, which can
+    ///         then never execute. A copy of the signature sent by someone else first records
+    ///         the same amendment, and the second send fails on the nonce.
     function scheduleOperatingAgreementUpdate(
         address legalBody,
         bytes32 newHash,
         uint256 deadline,
         bytes calldata guardianSignature
-    ) external onlyOwner {
+    ) external {
         if (!isLegalBody(legalBody)) revert NotLegalBody(legalBody);
         _checkDeadline(deadline);
+        if (newHash == bytes32(0)) revert ZeroHash();
+        BodyRecord storage record = bodyRecord[legalBody];
         uint256 nonce = amendmentNonce[legalBody];
-        address guardian = ILegalBody(legalBody).guardian();
-        bytes32 digest = amendmentDigest(legalBody, newHash, nonce, deadline);
-        if (!_isValidSignature(guardian, digest, guardianSignature)) revert BadSignature();
+        _requireApproval(record.guardian, amendmentDigest(legalBody, newHash, nonce, deadline), guardianSignature);
         amendmentNonce[legalBody] = nonce + 1;
-        pendingAmendment[legalBody] = newHash;
+
+        uint256 executableAt = block.timestamp + record.delay;
+        // Safe: a timestamp plus at most 30 days fits in 64 bits.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        pendingAmendment[legalBody] = PendingAmendment({newHash: newHash, executableAt: uint64(executableAt)});
         ILegalBody(legalBody).scheduleOperatingAgreementUpdate(newHash);
+        emit OperatingAgreementUpdateRecorded(legalBody, newHash, msg.sender, nonce, executableAt);
     }
 
-    /// @notice Execute the pending amendment once its delay has passed. Callable by anyone:
-    ///         the body only executes a hash that was scheduled, not vetoed, and has waited out
-    ///         the delay, so nobody can hold back a guardian-approved amendment.
+    /// @notice Cancel the pending amendment of a body, with its guardian's approval: a
+    ///         signature anyone may send, so a guardian wallet that holds no gas can still
+    ///         cancel, or the guardian's own call with an empty signature.
+    /// @dev    The approval names the pending hash and carries the body's current
+    ///         `amendmentNonce`, which it uses up: every amendment or cancel the guardian
+    ///         approved before it and that was not yet sent is void. Only this factory's
+    ///         pending amendment is cleared. The body is not called: the hash is not vetoed and
+    ///         may be approved again later.
+    function cancelOperatingAgreementUpdate(address legalBody, uint256 deadline, bytes calldata guardianSignature)
+        external
+    {
+        bytes32 newHash = pendingAmendment[legalBody].newHash;
+        if (newHash == bytes32(0)) revert NoPendingAmendment();
+        _checkDeadline(deadline);
+        uint256 nonce = amendmentNonce[legalBody];
+        _requireApproval(
+            bodyRecord[legalBody].guardian,
+            amendmentCancelDigest(legalBody, newHash, nonce, deadline),
+            guardianSignature
+        );
+        amendmentNonce[legalBody] = nonce + 1;
+        delete pendingAmendment[legalBody];
+        emit OperatingAgreementUpdateCancelled(legalBody, newHash);
+    }
+
+    /// @notice Execute the pending amendment once the body's own delay has passed, and no later
+    ///         than `EXECUTION_WINDOW` after its recorded `executableAt`. Callable by anyone: the
+    ///         body only executes a hash that was scheduled, not vetoed, and has waited out its
+    ///         delay, so nobody can hold back a guardian-approved amendment.
     /// @dev    Only `pendingAmendment[legalBody]`, the hash scheduled last, may execute, and
     ///         only once. A superseded or already executed hash reverts, so no one can choose
-    ///         the order of two approvals or replay an old one to roll the agreement back.
+    ///         the order of two approvals or replay an old one to roll the agreement back. After
+    ///         the window the amendment lapses, so an approval cannot be held back and used
+    ///         months later; the guardian approves it again if it still wants it. State is
+    ///         written before the call.
     function executeOperatingAgreementUpdate(address legalBody, bytes32 newHash) external {
         if (!isLegalBody(legalBody)) revert NotLegalBody(legalBody);
-        if (newHash == bytes32(0) || pendingAmendment[legalBody] != newHash) revert NotPendingAmendment(newHash);
+        PendingAmendment memory pending = pendingAmendment[legalBody];
+        if (newHash == bytes32(0) || pending.newHash != newHash) revert NotPendingAmendment(newHash);
+        if (block.timestamp > uint256(pending.executableAt) + EXECUTION_WINDOW) revert AmendmentExpired();
         delete pendingAmendment[legalBody];
         ILegalBody(legalBody).executeOperatingAgreementUpdate(newHash);
     }
@@ -286,12 +356,21 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         return _hashTypedDataV4(keccak256(abi.encode(AMENDMENT_TYPEHASH, legalBody, newHash, nonce, deadline)));
     }
 
+    /// @notice The EIP-712 digest the guardian signs to cancel the pending amendment.
+    function amendmentCancelDigest(address legalBody, bytes32 newHash, uint256 nonce, uint256 deadline)
+        public
+        view
+        returns (bytes32)
+    {
+        return _hashTypedDataV4(keccak256(abi.encode(AMENDMENT_CANCEL_TYPEHASH, legalBody, newHash, nonce, deadline)));
+    }
+
     // ------------------------------------------------------------------
     // Versions: published and withdrawn by the owner
     // ------------------------------------------------------------------
 
     /// @notice Add a version of the body's code to the list. It changes no body: a body moves
-    ///         to it only by an upgrade its guardian signs.
+    ///         to it only by an upgrade its guardian approves.
     /// @dev    Refuses an address with no code, one already published, and anything that is
     ///         not a locked UUPS logic contract (see `_requireLockedImplementation`). That
     ///         check proves what the address is. It cannot prove the version is sound: in
@@ -319,11 +398,12 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     }
 
     // ------------------------------------------------------------------
-    // Upgrades: guardian-signed, sent by anyone, guardian-cancellable
+    // Upgrades: guardian-approved, sent by anyone, guardian-cancellable
     // ------------------------------------------------------------------
 
     /// @notice Schedule the upgrade of a body to a published version, with its guardian's
-    ///         signature. Callable by anyone: the signature is the authority.
+    ///         approval. Callable by anyone: the guardian's signature is the authority, or,
+    ///         with an empty signature, the guardian's own call.
     /// @dev    The guardian and the delay come from this factory's record of the body, never
     ///         from the body. The upgrade becomes the body's only pending one and supersedes
     ///         any older one; the delay starts again. Forward only: the version must be later
@@ -345,7 +425,7 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
 
         uint256 nonce = upgradeNonce[legalBody];
         bytes32 digest = upgradeDigest(legalBody, version, v.implementation, nonce, deadline);
-        if (!_isValidSignature(record.guardian, digest, guardianSignature)) revert BadSignature();
+        _requireApproval(record.guardian, digest, guardianSignature);
         upgradeNonce[legalBody] = nonce + 1;
 
         uint256 executableAt = block.timestamp + record.delay;
@@ -386,8 +466,8 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     }
 
     /// @notice Carry out the pending upgrade of a body once its delay has passed, and for
-    ///         `UPGRADE_EXECUTION_WINDOW` after that. Callable by anyone, so nobody can hold
-    ///         back an upgrade the guardian signed.
+    ///         `EXECUTION_WINDOW` after that. Callable by anyone, so nobody can hold back an
+    ///         upgrade the guardian approved.
     /// @dev    The version must still be listed, not withdrawn, and its code must be the code
     ///         that was published. The body then moves to it and runs its `migrate` in one
     ///         step, told which version it is leaving. Afterwards the body's initialisation
@@ -400,7 +480,7 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         uint256 version = pending.version;
         if (version == 0) revert NoPendingUpgrade();
         if (block.timestamp < pending.executableAt) revert UpgradeTooEarly();
-        if (block.timestamp > uint256(pending.executableAt) + UPGRADE_EXECUTION_WINDOW) revert UpgradeExpired();
+        if (block.timestamp > uint256(pending.executableAt) + EXECUTION_WINDOW) revert UpgradeExpired();
         Version storage v = _versions[version - 1];
         if (v.withdrawn) revert VersionIsWithdrawn(version);
         address implementation_ = v.implementation;
@@ -612,6 +692,19 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         }
     }
 
+    /// The signer approves by a signature over `digest`, or, with an empty signature, by being the caller.
+    /// @dev The direct call is what lets a contract account with no ERC-1271 approve, and a
+    ///      guardian that holds gas act without signing. An empty signature from any other
+    ///      caller, and a signature that does not check out, revert `BadSignature`. A non-empty
+    ///      signature is checked by `_isValidSignature` whoever sends it.
+    function _requireApproval(address signer, bytes32 digest, bytes calldata signature) private view {
+        if (signature.length == 0) {
+            if (msg.sender != signer) revert BadSignature();
+        } else if (!_isValidSignature(signer, digest, signature)) {
+            revert BadSignature();
+        }
+    }
+
     /// @dev ECDSA first, then ERC-1271: the same rule the ERC-8004 identity registry uses. A
     ///      plain ECDSA signature from `signer`'s own key is accepted even when `signer` has
     ///      code, which is what an EIP-7702 delegated account looks like; its own key controls
@@ -628,8 +721,7 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         if (deadline < block.timestamp || deadline > block.timestamp + MAX_SIGNATURE_WINDOW) revert BadDeadline();
     }
 
-    /// @dev Renouncing would leave no one able to create bodies, record amendments or publish
-    ///      a version.
+    /// @dev Renouncing would leave no one able to create bodies or publish a version.
     function renounceOwnership() public pure override {
         revert OwnershipRenounceDisabled();
     }

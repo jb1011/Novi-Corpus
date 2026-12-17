@@ -196,7 +196,7 @@ contract UpgradeHandler is Test {
     ///      seed's pick, so an execute with nothing to execute is still tried.
     function _bodyWithLivePending(uint256 bodySeed) internal view returns (address) {
         uint256 n = bodies.length;
-        uint256 window = factory.UPGRADE_EXECUTION_WINDOW();
+        uint256 window = factory.EXECUTION_WINDOW();
         for (uint256 i; i < n; i++) {
             address b = bodies[(bodySeed % n + i) % n];
             (uint64 version, uint64 executableAt) = factory.pendingUpgrade(b);
@@ -261,7 +261,7 @@ contract UpgradeHandler is Test {
         (uint64 version, uint64 executableAt) = factory.pendingUpgrade(b);
         if (version != 0) {
             uint256 wait = waitSeed % 8 == 0
-                ? factory.UPGRADE_EXECUTION_WINDOW() + bound(waitSeed, 1, 2 days)
+                ? factory.EXECUTION_WINDOW() + bound(waitSeed, 1, 2 days)
                 : bound(waitSeed, 0, 6 hours);
             uint256 target = uint256(executableAt) + wait;
             if (target > block.timestamp) vm.warp(target);
@@ -298,7 +298,7 @@ contract UpgradeHandler is Test {
     /// Waits out the pending amendment's delay if needed, then has a stranger execute it.
     function executeAmendment(uint256 bodySeed) external tracked(address(0)) {
         address b = _body(bodySeed);
-        bytes32 newHash = factory.pendingAmendment(b);
+        (bytes32 newHash,) = factory.pendingAmendment(b);
         if (newHash == bytes32(0)) return;
         uint256 at = LegalBody(b).scheduledAt(newHash);
         if (at > block.timestamp) vm.warp(at);

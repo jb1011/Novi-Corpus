@@ -7,7 +7,8 @@ import {LegalBodyFactoryTestBase} from "../LegalBodyFactory.t.sol";
 import {LegalBodyV2Mock, LegalBodyV3Mock} from "../mocks/LegalBodyVersions.sol";
 
 /// @dev The shared fixture of the upgrade tests: the factory fixture, plus publishing a version
-///      as the owner and signing, scheduling and executing an upgrade as the guardian.
+///      as the owner, signing, scheduling and executing an upgrade as the guardian, and signing
+///      an amendment or its cancel as the guardian.
 abstract contract LegalBodyUpgradeTestBase is LegalBodyFactoryTestBase {
     /// @dev Publishes `implementation_` as the factory's owner.
     function _publish(address implementation_) internal returns (uint256 version) {
@@ -54,6 +55,28 @@ abstract contract LegalBodyUpgradeTestBase is LegalBodyFactoryTestBase {
     ///      current upgrade nonce.
     function _signCancel(uint256 pk, address body, uint256 deadline) internal view returns (bytes memory) {
         return _sign(pk, factory.upgradeCancelDigest(body, _pendingVersion(body), factory.upgradeNonce(body), deadline));
+    }
+
+    /// @dev The amendment pending on `body` in the factory, and when it becomes executable.
+    function _pendingAmendment(address body) internal view returns (bytes32 newHash, uint256 executableAt) {
+        (newHash, executableAt) = factory.pendingAmendment(body);
+    }
+
+    /// @dev `pk`'s signature for amending `body` to `newHash`, over the body's current
+    ///      amendment nonce.
+    function _signAmendment(uint256 pk, address body, bytes32 newHash, uint256 deadline)
+        internal
+        view
+        returns (bytes memory)
+    {
+        return _sign(pk, factory.amendmentDigest(body, newHash, factory.amendmentNonce(body), deadline));
+    }
+
+    /// @dev `pk`'s signature for cancelling the pending amendment of `body`, over the pending
+    ///      hash and the body's current amendment nonce.
+    function _signAmendmentCancel(uint256 pk, address body, uint256 deadline) internal view returns (bytes memory) {
+        (bytes32 newHash,) = _pendingAmendment(body);
+        return _sign(pk, factory.amendmentCancelDigest(body, newHash, factory.amendmentNonce(body), deadline));
     }
 
     /// @dev The guardian signs, a stranger sends. Returns when the upgrade becomes executable.

@@ -48,7 +48,7 @@ contract LegalBodyUpgradeFuzzTest is LegalBodyUpgradeTestBase {
     function testFuzz_executeSucceedsExactlyInsideWindow(address caller, uint256 offset) public {
         _publishV2();
         uint256 executableAt = _schedule(body, 2);
-        uint256 windowEnd = executableAt + factory.UPGRADE_EXECUTION_WINDOW();
+        uint256 windowEnd = executableAt + factory.EXECUTION_WINDOW();
         offset = bound(offset, 0, windowEnd - block.timestamp + 365 days);
         vm.warp(block.timestamp + offset);
 
