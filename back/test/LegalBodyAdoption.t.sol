@@ -9,6 +9,8 @@ import {
     LegalBodyV2Mock,
     LegalBodyV3Mock,
     LegalBodyFaultyMock,
+    LegalBodyChangesAgentMock,
+    LegalBodyChangesFingerprintMock,
     LegalBodyMovesRegistrarMock,
     LegalBodyNumberedMock,
     LegalBodyReadsFactoryMock,
@@ -646,6 +648,40 @@ contract LegalBodyAdoptionTest is LegalBodyUpgradeTestBase {
         assertEq(factory.creationCount(), 0);
     }
 
+    /// A version whose one-time step gives the body another agent is refused as a start version,
+    /// and the refusal leaves nothing behind.
+    function test_create_versionThatChangesTheAgentIsRefused() public {
+        _publish(address(new LegalBodyChangesAgentMock()));
+        uint256 t = vm.getBlockTimestamp() + 7 days;
+        vm.warp(t);
+        LegalBodyFactory.Link memory link = _link(t + 1 hours);
+        LegalBodyFactory.Adoption memory adoption = _adoption(guardianPk, link, 2, t);
+        address predicted = factory.predictLegalBody(_linkDigestOf(link));
+
+        _expectRefused(link, adoption, abi.encodeWithSelector(LegalBodyFactory.VersionBrokeBody.selector, 2));
+        assertEq(predicted.code.length, 0, "no body at the predicted address");
+        assertFalse(factory.adoptionUsed(_adoptionDigestOf(link, adoption)), "the adoption is not used up");
+        assertFalse(factory.isLegalBody(predicted));
+        assertEq(factory.creationCount(), 0);
+    }
+
+    /// A version whose one-time step gives the body another fingerprint is refused as a start
+    /// version, and the refusal leaves nothing behind.
+    function test_create_versionThatChangesTheFingerprintIsRefused() public {
+        _publish(address(new LegalBodyChangesFingerprintMock()));
+        uint256 t = vm.getBlockTimestamp() + 7 days;
+        vm.warp(t);
+        LegalBodyFactory.Link memory link = _link(t + 1 hours);
+        LegalBodyFactory.Adoption memory adoption = _adoption(guardianPk, link, 2, t);
+        address predicted = factory.predictLegalBody(_linkDigestOf(link));
+
+        _expectRefused(link, adoption, abi.encodeWithSelector(LegalBodyFactory.VersionBrokeBody.selector, 2));
+        assertEq(predicted.code.length, 0, "no body at the predicted address");
+        assertFalse(factory.adoptionUsed(_adoptionDigestOf(link, adoption)), "the adoption is not used up");
+        assertFalse(factory.isLegalBody(predicted));
+        assertEq(factory.creationCount(), 0);
+    }
+
     function test_create_versionThatMovesTheRegistrarIsRefused() public {
         _publish(address(new LegalBodyMovesRegistrarMock(makeAddr("laterFactory"))));
         uint256 t = vm.getBlockTimestamp() + 7 days;
@@ -661,7 +697,8 @@ contract LegalBodyAdoptionTest is LegalBodyUpgradeTestBase {
 
     /// A version whose reads of the agent and the registrar revert through a body is refused as a
     /// start version, once it is old enough to be adopted: the check after the move reads the
-    /// body's agent, the read reverts, and the whole creation with it. Nothing is left behind.
+    /// body's agent with a guarded read, which fails, and the whole creation reverts. Nothing is
+    /// left behind.
     function test_create_versionWhoseReadsRevertIsRefused() public {
         _publish(address(new LegalBodyUnreadableMock()));
         uint256 t = vm.getBlockTimestamp() + factory.MIN_VERSION_AGE();
@@ -670,8 +707,8 @@ contract LegalBodyAdoptionTest is LegalBodyUpgradeTestBase {
         LegalBodyFactory.Adoption memory adoption = _adoption(guardianPk, link, 2, t);
         address predicted = factory.predictLegalBody(_linkDigestOf(link));
 
-        // The body's own read error, from the check after the move.
-        _expectRefused(link, adoption, abi.encodeWithSelector(LegalBodyUnreadableMock.Unreadable.selector));
+        // The agent read well before the move and fails after it.
+        _expectRefused(link, adoption, abi.encodeWithSelector(LegalBodyFactory.VersionBrokeBody.selector, 2));
         assertEq(predicted.code.length, 0, "no body at the predicted address");
         assertFalse(factory.isLegalBody(predicted));
         assertFalse(factory.adoptionUsed(_adoptionDigestOf(link, adoption)), "the adoption is not used up");

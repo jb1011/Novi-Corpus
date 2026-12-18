@@ -16,9 +16,12 @@ interface ILegalBodyVersion {
     /// @dev    Implement it as `onlyRegistrar reinitializer(N)`, N being the number the factory
     ///         lists this version under, even when there is nothing to set. The factory checks
     ///         the body's initialisation counter after the upgrade and refuses any other
-    ///         number. Versions can be skipped, so the step is cumulative: run every earlier
-    ///         version's step that `fromVersion` has not had. The step never swallows a failed
-    ///         inner call: if anything it calls fails, the step reverts, and the upgrade with it.
+    ///         number. After the step the body must still name the guardian the factory
+    ///         records, the same agent and the same fingerprint, or the factory refuses the move
+    ///         with `VersionBrokeBody`. Versions can be skipped, so the step is cumulative: run
+    ///         every earlier version's step that `fromVersion` has not had. The step never
+    ///         swallows a failed inner call: if anything it calls fails, the step reverts, and
+    ///         the upgrade with it.
     /// @param fromVersion the version the body is leaving
     function migrate(uint256 fromVersion) external;
 }

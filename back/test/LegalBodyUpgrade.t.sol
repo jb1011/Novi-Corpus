@@ -5,12 +5,17 @@ import {LegalBody} from "../src/LegalBody.sol";
 import {LegalBodyFactory} from "../src/LegalBodyFactory.sol";
 import {LegalManager} from "../src/LegalManager.sol";
 import {ILegalBody} from "../src/interfaces/ILegalBody.sol";
-import {ILegalBodyVersion} from "../src/interfaces/ILegalBodyVersion.sol";
 import {LegalBodyUpgradeTestBase} from "./helpers/LegalBodyUpgradeBase.sol";
 import {
     LegalBodyV2Mock,
     LegalBodyV3Mock,
     LegalBodyFaultyMock,
+    LegalBodySwitchedFaultyMock,
+    LegalBodyRestoresRecordMock,
+    LegalBodyChangesAgentMock,
+    LegalBodyChangesFingerprintMock,
+    LegalBodyUnreadableMock,
+    LegalBodySwitchedUnreadableMock,
     LegalBodyNoMigrateMock,
     LegalBodyRevertingMigrateMock,
     LegalBodyMovesRegistrarMock,
@@ -57,21 +62,6 @@ contract WrongSlotLogic {
 
     function proxiableUUID() external pure returns (bytes32) {
         return bytes32(uint256(1));
-    }
-}
-
-/// @dev A faulty version 2 that names a guardian whose key the test holds, so the test can show
-///      that guardian's real signature is still refused.
-contract LegalBodyKnownWrongGuardianMock is LegalBody, ILegalBodyVersion {
-    address public immutable NEW_GUARDIAN;
-
-    constructor(address newGuardian_) {
-        NEW_GUARDIAN = newGuardian_;
-    }
-
-    function migrate(uint256) external override onlyRegistrar reinitializer(2) {
-        guardian = NEW_GUARDIAN;
-        amendmentDelay = 1 hours;
     }
 }
 
@@ -1084,19 +1074,106 @@ contract LegalBodyUpgradeMigrationTest is LegalBodyUpgradeUnitBase {
     }
 }
 
+/// @dev The check after every move: the body must still name the guardian the factory records,
+///      the same agent and the same fingerprint, or the upgrade reverts `VersionBrokeBody`.
+contract LegalBodyUpgradeCheckTest is LegalBodyUpgradeUnitBase {
+    /// @dev Schedules `version`, waits, and expects the execute to revert `VersionBrokeBody`.
+    ///      Nothing moved: the upgrade is still pending, the record still says version 1, and the
+    ///      body still runs version 1's code with its guardian, agent and fingerprint.
+    function _expectBroke(uint256 version) internal {
+        uint256 executableAt = _schedule(body, version);
+        vm.warp(executableAt);
+        vm.prank(stranger);
+        vm.expectRevert(abi.encodeWithSelector(LegalBodyFactory.VersionBrokeBody.selector, version));
+        factory.executeLegalBodyUpgrade(body);
+
+        (uint64 pendingVersion, uint64 pendingAt) = factory.pendingUpgrade(body);
+        assertEq(pendingVersion, version, "the upgrade is still pending");
+        assertEq(pendingAt, executableAt);
+        (,, uint32 recorded) = _record(body);
+        assertEq(recorded, 1, "the record still says version 1");
+        assertEq(_implementationOf(body), address(impl), "the body's code");
+        LegalBody lb = LegalBody(body);
+        assertEq(lb.guardian(), guardian, "the body's guardian");
+        assertEq(lb.agentId(), agentId, "the body's agent");
+        assertEq(lb.operatingAgreementHash(), OA, "the body's fingerprint");
+        assertEq(lb.initializedVersion(), 1);
+    }
+
+    function test_upgrade_versionThatOverwritesTheGuardianIsRefused() public {
+        _expectBroke(_publish(address(new LegalBodyFaultyMock())));
+    }
+
+    function test_upgrade_versionThatChangesTheAgentIsRefused() public {
+        _expectBroke(_publish(address(new LegalBodyChangesAgentMock())));
+    }
+
+    function test_upgrade_versionThatChangesTheFingerprintIsRefused() public {
+        _expectBroke(_publish(address(new LegalBodyChangesFingerprintMock())));
+    }
+
+    /// The body's agent reads well before the move and reverts after it.
+    function test_upgrade_versionWhoseReadsRevertIsRefused() public {
+        _expectBroke(_publish(address(new LegalBodyUnreadableMock())));
+    }
+
+    /// A body on a version whose reads of its agent and fingerprint already revert can still be
+    /// repaired: a read that failed before the move is not compared after it. The guardian in
+    /// the factory's record approves a sound version 3, and afterwards both reads answer what
+    /// the body had at creation.
+    function test_upgrade_repairsABodyWhoseReadsAlreadyFail() public {
+        _publish(address(new LegalBodySwitchedUnreadableMock()));
+        _upgrade(body, 2);
+        LegalBodySwitchedUnreadableMock(payable(body)).switchOnFault();
+        vm.expectRevert(LegalBodySwitchedUnreadableMock.Unreadable.selector);
+        LegalBody(body).agentId();
+        vm.expectRevert(LegalBodySwitchedUnreadableMock.Unreadable.selector);
+        LegalBody(body).operatingAgreementHash();
+
+        LegalBodyV3Mock v3 = _publishV3();
+        _upgrade(body, 3);
+        assertEq(factory.versionOf(body), 3);
+        assertEq(_implementationOf(body), address(v3));
+        assertEq(LegalBody(body).agentId(), agentId, "the agent the body had at creation");
+        assertEq(LegalBody(body).operatingAgreementHash(), OA, "the fingerprint the body had at creation");
+        assertEq(LegalBody(body).guardian(), guardian);
+    }
+
+    /// A version that both leaves the counter short of its number and overwrites the guardian is
+    /// refused for the counter. LegalBodyFaultyMock's step is numbered 2: listed as version 3, it
+    /// runs for a body on version 1, overwrites the guardian and leaves the counter at 2.
+    function test_upgrade_counterMismatchStillComesFirst() public {
+        _publishV2();
+        uint256 version = _publish(address(new LegalBodyFaultyMock()));
+        assertEq(version, 3);
+        uint256 executableAt = _schedule(body, version);
+        vm.warp(executableAt);
+        vm.prank(stranger);
+        vm.expectRevert(abi.encodeWithSelector(LegalBodyFactory.MigrationNumberMismatch.selector, 3, 2));
+        factory.executeLegalBodyUpgrade(body);
+        assertEq(_pendingVersion(body), version);
+        assertEq(_implementationOf(body), address(impl));
+        assertEq(LegalBody(body).guardian(), guardian);
+    }
+}
+
+/// @dev The body runs a faulty version that rewrote its guardian and delay after the move. The
+///      factory still reads only its own record. Version 3 is the repair, the only kind of
+///      version such a body can move on to.
 contract LegalBodyUpgradeRecordTest is LegalBodyUpgradeUnitBase {
     address internal wrongGuardian;
 
     function setUp() public override {
         super.setUp();
-        _publish(address(new LegalBodyFaultyMock()));
+        _publish(address(new LegalBodySwitchedFaultyMock(address(0xBAD))));
         _upgrade(body, 2);
-        _publishV3();
+        LegalBodySwitchedFaultyMock(payable(body)).switchOnFault();
+        _publish(address(new LegalBodyRestoresRecordMock()));
         wrongGuardian = LegalBody(body).guardian();
     }
 
     function test_record_faultyVersionRewritesBodyNotRecord() public view {
-        LegalBodyFaultyMock faulty = LegalBodyFaultyMock(payable(body));
+        LegalBodySwitchedFaultyMock faulty = LegalBodySwitchedFaultyMock(payable(body));
         assertEq(wrongGuardian, faulty.WRONG_GUARDIAN());
         assertEq(LegalBody(body).amendmentDelay(), faulty.WRONG_DELAY());
         (address g, uint64 delay, uint32 version) = _record(body);
@@ -1143,8 +1220,9 @@ contract LegalBodyUpgradeRecordKnownKeyTest is LegalBodyUpgradeUnitBase {
 
     function setUp() public override {
         super.setUp();
-        _publish(address(new LegalBodyKnownWrongGuardianMock(vm.addr(WRONG_PK))));
+        _publish(address(new LegalBodySwitchedFaultyMock(vm.addr(WRONG_PK))));
         _upgrade(body, 2);
+        LegalBodySwitchedFaultyMock(payable(body)).switchOnFault();
         _publishV3();
     }
 
@@ -1206,13 +1284,17 @@ contract LegalBodyUpgradeLockTest is LegalBodyUpgradeUnitBase {
         assertEq(_implementationOf(body), address(v4));
     }
 
+    /// The body runs a faulty version that rewrote its guardian after the move. It stays locked,
+    /// and moves on to the version that repairs it.
     function test_lock_afterFaultyAndMovesOn() public {
-        _publish(address(new LegalBodyFaultyMock()));
+        _publish(address(new LegalBodySwitchedFaultyMock(address(0xBAD))));
         _upgrade(body, 2);
+        LegalBodySwitchedFaultyMock(payable(body)).switchOnFault();
         _assertLocked(body);
-        LegalBodyV3Mock v3 = _publishV3();
+        LegalBodyRestoresRecordMock repair = new LegalBodyRestoresRecordMock();
+        _publish(address(repair));
         _upgrade(body, 3);
-        assertEq(_implementationOf(body), address(v3));
+        assertEq(_implementationOf(body), address(repair));
     }
 
     function test_lock_afterNumberedAndMovesOn() public {

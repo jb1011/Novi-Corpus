@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {LegalBody} from "../src/LegalBody.sol";
 import {ILegalBody} from "../src/interfaces/ILegalBody.sol";
+import {ILegalBodyVersion} from "../src/interfaces/ILegalBodyVersion.sol";
 import {LegalBodyUpgradeTestBase} from "./helpers/LegalBodyUpgradeBase.sol";
 import {
     LegalBodyV2Mock,
@@ -468,12 +469,15 @@ contract LegalBodyStoragePreservationTest is LegalBodyUpgradeTestBase {
         assertEq(LegalBodyNumberedMock(payable(body)).migrations(), 1);
     }
 
+    /// The factory refuses a move to the faulty version, so its step is run straight through the
+    /// body's own upgrade entry, called as the body's registrar: the comparison still sees what
+    /// the step wrote.
     function test_migration_comparisonCatchesTheFaultyVersion() public {
         address body = _filledBody();
         LegalBodyFaultyMock faulty = new LegalBodyFaultyMock();
-        _publish(address(faulty));
         Protected memory before = _protected(body);
-        _upgrade(body, 2);
+        vm.prank(address(factory));
+        LegalBody(body).upgradeToAndCall(address(faulty), abi.encodeCall(ILegalBodyVersion.migrate, (1)));
         Protected memory afterwards = _protected(body);
 
         bool[5] memory c = _changed(before, afterwards);

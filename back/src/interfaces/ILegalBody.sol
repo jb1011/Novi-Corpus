@@ -3,10 +3,14 @@ pragma solidity ^0.8.24;
 
 /// @title ILegalBody
 /// @notice What the factory calls on a legal body, for the life of the factory. Every version
-///         of the legal body's code keeps it, with the same signatures and meanings. Every
-///         version must also keep `guardian()` and `operatingAgreementHash()` readable: a
-///         change of guardian reads both, and a version whose read reverts would block every
-///         change of guardian until an upgrade the current guardian signs.
+///         of the legal body's code keeps it, with the same signatures and meanings. Through its
+///         one-time step, a version keeps `guardian()` equal to the guardian the factory
+///         records, and `agentId()` and `operatingAgreementHash()` unchanged. Otherwise the
+///         factory refuses the move to it. A read that already failed before the move is not
+///         compared. Every version must also keep `guardian()` and `operatingAgreementHash()`
+///         readable afterwards: a change of guardian reads both, and a version whose read
+///         reverts would block every change of guardian until an upgrade the current guardian
+///         signs.
 interface ILegalBody {
     /// @notice A body moves Active -> WindingDown -> Dissolved; a cancelled dissolution returns
     ///         it from WindingDown to Active. A later version may add a status after these three

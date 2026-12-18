@@ -3,26 +3,11 @@ pragma solidity ^0.8.24;
 
 import {LegalBody} from "../src/LegalBody.sol";
 import {LegalBodyFactory} from "../src/LegalBodyFactory.sol";
-import {ILegalBodyVersion} from "../src/interfaces/ILegalBodyVersion.sol";
 import {LegalBodyUpgradeTestBase} from "./helpers/LegalBodyUpgradeBase.sol";
-import {LegalBodyFaultyMock} from "./mocks/LegalBodyVersions.sol";
+import {LegalBodySwitchedFaultyMock} from "./mocks/LegalBodyVersions.sol";
 import {MockERC1271Wallet} from "./mocks/MockERC1271Wallet.sol";
 import {MockForwarder} from "./mocks/MockForwarder.sol";
 import {IERC1271} from "@openzeppelin/contracts/interfaces/IERC1271.sol";
-
-/// @dev A version 2 whose one-time step makes the body name, as its guardian, an address whose
-///      key the test holds, so the test can show that key's real signatures are refused.
-contract LegalBodyKeyedWrongGuardianMock is LegalBody, ILegalBodyVersion {
-    address public immutable NEW_GUARDIAN;
-
-    constructor(address newGuardian_) {
-        NEW_GUARDIAN = newGuardian_;
-    }
-
-    function migrate(uint256) external override onlyRegistrar reinitializer(2) {
-        guardian = NEW_GUARDIAN;
-    }
-}
 
 /// @dev Amendments approved by the guardian alone: by a signature anyone may send, or by the
 ///      guardian's own call with an empty signature. The guardian can cancel the pending one the
@@ -200,13 +185,14 @@ contract LegalBodyAmendmentTest is LegalBodyUpgradeTestBase {
         assertEq(_oa(wBody), OTHER);
     }
 
-    /// A later version whose one-time step overwrites the body's guardian and delay does not
+    /// A later version that overwrites the body's guardian and delay after the move does not
     /// change who approves an amendment: the factory's record decides who approves, and when the
     /// execution window starts. The factory refuses an execution before that recorded time, and
     /// the body's own wait is a second lock.
     function test_schedule_usesTheFactorysRecordOfTheGuardian() public {
-        LegalBodyFaultyMock faulty = new LegalBodyFaultyMock();
+        LegalBodySwitchedFaultyMock faulty = new LegalBodySwitchedFaultyMock(address(0xBAD));
         _upgrade(body, _publish(address(faulty)));
+        LegalBodySwitchedFaultyMock(payable(body)).switchOnFault();
         address wrongGuardian = LegalBody(body).guardian();
         assertEq(wrongGuardian, faulty.WRONG_GUARDIAN());
         assertEq(LegalBody(body).amendmentDelay(), faulty.WRONG_DELAY());
@@ -456,13 +442,14 @@ contract LegalBodyAmendmentTest is LegalBodyUpgradeTestBase {
         assertEq(factory.amendmentNonce(body), 2);
     }
 
-    /// The body runs a version whose guardian is another address with a real key. That key's
-    /// signatures and its own calls are refused for both the schedule and the cancel; the
-    /// recorded guardian's signatures pass.
+    /// The body runs a version that, after the move, names as its guardian another address with a
+    /// real key. That key's signatures and its own calls are refused for both the schedule and
+    /// the cancel; the recorded guardian's signatures pass.
     function test_schedule_andCancel_refuseTheGuardianTheBodyNames() public {
         uint256 wrongPk = 0xBADBAD;
         address wrongGuardian = vm.addr(wrongPk);
-        _upgrade(body, _publish(address(new LegalBodyKeyedWrongGuardianMock(wrongGuardian))));
+        _upgrade(body, _publish(address(new LegalBodySwitchedFaultyMock(wrongGuardian))));
+        LegalBodySwitchedFaultyMock(payable(body)).switchOnFault();
         assertEq(LegalBody(body).guardian(), wrongGuardian);
         (address recorded,,) = factory.bodyRecord(body);
         assertEq(recorded, guardian);

@@ -5,7 +5,7 @@ import {LegalBody} from "../src/LegalBody.sol";
 import {LegalBodyFactory} from "../src/LegalBodyFactory.sol";
 import {ILegalBody} from "../src/interfaces/ILegalBody.sol";
 import {LegalBodyUpgradeTestBase} from "./helpers/LegalBodyUpgradeBase.sol";
-import {LegalBodyMovesRegistrarMock, LegalBodyUnreadableMock} from "./mocks/LegalBodyVersions.sol";
+import {LegalBodyMovesRegistrarMock, LegalBodySwitchedUnreadableMock} from "./mocks/LegalBodyVersions.sol";
 import {MockERC1271Wallet} from "./mocks/MockERC1271Wallet.sol";
 import {MockForwarder} from "./mocks/MockForwarder.sol";
 
@@ -570,8 +570,9 @@ contract LegalBodyRelinkTest is LegalBodyUpgradeTestBase {
     /// which identity's owner to ask.
     function test_relink_unreadableBody() public {
         _point(body);
-        _publish(address(new LegalBodyUnreadableMock()));
+        _publish(address(new LegalBodySwitchedUnreadableMock()));
         _upgrade(body, 2);
+        LegalBodySwitchedUnreadableMock(body).switchOnFault();
         _transfer(newOwner);
 
         uint256 d = _deadline();
@@ -618,7 +619,7 @@ contract LegalBodyRelinkTest is LegalBodyUpgradeTestBase {
     /// The body on a version whose reads of its agent and registrar revert: the link check says
     /// not linked and does not revert.
     function test_linked_neverRevertsOnAnUnreadableBody() public {
-        LegalBodyUnreadableMock unreadable = new LegalBodyUnreadableMock();
+        LegalBodySwitchedUnreadableMock unreadable = new LegalBodySwitchedUnreadableMock();
         // On the logic contract itself the two reads answer, so it can be published.
         assertEq(unreadable.registrar(), address(0));
         assertEq(unreadable.agentId(), 0);
@@ -627,13 +628,14 @@ contract LegalBodyRelinkTest is LegalBodyUpgradeTestBase {
         _point(body);
         assertEq(_linked(), body);
         _upgrade(body, 2);
+        LegalBodySwitchedUnreadableMock(body).switchOnFault();
         // Through the body, both reads revert.
-        vm.expectRevert(LegalBodyUnreadableMock.Unreadable.selector);
-        LegalBodyUnreadableMock(body).agentId();
-        vm.expectRevert(LegalBodyUnreadableMock.Unreadable.selector);
-        LegalBodyUnreadableMock(body).registrar();
+        vm.expectRevert(LegalBodySwitchedUnreadableMock.Unreadable.selector);
+        LegalBodySwitchedUnreadableMock(body).agentId();
+        vm.expectRevert(LegalBodySwitchedUnreadableMock.Unreadable.selector);
+        LegalBodySwitchedUnreadableMock(body).registrar();
         // The body still reports Active: "not linked" comes from the guarded read of its agent.
-        assertEq(uint8(LegalBodyUnreadableMock(body).status()), uint8(ILegalBody.Status.Active));
+        assertEq(uint8(LegalBodySwitchedUnreadableMock(body).status()), uint8(ILegalBody.Status.Active));
 
         assertEq(_linked(), address(0));
     }

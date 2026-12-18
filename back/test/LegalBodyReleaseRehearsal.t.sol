@@ -6,6 +6,7 @@ import {DeployMinimalLocal} from "./DeployMinimal.t.sol";
 import {MockIdentityRegistry} from "./mocks/MockIdentityRegistry.sol";
 import {
     LegalBodyFaultyMock,
+    LegalBodySwitchedFaultyMock,
     LegalBodyNoMigrateMock,
     LegalBodyNumberedMock,
     LegalBodyUncountedMigrateMock,
@@ -378,6 +379,14 @@ contract LegalBodyReleaseRehearsalLocalCandidateTwoTest is LegalBodyReleaseRehea
         factory.executeLegalBodyUpgrade(body);
     }
 
+    /// A migration that overwrites the guardian is refused at execution.
+    function test_rehearsal_failsWhenTheMigrationOverwritesTheGuardian() public {
+        candidate = address(new LegalBodyFaultyMock());
+        address body = _bodyWaitingForCandidate();
+        vm.expectRevert(abi.encodeWithSelector(LegalBodyFactory.VersionBrokeBody.selector, 2));
+        factory.executeLegalBodyUpgrade(body);
+    }
+
     /// A migration that does not count itself leaves the counter at 1 and is refused.
     function test_rehearsal_failsOnUncountedMigration() public {
         candidate = address(new LegalBodyUncountedMigrateMock());
@@ -402,18 +411,22 @@ contract LegalBodyReleaseRehearsalLocalCandidateTwoTest is LegalBodyReleaseRehea
         this.publishCandidateOnce();
     }
 
-    /// A migration that rewrites the guardian and the delay applies, and the checks after the
-    /// move catch it. The assertion message carries both addresses, so the revert is matched
-    /// without its text, and the cause is shown by reading the guardian afterwards.
-    function test_rehearsal_failsWhenTheMigrationChangesTheGuardian() public {
-        candidate = address(new LegalBodyFaultyMock());
+    /// A candidate that rewrites the guardian and the delay after its move applies, and the
+    /// rehearsal's checks after the move catch it. (A migration that rewrites the guardian is
+    /// refused by the factory itself, with `VersionBrokeBody`; this candidate's one-time step is
+    /// clean, and its fault is switched on after the move.) The assertion message carries both
+    /// addresses, so the revert is matched without its text, and the cause is shown by reading
+    /// the guardian afterwards.
+    function test_rehearsal_failsWhenTheGuardianChangesAfterTheMove() public {
+        candidate = address(new LegalBodySwitchedFaultyMock(address(0xBAD)));
         address body = _bodyWaitingForCandidate();
         uint256 agentId = LegalBody(body).agentId();
         factory.executeLegalBodyUpgrade(body);
+        LegalBodySwitchedFaultyMock(payable(body)).switchOnFault();
 
         vm.expectRevert();
         this.assertOnCandidate(body, agentId);
-        assertEq(LegalBody(body).guardian(), address(0xBAD), "the migration rewrote the guardian");
+        assertEq(LegalBody(body).guardian(), address(0xBAD), "the candidate rewrote the guardian");
     }
 }
 
