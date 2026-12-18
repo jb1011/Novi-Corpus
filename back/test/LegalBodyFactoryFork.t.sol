@@ -11,6 +11,7 @@ import {LegalManager} from "../src/LegalManager.sol";
 import {LegalManagerFactory} from "../src/LegalManagerFactory.sol";
 import {IIdentityRegistry} from "../src/interfaces/IIdentityRegistry.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 /// @notice Rehearses the legal-body factory against live Arc testnet state: the live identity
 ///         registry, bodies created on a LegalBody implementation deployed on the fork, and
@@ -20,6 +21,10 @@ contract LegalBodyFactoryForkTest is ControllerRelayHarness {
     address internal constant LIVE_REGISTRY = 0x8004A818BFB912233c491871b3d84c89A494BD9e;
     address internal constant LIVE_CONTROLLER = 0x9526E228E94A125843B2d010c1155780CBBAFb5c;
     address internal constant LIVE_FULL_FACTORY = 0x83D529E813Fe825b84250034A7A63f460A2ECA77;
+    /// @dev Arc testnet USDC, the ERC-20 face of the chain's native balance, as
+    ///      back/addresses.arc-testnet.json lists it ("reused.usdc"). The backend's default
+    ///      USDC_ADDRESS, in back/backend/src/config/env.ts, names the same address.
+    address internal constant LIVE_USDC = 0x3600000000000000000000000000000000000000;
 
     IIdentityRegistry internal registry = IIdentityRegistry(LIVE_REGISTRY);
     LegalBodyFactory internal factory;
@@ -222,6 +227,49 @@ contract LegalBodyFactoryForkTest is ControllerRelayHarness {
             _relay(executor, body, abi.encodeCall(LegalManager.scheduleOperatingAgreementUpdate, (keccak256("x"))));
         assertFalse(ok);
         assertEq(ret, abi.encodeWithSelector(LegalBody.NotRegistrar.selector));
+    }
+
+    /// USDC sent to a body through the token's `transfer` reaches it, and its guardian gets all
+    /// of it back. The test does not assume which sweep returns it: it reads the body's native
+    /// balance and its token balance after the transfer, sweeps through the one that holds
+    /// value, logs which one that was, and requires the body to end with nothing on either and
+    /// the payout to have received the amount sent.
+    function test_fork_usdcSentThroughItsTokenInterfaceCanBeSwept() public onlyFork {
+        address body = _createViaLiveController();
+        IERC20 usdc = IERC20(LIVE_USDC);
+        address sender = makeAddr("usdcSender");
+        address payout = makeAddr("usdcPayout");
+        uint256 amount = 1e6; // 1 USDC in the token's 6 decimals
+
+        // Native USDC, in 18 decimals. Where the token keeps balances of its own instead, the
+        // sender is given tokens directly.
+        vm.deal(sender, 10 ether);
+        if (usdc.balanceOf(sender) < amount) deal(LIVE_USDC, sender, amount);
+        vm.prank(sender);
+        assertTrue(usdc.transfer(body, amount), "the token transfer");
+
+        uint256 nativeBalance = body.balance;
+        uint256 tokenBalance = usdc.balanceOf(body);
+        emit log_named_uint("body's native balance after the transfer", nativeBalance);
+        emit log_named_uint("body's token balance after the transfer", tokenBalance);
+        assertGt(nativeBalance + tokenBalance, 0, "the transfer reached the body");
+
+        uint256 payoutBefore = usdc.balanceOf(payout);
+        if (nativeBalance != 0) {
+            vm.prank(guardian);
+            LegalBody(body).sweepNative(payout);
+            emit log("sweepNative returned it");
+        } else {
+            address[] memory tokens = new address[](1);
+            tokens[0] = LIVE_USDC;
+            vm.prank(guardian);
+            LegalBody(body).sweep(tokens, payout);
+            emit log("sweep returned it");
+        }
+
+        assertEq(body.balance, 0, "no native balance left in the body");
+        assertEq(usdc.balanceOf(body), 0, "no token balance left in the body");
+        assertEq(usdc.balanceOf(payout) - payoutBefore, amount, "the payout received what was sent");
     }
 }
 
