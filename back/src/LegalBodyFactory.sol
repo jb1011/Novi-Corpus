@@ -74,7 +74,8 @@ import {IIdentityRegistry} from "./interfaces/IIdentityRegistry.sol";
 ///         itself, which waits `GUARDIAN_RECOVERY_DELAY` whatever the body's delay and which the
 ///         guardian can cancel until it completes. It cannot start one while another change is
 ///         pending and has not lapsed, and a change the guardian schedules replaces a pending
-///         recovery. It is never a second approval: nothing the guardian does waits for it. It
+///         recovery. Naming, replacing or removing the wallet cancels a pending recovery in the
+///         same step. It is never a second approval: nothing the guardian does waits for it. It
 ///         does nothing against a stolen guardian key, whose holder can remove it at once.
 ///         In a body's first `DISAVOWAL_WINDOW` the owner can take it back, for good and with a
 ///         public reason: this factory then no longer names it, in `isLegalBody` or in
@@ -302,9 +303,11 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     /// @notice body => the change of guardian waiting to complete, a recovery included. A change
     ///         the guardian schedules replaces it and restarts the wait; a recovery cannot be
     ///         scheduled while it is pending and has not lapsed. A cancel or a completion clears
-    ///         it.
+    ///         it, and so does every `setRecoveryWallet` when it is a recovery.
     /// @dev    A change whose window has passed stays here with no event until a new schedule
-    ///         or a cancel. To know whether it can still complete, a reader also checks
+    ///         or a cancel. A recovery whose window has passed is also cleared by any
+    ///         `setRecoveryWallet`, which emits `GuardianChangeCancelled` for it. To know whether
+    ///         the change here can still complete, a reader also checks
     ///         `executableAt + EXECUTION_WINDOW`, and that the body's fingerprint still equals
     ///         the one recorded here.
     mapping(address => PendingGuardian) public pendingGuardianChange;
@@ -312,11 +315,8 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     /// @notice body => the wallet its guardian named to take it over if the guardian's key is
     ///         lost, or address(0), which is the default. The guardian names, replaces or removes
     ///         it at once with `setRecoveryWallet`; a completed change of guardian clears it.
-    ///         Removing or replacing it does not cancel a recovery it already started, which can
-    ///         still complete: the guardian cancels that with `cancelGuardianChange`. A guardian
-    ///         answering by signature removes the wallet first, then cancels: while its recovery
-    ///         is pending, and once it is removed, the wallet cannot start anything that would use
-    ///         up the `guardianNonce` the cancel carries.
+    ///         Naming, replacing or removing it, or naming the same wallet again, also cancels a
+    ///         pending recovery, in the same call, so one answer of the guardian ends both.
     mapping(address => address) public recoveryWallet;
 
     /// @notice body => the nonce the next re-link must carry. Every re-link uses it up, and so does
@@ -966,8 +966,11 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     ///         the guardian's approval: a signature anyone may send, or the guardian's own call
     ///         with an empty signature.
     /// @dev    A wallet named here meets the same refusals as a new guardian. The approval uses up
-    ///         the body's `guardianNonce`. A change of guardian already pending, a recovery
-    ///         included, is left as it is. Allowed in any status of the body.
+    ///         the body's `guardianNonce`, once. Every call that succeeds, whatever wallet it
+    ///         names, the same one included, also cancels a pending recovery: it clears the
+    ///         pending change and emits `GuardianChangeCancelled` with the wallet that started it,
+    ///         after `RecoveryWalletSet`. This gives no new power: the guardian can already cancel.
+    ///         A change the guardian scheduled is left as it is. Allowed in any status of the body.
     function setRecoveryWallet(address legalBody, address wallet, uint256 deadline, bytes calldata guardianSignature)
         external
     {
@@ -982,6 +985,14 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         address previousWallet = recoveryWallet[legalBody];
         recoveryWallet[legalBody] = wallet;
         emit RecoveryWalletSet(legalBody, previousWallet, wallet);
+        PendingGuardian storage pending = pendingGuardianChange[legalBody];
+        if (pending.byRecovery) {
+            // A recovery is a change to the recovery wallet itself, so this is the wallet that
+            // started it.
+            address started = pending.newGuardian;
+            delete pendingGuardianChange[legalBody];
+            emit GuardianChangeCancelled(legalBody, started);
+        }
     }
 
     /// @notice Schedule a change of a body's guardian to its recovery wallet, with that wallet's
@@ -992,9 +1003,10 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     ///         words and the fingerprint the body anchors now, as a change of guardian does, so
     ///         the chain shows that the wallet taking over accepted the operating agreement in
     ///         force. The recovery waits `GUARDIAN_RECOVERY_DELAY` whatever the recorded delay.
-    ///         The guardian cancels it with `cancelGuardianChange`, and anyone completes it with
-    ///         `executeGuardianChange`, under every rule of a change of guardian. The approval
-    ///         uses up the body's `guardianNonce`. Allowed in any status of the body.
+    ///         The guardian cancels it with `cancelGuardianChange` or with any
+    ///         `setRecoveryWallet`, and anyone completes it with `executeGuardianChange`, under
+    ///         every rule of a change of guardian. The approval uses up the body's
+    ///         `guardianNonce`. Allowed in any status of the body.
     function scheduleGuardianRecovery(
         address legalBody,
         string calldata statement,
