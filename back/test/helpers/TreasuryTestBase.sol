@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+import {Vm} from "forge-std/Vm.sol";
+import {LegalBody} from "../../src/LegalBody.sol";
+import {LegalBodyFactory} from "../../src/LegalBodyFactory.sol";
+import {TreasuryRecord} from "../../src/TreasuryRecord.sol";
+import {LegalBodyFactoryTestBase} from "../LegalBodyFactory.t.sol";
+import {MockERC1271Wallet} from "../mocks/MockERC1271Wallet.sol";
+import {MockForwarder} from "../mocks/MockForwarder.sol";
+
+/// @dev The shared fixture of the treasury record's suites: the legal body factory's fixture, and
+///      the record deployed on that real factory. It makes bodies whose guardian is a plain key, a
+///      contract account with no signing feature, or an ERC-1271 wallet; signs the guardian's
+///      messages to the record; sends the usual writes; and completes a change of guardian in the
+///      factory.
+abstract contract TreasuryTestBase is LegalBodyFactoryTestBase {
+    TreasuryRecord internal record;
+
+    /// @dev The key behind the ERC-1271 guardian that `_bodyOf1271Guardian` makes.
+    uint256 internal walletSignerPk = 0x1271;
+
+    /// @dev The words of every change of guardian these suites complete.
+    string internal constant GUARDIAN_CHANGE_STATEMENT =
+        "The guardian of this legal body changes to the new wallet, which takes it under the Charter now in force.";
+
+    /// @dev How many bodies the helpers below have made. Each body gets a link deadline of its
+    ///      own, so two bodies made in one second never share a link digest, and so an address.
+    uint256 internal bodiesMade;
+
+    function setUp() public virtual override {
+        super.setUp();
+        record = new TreasuryRecord(address(factory));
+    }
+
+    // ------------------------------------------------------------------
+    // Time
+    // ------------------------------------------------------------------
+
+    /// @dev The time now, read through the cheatcode: under the IR pipeline the optimizer may
+    ///      reuse a `block.timestamp` read from before a `vm.warp`.
+    function _now() internal view returns (uint256) {
+        return vm.getBlockTimestamp();
+    }
+
+    function _deadline() internal view returns (uint256) {
+        return _now() + 1 hours;
+    }
+
+    // ------------------------------------------------------------------
+    // Bodies
+    // ------------------------------------------------------------------
+
+    /// @dev The next link deadline of a body these helpers make.
+    function _nextLinkDeadline() internal returns (uint256) {
+        return _now() + 1 hours + bodiesMade++;
+    }
+
+    /// @dev A new body of the fixture's identity whose guardian is `vm.addr(pk)`, which adopts it.
+    function _bodyOf(uint256 pk) internal returns (address body) {
+        LegalBodyFactory.Link memory link = _linkOf(agentId, vm.addr(pk), DELAY, OA, _nextLinkDeadline());
+        body = _createFrom(link, _signLinkOf(ownerPk, link), pk);
+    }
+
+    /// @dev A new body whose guardian is a `MockForwarder`: a contract account with no ERC-1271,
+    ///      which approves only by calling. The test contract owns the forwarder, so it calls
+    ///      through it. Clears every mocked call (see `_createForCallOnlyGuardian`).
+    function _bodyOfContractGuardian() internal returns (address body, MockForwarder wallet) {
+        wallet = new MockForwarder();
+        body = _createForCallOnlyGuardian(address(wallet), _nextLinkDeadline());
+    }
+
+    /// @dev A new body whose guardian is a `MockERC1271Wallet` that answers for
+    ///      `walletSignerPk`'s signatures.
+    function _bodyOf1271Guardian() internal returns (address body, MockERC1271Wallet wallet) {
+        wallet = new MockERC1271Wallet(vm.addr(walletSignerPk));
+        LegalBodyFactory.Link memory link = _linkOf(agentId, address(wallet), DELAY, OA, _nextLinkDeadline());
+        body = _createFrom(link, _signLinkOf(ownerPk, link), walletSignerPk);
+    }
+
+    /// @dev The guardian the factory records for `body` now.
+    function _guardianInFactory(address body) internal view returns (address g) {
+        (g,,) = factory.bodyRecord(body);
+    }
+
+    // ------------------------------------------------------------------
+    // The guardian's messages to the record
+    // ------------------------------------------------------------------
+
+    /// @dev `pk`'s signature naming `treasury` for `body`, over the body's record nonce now.
+    function _signNaming(uint256 pk, address body, address treasury, uint256 deadline)
+        internal
+        view
+        returns (bytes memory)
+    {
+        return _sign(pk, record.treasuryNamingDigest(body, treasury, record.recordNonce(body), deadline));
+    }
+
+    /// @dev `pk`'s signature naming `key` as `body`'s agent key, over the body's record nonce now.
+    function _signAgentKey(uint256 pk, address body, address key, uint256 deadline)
+        internal
+        view
+        returns (bytes memory)
+    {
+        return _sign(pk, record.agentKeyDigest(body, key, record.recordNonce(body), deadline));
+    }
+
+    /// @dev `pk` signs the naming of `treasury` for `body`; a stranger sends it.
+    function _nameBy(uint256 pk, address body, address treasury) internal {
+        uint256 d = _deadline();
+        bytes memory sig = _signNaming(pk, body, treasury, d);
+        vm.prank(stranger);
+        record.setTreasury(body, treasury, d, sig);
+    }
+
+    /// @dev `pk` signs `key` as `body`'s agent key; a stranger sends it.
+    function _setKeyBy(uint256 pk, address body, address key) internal {
+        uint256 d = _deadline();
+        bytes memory sig = _signAgentKey(pk, body, key, d);
+        vm.prank(stranger);
+        record.setAgentKey(body, key, d, sig);
+    }
+
+    /// @dev `treasury` accepts `body` by its own call.
+    function _accept(address treasury, address body) internal {
+        vm.prank(treasury);
+        record.acceptLegalBody(body);
+    }
+
+    // ------------------------------------------------------------------
+    // The record's thread and logs
+    // ------------------------------------------------------------------
+
+    /// @dev The topic an indexed `account` takes in a log.
+    function _topic(address account) internal pure returns (bytes32) {
+        return bytes32(uint256(uint160(account)));
+    }
+
+    /// @dev `body`'s thread in the record: its count of guardian writes and the block of the last.
+    function _thread(address body) internal view returns (uint64 count, uint64 lastBlock) {
+        return record.thread(body);
+    }
+
+    /// @dev `log` is `Recorded(body, number, previousBlock)` from the record.
+    function _assertRecorded(Vm.Log memory log, address body, uint64 number, uint64 previousBlock) internal view {
+        assertEq(log.emitter, address(record), "Recorded: emitter");
+        assertEq(log.topics.length, 3, "Recorded: topics");
+        assertEq(log.topics[0], TreasuryRecord.Recorded.selector, "Recorded: selector");
+        assertEq(log.topics[1], _topic(body), "Recorded: legal body");
+        assertEq(log.topics[2], bytes32(uint256(number)), "Recorded: number");
+        assertEq(log.data, abi.encode(previousBlock), "Recorded: previous block");
+    }
+
+    /// @dev `log` is an event of the record with three indexed addresses and no data.
+    function _assertThreeAddresses(Vm.Log memory log, bytes32 selector, address a, address b, address c)
+        internal
+        view
+    {
+        assertEq(log.emitter, address(record), "event: emitter");
+        assertEq(log.topics.length, 4, "event: topics");
+        assertEq(log.topics[0], selector, "event: selector");
+        assertEq(log.topics[1], _topic(a), "event: first address");
+        assertEq(log.topics[2], _topic(b), "event: second address");
+        assertEq(log.topics[3], _topic(c), "event: third address");
+        assertEq(log.data.length, 0, "event: no data");
+    }
+
+    /// @dev `log` is an event of the record with two indexed addresses and no data.
+    function _assertTwoAddresses(Vm.Log memory log, bytes32 selector, address a, address b) internal view {
+        assertEq(log.emitter, address(record), "event: emitter");
+        assertEq(log.topics.length, 3, "event: topics");
+        assertEq(log.topics[0], selector, "event: selector");
+        assertEq(log.topics[1], _topic(a), "event: first address");
+        assertEq(log.topics[2], _topic(b), "event: second address");
+        assertEq(log.data.length, 0, "event: no data");
+    }
+
+    /// @dev The logs of one guardian write: exactly `Recorded(body, number, previousBlock)`, then
+    ///      the write's own event `selector(body, previous, next)`.
+    function _assertWriteLogs(
+        Vm.Log[] memory logs,
+        bytes32 selector,
+        address body,
+        address previous,
+        address next,
+        uint64 number,
+        uint64 previousBlock
+    ) internal view {
+        assertEq(logs.length, 2, "one record and one event");
+        _assertRecorded(logs[0], body, number, previousBlock);
+        _assertThreeAddresses(logs[1], selector, body, previous, next);
+    }
+
+    // ------------------------------------------------------------------
+    // A change of guardian in the factory
+    // ------------------------------------------------------------------
+
+    /// @dev `currentPk`'s key and `nextPk`'s key each sign the change of `body`'s guardian to
+    ///      `vm.addr(nextPk)`; a stranger sends both. Returns when the change can complete.
+    function _scheduleGuardianChange(address body, uint256 currentPk, uint256 nextPk)
+        internal
+        returns (uint256 executableAt)
+    {
+        address next = vm.addr(nextPk);
+        uint256 d = _deadline();
+        bytes32 digest = factory.guardianChangeDigest(
+            GUARDIAN_CHANGE_STATEMENT,
+            body,
+            vm.addr(currentPk),
+            next,
+            LegalBody(body).operatingAgreementHash(),
+            factory.guardianNonce(body),
+            d
+        );
+        bytes memory currentSig = _sign(currentPk, digest);
+        bytes memory nextSig = _sign(nextPk, digest);
+        vm.prank(stranger);
+        factory.scheduleGuardianChange(body, next, GUARDIAN_CHANGE_STATEMENT, d, currentSig, nextSig);
+        (, uint64 at,,) = factory.pendingGuardianChange(body);
+        executableAt = at;
+    }
+
+    /// @dev Waits until the change pending on `body` can complete, and a stranger completes it.
+    function _completeGuardianChange(address body) internal {
+        (, uint64 at,,) = factory.pendingGuardianChange(body);
+        vm.warp(at);
+        vm.prank(stranger);
+        factory.executeGuardianChange(body);
+    }
+}
