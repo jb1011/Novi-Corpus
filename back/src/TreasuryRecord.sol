@@ -2,6 +2,7 @@
 pragma solidity ^0.8.24;
 
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
+import {ILegalBody} from "./interfaces/ILegalBody.sol";
 import {ILegalBodyFactoryReads} from "./interfaces/ILegalBodyFactoryReads.sol";
 import {ITreasuryRecord} from "./interfaces/ITreasuryRecord.sol";
 import {SignatureRule} from "./libraries/SignatureRule.sol";
@@ -71,6 +72,21 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
     bytes32 public constant NOT_STARTED = "not started";
     /// The grant's text that has started is past its last second.
     bytes32 public constant ENDED = "ended";
+
+    // Why `check` refuses a payment once the grant is in force, in the order the reasons are
+    // checked.
+
+    /// The legal body's own `status()` is not Active, or does not read as one word.
+    bytes32 public constant BODY_NOT_ACTIVE = "body not active";
+    /// The Safe the caller pays from is not the legal body's treasury, or the caller names no Safe.
+    bytes32 public constant TREASURY_NOT_NAMED = "treasury not named";
+    /// The guardian the factory records for the legal body is its treasury.
+    bytes32 public constant GUARDIAN_IS_TREASURY = "guardian is treasury";
+    /// The legal body's agent key is the guardian the factory records for it.
+    bytes32 public constant AGENT_IS_GUARDIAN = "agent is guardian";
+
+    /// The getter of a Zodiac module, the rule layer of a Safe, that names the Safe it acts for.
+    bytes4 private constant AVATAR_SELECTOR = bytes4(keccak256("avatar()"));
 
     bytes32 private constant TREASURY_NAMING_TYPEHASH =
         keccak256("TreasuryNaming(address legalBody,address treasury,uint256 nonce,uint256 deadline)");
@@ -525,6 +541,77 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
     }
 
     // ------------------------------------------------------------------
+    // The answer to a Safe's rule layer, before each payment
+    // ------------------------------------------------------------------
+
+    /// @notice Whether the agent may pay from the Safe under the grant `extra` now: yes, or no with
+    ///         the reason. This is the custom condition Zodiac Roles v2.1.1 calls on each line of
+    ///         the agent's role on a company's Safe. The caller is the rule layer, the Safe is the
+    ///         rule layer's `avatar()`, and `extra` is the grant's id.
+    /// @dev    It does not revert in place of answering, whatever the caller's `avatar()` and the
+    ///         legal body's `status()` answer or do, and it can only say no: it adds one
+    ///         condition to rules the Safe already enforces, so a mistake here could refuse a
+    ///         payment that should pass, never let through one the Safe's own limits refuse. The
+    ///         six arguments before `extra` describe the payment (its target, value, data,
+    ///         operation, and where in the data the condition applies): the Safe's own rules judge
+    ///         them, and this answer does not read them. Each read of another contract answers no
+    ///         when it fails. It reads neither the factory's word on whether it created the legal
+    ///         body nor the agent's identity link, so a legal body the factory's owner took back,
+    ///         or whose identity moved, still pays from its own treasury. A caller that is not a
+    ///         rule layer, a plain key or a contract with no `avatar()`, gets `TREASURY_NOT_NAMED`.
+    ///         Each `avatar()` or `status()` read is passed all the gas there is, with no fixed
+    ///         limit, and at most 32 bytes of its answer are copied (see `_readWord`). Like any
+    ///         call, `check` fails when it is given too little gas to run its own steps.
+    function check(
+        address, /* to */
+        uint256, /* value */
+        bytes calldata, /* data */
+        uint8, /* operation */
+        uint256, /* location */
+        uint256, /* size */
+        bytes12 extra
+    ) external view returns (bool success, bytes32 reason) {
+        // 1. The grant under `extra` is in force: a legal body holds it, it is not removed, and a
+        //    text of it has started and is not past its last second.
+        Grant storage grant = _grants[extra];
+        (bool inForce, bytes32 notInForce,) = _inForce(grant);
+        if (!inForce) return (false, notInForce);
+        address legalBody = grant.legalBody;
+
+        // 2. The legal body is Active, by its own `status()` read as one raw word: a read that
+        //    fails, and a status a later version of its code may add, are not Active.
+        (bool ok, uint256 word) = _readWord(legalBody, ILegalBody.status.selector);
+        if (!ok || word != uint256(ILegalBody.Status.Active)) return (false, BODY_NOT_ACTIVE);
+
+        // 3. The Safe the caller pays from, its `avatar()`, is the treasury both sides agreed on:
+        //    named by the guardian and accepted by the Safe itself. A read that fails, or a word
+        //    with any bit above the low 160 set, names no Safe; a caller that names no Safe pays
+        //    from no treasury, so the record is not read for it.
+        (ok, word) = _readWord(msg.sender, AVATAR_SELECTOR);
+        // Safe: the cast runs only when no bit above the low 160 is set.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        address safe = ok && (word >> 160) == 0 ? address(uint160(word)) : address(0);
+        if (safe == address(0) || treasuryOf(legalBody) != safe) return (false, TREASURY_NOT_NAMED);
+
+        // 4. The guardian the factory records now is not that Safe, so the wallet that approves
+        //    the Safe's rules never holds its money too. `setTreasury` refuses the guardian of its
+        //    moment; this holds the rule after a change of guardian completed in the factory. The
+        //    read never reverts here: the factory records a guardian for every legal body it
+        //    created, and only such a body has a grant.
+        address guardian = _guardianOf(legalBody);
+        if (guardian == safe) return (false, GUARDIAN_IS_TREASURY);
+
+        // 5. The agent's key, when the guardian named one, is not the guardian of now, so an agent
+        //    never holds its own guardian's powers. `setAgentKey` refuses the guardian of its
+        //    moment; this holds the rule after a change of guardian.
+        address key = agentKeyOf[legalBody];
+        if (key != address(0) && key == guardian) return (false, AGENT_IS_GUARDIAN);
+
+        // 6. Every rule holds.
+        return (true, bytes32(0));
+    }
+
+    // ------------------------------------------------------------------
     // Internals
     // ------------------------------------------------------------------
 
@@ -585,6 +672,31 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
     function _guardianOf(address legalBody) private view returns (address guardian) {
         (guardian,,) = factory.bodyRecord(legalBody);
         if (guardian == address(0)) revert NoGuardian(legalBody);
+    }
+
+    /// @dev Calls the getter `selector` of `target`, which takes no arguments, and returns its
+    ///      answer as one raw word. `ok` is true only when the call succeeded and returned exactly
+    ///      32 bytes. Anything else, a revert, an account with no code, a shorter or a longer
+    ///      answer, gives `ok` false instead of reverting here; the caller decides what a failed
+    ///      read means. The call is passed all the gas there is: the chain keeps 1/64 of it back,
+    ///      so when the target burns all it was given, the call fails and what is left pays for
+    ///      the no that follows.
+    ///      The call is made in assembly, the one such block in this contract, for one reason.
+    ///      Solidity's own low-level call copies the whole answer into memory before its length
+    ///      can be read, so a target could answer with a megabyte and leave this contract out of
+    ///      gas. Here the call writes at most the first 32 bytes of the answer, into the scratch
+    ///      word at memory 0, and `returndatasize()` gives the answer's true length without
+    ///      copying it: a longer answer costs this contract nothing more than a short one.
+    ///      The block is memory-safe: it writes only that scratch word, which Solidity keeps for
+    ///      such use, and reads it back at once. A call that fails can leave its revert data in
+    ///      that word, so the word is read only when the call succeeded with exactly 32 bytes.
+    function _readWord(address target, bytes4 selector) private view returns (bool ok, uint256 word) {
+        bytes memory callData = abi.encodeWithSelector(selector);
+        assembly ("memory-safe") {
+            let success := staticcall(gas(), target, add(callData, 0x20), mload(callData), 0x00, 0x20)
+            ok := and(success, eq(returndatasize(), 0x20))
+            if ok { word := mload(0x00) }
+        }
     }
 
     /// @dev The factory's rule: refuses a deadline that has passed or that is more than
