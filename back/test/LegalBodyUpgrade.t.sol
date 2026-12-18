@@ -5,6 +5,7 @@ import {LegalBody} from "../src/LegalBody.sol";
 import {LegalBodyFactory} from "../src/LegalBodyFactory.sol";
 import {LegalManager} from "../src/LegalManager.sol";
 import {ILegalBody} from "../src/interfaces/ILegalBody.sol";
+import {ILegalBodyVersion} from "../src/interfaces/ILegalBodyVersion.sol";
 import {LegalBodyUpgradeTestBase} from "./helpers/LegalBodyUpgradeBase.sol";
 import {
     LegalBodyV2Mock,
@@ -61,14 +62,14 @@ contract WrongSlotLogic {
 
 /// @dev A faulty version 2 that names a guardian whose key the test holds, so the test can show
 ///      that guardian's real signature is still refused.
-contract LegalBodyKnownWrongGuardianMock is LegalBody {
+contract LegalBodyKnownWrongGuardianMock is LegalBody, ILegalBodyVersion {
     address public immutable NEW_GUARDIAN;
 
     constructor(address newGuardian_) {
         NEW_GUARDIAN = newGuardian_;
     }
 
-    function migrate(uint256) external onlyRegistrar reinitializer(2) {
+    function migrate(uint256) external override onlyRegistrar reinitializer(2) {
         guardian = NEW_GUARDIAN;
         amendmentDelay = 1 hours;
     }

@@ -3,6 +3,7 @@ pragma solidity ^0.8.24;
 
 import {LegalBody} from "../src/LegalBody.sol";
 import {LegalBodyFactory} from "../src/LegalBodyFactory.sol";
+import {ILegalBodyVersion} from "../src/interfaces/ILegalBodyVersion.sol";
 import {LegalBodyUpgradeTestBase} from "./helpers/LegalBodyUpgradeBase.sol";
 import {LegalBodyFaultyMock} from "./mocks/LegalBodyVersions.sol";
 import {MockERC1271Wallet} from "./mocks/MockERC1271Wallet.sol";
@@ -11,14 +12,14 @@ import {IERC1271} from "@openzeppelin/contracts/interfaces/IERC1271.sol";
 
 /// @dev A version 2 whose one-time step makes the body name, as its guardian, an address whose
 ///      key the test holds, so the test can show that key's real signatures are refused.
-contract LegalBodyKeyedWrongGuardianMock is LegalBody {
+contract LegalBodyKeyedWrongGuardianMock is LegalBody, ILegalBodyVersion {
     address public immutable NEW_GUARDIAN;
 
     constructor(address newGuardian_) {
         NEW_GUARDIAN = newGuardian_;
     }
 
-    function migrate(uint256) external onlyRegistrar reinitializer(2) {
+    function migrate(uint256) external override onlyRegistrar reinitializer(2) {
         guardian = NEW_GUARDIAN;
     }
 }

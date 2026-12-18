@@ -6,26 +6,28 @@ import {UUPSUpgradeable} from "@openzeppelin/contracts/proxy/utils/UUPSUpgradeab
 import {LegalBody} from "../../src/LegalBody.sol";
 import {LegalBodyFactory} from "../../src/LegalBodyFactory.sol";
 import {ILegalBody} from "../../src/interfaces/ILegalBody.sol";
+import {ILegalBodyVersion} from "../../src/interfaces/ILegalBodyVersion.sol";
 
 // Stand-ins for later versions of the legal body's code, for the upgrade tests. Each but
 // LegalBodyDeafGuardianMock and LegalBodyUnreadableMock inherits LegalBody, so none can replace
 // the upgrade lock, and each appends state after LegalBody's. Those two stand alone, because a
 // version that must misbehave where LegalBody's functions are sealed cannot inherit it.
-// Each but LegalBodyNoMigrateMock implements `migrate` with ILegalBodyVersion's signature,
-// without listing that interface as a base: it extends ILegalBody, which LegalBody already
-// implements with a sealed `upgradeToAndCall`, and a contract cannot inherit that function along
-// two paths it is not allowed to override.
+// Each but LegalBodyNoMigrateMock names ILegalBodyVersion as a base and marks `migrate` as
+// `override`, so the compiler checks its one-time step against the interface's signature.
+// LegalBodyV3Mock has it among its bases through LegalBodyV2Mock. LegalBodyNoMigrateMock has no `migrate`:
+// having none is its point. The two that stand alone name only ILegalBodyVersion: they implement
+// just the part of ILegalBody the tests need.
 //
 // A version's `reinitializer(N)` number must be the number it is published under. A test that
 // publishes these in another order than their numbers gets a migration that reverts.
 
 /// @dev Version 2: one appended variable and a one-time step. `+=` and the counter make a step
 ///      that ran twice visible.
-contract LegalBodyV2Mock is LegalBody {
+contract LegalBodyV2Mock is LegalBody, ILegalBodyVersion {
     uint256 public added;
     uint256 public migrations;
 
-    function migrate(uint256 fromVersion) external virtual onlyRegistrar reinitializer(2) {
+    function migrate(uint256 fromVersion) external virtual override onlyRegistrar reinitializer(2) {
         _stepTwo(fromVersion);
         migrations += 1;
     }
@@ -55,11 +57,11 @@ contract LegalBodyV3Mock is LegalBodyV2Mock {
 }
 
 /// @dev A faulty version 2: its migration overwrites the guardian and the delay in the body.
-contract LegalBodyFaultyMock is LegalBody {
+contract LegalBodyFaultyMock is LegalBody, ILegalBodyVersion {
     address public constant WRONG_GUARDIAN = address(0xBAD);
     uint256 public constant WRONG_DELAY = 1 hours;
 
-    function migrate(uint256) external onlyRegistrar reinitializer(2) {
+    function migrate(uint256) external override onlyRegistrar reinitializer(2) {
         guardian = WRONG_GUARDIAN;
         amendmentDelay = WRONG_DELAY;
     }
@@ -73,30 +75,30 @@ contract LegalBodyNoMigrateMock is LegalBody {
 }
 
 /// @dev A version 2 whose migration always reverts.
-contract LegalBodyRevertingMigrateMock is LegalBody {
+contract LegalBodyRevertingMigrateMock is LegalBody, ILegalBodyVersion {
     error MigrationFailed();
 
-    function migrate(uint256) external view onlyRegistrar {
+    function migrate(uint256) external view override onlyRegistrar {
         revert MigrationFailed();
     }
 }
 
 /// @dev A version whose migration does not count itself: it has no `reinitializer`.
-contract LegalBodyUncountedMigrateMock is LegalBody {
+contract LegalBodyUncountedMigrateMock is LegalBody, ILegalBodyVersion {
     uint256 public migrations;
 
-    function migrate(uint256) external onlyRegistrar {
+    function migrate(uint256) external override onlyRegistrar {
         migrations += 1;
     }
 }
 
 /// @dev A version 2 whose migration calls back into the factory that is upgrading the body, and
 ///      records whether the factory let it execute the same upgrade a second time.
-contract LegalBodyReentrantMigrateMock is LegalBody {
+contract LegalBodyReentrantMigrateMock is LegalBody, ILegalBodyVersion {
     bool public reentered;
     bytes public refusal;
 
-    function migrate(uint256) external onlyRegistrar reinitializer(2) {
+    function migrate(uint256) external override onlyRegistrar reinitializer(2) {
         (bool ok, bytes memory ret) =
             registrar.call(abi.encodeWithSignature("executeLegalBodyUpgrade(address)", address(this)));
         reentered = ok;
@@ -106,8 +108,8 @@ contract LegalBodyReentrantMigrateMock is LegalBody {
 
 /// @dev A version 2 that leaves in the status slot a value the first version's code cannot read:
 ///      the body's own `status()` reverts from then on.
-contract LegalBodyExtraStatusMock is LegalBody {
-    function migrate(uint256) external onlyRegistrar reinitializer(2) {
+contract LegalBodyExtraStatusMock is LegalBody, ILegalBodyVersion {
+    function migrate(uint256) external override onlyRegistrar reinitializer(2) {
         assembly {
             let shift := mul(status.offset, 8)
             let word := and(sload(status.slot), not(shl(shift, 0xff)))
@@ -117,14 +119,14 @@ contract LegalBodyExtraStatusMock is LegalBody {
 }
 
 /// @dev A version 2 that hands the body to another registrar, as a move to a later factory would.
-contract LegalBodyMovesRegistrarMock is LegalBody {
+contract LegalBodyMovesRegistrarMock is LegalBody, ILegalBodyVersion {
     address public immutable NEW_REGISTRAR;
 
     constructor(address newRegistrar_) {
         NEW_REGISTRAR = newRegistrar_;
     }
 
-    function migrate(uint256) external onlyRegistrar reinitializer(2) {
+    function migrate(uint256) external override onlyRegistrar reinitializer(2) {
         registrar = NEW_REGISTRAR;
     }
 }
@@ -132,14 +134,14 @@ contract LegalBodyMovesRegistrarMock is LegalBody {
 /// @dev A version 2 whose one-time step reads what its registrar records about the body and
 ///      keeps it, so a test can show the records exist before a body moves to the version its
 ///      guardian adopted.
-contract LegalBodyReadsFactoryMock is LegalBody {
+contract LegalBodyReadsFactoryMock is LegalBody, ILegalBodyVersion {
     address public seenGuardian;
     uint64 public seenDelay;
     uint32 public seenVersion;
     address public seenIdentityOwner;
     uint256 public seenFromVersion;
 
-    function migrate(uint256 fromVersion) external onlyRegistrar reinitializer(2) {
+    function migrate(uint256 fromVersion) external override onlyRegistrar reinitializer(2) {
         LegalBodyFactory factory = LegalBodyFactory(registrar);
         (seenGuardian, seenDelay, seenVersion) = factory.bodyRecord(address(this));
         seenIdentityOwner = factory.identityOwnerOf(address(this));
@@ -150,7 +152,7 @@ contract LegalBodyReadsFactoryMock is LegalBody {
 /// @dev A version whose number is chosen at deployment, for tests that publish many versions
 ///      (fuzz and invariant handlers). Deploy it with the number it will be published under.
 ///      Every instance has the same layout, so a body can move from one to a later one.
-contract LegalBodyNumberedMock is LegalBody {
+contract LegalBodyNumberedMock is LegalBody, ILegalBodyVersion {
     uint64 public immutable NUMBER;
     uint256 public migrations;
     uint256 public lastFromVersion;
@@ -159,7 +161,7 @@ contract LegalBodyNumberedMock is LegalBody {
         NUMBER = number_;
     }
 
-    function migrate(uint256 fromVersion) external onlyRegistrar reinitializer(NUMBER) {
+    function migrate(uint256 fromVersion) external override onlyRegistrar reinitializer(NUMBER) {
         migrations += 1;
         lastFromVersion = fromVersion;
     }
@@ -172,7 +174,7 @@ contract LegalBodyNumberedMock is LegalBody {
 ///      `InvalidInitialization`, and `proxiableUUID`), so it can be published and a body on
 ///      version 1 can move to it. Its own upgrade entry point is guarded by the registrar, so a
 ///      body on it can move on to a later version.
-contract LegalBodyDeafGuardianMock is Initializable, UUPSUpgradeable {
+contract LegalBodyDeafGuardianMock is Initializable, UUPSUpgradeable, ILegalBodyVersion {
     address public registrar;
     address public guardian;
     uint256 public amendmentDelay;
@@ -195,7 +197,7 @@ contract LegalBodyDeafGuardianMock is Initializable, UUPSUpgradeable {
     /// @dev Never runs: the logic contract is locked, and a body is set up by version 1.
     function initialize(address, address, uint256, uint256, bytes32) external initializer {}
 
-    function migrate(uint256) external onlyRegistrar reinitializer(2) {}
+    function migrate(uint256) external override onlyRegistrar reinitializer(2) {}
 
     /// @dev The registrar's call succeeds and the guardian stays as it was.
     function setGuardian(address) external view onlyRegistrar {}
@@ -212,7 +214,7 @@ contract LegalBodyDeafGuardianMock is Initializable, UUPSUpgradeable {
 ///      `publishVersion` makes and can be published. It stands alone, as
 ///      LegalBodyDeafGuardianMock does, keeps LegalBody's first storage slots, and its own checks
 ///      read the registrar from storage.
-contract LegalBodyUnreadableMock is Initializable, UUPSUpgradeable {
+contract LegalBodyUnreadableMock is Initializable, UUPSUpgradeable, ILegalBodyVersion {
     address private _registrar;
     address public guardian;
     uint256 public amendmentDelay;
@@ -240,7 +242,7 @@ contract LegalBodyUnreadableMock is Initializable, UUPSUpgradeable {
     /// @dev Never runs: the logic contract is locked, and a body is set up by version 1.
     function initialize(address, address, uint256, uint256, bytes32) external initializer {}
 
-    function migrate(uint256) external onlyRegistrar reinitializer(2) {}
+    function migrate(uint256) external override onlyRegistrar reinitializer(2) {}
 
     function registrar() external view returns (address) {
         if (address(this) != SELF) revert Unreadable();
