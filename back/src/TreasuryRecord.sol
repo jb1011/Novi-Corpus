@@ -13,8 +13,9 @@ import {TextStore} from "./TextStore.sol";
 ///         each legal body it holds the treasury both sides agree on, named by the guardian and
 ///         accepted by the treasury itself, the key its agent signs with, and its grants: the
 ///         guardian's written permissions for its agent, each with every text it ever had. It is
-///         the public place where a grant is in force. It has no owner, no admin, no setting and
-///         no upgrade.
+///         the public place where a grant is in force, and anyone can ask it whether an agent
+///         signed an act under a grant in force (`checkAct`). It has no owner, no admin, no
+///         setting and no upgrade.
 /// @dev    The guardian of a legal body is the one the legal body factory records for it at the
 ///         moment of each write, `factory.bodyRecord(legalBody).guardian`. It is never stored
 ///         here, never read from the body and never cached, so a change of guardian completed in
@@ -85,6 +86,18 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
     /// The legal body's agent key is the guardian the factory records for it.
     bytes32 public constant AGENT_IS_GUARDIAN = "agent is guardian";
 
+    // Why `checkAct` refuses an act once the grant is in force, in the order the reasons are
+    // checked: `NOT_LINKED`, `NO_AGENT_KEY`, `AGENT_IS_GUARDIAN` (above), `BAD_SIGNATURE`.
+
+    /// The legal body's `agentId()` read failed, or the factory's `linkedLegalBody` for that agent
+    /// failed or does not answer this legal body.
+    bytes32 public constant NOT_LINKED = "not linked";
+    /// The legal body has no agent key in this record.
+    bytes32 public constant NO_AGENT_KEY = "no agent key";
+    /// The signature is not the agent key's own over the act under this grant, and, when the key
+    /// is a contract, that contract answered and its answer is not a yes.
+    bytes32 public constant BAD_SIGNATURE = "bad signature";
+
     /// The getter of a Zodiac module, the rule layer of a Safe, that names the Safe it acts for.
     bytes4 private constant AVATAR_SELECTOR = bytes4(keccak256("avatar()"));
 
@@ -97,6 +110,7 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
     );
     bytes32 private constant GRANT_REMOVAL_TYPEHASH =
         keccak256("GrantRemoval(address legalBody,uint256 number,uint256 nonce,uint256 deadline)");
+    bytes32 private constant ACT_TYPEHASH = keccak256("Act(address legalBody,uint256 grant,bytes32 act)");
 
     /// The legal body factory whose record names each legal body's guardian. Set for life.
     // Named as the read `ITreasuryRecord.factory()` it answers, not in the immutables' case.
@@ -175,6 +189,15 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
     error GrantIdTaken(bytes12 id);
     /// The grant with id `id` is removed, and is never changed or removed again.
     error GrantIsRemoved(bytes12 id);
+    /// No legal body is under the grant id `id`.
+    error UnknownGrant(bytes12 id);
+    /// A read that `checkAct` makes failed and left so little gas that it may have run out of
+    /// gas, so `checkAct` gives no answer rather than a no.
+    error InsufficientGas();
+    /// The agent key is a contract, and the call that asks it whether the signature is its own
+    /// failed: it reverted or ran out of gas, in its own code or in code it calls. The key gave
+    /// no answer, so `checkAct` gives none either, rather than a no.
+    error AgentKeyDidNotAnswer();
 
     /// @param factory_ the legal body factory whose record names each legal body's guardian
     constructor(address factory_) EIP712("Novi Corpus Treasury Record", "1") {
@@ -612,6 +635,125 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
     }
 
     // ------------------------------------------------------------------
+    // The answer to anyone: did the agent sign this act under a grant in force?
+    // ------------------------------------------------------------------
+
+    /// @notice Whether `signature` is the agent's signature of `act` under the grant `id`, in
+    ///         force now, for a legal body the factory links to that agent: yes with the legal
+    ///         body and the number of its agent, or no with the reason. Anyone may ask, another
+    ///         contract included. `act` is the asker's own fingerprint of the act: an order, a
+    ///         quote, an invoice. The agent's key signs `actDigest(id, act)`, a typed message the
+    ///         record builds from the grant it finds under `id`, so a signature speaks for one
+    ///         legal body and one of its grants alone.
+    /// @dev    The reasons, in the order they are checked: `NO_GRANT`, `REMOVED`, `NOT_STARTED`,
+    ///         `ENDED` (as `grantInForce` answers), `NOT_LINKED`, `NO_AGENT_KEY`,
+    ///         `AGENT_IS_GUARDIAN`, `BAD_SIGNATURE`. With a no, `legalBody` is the grant's legal
+    ///         body, zero for `NO_GRANT`, and `agentId` is the agent's number as the legal body
+    ///         answered it, zero when that read was not made or failed.
+    ///         A yes says four things. The grant is in force. The factory's `linkedLegalBody`, for
+    ///         the agent the legal body names, answers this legal body, which it does only for a
+    ///         legal body that is Active and that it did not take back, among its other
+    ///         conditions; the record does not read the legal body's `status()` itself. The legal
+    ///         body has an agent key in this record, and that key is not the guardian the factory
+    ///         records now. The signature is that key's, under the factory's signature rule
+    ///         (`SignatureRule`); the caller is never taken as the key's approval. A yes does not
+    ///         say that the act is within the grant's words: the asker compares the two.
+    ///         Anything but a yes means "not proven", never "proven false". Too little gas gives
+    ///         no answer, never a no of the record's own.
+    ///         The two reads: the legal body's `agentId()` and the factory's `linkedLegalBody`
+    ///         are each passed all the gas there is, with no fixed limit. When one of them fails
+    ///         (its call fails, or its answer is not one 32-byte word) and the gas left after it
+    ///         is below the gas just before it divided by 63 (`gasleft() < gasBefore / 63`),
+    ///         `checkAct` reverts `InsufficientGas` rather than answer `NOT_LINKED`. The chain
+    ///         passes a call all but a 64th of the gas there is, so a contract that itself ran
+    ///         out of gas always leaves less than that.
+    ///         An agent key that is a contract: when the call that asks it fails, `checkAct`
+    ///         reverts `AgentKeyDidNotAnswer` rather than answer `BAD_SIGNATURE`, whatever gas is
+    ///         left. A contract account is usually a small proxy in front of shared code; when
+    ///         that code runs out of gas the proxy passes the failure up and hands back gas of
+    ///         its own, so no measure of the gas left tells it from a refusal. A key contract
+    ///         that reverts on a signature it refuses, in place of answering no, gets the same
+    ///         revert.
+    ///         What the record cannot see: the gas rule sees one call deep. The legal body is a
+    ///         proxy too; the rule holds for it because `agentId()` is a plain stored value, as
+    ///         every version that inherits `LegalBody` keeps it, so the gas its proxy hands back
+    ///         is too little to pay for an answer. And a contract that catches a failed read of
+    ///         its own and answers anyway has answered: the factory's `linkedLegalBody` does so
+    ///         and answers zero, which gives `NOT_LINKED`, and an agent key's contract that does
+    ///         so gives `BAD_SIGNATURE`.
+    ///         Like any call, `checkAct` fails when it runs out of gas, and two of its reads can
+    ///         be made costly: the factory's `linkedLegalBody` copies the legal body's answers,
+    ///         and the signature check copies the whole answer of an agent key that is a
+    ///         contract. A contract that asks passes a gas limit of its own. Short of running out
+    ///         of gas, of `InsufficientGas` and of `AgentKeyDidNotAnswer`, it answers rather than
+    ///         reverts, whatever the legal body and the agent's key answer or do.
+    function checkAct(bytes12 id, bytes32 act, bytes calldata signature)
+        external
+        view
+        returns (bool ok, bytes32 reason, address legalBody, uint256 agentId)
+    {
+        // 1. The grant under `id` is in force. Its legal body, zero when there is none, goes with
+        //    every answer from here on.
+        Grant storage grant = _grants[id];
+        legalBody = grant.legalBody;
+        (bool inForce, bytes32 notInForce,) = _inForce(grant);
+        if (!inForce) return (false, notInForce, legalBody, 0);
+
+        // 2. The agent the legal body names: its `agentId()`, read as one raw word.
+        uint256 gasBefore = gasleft();
+        (bool read, uint256 word) = _readWord(legalBody, ILegalBody.agentId.selector);
+        if (!read && gasleft() < gasBefore / 63) revert InsufficientGas();
+        if (!read) return (false, NOT_LINKED, legalBody, 0);
+        agentId = word;
+
+        // 3. The factory links the legal body to that agent: its `linkedLegalBody(agentId)` is
+        //    this legal body. The factory's answer is always one word, read by a plain call.
+        gasBefore = gasleft();
+        (bool success, bytes memory answer) =
+            address(factory).staticcall(abi.encodeCall(ILegalBodyFactoryReads.linkedLegalBody, (agentId)));
+        read = success && answer.length == 32;
+        if (!read && gasleft() < gasBefore / 63) revert InsufficientGas();
+        if (!read || abi.decode(answer, (uint256)) != uint256(uint160(legalBody))) {
+            return (false, NOT_LINKED, legalBody, agentId);
+        }
+
+        // 4. The guardian named a key for the legal body's agent.
+        address key = agentKeyOf[legalBody];
+        if (key == address(0)) return (false, NO_AGENT_KEY, legalBody, agentId);
+
+        // 5. The key is not the guardian the factory records now, so an agent never holds its own
+        //    guardian's powers. `setAgentKey` refuses the guardian of its moment; this holds the
+        //    rule after a change of guardian. The read never reverts `NoGuardian` here: the
+        //    factory records a guardian for every legal body it created and never clears it, and
+        //    only such a body has a grant.
+        if (key == _guardianOf(legalBody)) return (false, AGENT_IS_GUARDIAN, legalBody, agentId);
+
+        // 6. The signature is the key's, over the act under this grant, by the factory's rule. A
+        //    key that is a contract is asked. When that call fails, the key has not answered,
+        //    for want of gas or for a reason of its own, and the record does not say no in its
+        //    place.
+        (bool answered, bool valid) =
+            SignatureRule.tryIsValid(key, _actDigest(legalBody, grant.number, act), signature);
+        if (!answered) revert AgentKeyDidNotAnswer();
+        if (!valid) return (false, BAD_SIGNATURE, legalBody, agentId);
+
+        // 7. Every rule holds.
+        return (true, bytes32(0), legalBody, agentId);
+    }
+
+    /// @notice The EIP-712 digest the agent's key signs for `act` under the grant `id`: the typed
+    ///         message `Act(legalBody, grant, act)` with the legal body and the number of the
+    ///         grant, which the record reads from the grant itself. Reverts `UnknownGrant` when no
+    ///         legal body is under the id.
+    /// @dev    A grant that is removed, ended or not started yet still has its digest: whether the
+    ///         grant is in force is for `checkAct` to say.
+    function actDigest(bytes12 id, bytes32 act) external view returns (bytes32) {
+        Grant storage grant = _grants[id];
+        if (grant.legalBody == address(0)) revert UnknownGrant(id);
+        return _actDigest(grant.legalBody, grant.number, act);
+    }
+
+    // ------------------------------------------------------------------
     // Internals
     // ------------------------------------------------------------------
 
@@ -697,6 +839,11 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
             ok := and(success, eq(returndatasize(), 0x20))
             if ok { word := mload(0x00) }
         }
+    }
+
+    /// @dev The EIP-712 digest of `Act(legalBody, number, act)` under this record's signing name.
+    function _actDigest(address legalBody, uint256 number, bytes32 act) private view returns (bytes32) {
+        return _hashTypedDataV4(keccak256(abi.encode(ACT_TYPEHASH, legalBody, number, act)));
     }
 
     /// @dev The factory's rule: refuses a deadline that has passed or that is more than

@@ -213,6 +213,40 @@ abstract contract TreasuryTestBase is LegalBodyFactoryTestBase {
     }
 
     // ------------------------------------------------------------------
+    // The agent's acts
+    // ------------------------------------------------------------------
+
+    /// @dev The wallet holding the identity `identity` writes the pointer to `body` under it, as
+    ///      `LegalBodyRelink.t.sol` does. The factory's `linkedLegalBody(identity)` then answers
+    ///      `body` while every other condition of the link holds.
+    function _point(uint256 identity, address body) internal {
+        bytes memory pointer = factory.encodePointer(body);
+        address holder = registry.ownerOf(identity);
+        vm.prank(holder);
+        registry.setMetadata(identity, "legalBody", pointer);
+    }
+
+    /// @dev `pk`'s signature of `act` under the grant `id`: its signature over the record's
+    ///      `actDigest(id, act)`.
+    function _signAct(uint256 pk, bytes12 id, bytes32 act) internal view returns (bytes memory) {
+        return _sign(pk, record.actDigest(id, act));
+    }
+
+    /// @dev A new body of the fixture's guardian whose agent can act: the fixture's identity
+    ///      points at it, so the factory's `linkedLegalBody` answers it; its guardian recorded
+    ///      the default grant as its grant 0, by signature; and its guardian named the fixture's
+    ///      `agentKey` as its agent's key, by signature. Returns the body and the grant's id. The
+    ///      identity points at one body at a time, so a body it pointed at before is no longer
+    ///      linked.
+    function _linkedBodyWithGrantAndKey() internal returns (address body, bytes12 id) {
+        body = _bodyOf(guardianPk);
+        _point(agentId, body);
+        assertEq(factory.linkedLegalBody(agentId), body, "the factory links the body");
+        id = _grantOn(guardianPk, body);
+        _setKeyBy(guardianPk, body, agentKey);
+    }
+
+    // ------------------------------------------------------------------
     // The record's thread and logs
     // ------------------------------------------------------------------
 

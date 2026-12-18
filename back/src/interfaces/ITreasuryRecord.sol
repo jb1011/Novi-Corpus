@@ -6,8 +6,9 @@ import {ITextStore} from "./ITextStore.sol";
 
 /// @title ITreasuryRecord
 /// @notice What other contracts and outside readers read on the treasury record: the factory it
-///         takes guardians from, the treasury of a legal body, its agent's key, and whether a
-///         grant is in force, besides the two reads of its store of words.
+///         takes guardians from, the treasury of a legal body, its agent's key, whether a grant
+///         is in force, and whether an agent signed an act under a grant in force, besides the
+///         two reads of its store of words.
 interface ITreasuryRecord is ITextStore {
     /// @notice The legal body factory whose record names each legal body's guardian.
     function factory() external view returns (ILegalBodyFactoryReads);
@@ -29,4 +30,19 @@ interface ITreasuryRecord is ITextStore {
     ///         "not started" (no text of it has started yet), "ended" (the text that has started
     ///         is past its last second). Zero when it is in force.
     function grantInForce(bytes12 id) external view returns (bool inForce, bytes32 reason);
+
+    /// @notice Whether `signature` is the agent's signature of `act` under the grant `grantId`, in
+    ///         force now, for a legal body the factory links to that agent: yes with the legal
+    ///         body and the number of its agent, or no with the reason. The agent's key signs the
+    ///         record's `actDigest(grantId, act)`, a typed message naming the grant's legal body
+    ///         and number. When it is no, `reason` says why, checked in this order: the four
+    ///         reasons of `grantInForce`, then "not linked", "no agent key", "agent is guardian",
+    ///         "bad signature". Anything but a yes means "not proven", never "proven false". It
+    ///         gives no answer, and reverts, when it is given too little gas or when an agent key
+    ///         that is a contract fails to answer; a contract that asks passes a gas limit of its
+    ///         own.
+    function checkAct(bytes12 grantId, bytes32 act, bytes calldata signature)
+        external
+        view
+        returns (bool ok, bytes32 reason, address legalBody, uint256 agentId);
 }
