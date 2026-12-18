@@ -673,7 +673,7 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
         assertEq(LegalBody(body).scheduledAt(NEW), block.timestamp + DELAY);
 
         vm.prank(stranger);
-        vm.expectRevert(LegalBody.TooEarly.selector);
+        vm.expectRevert(LegalBodyFactory.AmendmentTooEarly.selector);
         factory.executeOperatingAgreementUpdate(body, NEW);
 
         vm.warp(block.timestamp + DELAY);

@@ -202,7 +202,8 @@ contract LegalBodyAmendmentTest is LegalBodyUpgradeTestBase {
 
     /// A later version whose one-time step overwrites the body's guardian and delay does not
     /// change who approves an amendment: the factory's record decides who approves, and when the
-    /// execution window starts. The wait itself is the body's own.
+    /// execution window starts. The factory refuses an execution before that recorded time, and
+    /// the body's own wait is a second lock.
     function test_schedule_usesTheFactorysRecordOfTheGuardian() public {
         LegalBodyFaultyMock faulty = new LegalBodyFaultyMock();
         _upgrade(body, _publish(address(faulty)));
@@ -532,7 +533,7 @@ contract LegalBodyAmendmentTest is LegalBodyUpgradeTestBase {
     }
 
     // ------------------------------------------------------------------
-    // Execute: the body's wait, then the 30-day window
+    // Execute: the factory's recorded wait, then the 30-day window
     // ------------------------------------------------------------------
 
     function test_execute_windowEdges() public {
@@ -544,7 +545,7 @@ contract LegalBodyAmendmentTest is LegalBodyUpgradeTestBase {
         assertEq(_scheduleBy(stranger, third, NEW), executableAt);
 
         vm.warp(executableAt - 1);
-        vm.expectRevert(LegalBody.TooEarly.selector);
+        vm.expectRevert(LegalBodyFactory.AmendmentTooEarly.selector);
         factory.executeOperatingAgreementUpdate(body, NEW);
 
         vm.warp(executableAt);
@@ -561,6 +562,71 @@ contract LegalBodyAmendmentTest is LegalBodyUpgradeTestBase {
         assertEq(_oa(third), OA, "lapsed one second after the window");
         (bytes32 h,) = _pendingAmendment(third);
         assertEq(h, NEW, "the lapsed amendment stays recorded until replaced or cancelled");
+    }
+
+    /// A later version that shortens the body's own delay does not shorten an amendment's wait:
+    /// the factory refuses before the time it recorded, even when the body would already allow
+    /// the execution.
+    function test_execute_waitsTheRecordedTimeWhenTheBodyWouldAllowEarlier() public {
+        // `amendmentDelay` fills slot 2 on its own (test/layout/LegalBody.v1.json). One hour
+        // there stands for a later version that shortened the body's delay.
+        bytes32 delaySlot = bytes32(uint256(2));
+        assertEq(uint256(vm.load(body, delaySlot)), DELAY, "the slot holds the body's delay");
+        vm.store(body, delaySlot, bytes32(uint256(1 hours)));
+        assertEq(LegalBody(body).amendmentDelay(), 1 hours);
+        (, uint64 recordedDelay,) = factory.bodyRecord(body);
+        assertEq(recordedDelay, DELAY, "the factory still records its delay");
+
+        uint256 scheduled = block.timestamp;
+        uint256 executableAt = _scheduleBy(stranger, body, NEW);
+        assertEq(executableAt, scheduled + DELAY, "the factory waits the recorded delay");
+        assertEq(LegalBody(body).scheduledAt(NEW), scheduled + 1 hours, "the body would wait one hour");
+
+        vm.warp(scheduled + 1 hours + 1);
+        vm.prank(stranger);
+        vm.expectRevert(LegalBodyFactory.AmendmentTooEarly.selector);
+        factory.executeOperatingAgreementUpdate(body, NEW);
+        assertEq(_oa(body), OA, "not executed before the recorded time");
+
+        vm.warp(executableAt);
+        vm.prank(stranger);
+        factory.executeOperatingAgreementUpdate(body, NEW);
+        assertEq(_oa(body), NEW, "the body anchors the hash at the recorded time");
+        _assertNothingPending(body);
+    }
+
+    /// The body's own wait is a second lock: when a later version keeps a longer delay than the
+    /// factory recorded, the factory lets the execution through at its recorded time and the
+    /// body still refuses it until its own wait is over.
+    function test_execute_theBodysLongerWaitStillHolds() public {
+        // `amendmentDelay` fills slot 2 on its own (test/layout/LegalBody.v1.json). 72 hours
+        // there stands for a later version that lengthened the body's delay.
+        bytes32 delaySlot = bytes32(uint256(2));
+        assertEq(uint256(vm.load(body, delaySlot)), DELAY, "the slot holds the body's delay");
+        vm.store(body, delaySlot, bytes32(uint256(72 hours)));
+        assertEq(LegalBody(body).amendmentDelay(), 72 hours);
+        (, uint64 recordedDelay,) = factory.bodyRecord(body);
+        assertEq(recordedDelay, DELAY, "the factory still records its delay");
+
+        uint256 scheduled = block.timestamp;
+        uint256 executableAt = _scheduleBy(stranger, body, NEW);
+        assertEq(executableAt, scheduled + DELAY, "the factory waits the recorded delay");
+        assertEq(LegalBody(body).scheduledAt(NEW), scheduled + 72 hours, "the body waits its own 72 hours");
+
+        vm.warp(executableAt);
+        vm.prank(stranger);
+        vm.expectRevert(LegalBody.TooEarly.selector);
+        factory.executeOperatingAgreementUpdate(body, NEW);
+        assertEq(_oa(body), OA, "not executed before the body's own wait is over");
+        (bytes32 h, uint256 at) = _pendingAmendment(body);
+        assertEq(h, NEW, "the amendment is still pending in the factory");
+        assertEq(at, executableAt, "with the same recorded time");
+
+        vm.warp(scheduled + 72 hours);
+        vm.prank(stranger);
+        factory.executeOperatingAgreementUpdate(body, NEW);
+        assertEq(_oa(body), NEW, "the body anchors the hash once its own wait is over");
+        _assertNothingPending(body);
     }
 
     /// A lapsed amendment needs a fresh approval; the same text can be approved again.

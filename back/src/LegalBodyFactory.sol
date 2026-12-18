@@ -211,9 +211,9 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     ///         step. The upgrade rules read this record and never the body, so no version of the
     ///         body's code, faulty or not, can change who approves its next upgrade or how long
     ///         it waits. The amendment and guardian-change rules read the guardian here too, so
-    ///         no version can change who approves those either. For an amendment the recorded
-    ///         delay only sets when its execution window starts: the wait itself is enforced by
-    ///         the body.
+    ///         no version can change who approves those either. An amendment can execute only
+    ///         once the recorded delay has passed: this factory refuses it before then, and its
+    ///         execution window starts then. The body's own wait is a second lock.
     struct BodyRecord {
         address guardian;
         uint64 delay;
@@ -402,6 +402,7 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     error AgreementChanged();
     error AlreadyDisavowed();
     error AmendmentExpired();
+    error AmendmentTooEarly();
     error BadAdoptionSignature();
     error BadAdoptionTime();
     error BadAgentKey();
@@ -596,12 +597,13 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     ///         signature, the guardian's own call.
     /// @dev    The guardian alone decides the text; the platform alone cannot amend. The
     ///         guardian comes from this factory's record of the body, never from the body. The
-    ///         recorded delay sets `executableAt`, where the `EXECUTION_WINDOW` starts. The wait
-    ///         itself is enforced by the body, which refuses an execution before its own delay
-    ///         has passed, and the guardian can veto on the body during that wait. This hash
-    ///         becomes the body's only pending amendment and supersedes any older one, which can
-    ///         then never execute. A copy of the signature sent by someone else first records
-    ///         the same amendment, and the second send fails on the nonce.
+    ///         recorded delay sets `executableAt`: this factory refuses an execution before it,
+    ///         and the `EXECUTION_WINDOW` starts there. The body's own wait is a second lock: it
+    ///         refuses an execution before its own delay has passed, and the guardian can veto on
+    ///         the body during the wait. This hash becomes the body's only pending amendment and
+    ///         supersedes any older one, which can then never execute. A copy of the signature
+    ///         sent by someone else first records the same amendment, and the second send fails
+    ///         on the nonce.
     function scheduleOperatingAgreementUpdate(
         address legalBody,
         bytes32 newHash,
@@ -649,20 +651,24 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         emit OperatingAgreementUpdateCancelled(legalBody, newHash);
     }
 
-    /// @notice Execute the pending amendment once the body's own delay has passed, and no later
-    ///         than `EXECUTION_WINDOW` after its recorded `executableAt`. Callable by anyone: the
-    ///         body only executes a hash that was scheduled, not vetoed, and has waited out its
-    ///         delay, so nobody can hold back a guardian-approved amendment.
+    /// @notice Execute the pending amendment from its recorded `executableAt` on, and no later
+    ///         than `EXECUTION_WINDOW` after it. Callable by anyone, so nobody can hold back a
+    ///         guardian-approved amendment: this factory refuses before the time it recorded,
+    ///         and the body, as a second lock, only executes a hash that was scheduled, not
+    ///         vetoed, and has waited out the body's own delay.
     /// @dev    Only `pendingAmendment[legalBody]`, the hash scheduled last, may execute, and
     ///         only once. A superseded or already executed hash reverts, so no one can choose
-    ///         the order of two approvals or replay an old one to roll the agreement back. After
-    ///         the window the amendment lapses, so an approval cannot be held back and used
-    ///         months later; the guardian approves it again if it still wants it. State is
-    ///         written before the call.
+    ///         the order of two approvals or replay an old one to roll the agreement back.
+    ///         Before `executableAt` it reverts with `AmendmentTooEarly`, whatever wait a version
+    ///         of the body's code keeps, so the time the factory recorded holds. After the window
+    ///         the amendment lapses, so an approval cannot be held back and used months later;
+    ///         the guardian approves it again if it still wants it. State is written before the
+    ///         call.
     function executeOperatingAgreementUpdate(address legalBody, bytes32 newHash) external {
         _requireCreatedHere(legalBody);
         PendingAmendment memory pending = pendingAmendment[legalBody];
         if (newHash == bytes32(0) || pending.newHash != newHash) revert NotPendingAmendment(newHash);
+        if (block.timestamp < pending.executableAt) revert AmendmentTooEarly();
         if (block.timestamp > uint256(pending.executableAt) + EXECUTION_WINDOW) revert AmendmentExpired();
         delete pendingAmendment[legalBody];
         ILegalBody(legalBody).executeOperatingAgreementUpdate(newHash);
