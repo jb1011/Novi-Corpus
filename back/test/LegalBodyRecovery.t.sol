@@ -107,6 +107,16 @@ contract LegalBodyRecoveryTest is LegalBodyUpgradeTestBase {
         executableAt = _pendingChange(b).executableAt;
     }
 
+    /// @dev The fixture guardian signs an amendment of `b` to `h`; a stranger sends it. Returns when
+    ///      it can execute.
+    function _amend(address b, bytes32 h) internal returns (uint256 executableAt) {
+        uint256 d = _deadline();
+        bytes memory sig = _signAmendment(guardianPk, b, h, d);
+        vm.prank(stranger);
+        factory.scheduleOperatingAgreementUpdate(b, h, d, sig);
+        (, executableAt) = _pendingAmendment(b);
+    }
+
     /// @dev A body of this factory for the fixture's identity with guardian `g` and `delay`,
     ///      adopted with `adopterPk`'s signature.
     function _bodyFor(address g, uint256 adopterPk, uint256 delay, uint256 linkDeadline) internal returns (address) {
@@ -897,6 +907,193 @@ contract LegalBodyRecoveryTest is LegalBodyUpgradeTestBase {
         factory.executeGuardianChange(body);
         assertEq(_recordedGuardian(body), recovery);
         assertEq(LegalBody(body).guardian(), recovery);
+    }
+
+    /// A recovery whose text changed under it can no longer complete, and it does not hold back
+    /// the next one. The guardian names the wallet and approves an amendment; the wallet starts a
+    /// recovery over the old fingerprint; the amendment executes during the wait. At the
+    /// recovery's time it is refused, and in the same second the wallet starts a new one over the
+    /// fingerprint now in force, with a fresh wait of 30 days, which completes.
+    function test_recovery_restartsAtOnceAfterTheAgreementChanged() public {
+        address body = _create();
+        _setRecovery(body);
+        uint256 amendAt = _amend(body, NEW);
+        uint256 at = _scheduleRecovery(body);
+        LegalBodyFactory.PendingGuardian memory p = _pendingChange(body);
+        assertEq(p.operatingAgreementHash, OA, "the first recovery is over the old fingerprint");
+        assertTrue(amendAt < at, "the amendment executes during the wait");
+
+        vm.warp(amendAt);
+        vm.prank(stranger);
+        factory.executeOperatingAgreementUpdate(body, NEW);
+        assertEq(LegalBody(body).operatingAgreementHash(), NEW);
+
+        vm.warp(at);
+        vm.prank(stranger);
+        vm.expectRevert(LegalBodyFactory.AgreementChanged.selector);
+        factory.executeGuardianChange(body);
+        p = _pendingChange(body);
+        assertEq(p.newGuardian, recovery, "the refused recovery stays recorded");
+        assertEq(p.operatingAgreementHash, OA);
+        uint256 nonce = factory.guardianNonce(body);
+
+        // In the same second. A signature over the old fingerprint is refused; one over the
+        // fingerprint now in force starts the new recovery.
+        uint256 d = _deadline();
+        bytes memory stale = _sign(
+            recoveryPk, factory.guardianRecoveryDigest(RECOVERY_WORDS, body, guardian, recovery, OA, nonce, d)
+        );
+        vm.prank(stranger);
+        vm.expectRevert(LegalBodyFactory.BadSignature.selector);
+        factory.scheduleGuardianRecovery(body, RECOVERY_WORDS, d, stale);
+
+        uint256 again = at + 30 days;
+        bytes memory sig = _sign(recoveryPk, _recoveryDigest(body, d));
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.GuardianRecoveryScheduled(body, guardian, recovery, again, NEW, RECOVERY_WORDS, sig);
+        vm.prank(stranger);
+        factory.scheduleGuardianRecovery(body, RECOVERY_WORDS, d, sig);
+        p = _pendingChange(body);
+        assertEq(p.newGuardian, recovery);
+        assertEq(p.executableAt, again, "a fresh wait of 30 days");
+        assertTrue(p.byRecovery);
+        assertEq(p.operatingAgreementHash, NEW, "recorded over the new fingerprint");
+        assertEq(factory.guardianNonce(body), nonce + 1);
+
+        vm.warp(again - 1);
+        vm.prank(stranger);
+        vm.expectRevert(LegalBodyFactory.GuardianChangeTooEarly.selector);
+        factory.executeGuardianChange(body);
+
+        vm.warp(again);
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.GuardianChanged(body, guardian, recovery, true);
+        vm.prank(stranger);
+        factory.executeGuardianChange(body);
+        assertEq(_recordedGuardian(body), recovery);
+        assertEq(LegalBody(body).guardian(), recovery);
+        assertEq(factory.recoveryWallet(body), address(0));
+        _assertNoChangePending(body);
+    }
+
+    /// The same with a change the guardian scheduled to another wallet. While the fingerprint it
+    /// was scheduled over is in force, no recovery can start. Once an amendment has moved it, the
+    /// change can no longer complete: at its time it is refused, and in the same second a
+    /// recovery replaces it, with its own wait of 30 days, and completes.
+    function test_recovery_replacesAGuardiansChangeThatCanNoLongerComplete() public {
+        address body = _create();
+        _setRecovery(body);
+        uint256 amendAt = _amend(body, NEW);
+        uint256 at = _scheduleChange(body, guardianPk, newGuardianPk);
+        LegalBodyFactory.PendingGuardian memory p = _pendingChange(body);
+        assertEq(p.newGuardian, newGuardian);
+        assertFalse(p.byRecovery);
+        assertEq(p.operatingAgreementHash, OA);
+        assertTrue(amendAt < at, "the amendment executes during the wait");
+
+        uint256 d = _deadline();
+        vm.prank(recovery);
+        vm.expectRevert(LegalBodyFactory.GuardianChangePending.selector);
+        factory.scheduleGuardianRecovery(body, RECOVERY_WORDS, d, "");
+
+        vm.warp(amendAt);
+        vm.prank(stranger);
+        factory.executeOperatingAgreementUpdate(body, NEW);
+        assertEq(LegalBody(body).operatingAgreementHash(), NEW);
+
+        vm.warp(at);
+        vm.prank(stranger);
+        vm.expectRevert(LegalBodyFactory.AgreementChanged.selector);
+        factory.executeGuardianChange(body);
+        p = _pendingChange(body);
+        assertEq(p.newGuardian, newGuardian, "the refused change stays recorded");
+        assertFalse(p.byRecovery);
+        uint256 nonce = factory.guardianNonce(body);
+
+        // In the same second.
+        uint256 recoveryAt = at + 30 days;
+        uint256 d2 = _deadline();
+        bytes memory sig = _sign(recoveryPk, _recoveryDigest(body, d2));
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.GuardianRecoveryScheduled(body, guardian, recovery, recoveryAt, NEW, RECOVERY_WORDS, sig);
+        vm.prank(stranger);
+        factory.scheduleGuardianRecovery(body, RECOVERY_WORDS, d2, sig);
+        p = _pendingChange(body);
+        assertEq(p.newGuardian, recovery, "the recovery replaced the guardian's change");
+        assertEq(p.executableAt, recoveryAt);
+        assertTrue(p.byRecovery, "the pending change is now the recovery");
+        assertEq(p.operatingAgreementHash, NEW);
+        assertEq(factory.guardianNonce(body), nonce + 1);
+
+        vm.warp(recoveryAt);
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.GuardianChanged(body, guardian, recovery, true);
+        vm.prank(stranger);
+        factory.executeGuardianChange(body);
+        assertEq(_recordedGuardian(body), recovery);
+        assertEq(LegalBody(body).guardian(), recovery);
+        assertEq(factory.recoveryWallet(body), address(0));
+        _assertNoChangePending(body);
+    }
+
+    /// The refusal follows the fingerprint, not the history. A change is pending over the
+    /// fingerprint OA. An amendment moves the body to NEW, and a recovery would then be accepted;
+    /// a second amendment moves it back to OA before any recovery is sent. The change can complete
+    /// again, so a recovery is refused again, and the change completes.
+    function test_recovery_refusedAgainWhenTheAgreementChangesBack() public {
+        address body = _create();
+        _setRecovery(body);
+        uint256 at = _scheduleChange(body, guardianPk, newGuardianPk);
+        LegalBodyFactory.PendingGuardian memory before = _pendingChange(body);
+        assertEq(before.operatingAgreementHash, OA);
+        uint256 nonce = factory.guardianNonce(body);
+
+        uint256 firstAt = _amend(body, NEW);
+        vm.warp(firstAt);
+        vm.prank(stranger);
+        factory.executeOperatingAgreementUpdate(body, NEW);
+        assertEq(LegalBody(body).operatingAgreementHash(), NEW);
+
+        // A recovery would be accepted now.
+        uint256 snap = vm.snapshotState();
+        _scheduleRecovery(body);
+        LegalBodyFactory.PendingGuardian memory p = _pendingChange(body);
+        assertEq(p.newGuardian, recovery, "a recovery would be accepted over NEW");
+        assertTrue(p.byRecovery);
+        assertEq(p.operatingAgreementHash, NEW);
+        vm.revertToState(snap);
+
+        uint256 backAt = _amend(body, OA);
+        assertTrue(backAt < at, "the second amendment executes during the wait too");
+        vm.warp(backAt);
+        vm.prank(stranger);
+        factory.executeOperatingAgreementUpdate(body, OA);
+        assertEq(LegalBody(body).operatingAgreementHash(), OA, "back to the fingerprint of the change");
+
+        uint256 d = _deadline();
+        vm.prank(recovery);
+        vm.expectRevert(LegalBodyFactory.GuardianChangePending.selector);
+        factory.scheduleGuardianRecovery(body, RECOVERY_WORDS, d, "");
+        bytes memory sig = _sign(recoveryPk, _recoveryDigest(body, d));
+        vm.prank(stranger);
+        vm.expectRevert(LegalBodyFactory.GuardianChangePending.selector);
+        factory.scheduleGuardianRecovery(body, RECOVERY_WORDS, d, sig);
+        p = _pendingChange(body);
+        assertEq(p.newGuardian, before.newGuardian, "the guardian's change stays pending");
+        assertEq(p.executableAt, before.executableAt);
+        assertFalse(p.byRecovery);
+        assertEq(p.operatingAgreementHash, before.operatingAgreementHash);
+        assertEq(factory.guardianNonce(body), nonce);
+
+        vm.warp(at);
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.RecoveryWalletSet(body, recovery, address(0));
+        vm.expectEmit(true, true, true, true, address(factory));
+        emit LegalBodyFactory.GuardianChanged(body, guardian, newGuardian, false);
+        vm.prank(stranger);
+        factory.executeGuardianChange(body);
+        assertEq(_recordedGuardian(body), newGuardian);
+        assertEq(LegalBody(body).guardian(), newGuardian);
     }
 
     /// A guardian's new change replaces a pending recovery, with its own wait and both wallets'

@@ -609,11 +609,13 @@ contract UpgradeHandler is Test {
     }
 
     /// @dev A body whose recovery wallet could start a recovery now: it has one, and no change of
-    ///      guardian is pending that has not lapsed.
+    ///      guardian is pending that can still complete. Either nothing is pending, or the pending
+    ///      change has lapsed, or its fingerprint is no longer the body's.
     function _canRecover(address b) internal view returns (bool) {
         if (factory.recoveryWallet(b) == address(0)) return false;
-        (address next, uint64 executableAt,,) = factory.pendingGuardianChange(b);
-        return next == address(0) || vm.getBlockTimestamp() > uint256(executableAt) + factory.EXECUTION_WINDOW();
+        (address next, uint64 executableAt,, bytes32 hash) = factory.pendingGuardianChange(b);
+        return next == address(0) || vm.getBlockTimestamp() > uint256(executableAt) + factory.EXECUTION_WINDOW()
+            || hash != LegalBody(b).operatingAgreementHash();
     }
 
     /// The recovery wallet of a body that can be recovered signs a recovery; a stranger sends it.

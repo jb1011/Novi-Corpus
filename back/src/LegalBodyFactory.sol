@@ -73,8 +73,9 @@ import {IIdentityRegistry} from "./interfaces/IIdentityRegistry.sol";
 ///         guardian names one. That wallet can do one thing: start a change of guardian to
 ///         itself, which waits `GUARDIAN_RECOVERY_DELAY` whatever the body's delay and which the
 ///         guardian can cancel until it completes. It cannot start one while another change is
-///         pending and has not lapsed, and a change the guardian schedules replaces a pending
-///         recovery. Naming, replacing or removing the wallet cancels a pending recovery in the
+///         pending that can still complete: one that has not lapsed and whose fingerprint is
+///         still the body's. A change the guardian schedules replaces a pending recovery.
+///         Naming, replacing or removing the wallet cancels a pending recovery in the
 ///         same step. It is never a second approval: nothing the guardian does waits for it. It
 ///         does nothing against a stolen guardian key, whose holder can remove it at once.
 ///         In a body's first `DISAVOWAL_WINDOW` the owner can take it back, for good and with a
@@ -301,9 +302,10 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     mapping(address => uint256) public guardianNonce;
 
     /// @notice body => the change of guardian waiting to complete, a recovery included. A change
-    ///         the guardian schedules replaces it and restarts the wait; a recovery cannot be
-    ///         scheduled while it is pending and has not lapsed. A cancel or a completion clears
-    ///         it, and so does every `setRecoveryWallet` when it is a recovery.
+    ///         the guardian schedules replaces it and restarts the wait. A recovery replaces it
+    ///         only once it can no longer complete: it has lapsed, or the body's fingerprint is no
+    ///         longer the one recorded here. A cancel or a completion clears it, and so does
+    ///         every `setRecoveryWallet` when it is a recovery.
     /// @dev    A change whose window has passed stays here with no event until a new schedule
     ///         or a cancel. A recovery whose window has passed is also cleared by any
     ///         `setRecoveryWallet`, which emits `GuardianChangeCancelled` for it. To know whether
@@ -904,10 +906,11 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     /// @dev    The new guardian meets the refusals again, because this factory's owner may have
     ///         changed during the wait. The change is refused when the body's fingerprint is no
     ///         longer the one the new guardian accepted, so the wallet that takes over is never
-    ///         bound to a text it did not accept. The refused change stays pending. A change the
-    ///         guardian approves again over the new fingerprint replaces it at once. A recovery
-    ///         cannot be started again while it is pending: the recovery wallet waits until it
-    ///         lapses, `EXECUTION_WINDOW` after its wait, unless the guardian cancels it first.
+    ///         bound to a text it did not accept. The refused change stays pending, and could
+    ///         complete again only if the body's fingerprint came back to the one recorded. A
+    ///         change the guardian approves again over the new fingerprint replaces it at once.
+    ///         So does a recovery, if the body has a recovery wallet, whichever kind of change
+    ///         was refused.
     function executeGuardianChange(address legalBody) external {
         PendingGuardian memory pending = pendingGuardianChange[legalBody];
         address newGuardian = pending.newGuardian;
@@ -998,11 +1001,14 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     /// @notice Schedule a change of a body's guardian to its recovery wallet, with that wallet's
     ///         approval alone: a signature anyone may send, or the wallet's own call with an empty
     ///         signature. It is for a guardian whose key is lost.
-    /// @dev    Refused while another change of guardian, a recovery included, is pending and has
-    ///         not lapsed: the guardian's own change always comes first. The message carries
-    ///         words and the fingerprint the body anchors now, as a change of guardian does, so
-    ///         the chain shows that the wallet taking over accepted the operating agreement in
-    ///         force. The recovery waits `GUARDIAN_RECOVERY_DELAY` whatever the recorded delay.
+    /// @dev    Refused while another change of guardian, a recovery included, is pending and can
+    ///         still complete: it has not lapsed, and the body's fingerprint is still the one it
+    ///         was scheduled over. A change that can still complete always comes first; one that
+    ///         can no longer complete is replaced. The fingerprint is read once, before that
+    ///         refusal, and the recovery is recorded over it. The message carries words and that
+    ///         fingerprint, the one the body anchors now, as a change of guardian does, so the
+    ///         chain shows that the wallet taking over accepted the operating agreement in force.
+    ///         The recovery waits `GUARDIAN_RECOVERY_DELAY` whatever the recorded delay.
     ///         The guardian cancels it with `cancelGuardianChange` or with any
     ///         `setRecoveryWallet`, and anyone completes it with `executeGuardianChange`, under
     ///         every rule of a change of guardian. The approval uses up the body's
@@ -1016,16 +1022,18 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         _requireCreatedHere(legalBody);
         address wallet = recoveryWallet[legalBody];
         if (wallet == address(0)) revert NoRecoveryWallet();
+        bytes32 hash = ILegalBody(legalBody).operatingAgreementHash();
         PendingGuardian storage pending = pendingGuardianChange[legalBody];
-        if (pending.newGuardian != address(0) && block.timestamp <= uint256(pending.executableAt) + EXECUTION_WINDOW)
-        {
+        if (
+            pending.newGuardian != address(0) && block.timestamp <= uint256(pending.executableAt) + EXECUTION_WINDOW
+                && pending.operatingAgreementHash == hash
+        ) {
             revert GuardianChangePending();
         }
         _checkDeadline(deadline);
         _checkStatement(statement);
         // Again, since this factory's owner may have changed since the wallet was named.
         _checkNewGuardian(legalBody, wallet);
-        bytes32 hash = ILegalBody(legalBody).operatingAgreementHash();
         address currentGuardian = bodyRecord[legalBody].guardian;
         uint256 nonce = guardianNonce[legalBody];
         _requireApproval(
