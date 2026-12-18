@@ -10,8 +10,10 @@ import {TextStore} from "./TextStore.sol";
 /// @title TreasuryRecord
 /// @notice The public record a company's Safe consults before each payment its agent makes. For
 ///         each legal body it holds the treasury both sides agree on, named by the guardian and
-///         accepted by the treasury itself, and the key its agent signs with. It has no owner, no
-///         admin, no setting and no upgrade.
+///         accepted by the treasury itself, the key its agent signs with, and its grants: the
+///         guardian's written permissions for its agent, each with every text it ever had. It is
+///         the public place where a grant is in force. It has no owner, no admin, no setting and
+///         no upgrade.
 /// @dev    The guardian of a legal body is the one the legal body factory records for it at the
 ///         moment of each write, `factory.bodyRecord(legalBody).guardian`. It is never stored
 ///         here, never read from the body and never cached, so a change of guardian completed in
@@ -53,11 +55,32 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
     /// The furthest ahead a guardian's approval may be dated: its deadline is at most this long
     /// after the block that carries it.
     uint256 public constant MAX_SIGNATURE_WINDOW = 24 hours;
+    /// The most bytes a grant's statement holds: the words the guardian's wallet shows when it
+    /// approves the grant. Counted in bytes, as the factory counts its own statements, not in
+    /// characters.
+    uint256 public constant MAX_STATEMENT_BYTES = 2048;
+
+    // Why a grant is not in force, as `grantInForce` answers, in the order the reasons are
+    // checked.
+
+    /// No legal body is under the grant's id.
+    bytes32 public constant NO_GRANT = "no grant";
+    /// The guardian removed the grant.
+    bytes32 public constant REMOVED = "removed";
+    /// No text of the grant has started yet.
+    bytes32 public constant NOT_STARTED = "not started";
+    /// The grant's text that has started is past its last second.
+    bytes32 public constant ENDED = "ended";
 
     bytes32 private constant TREASURY_NAMING_TYPEHASH =
         keccak256("TreasuryNaming(address legalBody,address treasury,uint256 nonce,uint256 deadline)");
     bytes32 private constant AGENT_KEY_TYPEHASH =
         keccak256("AgentKey(address legalBody,address agentKey,uint256 nonce,uint256 deadline)");
+    bytes32 private constant GRANT_TYPEHASH = keccak256(
+        "Grant(string statement,address legalBody,uint256 number,bytes32 text,uint64 from,uint64 until,uint256 nonce,uint256 deadline)"
+    );
+    bytes32 private constant GRANT_REMOVAL_TYPEHASH =
+        keccak256("GrantRemoval(address legalBody,uint256 number,uint256 nonce,uint256 deadline)");
 
     /// The legal body factory whose record names each legal body's guardian. Set for life.
     // Named as the read `ITreasuryRecord.factory()` it answers, not in the immutables' case.
@@ -89,6 +112,24 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
     /// The guardian of `legalBody` named `agentKey` as its agent's key in place of `previous`.
     /// Zero clears.
     event AgentKeySet(address indexed legalBody, address indexed previous, address indexed agentKey);
+    /// The guardian `approvedBy` of `legalBody` recorded `text` as its grant `number`, kept under
+    /// the grant's `id`: a new grant or a change of one. `from` and `until` are as signed: a `from`
+    /// of zero starts at the block's time, an `until` of zero ends on arrival. `statement` is the
+    /// words the guardian's wallet showed, and `signature` its approval, empty when the guardian
+    /// approved by its own call.
+    event GrantRecorded(
+        address indexed legalBody,
+        bytes12 indexed id,
+        uint256 number,
+        bytes32 text,
+        uint64 from,
+        uint64 until,
+        address approvedBy,
+        string statement,
+        bytes signature
+    );
+    /// The guardian of `legalBody` removed its grant `number`, kept under the grant's `id`, for good.
+    event GrantRemoved(address indexed legalBody, bytes12 indexed id, uint256 number);
     /// The guardian write number `number` on `legalBody`, counted from one. `previousBlock` is the
     /// block of the write before it, zero for the first.
     event Recorded(address indexed legalBody, uint64 indexed number, uint64 previousBlock);
@@ -105,6 +146,19 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
     error BadTreasury();
     /// The agent's key named is the guardian, the legal body or this record.
     error BadAgentKey();
+    /// The grant's number is neither the legal body's next grant nor one it already has.
+    error BadGrantNumber();
+    /// The grant's statement is empty or longer than `MAX_STATEMENT_BYTES` bytes.
+    error BadStatement();
+    /// The grant's dates break a rule of `setGrant`: a start in the past, an end not after the
+    /// start, an end beyond 48 bits, or an end of zero with a start.
+    error BadDates();
+    /// The text `text` is not published in this record's store.
+    error TextNotPublished(bytes32 text);
+    /// Another legal body already holds the grant id `id`.
+    error GrantIdTaken(bytes12 id);
+    /// The grant with id `id` is removed, and is never changed or removed again.
+    error GrantIsRemoved(bytes12 id);
 
     /// @param factory_ the legal body factory whose record names each legal body's guardian
     constructor(address factory_) EIP712("Novi Corpus Treasury Record", "1") {
@@ -230,8 +284,301 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
     }
 
     // ------------------------------------------------------------------
+    // Grants
+    // ------------------------------------------------------------------
+
+    /// @notice Record `text` as grant `number` of `legalBody`, in force from `from` to `until`,
+    ///         with the guardian's approval: a signature anyone may send, or the guardian's own
+    ///         call with an empty signature. A `number` equal to the legal body's `grantCount`
+    ///         records a new grant; a smaller one changes that grant. Returns the grant's id.
+    /// @dev    The text must already be published in this record's store, so no grant is ever
+    ///         without its words on chain. `statement` is the words the guardian's wallet shows,
+    ///         1 to `MAX_STATEMENT_BYTES` bytes: it is signed and written in the event, not stored.
+    ///         Dates, kept in 48 bits: a `from` of zero starts at the block's time, a later one
+    ///         waits, an earlier one is refused. `until` is the text's last second and comes after
+    ///         its start. An `until` of zero, allowed only with a `from` of zero, ends the text on
+    ///         arrival: a pause, which holds from the very block it lands in however late the
+    ///         transaction arrives. A later call with a new end resumes the grant.
+    ///         Every text a grant ever had stays in its list, with its start, its end and the
+    ///         guardian that approved it, but one: a text still waiting when the next one is
+    ///         recorded, which the next one replaces. So a text starting now cancels a waiting one,
+    ///         and a text starting later takes its place. A waiting text takes effect by itself at
+    ///         its start, with no transaction. A removed grant is never changed again. The record
+    ///         does not judge whether a text is wider or narrower than the one before.
+    ///         Uses up the legal body's nonce and is recorded in its thread.
+    function setGrant(
+        address legalBody,
+        uint256 number,
+        bytes32 text,
+        uint64 from,
+        uint64 until,
+        string calldata statement,
+        uint256 deadline,
+        bytes calldata guardianSignature
+    ) external returns (bytes12 id) {
+        _checkDeadline(deadline);
+        address guardian = _guardianOf(legalBody);
+        uint32 count = grantCount[legalBody];
+        if (number > count) revert BadGrantNumber();
+        uint256 statementBytes = bytes(statement).length;
+        if (statementBytes == 0 || statementBytes > MAX_STATEMENT_BYTES) revert BadStatement();
+        if (!isPublished(text)) revert TextNotPublished(text);
+        (uint48 start, uint48 end) = _grantDates(from, until);
+        _requireApproval(
+            guardian,
+            grantDigest(statement, legalBody, number, text, from, until, recordNonce[legalBody], deadline),
+            guardianSignature
+        );
+
+        _useNonce(legalBody);
+        id = grantId(legalBody, number);
+        Grant storage grant = _grants[id];
+        if (number == count) {
+            // A new grant. Its id is 12 bytes of a hash: another legal body's grant lands on it
+            // only after about 2^96 tries, and even then nothing is overwritten.
+            if (grant.legalBody != address(0)) revert GrantIdTaken(id);
+            grant.legalBody = legalBody;
+            grant.number = count;
+            // Checked: past 2^32 - 1 grants of one legal body this reverts.
+            grantCount[legalBody] = count + 1;
+        } else if (grant.removedAt != 0) {
+            revert GrantIsRemoved(id);
+        }
+        // Only the newest text can still be waiting. The text recorded now takes its place; every
+        // other text stays for good.
+        Version[] storage versions = grant.versions;
+        uint256 versionCount = versions.length;
+        if (versionCount != 0 && versions[versionCount - 1].from > block.timestamp) versions.pop();
+        versions.push(Version({text: text, from: start, until: end, approvedBy: guardian}));
+        _record(legalBody);
+        emit GrantRecorded(legalBody, id, number, text, from, until, guardian, statement, guardianSignature);
+    }
+
+    /// @notice Remove grant `number` of `legalBody`, at once and for good, with the guardian's
+    ///         approval: a signature anyone may send, or the guardian's own call with an empty
+    ///         signature.
+    /// @dev    From the block that carries it the grant reads "removed", whatever its dates. It is
+    ///         never changed or removed again, and a new grant takes the next number. Its texts
+    ///         stay readable. Uses up the legal body's nonce and is recorded in its thread.
+    function removeGrant(address legalBody, uint256 number, uint256 deadline, bytes calldata guardianSignature)
+        external
+    {
+        _checkDeadline(deadline);
+        address guardian = _guardianOf(legalBody);
+        if (number >= grantCount[legalBody]) revert BadGrantNumber();
+        bytes12 id = grantId(legalBody, number);
+        Grant storage grant = _grants[id];
+        if (grant.removedAt != 0) revert GrantIsRemoved(id);
+        _requireApproval(
+            guardian, grantRemovalDigest(legalBody, number, recordNonce[legalBody], deadline), guardianSignature
+        );
+
+        _useNonce(legalBody);
+        // Safe: a block's time fits in 48 bits for millions of years.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        grant.removedAt = uint48(block.timestamp);
+        _record(legalBody);
+        emit GrantRemoved(legalBody, id, number);
+    }
+
+    /// @notice The key of grant `number` of `legalBody`: the hash of the two. Part of the fixed
+    ///         public rule a Safe is set up by: the agent's role on the Safe is named with this key.
+    function grantKey(address legalBody, uint256 number) public pure returns (bytes32) {
+        // forge-lint: disable-next-line(asm-keccak256)
+        return keccak256(abi.encode(legalBody, number));
+    }
+
+    /// @notice The id of grant `number` of `legalBody`: the first 12 bytes of its key. Every line
+    ///         of the agent's role on a Safe carries it, and this record keeps the grant under it.
+    function grantId(address legalBody, uint256 number) public pure returns (bytes12) {
+        return bytes12(grantKey(legalBody, number));
+    }
+
+    /// @notice The key of budget `rank` of grant `number` of `legalBody` on a Safe, counted from
+    ///         zero: the grant's own key for the first budget, and the hash of the grant's key and
+    ///         the rank for each further one.
+    function budgetKey(address legalBody, uint256 number, uint256 rank) external pure returns (bytes32) {
+        bytes32 key = grantKey(legalBody, number);
+        if (rank == 0) return key;
+        // forge-lint: disable-next-line(asm-keccak256)
+        return keccak256(abi.encode(key, rank));
+    }
+
+    /// @notice The EIP-712 digest the guardian signs to record `text` as grant `number` of
+    ///         `legalBody`, with `statement` shown by its wallet. The statement is signed as the
+    ///         hash of its bytes.
+    function grantDigest(
+        string calldata statement,
+        address legalBody,
+        uint256 number,
+        bytes32 text,
+        uint64 from,
+        uint64 until,
+        uint256 nonce,
+        uint256 deadline
+    ) public view returns (bytes32) {
+        return _hashTypedDataV4(
+            keccak256(
+                abi.encode(
+                    GRANT_TYPEHASH, keccak256(bytes(statement)), legalBody, number, text, from, until, nonce, deadline
+                )
+            )
+        );
+    }
+
+    /// @notice The EIP-712 digest the guardian signs to remove grant `number` of `legalBody`.
+    function grantRemovalDigest(address legalBody, uint256 number, uint256 nonce, uint256 deadline)
+        public
+        view
+        returns (bytes32)
+    {
+        return _hashTypedDataV4(keccak256(abi.encode(GRANT_REMOVAL_TYPEHASH, legalBody, number, nonce, deadline)));
+    }
+
+    /// @notice The grant with this id now: its legal body and number, when it was removed (zero
+    ///         while it is not), the text that has started with its first and last second, and the
+    ///         text waiting to start, if any. All zero for an id no legal body holds.
+    /// @dev    The text shown is the one that has started, even when it has ended or the grant is
+    ///         removed: `grantInForce` says whether it is in force. It is zero while the grant's
+    ///         first text still waits. `waiting` and the three fields after it describe the list:
+    ///         its newest text starts after the block's time. On a removed grant that text never
+    ///         comes into force, as a removal is final; `grantInForce` answers "removed" before
+    ///         any date.
+    function grantOf(bytes12 id)
+        external
+        view
+        returns (
+            address legalBody,
+            uint32 number,
+            uint48 removedAt,
+            bytes32 text,
+            uint48 from,
+            uint48 until,
+            bool waiting,
+            bytes32 waitingText,
+            uint48 waitingFrom,
+            uint48 waitingUntil
+        )
+    {
+        Grant storage grant = _grants[id];
+        legalBody = grant.legalBody;
+        number = grant.number;
+        removedAt = grant.removedAt;
+        (bool started, uint256 index) = _lastStartedAt(grant, block.timestamp);
+        if (started) {
+            Version storage current = grant.versions[index];
+            (text, from, until) = (current.text, current.from, current.until);
+        }
+        uint256 count = grant.versions.length;
+        if (count != 0 && grant.versions[count - 1].from > block.timestamp) {
+            Version storage next = grant.versions[count - 1];
+            (waiting, waitingText, waitingFrom, waitingUntil) = (true, next.text, next.from, next.until);
+        }
+    }
+
+    /// @notice Whether the grant with this id is in force now, and why not when it is not:
+    ///         `NO_GRANT`, `REMOVED`, `NOT_STARTED` or `ENDED`, checked in that order. Zero when it
+    ///         is in force.
+    function grantInForce(bytes12 id) external view returns (bool inForce, bytes32 reason) {
+        (inForce, reason,) = _inForce(_grants[id]);
+    }
+
+    /// @notice How many texts the grant with this id has in its list.
+    function grantVersionCount(bytes12 id) external view returns (uint256) {
+        return _grants[id].versions.length;
+    }
+
+    /// @notice Text `index` of the grant with this id, counted from zero in the order they were
+    ///         recorded, with its first and last second and the guardian that approved it. Every
+    ///         text the grant ever had is here, several texts recorded in one second included.
+    /// @dev    An index of `grantVersionCount` or more reverts with Solidity's array-bounds panic
+    ///         (0x32).
+    function grantVersion(bytes12 id, uint256 index) external view returns (Version memory) {
+        return _grants[id].versions[index];
+    }
+
+    /// @notice The text of the grant with this id that applied at `time`, past or present, and
+    ///         whether the grant was in force then: `time` is not past the text's last second, and
+    ///         the grant was not yet removed. Zero and false when no text had started by then.
+    /// @dev    Time is counted in whole seconds. Blocks on this chain can be faster than a second,
+    ///         so several transactions, in one block or in neighbouring blocks, can share a time.
+    ///         For a second in which a write landed, the answer is the state after the last write
+    ///         of that second. Such a second shows in the state: a text whose `from` is that
+    ///         second, or a `removedAt` equal to it. (A write of a text that starts later leaves no
+    ///         such mark, and changes nothing for its own second; the start of a waiting text
+    ///         shows the same way with no write in it.) For every other second gone by, the answer
+    ///         is exact. A transaction earlier in such a second is placed by its block and its
+    ///         position in the block, and `grantVersion` gives every text with its approver.
+    ///         For a time still to come the answer is provisional: it is read from today's list,
+    ///         and a later change can alter it.
+    ///         The scan goes back from the newest text, so its cost grows with the number of texts
+    ///         recorded after `time`. Only the guardian adds texts, and their `from` never
+    ///         decreases along the list, so a reader can also binary-search with
+    ///         `grantVersionCount` and `grantVersion`.
+    function grantTextAt(bytes12 id, uint64 time) external view returns (bytes32 text, bool inForceThen) {
+        Grant storage grant = _grants[id];
+        (bool started, uint256 index) = _lastStartedAt(grant, time);
+        if (!started) return (bytes32(0), false);
+        Version storage version = grant.versions[index];
+        uint48 removedAt = grant.removedAt;
+        return (version.text, time <= version.until && (removedAt == 0 || time < removedAt));
+    }
+
+    // ------------------------------------------------------------------
     // Internals
     // ------------------------------------------------------------------
+
+    /// @dev Whether grant `g` is in force now, and why not when it is not, checked in this order:
+    ///      `NO_GRANT` when no legal body is under its id; `REMOVED`, before any date; `NOT_STARTED`
+    ///      when no text of it has started; `ENDED` when the text that has started is past its last
+    ///      second. `versionIndex` is the index of the text in force, zero when none is.
+    function _inForce(Grant storage g) private view returns (bool inForce, bytes32 reason, uint256 versionIndex) {
+        if (g.legalBody == address(0)) return (false, NO_GRANT, 0);
+        if (g.removedAt != 0) return (false, REMOVED, 0);
+        (bool started, uint256 index) = _lastStartedAt(g, block.timestamp);
+        if (!started) return (false, NOT_STARTED, 0);
+        if (block.timestamp > g.versions[index].until) return (false, ENDED, 0);
+        return (true, bytes32(0), index);
+    }
+
+    /// @dev The index of the last text of `g` whose start is not after `time`: the text that
+    ///      applied at `time`. `started` is false when no text had started by then. The scan goes
+    ///      back from the newest text. For the present it stops within two steps, as only the
+    ///      newest text can still be waiting (see `setGrant`); for a past moment it goes back as
+    ///      far as that moment.
+    function _lastStartedAt(Grant storage g, uint256 time) private view returns (bool started, uint256 index) {
+        Version[] storage versions = g.versions;
+        for (uint256 i = versions.length; i > 0; --i) {
+            if (versions[i - 1].from <= time) return (true, i - 1);
+        }
+        return (false, 0);
+    }
+
+    /// @dev The first and last second a grant's text is kept with, from the `from` and `until`
+    ///      signed. A `from` of zero is the block's time; a later one waits; an earlier one is
+    ///      refused. An `until` of zero ends the text on arrival, one second before its start, and
+    ///      is allowed only with a `from` of zero, so a pause always holds from the block it lands
+    ///      in. Any other `until` comes after the start and fits in 48 bits. Reverts `BadDates`
+    ///      otherwise.
+    function _grantDates(uint64 from, uint64 until) private view returns (uint48 start, uint48 end) {
+        if (from != 0 && from < block.timestamp) revert BadDates();
+        uint256 startTime = from == 0 ? block.timestamp : from;
+        uint256 endTime;
+        if (until == 0) {
+            if (from != 0) revert BadDates();
+            endTime = startTime - 1;
+        } else {
+            if (until <= startTime || until > type(uint48).max) revert BadDates();
+            endTime = until;
+        }
+        // Safe: `endTime` fits in 48 bits, checked above or one second before the block's time;
+        // `startTime` is below `endTime` or is the block's time. A block's time fits in 48 bits
+        // for millions of years.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        start = uint48(startTime);
+        // forge-lint: disable-next-line(unsafe-typecast)
+        end = uint48(endTime);
+    }
 
     /// @dev The guardian the factory records for `legalBody` now. Reverts `NoGuardian` when the
     ///      factory records none, which is the case for every address it did not create.

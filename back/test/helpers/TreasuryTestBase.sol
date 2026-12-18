@@ -128,6 +128,91 @@ abstract contract TreasuryTestBase is LegalBodyFactoryTestBase {
     }
 
     // ------------------------------------------------------------------
+    // Grants
+    // ------------------------------------------------------------------
+
+    /// @dev The words of the default grant.
+    string internal constant GRANT_TEXT =
+        "The agent may pay its suppliers up to 500 USDC a month from the treasury, for the work of this company.";
+    /// @dev The words the guardian's wallet shows for every grant these suites record.
+    string internal constant GRANT_STATEMENT =
+        "I approve this grant for the agent of this legal body. Its words are published in the record.";
+    /// @dev How long the default grant runs from the moment it is recorded.
+    uint256 internal constant GRANT_TERM = 90 days;
+
+    /// @dev Publishes `words` in the record's store and returns their fingerprint. Words already
+    ///      published return the same fingerprint.
+    function _publish(string memory words) internal returns (bytes32 fingerprint) {
+        fingerprint = record.publish(bytes(words));
+    }
+
+    /// @dev `pk`'s signature over grant `number` of `body` with these fields, over the body's
+    ///      record nonce now.
+    function _signGrant(
+        uint256 pk,
+        string memory statement,
+        address body,
+        uint256 number,
+        bytes32 text,
+        uint64 from,
+        uint64 until,
+        uint256 deadline
+    ) internal view returns (bytes memory) {
+        return _sign(
+            pk, record.grantDigest(statement, body, number, text, from, until, record.recordNonce(body), deadline)
+        );
+    }
+
+    /// @dev `pk`'s signature removing grant `number` of `body`, over the body's record nonce now.
+    function _signRemoval(uint256 pk, address body, uint256 number, uint256 deadline)
+        internal
+        view
+        returns (bytes memory)
+    {
+        return _sign(pk, record.grantRemovalDigest(body, number, record.recordNonce(body), deadline));
+    }
+
+    /// @dev `pk` signs grant `number` of `body` with `text`, `from`, `until` and the default
+    ///      statement; a stranger sends it. Returns the grant's id.
+    function _setGrantBy(uint256 pk, address body, uint256 number, bytes32 text, uint64 from, uint64 until)
+        internal
+        returns (bytes12 id)
+    {
+        uint256 d = _deadline();
+        bytes memory sig = _signGrant(pk, GRANT_STATEMENT, body, number, text, from, until, d);
+        vm.prank(stranger);
+        id = record.setGrant(body, number, text, from, until, GRANT_STATEMENT, d, sig);
+    }
+
+    /// @dev `pk` signs the removal of grant `number` of `body`; a stranger sends it.
+    function _removeGrantBy(uint256 pk, address body, uint256 number) internal {
+        uint256 d = _deadline();
+        bytes memory sig = _signRemoval(pk, body, number, d);
+        vm.prank(stranger);
+        record.removeGrant(body, number, d, sig);
+    }
+
+    /// @dev `pk` records the default grant as the next grant of `body`, in force from now for
+    ///      `GRANT_TERM`; a stranger sends it. Returns the grant's id.
+    function _grantOn(uint256 pk, address body) internal returns (bytes12 id) {
+        // Safe: the suites' clock is near 1.7e9 seconds, far inside 64 bits.
+        // forge-lint: disable-next-line(unsafe-typecast)
+        uint64 until = uint64(_now() + GRANT_TERM);
+        id = _setGrantBy(pk, body, record.grantCount(body), _publish(GRANT_TEXT), 0, until);
+    }
+
+    /// @dev A new body of the fixture's guardian, with the default grant recorded as its grant 0
+    ///      by the guardian's signature. Returns the grant's id; `_bodyOfGrant` reads its body.
+    function _grant() internal returns (bytes12 id) {
+        id = _grantOn(guardianPk, _bodyOf(guardianPk));
+    }
+
+    /// @dev The legal body the record holds under the grant id `id`, zero when none.
+    function _bodyOfGrant(bytes12 id) internal view returns (address body) {
+        (body,,,,,,,,,) = record.grantOf(id);
+    }
+
+    // ------------------------------------------------------------------
     // The record's thread and logs
     // ------------------------------------------------------------------
 
