@@ -970,9 +970,9 @@ contract TreasuryRecordActTest is TreasuryTestBase {
 
     /// @dev Logs the gas of a passing `checkAct`, with an EOA key and with an ERC-1271 key. No
     ///      bound: the plan sets none. Before each call `vm.cool` makes the storage slots of the
-    ///      contracts it reads cold again and leaves the accounts warm (see `_coolSlots`). Run
-    ///      with `--isolate`, each call is a transaction of its own, and the accounts the record
-    ///      calls are cold too.
+    ///      contracts it reads cold again and leaves the accounts warm (see `_coolSlots`). Measured
+    ///      with `--isolate`: the accounts the record reaches are then cold, some of them through
+    ///      the proxy and the factory, and the record, the call's destination, is warm.
     function test_checkAct_gas() public {
         (address body, bytes12 id) = _linkedBodyWithGrantAndKey();
         uint256 eoaKey = _gasOfPassingAct(body, _checkActCall(id, ACT, _signAct(agentKeyPk, id, ACT)), address(0));
@@ -982,7 +982,8 @@ contract TreasuryRecordActTest is TreasuryTestBase {
         uint256 walletKey =
             _gasOfPassingAct(body, _checkActCall(id, ACT, _signAct(walletSignerPk, id, ACT)), address(wallet));
 
-        string memory how = " (slots cold, accounts warm; under --isolate the accounts it calls are cold)";
+        string memory how =
+            " (slots cold, accounts warm; under --isolate the accounts the record reaches are cold, the record warm)";
         emit log_named_uint(string.concat("gas of a passing checkAct, EOA key", how), eoaKey);
         emit log_named_uint(string.concat("gas of a passing checkAct, ERC-1271 key", how), walletKey);
     }
@@ -1077,7 +1078,9 @@ contract TreasuryRecordActTest is TreasuryTestBase {
 
         emit log_named_uint("smallest gas that calls the body and answers (agentId() reverting)", bodyCalled);
         emit log_named_uint("smallest gas past the first read that answers (linkedLegalBody reverting)", firstReadDone);
-        assertGt(bodyCalled, STEP_ONE_FROM, "the body is not reached at the first amount");
+        // That the body is not reached at the first amount is proven by
+        // `test_checkAct_tooLittleGas_stepsOfOneStartBeforeTheBodyIsCalled`.
+        assertGt(bodyCalled, STEP_ONE_FROM, "the record cannot answer at the first amount");
         assertGt(firstReadDone, bodyCalled, "the first read completes after the body is called");
         assertLe(firstReadDone + COLD_ACCOUNTS_ROOM, STEP_ONE_TO, "the window, with room, is inside the steps of 1");
         _assertYes(id, ACT, _signAct(agentKeyPk, id, ACT), body);

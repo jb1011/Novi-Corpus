@@ -162,7 +162,7 @@ contract DeployTreasuryTest is LegalBodyFactoryTestBase {
     /// chain that is not EXPECTED_CHAIN_ID with its own message, and reverts when
     /// EXPECTED_CHAIN_ID is missing, its value empty, with the other seven set. The four cases are
     /// in this one test because the environment is shared by every test running at the same
-    /// time; the test ends with EXPECTED_CHAIN_ID removed. Under `forge test` the broadcast
+    /// time; the test ends with EXPECTED_CHAIN_ID set to empty. Under `forge test` the broadcast
     /// records nothing and sends nothing.
     function test_run_readsTheEnvironmentAndRefusesADomainOver32BitsAndAnotherChain() public {
         vm.setEnv("EXPECTED_CHAIN_ID", vm.toString(block.chainid));
@@ -186,13 +186,20 @@ contract DeployTreasuryTest is LegalBodyFactoryTestBase {
         script.run();
 
         // EXPECTED_CHAIN_ID missing: `vm.envUint` reverts on an empty value, before anything is
-        // read or created. The other seven are still set.
+        // read or created. The other seven are still set. A reverted `run()` leaves nothing behind.
         vm.setEnv("EXPECTED_CHAIN_ID", "");
         assertEq(vm.envString("LEGAL_BODY_FACTORY"), vm.toString(address(factory)), "the other names are set");
-        uint256 nonce = vm.getNonce(address(script));
-        vm.expectRevert();
-        script.run();
-        assertEq(vm.getNonce(address(script)), nonce, "nothing created");
+        try script.run() {
+            fail("run() reverts when EXPECTED_CHAIN_ID is empty");
+        } catch (bytes memory data) {
+            emit log_named_bytes("revert data with EXPECTED_CHAIN_ID empty", data);
+            assertGt(data.length, 0, "the revert carries data");
+            assertNotEq(
+                keccak256(data),
+                keccak256(abi.encodeWithSignature("Error(string)", "EXPECTED_CHAIN_ID is not the connected chain")),
+                "the empty value is refused itself, not read as another chain"
+            );
+        }
     }
 
     // ------------------------------------------------------------------
