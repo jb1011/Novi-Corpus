@@ -3,16 +3,20 @@ pragma solidity ^0.8.24;
 
 import {Script, console2} from "forge-std/Script.sol";
 import {VmSafe} from "forge-std/Vm.sol";
+import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import {AgentReceiverFactory} from "../src/AgentReceiverFactory.sol";
 import {CompanyRecord} from "../src/CompanyRecord.sol";
 import {TreasuryRecord} from "../src/TreasuryRecord.sol";
+import {IGatewayWallet} from "../src/interfaces/IGatewayWallet.sol";
+import {ILegalBodyFactoryReads} from "../src/interfaces/ILegalBodyFactoryReads.sol";
 
 /// @notice Deploys the three treasury contracts a chain has once, in this order: the treasury
 ///         record on the legal body factory; the Company record on the same factory and that
 ///         record; and the creator of receiving contracts on that record and Circle's Gateway.
 ///         A legal body's own receiving contract is created later, by its guardian, through the
 ///         creator.
-/// @dev    Env, all seven required:
+/// @dev    Env, all eight required:
+///           EXPECTED_CHAIN_ID         the chain id the run must be connected to
 ///           LEGAL_BODY_FACTORY        the legal body factory whose record names each guardian
 ///           COMPANY_RECORD_OWNER      the Company record's owner, a cold key
 ///           COMPANY_RECORD_CONFIRMER  the Company record's confirmer, a hot key; the zero
@@ -31,8 +35,17 @@ import {TreasuryRecord} from "../src/TreasuryRecord.sol";
 ///           mainnet  GATEWAY_WALLET 0x77777777Dcc4d5A8B6E418Fd04D8997ef11000eE
 ///                    GATEWAY_MINTER 0x2222222d7164433c4C09B0b0D809a9b52C04C205
 ///
-///         Past reading GATEWAY_DOMAIN, which must fit in the 32 bits the creator takes, the
-///         script refuses no input of its own. Each constructor refuses what it refuses: the
+///         `run` refuses a connected chain other than EXPECTED_CHAIN_ID, and a GATEWAY_DOMAIN
+///         that does not fit in the 32 bits the creator takes. Before any creation, `deploy`
+///         refuses inputs that cannot be the factory, the Gateway or USDC: a factory with no
+///         code, or one that records a guardian for the zero address or counts it as a legal
+///         body; a Gateway wallet or minter with no code; two of USDC, the wallet and the minter
+///         at one address; a USDC that does not answer six decimals, asked for its decimals and
+///         not for its code, because USDC may be a system address; a wallet whose
+///         `availableBalance` reverts; and a confirmer that is the owner. So a zero factory,
+///         wallet, minter or USDC is refused there. These checks do not prove that the inputs
+///         are the right ones, the Gateway domain least of all: compare each with the values
+///         above before a broadcast. Each constructor still refuses what it refuses: the
 ///         treasury record a zero factory; the Company record a zero factory or record, and a
 ///         zero owner through OpenZeppelin's `OwnableInvalidOwner`; the creator a zero record,
 ///         USDC, wallet or minter. A zero confirmer is allowed, and so is domain zero, a real
@@ -58,9 +71,11 @@ contract DeployTreasury is Script {
         uint32 gatewayDomain;
     }
 
-    /// @notice Reads the seven inputs from the environment, prints them, and deploys the three
-    ///         contracts from the account the run broadcasts with.
+    /// @notice Checks that the run is connected to EXPECTED_CHAIN_ID, reads the seven inputs of
+    ///         `deploy` from the environment, prints them, and deploys the three contracts from
+    ///         the account the run broadcasts with.
     function run() external returns (Deployment memory d) {
+        require(block.chainid == vm.envUint("EXPECTED_CHAIN_ID"), "EXPECTED_CHAIN_ID is not the connected chain");
         uint256 domain = vm.envUint("GATEWAY_DOMAIN");
         require(domain <= type(uint32).max, "GATEWAY_DOMAIN does not fit in 32 bits");
         Inputs memory c = Inputs({
@@ -91,8 +106,10 @@ contract DeployTreasury is Script {
     }
 
     /// @notice The deploy itself, apart from the reading of the environment, so a test can drive
-    ///         it with explicit inputs. Creates the treasury record, then the Company record, then
-    ///         the creator of receiving contracts, and reverts unless each one holds the inputs.
+    ///         it with explicit inputs. Refuses inputs that cannot be the factory, the Gateway or
+    ///         USDC (see the contract's notes), then creates the treasury record, then the Company
+    ///         record, then the creator of receiving contracts, and reverts unless each one holds
+    ///         the inputs.
     function deploy(
         address legalBodyFactory,
         address companyRecordOwner,
@@ -111,6 +128,24 @@ contract DeployTreasury is Script {
             gatewayMinter: gatewayMinter,
             gatewayDomain: gatewayDomain
         });
+        // The inputs, before any creation: the record and every receiving contract are tied to
+        // them for life.
+        require(legalBodyFactory.code.length != 0, "LEGAL_BODY_FACTORY has no code");
+        (address none,,) = ILegalBodyFactoryReads(legalBodyFactory).bodyRecord(address(0));
+        require(none == address(0), "LEGAL_BODY_FACTORY does not answer as the factory");
+        require(
+            !ILegalBodyFactoryReads(legalBodyFactory).isLegalBody(address(0)),
+            "LEGAL_BODY_FACTORY does not answer as the factory"
+        );
+        require(gatewayWallet.code.length != 0 && gatewayMinter.code.length != 0, "a Gateway address has no code");
+        require(
+            gatewayWallet != gatewayMinter && usdc != gatewayWallet && usdc != gatewayMinter,
+            "two inputs are one address"
+        );
+        require(IERC20Metadata(usdc).decimals() == 6, "USDC does not answer six decimals");
+        IGatewayWallet(gatewayWallet).availableBalance(usdc, address(0)); // must not revert
+        require(companyRecordConfirmer != companyRecordOwner, "the confirmer is the owner");
+
         d.treasuryRecord = new TreasuryRecord(c.legalBodyFactory);
         d.companyRecord = new CompanyRecord(
             c.legalBodyFactory, address(d.treasuryRecord), c.companyRecordOwner, c.companyRecordConfirmer
