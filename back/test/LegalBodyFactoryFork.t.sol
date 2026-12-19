@@ -229,47 +229,40 @@ contract LegalBodyFactoryForkTest is ControllerRelayHarness {
         assertEq(ret, abi.encodeWithSelector(LegalBody.NotRegistrar.selector));
     }
 
-    /// USDC sent to a body through the token's `transfer` reaches it, and its guardian gets all
-    /// of it back. The test does not assume which sweep returns it: it reads the body's native
-    /// balance and its token balance after the transfer, sweeps through the one that holds
-    /// value, logs which one that was, and requires the body to end with nothing on either and
-    /// the payout to have received the amount sent.
-    function test_fork_usdcSentThroughItsTokenInterfaceCanBeSwept() public onlyFork {
+    /// On Arc, USDC is the native coin, and the token contract is a second face on the same
+    /// balance. A `transfer` through the token moves native balance and does not run the
+    /// receiver's code, so a body, which has no way to accept a plain payment, still receives
+    /// it. This test puts that state in place and proves the guardian's way out: the token's
+    /// `balanceOf` shows the body's native balance in 6 decimals, `sweepNative` sends all of it
+    /// to the payout, and nothing is left on either face.
+    ///
+    /// Not run here: the token's own `transfer`, and `sweep([USDC])`, which calls it. The token
+    /// moves value through a built-in of Arc's node at 0x1800000000000000000000000000000000000000.
+    /// A fork holds no such built-in (the address holds one byte of placeholder code), so every
+    /// token transfer reverts on a fork while it succeeds on the chain. Both are proven on the
+    /// chain itself, in a run against the live network.
+    function test_fork_nativeBalanceShowsOnTheTokenFaceAndCanBeSwept() public onlyFork {
         address body = _createViaLiveController();
         IERC20 usdc = IERC20(LIVE_USDC);
-        address sender = makeAddr("usdcSender");
         address payout = makeAddr("usdcPayout");
         uint256 amount = 1e6; // 1 USDC in the token's 6 decimals
+        uint256 nativeAmount = amount * 1e12; // the same value in the native coin's 18 decimals
 
-        // Native USDC, in 18 decimals. Where the token keeps balances of its own instead, the
-        // sender is given tokens directly.
-        vm.deal(sender, 10 ether);
-        if (usdc.balanceOf(sender) < amount) deal(LIVE_USDC, sender, amount);
-        vm.prank(sender);
-        assertTrue(usdc.transfer(body, amount), "the token transfer");
+        assertEq(body.balance, 0, "a new body holds nothing");
+        uint256 payoutNativeBefore = payout.balance;
+        uint256 payoutTokenBefore = usdc.balanceOf(payout);
 
-        uint256 nativeBalance = body.balance;
-        uint256 tokenBalance = usdc.balanceOf(body);
-        emit log_named_uint("body's native balance after the transfer", nativeBalance);
-        emit log_named_uint("body's token balance after the transfer", tokenBalance);
-        assertGt(nativeBalance + tokenBalance, 0, "the transfer reached the body");
+        // What a token transfer does on Arc: native balance arrives, the body's code does not run.
+        vm.deal(body, nativeAmount);
+        assertEq(usdc.balanceOf(body), amount, "the token's face shows the native balance, in 6 decimals");
 
-        uint256 payoutBefore = usdc.balanceOf(payout);
-        if (nativeBalance != 0) {
-            vm.prank(guardian);
-            LegalBody(body).sweepNative(payout);
-            emit log("sweepNative returned it");
-        } else {
-            address[] memory tokens = new address[](1);
-            tokens[0] = LIVE_USDC;
-            vm.prank(guardian);
-            LegalBody(body).sweep(tokens, payout);
-            emit log("sweep returned it");
-        }
+        vm.prank(guardian);
+        LegalBody(body).sweepNative(payout);
 
         assertEq(body.balance, 0, "no native balance left in the body");
         assertEq(usdc.balanceOf(body), 0, "no token balance left in the body");
-        assertEq(usdc.balanceOf(payout) - payoutBefore, amount, "the payout received what was sent");
+        assertEq(payout.balance - payoutNativeBefore, nativeAmount, "the payout received the whole amount");
+        assertEq(usdc.balanceOf(payout) - payoutTokenBefore, amount, "and the token's face shows it");
     }
 }
 
