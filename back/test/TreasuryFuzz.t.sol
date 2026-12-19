@@ -8,7 +8,8 @@ import {GatewayBurnIntent} from "../src/libraries/GatewayBurnIntent.sol";
 import {AgentReceiverTestBase} from "./AgentReceiverFactory.t.sol";
 
 /// @dev Fuzz tests of five rules: a grant's window, a statement's length, the fee rules of a
-///      Gateway collection, the store's round trip, and the act digest's separation of grants.
+///      Gateway collection, the store's round trip, and the act digest's separation of grants
+///      and of their texts.
 ///      Where a rule has an edge, the runs also check the points next to it, derived from their
 ///      inputs, so both sides of every edge are reached, not only when the fuzzer happens on them.
 contract TreasuryFuzzTest is AgentReceiverTestBase {
@@ -205,7 +206,7 @@ contract TreasuryFuzzTest is AgentReceiverTestBase {
     }
 
     // ------------------------------------------------------------------
-    // One act digest per grant
+    // One act digest per grant and text
     // ------------------------------------------------------------------
 
     /// @dev The slot of the record's state variable `label`, from the storage layout in its
@@ -221,37 +222,69 @@ contract TreasuryFuzzTest is AgentReceiverTestBase {
         }
     }
 
-    /// @dev Writes, under `id` in the record's storage, a grant of `legalBody` with `number`, as
-    ///      `setGrant` would for any legal body. A grant's first slot packs its legal body in the
-    ///      low 20 bytes, its number in the next 4 and the time of its removal in the next 6. The
-    ///      record's own `grantOf` then reads the two back.
-    function _plantGrant(bytes12 id, address legalBody, uint32 number) internal {
+    /// @dev Writes, under `id` in the record's storage, a grant of `legalBody` with `number` and
+    ///      one text, `text`, that has started, as `setGrant` would for any legal body. A grant's
+    ///      first slot packs its legal body in the low 20 bytes, its number in the next 4 and the
+    ///      time of its removal in the next 6. Its second slot holds the length of its list of
+    ///      texts, here 1; the first text's fingerprint is at the hash of that slot, and the word
+    ///      after it, its dates and approver, is left zero: a start of zero has started. The
+    ///      record's own `grantOf` then reads the three back.
+    function _plantGrant(bytes12 id, address legalBody, uint32 number, bytes32 text) internal {
         bytes32 slot = keccak256(abi.encode(id, grantsSlot));
         vm.store(address(record), slot, bytes32(uint256(uint160(legalBody)) | (uint256(number) << 160)));
-        (address readBody, uint32 readNumber,,,,,,,,) = record.grantOf(id);
+        bytes32 versionsSlot = bytes32(uint256(slot) + 1);
+        vm.store(address(record), versionsSlot, bytes32(uint256(1)));
+        vm.store(address(record), keccak256(abi.encode(versionsSlot)), text);
+        (address readBody, uint32 readNumber,, bytes32 readText,,,,,,) = record.grantOf(id);
         assertEq(readBody, legalBody, "planted: legal body");
         assertEq(readNumber, number, "planted: number");
+        assertEq(readText, text, "planted: text");
     }
 
-    /// @dev Plants the grants of the two pairs and checks that the record's digests of `act`
-    ///      under them differ.
-    function _assertSeparate(address a, uint32 n, address b, uint32 m, bytes32 act) internal {
+    /// @dev Plants the grants of the two pairs, each with the text `text`, and checks that the
+    ///      record's digests of `act` under them differ.
+    function _assertSeparate(address a, uint32 n, address b, uint32 m, bytes32 text, bytes32 act) internal {
         bytes12 idA = record.grantId(a, n);
         bytes12 idB = record.grantId(b, m);
-        _plantGrant(idA, a, n);
-        _plantGrant(idB, b, m);
+        _plantGrant(idA, a, n, text);
+        _plantGrant(idB, b, m, text);
         assertTrue(record.actDigest(idA, act) != record.actDigest(idB, act), "two grants, two digests");
     }
 
-    /// Two different (legal body, number) pairs never give the same act digest. A legal body at
-    /// an address the factory did not create cannot get a grant, so each pair's grant is written
-    /// into the record's storage, and the record's own `actDigest` is asked. Each run compares
-    /// the two pairs as given, then the same legal body with the two numbers, then the same
-    /// number with the two legal bodies.
-    function testFuzz_actDigestSeparatesGrants(address a, address b, uint32 n, uint32 m, bytes32 act) public {
+    /// Two different (legal body, number) pairs never give the same act digest, two texts of one
+    /// grant never do, and a text and an act never trade places. A legal body at an address the
+    /// factory did not create cannot get a grant, so each grant is written into the record's
+    /// storage, with one text that has started, and the record's own `actDigest` is asked. Each
+    /// run compares, under the text `t`, the two pairs as given, then the same legal body with
+    /// the two numbers, then the same number with the two legal bodies; then grant `(a, n)`
+    /// under the text `t` and under the text `u`; then the text `t` with the act `act`, and
+    /// the text `act` with the act `t`.
+    function testFuzz_actDigestSeparatesGrantsAndTexts(
+        address a,
+        address b,
+        uint32 n,
+        uint32 m,
+        bytes32 t,
+        bytes32 u,
+        bytes32 act
+    ) public {
         vm.assume(a != address(0) && b != address(0));
-        if (a != b || n != m) _assertSeparate(a, n, b, m, act);
-        if (n != m) _assertSeparate(a, n, a, m, act);
-        if (a != b) _assertSeparate(a, n, b, n, act);
+        if (a != b || n != m) _assertSeparate(a, n, b, m, t, act);
+        if (n != m) _assertSeparate(a, n, a, m, t, act);
+        if (a != b) _assertSeparate(a, n, b, n, t, act);
+
+        bytes12 id = record.grantId(a, n);
+        if (t != u) {
+            _plantGrant(id, a, n, t);
+            bytes32 underT = record.actDigest(id, act);
+            _plantGrant(id, a, n, u);
+            assertTrue(record.actDigest(id, act) != underT, "two texts of one grant, two digests");
+        }
+        if (t != act) {
+            _plantGrant(id, a, n, t);
+            bytes32 textThenAct = record.actDigest(id, act);
+            _plantGrant(id, a, n, act);
+            assertTrue(record.actDigest(id, t) != textThenAct, "a text and an act never trade places");
+        }
     }
 }

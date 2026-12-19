@@ -98,8 +98,9 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
     bytes32 public constant NOT_LINKED = "not linked";
     /// The legal body has no agent key in this record.
     bytes32 public constant NO_AGENT_KEY = "no agent key";
-    /// The signature is not the agent key's own over the act under this grant, and, when the key
-    /// is a contract, that contract answered and its answer is not a yes.
+    /// The signature is not the agent key's own over the act under this grant and its text in
+    /// force, and, when the key is a contract, that contract answered and its answer is not a yes.
+    /// A signature made under another text of the grant reads so.
     bytes32 public constant BAD_SIGNATURE = "bad signature";
 
     /// The getter of a Zodiac module, the rule layer of a Safe, that names the Safe it acts for.
@@ -114,7 +115,7 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
     );
     bytes32 private constant GRANT_REMOVAL_TYPEHASH =
         keccak256("GrantRemoval(address legalBody,uint256 number,uint256 nonce,uint256 deadline)");
-    bytes32 private constant ACT_TYPEHASH = keccak256("Act(address legalBody,uint256 grant,bytes32 act)");
+    bytes32 private constant ACT_TYPEHASH = keccak256("Act(address legalBody,uint256 grant,bytes32 text,bytes32 act)");
 
     /// The legal body factory whose record names each legal body's guardian. Set for life.
     // Named as the read `ITreasuryRecord.factory()` it answers, not in the immutables' case.
@@ -195,6 +196,9 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
     error GrantIsRemoved(bytes12 id);
     /// No legal body is under the grant id `id`.
     error UnknownGrant(bytes12 id);
+    /// No text of the grant with id `id` has started yet: there is no act message to sign under it
+    /// yet.
+    error GrantNotStarted(bytes12 id);
     /// A read that `checkAct` makes failed, or answered other than one 32-byte word, and left so
     /// little gas that it may have run out of gas, so `checkAct` gives no answer rather than a
     /// no.
@@ -557,7 +561,8 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
     ///         such mark, and changes nothing for its own second; the start of a waiting text
     ///         shows the same way with no write in it.) For every other second gone by, the answer
     ///         is exact. A transaction earlier in such a second is placed by its block and its
-    ///         position in the block, and `grantVersion` gives every text with its approver.
+    ///         position in the block, and `grantVersion` gives, with its approver, every text
+    ///         that ever started and the one waiting, if any.
     ///         For a time still to come the answer is provisional: it is read from today's list,
     ///         and a later change can alter it.
     ///         The scan goes back from the newest text, so its cost grows with the number of texts
@@ -658,8 +663,9 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
     ///         body and the number of its agent, or no with the reason. Anyone may ask, another
     ///         contract included. `act` is the asker's own fingerprint of the act: an order, a
     ///         quote, an invoice. The agent's key signs `actDigest(id, act)`, a typed message the
-    ///         record builds from the grant it finds under `id`, so a signature speaks for one
-    ///         legal body and one of its grants alone.
+    ///         record builds from the grant it finds under `id`: its legal body, its number and
+    ///         the fingerprint of its text in force. So a signature speaks for one legal body,
+    ///         one of its grants and one text of that grant alone.
     /// @dev    The reasons, in the order they are checked: `NO_GRANT`, `REMOVED`, `NOT_STARTED`,
     ///         `ENDED` (as `grantInForce` answers), `NOT_LINKED`, `NO_AGENT_KEY`,
     ///         `AGENT_IS_GUARDIAN`, `BAD_SIGNATURE`. With a no, `legalBody` is the grant's legal
@@ -670,9 +676,29 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
     ///         legal body that is Active and that it did not take back, among its other
     ///         conditions; the record does not read the legal body's `status()` itself. The legal
     ///         body has an agent key in this record, and that key is not the guardian the factory
-    ///         records now. The signature is that key's, under the factory's signature rule
-    ///         (`SignatureRule`); the caller is never taken as the key's approval. A yes does not
-    ///         say that the act is within the grant's words: the asker compares the two.
+    ///         records now. The signature is that key's, over the message that names the grant's
+    ///         text in force now, under the factory's signature rule (`SignatureRule`); the caller
+    ///         is never taken as the key's approval. A yes does not say that the act is within the
+    ///         grant's words: the asker compares the two.
+    ///         The message names the grant's words, so a change of words ends the signatures
+    ///         made under the words before. When the guardian records another text, from the
+    ///         block that carries it, or from the second a waiting text starts, with no
+    ///         transaction, a signature made under the earlier text is checked against the new
+    ///         message. For a key with no code it gets `BAD_SIGNATURE`. A key that is a contract
+    ///         is asked about the new message: its no gives `BAD_SIGNATURE`, and its revert,
+    ///         which is how some wallets refuse, gives `AgentKeyDidNotAnswer`. A new end date
+    ///         with the same text changes nothing.
+    ///         The message names the text and not its place in the grant's list: a signature
+    ///         checks out again whenever the same text is in force again, after a pause and a
+    ///         resume, after an end and a new start, or when the guardian records again a text
+    ///         the grant had before.
+    ///         Nor does a yes say when the key signed: the signature carries no date. One made
+    ///         during a pause, or long ago, is as good as one made now, for as long as the same
+    ///         key is the agent's and the same text is in force. Removing the grant ends the
+    ///         signatures already made, for good. Replacing the agent's key, or recording a text
+    ///         the grant never had, ends them for as long as that key, or that text, does not
+    ///         come back. So the asker puts an expiry and a number of its own inside `act`, and
+    ///         asks at the moment it relies on the answer.
     ///         Anything but a yes means "not proven", never "proven false". Too little gas gives
     ///         no answer, never a no of the record's own.
     ///         The two reads: the legal body's `agentId()` and the factory's `linkedLegalBody`
@@ -708,10 +734,10 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
         returns (bool ok, bytes32 reason, address legalBody, uint256 agentId)
     {
         // 1. The grant under `id` is in force. Its legal body, zero when there is none, goes with
-        //    every answer from here on.
+        //    every answer from here on. The index of its text in force is kept for step 6.
         Grant storage grant = _grants[id];
         legalBody = grant.legalBody;
-        (bool inForce, bytes32 notInForce,) = _inForce(grant);
+        (bool inForce, bytes32 notInForce, uint256 versionIndex) = _inForce(grant);
         if (!inForce) return (false, notInForce, legalBody, 0);
 
         // 2. The agent the legal body names: its `agentId()`, read as one raw word.
@@ -743,12 +769,13 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
         //    only such a body has a grant.
         if (key == _guardianOf(legalBody)) return (false, AGENT_IS_GUARDIAN, legalBody, agentId);
 
-        // 6. The signature is the key's, over the act under this grant, by the factory's rule. A
-        //    key that is a contract is asked. When that call fails, the key has not answered,
-        //    for want of gas or for a reason of its own, and the record does not say no in its
-        //    place.
-        (bool answered, bool valid) =
-            SignatureRule.tryIsValid(key, _actDigest(legalBody, grant.number, act), signature);
+        // 6. The signature is the key's, over the act under this grant and its text in force, by
+        //    the factory's rule. A key that is a contract is asked. When that call fails, the key
+        //    has not answered, for want of gas or for a reason of its own, and the record does not
+        //    say no in its place.
+        (bool answered, bool valid) = SignatureRule.tryIsValid(
+            key, _actDigest(legalBody, grant.number, grant.versions[versionIndex].text, act), signature
+        );
         if (!answered) revert AgentKeyDidNotAnswer();
         if (!valid) return (false, BAD_SIGNATURE, legalBody, agentId);
 
@@ -756,16 +783,26 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
         return (true, bytes32(0), legalBody, agentId);
     }
 
-    /// @notice The EIP-712 digest the agent's key signs for `act` under the grant `id`: the typed
-    ///         message `Act(legalBody, grant, act)` with the legal body and the number of the
-    ///         grant, which the record reads from the grant itself. Reverts `UnknownGrant` when no
-    ///         legal body is under the id.
-    /// @dev    A grant that is removed, ended or not started yet still has its digest: whether the
-    ///         grant is in force is for `checkAct` to say.
+    /// @notice The EIP-712 digest the agent's key signs for `act` under the grant `id` now: the
+    ///         typed message `Act(legalBody, grant, text, act)` with the grant's legal body, its
+    ///         number, and the fingerprint of the last of its texts that has started, which the
+    ///         record reads from the grant itself. Reverts `UnknownGrant` when no legal body is
+    ///         under the id, and `GrantNotStarted` while no text of the grant has started.
+    /// @dev    The text is the one `grantOf` shows as `text`, and, while the grant is in force,
+    ///         the one `checkAct` checks against. It follows the clock: from the second a waiting
+    ///         text starts the digest is built from that text, with no transaction. A grant that
+    ///         is removed, ended or paused still has its digest, from the last text that started:
+    ///         whether the grant is in force is for `checkAct` to say. There is no digest here
+    ///         for a text still waiting. The message is plain EIP-712 and `grantOf` gives its
+    ///         fields, so a signer that wants a signature ready for the second a waiting text
+    ///         starts builds the message itself with `waitingText`. Until that second the
+    ///         guardian can still replace the waiting text or cancel it.
     function actDigest(bytes12 id, bytes32 act) external view returns (bytes32) {
         Grant storage grant = _grants[id];
         if (grant.legalBody == address(0)) revert UnknownGrant(id);
-        return _actDigest(grant.legalBody, grant.number, act);
+        (bool started, uint256 index) = _lastStartedAt(grant, block.timestamp);
+        if (!started) revert GrantNotStarted(id);
+        return _actDigest(grant.legalBody, grant.number, grant.versions[index].text, act);
     }
 
     // ------------------------------------------------------------------
@@ -856,9 +893,10 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
         }
     }
 
-    /// @dev The EIP-712 digest of `Act(legalBody, number, act)` under this record's signing name.
-    function _actDigest(address legalBody, uint256 number, bytes32 act) private view returns (bytes32) {
-        return _hashTypedDataV4(keccak256(abi.encode(ACT_TYPEHASH, legalBody, number, act)));
+    /// @dev The EIP-712 digest of `Act(legalBody, number, text, act)` under this record's signing
+    ///      name.
+    function _actDigest(address legalBody, uint256 number, bytes32 text, bytes32 act) private view returns (bytes32) {
+        return _hashTypedDataV4(keccak256(abi.encode(ACT_TYPEHASH, legalBody, number, text, act)));
     }
 
     /// @dev The factory's rule: refuses a deadline that has passed or that is more than

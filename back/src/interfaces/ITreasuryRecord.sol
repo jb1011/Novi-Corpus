@@ -34,13 +34,23 @@ interface ITreasuryRecord is ITextStore {
     /// @notice Whether `signature` is the agent's signature of `act` under the grant `grantId`, in
     ///         force now, for a legal body the factory links to that agent: yes with the legal
     ///         body and the number of its agent, or no with the reason. The agent's key signs the
-    ///         record's `actDigest(grantId, act)`, a typed message naming the grant's legal body
-    ///         and number. When it is no, `reason` says why, checked in this order: the four
-    ///         reasons of `grantInForce`, then "not linked", "no agent key", "agent is guardian",
-    ///         "bad signature". Anything but a yes means "not proven", never "proven false". It
-    ///         gives no answer, and reverts, when it is given too little gas or when an agent key
-    ///         that is a contract fails to answer; a contract that asks passes a gas limit of its
-    ///         own.
+    ///         record's `actDigest(grantId, act)`, a typed message naming the grant's legal body,
+    ///         its number and the fingerprint of its text in force, so a signature made under a
+    ///         text of the grant checks out only while that text is in force. When it is no,
+    ///         `reason` says why, checked in this order: the four reasons of `grantInForce`, then
+    ///         "not linked", "no agent key", "agent is guardian", "bad signature"; `legalBody` is
+    ///         then the grant's legal body, zero for "no grant", and `agentId` the agent's number
+    ///         as the legal body answered it, zero when that read was not made or failed.
+    ///         A yes does not say when the key signed, nor that the act is within the grant's
+    ///         words. Anything but a yes means "not proven", never "proven false". The call
+    ///         reverts, and gives no answer, when one of its own two reads is left too little gas
+    ///         (`InsufficientGas`), when an agent key that is a contract fails to answer
+    ///         (`AgentKeyDidNotAnswer`, which a key contract that reverts on a signature it
+    ///         refuses also gives), or when it runs out of gas. Two cases still answer no for
+    ///         want of gas: the factory's `linkedLegalBody` catches a failed read of its own and
+    ///         answers zero ("not linked"), and an agent key's contract that does the same gives
+    ///         "bad signature". A contract that asks passes a gas limit of its own, catches a
+    ///         revert, and treats a revert and a no alike as "not proven".
     function checkAct(bytes12 grantId, bytes32 act, bytes calldata signature)
         external
         view

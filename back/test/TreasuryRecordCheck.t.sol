@@ -711,7 +711,9 @@ contract TreasuryRecordCheckTest is TreasuryTestBase {
         (bool ok, bytes32 reason) = abi.decode(answer, (bool, bytes32));
         assertTrue(ok, "check: yes");
         assertEq(reason, bytes32(0));
-        emit log_named_uint("gas of a passing check (slots cold, accounts warm; all cold under --isolate)", used);
+        emit log_named_uint(
+            "gas of a passing check (slots cold, accounts warm; under --isolate the accounts it calls are cold)", used
+        );
         assertLt(used, 60_000, "a passing check costs under 60,000 gas");
     }
 }

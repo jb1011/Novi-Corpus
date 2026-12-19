@@ -18,8 +18,8 @@ import {TreasuryTestBase} from "./helpers/TreasuryTestBase.sol";
 /// @dev The public check of an agent's act. Anyone asks whether a signature is the agent's over
 ///      an act, under a grant in force, for a legal body the factory links to that agent. What
 ///      the agent's key signs is a typed message the record builds from the grant it finds, so a
-///      signature speaks for one legal body and one of its grants alone. Anything but a yes means
-///      "not proven". Too little gas gives no answer, never a no of the record's own: its two
+///      signature speaks for one legal body, one of its grants and one text of that grant alone.
+///      Anything but a yes means "not proven". Too little gas gives no answer, never a no of the record's own: its two
 ///      reads revert `InsufficientGas` when they may have been starved, and an agent key that is
 ///      a contract and fails to answer makes it revert `AgentKeyDidNotAnswer`.
 contract TreasuryRecordActTest is TreasuryTestBase {
@@ -237,12 +237,37 @@ contract TreasuryRecordActTest is TreasuryTestBase {
         assertTrue(ok, "checkAct: yes");
     }
 
+    /// @dev The text of grant `id` that has started now, as `grantOf` shows it.
+    function _textOf(bytes12 id) internal view returns (bytes32 text) {
+        (,,, text,,,,,,) = record.grantOf(id);
+    }
+
+    /// @dev The guardian records `NARROWER_TEXT` as grant `number` of `body`, in force from now
+    ///      for `GRANT_TERM`. Returns its fingerprint.
+    function _narrow(address body, uint256 number) internal returns (bytes32 text) {
+        text = _publish(NARROWER_TEXT);
+        _setGrantBy(guardianPk, body, number, text, 0, _at(_now() + GRANT_TERM));
+    }
+
+    /// @dev The guardian records `text` as grant 0 of `body`, in force from now for `GRANT_TERM`.
+    function _recordText(address body, bytes32 text) internal {
+        _setGrantBy(guardianPk, body, 0, text, 0, _at(_now() + GRANT_TERM));
+    }
+
+    /// @dev The guardian pauses grant 0 of `body` with `text`: a text whose end is one second
+    ///      before its start, from now.
+    function _pause(address body, bytes32 text) internal {
+        _setGrantBy(guardianPk, body, 0, text, 0, 0);
+    }
+
     // ------------------------------------------------------------------
     // The message the agent's key signs
     // ------------------------------------------------------------------
 
-    /// The digest is the typed message `Act(legalBody, grant, act)` under the record's signing
-    /// name, with the legal body and the number of the grant the record finds under the id.
+    /// The digest is the typed message `Act(legalBody, grant, text, act)` under the record's
+    /// signing name, with the legal body and the number of the grant the record finds under the
+    /// id, and the fingerprint of its text in force. Another text of the same grant gives another
+    /// digest.
     function test_actDigest_matchesIndependentEncoding() public {
         (address body, bytes12 id) = _linkedBodyWithGrantAndKey();
         bytes12 second = _grantOn(guardianPk, body);
@@ -258,20 +283,36 @@ contract TreasuryRecordActTest is TreasuryTestBase {
                 address(record)
             )
         );
-        bytes32 typeHash = keccak256("Act(address legalBody,uint256 grant,bytes32 act)");
+        bytes32 typeHash = keccak256("Act(address legalBody,uint256 grant,bytes32 text,bytes32 act)");
+        assertEq(
+            typeHash, 0xc6e71fd5c2864d0ea5398b2334c1b2f192d7eede9e9642379cff2c86c3c53ebd, "the type hash, as a literal"
+        );
+        bytes32 text = keccak256(bytes(GRANT_TEXT));
+        assertEq(_textOf(id), text, "grantOf shows the text in force");
 
-        bytes32 message = keccak256(abi.encode(typeHash, body, uint256(0), ACT));
-        assertEq(record.actDigest(id, ACT), keccak256(abi.encodePacked("\x19\x01", domain, message)), "grant 0");
-        message = keccak256(abi.encode(typeHash, body, uint256(1), ACT));
+        bytes32 message = keccak256(abi.encode(typeHash, body, uint256(0), text, ACT));
+        bytes32 before = keccak256(abi.encodePacked("\x19\x01", domain, message));
+        assertEq(record.actDigest(id, ACT), before, "grant 0");
+        message = keccak256(abi.encode(typeHash, body, uint256(1), text, ACT));
         assertEq(record.actDigest(second, ACT), keccak256(abi.encodePacked("\x19\x01", domain, message)), "grant 1");
-        message = keccak256(abi.encode(typeHash, body, uint256(0), OTHER_ACT));
+        message = keccak256(abi.encode(typeHash, body, uint256(0), text, OTHER_ACT));
         assertEq(record.actDigest(id, OTHER_ACT), keccak256(abi.encodePacked("\x19\x01", domain, message)), "an act");
-        message = keccak256(abi.encode(typeHash, otherBody, uint256(0), ACT));
+        message = keccak256(abi.encode(typeHash, otherBody, uint256(0), text, ACT));
         assertEq(
             record.actDigest(otherBodyGrant, ACT),
             keccak256(abi.encodePacked("\x19\x01", domain, message)),
             "grant 0 of another legal body"
         );
+
+        // Grant 0 takes narrower words: its digest is built from them, and is another digest.
+        _narrow(body, 0);
+        bytes32 narrower = keccak256(bytes(NARROWER_TEXT));
+        assertEq(_textOf(id), narrower, "grantOf shows the narrower text");
+        message = keccak256(abi.encode(typeHash, body, uint256(0), narrower, ACT));
+        assertEq(
+            record.actDigest(id, ACT), keccak256(abi.encodePacked("\x19\x01", domain, message)), "grant 0, narrower"
+        );
+        assertTrue(record.actDigest(id, ACT) != before, "other words, another digest");
     }
 
     /// An id no legal body holds has no message. A removed grant keeps its message: whether a
@@ -353,13 +394,16 @@ contract TreasuryRecordActTest is TreasuryTestBase {
         _assertNo(id, ACT, signature, REMOVED, body, 0);
     }
 
+    /// The record has no digest before the grant's first text starts, so the signature is built
+    /// off chain for the waiting text; it checks out from the text's start second.
     function test_checkAct_notStarted() public {
         address body = _bodyOf(guardianPk);
         _point(agentId, body);
         _setKeyBy(guardianPk, body, agentKey);
         uint256 start = _now() + 1 days;
-        bytes12 id = _setGrantBy(guardianPk, body, 0, _publish(GRANT_TEXT), _at(start), _at(start + 30 days));
-        bytes memory signature = _signAct(agentKeyPk, id, ACT);
+        bytes32 text = _publish(GRANT_TEXT);
+        bytes12 id = _setGrantBy(guardianPk, body, 0, text, _at(start), _at(start + 30 days));
+        bytes memory signature = _signActUnder(agentKeyPk, body, 0, text, ACT);
 
         _assertNo(id, ACT, signature, NOT_STARTED, body, 0);
         // In force from its exact start second.
@@ -601,6 +645,206 @@ contract TreasuryRecordActTest is TreasuryTestBase {
         vm.roll(vm.getBlockNumber() + 1);
         _assertNo(id, ACT, oldSignature, BAD_SIGNATURE, body, agentId);
         _assertYes(id, ACT, _signAct(newKeyPk, id, ACT), body);
+    }
+
+    // ------------------------------------------------------------------
+    // The words inside the message
+    // ------------------------------------------------------------------
+
+    /// The guardian narrows the grant's words: the signature made under the earlier words gets
+    /// "bad signature" in the block that carries the change and after it. It is still the agent
+    /// key's own signature over the message with the earlier words, so it is refused for its
+    /// words, not its form. A signature under the new words passes.
+    function test_checkAct_refusedAfterANarrowing() public {
+        (address body, bytes12 id) = _linkedBodyWithGrantAndKey();
+        bytes32 first = _textOf(id);
+        bytes memory old = _signAct(agentKeyPk, id, ACT);
+        _assertYes(id, ACT, old, body);
+
+        _narrow(body, 0);
+        _assertNo(id, ACT, old, BAD_SIGNATURE, body, agentId);
+        vm.roll(vm.getBlockNumber() + 1);
+        vm.warp(_now() + 1);
+        _assertNo(id, ACT, old, BAD_SIGNATURE, body, agentId);
+        assertEq(
+            ECDSA.recover(_actDigestOf(body, 0, first, ACT), old), agentKey, "the agent key's own, under the old words"
+        );
+
+        _assertYes(id, ACT, _signAct(agentKeyPk, id, ACT), body);
+    }
+
+    /// The same words with a later end, then with a shorter one: three texts recorded, one
+    /// message, and the first signature still passes.
+    function test_checkAct_survivesANewEndDateWithTheSameWords() public {
+        (address body, bytes12 id) = _linkedBodyWithGrantAndKey();
+        bytes32 first = _textOf(id);
+        bytes memory signature = _signAct(agentKeyPk, id, ACT);
+        bytes32 digest = record.actDigest(id, ACT);
+
+        vm.warp(_now() + 1 days);
+        _setGrantBy(guardianPk, body, 0, first, 0, _at(_now() + 2 * GRANT_TERM));
+        _assertYes(id, ACT, signature, body);
+        vm.warp(_now() + 1 days);
+        _setGrantBy(guardianPk, body, 0, first, 0, _at(_now() + 7 days));
+
+        assertEq(record.grantVersionCount(id), 3, "three texts recorded");
+        assertEq(record.actDigest(id, ACT), digest, "the same words, the same message");
+        _assertYes(id, ACT, signature, body);
+    }
+
+    /// Narrower words that wait one day: until their start the earlier words are the message;
+    /// from their start second, with no transaction, the waiting words are. A signature made
+    /// ahead for the waiting words, built off chain, checks out from that second.
+    function test_checkAct_refusedFromTheSecondAWaitingTextStarts() public {
+        (address body, bytes12 id) = _linkedBodyWithGrantAndKey();
+        bytes memory old = _signAct(agentKeyPk, id, ACT);
+        bytes32 oldDigest = record.actDigest(id, ACT);
+        bytes32 narrower = _publish(NARROWER_TEXT);
+        uint256 start = _now() + 1 days;
+        _setGrantBy(guardianPk, body, 0, narrower, _at(start), _at(start + GRANT_TERM));
+        bytes memory ahead = _signActUnder(agentKeyPk, body, 0, narrower, ACT);
+
+        vm.warp(start - 1);
+        _assertYes(id, ACT, old, body);
+        _assertNo(id, ACT, ahead, BAD_SIGNATURE, body, agentId);
+        assertEq(record.actDigest(id, ACT), oldDigest, "one second before: the words in force");
+
+        // Only the clock moves.
+        vm.warp(start);
+        _assertNo(id, ACT, old, BAD_SIGNATURE, body, agentId);
+        _assertYes(id, ACT, ahead, body);
+        assertEq(
+            record.actDigest(id, ACT), _actDigestOf(body, 0, narrower, ACT), "at its start second: the waiting words"
+        );
+    }
+
+    /// Two texts recorded in one second both start at that second: the last one recorded is the
+    /// one the message names.
+    function test_checkAct_twoTextsInOneSecond_theLastOneIsSigned() public {
+        (address body, bytes12 id) = _linkedBodyWithGrantAndKey();
+        bytes32 first = _textOf(id);
+        bytes32 narrower = _narrow(body, 0);
+        assertEq(record.grantVersion(id, 0).from, record.grantVersion(id, 1).from, "one second, two texts");
+
+        _assertNo(id, ACT, _signActUnder(agentKeyPk, body, 0, first, ACT), BAD_SIGNATURE, body, agentId);
+        _assertYes(id, ACT, _signActUnder(agentKeyPk, body, 0, narrower, ACT), body);
+        _assertYes(id, ACT, _signAct(agentKeyPk, id, ACT), body);
+    }
+
+    /// A pause with the same words: the signature made before it and one made during it are
+    /// refused as "ended", and the message is the same. A resume with the same words lets both
+    /// check out again, the limit the record states. After another pause, a resume with other
+    /// words ends both.
+    function test_checkAct_underAPause() public {
+        (address body, bytes12 id) = _linkedBodyWithGrantAndKey();
+        bytes32 first = _textOf(id);
+        bytes memory old = _signAct(agentKeyPk, id, ACT);
+        bytes32 digest = record.actDigest(id, ACT);
+
+        vm.warp(_now() + 1 hours);
+        _pause(body, first);
+        bytes memory duringPause = _signAct(agentKeyPk, id, OTHER_ACT);
+        assertEq(record.actDigest(id, ACT), digest, "paused: the same message");
+        _assertNo(id, ACT, old, ENDED, body, 0);
+        _assertNo(id, OTHER_ACT, duringPause, ENDED, body, 0);
+
+        vm.warp(_now() + 1 hours);
+        _recordText(body, first);
+        _assertYes(id, ACT, old, body);
+        _assertYes(id, OTHER_ACT, duringPause, body);
+
+        vm.warp(_now() + 1 hours);
+        _pause(body, first);
+        vm.warp(_now() + 1 hours);
+        _narrow(body, 0);
+        _assertNo(id, ACT, old, BAD_SIGNATURE, body, agentId);
+        _assertNo(id, OTHER_ACT, duringPause, BAD_SIGNATURE, body, agentId);
+    }
+
+    /// Narrowed, then removed: the signatures under both texts are refused as "removed", and the
+    /// record still answers the message, with the last words.
+    function test_checkAct_afterARemoval() public {
+        (address body, bytes12 id) = _linkedBodyWithGrantAndKey();
+        bytes memory underFirst = _signAct(agentKeyPk, id, ACT);
+        vm.warp(_now() + 1 hours);
+        bytes32 narrower = _narrow(body, 0);
+        bytes memory underSecond = _signAct(agentKeyPk, id, ACT);
+        _assertYes(id, ACT, underSecond, body);
+
+        _removeGrantBy(guardianPk, body, 0);
+        _assertNo(id, ACT, underFirst, REMOVED, body, 0);
+        _assertNo(id, ACT, underSecond, REMOVED, body, 0);
+        assertEq(record.actDigest(id, ACT), _actDigestOf(body, 0, narrower, ACT), "removed: the last words");
+    }
+
+    /// Three keys that are contracts, each with a signature made before a change of words. A
+    /// wallet that answers no: "bad signature". A wallet that reverts on a signature it refuses:
+    /// no answer, `AgentKeyDidNotAnswer`. A key whose contract answers yes to everything: still a
+    /// yes, for a key's contract answers for itself. A new signature passes with the first two.
+    function test_checkAct_contractKey_refusedAfterANarrowing() public {
+        address walletSigner = vm.addr(walletSignerPk);
+        (address body, bytes12 id) = _bodyWithKey(address(new MockERC1271Wallet(walletSigner)));
+        bytes memory old = _signAct(walletSignerPk, id, ACT);
+        _assertYes(id, ACT, old, body);
+        _narrow(body, 0);
+        _assertNo(id, ACT, old, BAD_SIGNATURE, body, agentId);
+        _assertYes(id, ACT, _signAct(walletSignerPk, id, ACT), body);
+
+        (body, id) = _bodyWithKey(address(new RevertsOnRefusalWallet(walletSigner)));
+        old = _signAct(walletSignerPk, id, ACT);
+        _assertYes(id, ACT, old, body);
+        _narrow(body, 0);
+        vm.expectRevert(TreasuryRecord.AgentKeyDidNotAnswer.selector);
+        record.checkAct(id, ACT, old);
+        _assertYes(id, ACT, _signAct(walletSignerPk, id, ACT), body);
+
+        uint256 magic = uint256(bytes32(IERC1271.isValidSignature.selector));
+        (body, id) = _bodyWithKey(address(new MockMisbehaving(MockMisbehaving.Mode.Word, magic)));
+        old = _signAct(walletSignerPk, id, ACT);
+        _assertYes(id, ACT, old, body);
+        _narrow(body, 0);
+        _assertYes(id, ACT, old, body);
+    }
+
+    /// The first words, other words, then the first words again: the first signature reads yes,
+    /// "bad signature", and yes again.
+    function test_checkAct_sameWordsAgain_checksOutAgain() public {
+        (address body, bytes12 id) = _linkedBodyWithGrantAndKey();
+        bytes32 first = _textOf(id);
+        bytes memory signature = _signAct(agentKeyPk, id, ACT);
+        _assertYes(id, ACT, signature, body);
+
+        vm.warp(_now() + 1 hours);
+        _narrow(body, 0);
+        _assertNo(id, ACT, signature, BAD_SIGNATURE, body, agentId);
+
+        vm.warp(_now() + 1 hours);
+        _recordText(body, first);
+        _assertYes(id, ACT, signature, body);
+    }
+
+    /// While a grant's first text waits there is no message to sign: `actDigest` reverts
+    /// `GrantNotStarted`, up to the last second before the start. From the start second it
+    /// answers the message with that text. A second grant, removed while its first text waited,
+    /// reverts the same before that second.
+    function test_actDigest_noTextStarted() public {
+        address body = _bodyOf(guardianPk);
+        bytes32 text = _publish(GRANT_TEXT);
+        uint256 start = _now() + 1 days;
+        bytes12 id = _setGrantBy(guardianPk, body, 0, text, _at(start), _at(start + 30 days));
+        vm.expectRevert(abi.encodeWithSelector(TreasuryRecord.GrantNotStarted.selector, id));
+        record.actDigest(id, ACT);
+
+        vm.warp(start - 1);
+        vm.expectRevert(abi.encodeWithSelector(TreasuryRecord.GrantNotStarted.selector, id));
+        record.actDigest(id, ACT);
+        bytes12 removed = _setGrantBy(guardianPk, body, 1, text, _at(start), _at(start + 30 days));
+        _removeGrantBy(guardianPk, body, 1);
+        vm.expectRevert(abi.encodeWithSelector(TreasuryRecord.GrantNotStarted.selector, removed));
+        record.actDigest(removed, ACT);
+
+        vm.warp(start);
+        assertEq(record.actDigest(id, ACT), _actDigestOf(body, 0, text, ACT), "from its start second");
     }
 
     // ------------------------------------------------------------------
@@ -908,5 +1152,21 @@ contract HeavyERC1271Wallet {
         (address recovered, ECDSA.RecoverError err,) = ECDSA.tryRecover(hash, signature);
         if (err == ECDSA.RecoverError.NoError && recovered == signer) return 0x1626ba7e;
         return 0xffffffff;
+    }
+}
+
+/// @dev A wallet that answers the ERC-1271 magic value for its signer's signature and reverts
+///      on any other, as some smart accounts refuse.
+contract RevertsOnRefusalWallet is IERC1271 {
+    address public immutable signer;
+
+    constructor(address signer_) {
+        signer = signer_;
+    }
+
+    function isValidSignature(bytes32 hash, bytes calldata signature) external view returns (bytes4) {
+        (address recovered, ECDSA.RecoverError err,) = ECDSA.tryRecover(hash, signature);
+        require(err == ECDSA.RecoverError.NoError && recovered == signer, "refused");
+        return IERC1271.isValidSignature.selector;
     }
 }

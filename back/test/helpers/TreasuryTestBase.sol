@@ -134,6 +134,9 @@ abstract contract TreasuryTestBase is LegalBodyFactoryTestBase {
     /// @dev The words of the default grant.
     string internal constant GRANT_TEXT =
         "The agent may pay its suppliers up to 500 USDC a month from the treasury, for the work of this company.";
+    /// @dev Narrower words for the same grant: the default with 100 USDC.
+    string internal constant NARROWER_TEXT =
+        "The agent may pay its suppliers up to 100 USDC a month from the treasury, for the work of this company.";
     /// @dev The words the guardian's wallet shows for every grant these suites record.
     string internal constant GRANT_STATEMENT =
         "I approve this grant for the agent of this legal body. Its words are published in the record.";
@@ -230,6 +233,35 @@ abstract contract TreasuryTestBase is LegalBodyFactoryTestBase {
     ///      `actDigest(id, act)`.
     function _signAct(uint256 pk, bytes12 id, bytes32 act) internal view returns (bytes memory) {
         return _sign(pk, record.actDigest(id, act));
+    }
+
+    /// @dev The digest of `act` under grant `number` of `body` and the text `text`, built here
+    ///      and not asked of the record: the typed message
+    ///      `Act(address legalBody,uint256 grant,bytes32 text,bytes32 act)` under the record's
+    ///      signing name. For a text that is not in force, which `actDigest` does not build.
+    function _actDigestOf(address body, uint256 number, bytes32 text, bytes32 act) internal view returns (bytes32) {
+        bytes32 domain = keccak256(
+            abi.encode(
+                keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+                keccak256("Novi Corpus Treasury Record"),
+                keccak256("1"),
+                block.chainid,
+                address(record)
+            )
+        );
+        bytes32 typeHash = keccak256("Act(address legalBody,uint256 grant,bytes32 text,bytes32 act)");
+        bytes32 message = keccak256(abi.encode(typeHash, body, number, text, act));
+        return keccak256(abi.encodePacked("\x19\x01", domain, message));
+    }
+
+    /// @dev `pk`'s signature of `act` under grant `number` of `body` and the text `text`, over
+    ///      `_actDigestOf`: for a text that is not in force.
+    function _signActUnder(uint256 pk, address body, uint256 number, bytes32 text, bytes32 act)
+        internal
+        view
+        returns (bytes memory)
+    {
+        return _sign(pk, _actDigestOf(body, number, text, act));
     }
 
     /// @dev A new body of the fixture's guardian whose agent can act: the fixture's identity
