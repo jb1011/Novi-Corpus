@@ -31,6 +31,7 @@ const ANSWERING_MODULES = [
   "legalBody/orderGrant.ts",
   "legalBody/grantDoors.ts",
   "legalBody/adoption.ts",
+  "legalBody/factoryAdoption.ts",
   "legalBody/grantSafetyDoors.ts",
   "legalBody/grantChange.ts",
   "legalBody/grantChangeDoors.ts",

@@ -284,6 +284,7 @@ export function adoptFor(
       digest: adoptionDigest(row.chainId, row.factory, message),
       adoptedAt: nowSec,
       statement: message.statement,
+      factory: null,
     },
   );
 }

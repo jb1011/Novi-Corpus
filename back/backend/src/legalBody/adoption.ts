@@ -8,6 +8,7 @@ import type {
 import { ECDSA_SIGNATURE } from "../persistence/legalBodyInput";
 import type { LegalBodyRecord } from "../persistence/legalBodyRepository";
 import { assertDraftsServable } from "./draftTextRefusal";
+import { factoryAdoptionDigest } from "./factoryAdoption";
 import type { Grant } from "./grant";
 import { type GrantNoticeSent, assertGrantSafety } from "./grantSafetyDoors";
 import {
@@ -59,6 +60,13 @@ import { adoptionStatementOfVersion } from "./texts/sets";
  * the version the screen showed (`guardianNoticeVersion`), and the acting door keeps it in the
  * adoption's row. It is not signed: the adoption's fields and words are the same with or without
  * it.
+ *
+ * The legal-body factory checks an adoption of its own form, under the link's domain
+ * (`factoryAdoption.ts`); it reads neither of the two forms here. These two stay here as they are,
+ * their names, fields, domain, digest and check (`ADOPTION_FIELDS`, `CHARTER_ADOPTION_FIELDS`,
+ * `ADOPTION_DOMAIN_NAME`, `adoptionDigest`, `verifyAdoption`), whatever form the doors serve: a row
+ * of `agreement_adoptions` is written once and is evidence, and a row stored in either form must
+ * stay checkable. `storedAdoptionChecks` checks each row again in the form it was stored in.
  */
 
 export const ADOPTION_DOMAIN_NAME = "Novi Corpus Operating Agreement Adoption";
@@ -251,25 +259,50 @@ export function adoptionDigest(chainId: number, factory: Address, m: AdoptionMes
   });
 }
 
-/** Whether a stored adoption still checks, from its row and the deployment it was made under: the
- *  digest of the message the row states is the row's, and the row's signature recovers to its
- *  guardian. Reads nothing else. Never throws. */
+/**
+ * Whether a stored adoption still checks, in the form it was stored in, from its row and the
+ * deployment it was made under: the digest of the message the row states is the row's, and the
+ * row's signature recovers to its guardian. A row in the factory's form (`factory` not null) states
+ * a `LegalBodyAdoption` (`factoryAdoptionDigest`): its words, the agent, its key, its guardian, the
+ * agreement's hash, the version, its implementation and its time, and the amendment delay of
+ * `order`, which that form signs and the row does not hold (`legal_bodies.amendment_delay`, never
+ * changed once written). Without `order` such a row does not check. Any other row states one of the
+ * two forms above, by its words; `order` is not read for it. Reads nothing else. Never throws.
+ */
 export async function storedAdoptionChecks(
   row: AgreementAdoption,
   deployment: { chainId: number; factory: Address },
+  order?: Pick<LegalBodyRecord, "amendmentDelay">,
 ): Promise<boolean> {
   try {
-    // The words are the row's own, never looked up by the version it names.
-    const message: AdoptionMessage = {
-      orderId: row.legalBodyId,
-      manifestHash: row.manifestHash,
-      textId: row.textId,
-      textVersion: row.textVersion,
-      guardian: row.guardian,
-      issuedAt: BigInt(row.issuedAt),
-      statement: row.statement,
-    };
-    const digest = adoptionDigest(deployment.chainId, deployment.factory, message);
+    let digest: Hex;
+    if (row.factory !== null) {
+      // The factory's form always holds its words, and signs the order's delay.
+      if (row.statement === null || order === undefined) return false;
+      digest = factoryAdoptionDigest(deployment.chainId, deployment.factory, {
+        statement: row.statement,
+        agentId: BigInt(row.factory.agentId),
+        agentKey: row.factory.agentKey,
+        guardian: row.guardian,
+        amendmentDelay: BigInt(order.amendmentDelay),
+        operatingAgreementHash: row.manifestHash,
+        version: BigInt(row.factory.startVersion),
+        implementation: row.factory.implementation,
+        issuedAt: BigInt(row.issuedAt),
+      });
+    } else {
+      // The words are the row's own, never looked up by the version it names.
+      const message: AdoptionMessage = {
+        orderId: row.legalBodyId,
+        manifestHash: row.manifestHash,
+        textId: row.textId,
+        textVersion: row.textVersion,
+        guardian: row.guardian,
+        issuedAt: BigInt(row.issuedAt),
+        statement: row.statement,
+      };
+      digest = adoptionDigest(deployment.chainId, deployment.factory, message);
+    }
     if (digest.toLowerCase() !== row.digest.toLowerCase()) return false;
     const signer = await recoverAddress({ hash: digest, signature: row.signature });
     return signer.toLowerCase() === row.guardian.toLowerCase();
@@ -567,6 +600,8 @@ export async function adoptAgreement(
     adoptedAt: nowSec,
     statement: message.statement,
     guardianNoticeVersion,
+    // Signed in one of the two forms above, which hold none of the factory's four fields.
+    factory: null,
   };
   return withKeyedLock(orderLockKey(row.legalBodyId), async () =>
     deps.transaction((): AdoptionResult => {

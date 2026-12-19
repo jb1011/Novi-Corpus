@@ -65,6 +65,17 @@ export function requireHash(field: string, value: unknown): Hex {
  *  form a guardian's adoption is accepted and stored in. */
 export const ECDSA_SIGNATURE = /^0x[0-9a-fA-F]{130}$/;
 
+/** The longest words of adoption the legal-body factory takes, in bytes of their UTF-8 encoding
+ *  (its `MAX_STATEMENT_BYTES`). Here, with no import, so the adoption's repository and its builder
+ *  (`legalBody/factoryAdoption.ts`, which exports it under the same name) read one value. */
+export const MAX_ADOPTION_STATEMENT_BYTES = 2048;
+
+/** The length of `text` in bytes of its UTF-8 encoding, the encoding the factory and the digest
+ *  measure and hash. */
+export function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
 /** The largest time the seconds columns hold. A time in milliseconds is past it for centuries. */
 export const MAX_UNIX_SECONDS = 99_999_999_999;
 

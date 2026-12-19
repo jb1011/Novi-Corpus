@@ -1816,7 +1816,10 @@ const STATEMENT_LOG_DDL = `
 `;
 
 /** The column of an adoption's words: the table's DDL and the step that adds it to a table made
- *  before it (`addAdoptionStatementColumn`) both use this one definition. */
+ *  before it (`addAdoptionStatementColumn`) both use this one definition. Its CHECK counts
+ *  characters, up to 2,000; the repository's rule counts bytes of UTF-8, up to the factory's 2,048
+ *  (`requireStatement`). So words within both are stored, and words over 2,000 characters are
+ *  refused here even within 2,048 bytes. */
 const AGREEMENT_ADOPTION_STATEMENT_COLUMN =
   "statement TEXT CHECK (statement IS NULL OR (typeof(statement) = 'text' AND length(statement) BETWEEN 1 AND 2000))";
 
@@ -1825,6 +1828,19 @@ const AGREEMENT_ADOPTION_STATEMENT_COLUMN =
  *  one definition. */
 const AGREEMENT_ADOPTION_NOTICE_COLUMN =
   "guardian_notice_version TEXT CHECK (guardian_notice_version IS NULL OR length(guardian_notice_version) BETWEEN 1 AND 100)";
+
+/** The four columns of an adoption in the factory's own form (`legalBody/factoryAdoption.ts`): the
+ *  agent's ERC-8004 agentId, the agent's key, the number of the version of the legal body's code
+ *  the body starts on, and that version's implementation. Null in a row of an earlier form. The
+ *  table's DDL and the step that adds each to a table made before it (`addAdoptionAgentIdColumn`,
+ *  `addAdoptionAgentKeyColumn`, `addAdoptionStartVersionColumn`,
+ *  `addAdoptionImplementationColumn`) both use these definitions. */
+const AGREEMENT_ADOPTION_AGENT_ID_COLUMN =
+  "agent_id TEXT CHECK (agent_id IS NULL OR (typeof(agent_id) = 'text' AND agent_id NOT GLOB '*[^0-9]*' AND length(agent_id) BETWEEN 1 AND 78 AND (agent_id = '0' OR substr(agent_id, 1, 1) != '0')))";
+const AGREEMENT_ADOPTION_AGENT_KEY_COLUMN = `agent_key TEXT CHECK (agent_key IS NULL OR (${sqlIsAddress("agent_key")}))`;
+const AGREEMENT_ADOPTION_START_VERSION_COLUMN =
+  "start_version INTEGER CHECK (start_version IS NULL OR (typeof(start_version) = 'integer' AND start_version > 0))";
+const AGREEMENT_ADOPTION_IMPLEMENTATION_COLUMN = `implementation TEXT CHECK (implementation IS NULL OR (${sqlIsAddress("implementation")}))`;
 
 /**
  * THE ADOPTIONS OF AN ORDER'S OPERATING AGREEMENT (see `legalBodyAdoptionRepository.ts`): one row
@@ -1848,8 +1864,11 @@ const AGREEMENT_ADOPTION_NOTICE_COLUMN =
  * and v: the only form the adoption accepts). `statement` holds the words, when the adoption was
  * signed in the form that carries them, and is null otherwise. `guardian_notice_version` holds the
  * version of the Guardian's notice the screen named at the adoption, where the deployment shows
- * that notice, and is null otherwise. Both came after the table's first rows were written, so a
- * table made before them gains each by its own step, in this order.
+ * that notice, and is null otherwise. `agent_id`, `agent_key`, `start_version` and `implementation`
+ * hold what an adoption in the factory's own form signs beyond the earlier forms, and are null in a
+ * row of an earlier form; the repository writes the four or none, and with them always the words.
+ * All six came after the table's first rows were written, so a table made before them gains each by
+ * its own step, in this order.
  */
 const AGREEMENT_ADOPTIONS_DDL = `
   CREATE TABLE IF NOT EXISTS agreement_adoptions (
@@ -1867,6 +1886,10 @@ const AGREEMENT_ADOPTIONS_DDL = `
     created_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     ${AGREEMENT_ADOPTION_STATEMENT_COLUMN},
     ${AGREEMENT_ADOPTION_NOTICE_COLUMN},
+    ${AGREEMENT_ADOPTION_AGENT_ID_COLUMN},
+    ${AGREEMENT_ADOPTION_AGENT_KEY_COLUMN},
+    ${AGREEMENT_ADOPTION_START_VERSION_COLUMN},
+    ${AGREEMENT_ADOPTION_IMPLEMENTATION_COLUMN},
     CHECK (rowid > 0)
   );
 
@@ -1920,6 +1943,32 @@ export function addAdoptionStatementColumn(db: Database.Database): void {
  *  already stored read back with no version: no notice was shown before them. */
 export function addAdoptionNoticeColumn(db: Database.Database): void {
   addAdoptionColumn(db, "guardian_notice_version", AGREEMENT_ADOPTION_NOTICE_COLUMN);
+}
+
+/** Adds the column of the agent an adoption in the factory's form names to an
+ *  `agreement_adoptions` made before it, once (`addAdoptionColumn`), after the version of the
+ *  Guardian's notice, which `migrate` adds first. The rows already stored read back in an earlier
+ *  form. */
+export function addAdoptionAgentIdColumn(db: Database.Database): void {
+  addAdoptionColumn(db, "agent_id", AGREEMENT_ADOPTION_AGENT_ID_COLUMN);
+}
+
+/** Adds the column of the agent's key to an `agreement_adoptions` made before it, once
+ *  (`addAdoptionColumn`), after the agent's, which `migrate` adds first. */
+export function addAdoptionAgentKeyColumn(db: Database.Database): void {
+  addAdoptionColumn(db, "agent_key", AGREEMENT_ADOPTION_AGENT_KEY_COLUMN);
+}
+
+/** Adds the column of the version the body starts on to an `agreement_adoptions` made before it,
+ *  once (`addAdoptionColumn`), after the agent's key, which `migrate` adds first. */
+export function addAdoptionStartVersionColumn(db: Database.Database): void {
+  addAdoptionColumn(db, "start_version", AGREEMENT_ADOPTION_START_VERSION_COLUMN);
+}
+
+/** Adds the column of that version's implementation to an `agreement_adoptions` made before it,
+ *  once (`addAdoptionColumn`), after the version, which `migrate` adds first. */
+export function addAdoptionImplementationColumn(db: Database.Database): void {
+  addAdoptionColumn(db, "implementation", AGREEMENT_ADOPTION_IMPLEMENTATION_COLUMN);
 }
 
 /**
@@ -3521,6 +3570,10 @@ export function migrate(db: Database.Database): void {
   db.exec(AGREEMENT_ADOPTIONS_DDL);
   addAdoptionStatementColumn(db);
   addAdoptionNoticeColumn(db);
+  addAdoptionAgentIdColumn(db);
+  addAdoptionAgentKeyColumn(db);
+  addAdoptionStartVersionColumn(db);
+  addAdoptionImplementationColumn(db);
   // The grants of an order reference `legal_bodies` as well, and stand outside that step alike.
   db.exec(CHARTER_GRANTS_DDL);
   // The first publications of a Charter reference `legal_bodies` too, and stand outside that step

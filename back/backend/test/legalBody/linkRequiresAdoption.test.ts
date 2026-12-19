@@ -224,6 +224,7 @@ describe("the adoption must name the order's own agreement", () => {
       digest: H("d"),
       adoptedAt: Math.floor(Date.now() / 1000),
       statement: null,
+      factory: null,
     });
     expect(H("e")).not.toBe(row.oaManifestHash);
     const before = snapshot();
