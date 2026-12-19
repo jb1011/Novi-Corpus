@@ -66,7 +66,8 @@ contract CompanyRecord is Ownable2Step {
     /// The owner named `confirmer` as the confirmer in place of `previous`. Zero is no confirmer.
     event ConfirmerSet(address indexed previous, address indexed confirmer);
     /// The owner voided `confirmer` from time `from`: no confirmation it wrote at that time or
-    /// later counts. Replaces an earlier time of the same confirmer.
+    /// later counts. A new call replaces the time set before for the same confirmer, earlier or
+    /// later.
     event ConfirmerVoided(address indexed confirmer, uint64 from);
 
     /// The factory's or the treasury record's address given to the constructor is zero.

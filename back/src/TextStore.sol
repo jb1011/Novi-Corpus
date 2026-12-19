@@ -27,8 +27,11 @@ abstract contract TextStore is ITextStore {
     /// `publishStaged` and `textOf` go through the whole text, so their cost grows with its length.
     uint256 public constant MAX_PART_BYTES = 8192;
     /// The most parts one text has, so a text holds at most 131,072 bytes. This bounds the seal
-    /// and the read: for the longest text each still fits in one transaction, which EIP-7825
-    /// caps at 16,777,216 gas.
+    /// and the read. Measured at today's gas prices, the longest text takes about 13.5 million
+    /// gas to seal and 14.9 million to read back, under the 16,777,216 gas EIP-7825 allows one
+    /// transaction. A chain with a lower limit, or a later rise in the price of reading storage,
+    /// lowers the longest text that can be sealed. A text that cannot be sealed is never
+    /// published, and nothing else is affected.
     uint256 public constant MAX_PARTS = 16;
 
     /// The parts of each text or draft, in order, by storage key.

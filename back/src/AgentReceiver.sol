@@ -23,6 +23,8 @@ import {SignatureRule} from "./libraries/SignatureRule.sol";
 ///         - the same balance, the slow road with no Circle service: the agent's key or the
 ///           guardian calls `startExit()`, and once the Gateway's wait is over anyone calls
 ///           `finishExit()`, which ends in `sweep()`.
+///         The one amount that goes elsewhere is the Gateway's own fee on the fast road, to
+///         Circle, which `check` caps at a tenth of each collection.
 ///         When the record names no treasury, nothing leaves: the sweeps and the end of the exit
 ///         revert, the fast road is refused, and the money waits.
 /// @dev    It keeps one fact of its own, its legal body, and six it copies from its creator when it
@@ -33,6 +35,9 @@ import {SignatureRule} from "./libraries/SignatureRule.sol";
 ///         it as a legal body, or its agent's identity link: money that belongs to the company
 ///         reaches the company in every state. It has no function that names a delegate at the
 ///         Gateway, and the only address given by a caller that it calls is `sweepToken`'s token.
+///         This code is a legal body's receiving contract only at the address
+///         `AgentReceiverFactory.receiverOf(legalBody)` gives. A copy created by any other account
+///         reads whatever that account names, and proves nothing.
 contract AgentReceiver {
     using SafeERC20 for IERC20;
 
@@ -115,7 +120,9 @@ contract AgentReceiver {
     // forge-lint: disable-next-line(screaming-snake-case-immutable)
     uint32 public immutable gatewayDomain;
 
-    /// `value` of `token` went from here to `treasury`. Zero when there was none to send.
+    /// This contract asked `token` to send `value`, its whole balance as `token` reported it, to
+    /// `treasury`. Zero when there was none to send. For USDC that is money moved. For any other
+    /// `token` anyone may name any contract, so the event shows only what that contract answered.
     event Swept(address indexed treasury, address indexed token, uint256 value);
     /// `value` of the chain's own coin went from here to `treasury`.
     event NativeSwept(address indexed treasury, uint256 value);
@@ -216,7 +223,10 @@ contract AgentReceiver {
     ///         one is agreed. USDC moves by its own `transfer`, `TransferFailed` when it answers
     ///         false; a zero balance moves nothing and still emits `Swept` with zero. The coin then
     ///         goes by a plain call to the treasury, which passes on the gas the chain allows. When
-    ///         that call fails the coin stays here and the sweep still succeeds; `NativeSwept` is
+    ///         that call fails the coin stays here and the sweep still succeeds, given the gas to
+    ///         finish: a treasury that burns the gas it is passed, or answers with a very long
+    ///         reply, which is copied, can make its own `sweep` run out of gas. `sweepToken` for
+    ///         USDC makes no call to the treasury and still moves the USDC. `NativeSwept` is
     ///         emitted only when the coin went. On Arc the chain's coin and USDC are one balance,
     ///         so this second step moves at most dust; on a chain where they are separate, it
     ///         moves the plain sends.
@@ -231,8 +241,10 @@ contract AgentReceiver {
     }
 
     /// @notice Send this contract's whole balance of `token` to the legal body's treasury. Anyone
-    ///         may call it. For USDC it does what the token half of `sweep` does, and leaves the
-    ///         chain's own coin here. Returns the amount sent.
+    ///         may call it. For USDC it does what the token half of `sweep` does and makes no
+    ///         plain send of the chain's coin. On Arc the coin and USDC are one balance, so that
+    ///         leaves at most dust under one unit of USDC; on a chain where they are separate it
+    ///         leaves the coin here. Returns the amount sent.
     /// @dev    Reverts `NoTreasury` when the record names no treasury. A token other than USDC
     ///         moves by OpenZeppelin's `SafeERC20`; a zero balance moves nothing and still emits
     ///         `Swept` with zero. `token` is the one address given by a caller that this contract

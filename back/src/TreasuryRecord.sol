@@ -12,10 +12,10 @@ import {TextStore} from "./TextStore.sol";
 /// @notice The public record a company's Safe consults before each payment its agent makes. For
 ///         each legal body it holds the treasury both sides agree on, named by the guardian and
 ///         accepted by the treasury itself, the key its agent signs with, and its grants: the
-///         guardian's written permissions for its agent, each with every text it ever had. It is
-///         the public place where a grant is in force, and anyone can ask it whether an agent
-///         signed an act under a grant in force (`checkAct`). It has no owner, no admin, no
-///         setting and no upgrade.
+///         guardian's written permissions for its agent, each with every text that ever started
+///         and the one waiting to start, if any. It is the public place where a grant is in
+///         force, and anyone can ask it whether an agent signed an act under a grant in force
+///         (`checkAct`). It has no owner, no admin, no setting and no upgrade.
 /// @dev    The guardian of a legal body is the one the legal body factory records for it at the
 ///         moment of each write, `factory.bodyRecord(legalBody).guardian`. It is never stored
 ///         here, never read from the body and never cached, so a change of guardian completed in
@@ -30,8 +30,10 @@ import {TextStore} from "./TextStore.sol";
 ///         This contract never calls the store it inherits on itself (see `TextStore`): it has no
 ///         generic call, no multicall and no delegatecall.
 contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
-    /// One text of a grant, with the time it is in force and the guardian that approved it. Two
-    /// storage slots.
+    /// One text of a grant: its first second, the last second it was signed for, and the
+    /// guardian that approved it. It applies from `from` until `until`, or until the next text
+    /// of the grant starts, whichever comes first. A pause is a text whose `until` is one second
+    /// before its `from`. Two storage slots.
     struct Version {
         bytes32 text;
         uint48 from;
@@ -40,7 +42,9 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
     }
 
     /// A grant of a legal body: the legal body, its number among the body's grants, when it was
-    /// removed (zero while it is not), and every text it ever had, in order.
+    /// removed (zero while it is not), and its texts, in order: every one that ever started, and
+    /// the one still waiting, if any. A text replaced while it waited is not kept (see
+    /// `setGrant`).
     struct Grant {
         address legalBody;
         uint32 number;
@@ -191,8 +195,9 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
     error GrantIsRemoved(bytes12 id);
     /// No legal body is under the grant id `id`.
     error UnknownGrant(bytes12 id);
-    /// A read that `checkAct` makes failed and left so little gas that it may have run out of
-    /// gas, so `checkAct` gives no answer rather than a no.
+    /// A read that `checkAct` makes failed, or answered other than one 32-byte word, and left so
+    /// little gas that it may have run out of gas, so `checkAct` gives no answer rather than a
+    /// no.
     error InsufficientGas();
     /// The agent key is a contract, and the call that asks it whether the signature is its own
     /// failed: it reverted or ran out of gas, in its own code or in code it calls. The key gave
@@ -248,7 +253,9 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
     ///         thread, so no stranger can fill another company's history; its present state is
     ///         one read of `hasAccepted`. The acceptance is the caller's own word, so a Safe's
     ///         rules must never let its agent make the Safe call this record: the agent could then
-    ///         accept a legal body in the Safe's name.
+    ///         accept a legal body in the Safe's name. The acceptance is of the legal body, not of
+    ///         its guardian of the day: it holds through a change of guardian, and for every later
+    ///         naming of the caller, until the caller withdraws it.
     function acceptLegalBody(address legalBody) external {
         hasAccepted[msg.sender][legalBody] = true;
         emit LegalBodyAccepted(msg.sender, legalBody);
@@ -528,8 +535,11 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
     }
 
     /// @notice Text `index` of the grant with this id, counted from zero in the order they were
-    ///         recorded, with its first and last second and the guardian that approved it. Every
-    ///         text the grant ever had is here, several texts recorded in one second included.
+    ///         recorded, with its first second, the last second it was signed for, and the
+    ///         guardian that approved it. Every text that ever started is here, several recorded
+    ///         in one second included, and the one still waiting, if any; a text replaced while it
+    ///         waited is only in its `GrantRecorded` event. A text stops applying at its `until` or
+    ///         when the next text starts, whichever comes first.
     /// @dev    An index of `grantVersionCount` or more reverts with Solidity's array-bounds panic
     ///         (0x32).
     function grantVersion(bytes12 id, uint256 index) external view returns (Version memory) {
@@ -570,18 +580,23 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
     /// @notice Whether the agent may pay from the Safe under the grant `extra` now: yes, or no with
     ///         the reason. This is the custom condition Zodiac Roles v2.1.1 calls on each line of
     ///         the agent's role on a company's Safe. The caller is the rule layer, the Safe is the
-    ///         rule layer's `avatar()`, and `extra` is the grant's id.
+    ///         rule layer's `avatar()`, and `extra` is the grant's id. A yes speaks of the Safe the
+    ///         caller names as its `avatar()` and of nothing else: it does not say which Safe a
+    ///         payment left. The two are the same only when the caller is the rule layer turned on
+    ///         on that Safe, which the Safe's owners decide.
     /// @dev    It does not revert in place of answering, whatever the caller's `avatar()` and the
     ///         legal body's `status()` answer or do, and it can only say no: it adds one
     ///         condition to rules the Safe already enforces, so a mistake here could refuse a
     ///         payment that should pass, never let through one the Safe's own limits refuse. The
     ///         six arguments before `extra` describe the payment (its target, value, data,
     ///         operation, and where in the data the condition applies): the Safe's own rules judge
-    ///         them, and this answer does not read them. Each read of another contract answers no
-    ///         when it fails. It reads neither the factory's word on whether it created the legal
-    ///         body nor the agent's identity link, so a legal body the factory's owner took back,
-    ///         or whose identity moved, still pays from its own treasury. A caller that is not a
-    ///         rule layer, a plain key or a contract with no `avatar()`, gets `TREASURY_NOT_NAMED`.
+    ///         them, and this answer does not read them. Each read of the caller and of the legal
+    ///         body answers no when it fails. The one read of the factory is of a stored record in
+    ///         code that cannot change: it does not fail short of running out of gas. It reads
+    ///         neither the factory's word on whether it created the legal body nor the agent's
+    ///         identity link, so a legal body the factory's owner took back, or whose identity
+    ///         moved, still pays from its own treasury. A caller that is not a rule layer, a plain
+    ///         key or a contract with no `avatar()`, gets `TREASURY_NOT_NAMED`.
     ///         Each `avatar()` or `status()` read is passed all the gas there is, with no fixed
     ///         limit, and at most 32 bytes of its answer are copied (see `_readWord`). Like any
     ///         call, `check` fails when it is given too little gas to run its own steps.
