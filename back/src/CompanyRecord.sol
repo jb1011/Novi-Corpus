@@ -64,6 +64,8 @@ contract CompanyRecord is Ownable2Step {
     /// the last second the confirmation can hold.
     event ConfirmationSet(address indexed company, bytes32 details, uint64 until, address indexed by);
     /// The owner named `confirmer` as the confirmer in place of `previous`. Zero is no confirmer.
+    /// Also emitted at construction for the first confirmer, zero included, with `previous`
+    /// zero.
     event ConfirmerSet(address indexed previous, address indexed confirmer);
     /// The owner voided `confirmer` from time `from`: no confirmation it wrote at that time or
     /// later counts. A new call replaces the time set before for the same confirmer, earlier or
@@ -80,6 +82,8 @@ contract CompanyRecord is Ownable2Step {
     error NoCompany();
     /// The caller is neither the confirmer nor the owner.
     error NotConfirmer();
+    /// The caller is voided from a time that has come: it writes no confirmation.
+    error VoidedConfirmer();
     /// The details given are zero, or are not the details on the company's line now.
     error DetailsMismatch();
     /// A confirmation's date is more than `MAX_CONFIRMATION` after the block's time, or the time
@@ -101,6 +105,7 @@ contract CompanyRecord is Ownable2Step {
         factory = ILegalBodyFactoryReads(factory_);
         treasuryRecord = ITreasuryRecord(treasuryRecord_);
         confirmer = confirmer_;
+        emit ConfirmerSet(address(0), confirmer_);
     }
 
     // ------------------------------------------------------------------
@@ -142,9 +147,12 @@ contract CompanyRecord is Ownable2Step {
     ///         now, so a confirmation never lands on details swapped just before. `until` is at
     ///         most `MAX_CONFIRMATION` after the block's time; any earlier date is accepted, the
     ///         past included, which is how a confirmation is pulled back or ended at once. The
-    ///         line keeps who wrote the confirmation and when.
+    ///         line keeps who wrote the confirmation and when. A caller voided from a time that
+    ///         has come writes none (`VoidedConfirmer`, see `voidConfirmer`).
     function setConfirmation(address company, bytes32 details, uint64 until) external {
         if (msg.sender != confirmer && msg.sender != owner()) revert NotConfirmer();
+        uint64 voided = voidedFrom[msg.sender];
+        if (voided != 0 && block.timestamp >= voided) revert VoidedConfirmer();
         Company storage line = _companies[company];
         if (details == bytes32(0) || details != line.details) revert DetailsMismatch();
         if (until > block.timestamp + MAX_CONFIRMATION) revert BadDate();
@@ -166,9 +174,11 @@ contract CompanyRecord is Ownable2Step {
     }
 
     /// @notice Void `confirmer_` from time `from`: no confirmation it wrote at that time or later
-    ///         counts, whether it is on a line already or written after this call. The owner only;
-    ///         `from` is not zero. A new call replaces the time, earlier or later. It does not
-    ///         replace the confirmer: `setConfirmer` does.
+    ///         counts, whether it is on a line already or written after this call. From that time
+    ///         on it also writes no confirmation. An owner that voided its own address lifts it
+    ///         with a new call and a time far ahead. The owner only; `from` is not zero. A new
+    ///         call replaces the time, earlier or later. It does not replace the confirmer:
+    ///         `setConfirmer` does.
     function voidConfirmer(address confirmer_, uint64 from) external onlyOwner {
         if (from == 0) revert BadDate();
 

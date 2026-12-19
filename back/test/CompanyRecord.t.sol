@@ -180,6 +180,38 @@ contract CompanyRecordTest is TreasuryTestBase {
         assertEq(companies.MAX_CONFIRMATION(), 400 days);
     }
 
+    /// @dev Among `logs`, exactly one `ConfirmerSet`, emitted by `emitter`, naming `previous` and
+    ///      `next`, and it is the last event.
+    function _assertOnlyConfirmerSet(Vm.Log[] memory logs, address emitter, address previous, address next)
+        internal
+        pure
+    {
+        uint256 found;
+        for (uint256 i; i < logs.length; ++i) {
+            if (logs[i].topics.length == 0 || logs[i].topics[0] != CompanyRecord.ConfirmerSet.selector) continue;
+            ++found;
+            assertEq(logs[i].emitter, emitter, "ConfirmerSet: emitter");
+            assertEq(logs[i].topics.length, 3, "ConfirmerSet: topics");
+            assertEq(logs[i].topics[1], _topic(previous), "ConfirmerSet: previous");
+            assertEq(logs[i].topics[2], _topic(next), "ConfirmerSet: confirmer");
+            assertEq(logs[i].data.length, 0, "ConfirmerSet: no data");
+            assertEq(i, logs.length - 1, "ConfirmerSet: the last event of the creation");
+        }
+        assertEq(found, 1, "one ConfirmerSet");
+    }
+
+    /// The constructor announces the first confirmer with `ConfirmerSet`, `previous` zero, so the
+    /// events alone give every confirmer from the first; a zero confirmer is announced too.
+    function test_constructor_emitsTheFirstConfirmer() public {
+        vm.recordLogs();
+        CompanyRecord withConfirmer = new CompanyRecord(address(factory), address(record), cold, hot);
+        _assertOnlyConfirmerSet(vm.getRecordedLogs(), address(withConfirmer), address(0), hot);
+
+        vm.recordLogs();
+        CompanyRecord noConfirmer = new CompanyRecord(address(factory), address(record), cold, address(0));
+        _assertOnlyConfirmerSet(vm.getRecordedLogs(), address(noConfirmer), address(0), address(0));
+    }
+
     function test_renounceOwnership_refused() public {
         vm.prank(cold);
         vm.expectRevert(CompanyRecord.CannotRenounce.selector);
@@ -627,15 +659,28 @@ contract CompanyRecordTest is TreasuryTestBase {
         assertFalse(companies.isConfirmed(y), "written after the time: voided");
         assertEq(abi.encode(_line(x)), lineX, "a void writes no line");
 
-        // The voided key is still the confirmer, and what it writes from now on does not count.
+        // The voided key is still the confirmer, and from its time on it writes no confirmation.
         assertEq(companies.confirmer(), hot);
         vm.warp(base + 300);
-        _confirm(hot, y, details, until);
+        vm.prank(hot);
+        vm.expectRevert(CompanyRecord.VoidedConfirmer.selector);
+        companies.setConfirmation(y, details, _at(until));
         assertFalse(companies.isConfirmed(y));
 
         // A new confirmation of Y by the owner is valid.
         _confirm(cold, y, details, until);
         assertTrue(companies.isConfirmed(y));
+
+        // The voided key cannot write over it, to confirm again or to pull it back: Y stays
+        // confirmed, as the owner wrote it.
+        vm.prank(hot);
+        vm.expectRevert(CompanyRecord.VoidedConfirmer.selector);
+        companies.setConfirmation(y, details, _at(until));
+        vm.prank(hot);
+        vm.expectRevert(CompanyRecord.VoidedConfirmer.selector);
+        companies.setConfirmation(y, details, _at(base));
+        assertTrue(companies.isConfirmed(y), "the owner's confirmation stands");
+        _assertConfirmation(y, details, until, cold, base + 300);
 
         // A new call replaces the time: earlier, and X no longer counts; later again, and it does.
         vm.prank(cold);
@@ -648,6 +693,52 @@ contract CompanyRecordTest is TreasuryTestBase {
         assertTrue(companies.isConfirmed(x));
         assertFalse(companies.isConfirmed(z));
         assertTrue(companies.isConfirmed(y), "the owner's confirmation is not the voided key's");
+    }
+
+    /// A void whose time is still ahead: the key confirms until that time, and what it wrote
+    /// before it still counts; from that second on, it writes no confirmation.
+    function test_voidConfirmer_timeAheadLetsTheKeyWriteUntilThen() public {
+        _setCompany(companyA, details);
+        _setCompany(companyB, details);
+        uint256 until = _aYear();
+        uint256 from = _now() + 10 days;
+        vm.prank(cold);
+        companies.voidConfirmer(hot, _at(from));
+
+        _confirm(hot, companyA, details, until);
+        assertTrue(companies.isConfirmed(companyA), "written long before the time: counts");
+        vm.warp(from - 1);
+        _confirm(hot, companyB, details, until);
+        assertTrue(companies.isConfirmed(companyB), "written in the last second before the time: counts");
+
+        vm.warp(from);
+        vm.prank(hot);
+        vm.expectRevert(CompanyRecord.VoidedConfirmer.selector);
+        companies.setConfirmation(companyA, details, _at(until));
+        assertTrue(companies.isConfirmed(companyA), "what it wrote before still counts");
+        assertTrue(companies.isConfirmed(companyB));
+        _assertConfirmation(companyB, details, until, hot, from - 1);
+    }
+
+    /// The owner that voided its own address writes no confirmation from that time on, and
+    /// lifts the void with a new call and a time far ahead. The void never stops the owner's
+    /// own functions.
+    function test_voidConfirmer_ownerLiftsItsOwnVoid() public {
+        _setCompany(companyA, details);
+        uint256 until = _aYear();
+        vm.prank(cold);
+        companies.voidConfirmer(cold, _at(_now()));
+
+        vm.prank(cold);
+        vm.expectRevert(CompanyRecord.VoidedConfirmer.selector);
+        companies.setConfirmation(companyA, details, _at(until));
+        assertFalse(companies.isConfirmed(companyA));
+
+        vm.prank(cold);
+        companies.voidConfirmer(cold, type(uint64).max);
+        assertEq(companies.voidedFrom(cold), type(uint64).max);
+        _confirm(cold, companyA, details, until);
+        assertTrue(companies.isConfirmed(companyA), "lifted: the owner confirms again");
     }
 
     function test_voidConfirmer_strangerRefused() public {
