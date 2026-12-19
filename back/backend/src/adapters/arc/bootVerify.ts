@@ -582,6 +582,103 @@ async function assertCreatesFixedCopies(publicClient: PublicClient, factory: Add
 const MINIMAL_PROXY_CREATION_HEAD: Hex = "0x3d602d80600a3d3981f3363d3d373d3d3d363d73";
 const MINIMAL_PROXY_CREATION_TAIL: Hex = "0x5af43d82803e903d91602b57fd5bf3";
 
+/** How long, in seconds, a version other than the first must have been published before the
+ *  factory creates a legal body on it, as this build states the factory's `MIN_VERSION_AGE()`:
+ *  seven days. */
+export const STATED_MIN_VERSION_AGE = 604_800n;
+
+/**
+ * Prove that the factory would create a legal body on the version this deployment offers
+ * (LEGAL_BODY_START_VERSION), by the factory's own rules for the version of a creation; else
+ * throws. The version offered is the setting's, never the latest the factory lists. In order:
+ * 1. `versionCount()`: the factory keeps a list of versions. A factory that does not answer it
+ *    keeps none, and is refused.
+ * 2. The start version is on the list: not above the count.
+ * 3. `versionInfo` of the start version: it is not withdrawn.
+ * 4. A version other than the first was published at least {STATED_MIN_VERSION_AGE} before the
+ *    latest block's time: the factory refuses a creation on a younger one. The refusal says from
+ *    when the factory accepts one.
+ * 5. The code at the version's implementation: there is some.
+ *
+ * Each refusal starts `boot: LEGAL_BODY_START_VERSION <n> cannot be offered: `. A read the node
+ * could not answer is `unreadable`: an outage, not a refusal. A later version on the list does
+ * not stop the start: it is said in one line, and it is not offered until the setting names it.
+ *
+ * Returns the start version and its implementation, for the start line.
+ */
+export async function assertStartVersionOffered(
+  publicClient: PublicClient,
+  p: { factory: Address; startVersion: bigint },
+): Promise<{ version: bigint; implementation: Address }> {
+  const n = p.startVersion;
+  const what = `LEGAL_BODY_START_VERSION ${n} on the legal-body factory (factory ${p.factory})`;
+  const notOffered = (why: string, cause?: unknown) =>
+    new Error(
+      `boot: LEGAL_BODY_START_VERSION ${n} cannot be offered: ${why}`,
+      cause === undefined ? undefined : { cause },
+    );
+
+  // 1. The factory keeps a list of versions.
+  let count: bigint | null;
+  try {
+    count = await versionCountOf(publicClient, p.factory);
+  } catch (err) {
+    throw unreadable(what, err);
+  }
+  if (count === null) throw notOffered("this factory keeps no list of versions");
+
+  // 2. The start version is on the list.
+  if (n > count) throw notOffered(`the factory lists ${count} version(s)`);
+
+  // 3. It is not withdrawn.
+  let info: { implementation: Address; publishedAt: bigint; withdrawn: boolean };
+  try {
+    info = await publicClient.readContract({
+      address: p.factory,
+      abi: legalBodyFactoryAbi,
+      functionName: "versionInfo",
+      args: [n],
+    });
+  } catch (err) {
+    const refused = contractRefusal(err);
+    if (!refused) throw unreadable(what, err);
+    // A listed version the factory will not describe: nothing says a creation on it would pass.
+    throw notOffered(`the factory does not answer versionInfo(${n}) (${refused.reason})`, err);
+  }
+  if (info.withdrawn) throw notOffered("it was withdrawn");
+
+  // 4. A version other than the first is old enough.
+  if (n !== 1n) {
+    let now: bigint;
+    try {
+      now = (await publicClient.getBlock({ blockTag: "latest" })).timestamp;
+    } catch (err) {
+      throw unreadable(what, err);
+    }
+    const acceptedFrom = info.publishedAt + STATED_MIN_VERSION_AGE;
+    if (now < acceptedFrom)
+      throw notOffered(
+        `it was published less than 7 days ago; the factory accepts a creation on it from ${new Date(Number(acceptedFrom) * 1000).toISOString()}`,
+      );
+  }
+
+  // 5. Its implementation holds code.
+  let code: Hex | undefined;
+  try {
+    code = await publicClient.getCode({ address: info.implementation });
+  } catch (err) {
+    throw unreadable(what, err);
+  }
+  if (code === undefined || code === "0x")
+    throw notOffered(`the factory lists it at ${info.implementation}, where there is no code`);
+
+  if (count > n)
+    console.log(
+      `[boot] legal-body start version ${n} of ${count} listed: a later version is listed and is not offered`,
+    );
+  return { version: n, implementation: info.implementation };
+}
+
 /** The bounds of the amendment delay a factory takes, in seconds, as the version states them. */
 const STATED_MIN_AMENDMENT_DELAY = 172_800n;
 const STATED_MAX_AMENDMENT_DELAY = 2_592_000n;

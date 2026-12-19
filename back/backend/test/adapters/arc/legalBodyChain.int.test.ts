@@ -193,6 +193,8 @@ beforeAll(async () => {
     identityRegistry: stack.registry,
     // The stack deploys a factory that lists versions, proved so at start in production.
     factoryListsVersions: true,
+    // The version offered to new legal bodies, as the setting gives it by default.
+    startVersion: 1n,
   });
 }, 60_000);
 

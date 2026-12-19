@@ -118,6 +118,8 @@ function chainOver(node: FakeRpcNode, deps: Partial<LegalBodyChainDeps> = {}): L
     identityRegistry: REGISTRY,
     // The factory's kind as the start checks prove it; these tests read no body's code.
     factoryListsVersions: true,
+    // The version offered to new legal bodies, as the setting gives it by default.
+    startVersion: 1n,
     ...deps,
   });
 }

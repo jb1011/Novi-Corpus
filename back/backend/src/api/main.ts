@@ -14,6 +14,7 @@ import {
   assertLegalBodyContractFacts,
   assertLegalBodyFactoryWiring,
   assertNoFullProductGrants,
+  assertStartVersionOffered,
 } from "../adapters/arc/bootVerify";
 import {
   managerAccount,
@@ -178,9 +179,10 @@ import { installShutdownHandlers, shouldInstallSignalHandlers } from "./shutdown
 
 /**
  * The legal-body factory's kind as the start check proved it: a number of versions, or `null` for
- * a factory proved to create fixed copies. A deployment that builds the legal-body chain has run
- * that check (the config requires a controller with a legal-body factory), so a missing answer is
- * a fault of this start sequence, and nothing guesses one instead.
+ * a factory proved to create fixed copies, which the start version's check then refuses, so a
+ * running process holds a number. A deployment that builds the legal-body chain has run that
+ * check (the config requires a controller with a legal-body factory), so a missing answer is a
+ * fault of this start sequence, and nothing guesses one instead.
  */
 function factoryKindProved(versionCount: bigint | null | undefined): bigint | null {
   if (versionCount === undefined)
@@ -317,10 +319,17 @@ async function main() {
       signer: executor.address,
     });
   }
-  // The legal-body factory's kind as the start check proved it: a number of versions, `null` for a
-  // factory of fixed copies, or unset when no legal-body factory is wired. The public statement
-  // states each body's code from it for as long as this process runs.
+  // The number of versions the legal-body factory lists, as the start check proved it, or unset
+  // when no legal-body factory is wired. A factory with no list of versions (`null`, its legal
+  // bodies fixed copies) stops the start at the start version's check below, so a running process
+  // always holds a number. The public statement states each body's code from it for as long as
+  // this process runs.
   let legalBodyFactoryVersionCount: bigint | null | undefined;
+  // The version new legal bodies are offered (LEGAL_BODY_START_VERSION): one number, the one the
+  // start checks below and the one the legal-body chain offers.
+  const legalBodyStartVersion = BigInt(
+    cfg.legalBodyFlow?.startVersion ?? LEGAL_BODY_FLOW_DEFAULTS.startVersion,
+  );
   if (cfg.legalBodyFactory && cfg.controllerAddress) {
     const { versionCount } = await assertLegalBodyFactoryWiring(publicClient, {
       factory: cfg.legalBodyFactory,
@@ -332,11 +341,18 @@ async function main() {
     console.log(
       `[boot] legal-body factory wiring verified on-chain: owner, registry, typed-data domain on chain ${cfg.chainId}, ${LEGAL_BODY_GRANTED_SELECTORS.length} pinned executor grants${
         versionCount === null
-          ? ", a factory with no list of versions: its legal bodies are fixed copies"
+          ? ", a factory with no list of versions (its legal bodies are fixed copies): no start version can be offered on it"
           : `, ${versionCount} version(s) of the legal body's code listed, the 2 release selectors pinned and not granted to the executor`
       }`,
     );
     legalBodyFactoryVersionCount = versionCount;
+    // The version new legal bodies are offered is the setting's, never the latest the factory
+    // lists: the factory must list it, not withdrawn, old enough and with code, or the start stops.
+    const start = await assertStartVersionOffered(publicClient, {
+      factory: cfg.legalBodyFactory,
+      startVersion: legalBodyStartVersion,
+    });
+    console.log(`[boot] legal-body start version ${start.version} (${start.implementation})`);
     if (legalTexts.contractFacts !== null) {
       await assertLegalBodyContractFacts(publicClient, {
         factory: cfg.legalBodyFactory,
@@ -842,6 +858,7 @@ async function main() {
           maxHeadAgeSeconds: 120,
           multicall3: MULTICALL3_BY_CHAIN[cfg.chainId],
           factoryListsVersions: factoryKindProved(legalBodyFactoryVersionCount) !== null,
+          startVersion: legalBodyStartVersion,
         })
       : undefined;
   const legalBodyOrders =

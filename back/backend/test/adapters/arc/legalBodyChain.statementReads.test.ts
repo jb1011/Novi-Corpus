@@ -280,6 +280,8 @@ function chainOver(
     now: () => Number(HEAD.timestamp + 5n) * 1000,
     // A factory that lists versions, as the start checks prove it; a test of a fixed one says so.
     factoryListsVersions: true,
+    // The version offered to new legal bodies, as the setting gives it by default.
+    startVersion: 1n,
     ...deps,
   });
 }

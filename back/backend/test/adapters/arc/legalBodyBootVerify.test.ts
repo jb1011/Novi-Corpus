@@ -7,20 +7,35 @@ import {
   type Hex,
   HttpRequestError,
   type PublicClient,
+  createPublicClient,
+  decodeFunctionData,
+  encodeErrorResult,
+  encodeFunctionResult,
   isAddressEqual,
   toFunctionSelector,
+  toHex,
   zeroAddress,
   zeroHash,
 } from "viem";
-import { expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { legalBodyFactoryAbi } from "../../../src/abis/generated";
 import {
   CONTROLLER_GRANTED_SELECTORS,
   LEGAL_BODY_GRANTED_SELECTORS,
+  STATED_MIN_VERSION_AGE,
   assertLegalBodyContractFacts,
   assertLegalBodyFactoryWiring,
+  assertStartVersionOffered,
   selectorRole,
 } from "../../../src/adapters/arc/bootVerify";
 import { standingRoles } from "../../../src/monitor/events";
+import {
+  FAKE_NODE_CHAIN,
+  type FakeRpcNode,
+  type NodeAnswer,
+  fakeRpcNode,
+  nodeRevert,
+} from "../../helpers/fakeRpcNode";
 
 const CONTROLLER = "0x9526E228E94A125843B2d010c1155780CBBAFb5c" as Address;
 const LB_FACTORY = "0x069f4ADEabcBEd3ffFe2cB6Aaf9e7a66E8731456" as Address;
@@ -580,4 +595,297 @@ test("the reads are made in order, and a refusal stops them", async () => {
     assertLegalBodyContractFacts(factsChain(v, { implementation: REVERTS }, stopped), factsOf(v)),
   ).rejects.toThrow(/does not answer implementation\(\)/);
   expect(stopped).toEqual([at(v.factory, "implementation")]);
+});
+
+/**
+ * THE START VERSION a deployment offers new legal bodies (LEGAL_BODY_START_VERSION), checked at
+ * start on a fake node behind viem's real `http` transport (`helpers/fakeRpcNode`): the node
+ * answers on the wire and viem builds every error itself, so a revert, an empty answer and a
+ * transport failure reach the check as they reach it in production.
+ */
+describe("assertStartVersionOffered", () => {
+  /** The implementations of three listed versions, checksummed, as the node's answers decode. */
+  const V1_CODE = "0x00000000000000000000000000000000000c0dE1" as Address;
+  const V2_CODE = "0x00000000000000000000000000000000000C0dE2" as Address;
+  const V3_CODE = "0x00000000000000000000000000000000000c0de3" as Address;
+  /** The latest block's time on the node. */
+  const HEAD_TIME = 1_900_000_000n;
+  /** Long enough ago for any version to be offered. */
+  const LONG_AGO = HEAD_TIME - 30n * 86_400n;
+
+  interface Listed {
+    implementation: Address;
+    publishedAt: bigint;
+    withdrawn: boolean;
+  }
+  interface StartWorld {
+    /** What `versionCount()` answers: a count, or the node's answer as it goes on the wire. */
+    versionCount: bigint | NodeAnswer;
+    /** The versions the factory lists, by number. `versionInfo` of any other reverts. */
+    versions: Readonly<Record<string, Listed>>;
+    /** How the node answers `versionInfo`, the latest block and `eth_getCode`, instead. */
+    versionInfo?: NodeAnswer;
+    head?: NodeAnswer;
+    code?: NodeAnswer;
+    /** The addresses that hold code. */
+    withCode: readonly Address[];
+  }
+
+  const WORLD: StartWorld = {
+    versionCount: 3n,
+    versions: {
+      "1": { implementation: V1_CODE, publishedAt: LONG_AGO, withdrawn: false },
+      "2": { implementation: V2_CODE, publishedAt: LONG_AGO, withdrawn: false },
+      "3": { implementation: V3_CODE, publishedAt: LONG_AGO, withdrawn: false },
+    },
+    withCode: [V1_CODE, V2_CODE, V3_CODE],
+  };
+
+  /** The factory's view an `eth_call` asks for. */
+  const viewOf = (params: unknown[]) => {
+    const { data } = params[0] as { to: Address; data: Hex };
+    const { functionName, args } = decodeFunctionData({ abi: legalBodyFactoryAbi, data });
+    return { functionName, args: args ?? [] };
+  };
+
+  function startNode(over: Partial<StartWorld> = {}): FakeRpcNode {
+    const w: StartWorld = { ...WORLD, ...over };
+    return fakeRpcNode({
+      answer: (method, params) => {
+        if (method === "eth_call") {
+          const { to } = params[0] as { to: Address };
+          if (!isAddressEqual(to, LB_FACTORY)) throw new Error(`eth_call to ${to}`);
+          const { functionName, args } = viewOf(params);
+          if (functionName === "versionCount")
+            return typeof w.versionCount === "bigint"
+              ? {
+                  result: encodeFunctionResult({
+                    abi: legalBodyFactoryAbi,
+                    functionName: "versionCount",
+                    result: w.versionCount,
+                  }),
+                }
+              : w.versionCount;
+          if (functionName === "versionInfo") {
+            if (w.versionInfo) return w.versionInfo;
+            const listed = w.versions[String(args[0])];
+            if (!listed)
+              return nodeRevert(
+                encodeErrorResult({
+                  abi: legalBodyFactoryAbi,
+                  errorName: "UnknownVersion",
+                  args: [args[0] as bigint],
+                }),
+              );
+            return {
+              result: encodeFunctionResult({
+                abi: legalBodyFactoryAbi,
+                functionName: "versionInfo",
+                result: { ...listed, codehash: `0x${"c0".repeat(32)}` },
+              }),
+            };
+          }
+          return { error: { code: -32601, message: `no answer for ${functionName}` } };
+        }
+        if (method === "eth_getBlockByNumber")
+          return (
+            w.head ?? {
+              result: {
+                number: "0x2a",
+                hash: `0x${"11".repeat(32)}`,
+                baseFeePerGas: "0x1",
+                timestamp: toHex(HEAD_TIME),
+                transactions: [],
+              },
+            }
+          );
+        if (method === "eth_getCode")
+          return (
+            w.code ?? {
+              result: w.withCode.some((a) => isAddressEqual(a, params[0] as Address))
+                ? "0x6080604052"
+                : "0x",
+            }
+          );
+        return undefined;
+      },
+    });
+  }
+
+  const clientOver = (node: FakeRpcNode) =>
+    createPublicClient({ chain: FAKE_NODE_CHAIN, transport: node.transport });
+
+  /** Each request as the view it asked the factory for, or its method. */
+  const reads = (node: FakeRpcNode) =>
+    node.requests.map(({ method, params }) =>
+      method === "eth_call" ? viewOf(params).functionName : method,
+    );
+
+  const check = (node: FakeRpcNode, startVersion: bigint) =>
+    assertStartVersionOffered(clientOver(node), { factory: LB_FACTORY, startVersion });
+
+  /** The error the check fails with. Fails if it passes. */
+  const failureOf = (node: FakeRpcNode, startVersion: bigint) =>
+    check(node, startVersion).then(
+      () => {
+        throw new Error("expected the start check to refuse, but it passed");
+      },
+      (err: unknown) => err as Error,
+    );
+
+  const laterListedLine = (n: bigint, count: bigint) =>
+    `[boot] legal-body start version ${n} of ${count} listed: a later version is listed and is not offered`;
+
+  /** console.log, caught and kept quiet for one test. */
+  let log: ReturnType<typeof vi.spyOn> | undefined;
+  const quietLog = () => {
+    log = vi.spyOn(console, "log").mockImplementation(() => {});
+    return log;
+  };
+  afterEach(() => {
+    log?.mockRestore();
+    log = undefined;
+  });
+
+  test("the factory's own minimum age of a later version, as this build states it, is 7 days", () => {
+    expect(STATED_MIN_VERSION_AGE).toBe(604_800n);
+  });
+
+  test("a listed version, not withdrawn, 7 days old and with code is offered: its number and its code", async () => {
+    quietLog();
+    const node = startNode();
+    await expect(check(node, 2n)).resolves.toEqual({ version: 2n, implementation: V2_CODE });
+    // versionInfo is asked for the configured number.
+    const info = node.requests.find(
+      (r) => r.method === "eth_call" && viewOf(r.params).functionName === "versionInfo",
+    );
+    expect(viewOf(info!.params).args).toEqual([2n]);
+    expect(reads(node)).toContain("versionCount");
+    expect(reads(node)).toContain("eth_getCode");
+  });
+
+  test("rule 1: a factory that does not answer versionCount() keeps no list of versions, and is refused", async () => {
+    // A revert (a contract with no such function) and an empty answer (no code at the address).
+    for (const versionCount of [nodeRevert(), { result: "0x" }] satisfies NodeAnswer[]) {
+      const failed = await failureOf(startNode({ versionCount }), 1n);
+      expect(failed.message).toBe(
+        "boot: LEGAL_BODY_START_VERSION 1 cannot be offered: this factory keeps no list of versions",
+      );
+    }
+  });
+
+  test("rule 2: a start version above the factory's count is refused, naming the count", async () => {
+    const node = startNode({ versionCount: 2n });
+    const failed = await failureOf(node, 3n);
+    expect(failed.message).toBe(
+      "boot: LEGAL_BODY_START_VERSION 3 cannot be offered: the factory lists 2 version(s)",
+    );
+    // Nothing is asked about a version the factory does not list.
+    expect(reads(node)).toEqual(["versionCount"]);
+  });
+
+  test("rule 3: a withdrawn version is refused", async () => {
+    const failed = await failureOf(
+      startNode({
+        versions: {
+          ...WORLD.versions,
+          "2": { implementation: V2_CODE, publishedAt: LONG_AGO, withdrawn: true },
+        },
+      }),
+      2n,
+    );
+    expect(failed.message).toBe(
+      "boot: LEGAL_BODY_START_VERSION 2 cannot be offered: it was withdrawn",
+    );
+  });
+
+  test("rule 4: a version other than the first published less than 7 days before the latest block is refused, naming the time the factory accepts it from", async () => {
+    const young = HEAD_TIME - STATED_MIN_VERSION_AGE + 1n;
+    const failed = await failureOf(
+      startNode({
+        versions: {
+          ...WORLD.versions,
+          "2": { implementation: V2_CODE, publishedAt: young, withdrawn: false },
+        },
+      }),
+      2n,
+    );
+    expect(failed.message).toBe(
+      "boot: LEGAL_BODY_START_VERSION 2 cannot be offered: it was published less than 7 days ago; the factory accepts a creation on it from 2030-03-17T17:46:41.000Z",
+    );
+  });
+
+  test("rule 4: exactly 7 days old is old enough, as the factory counts it", async () => {
+    quietLog();
+    const node = startNode({
+      versions: {
+        ...WORLD.versions,
+        "2": {
+          implementation: V2_CODE,
+          publishedAt: HEAD_TIME - STATED_MIN_VERSION_AGE,
+          withdrawn: false,
+        },
+      },
+    });
+    await expect(check(node, 2n)).resolves.toEqual({ version: 2n, implementation: V2_CODE });
+  });
+
+  test("rule 4: the first version is offered however recently it was published", async () => {
+    const node = startNode({
+      versionCount: 1n,
+      versions: { "1": { implementation: V1_CODE, publishedAt: HEAD_TIME, withdrawn: false } },
+    });
+    await expect(check(node, 1n)).resolves.toEqual({ version: 1n, implementation: V1_CODE });
+  });
+
+  test("rule 5: a version whose implementation has no code is refused", async () => {
+    const failed = await failureOf(startNode({ withCode: [V1_CODE, V3_CODE] }), 2n);
+    expect(failed.message).toBe(
+      "boot: LEGAL_BODY_START_VERSION 2 cannot be offered: the factory lists it at 0x00000000000000000000000000000000000C0dE2, where there is no code",
+    );
+  });
+
+  test("rule 6: a read the node could not answer is an outage, never a refusal", async () => {
+    const outages: NodeAnswer[] = [{ httpStatus: 503, body: "busy" }, { hang: true }];
+    for (const down of outages)
+      for (const over of [
+        { versionCount: down },
+        { versionInfo: down },
+        { head: down },
+        { code: down },
+      ] satisfies Partial<StartWorld>[]) {
+        const what = `${Object.keys(over)[0]} ${JSON.stringify(down)}`;
+        const failed = await failureOf(startNode(over), 2n);
+        expect(failed.message, what).toMatch(/could not verify.*RPC read failed/s);
+        expect(failed.message, what).not.toContain("cannot be offered");
+        expect(failed.cause, what).toBeDefined();
+      }
+  });
+
+  test("a versionInfo the factory refuses, though it lists the version, is a refusal, not an outage", async () => {
+    const failed = await failureOf(startNode({ versionInfo: nodeRevert() }), 2n);
+    expect(failed.message.startsWith("boot: LEGAL_BODY_START_VERSION 2 cannot be offered: ")).toBe(
+      true,
+    );
+    expect(failed.message).toContain("versionInfo(2)");
+    expect(failed.message).not.toMatch(/could not verify|RPC read failed/);
+  });
+
+  test("rule 7: a later version listed is said in one line, and is not a refusal", async () => {
+    const said = quietLog();
+    await expect(check(startNode({ versionCount: 3n }), 2n)).resolves.toEqual({
+      version: 2n,
+      implementation: V2_CODE,
+    });
+    expect(said.mock.calls).toEqual([[laterListedLine(2n, 3n)]]);
+  });
+
+  test("rule 7: no line when the start version is the last one listed", async () => {
+    const said = quietLog();
+    await expect(check(startNode({ versionCount: 2n }), 2n)).resolves.toEqual({
+      version: 2n,
+      implementation: V2_CODE,
+    });
+    expect(said).not.toHaveBeenCalled();
+  });
 });

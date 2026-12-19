@@ -68,10 +68,17 @@ export interface LegalBodyChainDeps {
    *  ignore it. */
   multicall3?: Address;
   /** Whether the factory lists versions of the legal body's code, as the start checks proved it
-   *  ({assertLegalBodyFactoryWiring}: a count, or a factory shown to create fixed copies). The only
-   *  answer {LegalBodyChain.bodyCode} uses: nothing guesses a factory's kind later, from a read
-   *  that could fail for another reason. */
+   *  ({assertLegalBodyFactoryWiring}). The start stops on a factory that lists none
+   *  ({assertStartVersionOffered}), so a running deployment always passes `true`; `false` is
+   *  for a reader of a factory of fixed copies built outside that start. The only answer
+   *  {LegalBodyChain.bodyCode} uses: nothing guesses a factory's kind later, from a read that
+   *  could fail for another reason. */
   factoryListsVersions: boolean;
+  /** The version of the legal body's code new legal bodies are offered, by its number on the
+   *  factory's list: the setting LEGAL_BODY_START_VERSION, checked at start
+   *  ({assertStartVersionOffered}). {LegalBodyChain.startVersion} reads this version and no
+   *  other: the version offered is never the latest one the factory lists. */
+  startVersion: bigint;
 }
 
 /** Headroom added to the node's estimate to get the gas limit a create is sent with. */
@@ -642,6 +649,35 @@ export class LegalBodyChain {
       blockNumber,
     });
     return isAddressEqual(body, zeroAddress) ? undefined : body;
+  }
+
+  /**
+   * The version new legal bodies are offered, as the factory lists it: one read,
+   * `versionInfo(startVersion)`, of the configured number. `versionCount()` is never read, so a
+   * version published later is never offered by this read. The answer says whether the version
+   * is withdrawn and when it was published; the caller decides what that allows. A read that
+   * fails throws, and so does a number the factory does not list (it reverts `UnknownVersion`).
+   */
+  async startVersion(blockNumber?: bigint): Promise<{
+    version: bigint;
+    implementation: Address;
+    publishedAt: bigint;
+    withdrawn: boolean;
+  }> {
+    const version = this.d.startVersion;
+    const info = await this.d.publicClient.readContract({
+      address: this.d.factory,
+      abi: legalBodyFactoryAbi,
+      functionName: "versionInfo",
+      args: [version],
+      blockNumber,
+    });
+    return {
+      version,
+      implementation: info.implementation,
+      publishedAt: info.publishedAt,
+      withdrawn: info.withdrawn,
+    };
   }
 
   /**

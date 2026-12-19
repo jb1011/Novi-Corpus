@@ -134,6 +134,8 @@ function chainOver(node: FakeRpcNode, deps: Partial<LegalBodyChainDeps> = {}): L
     identityRegistry: REGISTRY,
     // The factory's kind as the start checks prove it; these tests read no body's code.
     factoryListsVersions: true,
+    // The version offered to new legal bodies, as the setting gives it.
+    startVersion: 1n,
     ...deps,
   });
 }
@@ -371,6 +373,51 @@ describe("createdState", () => {
       expect(viewOf(node.requests[0]!.params).args).toEqual([BODY]);
     },
   );
+});
+
+describe("startVersion", () => {
+  const CODE = "0x00000000000000000000000000000000000C0dE2" as Address;
+  const INFO = {
+    implementation: CODE,
+    publishedAt: 1_899_000_000n,
+    withdrawn: false,
+    codehash: `0x${"c0".repeat(32)}` as Hex,
+  };
+  /** versionCount() is answered too, so a read of it shows in the trace instead of failing. */
+  const views = (info = INFO) => ({
+    versionInfo: returns("factory", "versionInfo", info),
+    versionCount: returns("factory", "versionCount", 9n),
+  });
+
+  test("startVersion() asks versionInfo for the configured number, at the block given, and never versionCount", async () => {
+    const node = nodeAnswering(views());
+    await expect(chainOver(node, { startVersion: 2n }).startVersion(BLOCK)).resolves.toEqual({
+      version: 2n,
+      implementation: CODE,
+      publishedAt: INFO.publishedAt,
+      withdrawn: false,
+    });
+    expect(trace(node)).toEqual([`factory.versionInfo@${BLOCK_ON_WIRE}`]);
+    expect(viewOf(node.requests[0]!.params).args).toEqual([2n]);
+  });
+
+  test("startVersion() with no block number reads the latest block, and answers a withdrawn version as withdrawn", async () => {
+    const node = nodeAnswering(views({ ...INFO, withdrawn: true }));
+    await expect(chainOver(node, { startVersion: 7n }).startVersion()).resolves.toEqual({
+      version: 7n,
+      implementation: CODE,
+      publishedAt: INFO.publishedAt,
+      withdrawn: true,
+    });
+    expect(trace(node)).toEqual(["factory.versionInfo@latest"]);
+    expect(viewOf(node.requests[0]!.params).args).toEqual([7n]);
+  });
+
+  test("a versionInfo the node does not answer throws", async () => {
+    const node = nodeAnswering({ versionInfo: { hang: true } });
+    const err = await failureOf(chainOver(node).startVersion());
+    expect(causeChain(err)).toContain("TimeoutError");
+  });
 });
 
 describe("executorNonce", () => {
