@@ -35,12 +35,14 @@ interface ITreasuryRecord is ITextStore {
     ///         force now, for a legal body the factory links to that agent: yes with the legal
     ///         body and the number of its agent, or no with the reason. The agent's key signs the
     ///         record's `actDigest(grantId, act)`, a typed message naming the grant's legal body,
-    ///         its number and the fingerprint of its text in force, so a signature made under a
-    ///         text of the grant checks out only while that text is in force. When it is no,
-    ///         `reason` says why, checked in this order: the four reasons of `grantInForce`, then
-    ///         "not linked", "no agent key", "agent is guardian", "bad signature"; `legalBody` is
-    ///         then the grant's legal body, zero for "no grant", and `agentId` the agent's number
-    ///         as the legal body answered it, zero when that read was not made or failed.
+    ///         its number and the fingerprint of its text in force. So for a key with no code, a
+    ///         signature made under a text of the grant checks out only while that text is in
+    ///         force; a key that is a contract is asked about the message of the moment and
+    ///         answers for itself. When it is no, `reason` says why, checked in this order: the
+    ///         four reasons of `grantInForce`, then "not linked", "no agent key", "agent is
+    ///         guardian", "bad signature"; `legalBody` is then the grant's legal body, zero for
+    ///         "no grant", and `agentId` the agent's number as the legal body answered it, zero
+    ///         when that read was not made or failed.
     ///         A yes does not say when the key signed, nor that the act is within the grant's
     ///         words. Anything but a yes means "not proven", never "proven false". The call
     ///         reverts, and gives no answer, when one of its own two reads is left too little gas

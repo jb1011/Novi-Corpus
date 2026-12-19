@@ -19,9 +19,9 @@ import {TreasuryTestBase} from "./helpers/TreasuryTestBase.sol";
 ///      an act, under a grant in force, for a legal body the factory links to that agent. What
 ///      the agent's key signs is a typed message the record builds from the grant it finds, so a
 ///      signature speaks for one legal body, one of its grants and one text of that grant alone.
-///      Anything but a yes means "not proven". Too little gas gives no answer, never a no of the record's own: its two
-///      reads revert `InsufficientGas` when they may have been starved, and an agent key that is
-///      a contract and fails to answer makes it revert `AgentKeyDidNotAnswer`.
+///      Anything but a yes means "not proven". Too little gas gives no answer, never a no of the
+///      record's own: its two reads revert `InsufficientGas` when they may have been starved, and
+///      an agent key that is a contract and fails to answer makes it revert `AgentKeyDidNotAnswer`.
 contract TreasuryRecordActTest is TreasuryTestBase {
     /// @dev The reasons the record gives, as the surface names them.
     bytes32 internal constant NO_GRANT = "no grant";
@@ -43,6 +43,17 @@ contract TreasuryRecordActTest is TreasuryTestBase {
 
     /// @dev The gas a call is given when the contract it reads burns all the gas it gets.
     uint256 internal constant BURN_GAS = 1_000_000;
+
+    /// @dev The gas amounts the EOA key's sweep in steps of 1 runs, slots cold.
+    uint256 internal constant STEP_ONE_FROM = 3_000;
+    uint256 internal constant STEP_ONE_TO = 25_000;
+    /// @dev The room the steps of 1 keep above the first read's window as this suite measures it.
+    ///      `vm.cool` cools storage slots and leaves accounts warm in this forge, so the legal
+    ///      body's proxy and the code behind it are warm accounts here. On a chain both can be
+    ///      cold: 2,500 gas more for the proxy, paid by the record, and 2,500 more for its code,
+    ///      paid from the 63/64 the proxy is passed, so about 2,540 of the record's gas. The window
+    ///      can move up by about 5,040 gas; this keeps 6,000.
+    uint256 internal constant COLD_ACCOUNTS_ROOM = 6_000;
 
     /// @dev The wallet the fixture's identity moves to.
     uint256 internal newOwnerPk = 0x5E77;
@@ -421,6 +432,10 @@ contract TreasuryRecordActTest is TreasuryTestBase {
         _assertYes(id, ACT, signature, body);
         vm.warp(end + 1);
         _assertNo(id, ACT, signature, ENDED, body, 0);
+        // `actDigest` still answers for a grant ended at its own until: the text that has ended.
+        assertEq(
+            record.actDigest(id, ACT), _actDigestOf(body, 0, _publish(GRANT_TEXT), ACT), "after the end: the ended text"
+        );
     }
 
     /// The identity moves to another wallet: the body is no longer linked, and its agent's acts
@@ -826,7 +841,8 @@ contract TreasuryRecordActTest is TreasuryTestBase {
     /// While a grant's first text waits there is no message to sign: `actDigest` reverts
     /// `GrantNotStarted`, up to the last second before the start. From the start second it
     /// answers the message with that text. A second grant, removed while its first text waited,
-    /// reverts the same before that second.
+    /// reverts the same before that second. From that second on, it answers the message with
+    /// that text, as `grantOf` shows it, though the text never comes into force.
     function test_actDigest_noTextStarted() public {
         address body = _bodyOf(guardianPk);
         bytes32 text = _publish(GRANT_TEXT);
@@ -845,6 +861,11 @@ contract TreasuryRecordActTest is TreasuryTestBase {
 
         vm.warp(start);
         assertEq(record.actDigest(id, ACT), _actDigestOf(body, 0, text, ACT), "from its start second");
+        assertEq(_textOf(removed), text, "removed: grantOf shows the text from its start second");
+        assertEq(record.actDigest(removed, ACT), _actDigestOf(body, 1, text, ACT), "removed: at its start second");
+        vm.warp(start + 1 days);
+        assertEq(_textOf(removed), text, "removed: grantOf shows the text after its start second");
+        assertEq(record.actDigest(removed, ACT), _actDigestOf(body, 1, text, ACT), "removed: after its start second");
     }
 
     // ------------------------------------------------------------------
@@ -961,22 +982,20 @@ contract TreasuryRecordActTest is TreasuryTestBase {
         uint256 walletKey =
             _gasOfPassingAct(body, _checkActCall(id, ACT, _signAct(walletSignerPk, id, ACT)), address(wallet));
 
-        emit log_named_uint("gas of a passing checkAct, EOA key (slots cold; accounts warm, cold under --isolate)", eoaKey);
-        emit log_named_uint(
-            "gas of a passing checkAct, ERC-1271 key (slots cold; accounts warm, cold under --isolate)", walletKey
-        );
+        string memory how = " (slots cold, accounts warm; under --isolate the accounts it calls are cold)";
+        emit log_named_uint(string.concat("gas of a passing checkAct, EOA key", how), eoaKey);
+        emit log_named_uint(string.concat("gas of a passing checkAct, ERC-1271 key", how), walletKey);
     }
 
     // ------------------------------------------------------------------
     // Agent keys, too little gas, and keys that do not answer
     // ------------------------------------------------------------------
 
-    /// An EOA key, at every gas amount from 1,000 to 80,000 in steps of 7 with cold slots, from
-    /// 1,000 to 40,000 in steps of 3 warm, and from 3,000 to 15,000 in steps of 1 with cold
-    /// slots. The legal body is a proxy whose `agentId()` is a plain stored value: no gas amount
-    /// turns a starved read of it into a no (see `_sweep`). The steps of 1, with the body's
-    /// account warm and its storage cold, cover the amounts at which that first read runs out of
-    /// gas, so a false no in a window narrower than the steps of 7 would show here.
+    /// An EOA key, at every gas amount from 1,000 to 80,000 in steps of 7 with cold slots, and
+    /// from 1,000 to 40,000 in steps of 3 warm. The legal body is a proxy whose `agentId()` is a
+    /// plain stored value: no gas amount turns a starved read of it into a no (see `_sweep`).
+    /// The steps of 1 over the window in which that read can run out of gas are in
+    /// `test_checkAct_tooLittleGas_stepsOfOneEoaKey`.
     function test_checkAct_tooLittleGas_fineSweepEoaKey() public {
         (address body, bytes12 id) = _linkedBodyWithGrantAndKey();
         bytes memory callData = _checkActCall(id, ACT, _signAct(agentKeyPk, id, ACT));
@@ -985,13 +1004,104 @@ contract TreasuryRecordActTest is TreasuryTestBase {
             _sweep("EOA key, cold slots, 1,000 to 80,000 in steps of 7", body, callData, address(0), true, 1_000, 80_000, 7);
         Sweep memory warm =
             _sweep("EOA key, warm, 1,000 to 40,000 in steps of 3", body, callData, address(0), false, 1_000, 40_000, 3);
-        Sweep memory fine =
-            _sweep("EOA key, cold slots, 3,000 to 15,000 in steps of 1", body, callData, address(0), true, 3_000, 15_000, 1);
         assertGt(cold.yes, 0, "cold: the sweep reaches amounts that answer yes");
         assertGt(cold.outOfGas + cold.insufficientGas, 0, "cold: the sweep reaches amounts too small to answer");
         assertGt(warm.yes, 0, "warm: the sweep reaches amounts that answer yes");
         assertGt(warm.outOfGas + warm.insufficientGas, 0, "warm: the sweep reaches amounts too small to answer");
-        assertEq(fine.tried, 12_001, "steps of 1: 12,001 gas amounts");
+    }
+
+    /// An EOA key, slots cold, at every gas amount from `STEP_ONE_FROM` to `STEP_ONE_TO` in steps
+    /// of 1: every answer is a revert or the full-gas yes, and none is "not linked" or a no with
+    /// agent 0 (see `_sweep`). The two tests after this one measure the window in which the
+    /// first read, the legal body's `agentId()` through its proxy, can run out of gas, and show
+    /// that it lies inside these amounts with `COLD_ACCOUNTS_ROOM` to spare above it. What this
+    /// proves is for slots cold and accounts warm, as `vm.cool` leaves them in this forge. A
+    /// chain can charge the two accounts of the first read as cold, which moves its window up by
+    /// about 5,040 gas; the room covers that, but the sweep itself runs with those accounts warm.
+    function test_checkAct_tooLittleGas_stepsOfOneEoaKey() public {
+        (address body, bytes12 id) = _linkedBodyWithGrantAndKey();
+        bytes memory callData = _checkActCall(id, ACT, _signAct(agentKeyPk, id, ACT));
+
+        Sweep memory s = _sweep(
+            "EOA key, cold slots, 3,000 to 25,000 in steps of 1",
+            body,
+            callData,
+            address(0),
+            true,
+            STEP_ONE_FROM,
+            STEP_ONE_TO,
+            1
+        );
+        assertEq(s.tried, STEP_ONE_TO - STEP_ONE_FROM + 1, "every gas amount, in steps of 1");
+    }
+
+    /// At the first amount of the steps of 1, slots cold, the record does not reach the legal
+    /// body: the first read's window starts above it. The record's steps before that read do not
+    /// depend on the gas left, so no smaller amount reaches it either.
+    function test_checkAct_tooLittleGas_stepsOfOneStartBeforeTheBodyIsCalled() public {
+        (address body, bytes12 id) = _linkedBodyWithGrantAndKey();
+        bytes memory callData = _checkActCall(id, ACT, _signAct(agentKeyPk, id, ACT));
+
+        _coolSlots(body, address(0));
+        vm.expectCall(body, abi.encodeWithSelector(ILegalBody.agentId.selector), 0);
+        (bool success, bytes memory answer) = address(record).staticcall{gas: STEP_ONE_FROM}(callData);
+        assertFalse(success, "too little gas to answer");
+        assertEq(answer.length, 0, "out of gas, with no data");
+    }
+
+    /// The first read's window, measured with slots cold and no recorder, each read in its turn
+    /// made to answer at once with a revert:
+    /// - with `agentId()` reverting, the smallest amount at which the record answers "not
+    ///   linked" with agent 0 is the smallest at which it calls the body and can still answer:
+    ///   the window starts at or below it;
+    /// - with the factory's `linkedLegalBody` reverting, the smallest amount at which it answers
+    ///   "not linked" with the agent's number is the smallest at which the first read has
+    ///   completed and the record can still answer. From there up the first read never runs out
+    ///   of gas, as more gas only passes it more, so the window ends below it.
+    /// Every smaller amount must revert, with no data or `InsufficientGas`: below the end of the
+    /// window, no answer of any kind, a false no among them. The end, plus `COLD_ACCOUNTS_ROOM`,
+    /// is inside the steps of 1.
+    function test_checkAct_tooLittleGas_firstReadWindowIsInsideTheStepsOfOne() public {
+        (address body, bytes12 id) = _linkedBodyWithGrantAndKey();
+        bytes memory callData = _checkActCall(id, ACT, _signAct(agentKeyPk, id, ACT));
+
+        vm.mockCallRevert(body, abi.encodeWithSelector(ILegalBody.agentId.selector), "");
+        uint256 bodyCalled = _firstAnswer(body, callData, abi.encode(false, NOT_LINKED, body, uint256(0)));
+        vm.clearMockedCalls();
+
+        vm.mockCallRevert(
+            address(factory), abi.encodeCall(ILegalBodyFactoryReads.linkedLegalBody, (agentId)), ""
+        );
+        uint256 firstReadDone = _firstAnswer(body, callData, abi.encode(false, NOT_LINKED, body, agentId));
+        vm.clearMockedCalls();
+
+        emit log_named_uint("smallest gas that calls the body and answers (agentId() reverting)", bodyCalled);
+        emit log_named_uint("smallest gas past the first read that answers (linkedLegalBody reverting)", firstReadDone);
+        assertGt(bodyCalled, STEP_ONE_FROM, "the body is not reached at the first amount");
+        assertGt(firstReadDone, bodyCalled, "the first read completes after the body is called");
+        assertLe(firstReadDone + COLD_ACCOUNTS_ROOM, STEP_ONE_TO, "the window, with room, is inside the steps of 1");
+        _assertYes(id, ACT, _signAct(agentKeyPk, id, ACT), body);
+    }
+
+    /// @dev The smallest gas amount from `STEP_ONE_FROM` to `STEP_ONE_TO`, in steps of 1 with
+    ///      slots cold, at which `checkAct` sent as `callData` on `body` answers. That answer
+    ///      must be `expected`, and every smaller amount must revert with no data or with
+    ///      `InsufficientGas`: anything else fails the test at its gas amount. Zero when no
+    ///      amount answers.
+    function _firstAnswer(address body, bytes memory callData, bytes memory expected) internal returns (uint256) {
+        bytes32 insufficient = keccak256(abi.encodeWithSelector(TreasuryRecord.InsufficientGas.selector));
+        for (uint256 gas = STEP_ONE_FROM; gas <= STEP_ONE_TO; ++gas) {
+            _coolSlots(body, address(0));
+            (bool success, bytes memory answer) = address(record).staticcall{gas: gas}(callData);
+            if (success) {
+                if (keccak256(answer) != keccak256(expected)) _failAt("a first answer not expected", gas, answer);
+                return gas;
+            }
+            if (answer.length != 0 && keccak256(answer) != insufficient) {
+                _failAt("a revert other than out of gas or InsufficientGas", gas, answer);
+            }
+        }
+        return 0;
     }
 
     /// The agent's key is a contract whose check costs about 70,000 gas, swept warm from 1,000 to

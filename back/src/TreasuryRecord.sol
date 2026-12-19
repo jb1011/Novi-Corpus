@@ -100,7 +100,8 @@ contract TreasuryRecord is ITreasuryRecord, TextStore, EIP712 {
     bytes32 public constant NO_AGENT_KEY = "no agent key";
     /// The signature is not the agent key's own over the act under this grant and its text in
     /// force, and, when the key is a contract, that contract answered and its answer is not a yes.
-    /// A signature made under another text of the grant reads so.
+    /// For a key with no code, a signature made under another text of the grant reads so; a key
+    /// that is a contract is asked about it and answers for itself (see `checkAct`).
     bytes32 public constant BAD_SIGNATURE = "bad signature";
 
     /// The getter of a Zodiac module, the rule layer of a Safe, that names the Safe it acts for.

@@ -238,7 +238,8 @@ abstract contract TreasuryTestBase is LegalBodyFactoryTestBase {
     /// @dev The digest of `act` under grant `number` of `body` and the text `text`, built here
     ///      and not asked of the record: the typed message
     ///      `Act(address legalBody,uint256 grant,bytes32 text,bytes32 act)` under the record's
-    ///      signing name. For a text that is not in force, which `actDigest` does not build.
+    ///      signing name. For any text; the record's own `actDigest` gives only the last text
+    ///      that has started.
     function _actDigestOf(address body, uint256 number, bytes32 text, bytes32 act) internal view returns (bytes32) {
         bytes32 domain = keccak256(
             abi.encode(
@@ -255,7 +256,7 @@ abstract contract TreasuryTestBase is LegalBodyFactoryTestBase {
     }
 
     /// @dev `pk`'s signature of `act` under grant `number` of `body` and the text `text`, over
-    ///      `_actDigestOf`: for a text that is not in force.
+    ///      `_actDigestOf`: for any text, where `actDigest` gives only the last that has started.
     function _signActUnder(uint256 pk, address body, uint256 number, bytes32 text, bytes32 act)
         internal
         view

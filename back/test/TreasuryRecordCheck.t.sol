@@ -150,6 +150,32 @@ contract TreasuryRecordCheckTest is TreasuryTestBase {
         }
     }
 
+    /// @dev The line of the low-gas sweep: below it a step may run out of gas, from it up every
+    ///      step must answer.
+    uint256 internal constant LOW_GAS_LINE = 20_000;
+
+    /// @dev For every gas amount from 10,000 to 100,000 in steps of 500, `caller` asks `check`
+    ///      about grant `id`. Below `LOW_GAS_LINE` each answer is a revert with no data, the
+    ///      record running out of gas, or `expected`; from it up each is `expected`, never a
+    ///      revert. A yes, another reason or a revert that carries data fails the test, at its gas
+    ///      amount.
+    function _assertRefusedOrOutOfGasAtLowGas(address caller, bytes12 id, bytes32 expected) internal {
+        bytes memory callData = _checkCall(id);
+        for (uint256 gas = 10_000; gas <= 100_000; gas += 500) {
+            string memory at = string.concat(", at gas ", vm.toString(gas));
+            vm.prank(caller);
+            (bool success, bytes memory answer) = address(record).staticcall{gas: gas}(callData);
+            if (!success && gas < LOW_GAS_LINE) {
+                assertEq(answer.length, 0, string.concat("below the line, a revert is out of gas, with no data", at));
+                continue;
+            }
+            assertTrue(success, string.concat("from the line up, check does not revert", at));
+            (bool ok, bytes32 reason) = abi.decode(answer, (bool, bytes32));
+            assertFalse(ok, string.concat("check: no", at));
+            assertEq(reason, expected, string.concat("check: reason", at));
+        }
+    }
+
     /// @dev Plants on `body` the code of a `MockMisbehaving` in `mode` that answers `word`.
     function _plantStatus(address body, MockMisbehaving.Mode mode, uint256 word) internal {
         vm.etch(body, address(new MockMisbehaving(mode, word)).code);
@@ -423,12 +449,18 @@ contract TreasuryRecordCheckTest is TreasuryTestBase {
         _assertRefusedAtEveryGasAmount(caller, id, TREASURY_NOT_NAMED);
     }
 
-    /// @dev An `avatar()` that burns all the gas it is given never makes the record revert,
-    ///      whatever gas the record is given: the read takes all but a 64th of the gas there is,
-    ///      and what is left pays for the no.
+    /// @dev An `avatar()` that burns all the gas it is given never makes the record answer
+    ///      anything but the no. The read takes all but a 64th of the gas there is, and what is
+    ///      left pays for the no once there is enough of it. Measured once with slots warm, as in
+    ///      this suite, the largest amount at which the record runs out of gas is 17,511; accounts
+    ///      the record finds cold raise that edge. A record that runs out of gas fails closed: the
+    ///      payment does not pass. From 10,000 to 100,000 in steps of 500, each step below 20,000
+    ///      is the no or a revert with no data, and each from 20,000 up is the no; from 100,000 to
+    ///      8,000,000 in steps of 50,000, each is the no.
     function test_check_burningAvatarAtEveryGasAmount() public {
         (, bytes12 id,) = _paying();
         address caller = address(new MockMisbehaving(MockMisbehaving.Mode.BurnsAllGas, _avatarWord()));
+        _assertRefusedOrOutOfGasAtLowGas(caller, id, TREASURY_NOT_NAMED);
         _assertRefusedAtEveryGasAmount(caller, id, TREASURY_NOT_NAMED);
     }
 
@@ -501,11 +533,17 @@ contract TreasuryRecordCheckTest is TreasuryTestBase {
         _assertRefusedAtEveryGasAmount(address(rules), id, BODY_NOT_ACTIVE);
     }
 
-    /// @dev A `status()` that burns all the gas it is given never makes the record revert,
-    ///      whatever gas the record is given.
+    /// @dev A `status()` that burns all the gas it is given never makes the record answer
+    ///      anything but the no. Measured once with slots warm, as in this suite, the largest
+    ///      amount at which the record runs out of gas is 12,788; accounts the record finds cold
+    ///      raise that edge. A record that runs out of gas fails closed: the payment does not pass.
+    ///      From 10,000 to 100,000 in steps of 500, each step below 20,000 is the no or a revert
+    ///      with no data, and each from 20,000 up is the no; from 100,000 to 8,000,000 in steps of
+    ///      50,000, each is the no.
     function test_check_burningStatusAtEveryGasAmount() public {
         (address body, bytes12 id, MockRolesCaller rules) = _paying();
         _plantStatus(body, MockMisbehaving.Mode.BurnsAllGas, uint256(ILegalBody.Status.Active));
+        _assertRefusedOrOutOfGasAtLowGas(address(rules), id, BODY_NOT_ACTIVE);
         _assertRefusedAtEveryGasAmount(address(rules), id, BODY_NOT_ACTIVE);
     }
 
@@ -596,9 +634,7 @@ contract TreasuryRecordCheckTest is TreasuryTestBase {
     function test_check_replacementTextAtItsStartSecond() public {
         (address body, bytes12 id, MockRolesCaller rules) = _paying();
         bytes32 first = _publish(GRANT_TEXT);
-        bytes32 replacement = _publish(
-            "The agent may pay its suppliers up to 100 USDC a month from the treasury, for the work of this company."
-        );
+        bytes32 replacement = _publish(NARROWER_TEXT);
         uint256 t0 = _now();
         uint256 start = t0 + 7 days;
         uint256 end = start + 1 days;
@@ -689,9 +725,8 @@ contract TreasuryRecordCheckTest is TreasuryTestBase {
     ///      bounds it. `vm.cool` before the call makes the storage slots of the record, the
     ///      factory, the legal body, its code and the rule layer cold again. It leaves those five
     ///      accounts warm, so the number logged is about 12,500 gas below a call that finds them
-    ///      all cold (2,500 more each). Running this test with `--isolate` makes the call a
-    ///      transaction of its own: the four accounts the record calls are then cold, and the
-    ///      record, its destination, is warm.
+    ///      all cold (2,500 more each). Measured with `--isolate`: the four accounts the record
+    ///      calls are then cold, and the record, the call's destination, is warm.
     function test_check_gas() public {
         (address body, bytes12 id, MockRolesCaller rules) = _paying();
         _setKeyBy(guardianPk, body, agentKey);

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {DeployTreasury} from "../script/DeployTreasury.s.sol";
 import {AgentReceiverFactory} from "../src/AgentReceiverFactory.sol";
 import {TreasuryRecord} from "../src/TreasuryRecord.sol";
@@ -159,10 +158,12 @@ contract DeployTreasuryTest is LegalBodyFactoryTestBase {
     // ------------------------------------------------------------------
 
     /// `run` reads the eight inputs from the environment and deploys with them, refuses a
-    /// GATEWAY_DOMAIN that does not fit in 32 bits with its own message, and refuses a connected
-    /// chain that is not EXPECTED_CHAIN_ID with its own message. The three cases are in this one
-    /// test because the environment is shared by every test running at the same time. Under
-    /// `forge test` the broadcast records nothing and sends nothing.
+    /// GATEWAY_DOMAIN that does not fit in 32 bits with its own message, refuses a connected
+    /// chain that is not EXPECTED_CHAIN_ID with its own message, and reverts when
+    /// EXPECTED_CHAIN_ID is missing, its value empty, with the other seven set. The four cases are
+    /// in this one test because the environment is shared by every test running at the same
+    /// time; the test ends with EXPECTED_CHAIN_ID removed. Under `forge test` the broadcast
+    /// records nothing and sends nothing.
     function test_run_readsTheEnvironmentAndRefusesADomainOver32BitsAndAnotherChain() public {
         vm.setEnv("EXPECTED_CHAIN_ID", vm.toString(block.chainid));
         vm.setEnv("LEGAL_BODY_FACTORY", vm.toString(address(factory)));
@@ -183,6 +184,15 @@ contract DeployTreasuryTest is LegalBodyFactoryTestBase {
         vm.setEnv("EXPECTED_CHAIN_ID", vm.toString(block.chainid + 1));
         vm.expectRevert(bytes("EXPECTED_CHAIN_ID is not the connected chain"));
         script.run();
+
+        // EXPECTED_CHAIN_ID missing: `vm.envUint` reverts on an empty value, before anything is
+        // read or created. The other seven are still set.
+        vm.setEnv("EXPECTED_CHAIN_ID", "");
+        assertEq(vm.envString("LEGAL_BODY_FACTORY"), vm.toString(address(factory)), "the other names are set");
+        uint256 nonce = vm.getNonce(address(script));
+        vm.expectRevert();
+        script.run();
+        assertEq(vm.getNonce(address(script)), nonce, "nothing created");
     }
 
     // ------------------------------------------------------------------
@@ -257,48 +267,64 @@ contract DeployTreasuryTest is LegalBodyFactoryTestBase {
         _deploy(cold, cold, DOMAIN);
     }
 
+    /// A zero owner, with a confirmer and with none: the script's own message, before the check
+    /// that the confirmer is not the owner. The Company record's own refusal of a zero owner,
+    /// OpenZeppelin's `OwnableInvalidOwner`, is pinned in `CompanyRecord.t.sol`.
+    function test_deploy_zeroOwnerReverts() public {
+        vm.expectRevert(bytes("COMPANY_RECORD_OWNER is zero"));
+        _deploy(address(0), hot, DOMAIN);
+        vm.expectRevert(bytes("COMPANY_RECORD_OWNER is zero"));
+        _deploy(address(0), address(0), DOMAIN);
+    }
+
     // ------------------------------------------------------------------
-    // A zero input reverts, with the error of the constructor that refuses it
+    // Past the script's checks, the constructors still refuse a zero input
     // ------------------------------------------------------------------
-    // The whole deploy reverts with the refusing constructor's own error, passed up as it is.
-    // The three contracts each name their zero refusal `ZeroAddress()`, one selector, so the
-    // error alone does not say which contract refused: the order of the creations does, as
+    // On a chain the zero address has no code, so a zero factory, wallet, minter or USDC meets
+    // the script's own refusal first: each test below asserts that refusal first, with no code
+    // at the zero address. It then gives the zero address the code of what it stands for, which
+    // passes the script's checks while the input stays the zero address, and asserts that the
+    // constructor that takes the input still refuses it, its own error passed up as it is. The
+    // three contracts each name their zero refusal `ZeroAddress()`, one selector, so the error
+    // alone does not say which contract refused: the order of the creations does, as
     // `test_deploy_createsInOrder` pins it. A zero factory is refused by the treasury record,
     // created first, before the Company record could refuse it too.
-    // On a chain the zero address has no code, so the script's own checks refuse a zero factory,
-    // wallet, minter or USDC before any creation (the tests above). To reach the constructors,
-    // each test below first gives the zero address the code of what it stands for, which passes
-    // the script's checks: the input stays the zero address.
 
-    /// A zero factory: the treasury record, created first, refuses it.
+    /// A zero factory: the script refuses it; past the script, the treasury record does.
     function test_deploy_zeroFactoryReverts() public {
+        vm.expectRevert(bytes("LEGAL_BODY_FACTORY has no code"));
+        script.deploy(address(0), cold, hot, address(usdc), address(gatewayWallet), gatewayMinter, DOMAIN);
+
         vm.etch(address(0), address(factory).code);
         vm.expectRevert(TreasuryRecord.ZeroAddress.selector);
         script.deploy(address(0), cold, hot, address(usdc), address(gatewayWallet), gatewayMinter, DOMAIN);
     }
 
-    /// A zero owner: the Company record refuses it through OpenZeppelin's `Ownable`.
-    function test_deploy_zeroOwnerReverts() public {
-        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableInvalidOwner.selector, address(0)));
-        _deploy(address(0), hot, DOMAIN);
-    }
-
-    /// A zero USDC: the creator refuses it.
+    /// A zero USDC: the script's read of its decimals reverts with no data; past the script, the
+    /// creator refuses it.
     function test_deploy_zeroUsdcReverts() public {
+        _assertDeployRevertsWithNoData(address(factory), address(0), address(gatewayWallet), gatewayMinter);
+
         vm.etch(address(0), address(usdc).code);
         vm.expectRevert(AgentReceiverFactory.ZeroAddress.selector);
         script.deploy(address(factory), cold, hot, address(0), address(gatewayWallet), gatewayMinter, DOMAIN);
     }
 
-    /// A zero Gateway wallet: the creator refuses it.
+    /// A zero Gateway wallet: the script refuses it; past the script, the creator does.
     function test_deploy_zeroGatewayWalletReverts() public {
+        vm.expectRevert(bytes("a Gateway address has no code"));
+        script.deploy(address(factory), cold, hot, address(usdc), address(0), gatewayMinter, DOMAIN);
+
         vm.etch(address(0), address(gatewayWallet).code);
         vm.expectRevert(AgentReceiverFactory.ZeroAddress.selector);
         script.deploy(address(factory), cold, hot, address(usdc), address(0), gatewayMinter, DOMAIN);
     }
 
-    /// A zero Gateway minter: the creator refuses it.
+    /// A zero Gateway minter: the script refuses it; past the script, the creator does.
     function test_deploy_zeroGatewayMinterReverts() public {
+        vm.expectRevert(bytes("a Gateway address has no code"));
+        script.deploy(address(factory), cold, hot, address(usdc), address(gatewayWallet), address(0), DOMAIN);
+
         vm.etch(address(0), hex"00");
         vm.expectRevert(AgentReceiverFactory.ZeroAddress.selector);
         script.deploy(address(factory), cold, hot, address(usdc), address(gatewayWallet), address(0), DOMAIN);

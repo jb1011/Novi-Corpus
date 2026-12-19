@@ -233,11 +233,22 @@ contract TreasurySurfaceTest is AgentReceiverTestBase {
     /// first is the selector of `check(address,uint256,bytes,uint8,uint256,uint256,bytes12)`,
     /// the custom condition Zodiac Roles v2.1.1 declares in its `ICustomCondition`, whose
     /// `Enum.Operation` is a `uint8` in the ABI. The stand-in for the rule layer in these suites
-    /// declares the same shape as the record, so without a literal a wrong shape would pass
-    /// every test.
-    function test_treasuryRecord_ruleLayerSelectorsArePinned() public pure {
+    /// declares the same shapes as the record, so without a literal a wrong shape would pass
+    /// every test. The second is tied to the code twice: the stand-in's own `avatar` has that
+    /// selector, and during a passing `check` the record calls the rule layer with it.
+    function test_treasuryRecord_ruleLayerSelectorsArePinned() public {
         assertEq(TreasuryRecord.check.selector, bytes4(0xb0acb980), "check, as Zodiac Roles v2.1.1's ICustomCondition");
-        assertEq(bytes4(keccak256("avatar()")), bytes4(0x5aef7de6), "avatar(), as a Zodiac module names its Safe");
+
+        address body = _bodyOf(guardianPk);
+        bytes12 id = _grantOn(guardianPk, body);
+        _nameBy(guardianPk, body, treasury);
+        _accept(treasury, body);
+        MockRolesCaller rules = new MockRolesCaller(treasury);
+        assertEq(rules.avatar.selector, bytes4(0x5aef7de6), "avatar(), as a Zodiac module names its Safe");
+        vm.expectCall(address(rules), abi.encodeWithSelector(bytes4(0x5aef7de6)));
+        (bool ok, bytes32 reason) = rules.ask(address(record), id);
+        assertTrue(ok, "check: yes");
+        assertEq(reason, bytes32(0), "check: no reason with a yes");
     }
 
     // ------------------------------------------------------------------

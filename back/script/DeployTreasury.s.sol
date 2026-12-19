@@ -42,14 +42,14 @@ import {ILegalBodyFactoryReads} from "../src/interfaces/ILegalBodyFactoryReads.s
 ///         body; a Gateway wallet or minter with no code; two of USDC, the wallet and the minter
 ///         at one address; a USDC that does not answer six decimals, asked for its decimals and
 ///         not for its code, because USDC may be a system address; a wallet whose
-///         `availableBalance` reverts; and a confirmer that is the owner. So a zero factory,
-///         wallet, minter or USDC is refused there. These checks do not prove that the inputs
-///         are the right ones, the Gateway domain least of all: compare each with the values
-///         above before a broadcast. Each constructor still refuses what it refuses: the
-///         treasury record a zero factory; the Company record a zero factory or record, and a
-///         zero owner through OpenZeppelin's `OwnableInvalidOwner`; the creator a zero record,
-///         USDC, wallet or minter. A zero confirmer is allowed, and so is domain zero, a real
-///         Gateway domain.
+///         `availableBalance` reverts; a zero owner; and a confirmer that is the owner. So a
+///         zero factory, wallet, minter, USDC or owner is refused there. These checks do not
+///         prove that the inputs are the right ones, the Gateway domain least of all: compare
+///         each with the values above before a broadcast. Each constructor still refuses what it
+///         refuses: the treasury record a zero factory; the Company record a zero factory or
+///         record, and a zero owner through OpenZeppelin's `OwnableInvalidOwner`; the creator a
+///         zero record, USDC, wallet or minter. A zero confirmer is allowed, and so is domain
+///         zero, a real Gateway domain.
 ///         `deploy` reads every contract back before it returns, so a run whose contracts do
 ///         not hold the inputs reverts in the local simulation, before anything is sent.
 contract DeployTreasury is Script {
@@ -144,6 +144,7 @@ contract DeployTreasury is Script {
         );
         require(IERC20Metadata(usdc).decimals() == 6, "USDC does not answer six decimals");
         IGatewayWallet(gatewayWallet).availableBalance(usdc, address(0)); // must not revert
+        require(companyRecordOwner != address(0), "COMPANY_RECORD_OWNER is zero");
         require(companyRecordConfirmer != companyRecordOwner, "the confirmer is the owner");
 
         d.treasuryRecord = new TreasuryRecord(c.legalBodyFactory);
