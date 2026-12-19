@@ -440,9 +440,9 @@ contract TreasuryRecordCheckTest is TreasuryTestBase {
         assertGt(start - gasleft(), BURN_GAS * 9 / 10, "the avatar burnt nearly all the gas the record had");
     }
 
-    /// @dev A megabyte `avatar()` never makes the record revert, whatever gas it is given: with
-    ///      too little the answer cannot be made and the read fails, and with enough the answer is
-    ///      refused without being copied.
+    /// @dev A megabyte `avatar()` never makes the record revert, at every gas amount from 100,000
+    ///      to 8,000,000 in steps of 50,000: with too little the answer cannot be made and the read
+    ///      fails, and with enough the answer is refused without being copied.
     function test_check_megabyteAvatarAtEveryGasAmount() public {
         (, bytes12 id,) = _paying();
         address caller = address(new MockMisbehaving(MockMisbehaving.Mode.ReturnsAMegabyte, _avatarWord()));
@@ -526,7 +526,8 @@ contract TreasuryRecordCheckTest is TreasuryTestBase {
         _assertRefuses(rules, id, BODY_NOT_ACTIVE);
     }
 
-    /// @dev A megabyte `status()` never makes the record revert, whatever gas it is given.
+    /// @dev A megabyte `status()` never makes the record revert, at every gas amount from 100,000
+    ///      to 8,000,000 in steps of 50,000.
     function test_check_megabyteStatusAtEveryGasAmount() public {
         (address body, bytes12 id, MockRolesCaller rules) = _paying();
         _plantStatus(body, MockMisbehaving.Mode.ReturnsAMegabyte, uint256(ILegalBody.Status.Active));
