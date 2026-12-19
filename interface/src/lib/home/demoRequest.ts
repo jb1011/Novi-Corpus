@@ -11,6 +11,7 @@ export type DemoRequest = {
   jobTitle: string;
   companyName: string;
   companySize: CompanySize;
+  message: string;
 };
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -19,6 +20,15 @@ function clean(value: unknown, max: number): string | null {
   if (typeof value !== "string") return null;
   const text = value.replace(/[\r\n]+/g, " ").trim();
   if (!text || text.length > max) return null;
+  return text;
+}
+
+/** An optional note. Empty is fine. A missing field is empty. Anything else out of shape is refused. */
+function optionalMessage(value: unknown): string | null {
+  if (value === undefined || value === null) return "";
+  if (typeof value !== "string") return null;
+  const text = value.replace(/\r\n/g, "\n").trim();
+  if (text.length > 2000) return null;
   return text;
 }
 
@@ -33,10 +43,11 @@ export function parseDemoRequest(input: unknown): DemoRequest | "bot" | null {
   const jobTitle = clean(body.jobTitle, 80);
   const companyName = clean(body.companyName, 120);
   const companySize = clean(body.companySize, 40);
-  if (!firstName || !lastName || !email || !jobTitle || !companyName || !companySize) return null;
+  const message = optionalMessage(body.message);
+  if (!firstName || !lastName || !email || !jobTitle || !companyName || !companySize || message === null) return null;
   if (!EMAIL.test(email)) return null;
   if (!COMPANY_SIZES.includes(companySize as CompanySize)) return null;
-  return { firstName, lastName, email, jobTitle, companyName, companySize: companySize as CompanySize };
+  return { firstName, lastName, email, jobTitle, companyName, companySize: companySize as CompanySize, message };
 }
 
 export function demoMessage(request: DemoRequest): { subject: string; text: string } {
@@ -50,6 +61,7 @@ export function demoMessage(request: DemoRequest): { subject: string; text: stri
       `Job title: ${request.jobTitle}`,
       `Company: ${request.companyName}`,
       `Company size: ${request.companySize}`,
+      ...(request.message ? ["", "Message:", request.message] : []),
     ].join("\n"),
   };
 }

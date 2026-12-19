@@ -11,6 +11,7 @@ import {
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useBytecode, useReadContract } from "wagmi";
+import { FormationShell } from "@/components/formation/FormationShell";
 import { AuthProvider, useAuth } from "@/components/onboarding/AuthProvider";
 import { StepNav } from "@/components/onboarding/OnboardingFlow";
 import { Button, Callout, Card, Spinner, StepHeader } from "@/components/onboarding/primitives";
@@ -120,7 +121,7 @@ import { ClosedNotice } from "./ClosedNotice";
 import { CompanyStep } from "./CompanyStep";
 import { DoneStep, PotBesideTheFlow } from "./DoneStep";
 import { FilingStep } from "./FilingStep";
-import { Blank, FlowBackground, FlowHeader } from "./FlowFrame";
+import { Blank } from "./FlowFrame";
 import { HumanStep } from "./HumanStep";
 import { IdentityStep } from "./IdentityStep";
 import { LegalBodyRail } from "./LegalBodyRail";
@@ -233,15 +234,13 @@ export function LegalBodyFrame() {
   const door = legalBodyDoor(useLegalBodyConfig());
   const { refetch } = usePublicConfigQuery();
   return (
-    <div className="min-h-screen bg-paper font-mono text-ink">
-      <FlowBackground />
-      <FlowHeader />
+    <FormationShell>
       {door.kind === "open" ? (
         <LegalBodyOpen config={door.config} />
       ) : (
         <DoorScreen door={door} onRetry={() => void refetch()} />
       )}
-    </div>
+    </FormationShell>
   );
 }
 
@@ -812,7 +811,7 @@ export function legalBodyPhaseScreen(input: LegalBodyPhaseScreenInput): ReactNod
       // In front of a new company with no door chosen, the choice of paths, in place: a door
       // picked here is remembered, the full product opens the wizard. `companyStepScreen`
       // decides, closed doors included; this renders its answer.
-      const cards = pathCards(publicConfig);
+      const cards = pathCards(publicConfig).filter((card) => card.id !== "full");
       const opening = companyStepScreen({
         companyId: kit.companyId,
         company,

@@ -119,11 +119,11 @@ export function HomeShell({ children, variant = "site" }: { children?: ReactNode
               </button>
             </div>
             {variant === "record" ? (
-              <a className="btn sm" href="#">Open app</a>
+              <Link className="btn sm" href="/agents">Open app</Link>
             ) : (
               <>
-                <a className="btn sm" href="#">Sign in</a>
-                <a className="btn sm primary" href="#">Get started</a>
+                <Link className="btn sm" href="/start">Sign in</Link>
+                <Link className="btn sm primary" href="/start">Get started</Link>
               </>
             )}
           </div>
@@ -143,13 +143,13 @@ export function HomeShell({ children, variant = "site" }: { children?: ReactNode
         <div className="sheet">
           <div className="col">
             <span className="tag">Company</span>
-            <a className="item" href="#"><b>Form a company</b><span>A Wyoming DAO LLC, filed and linked to the agent.</span></a>
-            <a className="item" href="#"><b>Bring your own company</b><span>Link an entity you already own.</span></a>
+            <Link className="item" href="/start?path=form"><b>Form a company</b><span>A Wyoming DAO LLC, filed and linked to the agent.</span></Link>
+            <Link className="item" href="/start?path=declare"><b>Bring your own company</b><span>Link an entity you already own.</span></Link>
             <Link className="item" href="/records"><b>Public records</b><span>Standing anyone can check, on a public page.</span></Link>
           </div>
           <div className="col">
             <span className="tag">Agents</span>
-            <a className="item" href="#"><b>Bring your own agent</b><span>Attach an agent you already run.</span></a>
+            <Link className="item" href="/start"><b>Bring your own agent</b><span>Attach an agent you already run.</span></Link>
             <a className="item" href={how}><b>Identity link</b><span>Its identity is bound to the company.</span></a>
             <a className="item" href={how}><b>Guardianship</b><span>One verified human, named in the filing.</span></a>
           </div>
@@ -164,7 +164,7 @@ export function HomeShell({ children, variant = "site" }: { children?: ReactNode
               <div className="mini">Start here</div>
               <h4>A legal body for your agent, in minutes.</h4>
             </div>
-            <a className="btn primary" href="#">Create a legal body</a>
+            <Link className="btn primary" href="/start">Create a legal body</Link>
           </div>
         </div>
       </div>
@@ -185,8 +185,8 @@ export function HomeShell({ children, variant = "site" }: { children?: ReactNode
               </div>
               <div>
                 <h5>Product</h5>
-                <a href="#">Form a company</a>
-                <a href="#">Bring your own</a>
+                <Link href="/start?path=form">Form a company</Link>
+                <Link href="/start?path=declare">Bring your own</Link>
                 <Link href="/records">Public records</Link>
               </div>
               <div>

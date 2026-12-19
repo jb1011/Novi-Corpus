@@ -10,6 +10,7 @@ const EMPTY = {
   jobTitle: "",
   companyName: "",
   companySize: "",
+  message: "",
   website: "",
 };
 
@@ -79,6 +80,10 @@ export function DemoForm() {
           </select>
         </label>
       </div>
+      <label className="field">
+        Message <span className="optional">Optional</span>
+        <textarea className="input" rows={4} maxLength={2000} value={fields.message} onChange={(event) => set("message", event.target.value)} />
+      </label>
       <label className="hp" aria-hidden="true">
         Website
         <input tabIndex={-1} autoComplete="off" value={fields.website} onChange={(event) => set("website", event.target.value)} />

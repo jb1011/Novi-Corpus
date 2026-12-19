@@ -4,8 +4,9 @@ import { Suspense, useEffect, useState, useSyncExternalStore, type ReactNode } f
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useBytecode } from "wagmi";
+import { FormationShell } from "@/components/formation/FormationShell";
 import { AccessBanner } from "@/components/legalBody/AccessBanner";
-import { Blank, FlowBackground, FlowHeader } from "@/components/legalBody/FlowFrame";
+import { Blank } from "@/components/legalBody/FlowFrame";
 import { HumanStep } from "@/components/legalBody/HumanStep";
 import { ReviewBanner } from "@/components/legalBody/ReviewBanner";
 import { SignInStep } from "@/components/legalBody/SignInStep";
@@ -36,7 +37,6 @@ import { worldIdGateState, worldIdMeStatus } from "@/lib/legalBody/worldIdGate";
 import { readPersistedOnboarding } from "@/lib/onboarding/storage";
 import { START_COPY } from "@/lib/start/copy";
 import {
-  escapeToFullProduct,
   fullProductHref,
   parsePathParam,
   pathFacts,
@@ -107,11 +107,9 @@ function StartHydrated() {
   );
   if (!hydrated) return <Blank />;
   return (
-    <div className="min-h-screen bg-paper font-mono text-ink">
-      <FlowBackground />
-      <FlowHeader />
+    <FormationShell>
       <StartDestination />
-    </div>
+    </FormationShell>
   );
 }
 
@@ -236,7 +234,8 @@ function StartSession({
     view,
     identityBlocks: identityBlocksGate(me?.identity),
   });
-  const escape = escapeToFullProduct({ cards, gate, signIn });
+  const legalCards = cards.filter((card) => card.id !== "full");
+  const escape = false;
   // The access list's line, above whichever screen this returns, from the same read of `/me`.
   const accessLine = (
     <AccessBanner
@@ -332,8 +331,8 @@ function StartSession({
       {accessLine}
       {reviewLine}
       <PathChoice
-        cards={cards}
-        initial={preselectedPath(cards, wanted)}
+        cards={legalCards}
+        initial={preselectedPath(legalCards, wanted)}
         facts={pathFacts(config)}
         busy={!companies}
         onContinue={choose}

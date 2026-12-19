@@ -15,6 +15,8 @@
 .home2 .demo-form .input{width:100%;font:inherit}
 .home2 .demo-form select.input{appearance:none;background-image:linear-gradient(45deg,transparent 50%,var(--dim) 50%),linear-gradient(135deg,var(--dim) 50%,transparent 50%);background-position:calc(100% - 18px) 55%,calc(100% - 12px) 55%;background-size:6px 6px,6px 6px;background-repeat:no-repeat}
 .home2 .demo-form .input:focus{border-color:var(--blue);box-shadow:0 0 0 3px color-mix(in srgb,var(--blue) 18%,transparent);outline:none}
+.home2 .demo-form textarea.input{min-height:104px;resize:vertical;line-height:1.45}
+.home2 .demo-form .optional{margin-left:6px;font-weight:400;color:var(--dim)}
 .home2 .demo-form .btn{width:100%;justify-content:center;border-radius:12px;padding:14px 18px;margin-top:4px}
 .home2 .demo-form .btn:disabled{opacity:.6;cursor:default;transform:none}
 .home2 .demo-note{font-size:12.5px;line-height:1.5;color:var(--dim)}

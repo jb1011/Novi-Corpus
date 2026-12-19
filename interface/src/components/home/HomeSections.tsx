@@ -444,15 +444,15 @@ export function HomeSections() {
           </Act>
         </div>
         <div className="pills reveal">
-          <a className="pill-link" href="#">
+          <Link className="pill-link" href="/start?path=form">
             Form a company
-          </a>
-          <a className="pill-link" href="#">
+          </Link>
+          <Link className="pill-link" href="/start?path=declare">
             Bring your own company
-          </a>
-          <a className="pill-link" href="#">
+          </Link>
+          <Link className="pill-link" href="/start">
             Bring your own agent
-          </a>
+          </Link>
           <a className="pill-link" href="#how">
             Wallet options
           </a>
@@ -591,12 +591,12 @@ export function HomeSections() {
             className="cta"
             style={{ justifyContent: "center", marginTop: 34 }}
           >
-            <a className="btn primary" href="#">
+            <Link className="btn primary" href="/start">
               Create a legal body
-            </a>
-            <a className="btn" href="#">
+            </Link>
+            <Link className="btn" href="/agents">
               Open the dashboard
-            </a>
+            </Link>
           </div>
         </div>
       </section>

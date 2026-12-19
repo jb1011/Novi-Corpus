@@ -87,7 +87,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 import { StartDestination, StartFlow } from "@/components/start/StartFlow";
-import { FlowHeader } from "@/components/legalBody/FlowFrame";
+import { FormationShell } from "@/components/formation/FormationShell";
 import { metadata } from "@/app/start/page";
 import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
 import type { LegalBodyGate, SignInStepState } from "@/lib/legalBody/gates";
@@ -156,7 +156,7 @@ function given(over: {
 }
 
 /** The markup, with the apostrophes a person reads ("My agent's company") as they read them. */
-function render(component: typeof StartFlow | typeof StartDestination | typeof FlowHeader): string {
+function render(component: typeof StartFlow | typeof StartDestination | typeof FormationShell): string {
   const html = renderToString(
     createElement(QueryClientProvider, { client: new QueryClient() }, createElement(component)),
   );
@@ -245,14 +245,11 @@ describe("the gates", () => {
     expect(html).not.toContain(START_COPY.escape.sentence);
   });
 
-  test("a smart account on testnet: the stop, and the link past it to the full product", () => {
+  test("a smart account on testnet: the stop, and no path into the full product", () => {
     given({ code: { status: "success", data: SMART_ACCOUNT_CODE } });
     const html = render(StartDestination);
     expect(html).toContain(S.smartAccountTitle);
-    expect(html).toContain(START_COPY.escape.sentence);
-    expect(html).toMatch(
-      new RegExp(`<a[^>]*href="/onboarding\\?new=1"[^>]*>${START_COPY.escape.link}</a>`),
-    );
+    expect(html).not.toContain(START_COPY.escape.sentence);
     expect(html).not.toContain(START_COPY.title);
   });
 
@@ -271,12 +268,12 @@ describe("the gates", () => {
     expect(html).not.toContain(START_COPY.title);
   });
 
-  test("a waiver on testnet: the human step, and the link past it to the full product", () => {
+  test("a waiver on testnet: the human step, and no path into the full product", () => {
     given({ me: WAIVER });
     const html = render(StartDestination);
     expect(html).toContain(H.notAccepted);
-    expect(html).toContain(START_COPY.escape.sentence);
-    expect(html).toContain('href="/onboarding?new=1"');
+    expect(html).not.toContain(START_COPY.escape.sentence);
+    expect(html).not.toContain('href="/onboarding?new=1"');
     expect(html).not.toContain(START_COPY.title);
   });
 
@@ -376,10 +373,11 @@ describe("the choice", () => {
     given({ search: "path=declare" });
     const html = render(StartDestination);
     expect(html).toContain(START_COPY.title);
-    for (const title of TITLES) expect(html).toContain(title);
+    expect(html).toContain(C.form.title);
+    expect(html).toContain(C.declare.title);
+    expect(html).not.toContain(C.full.title);
     expect(radio(html, "declare")).toMatch(CHECKED);
     expect(radio(html, "form")).not.toMatch(CHECKED);
-    expect(radio(html, "full")).not.toMatch(CHECKED);
     expect(buttonWith(html, START_COPY.continue)).not.toMatch(DISABLED);
     expect(html).not.toContain(START_COPY.escape.sentence);
   });
@@ -500,24 +498,21 @@ describe("the access list's line, above every screen of the start", () => {
 });
 
 describe("the header of /start and /legal-body", () => {
-  const F = LEGAL_BODY_COPY.frame;
   const link = (html: string, href: string) =>
     html.match(new RegExp(`<a[^>]*href="${href}"[^>]*>([^<]*)</a>`))?.[1] ?? null;
 
-  test("signed in: a link to My agents beside Exit, so a stored new company never hides the account's legal bodies", () => {
+  test("signed in: Save and exit opens the account", () => {
     given({});
-    const html = render(FlowHeader);
-    expect(link(html, "/agents")).toBe(F.myAgents);
-    expect(link(html, "/")).toBe(F.exit);
-    expect(F.myAgents).toBe("My agents");
+    const html = render(FormationShell);
+    expect(html).toContain("Set up");
+    expect(link(html, "/agents")).toBe("Save and exit");
   });
 
-  test("no session: Exit alone", () => {
+  test("no session: Save and exit opens the home page", () => {
     given({ session: null });
-    const html = render(FlowHeader);
+    const html = render(FormationShell);
+    expect(link(html, "/")).toBe("Save and exit");
     expect(html).not.toContain('href="/agents"');
-    expect(html).not.toContain(F.myAgents);
-    expect(link(html, "/")).toBe(F.exit);
   });
 });
 

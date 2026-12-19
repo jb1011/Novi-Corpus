@@ -27,7 +27,7 @@ export function Hero() {
             A company of its own, a person accountable, a record anyone can check. So it can sign contracts, send invoices and get paid.
           </p>
           <div className="cta">
-            <a className="btn primary" href="#">Create a legal body</a>
+            <Link className="btn primary" href="/start">Create a legal body</Link>
             <Link className="btn" href="/demo">Request a demo</Link>
           </div>
           <div className="trust">

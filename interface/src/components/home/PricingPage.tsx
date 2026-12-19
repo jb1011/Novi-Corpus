@@ -46,7 +46,7 @@ export function PricingPage() {
               <li><Tick /><span>USDC treasury on Arc and public record</span></li>
               <li><Tick /><span>One agent linked, spending limits set</span></li>
             </ul>
-            <a className="btn primary" href="#">Start formation</a>
+            <Link className="btn primary" href="/start?path=form">Start formation</Link>
             <div className="fine">Filed in 3 to 5 business days</div>
           </article>
 
@@ -64,7 +64,7 @@ export function PricingPage() {
               <li><Tick /><span>Priority filing, 1 to 2 business days</span></li>
               <li><Tick /><span>Up to three agents on the same body</span></li>
             </ul>
-            <a className="btn primary" href="#">Start formation</a>
+            <Link className="btn primary" href="/start?path=form">Start formation</Link>
             <div className="fine">Onboarding call included</div>
           </article>
 
@@ -80,7 +80,7 @@ export function PricingPage() {
               <li><Tick /><span>Named support and an SLA</span></li>
               <li><Tick /><span>Custom custody and treasury setup</span></li>
             </ul>
-            <a className="btn" href="#">Talk to us</a>
+            <Link className="btn" href="/demo">Talk to us</Link>
             <div className="fine">Priced per company, per year</div>
           </article>
         </div>
@@ -163,7 +163,7 @@ export function PricingPage() {
           <h2 style={{ marginTop: 22 }}>Start with one company.</h2>
           <p>Add agents, companies and custody when you need them, not before.</p>
           <div className="cta" style={{ justifyContent: "center", marginTop: 34 }}>
-            <a className="btn primary" href="#">Create a legal body</a>
+            <Link className="btn primary" href="/start">Create a legal body</Link>
             <Link className="btn" href="/#how">How it works</Link>
           </div>
         </div>
