@@ -65,6 +65,34 @@ contract CallbackToken is ERC20 {
     }
 }
 
+/// @dev A USDC whose `transfer` answers false, and moves nothing, when the sender is the one
+///      account it is told to refuse; every other transfer is a plain ERC-20 transfer. So the
+///      Gateway stand-in can still pay the receiving contract, and the receiving contract's own
+///      transfers answer false.
+contract FalseAnsweringUsdc is ERC20 {
+    address public refused;
+
+    constructor() ERC20("USD Coin", "USDC") {}
+
+    function decimals() public pure override returns (uint8) {
+        return 6;
+    }
+
+    function mint(address to, uint256 amount) external {
+        _mint(to, amount);
+    }
+
+    /// @dev From now on, a transfer sent by `account` answers false and moves nothing.
+    function refuse(address account) external {
+        refused = account;
+    }
+
+    function transfer(address to, uint256 value) public override returns (bool) {
+        if (msg.sender == refused) return false;
+        return super.transfer(to, value);
+    }
+}
+
 /// @dev The receiving contract: everything that arrives, by a plain token send, a plain coin send
 ///      or Circle's Gateway, reaches only the treasury the record names for its legal body, and
 ///      waits when there is none. The Gateway's fast road needs the agent key's or the guardian's
@@ -724,6 +752,54 @@ contract AgentReceiverTest is AgentReceiverTestBase {
         assertEq(usdc.balanceOf(address(receiver)), 1_000_000, "the USDC waits");
         assertEq(address(receiver).balance, 1 ether, "the coin waits");
         assertEq(otherToken.balanceOf(address(receiver)), 3, "the other token waits");
+    }
+
+    /// A creator built on a USDC whose `transfer` answers false: `sweep`, `sweepToken` of USDC
+    /// and `finishExit` revert `TransferFailed`, and the money stays where it was, in the
+    /// receiving contract and at the Gateway.
+    function test_sweep_usdcThatAnswersFalse_revertsAndMoneyStays() public {
+        FalseAnsweringUsdc falseUsdc = new FalseAnsweringUsdc();
+        MockGatewayWallet wallet = new MockGatewayWallet(address(falseUsdc), EXIT_DELAY);
+        AgentReceiverFactory creator =
+            new AgentReceiverFactory(address(record), address(falseUsdc), address(wallet), gatewayMinter, DOMAIN);
+        address body = _bodyOf(guardianPk);
+        _nameBy(guardianPk, body, treasury);
+        _accept(treasury, body);
+        _setKeyBy(guardianPk, body, agentKey);
+        vm.prank(guardian);
+        AgentReceiver receiver = AgentReceiver(payable(creator.create(body)));
+
+        // 1 USDC sent to the receiving contract, and 3 USDC at the Gateway whose exit has waited.
+        falseUsdc.mint(address(receiver), 1_000_000);
+        falseUsdc.mint(address(this), 3_000_000);
+        falseUsdc.approve(address(wallet), 3_000_000);
+        wallet.credit(address(receiver), 3_000_000);
+        vm.prank(agentKey);
+        receiver.startExit();
+        vm.roll(_blockNow() + EXIT_DELAY);
+
+        falseUsdc.refuse(address(receiver));
+        vm.prank(stranger);
+        vm.expectRevert(AgentReceiver.TransferFailed.selector);
+        receiver.sweep();
+        vm.prank(stranger);
+        vm.expectRevert(AgentReceiver.TransferFailed.selector);
+        receiver.sweepToken(address(falseUsdc));
+        vm.prank(stranger);
+        vm.expectRevert(AgentReceiver.TransferFailed.selector);
+        receiver.finishExit();
+
+        assertEq(falseUsdc.balanceOf(address(receiver)), 1_000_000, "the USDC sent here stays here");
+        assertEq(wallet.withdrawingBalance(address(falseUsdc), address(receiver)), 3_000_000, "the exit still waits");
+        assertEq(falseUsdc.balanceOf(address(wallet)), 3_000_000, "the Gateway still holds it");
+        assertEq(falseUsdc.balanceOf(treasury), 0, "nothing reached the treasury");
+        assertEq(falseUsdc.balanceOf(stranger), 0, "nor the caller");
+
+        // The same contract sweeps once the token answers true again: the money was never lost.
+        falseUsdc.refuse(address(0));
+        vm.prank(stranger);
+        assertEq(receiver.finishExit(), 4_000_000);
+        assertEq(falseUsdc.balanceOf(treasury), 4_000_000, "all of it reached the treasury");
     }
 
     function test_sweep_namedButNotAcceptedReverts_moneyStays() public {

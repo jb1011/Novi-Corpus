@@ -1016,7 +1016,9 @@ contract TreasuryInvariantTest is AgentReceiverTestBase {
     }
 
     /// Each legal body's thread counts exactly the guardian writes on it that passed, names the
-    /// block of the last, and each of them used up one approval.
+    /// block of the last, and each of them used up one approval. So the record's two counters of
+    /// a legal body, `recordNonce` and the thread's `count`, are always equal: both go up by one
+    /// in the same four writes and nowhere else. The last line of this invariant pins that.
     function invariant_threadCountsEveryGuardianWrite() public view {
         for (uint256 i; i < handler.bodyCount(); ++i) {
             address b = handler.bodies(i);

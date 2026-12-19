@@ -128,11 +128,14 @@ contract TreasuryRecordActTest is TreasuryTestBase {
     ///      agent with full gas, at every gas amount from `from` to `to` in steps of `step`. When
     ///      `cool` is set, the slots it reads are cold again before each call (see `_coolSlots`;
     ///      `key` is the agent key's contract, zero for an EOA key). Every result must be a
-    ///      revert with no data, `InsufficientGas` or `AgentKeyDidNotAnswer`; the full-gas yes;
-    ///      or exactly `(false, NOT_LINKED, body, agentId)`, which comes from the factory's own
-    ///      catch of a starved read of its own and is logged with its gas amount. Anything else,
-    ///      a `BAD_SIGNATURE` or a no with agent 0 among them, fails the test at its gas amount.
-    ///      Logs the counts under `label`.
+    ///      revert with no data, `InsufficientGas` or `AgentKeyDidNotAnswer`, or the full-gas
+    ///      yes. Anything else, a `BAD_SIGNATURE` or a no with agent 0 among them, fails the test
+    ///      at its gas amount. Logs the counts under `label`.
+    ///      An answer of exactly `(false, NOT_LINKED, body, agentId)` could come from the
+    ///      factory's `linkedLegalBody`, which catches a starved read of its own and answers
+    ///      zero, or from a false no of the record's own second read: the two look the same here.
+    ///      With this fixture neither comes, so each one is logged with its gas amount and the
+    ///      sweep then fails. A registry whose read costs more can make the factory's catch fire.
     function _sweep(
         string memory label,
         address body,
@@ -170,10 +173,10 @@ contract TreasuryRecordActTest is TreasuryTestBase {
                 ++s.yes;
                 if (s.firstYes == 0) s.firstYes = gas;
             } else if (got == notLinked) {
-                emit log_named_uint("not linked, from the factory's own catch, at gas", gas);
+                emit log_named_uint("not linked, at gas", gas);
                 ++s.notLinked;
             } else {
-                _failAt("an answer other than the full-gas yes or the factory's not linked", gas, answer);
+                _failAt("an answer other than the full-gas yes or not linked", gas, answer);
             }
         }
         emit log_string(label);
@@ -182,8 +185,9 @@ contract TreasuryRecordActTest is TreasuryTestBase {
         emit log_named_uint("  reverted InsufficientGas", s.insufficientGas);
         emit log_named_uint("  reverted AgentKeyDidNotAnswer", s.didNotAnswer);
         emit log_named_uint("  answered the same yes", s.yes);
-        emit log_named_uint("  answered not linked (the factory's own catch)", s.notLinked);
+        emit log_named_uint("  answered not linked", s.notLinked);
         emit log_named_uint("  lowest gas of a yes", s.firstYes);
+        assertEq(s.notLinked, 0, string.concat(label, ": no gas amount answers not linked with this fixture"));
     }
 
     /// @dev Fails the test with `what` at the gas amount `gas`, logging the `answer` it got.
@@ -605,12 +609,14 @@ contract TreasuryRecordActTest is TreasuryTestBase {
 
     /// For every gas amount from 5,000 to 400,000 in steps of 5,000, `checkAct` is asked about an
     /// act that passes with full gas, the storage slots it reads cold again before each call (see
-    /// `_coolSlots`). Every answer is a revert, the same yes, or exactly `(false, NOT_LINKED)`
-    /// naming the body and its agent: that no comes from the factory's own `linkedLegalBody`,
-    /// which catches a starved read of its own and answers zero, and each is logged with its gas
-    /// amount. A revert is `InsufficientGas` or a plain running out of gas. Any other answer
-    /// fails the test, at its gas amount. The agent's key is an EOA; the sweeps below cover keys
-    /// that are contracts.
+    /// `_coolSlots`). Every answer is a revert or the same yes. A revert is `InsufficientGas` or
+    /// a plain running out of gas. Any other answer fails the test, at its gas amount. An answer
+    /// of exactly `(false, NOT_LINKED)` naming the body and its agent could come from the
+    /// factory's own `linkedLegalBody`, which catches a starved read of its own and answers zero,
+    /// or from a false no of the record's own second read: the two look the same here. With this
+    /// fixture neither comes, so each one is logged with its gas amount and the test then fails.
+    /// A registry whose read costs more can make the factory's catch fire. The agent's key is an
+    /// EOA; the sweeps below cover keys that are contracts.
     function test_checkAct_tooLittleGasFailsAndNeverSaysNo() public {
         (address body, bytes12 id) = _linkedBodyWithGrantAndKey();
         bytes memory callData = _checkActCall(id, ACT, _signAct(agentKeyPk, id, ACT));
@@ -640,8 +646,8 @@ contract TreasuryRecordActTest is TreasuryTestBase {
             } else if (keccak256(answer) == keccak256(yes)) {
                 ++yeses;
             } else {
-                assertEq(answer, notLinked, string.concat("the only no is the factory's not linked", at));
-                emit log_named_uint("not linked, from the factory's own catch, at gas", gas);
+                assertEq(answer, notLinked, string.concat("the only other answer is not linked", at));
+                emit log_named_uint("not linked, at gas", gas);
                 ++notLinkedCount;
             }
         }
@@ -649,10 +655,11 @@ contract TreasuryRecordActTest is TreasuryTestBase {
         emit log_named_uint("reverted out of gas", outOfGas);
         emit log_named_uint("reverted InsufficientGas", refusedForGas);
         emit log_named_uint("answered the same yes", yeses);
-        emit log_named_uint("answered not linked (the factory's own catch)", notLinkedCount);
+        emit log_named_uint("answered not linked", notLinkedCount);
         assertEq(tried, 80, "80 gas amounts");
         assertGt(outOfGas + refusedForGas, 0, "the sweep reaches amounts too small to answer");
         assertGt(yeses, 0, "the sweep reaches amounts that answer yes");
+        assertEq(notLinkedCount, 0, "no gas amount answers not linked with this fixture");
     }
 
     /// A read that fails with the gas there is answers "not linked", and never reverts: the
@@ -720,9 +727,12 @@ contract TreasuryRecordActTest is TreasuryTestBase {
     // Agent keys, too little gas, and keys that do not answer
     // ------------------------------------------------------------------
 
-    /// An EOA key, at every gas amount from 1,000 to 80,000 in steps of 7 with cold slots, and
-    /// from 1,000 to 40,000 in steps of 3 warm. The legal body is a proxy whose `agentId()` is a
-    /// plain stored value: no gas amount turns a starved read of it into a no (see `_sweep`).
+    /// An EOA key, at every gas amount from 1,000 to 80,000 in steps of 7 with cold slots, from
+    /// 1,000 to 40,000 in steps of 3 warm, and from 3,000 to 15,000 in steps of 1 with cold
+    /// slots. The legal body is a proxy whose `agentId()` is a plain stored value: no gas amount
+    /// turns a starved read of it into a no (see `_sweep`). The steps of 1, with the body's
+    /// account warm and its storage cold, cover the amounts at which that first read runs out of
+    /// gas, so a false no in a window narrower than the steps of 7 would show here.
     function test_checkAct_tooLittleGas_fineSweepEoaKey() public {
         (address body, bytes12 id) = _linkedBodyWithGrantAndKey();
         bytes memory callData = _checkActCall(id, ACT, _signAct(agentKeyPk, id, ACT));
@@ -731,13 +741,16 @@ contract TreasuryRecordActTest is TreasuryTestBase {
             _sweep("EOA key, cold slots, 1,000 to 80,000 in steps of 7", body, callData, address(0), true, 1_000, 80_000, 7);
         Sweep memory warm =
             _sweep("EOA key, warm, 1,000 to 40,000 in steps of 3", body, callData, address(0), false, 1_000, 40_000, 3);
+        Sweep memory fine =
+            _sweep("EOA key, cold slots, 3,000 to 15,000 in steps of 1", body, callData, address(0), true, 3_000, 15_000, 1);
         assertGt(cold.yes, 0, "cold: the sweep reaches amounts that answer yes");
         assertGt(cold.outOfGas + cold.insufficientGas, 0, "cold: the sweep reaches amounts too small to answer");
         assertGt(warm.yes, 0, "warm: the sweep reaches amounts that answer yes");
         assertGt(warm.outOfGas + warm.insufficientGas, 0, "warm: the sweep reaches amounts too small to answer");
+        assertEq(fine.tried, 12_001, "steps of 1: 12,001 gas amounts");
     }
 
-    /// The agent's key is a contract whose check costs about 40,000 gas, swept warm from 1,000 to
+    /// The agent's key is a contract whose check costs about 70,000 gas, swept warm from 1,000 to
     /// 150,000 in steps of 13: a starved check gives no answer, never "bad signature".
     function test_checkAct_tooLittleGas_heavyContractKey() public {
         address key = address(new HeavyERC1271Wallet(vm.addr(walletSignerPk)));
@@ -876,7 +889,7 @@ contract TreasuryRecordActTest is TreasuryTestBase {
     }
 }
 
-/// @dev A wallet whose signature check spends about 40,000 gas before it answers, as a smart
+/// @dev A wallet whose signature check spends about 70,000 gas before it answers, as a smart
 ///      account with several owners can. It answers the ERC-1271 magic value for its signer's
 ///      signature, and 0xffffffff for any other.
 contract HeavyERC1271Wallet {

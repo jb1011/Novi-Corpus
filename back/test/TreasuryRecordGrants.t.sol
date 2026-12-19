@@ -1449,13 +1449,14 @@ contract TreasuryRecordGrantsTest is TreasuryTestBase {
 
     /// @dev Logs the gas of the three grant writes, each signed by the guardian and sent by a
     ///      stranger, measured from the test's own call. `vm.cool` before each call makes the
-    ///      record's and the factory's accounts and slots cold again. It does not reset what this
-    ///      one test transaction counts as a slot's original value: a slot already written earlier
-    ///      in the test (the nonce, the thread, the versions' length, the grant's first slot) is
-    ///      priced as a dirty write, 100 gas instead of 2,900. So the new grant is priced as a
-    ///      transaction of its own would price it, and the narrowing and the removal are each
-    ///      about 8,400 gas low. Running this test with `--isolate` gives whole transactions,
-    ///      base cost and calldata included. Logged only; no bound.
+    ///      record's and the factory's slots cold again and leaves their accounts warm. It does
+    ///      not reset what this one test transaction counts as a slot's original value: a slot
+    ///      already written earlier in the test (the nonce, the thread, the versions' length, the
+    ///      grant's first slot) is priced as a dirty write, 100 gas instead of 2,900. So the new
+    ///      grant's storage is priced as a transaction of its own would price it, and the
+    ///      narrowing and the removal are each about 8,400 gas low. Running this test with
+    ///      `--isolate` gives whole transactions, base cost and calldata included. Logged only;
+    ///      no bound.
     function test_gas_grantWrites() public {
         address body = _bodyOf(guardianPk);
         bytes32 text = _publish(GRANT_TEXT);
@@ -1495,7 +1496,7 @@ contract TreasuryRecordGrantsTest is TreasuryTestBase {
         record.removeGrant(body, 0, d, sig);
         uint256 removal = start - gasleft();
 
-        emit log_named_uint("gas of a new grant (cold slots and accounts)", newGrant);
+        emit log_named_uint("gas of a new grant (slots cold, accounts warm)", newGrant);
         emit log_named_uint(
             "gas of a narrowing starting now (cold, 3 earlier-written slots priced dirty: about 8,400 low)", narrowing
         );

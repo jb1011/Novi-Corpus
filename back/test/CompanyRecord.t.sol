@@ -305,7 +305,7 @@ contract CompanyRecordTest is TreasuryTestBase {
         assertEq(_line(companyA).details, unpublished);
     }
 
-    function test_setCompany_byContractGuardian() public {
+    function test_setCompany_byDirectCallOfContractGuardian() public {
         (address body, MockForwarder wallet) = _bodyOfContractGuardian();
         assertEq(_guardianInFactory(body), address(wallet));
 

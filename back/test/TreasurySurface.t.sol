@@ -4,6 +4,7 @@ pragma solidity ^0.8.24;
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
 import {CompanyRecord} from "../src/CompanyRecord.sol";
+import {TreasuryRecord} from "../src/TreasuryRecord.sol";
 import {MockRolesCaller} from "./mocks/MockRolesCaller.sol";
 import {AgentReceiverTestBase} from "./AgentReceiverFactory.t.sol";
 
@@ -225,6 +226,18 @@ contract TreasurySurfaceTest is AgentReceiverTestBase {
         expected[7] = "setGrant(address,uint256,bytes32,uint64,uint64,string,uint256,bytes)";
         expected[8] = "removeGrant(address,uint256,uint256,bytes)";
         _assertExactly(_stateChanging(_artifact("TreasuryRecord")), expected, "TreasuryRecord");
+    }
+
+    /// The rule layer of a Safe calls `check` by its selector, and the record asks the rule layer
+    /// for its Safe by the selector of `avatar()`, so both are pinned here by literals. The
+    /// first is the selector of `check(address,uint256,bytes,uint8,uint256,uint256,bytes12)`,
+    /// the custom condition Zodiac Roles v2.1.1 declares in its `ICustomCondition`, whose
+    /// `Enum.Operation` is a `uint8` in the ABI. The stand-in for the rule layer in these suites
+    /// declares the same shape as the record, so without a literal a wrong shape would pass
+    /// every test.
+    function test_treasuryRecord_ruleLayerSelectorsArePinned() public pure {
+        assertEq(TreasuryRecord.check.selector, bytes4(0xb0acb980), "check, as Zodiac Roles v2.1.1's ICustomCondition");
+        assertEq(bytes4(keccak256("avatar()")), bytes4(0x5aef7de6), "avatar(), as a Zodiac module names its Safe");
     }
 
     // ------------------------------------------------------------------

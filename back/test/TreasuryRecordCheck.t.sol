@@ -423,6 +423,15 @@ contract TreasuryRecordCheckTest is TreasuryTestBase {
         _assertRefusedAtEveryGasAmount(caller, id, TREASURY_NOT_NAMED);
     }
 
+    /// @dev An `avatar()` that burns all the gas it is given never makes the record revert,
+    ///      whatever gas the record is given: the read takes all but a 64th of the gas there is,
+    ///      and what is left pays for the no.
+    function test_check_burningAvatarAtEveryGasAmount() public {
+        (, bytes12 id,) = _paying();
+        address caller = address(new MockMisbehaving(MockMisbehaving.Mode.BurnsAllGas, _avatarWord()));
+        _assertRefusedAtEveryGasAmount(caller, id, TREASURY_NOT_NAMED);
+    }
+
     /// @dev The record pays for the megabyte the caller makes, and not for a copy of it. `bare` is
     ///      the gas of the caller's megabyte `avatar()` read by the test with no copy of the answer:
     ///      through a getter that returns an address, Solidity copies the first 32 bytes alone. A
@@ -489,6 +498,14 @@ contract TreasuryRecordCheckTest is TreasuryTestBase {
     function test_check_megabyteStatusAtEveryGasAmount() public {
         (address body, bytes12 id, MockRolesCaller rules) = _paying();
         _plantStatus(body, MockMisbehaving.Mode.ReturnsAMegabyte, uint256(ILegalBody.Status.Active));
+        _assertRefusedAtEveryGasAmount(address(rules), id, BODY_NOT_ACTIVE);
+    }
+
+    /// @dev A `status()` that burns all the gas it is given never makes the record revert,
+    ///      whatever gas the record is given.
+    function test_check_burningStatusAtEveryGasAmount() public {
+        (address body, bytes12 id, MockRolesCaller rules) = _paying();
+        _plantStatus(body, MockMisbehaving.Mode.BurnsAllGas, uint256(ILegalBody.Status.Active));
         _assertRefusedAtEveryGasAmount(address(rules), id, BODY_NOT_ACTIVE);
     }
 
@@ -561,6 +578,51 @@ contract TreasuryRecordCheckTest is TreasuryTestBase {
         _assertRefuses(rules, id, NOT_STARTED);
         vm.warp(start);
         _assertPasses(rules, id);
+        vm.warp(end);
+        _assertPasses(rules, id);
+        vm.warp(end + 1);
+        _assertRefuses(rules, id, ENDED);
+    }
+
+    /// @dev The text of grant `id` that has started now, and whether another one waits.
+    function _textNow(bytes12 id) internal view returns (bytes32 text, bool waiting) {
+        (,,, text,,, waiting,,,) = record.grantOf(id);
+    }
+
+    /// @dev A text that waits to replace the one in force takes its place at its exact start
+    ///      second, with no transaction in between: one second before, the text in force still
+    ///      answers; from that second the waiting text does, and its own end applies, though the
+    ///      text it replaced ran longer.
+    function test_check_replacementTextAtItsStartSecond() public {
+        (address body, bytes12 id, MockRolesCaller rules) = _paying();
+        bytes32 first = _publish(GRANT_TEXT);
+        bytes32 replacement = _publish(
+            "The agent may pay its suppliers up to 100 USDC a month from the treasury, for the work of this company."
+        );
+        uint256 t0 = _now();
+        uint256 start = t0 + 7 days;
+        uint256 end = start + 1 days;
+        assertLt(end, t0 + GRANT_TERM, "the text in force runs past the replacement's end");
+        _setGrantBy(guardianPk, body, 0, replacement, _at(start), _at(end));
+
+        // Only the clock moves.
+        _assertPasses(rules, id);
+        (bytes32 text, bool waiting) = _textNow(id);
+        assertEq(text, first, "now: the first text");
+        assertTrue(waiting, "now: the replacement waits");
+
+        vm.warp(start - 1);
+        _assertPasses(rules, id);
+        (text, waiting) = _textNow(id);
+        assertEq(text, first, "one second before: the first text");
+        assertTrue(waiting, "one second before: the replacement still waits");
+
+        vm.warp(start);
+        _assertPasses(rules, id);
+        (text, waiting) = _textNow(id);
+        assertEq(text, replacement, "at its start second: the replacement");
+        assertFalse(waiting, "at its start second: nothing waits");
+
         vm.warp(end);
         _assertPasses(rules, id);
         vm.warp(end + 1);
@@ -649,7 +711,7 @@ contract TreasuryRecordCheckTest is TreasuryTestBase {
         (bool ok, bytes32 reason) = abi.decode(answer, (bool, bytes32));
         assertTrue(ok, "check: yes");
         assertEq(reason, bytes32(0));
-        emit log_named_uint("gas of a passing check (cold accounts and slots)", used);
+        emit log_named_uint("gas of a passing check (slots cold, accounts warm; all cold under --isolate)", used);
         assertLt(used, 60_000, "a passing check costs under 60,000 gas");
     }
 }
