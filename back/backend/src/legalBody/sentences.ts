@@ -56,6 +56,21 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
     "This adoption message was issued too long ago, or ahead of the server's clock: ask for a new adoption message and sign that.",
   adoption_not_valid:
     "The adoption is not valid: the signature must be your own wallet's signature of the adoption message served for this order, as it was served.",
+  // Both adoption doors, for a version of the legal body's code the factory lists as withdrawn, or
+  // that is not the first and was published less than seven days before the head.
+  start_version_not_offered:
+    "The version of the legal body's code this deployment offers is not one the factory accepts for a new legal body just now: try again later.",
+  // The adoption message door, for an order adopted for another agent, and both link doors and
+  // both link tools, for a link for another agent than the one the Guardian adopted for.
+  agent_differs_from_adoption:
+    "The Guardian adopted this order's agreement for another agent: link that agent, or start a new order.",
+  // Both link doors and both link tools: the wallet the registry names for the agent is not the
+  // key the Guardian adopted with.
+  agent_key_changed: "The agent's wallet changed since the Guardian adopted. Start a new order.",
+  // Both link doors and both link tools: the factory would find the adoption too old by the
+  // link's deadline.
+  adoption_expired:
+    "The Guardian's adoption of this order is older than the factory accepts by this link's deadline: start a new order.",
   // The two doors that take the Guardian's signed narrowing or revocation of a grant, for a
   // message issued outside the adoption's window.
   grant_change_expired:

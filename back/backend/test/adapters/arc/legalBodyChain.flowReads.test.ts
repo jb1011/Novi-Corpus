@@ -296,6 +296,12 @@ describe("LegalBodyChainPort", () => {
       findCreation: vi.fn<LegalBodyChainPort["findCreation"]>(async () => undefined),
       linkedLegalBody: vi.fn<LegalBodyChainPort["linkedLegalBody"]>(async () => undefined),
       bodyStatus: vi.fn<LegalBodyChainPort["bodyStatus"]>(async () => "active"),
+      startVersion: vi.fn<LegalBodyChainPort["startVersion"]>(async () => ({
+        version: 1n,
+        implementation: BODY,
+        publishedAt: 0n,
+        withdrawn: false,
+      })),
     };
   }
 
@@ -318,10 +324,13 @@ describe("LegalBodyChainPort", () => {
   test("an object without the flow's reads is not the port", () => {
     const { bodyStatus: _bodyStatus, ...withoutStatus } = plainPort();
     const { executorPendingNonce: _pending, ...withoutPending } = plainPort();
+    const { startVersion: _start, ...withoutStart } = plainPort();
     // @ts-expect-error bodyStatus is part of the port
     const missingStatus: LegalBodyChainPort = withoutStatus;
     // @ts-expect-error executorPendingNonce is part of the port
     const missingPending: LegalBodyChainPort = withoutPending;
-    expect([missingStatus, missingPending]).toHaveLength(2);
+    // @ts-expect-error startVersion is part of the port
+    const missingStart: LegalBodyChainPort = withoutStart;
+    expect([missingStatus, missingPending, missingStart]).toHaveLength(3);
   });
 });

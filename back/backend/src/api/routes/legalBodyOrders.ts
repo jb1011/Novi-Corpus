@@ -81,19 +81,26 @@ import { assertRealHuman } from "./worldId";
  *    serves, where the deployment shows it before the adoption, else null (on production a draft
  *    notice is 503 `legal_text_not_approved`);
  *  - `POST /legal-body-orders/:id/abandon` closes a draft;
- *  - `POST /legal-body-orders/:id/adoption-message` with `{ guardianNoticeVersion? }`, or no body,
- *    serves `{ typedData, issuedAt }`: the EIP-712 message by which the guardian adopts the
- *    draft's frozen agreement, issued on the server's clock. It writes nothing but the notice to
- *    the Guardian's recorded email address, which it queues where the order's grant needs one
- *    (`legalBody/grantSafetyDoors.ts`);
- *  - `POST /legal-body-orders/:id/adoption` with `{ issuedAt, signature, guardianNoticeVersion? }`
- *    stores the guardian's signed adoption, once: 200 with `{ adoptedAt }`. An order already
- *    adopted answers the stored time before any signature is checked, whatever is posted, as does
+ *  - `POST /legal-body-orders/:id/adoption-message` with `{ agentId, guardianNoticeVersion? }`
+ *    serves `{ typedData, issuedAt }`: the EIP-712 message, in the legal-body factory's own form
+ *    (`LegalBodyAdoption`), by which the guardian adopts the draft's frozen agreement for that
+ *    agent and the wallet the registry names for it, on the version of the legal body's code the
+ *    deployment offers, dated by the chain's head (`legalBody/adoption.ts`). It answers 400
+ *    `invalid_agent_id`, 404 `identity_not_found`, 409 `agent_wallet_required`, 409
+ *    `start_version_not_offered`, and, for an order adopted for another agent, 409
+ *    `agent_differs_from_adoption`; a chain that cannot answer is the 503 `chain_unavailable`. It
+ *    writes nothing but the notice to the Guardian's recorded email address, which it queues where
+ *    the order's grant needs one (`legalBody/grantSafetyDoors.ts`);
+ *  - `POST /legal-body-orders/:id/adoption` with `{ agentId, issuedAt, signature,
+ *    guardianNoticeVersion? }` builds that message again from the order, the agent, the time and
+ *    the chain, and stores the guardian's signature of it, once: 200 with `{ adoptedAt }`. An order
+ *    already adopted answers the stored time before anything is read, whatever is posted, as does
  *    one since reserved, deployed or linked. Both link doors refuse 409 `agreement_not_adopted`
- *    until it is stored. Where the deployment shows the Guardian's notice, both adoption doors
- *    first take back the version the agreement's answer carried (409 `guardian_notice_required`,
- *    409 `guardian_notice_outdated`; on production a draft notice is 503
- *    `legal_text_not_approved`), and the adoption's row keeps it. Then, where the grant needs the
+ *    until it is stored, and then hold the link to it: 409 `agent_differs_from_adoption`,
+ *    `agent_key_changed` or `adoption_expired`. Where the deployment shows the Guardian's notice,
+ *    both adoption doors first take back the version the agreement's answer carried (409
+ *    `guardian_notice_required`, 409 `guardian_notice_outdated`; on production a draft notice is
+ *    503 `legal_text_not_approved`), and the adoption's row keeps it. Then, where the grant needs the
  *    steps, both answer the account's hold of the door checks (409 `request_under_review`, 403
  *    `request_not_served`); where the notice to the recorded address is required, they answer 409
  *    `guardian_email_missing` until an address is recorded, 409 `grant_notice_pending` with
@@ -387,14 +394,19 @@ export function mountLegalBodyOrderRoutes(
   );
 
   // Both adoption doors check the real human first themselves. Each reads anything but the fields
-  // it defines as missing: `verifyAdoption` refuses a missing field as not valid, and where the
-  // deployment shows the Guardian's notice, a missing version is `guardian_notice_required`. The
-  // message door's body may be absent (a screen that shows no notice posts none).
+  // it defines as missing: a missing agentId is `invalid_agent_id`, a missing time or signature
+  // `adoption_not_valid`, and where the deployment shows the Guardian's notice, a missing version
+  // `guardian_notice_required`. The message door reads an absent body as one with no field, so it
+  // answers the rule that comes first (the draft rule, the notice, then the agent).
   app.post("/legal-body-orders/:id/adoption-message", limit, (c) =>
     adoptionDoor(c, "adoption_message", async () => {
-      const body = (await readOptionalJson(c)) as { guardianNoticeVersion?: unknown } | null;
+      const body = (await readOptionalJson(c)) as {
+        agentId?: unknown;
+        guardianNoticeVersion?: unknown;
+      } | null;
       return c.json(
-        adoptionMessage(deps, c.get("tenantId"), c.req.param("id"), {
+        await adoptionMessage(deps, c.get("tenantId"), c.req.param("id"), {
+          agentId: body?.agentId,
           guardianNoticeVersion: body?.guardianNoticeVersion,
         }),
       );
@@ -404,12 +416,14 @@ export function mountLegalBodyOrderRoutes(
   app.post("/legal-body-orders/:id/adoption", limit, (c) =>
     adoptionDoor(c, "adoption", async () => {
       const body = (await readJson(c)) as {
+        agentId?: unknown;
         issuedAt?: unknown;
         signature?: unknown;
         guardianNoticeVersion?: unknown;
       } | null;
       return c.json(
         await adoptAgreement(deps, c.get("tenantId"), c.req.param("id"), {
+          agentId: body?.agentId,
           issuedAt: body?.issuedAt,
           signature: body?.signature,
           guardianNoticeVersion: body?.guardianNoticeVersion,

@@ -142,7 +142,7 @@ function rowOf(id: string): LegalBodyRecord {
 }
 
 /** A draft of the tenant, placed through the order door for a company of its own, its agreement
- *  adopted by its guardian, as every link requires. */
+ *  adopted by its guardian for an identity no other test order holds, as every link requires. */
 function draft(): LegalBodyRecord {
   const companyId = customerCompany(s, tenant, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
@@ -150,8 +150,15 @@ function draft(): LegalBodyRecord {
   const view = createOrder(deps({ maxOpenPerTenant: 50, maxOrdersPerTenantPerDay: 50 }), tenant, {
     companyId,
   });
-  adoptFor(s, rowOf(view.id));
+  adoptFor(s, rowOf(view.id), Date.now(), { agentId: BigInt(++agents) });
   return rowOf(view.id);
+}
+
+/** The agent the order's agreement was adopted for, which its link must name. */
+function adoptedAgent(row: LegalBodyRecord): bigint {
+  const agentId = s.adoptions.find(row.legalBodyId)?.factory?.agentId;
+  if (agentId === undefined) throw new Error(`order ${row.legalBodyId}: not adopted for an agent`);
+  return BigInt(agentId);
 }
 
 /**
@@ -162,7 +169,7 @@ function draft(): LegalBodyRecord {
 async function reservedOrder(p: { deadline?: number } = {}): Promise<LegalBodyRecord> {
   const row = draft();
   const link = linkFor(row, {
-    agentId: BigInt(++agents),
+    agentId: adoptedAgent(row),
     deadline: BigInt(p.deadline ?? DEADLINE),
   });
   const { signature } = await signedLink(link);
@@ -1057,7 +1064,7 @@ describe("a create that reverts on the door's second read", () => {
   /** The order's link, signed by the identity's owner, submitted through the door, which holds
    *  the order's lock while the resolver runs. */
   async function submitThroughDoor(row: LegalBodyRecord) {
-    const signedMessage = await signedLink(linkFor(row, { agentId: BigInt(++agents) }));
+    const signedMessage = await signedLink(linkFor(row, { agentId: adoptedAgent(row) }));
     return submitLinkAndCreate(deps(), row.tenantId, row.legalBodyId, signedMessage);
   }
 

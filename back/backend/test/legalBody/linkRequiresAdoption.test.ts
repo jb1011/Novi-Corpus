@@ -2,8 +2,12 @@
  * The link requires the adoption: until the guardian has signed the adoption of the operating
  * agreement frozen for its order, both link functions refuse 409 `agreement_not_adopted`, on a
  * sandbox and on a production deployment, through the REST doors and through the agent's tools,
- * and change nothing. Once the adoption is recorded, the link goes on as before. The refusal comes
- * after every other check of rule 1, `agreement_outdated` included.
+ * and change nothing. The refusal comes after every other check of rule 1, `agreement_outdated`
+ * included. Once the adoption is recorded, the link is held to it (`assertHeldToAdoption`): an
+ * adoption in an earlier form is none (`agreement_not_adopted`), and the link must be for the
+ * agent it was adopted for (`agent_differs_from_adoption`), whose wallet in the registry is still
+ * the key it was adopted with (`agent_key_changed`), by a deadline the adoption's age allows
+ * (`adoption_expired`).
  *
  * The agreement's wording is held approved in this file, so that a production deployment serves
  * it and its link door reaches the adoption check: the doors are given a copy of the October pair
@@ -14,7 +18,7 @@
  * accounts.
  */
 import type Database from "better-sqlite3";
-import type { Address } from "viem";
+import { type Address, getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { TokenBucket } from "../../src/api/routes/agentBook";
@@ -26,6 +30,7 @@ import { type AfterReserve, linkMessage, submitLink } from "../../src/legalBody/
 import { type LegalBodyOrderDeps, createOrder } from "../../src/legalBody/orders";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import { LEGAL_BODY_OPERATING_AGREEMENT } from "../../src/legalBody/texts/operatingAgreement";
+import { CHARTER_LEGAL_TEXTS } from "../../src/legalBody/texts/sets";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
@@ -38,11 +43,14 @@ import {
   FACTORY,
   recordHuman,
 } from "../helpers/customerCompanyFixtures";
+import { A } from "../helpers/grantFixtures";
 import {
+  AGENT_WALLET,
   type FakeLinkChainMembers,
   H,
   JWT_SECRET,
   type Json,
+  LINK_HEAD,
   type LegalBodyStores,
   PLACEHOLDER_ADOPTION_SIGNATURE,
   REGISTRY,
@@ -52,6 +60,7 @@ import {
   call,
   customerCompany,
   fakeLinkChainMembers,
+  headFollowing,
   legalBodyOrderDeps,
   legalTextsWithStatus,
   linkFor,
@@ -286,6 +295,107 @@ describe("agreement_not_adopted comes after every other check of rule 1", () => 
   });
 });
 
+describe("the link is held to the adoption: its form, its agent, the agent's key, and its age", () => {
+  /** The factory's longest age of an adoption at the create, in seconds. */
+  const MAX_AGE = 604_800n;
+  /** A wallet of the agent's own other than the one adopted for: a placeholder. */
+  const OTHER_WALLET = getAddress("0x00000000000000000000000000000000000000b2");
+
+  test.each(["sandbox", "production"] as const)(
+    "on a %s deployment, an adoption in an earlier form, which this factory does not take, opens nothing: both functions answer 409 agreement_not_adopted and change nothing",
+    async (environment) => {
+      const row = draft();
+      // The six-field form, as the doors stored it before they served the factory's: no agent.
+      s.adoptions.insert({
+        legalBodyId: row.legalBodyId,
+        manifestHash: row.oaManifestHash as `0x${string}`,
+        textId: LEGAL_BODY_OPERATING_AGREEMENT.id,
+        textVersion: LEGAL_BODY_OPERATING_AGREEMENT.version,
+        guardian: tenant,
+        issuedAt: Number(LINK_HEAD.timestamp),
+        signature: PLACEHOLDER_ADOPTION_SIGNATURE,
+        digest: H("d"),
+        adoptedAt: Math.floor(Date.now() / 1000),
+        statement: null,
+        factory: null,
+      });
+      const before = snapshot();
+      for (const fn of bothFunctions(deps({ environment }), row))
+        await refusedWith(fn.run, CODE, 409, fn.name);
+      expect(snapshot()).toEqual(before);
+      expect(rowOf(row.legalBodyId).bindingState).toBe("draft");
+    },
+  );
+
+  test("a link for another agent than the one adopted for is a 409 agent_differs_from_adoption at both functions, and changes nothing", async () => {
+    const row = draft();
+    adoptFor(s, row, Date.now(), { agentId: 43n });
+    const before = snapshot();
+    for (const fn of bothFunctions(deps(), row))
+      await refusedWith(fn.run, "agent_differs_from_adoption", 409, fn.name);
+    expect(snapshot()).toEqual(before);
+    // The agent adopted for is linked.
+    const served = await linkMessage(deps(), tenant, row.legalBodyId, { agentId: "43" });
+    expect(served.typedData.message.agentId).toBe("43");
+  });
+
+  test("a wallet the registry names for the agent other than the key adopted with is a 409 agent_key_changed at both functions, with its sentence, and changes nothing; the same wallet in other letters is the key", async () => {
+    expect(LEGAL_BODY_SENTENCES.agent_key_changed).toBe(
+      "The agent's wallet changed since the Guardian adopted. Start a new order.",
+    );
+    const row = draft();
+    adoptFor(s, row);
+    chain.agentWallet.mockResolvedValue(OTHER_WALLET);
+    const before = snapshot();
+    for (const fn of bothFunctions(deps(), row))
+      await refusedWith(fn.run, "agent_key_changed", 409, fn.name);
+    expect(snapshot()).toEqual(before);
+    expect(rowOf(row.legalBodyId).bindingState).toBe("draft");
+
+    chain.agentWallet.mockResolvedValue(AGENT_WALLET.toLowerCase() as Address);
+    const served = await linkMessage(deps(), tenant, row.legalBodyId, { agentId: "42" });
+    expect(served.typedData.message.agentId).toBe("42");
+  });
+
+  test("an adoption too old for the factory by the link's deadline is a 409 adoption_expired at both functions; to the second, it is taken; a chain whose time moved on finds it too old", async () => {
+    // The link's deadline is the head's time and an hour, at both functions.
+    const deadline = LINK_HEAD.timestamp + 3_600n;
+    const old = draft();
+    adoptFor(s, old, Date.now(), { issuedAt: deadline - MAX_AGE - 1n });
+    const before = snapshot();
+    for (const fn of bothFunctions(deps(), old))
+      await refusedWith(fn.run, "adoption_expired", 409, fn.name);
+    expect(snapshot()).toEqual(before);
+
+    const justInTime = draft();
+    adoptFor(s, justInTime, Date.now(), { issuedAt: deadline - MAX_AGE });
+    const served = await linkMessage(deps(), tenant, justInTime.legalBodyId, { agentId: "42" });
+    expect(BigInt(served.deadline)).toBe(deadline);
+    const submitted = await submitLink(
+      deps(),
+      tenant,
+      justInTime.legalBodyId,
+      await signedLink(linkFor(justInTime, { deadline })),
+      reservedAnswer,
+    );
+    expect(submitted.status).toBe("reserved");
+
+    // An adoption issued at the head's time, read again once the chain's clock passed its age.
+    const later = draft();
+    adoptFor(s, later, Date.now(), { issuedAt: LINK_HEAD.timestamp });
+    chain.head.mockResolvedValue({
+      number: LINK_HEAD.number + 1n,
+      timestamp: LINK_HEAD.timestamp + MAX_AGE - 3_600n + 1n,
+    });
+    await refusedWith(
+      () => linkMessage(deps(), tenant, later.legalBodyId, { agentId: "42" }),
+      "adoption_expired",
+      409,
+      "linkMessage",
+    );
+  });
+});
+
 // ── The REST doors and the agent's tools ────────────────────────────────────────────────────
 
 function appOver(
@@ -409,17 +519,38 @@ describe("the guardian's whole path fits the doors' throttles", () => {
     // As the composition root builds them: 5 tokens per tenant, one back every 10 seconds; 20 for
     // all the doors, one back every second.
     const tenantBucket = bucketsByKey(5, 1 / 10);
-    const app = appOver(db, s, { tenantBucket, doorBudget: new TokenBucket(20, 1) });
-    const row = draft();
+    // A test deployment on the Charter pair, whose text has words of adoption, over a chain whose
+    // head is a second ahead of the doors' clock: the adoption is dated by the head.
+    const clock = Date.now();
+    chain.head.mockImplementation(headFollowing(() => clock, 1));
+    const app = appOver(db, s, {
+      tenantBucket,
+      doorBudget: new TokenBucket(20, 1),
+      texts: CHARTER_LEGAL_TEXTS,
+      now: () => clock,
+    });
+    const companyId = customerCompany(s, tenant, {
+      filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
+      wordingVersion: "2026-11-draft-3",
+    });
+    const row = rowOf(
+      createOrder(deps({ texts: CHARTER_LEGAL_TEXTS }), tenant, {
+        companyId,
+        grant: structuredClone(A),
+      }).id,
+    );
     const id = row.legalBodyId;
     const token = await sessionOf(guardian);
 
     const served = await answerOf(
-      await call(app, "POST", `/legal-body-orders/${id}/adoption-message`, token, {}),
+      await call(app, "POST", `/legal-body-orders/${id}/adoption-message`, token, {
+        agentId: "42",
+      }),
     );
     expect(served.status).toBe(200);
     const adopted = await answerOf(
       await call(app, "POST", `/legal-body-orders/${id}/adoption`, token, {
+        agentId: "42",
         issuedAt: served.body.issuedAt,
         signature: await guardian.signTypedData(served.body.typedData),
       }),
@@ -435,7 +566,7 @@ describe("the guardian's whole path fits the doors' throttles", () => {
         "POST",
         `/legal-body-orders/${id}/link`,
         token,
-        await signedLink(linkFor(row)),
+        await signedLink(linkFor(row, { deadline: BigInt(message.body.deadline) })),
       ),
     );
     expect(link.status).toBe(202);

@@ -42,7 +42,8 @@ export interface AgreementAdoption {
   textVersion: string;
   /** Checksummed: always the order's tenant. */
   guardian: Address;
-  /** Unix seconds: when the message was issued, by the server's clock. */
+  /** Unix seconds: when the message was issued. The earlier forms were dated by the server's clock;
+   *  the factory's form is dated by the chain's head when its message was served. */
   issuedAt: number;
   /** 65 bytes, lower-case hex. */
   signature: Hex;

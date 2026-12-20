@@ -9,6 +9,7 @@ import { ContractRevertError } from "../adapters/arc/relay";
 import { assertRealHuman } from "../api/routes/worldId";
 import { opsLog } from "../observability/opsLog";
 import { withKeyedLock } from "../payments/keyedMutex";
+import type { AgreementAdoption } from "../persistence/legalBodyAdoptionRepository";
 import {
   type LegalBodyRecord,
   type ReserveOutcome,
@@ -19,6 +20,7 @@ import { ownAgentWallet } from "./agentWalletRule";
 import { readVerifiedAgreement } from "./agreement";
 import { type LinkCheck, type LinkRefusalCode, checkLink } from "./checkLink";
 import { CreateCapError, submitCreateFor } from "./create";
+import { FACTORY_MAX_ADOPTION_AGE_SECONDS } from "./factoryAdoption";
 import type { Grant } from "./grant";
 import {
   DEFAULT_LINK_TTL_SECONDS,
@@ -54,6 +56,9 @@ import { type LegalText, LegalTextNotApprovedError, assertTextsServable } from "
  *  - `linkMessage` serves the EIP-712 typed data of the order's link, its deadline counted from
  *    the chain's time, with the owner the registry names now. It writes nothing but the door
  *    checks' verdicts on the identity's owner and the agent's wallet.
+ *  - both hold the link to the guardian's adoption (`assertHeldToAdoption`): an adoption in the
+ *    factory's form, for the link's agent, whose wallet in the registry is still the key adopted
+ *    with, young enough for the factory at the link's deadline.
  *  - `submitLink` checks a signed link by simulation, checks the same two wallets again, lets the
  *    other orders for the same identity give way to the current owner's fresh signature, and
  *    reserves the identity for this order, all in one transaction; then it hands the reserved row
@@ -176,14 +181,15 @@ export function assertOpenDraft(
  * Rule 1, shared by both functions, on the tenant's order: the draft rule every door shares
  * (`assertOpenDraft`), and then the guardian's adoption of that agreement (`adoption.ts`), on
  * every deployment alike: an adoption stored for the order, over the order's own frozen manifest
- * hash. A row over any other hash adopts nothing this order links. Answers the frozen hash and the
- * grant read back, whose end each function checks against its link's deadline.
+ * hash. A row over any other hash adopts nothing this order links. Answers the frozen hash, the
+ * grant read back, whose end each function checks against its link's deadline, and the adoption,
+ * which each function holds its link to once it read the agent's wallet (`assertHeldToAdoption`).
  */
 function assertLinkableDraft(
   deps: LegalBodyOrderDeps,
   row: LegalBodyRecord,
   nowMs: number,
-): { hash: Hex; grant: Grant | null } {
+): { hash: Hex; grant: Grant | null; adoption: AgreementAdoption } {
   const { hash, grant } = assertOpenDraft(deps, row, nowMs);
   // The link binds the agreement too, but it is the identity owner's signature, who need not be
   // the member: the agreement is adopted by the guardian's own. Both hashes are stored lower-case;
@@ -191,7 +197,43 @@ function assertLinkableDraft(
   const adoption = deps.adoptions.find(row.legalBodyId);
   if (adoption === undefined || adoption.manifestHash.toLowerCase() !== hash.toLowerCase())
     throw refusal("agreement_not_adopted", 409);
-  return { hash, grant };
+  return { hash, grant, adoption };
+}
+
+/**
+ * The link is held to the guardian's adoption, which the factory checks beside it at the create:
+ * the link for `agentId` (canonical decimal), whose wallet the registry names as `agentWallet`, with
+ * `deadline` (unix seconds). In this order, each a 409:
+ *  - `agreement_not_adopted`: `adoption` is not the order's own (another order, another agreement),
+ *    or is in an earlier form (`factory` null), which this factory does not take;
+ *  - `agent_differs_from_adoption`: the adoption is for another agent;
+ *  - `agent_key_changed`: the agent's wallet is not the key the guardian adopted with (addresses
+ *    compared as addresses);
+ *  - `adoption_expired`: the adoption would be older at the link's deadline than the factory takes
+ *    (`FACTORY_MAX_ADOPTION_AGE_SECONDS`). A draft lives 24 hours and a link under 24 more, so
+ *    this never fires for an adoption the doors stored; it is a guard.
+ * The version the body starts on is not compared here: the create's simulation refuses a version
+ * the factory withdrew.
+ */
+export function assertHeldToAdoption(
+  row: LegalBodyRecord,
+  adoption: AgreementAdoption,
+  agentId: string,
+  agentWallet: Address,
+  deadline: bigint,
+): void {
+  if (
+    adoption.legalBodyId !== row.legalBodyId ||
+    row.oaManifestHash === null ||
+    adoption.manifestHash.toLowerCase() !== row.oaManifestHash.toLowerCase() ||
+    adoption.factory === null
+  )
+    throw refusal("agreement_not_adopted", 409);
+  if (adoption.factory.agentId !== agentId) throw refusal("agent_differs_from_adoption", 409);
+  if (!isAddressEqual(adoption.factory.agentKey, agentWallet))
+    throw refusal("agent_key_changed", 409);
+  if (BigInt(adoption.issuedAt) + FACTORY_MAX_ADOPTION_AGE_SECONDS < deadline)
+    throw refusal("adoption_expired", 409);
 }
 
 /** Whether this deployment serves `text`, the agreement of the pair it serves. */
@@ -214,7 +256,10 @@ function servable(environment: LegalBodyOrderDeps["environment"], text: LegalTex
  *     seconds from `MIN_SERVED_LINK_TTL_SECONDS` to `MAX_SERVED_LINK_TTL_SECONDS`;
  *  3. the head, then the identity's owner at that head: none is a 422 `identity_not_found`; then
  *     the wallet the identity names at that head: none, or the guardian's own, is a 409
- *     `agent_wallet_required` (`ownAgentWallet`), as `checkLink` refuses it at the submit;
+ *     `agent_wallet_required` (`ownAgentWallet`), as `checkLink` refuses it at the submit; then
+ *     the link held to the adoption, with the deadline step 4 serves (`assertHeldToAdoption`: 409
+ *     `agreement_not_adopted`, `agent_differs_from_adoption`, `agent_key_changed` or
+ *     `adoption_expired`);
  *  3a. the door checks (`screenAtDoor`), on the identity's owner and the agent's wallet, both on
  *     the guardian's account: a possible match is a 409 `request_under_review`, a confirmed one a
  *     403 `request_not_served`, a wallet with no verdict young enough a 503
@@ -238,7 +283,7 @@ export async function linkMessage(
 
   // 1.
   const row = requireOwnedOrder(deps, tenantId, id);
-  const { hash: agreementHash, grant } = assertLinkableDraft(deps, row, nowMs);
+  const { hash: agreementHash, grant, adoption } = assertLinkableDraft(deps, row, nowMs);
 
   // 2.
   const agentId = canonicalAgentId(input?.agentId);
@@ -257,6 +302,8 @@ export async function linkMessage(
     deps.chain.agentWallet(agentId, head.number),
   );
   if (!ownAgentWallet(agentWallet, tenantId)) throw refusal("agent_wallet_required", 409);
+  const deadline = linkDeadline(head.timestamp, ttl);
+  assertHeldToAdoption(row, adoption, agentId.toString(), agentWallet, deadline);
 
   // 3a. One gate, both wallets.
   await screenAtDoor(deps.screening, deps.environment, tenantId, [
@@ -270,7 +317,7 @@ export async function linkMessage(
     guardian: getAddress(tenantId),
     amendmentDelay: BigInt(row.amendmentDelay),
     operatingAgreementHash: agreementHash,
-    deadline: linkDeadline(head.timestamp, ttl),
+    deadline,
   };
   assertLinkWithinGrant(grant, link.deadline);
   return {
@@ -284,8 +331,10 @@ export async function linkMessage(
   };
 }
 
-/** The agentId as a bigint, or undefined when it is not a uint256 in canonical decimal. */
-function canonicalAgentId(value: unknown): bigint | undefined {
+/** The agentId as a bigint, or undefined when it is not a uint256 in canonical decimal. The one
+ *  reading of an agentId for the link doors and the adoption doors (`adoption.ts`), so an agent
+ *  one door takes the other takes too. */
+export function canonicalAgentId(value: unknown): bigint | undefined {
   if (typeof value !== "string" || !CANONICAL_DECIMAL.test(value)) return undefined;
   const parsed = BigInt(value);
   return parsed <= maxUint256 ? parsed : undefined;
@@ -324,7 +373,8 @@ class ReserveRefused extends Error {
  *  5. the create caps, per tenant (429) and for the deployment (503), counted over 24 hours,
  *     reverted and re-sent creates included;
  *  6. `checkLink`: a refusal is answered with its code, the order and a detail of hex and
- *     decimals, and the draft is kept;
+ *     decimals, and the draft is kept; then the accepted link held to the adoption, on the agent's
+ *     wallet the check read (`assertHeldToAdoption`: a 409, and the draft is kept);
  *  6a. the door checks (`screenAtDoor`), on the identity's owner and the agent's wallet the
  *     accepted link names, as `linkMessage` makes them: a held account, or a wallet with no
  *     verdict young enough, is refused (409, 403 or 503) and the draft is kept. The wallets are
@@ -359,7 +409,7 @@ export async function submitLink(
     const state = row.bindingState;
     if (state === "reserved" || state === "deployed" || state === "linked")
       return { status: state, order: toOrderView(row, orderViewFacts(deps, row)) };
-    const { hash: agreementHash, grant } = assertLinkableDraft(deps, row, nowMs);
+    const { hash: agreementHash, grant, adoption } = assertLinkableDraft(deps, row, nowMs);
 
     // 3.
     let link: LegalBodyLink;
@@ -408,6 +458,7 @@ export async function submitLink(
         order: toOrderView(row, orderViewFacts(deps, row)),
         detail: detailOf(check),
       };
+    assertHeldToAdoption(row, adoption, link.agentId.toString(), check.agentWallet, link.deadline);
 
     // 6a. One gate, both wallets; a refusal is thrown, as before the reserve: the draft is kept.
     await screenAtDoor(deps.screening, deps.environment, tenantId, [

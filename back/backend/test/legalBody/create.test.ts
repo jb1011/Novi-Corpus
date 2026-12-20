@@ -156,16 +156,24 @@ function rowOf(id: string): LegalBodyRecord {
 }
 
 /** A draft of `who`, placed through the order door for a company of its own, its agreement
- *  adopted by its guardian, as every link requires. */
-function draft(who: Address = tenant): LegalBodyRecord {
+ *  adopted by its guardian for `agentId` (an identity no other test order holds unless one is
+ *  given), as every link requires. */
+function draft(who: Address = tenant, agentId: bigint = BigInt(++agents)): LegalBodyRecord {
   const companyId = customerCompany(s, who, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
   });
   const view = createOrder(deps({ maxOpenPerTenant: 50, maxOrdersPerTenantPerDay: 50 }), who, {
     companyId,
   });
-  adoptFor(s, rowOf(view.id));
+  adoptFor(s, rowOf(view.id), Date.now(), { agentId });
   return rowOf(view.id);
+}
+
+/** The agent the order's agreement was adopted for, which its link must name. */
+function adoptedAgent(row: LegalBodyRecord): bigint {
+  const agentId = s.adoptions.find(row.legalBodyId)?.factory?.agentId;
+  if (agentId === undefined) throw new Error(`order ${row.legalBodyId}: not adopted for an agent`);
+  return BigInt(agentId);
 }
 
 /** A placeholder body address no other row holds. */
@@ -204,13 +212,13 @@ function recordSubmissions(id: string, n: number): void {
     ).toBe(true);
 }
 
-/** Submits the order's link through the door's own path, signed by the identity's owner, for an
- *  identity no other test order holds unless a link is given. */
+/** Submits the order's link through the door's own path, signed by the identity's owner, for the
+ *  identity its agreement was adopted for unless a link is given. */
 async function submitFor(
   row: LegalBodyRecord,
   p: { deps?: LegalBodyOrderDeps; link?: Partial<LegalBodyLink> } = {},
 ): Promise<LinkSubmitResult> {
-  const signed = await signedLink({ ...linkFor(row, { agentId: BigInt(++agents) }), ...p.link });
+  const signed = await signedLink({ ...linkFor(row, { agentId: adoptedAgent(row) }), ...p.link });
   return submitLinkAndCreate(p.deps ?? deps(), row.tenantId, row.legalBodyId, signed);
 }
 
@@ -671,7 +679,7 @@ describe("createAfterReserve: a cap reached at the create", () => {
 
 describe("linkOfRow", () => {
   test("rebuilds the link the identity's owner signed from the reserved row; a draft holds none", async () => {
-    const row = draft();
+    const row = draft(tenant, 4_242n);
     const link = linkFor(row, { agentId: 4_242n });
     await submitLinkAndCreate(deps(), tenant, row.legalBodyId, await signedLink(link));
 
@@ -728,7 +736,7 @@ describe("the link door on REST, with the create", () => {
         "POST",
         linkPath(row.legalBodyId),
         await sessionOf(ANVIL_ACCOUNT_2),
-        await signedLink(linkFor(row)),
+        await signedLink(linkFor(row, { agentId: adoptedAgent(row) })),
       ),
     );
 
@@ -748,7 +756,7 @@ describe("the link door on REST, with the create", () => {
         "POST",
         linkPath(row.legalBodyId),
         await sessionOf(ANVIL_ACCOUNT_2),
-        await signedLink(linkFor(row)),
+        await signedLink(linkFor(row, { agentId: adoptedAgent(row) })),
       ),
     );
 
@@ -770,7 +778,7 @@ describe("the link door on REST, with the create", () => {
         "POST",
         linkPath(row.legalBodyId),
         await sessionOf(ANVIL_ACCOUNT_2),
-        await signedLink(linkFor(row)),
+        await signedLink(linkFor(row, { agentId: adoptedAgent(row) })),
       ),
     );
 
@@ -802,7 +810,7 @@ describe("the link door on REST, with the create", () => {
           "POST",
           linkPath(row.legalBodyId),
           token,
-          await signedLink(linkFor(row, { agentId: BigInt(++agents) })),
+          await signedLink(linkFor(row, { agentId: adoptedAgent(row) })),
         ),
       );
 

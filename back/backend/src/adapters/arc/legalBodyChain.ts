@@ -1250,12 +1250,12 @@ export type CreateChainPort = Pick<
 
 /**
  * What the legal-body flow needs of a LegalBodyChain: the link check's reads, the create's calls,
- * and the reads that settle an order and check its binding. Built from public members only, so a
- * plain object satisfies it.
+ * the reads that settle an order and check its binding, and the version the adoption doors offer.
+ * Built from public members only, so a plain object satisfies it.
  */
 export type LegalBodyChainPort = LinkChainPort &
   CreateChainPort &
-  Pick<LegalBodyChain, "linkedLegalBody" | "bodyStatus" | "executorPendingNonce">;
+  Pick<LegalBodyChain, "linkedLegalBody" | "bodyStatus" | "executorPendingNonce" | "startVersion">;
 
 /**
  * What a public statement about a legal body needs of a LegalBodyChain: the chain and factory it
