@@ -38,10 +38,14 @@ let upstream: Request[];
 let answer: () => Response;
 
 const previousTarget = process.env.API_PROXY_TARGET;
+const previousAppEnv = process.env.APP_ENV;
+const previousPublicAppEnv = process.env.NEXT_PUBLIC_APP_ENV;
 
 beforeEach(() => {
   upstream = [];
   answer = () => new Response("{}", { status: 200 });
+  process.env.APP_ENV = "";
+  process.env.NEXT_PUBLIC_APP_ENV = "";
   process.env.API_PROXY_TARGET = "http://backend.test";
   vi.stubGlobal("fetch", async (url: string | URL, init: RequestInit) => {
     upstream.push(new Request(typeof url === "string" ? url : url.toString(), init));
@@ -53,6 +57,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
   if (previousTarget === undefined) delete process.env.API_PROXY_TARGET;
   else process.env.API_PROXY_TARGET = previousTarget;
+  if (previousAppEnv === undefined) delete process.env.APP_ENV;
+  else process.env.APP_ENV = previousAppEnv;
+  if (previousPublicAppEnv === undefined) delete process.env.NEXT_PUBLIC_APP_ENV;
+  else process.env.NEXT_PUBLIC_APP_ENV = previousPublicAppEnv;
 });
 
 /** One proxied GET through the real route handler. */

@@ -19,6 +19,8 @@ type Seen = { url: string; bytes: Uint8Array; contentType: string | null };
 beforeEach(() => {
   // The route's own default in development is this origin; pinned so that a target set in the
   // shell running the tests cannot change the URL asserted below.
+  vi.stubEnv("APP_ENV", "");
+  vi.stubEnv("NEXT_PUBLIC_APP_ENV", "");
   vi.stubEnv("API_PROXY_TARGET", "http://localhost:8789");
 });
 

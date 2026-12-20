@@ -19,11 +19,10 @@ npm run dev     # http://localhost:3000
 
 The landing page and wizard UI run standalone, but onboarding/dashboard flows need a
 reachable backend. API calls go to the same-origin `/backend/*` route, which proxies to
-the backend (`src/app/backend/[[...path]]/route.ts`) — by default the team's hosted
-instance, which may be down. To run against your own, start the brain locally (see
-[`back/backend`](../back/backend/README.md)) and set `API_PROXY_TARGET`
-(server-side, e.g. `http://localhost:8789`), or bypass the proxy entirely with
-`NEXT_PUBLIC_API_URL`.
+the backend (`src/app/backend/[[...path]]/route.ts`). Set `APP_ENV=local` to talk to the
+API on this machine, where World ID runs in World's sandbox. Set `APP_ENV=production` to
+talk to the live API and real World ID. `API_PROXY_TARGET` still overrides the production
+target. `NEXT_PUBLIC_API_URL` bypasses the proxy.
 
 Other env vars (all optional, sensible testnet defaults in `src/lib/chain.ts` and
 `src/lib/api/config.ts`): `NEXT_PUBLIC_CHAIN_ID`, `NEXT_PUBLIC_ARC_RPC_URL`,

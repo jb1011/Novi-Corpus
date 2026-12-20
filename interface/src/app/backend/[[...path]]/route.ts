@@ -12,16 +12,10 @@ import {
   UPSTREAM_TIMEOUT_STATUS,
   fetchFirstByte,
 } from "../../../lib/upstreamTimeout";
+import { apiProxyTarget } from "../../../lib/appEnv";
 
 function apiTarget(): string {
-  const configured = process.env.API_PROXY_TARGET?.trim();
-  if (configured) return configured;
-  if (process.env.NODE_ENV === "production") {
-    throw new Error(
-      "API_PROXY_TARGET is required in production — set it to your backend HTTPS URL.",
-    );
-  }
-  return "http://localhost:8789";
+  return apiProxyTarget();
 }
 
 function backendUrl(path: string[] | undefined, search: string): string {

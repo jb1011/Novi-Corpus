@@ -370,6 +370,12 @@ const EnvSchema = z.object({
   /** Vanity subnames, `label=publicId` comma-separated (e.g. "demo=b46fd15c-…"). Lets a memorable
    *  name point at an existing agent without rewriting a publicId that is already on-chain. */
   ENS_LABEL_ALIASES: z.string().optional(),
+  /**
+   * `local` runs World ID against World's sandbox (resettable test humans, sandbox app).
+   * `production`, or unset, leaves `WORLD_ENVIRONMENT` and `WORLD_ACTION` as written.
+   * A production formation deployment refuses `local`.
+   */
+  APP_ENV: z.preprocess(blankAsUnset, z.enum(["local", "production"]).optional()),
   // World ID / AgentKit (optional; absent -> routes not mounted, seller check skipped).
   WORLD_APP_ID: z.string().optional(),
   WORLD_RP_ID: z.string().optional(),
@@ -1876,6 +1882,19 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   }
   const e = parsed.data;
 
+  // APP_ENV=local is the developer switch for World's sandbox. It overrides the World
+  // environment so a local .env cannot accidentally ask for a real World ID proof, and it
+  // picks the sandbox action unless one was written out.
+  if (e.APP_ENV === "local") {
+    e.WORLD_ENVIRONMENT = "sandbox";
+    if (env.WORLD_ACTION === undefined || env.WORLD_ACTION.trim() === "") {
+      e.WORLD_ACTION = "guardian-sandbox";
+    }
+    if (e.WORLD_ATTEST_ACTION === "guardian-attest") {
+      e.WORLD_ATTEST_ACTION = "guardian-attest-sandbox";
+    }
+  }
+
   // v1 of the pilot design used one Kleros key, a chain variable and one court id. An env file
   // still carrying them would silently mean "no key" or "the wrong court", so they are refused by
   // name. The value is never echoed: one of them is a key.
@@ -2436,6 +2455,11 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   // clause names whichever one applies, because an operator reading a refusal needs to know
   // which switch it came from.
   const paymentRequired = cfg.formation.payment.required;
+  if (e.APP_ENV === "local" && (cfg.doola?.environment === "production" || paymentRequired)) {
+    throw new Error(
+      "Invalid config: APP_ENV=local cannot run with production formation. Use APP_ENV=production, or point doola at sandbox and leave charging off",
+    );
+  }
   if (cfg.doola?.environment === "production" || paymentRequired) {
     const because = paymentRequired
       ? "FORMATION_PAYMENT_REQUIRED is on"

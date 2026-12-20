@@ -1,3 +1,5 @@
+import { isLocalAppEnv } from "@/lib/appEnv";
+
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "/backend";
 
 /**
@@ -16,9 +18,10 @@ export const PUBLIC_API_ORIGIN = (process.env.NEXT_PUBLIC_PUBLIC_API_ORIGIN ?? A
  */
 export const RECORD_ATTESTOR = process.env.NEXT_PUBLIC_RECORD_ATTESTOR;
 
-export const SIWE_DOMAIN =
-  process.env.NEXT_PUBLIC_SIWE_DOMAIN ??
-  (process.env.NODE_ENV === "production" ? "" : "localhost");
+export const SIWE_DOMAIN = isLocalAppEnv()
+  ? "localhost"
+  : (process.env.NEXT_PUBLIC_SIWE_DOMAIN ??
+    (process.env.NODE_ENV === "production" ? "" : "localhost"));
 
 export const ENS_PARENT_NAME =
   process.env.NEXT_PUBLIC_ENS_PARENT_NAME ?? "novicorpus.eth";

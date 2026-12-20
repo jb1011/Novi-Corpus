@@ -1,6 +1,12 @@
 import type { NextConfig } from "next";
 
+const rawAppEnv = (process.env.APP_ENV ?? process.env.NEXT_PUBLIC_APP_ENV ?? "").trim();
+const appEnv = rawAppEnv === "local" ? "local" : rawAppEnv === "production" ? "production" : "";
+
 const nextConfig: NextConfig = {
+  env: {
+    NEXT_PUBLIC_APP_ENV: appEnv,
+  },
   /**
    * Nothing here may be framed.
    *

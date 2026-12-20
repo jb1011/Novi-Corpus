@@ -1,6 +1,7 @@
 import { cache } from "react";
 import { addressUrl } from "@/lib/chain";
 import { shortAddress } from "@/components/onboarding/types";
+import { apiProxyTargetOrNull } from "@/lib/appEnv";
 import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -48,10 +49,7 @@ export type RecordListLoad =
   | { kind: "unavailable" };
 
 function apiBase(): string | null {
-  const configured = process.env.API_PROXY_TARGET?.trim();
-  if (configured) return configured.replace(/\/$/, "");
-  if (process.env.NODE_ENV === "production") return null;
-  return "http://localhost:8789";
+  return apiProxyTargetOrNull();
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
