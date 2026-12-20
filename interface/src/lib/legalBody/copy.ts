@@ -83,6 +83,25 @@ export const LEGAL_BODY_COPY = {
     },
   },
 
+  summary: {
+    heading: "Your setup",
+    company: "Company",
+    grant: "Grant",
+    identity: "Identity",
+    wallet: "Wallet",
+    owner: "Owner",
+    notCreated: "Not created",
+    notChosen: "Not chosen",
+    notSet: "Not set",
+    declared: "Declared",
+    set: "Set",
+    you: "You",
+    notSignedIn: "Not signed in",
+    unreadable: "Could not read",
+    noPayment: "No payment on this testnet. The agent keeps its own keys.",
+    keepsKeys: "The agent keeps its own keys.",
+  },
+
   door: {
     notOffered: "This deployment does not offer legal bodies on your own identity.",
     home: "Back to the home page",
@@ -157,6 +176,10 @@ export const LEGAL_BODY_COPY = {
     checking: "Reading the guardian record…",
     unreadable: "The guardian record could not be read just now.",
     verify: "Verify with World ID",
+    skip: "Skip step for now",
+    skipped: "World ID skipped for now.",
+    skipAhead:
+      "World ID is skipped for now. Creating a company or an order still needs World ID.",
     /** The accepted record line, said of the person: the credential World ID names. */
     verifiedAs: VERIFIED_AS,
     comeBack:
@@ -471,7 +494,7 @@ export const LEGAL_BODY_COPY = {
     formed: {
       title: "Form the company",
       intro:
-        "Novi Corpus files a Wyoming LLC for this agent through doola. The two names come from your identity record.",
+        "Novi Corpus files a Wyoming DAO LLC for this agent through doola. The two names come from your identity record.",
       namesNote: "From your identity verification. Not your name? Write to us before paying.",
       nonUs: "A US tax number is not needed. The EIN takes a few weeks longer.",
       marketing: "You may also email me about Novi Corpus news and the launch.",
@@ -479,7 +502,7 @@ export const LEGAL_BODY_COPY = {
       /** Once the company exists, on a page that did not move on to its next step. */
       created: "The company is created. Reload the page to continue.",
       sandboxIntro:
-        "This deployment files a test company. No real name or tax number is collected.",
+        "Novi Corpus files a Wyoming DAO LLC for this agent through doola. This deployment files a test company. No real name or tax number is collected.",
       cap: "The formed companies this deployment takes are all spoken for.",
       identity: "The identity record is not on file yet. Go back to the accountable human step.",
       texts: "The agreement is not approved for use yet.",
@@ -488,7 +511,7 @@ export const LEGAL_BODY_COPY = {
     title: "Declare your company",
     introSandbox: "Name a test company and sign the statement of authority with this wallet.",
     introProduction:
-      "Declare the Wyoming LLC behind your agent and sign the statement of authority with this wallet.",
+      "Declare the Wyoming LLC or DAO LLC behind your agent and sign the statement of authority with this wallet.",
     labels: {
       companyName: "Company name",
       filingNumber: "Filing number",

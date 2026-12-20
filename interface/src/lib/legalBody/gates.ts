@@ -137,14 +137,29 @@ export function accessListOn(legalBodies: LegalBodyConfig | null | undefined): b
   return legalBodies?.available === true && legalBodies.accessListRequired === true;
 }
 
+/**
+ * The orders list refused because World ID is not on record. A tab-only skip can still open
+ * the screens ahead; the server still refuses a company or an order.
+ */
+export function ordersRefusedForWorldId(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 403 &&
+    (error.code === "guardian_not_verified" || error.code === "waiver_not_accepted")
+  );
+}
+
 export function legalBodyGate(p: {
   signIn: SignInStepState;
   human: WorldIdGateState;
   view: GateView;
   identityBlocks?: boolean;
+  /** A tab-only skip of World ID. It does not put a person on record. */
+  worldIdSkipped?: boolean;
 }): LegalBodyGate {
   if (p.signIn !== "ready" || p.view === "signin") return "signin";
-  if (p.human.kind !== "accepted" || p.view === "human" || p.identityBlocks === true) return "human";
+  const personPassed = p.human.kind === "accepted" || p.worldIdSkipped === true;
+  if (!personPassed || p.view === "human" || p.identityBlocks === true) return "human";
   return "flow";
 }
 

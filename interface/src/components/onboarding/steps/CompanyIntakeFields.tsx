@@ -28,6 +28,7 @@ export function CompanyIntakeFields({
   industries,
   loading,
   idPrefix,
+  nameHint = "LLC is added by the filing",
   onChange,
 }: {
   form: CompanyIntakeForm;
@@ -37,6 +38,8 @@ export function CompanyIntakeFields({
   loading?: boolean;
   /** Two of these can be mounted in one document (never at once, but ids are cheap to keep unique). */
   idPrefix: string;
+  /** What the filing adds to each name. The formed Minimal Novi door passes DAO LLC. */
+  nameHint?: string;
   onChange: (form: CompanyIntakeForm) => void;
 }) {
   return (
@@ -46,7 +49,7 @@ export function CompanyIntakeFields({
           key={i}
           label={i === 0 ? "Company name (first choice)" : `Alternative ${i}`}
           htmlFor={`${idPrefix}-name-${i}`}
-          hint="LLC is added by the filing"
+          hint={nameHint}
           error={showErrors ? (errors.names[i] ?? undefined) : undefined}
         >
           <TextInput

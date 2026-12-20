@@ -161,6 +161,9 @@ describe("an identity record that no longer counts holds the human gate only whi
     expect(gate).toContain(
       "identityBlocks: listsRead && residenceStillAhead && (identityBlocksGate(me?.identity) ||",
     );
+    expect(gate).toContain("worldIdSkipped");
     expect(gate.match(/identityBlocksGate\(/g)).toHaveLength(1);
+    expect(code).toContain("ordersHeldForSkip");
+    expect(code).toContain("ordersRefusedForWorldId(ordersQuery.error)");
   });
 });

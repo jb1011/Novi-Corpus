@@ -12,6 +12,7 @@ import { LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
 import { humanErrorSentence, humanStepView, identityBlocksGate } from "@/lib/legalBody/gates";
 import { identityCardOffersStart, type IdentityReturnPath } from "@/lib/legalBody/identityCheck";
 import { residenceBlocksGate } from "@/lib/legalBody/residence";
+import { skipWorldIdForNow, useWorldIdSkipped } from "@/lib/legalBody/worldIdSkip";
 import { GuardianIdentityCard } from "./GuardianIdentityCard";
 import { ResidenceStep } from "./ResidenceStep";
 import { useIdentityCheck } from "./useIdentityCheck";
@@ -61,15 +62,18 @@ export function HumanStep({
     requireRealHuman: true,
     forceRequired: true,
   });
+  const skipped = useWorldIdSkipped(address);
   const view = humanStepView(state, me?.identity, me?.access, residenceAhead);
   const accepted = view.title === "accepted";
+  const passed = accepted || skipped;
+  const identityHolds = residenceAhead && identityBlocksGate(me?.identity);
   const problem = humanErrorSentence(error);
   const residence = useGuardianResidenceQuery();
   const residenceHolds = residenceAhead && residenceBlocksGate(residence.data);
   const identityCheck = useIdentityCheck({
     identity: me?.identity,
     access: me?.access,
-    worldAccepted: state.kind === "accepted",
+    worldAccepted: passed,
     returnPath,
   });
   const identityCard = identityCheck.view;
@@ -120,8 +124,11 @@ export function HumanStep({
                 acceptedLine={(credential) => fillCopy(H.verifiedAs, { credential })}
               />
             )}
+            {skipped && !accepted && (
+              <p className="text-[12.5px] leading-[1.6] text-muted">{H.skipped}</p>
+            )}
             <ResidenceStep
-              accepted={accepted}
+              accepted={passed}
               checkAhead={identityBlocksGate(me?.identity) || identityCardOffersStart(identityCard)}
             />
 
@@ -174,7 +181,21 @@ export function HumanStep({
             {H.verify}
           </Button>
         )}
-        {view.continue && !residenceHolds && <Button onClick={onContinue}>{H.continue}</Button>}
+        {(view.continue || (skipped && !identityHolds)) && !residenceHolds && (
+          <Button onClick={onContinue}>{H.continue}</Button>
+        )}
+        {!passed && state.kind !== "loading" && address && (
+          <Button
+            variant="subtle"
+            className="px-3 py-1.5 text-[12px]"
+            onClick={() => {
+              skipWorldIdForNow(address);
+              if (!identityHolds && !residenceHolds) onContinue();
+            }}
+          >
+            {H.skip}
+          </Button>
+        )}
       </StepNav>
 
       {widget}

@@ -22,6 +22,8 @@ import {
   emptyCompanyIntake,
   isCompanyIntakeValid,
   industryIndex,
+  industryMatches,
+  industryMenuBox,
   intakeFormOf,
   legalBodyBranch,
   stripEntityEnding,
@@ -261,6 +263,30 @@ test("INDEX: the lookup is case-insensitive and returns the CANONICAL casing", (
   expect(index.byLower.get("software development")).toBe("Software development");
   expect(index.byLower.get("SOFTWARE DEVELOPMENT".toLowerCase())).toBe("Software development");
   expect(index.byLower.get("software")).toBeUndefined();
+});
+
+test("MATCHES: an empty query offers the whole list, and a typed query keeps every hit", () => {
+  const labels = Array.from({ length: 20 }, (_, i) => `Industry ${String(i).padStart(2, "0")}`);
+  labels.push("Consulting", "Air conditioning contractors");
+  const index = industryIndex(labels);
+  expect(industryMatches(index, "")).toEqual(labels);
+  expect(industryMatches(index, "   ")).toEqual(labels);
+  expect(industryMatches(index, "cons")).toEqual(["Consulting"]);
+  expect(industryMatches(index, "condition")).toEqual(["Air conditioning contractors"]);
+  expect(industryMatches(index, "industry 1")).toHaveLength(10);
+});
+
+test("MENU: the list stays inside the window, below the field or above it", () => {
+  expect(
+    industryMenuBox({ inputTop: 200, inputBottom: 240, viewportHeight: 800 }),
+  ).toEqual({ placement: "below", maxHeight: 256 });
+  expect(
+    industryMenuBox({ inputTop: 700, inputBottom: 740, viewportHeight: 800 }),
+  ).toEqual({ placement: "above", maxHeight: 256 });
+  const tight = industryMenuBox({ inputTop: 40, inputBottom: 80, viewportHeight: 180 });
+  expect(tight.placement).toBe("below");
+  expect(tight.maxHeight).toBe(92);
+  expect(tight.maxHeight).toBeLessThanOrEqual(180 - 80 - 8);
 });
 
 test("INDEX: an unarrived list is an EMPTY index, not a null one", () => {
