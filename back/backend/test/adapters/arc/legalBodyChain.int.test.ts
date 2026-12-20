@@ -1265,7 +1265,7 @@ describe("faults, races and recovery of the create, on the same chain", () => {
     await lb.confirmCreate(next.txHash, { bodyAddress: check.bodyAddress });
   });
 
-  test("findCreation finds the creating transaction from the block the link was checked at, and returns undefined for a range before it", async () => {
+  test("findCreation finds the creating transaction from the block the link was checked at, with the digest of the adoption the factory used up in it, and returns undefined for a range before it", async () => {
     const { link, check, adoption } = await acceptedKeyLink();
     const { txHash, created } = await createAccepted(link, check, adoption);
     expect(created.blockNumber).toBeGreaterThan(check.observedAtBlock);
@@ -1274,8 +1274,15 @@ describe("faults, races and recovery of the create, on the same chain", () => {
       bodyAddress: check.bodyAddress,
       fromBlock: BigInt(check.observedAtBlock),
     });
-    expect(found).toEqual(created);
-    expect(found?.txHash).toBe(txHash);
+    expect(found).toEqual({
+      created,
+      adoptionDigest: factoryAdoptionDigest(
+        anvilChain.id,
+        stack.factory,
+        await adoptionMessage(link, adoption),
+      ),
+    });
+    expect(found?.created.txHash).toBe(txHash);
 
     await expect(
       lb.findCreation({

@@ -60,9 +60,10 @@ let filings = 0;
 let agents = 1_000;
 let links = 0;
 let submissions = 0;
-/** The bodies the fake factory has created (lower-case), and each create's record by its hash. */
+/** The bodies the fake factory has created (lower-case), and each create's record by its hash,
+ *  with the digest of the adoption it used up. */
 let createdBodies: Set<string>;
-let creations: Map<Hex, LegalBodyCreated>;
+let creations: Map<Hex, { created: LegalBodyCreated; adoptionDigest: Hex }>;
 /** The body each identity's pointer names, by agentId. */
 let pointers: Map<string, Address>;
 let expireEvidence: Mock<() => number>;
@@ -89,8 +90,8 @@ function fakeChain() {
       createdBodies.has(bodyAddress.toLowerCase()) ? "created" : "absent",
     ),
     createOutcome: vi.fn<LegalBodyChainPort["createOutcome"]>(async (txHash) => {
-      const created = creations.get(txHash);
-      return created ? { status: "created", created } : { status: "absent" };
+      const made = creations.get(txHash);
+      return made ? { status: "created", ...made } : { status: "absent" };
     }),
     findCreation: vi.fn<LegalBodyChainPort["findCreation"]>(async () => undefined),
     rebroadcastCreate: vi.fn<LegalBodyChainPort["rebroadcastCreate"]>(async () => {}),
@@ -207,20 +208,24 @@ function recordCreate(row: LegalBodyRecord, nonce: number): Hex {
 }
 
 /** The fake factory created the row's body with `txHash`: its state reads `created` and that
- *  hash's receipt names it. */
+ *  hash's receipt names it, with the adoption it used up. The orders here are reserved through the
+ *  repository and hold no stored adoption, so it is one of the row's own, a placeholder. */
 function createdOnChain(row: LegalBodyRecord, txHash: Hex): void {
   if (!row.bodyAddress || !row.agentId || !row.identityOwner || !row.linkDigest)
     throw new Error(`order ${row.legalBodyId} holds no link`);
   createdBodies.add(row.bodyAddress.toLowerCase());
   creations.set(txHash, {
-    legalBody: row.bodyAddress,
-    agentId: BigInt(row.agentId),
-    identityOwner: row.identityOwner,
-    guardian: row.guardian,
-    linkDigest: row.linkDigest,
-    txHash,
-    blockNumber: Number(LINK_HEAD.number) - 1,
-    deployedAt: nowSeconds() - 5,
+    created: {
+      legalBody: row.bodyAddress,
+      agentId: BigInt(row.agentId),
+      identityOwner: row.identityOwner,
+      guardian: row.guardian,
+      linkDigest: row.linkDigest,
+      txHash,
+      blockNumber: Number(LINK_HEAD.number) - 1,
+      deployedAt: nowSeconds() - 5,
+    },
+    adoptionDigest: keccak256(toHex(`sweeper-adoption-${row.legalBodyId}`)),
   });
 }
 

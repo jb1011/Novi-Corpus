@@ -6,6 +6,7 @@ import {
   type PrivateKeyAccount,
   type PublicClient,
   type WalletClient,
+  createTestClient,
   createWalletClient,
   encodeAbiParameters,
   isAddressEqual,
@@ -34,6 +35,7 @@ import type {
 import type { SqliteWorldStore } from "../../src/persistence/worldStore";
 import { addDays, wyomingDate } from "../../src/util/wyomingCalendar";
 import { recordHuman } from "./customerCompanyFixtures";
+import { A } from "./grantFixtures";
 import { type Json, type RequestTarget, answerOf, call } from "./legalBodyFixtures";
 import type { LegalBodyStack } from "./legalBodyStack";
 
@@ -47,6 +49,10 @@ import type { LegalBodyStack } from "./legalBodyStack";
  * The legal-body flow's own integration file keeps these steps to itself; they are copied here,
  * with the facts of the guardian's check made a parameter, so a file about what happens after the
  * link can start from a linked body.
+ *
+ * The orders are placed on the Charter pair (`CHARTER_VERSION`), whose agreement has the words of
+ * adoption the factory's form signs, and each carries grant `A` of the grant fixtures: a deployment
+ * the harness runs on serves that pair, and declares its companies under that pair's declaration.
  *
  * Every key is derived from anvil's published test mnemonic, never a real wallet, and every name
  * and filing number is an invention.
@@ -68,6 +74,8 @@ export function keyAt(addressIndex: number): PrivateKeyAccount {
 export const JWT_SECRET = "test-jwt-secret-that-is-long-enough-to-be-plausible";
 /** The name every guardian here declares for its company. */
 export const COMPANY_NAME = "Example Test Holdings LLC";
+/** The Charter pair, by its agreement's version, as a deployment names it. */
+export const CHARTER_VERSION = "2026-11-draft-6";
 /** The identity-metadata key the factory reads the pointer under, and the pointer's version. */
 const POINTER_KEY = "legalBody";
 const POINTER_VERSION = 1n;
@@ -339,10 +347,10 @@ async function door(
 }
 
 /**
- * A new order of `g`, whose agreement `g` adopts with its own wallet for `agentId` (the served
- * adoption message, in the factory's form, signed as it arrives, as the web app has it do before
- * any link), linked for `agentId` by `owner`'s signature of the served link message as it arrives:
- * the link door answers it `deployed`.
+ * A new order of `g` on the Charter with grant `A`, whose agreement `g` adopts with its own wallet
+ * for `agentId` (the served adoption message, in the factory's form, signed as it arrives, as the
+ * web app has it do before any link), linked for `agentId` by `owner`'s signature of the served
+ * link message as it arrives: the link door answers it `deployed`.
  */
 export async function deployedOrder(
   h: LinkedHarness,
@@ -351,9 +359,17 @@ export async function deployedOrder(
   agentId: bigint,
   ttlSeconds = 3_600,
 ): Promise<{ id: string; body: Address }> {
-  const ordered = await door(h, "POST", ORDERS, g, { companyId: g.companyId });
+  const ordered = await door(h, "POST", ORDERS, g, {
+    companyId: g.companyId,
+    grant: structuredClone(A),
+  });
   expect(ordered.status).toBe(201);
   const id: string = ordered.body.id;
+  // A block after the order is placed, as the chain makes one every half second: the message door
+  // dates the adoption by the head, and takes no head from before the second the order was placed.
+  await createTestClient({ chain: anvilChain, mode: "anvil", transport: http(h.rpcUrl) }).mine({
+    blocks: 1,
+  });
   const adoption = await door(h, "POST", `${ORDERS}/${id}/adoption-message`, g, {
     agentId: agentId.toString(),
   });

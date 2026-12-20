@@ -10,6 +10,9 @@
  * LegalBodyFactory. The identity registry is the mock registry the factory reads. The canonical
  * Multicall3 runtime code is installed at its canonical address. The full product's resolver reads
  * an entity table that holds no entity, so every address goes to the Minimal legal body's answer.
+ * The deployment serves the Charter pair (`2026-11-draft-6`), whose agreement has the words of
+ * adoption the factory's form signs: its companies are declared under that pair's declaration, and
+ * each order carries grant `A` of the grant fixtures.
  *
  * Two chain adapters over the same node: one reads a statement's chain facts through Multicall3,
  * the other with separate reads. Every case runs on the first; the first case and the case of the
@@ -33,7 +36,6 @@ import type Database from "better-sqlite3";
 import {
   http,
   type Address,
-  type Hex,
   type PublicClient,
   type TestClient,
   createPublicClient,
@@ -44,11 +46,7 @@ import {
   zeroAddress,
 } from "viem";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
-import {
-  iIdentityRegistryAbi,
-  legalBodyFactoryAbi,
-  legalManagerAbi,
-} from "../../src/abis/generated";
+import { iIdentityRegistryAbi, legalBodyAbi, legalBodyFactoryAbi } from "../../src/abis/generated";
 import { ArcAdapter } from "../../src/adapters/arc/arcAdapter";
 import { LegalBodyChain } from "../../src/adapters/arc/legalBodyChain";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
@@ -69,7 +67,7 @@ import {
   LEGAL_BODY_SWEEP_MAX_PER_TICK,
   LegalBodySweeper,
 } from "../../src/legalBody/sweeper";
-import { octoberLegalTexts } from "../../src/legalBody/texts/sets";
+import { legalTextsOf } from "../../src/legalBody/texts/sets";
 import { createLegalBodyResolver } from "../../src/payments/legalBody";
 import { SqliteCharterGrantChangeRepository } from "../../src/persistence/charterGrantChangeRepository";
 import { SqliteCharterGrantRepository } from "../../src/persistence/charterGrantRepository";
@@ -90,6 +88,7 @@ import { type AnvilHandle, startAnvil } from "../helpers/anvil";
 import { sandboxCustomerCompanyDeps, worldFor } from "../helpers/customerCompanyFixtures";
 import type { Json } from "../helpers/legalBodyFixtures";
 import {
+  CHARTER_VERSION,
   COMPANY_NAME,
   type CheckedFilings,
   type Guardian,
@@ -109,8 +108,9 @@ import {
 import { type LegalBodyStack, deployLegalBodyStack } from "../helpers/legalBodyStack";
 import { MULTICALL3_ADDRESS, MULTICALL3_CODE_HASH, installMulticall3 } from "../helpers/multicall3";
 
-/** This file's own port: 8545 to 8554 belong to the other anvil-based files. */
-const PORT = 8555;
+/** This file's own port: 8545 to 8557 belong to the other anvil-based files and the local chain
+ *  of the runbook (8555). */
+const PORT = 8558;
 
 /** Signs and pays for every create: the backend's platform key. */
 const executor = keyAt(0);
@@ -300,6 +300,7 @@ function deploy(opts: DeployOptions = {}): Deployment {
   const world = worldFor(store);
   const chain = opts.reads === "separate" ? withSeparateReads : throughMulticall3;
   const deployment = { chainId: anvilChain.id, factory: stack.factory };
+  const texts = legalTextsOf(CHARTER_VERSION);
 
   const orderDeps: LegalBodyOrderDeps = {
     repo: legalBodies,
@@ -317,8 +318,8 @@ function deploy(opts: DeployOptions = {}): Deployment {
     docStore,
     deployment,
     identityRegistry: stack.registry,
-    texts: octoberLegalTexts(),
-    // The agreement's wording is a draft, which only a sandbox serves.
+    texts,
+    // The Charter's wording is a draft, which only a sandbox serves.
     environment: "sandbox",
     ...LEGAL_BODY_FLOW_DEFAULTS,
     doorBudget: open(),
@@ -336,6 +337,8 @@ function deploy(opts: DeployOptions = {}): Deployment {
       factory: stack.factory,
       paymentRequired: opts.charging === true,
       world,
+      text: texts.declaration,
+      productionNeeds: texts.productionNeeds,
     },
   );
   const sweeper = new LegalBodySweeper({
@@ -657,12 +660,18 @@ describe.each([
       args: [body],
       blockNumber: at,
     });
-    const [, , agreementHash, metaAgentId] = (await pub.readContract({
+    const bodyAgentId = await pub.readContract({
       address: body,
-      abi: legalManagerAbi,
-      functionName: "meta",
+      abi: legalBodyAbi,
+      functionName: "agentId",
       blockNumber: at,
-    })) as readonly [string, bigint, Hex, bigint];
+    });
+    const agreementHash = await pub.readContract({
+      address: body,
+      abi: legalBodyAbi,
+      functionName: "operatingAgreementHash",
+      blockNumber: at,
+    });
     const wallet = await pub.readContract({
       address: stack.registry,
       abi: iIdentityRegistryAbi,
@@ -671,14 +680,14 @@ describe.each([
       blockNumber: at,
     });
     expect(linked).toBe(body);
-    expect(metaAgentId).toBe(agentId);
+    expect(bodyAgentId).toBe(agentId);
     expect(creator).toBe(owner.address);
     expect(m).toMatchObject({
       chainId: String(anvilChain.id),
       identityRegistry: stack.registry,
       factory: stack.factory,
       legalBody: linked,
-      agentId: metaAgentId.toString(),
+      agentId: bodyAgentId.toString(),
       agentWallet: wallet,
       identityOwnerAtCreation: creator,
       oaManifestHash: agreementHash.toLowerCase(),
@@ -728,12 +737,12 @@ describe.each([
       });
       expect(toMulticall3).toHaveLength(3);
     } else {
-      // linkedLegalBody and getAgentWallet; the body's creator, status() and meta(); the factory's
-      // versionOf(), pendingUpgrade() and UPGRADE_EXECUTION_WINDOW(); and the versionInfo() of the
-      // version the body runs.
+      // linkedLegalBody and getAgentWallet; the body's creator, status(), agentId() and
+      // operatingAgreementHash(); the factory's versionOf(), pendingUpgrade() and
+      // EXECUTION_WINDOW(); and the versionInfo() of the version the body runs.
       expect(byMethod(during)).toEqual({
         eth_getBlockByNumber: 1,
-        eth_call: 9,
+        eth_call: 10,
         eth_getCode: 2,
         eth_getStorageAt: 1,
       });

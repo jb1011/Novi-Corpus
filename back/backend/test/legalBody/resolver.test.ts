@@ -14,6 +14,8 @@ import type Database from "better-sqlite3";
 import { type Hex, getAddress, keccak256, toHex, zeroAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
+  type CreateOutcome,
+  type FoundCreation,
   type LegalBodyChainPort,
   type LegalBodyCreated,
   LegalBodyGasTooHighError,
@@ -26,6 +28,7 @@ import { type LegalBodyOrderDeps, createOrder, orderLockKey } from "../../src/le
 import {
   RESOLVE_FIRST_INTERVAL_MS,
   RESOLVE_MAX_INTERVAL_MS,
+  compareAdoptedDigest,
   resolveOrder,
 } from "../../src/legalBody/resolver";
 import { withKeyedLock } from "../../src/payments/keyedMutex";
@@ -221,6 +224,38 @@ function creation(row: LegalBodyRecord, txHash: Hex): LegalBodyCreated {
   };
 }
 
+/** The digest of the order's stored adoption: what the factory used up for its body, unless a test
+ *  says otherwise. */
+function storedDigestOf(row: LegalBodyRecord): Hex {
+  const digest = s.adoptions.find(row.legalBodyId)?.digest;
+  if (digest === undefined) throw new Error(`order ${row.legalBodyId} holds no adoption`);
+  return digest;
+}
+
+/** The chain's answer for the create `txHash` that made the row's body, using up the adoption
+ *  whose digest is `adoptionDigest`: the stored adoption's unless given. */
+function createdOutcome(
+  row: LegalBodyRecord,
+  txHash: Hex,
+  adoptionDigest: Hex = storedDigestOf(row),
+): CreateOutcome {
+  return { status: "created", created: creation(row, txHash), adoptionDigest };
+}
+
+/** The factory's log's answer for the row's body, created by `txHash`, with the digest of the
+ *  adoption the factory logged beside it: the stored adoption's unless given, null for none. */
+function foundCreation(
+  row: LegalBodyRecord,
+  txHash: Hex,
+  adoptionDigest: Hex | null = storedDigestOf(row),
+): FoundCreation {
+  return { created: creation(row, txHash), adoptionDigest };
+}
+
+/** The error lines about an adoption the factory used up that is not the stored one. */
+const digestDiffers = () =>
+  opsLines().filter((l) => l.opslog === "legal_body_adoption_digest_differs");
+
 /** The notes the system wrote on an order (the order door writes the tenant's own). */
 const systemNotes = (id: string) =>
   s.repo.listEvents(id).filter((e) => e.kind === "note" && e.actor === "system");
@@ -359,9 +394,7 @@ describe("rule 1: the body exists, created by the row's owner", () => {
     const newer = recordSubmission(row.legalBodyId, 1);
     chain.createdState.mockResolvedValue("created");
     chain.createOutcome.mockImplementation(async (txHash) =>
-      txHash === older.txHash
-        ? { status: "created", created: creation(row, older.txHash) }
-        : { status: "absent" },
+      txHash === older.txHash ? createdOutcome(row, older.txHash) : { status: "absent" },
     );
 
     expect(await resolveOrder(deps(), row.legalBodyId)).toBe("deployed");
@@ -386,7 +419,7 @@ describe("rule 1: the body exists, created by the row's owner", () => {
     const found = keccak256(toHex("a create this process did not record"));
     chain.createdState.mockResolvedValue("created");
     chain.createOutcome.mockResolvedValue({ status: "reverted" });
-    chain.findCreation.mockResolvedValue(creation(row, found));
+    chain.findCreation.mockResolvedValue(foundCreation(row, found));
 
     expect(await resolveOrder(deps(), row.legalBodyId)).toBe("deployed");
 
@@ -435,7 +468,7 @@ describe("rule 1: the body exists, created by the row's owner", () => {
     clock += 30_000;
     chain.head.mockResolvedValue({ number: 123_456_999n, timestamp: LINK_HEAD.timestamp + 30n });
     const found = keccak256(toHex("found in the factory's logs"));
-    chain.findCreation.mockResolvedValue(creation(row, found));
+    chain.findCreation.mockResolvedValue(foundCreation(row, found));
 
     expect(await resolveOrder(deps(), row.legalBodyId)).toBe("deployed");
 
@@ -513,6 +546,96 @@ describe("rule 1: the body exists, created by the row's owner", () => {
         stage: "find_creation",
       },
     ]);
+  });
+
+  /** A reserved order whose creation only the factory's log names, with `adoptionDigest` beside
+   *  it, settled by one pass: what the pass answered, and the order and its adoption after. */
+  async function foundInLog(adoptionDigest: (row: LegalBodyRecord) => Hex | null) {
+    const row = await reservedOrder();
+    const stored = s.adoptions.find(row.legalBodyId);
+    const found = keccak256(toHex(`a create found in the factory's log for ${row.legalBodyId}`));
+    chain.createdState.mockResolvedValue("created");
+    chain.findCreation.mockResolvedValue(foundCreation(row, found, adoptionDigest(row)));
+    const outcome = await resolveOrder(deps(), row.legalBodyId);
+    return { row, stored, found, outcome, after: rowOf(row.legalBodyId) };
+  }
+
+  test("a creation found in the factory's log with the stored adoption's digest beside it: deployed, and no line about the adoption", async () => {
+    const { row, stored, found, outcome, after } = await foundInLog(storedDigestOf);
+
+    expect(outcome).toBe("deployed");
+    expect(after).toMatchObject({ bindingState: "deployed", createTxHash: found });
+    expect(after.deployedAt).toBe(DEPLOYED_AT);
+    expect(s.adoptions.find(row.legalBodyId)).toEqual(stored);
+    expect(digestDiffers()).toEqual([]);
+  });
+
+  test("a creation found in the factory's log with another adoption's digest beside it: deployed all the same, its adoption as stored, with one error line naming the order and both digests", async () => {
+    const other = keccak256(toHex("an adoption this server did not store"));
+    const { row, stored, found, outcome, after } = await foundInLog(() => other);
+
+    expect(outcome).toBe("deployed");
+    expect(after).toMatchObject({ bindingState: "deployed", createTxHash: found });
+    expect(after.deployedAt).toBe(DEPLOYED_AT);
+    expect(s.adoptions.find(row.legalBodyId)).toEqual(stored);
+    expect(digestDiffers()).toEqual([
+      {
+        opslog: "legal_body_adoption_digest_differs",
+        at: expect.any(String),
+        level: "error",
+        orderId: row.legalBodyId,
+        chainDigest: other,
+        storedDigest: storedDigestOf(row),
+      },
+    ]);
+  });
+
+  test("a creation found in the factory's log with no adoption the factory logged beside it: deployed all the same, its adoption as stored, with one error line naming the order, no chain digest and the stored one", async () => {
+    const { row, stored, found, outcome, after } = await foundInLog(() => null);
+
+    expect(outcome).toBe("deployed");
+    expect(after).toMatchObject({ bindingState: "deployed", createTxHash: found });
+    expect(after.deployedAt).toBe(DEPLOYED_AT);
+    expect(s.adoptions.find(row.legalBodyId)).toEqual(stored);
+    expect(digestDiffers()).toEqual([
+      {
+        opslog: "legal_body_adoption_digest_differs",
+        at: expect.any(String),
+        level: "error",
+        orderId: row.legalBodyId,
+        chainDigest: null,
+        storedDigest: storedDigestOf(row),
+      },
+    ]);
+  });
+});
+
+describe("compareAdoptedDigest", () => {
+  test("an order with no adoption stored: one error line with the chain's digest and no stored one, and nothing written", () => {
+    const companyId = customerCompany(s, tenant, {
+      filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
+    });
+    const { id } = createOrder(deps(), tenant, { companyId });
+    expect(s.adoptions.find(id)).toBeUndefined();
+    const row = rowOf(id);
+    const events = s.repo.listEvents(id);
+    const chainDigest = keccak256(toHex("an adoption the factory used up"));
+
+    compareAdoptedDigest(deps(), id, chainDigest);
+
+    expect(digestDiffers()).toEqual([
+      {
+        opslog: "legal_body_adoption_digest_differs",
+        at: expect.any(String),
+        level: "error",
+        orderId: id,
+        chainDigest,
+        storedDigest: null,
+      },
+    ]);
+    expect(rowOf(id)).toEqual(row);
+    expect(s.repo.listEvents(id)).toEqual(events);
+    expect(s.adoptions.find(id)).toBeUndefined();
   });
 });
 
@@ -601,10 +724,7 @@ describe("rule 5: the newest submission's receipt", () => {
   test("it reads created while the body read absent: deployed from that receipt", async () => {
     const row = await reservedOrder();
     const sub = recordSubmission(row.legalBodyId, 0);
-    chain.createOutcome.mockResolvedValue({
-      status: "created",
-      created: creation(row, sub.txHash),
-    });
+    chain.createOutcome.mockResolvedValue(createdOutcome(row, sub.txHash));
 
     expect(await resolveOrder(deps(), row.legalBodyId)).toBe("deployed");
 
@@ -615,6 +735,42 @@ describe("rule 5: the newest submission's receipt", () => {
     expect(after.nextBindingCheckAt).toBe(clock);
     expect(after.bindingCheckIntervalMs).toBe(60_000);
     expect(calledMembers()).toEqual(["createOutcome", "createdState", "head"]);
+  });
+
+  test("the receipt names the adoption the factory used up: the stored one writes no line; another leaves the order deployed all the same and its adoption as stored, with one error line naming the order and both digests", async () => {
+    const differs = () =>
+      opsLines().filter((l) => l.opslog === "legal_body_adoption_digest_differs");
+
+    const same = await reservedOrder();
+    const sameSub = recordSubmission(same.legalBodyId, 0);
+    chain.createOutcome.mockResolvedValue(createdOutcome(same, sameSub.txHash));
+    expect(await resolveOrder(deps(), same.legalBodyId)).toBe("deployed");
+    expect(differs()).toEqual([]);
+
+    const row = await reservedOrder();
+    const sub = recordSubmission(row.legalBodyId, 1);
+    const stored = s.adoptions.find(row.legalBodyId);
+    const other = keccak256(toHex("an adoption this server did not store"));
+    chain.createOutcome.mockResolvedValue(createdOutcome(row, sub.txHash, other));
+
+    expect(await resolveOrder(deps(), row.legalBodyId)).toBe("deployed");
+
+    const after = rowOf(row.legalBodyId);
+    expect(after.bindingState).toBe("deployed");
+    expect(after.createTxHash).toBe(sub.txHash);
+    expect(after.deployedAt).toBe(DEPLOYED_AT);
+    expect(after.nextBindingCheckAt).toBe(clock);
+    expect(s.adoptions.find(row.legalBodyId)).toEqual(stored);
+    expect(differs()).toEqual([
+      {
+        opslog: "legal_body_adoption_digest_differs",
+        at: expect.any(String),
+        level: "error",
+        orderId: row.legalBodyId,
+        chainDigest: other,
+        storedDigest: storedDigestOf(row),
+      },
+    ]);
   });
 
   test("it reverted: the create is submitted again in the same pass", async () => {
@@ -638,7 +794,7 @@ describe("rule 6: the executor's mined count is above the submission's nonce", (
     const sub = recordSubmission(row.legalBodyId, 3);
     chain.createOutcome
       .mockResolvedValueOnce({ status: "absent" })
-      .mockResolvedValueOnce({ status: "created", created: creation(row, sub.txHash) });
+      .mockResolvedValueOnce(createdOutcome(row, sub.txHash));
     chain.executorNonce.mockResolvedValue(4);
 
     expect(await resolveOrder(deps(), row.legalBodyId)).toBe("deployed");
@@ -1058,10 +1214,7 @@ describe("the log", () => {
       expect(await resolveOrder(deps(), row.legalBodyId)).toBe("waiting");
       clock += 60_000;
     }
-    chain.createOutcome.mockResolvedValue({
-      status: "created",
-      created: creation(row, sub.txHash),
-    });
+    chain.createOutcome.mockResolvedValue(createdOutcome(row, sub.txHash));
     expect(await resolveOrder(deps(), row.legalBodyId)).toBe("deployed");
 
     expect(opsLines()).toEqual([

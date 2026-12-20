@@ -1,5 +1,6 @@
 import { type Address, type Hex, isAddressEqual } from "viem";
 import {
+  type CreateOutcome,
   type LegalBodyCreated,
   LegalBodyGasTooHighError,
   type SubmitCreateResult,
@@ -52,6 +53,11 @@ import { type LegalBodyOrderDeps, companyEligible } from "./orders";
  * row's schedule (the resolve schedule), so a row that cannot be settled backs off instead of
  * staying due. A row is logged once per outcome, never once per pass, and a throw is a warning,
  * never a page.
+ *
+ * THE ADOPTION THE FACTORY USED UP IS COMPARED WITH THE STORED ONE whenever the order is marked
+ * deployed (`compareAdoptedDigest`), whether a receipt or the factory's log settles it: a
+ * difference, or no adoption the factory logged beside a creation found in its log, writes one
+ * error line and changes nothing in the order, since the chain is the truth.
  *
  * A BODY THE CHAIN CREATED WHOSE CREATION CANNOT BE LOCATED IS AN ERROR: the row answers `unknown`
  * on every pass, past its deadline too, since rule 1 comes before rule 3, so it never lapses and
@@ -210,7 +216,7 @@ async function settle(deps: LegalBodyOrderDeps, row: LegalBodyRecord): Promise<S
   const outcome = await fromChain("create_outcome", () =>
     deps.chain.createOutcome(s.txHash, { bodyAddress }),
   );
-  if (outcome.status === "created") return deployed(deps, id, outcome.created, "receipt");
+  if (outcome.status === "created") return deployed(deps, id, fromReceipt(outcome));
   if (outcome.status === "reverted") return resubmit(deps, row, subs);
 
   // 6.
@@ -219,7 +225,7 @@ async function settle(deps: LegalBodyOrderDeps, row: LegalBodyRecord): Promise<S
     const again = await fromChain("create_outcome", () =>
       deps.chain.createOutcome(s.txHash, { bodyAddress }),
     );
-    if (again.status === "created") return deployed(deps, id, again.created, "receipt");
+    if (again.status === "created") return deployed(deps, id, fromReceipt(again));
     return resubmit(deps, row, subs);
   }
 
@@ -263,7 +269,7 @@ async function adoptCreation(
     const outcome = await fromChain("create_outcome", () =>
       deps.chain.createOutcome(sub.txHash, { bodyAddress }),
     );
-    if (outcome.status === "created") return deployed(deps, id, outcome.created, "receipt");
+    if (outcome.status === "created") return deployed(deps, id, fromReceipt(outcome));
   }
 
   const fromBlock = deps.repo.acceptedAtBlock(id);
@@ -283,7 +289,11 @@ async function adoptCreation(
   );
   if (found === undefined)
     return { outcome: "unknown", stage: "find_creation", why: CREATION_NOT_FOUND };
-  return deployed(deps, id, found, "factory_log");
+  return deployed(deps, id, {
+    from: "factory_log",
+    created: found.created,
+    adoptionDigest: found.adoptionDigest,
+  });
 }
 
 /** The head the first search for this order's creation stopped at, from the system's note. */
@@ -300,14 +310,59 @@ function keptSearchEnd(deps: LegalBodyOrderDeps, id: string): number | undefined
   return undefined;
 }
 
+/**
+ * The digest of the adoption the factory used up for the order's body (`adoptionDigest`: from the
+ * creating receipt, or from the factory's log beside the creation it names, null where that log
+ * holds none) against the digest of the order's stored adoption. They are the same for every
+ * create this server sends: the create carries the stored adoption, and the factory computes the
+ * digest the guardian signed. A difference, no digest from the chain, or no adoption stored for the
+ * order, changes nothing in the order, since the chain is the truth: one error line names the
+ * order and both digests (public hashes, or null), for a person to look at. The link door and the
+ * resolver call it wherever they mark the order deployed.
+ */
+export function compareAdoptedDigest(
+  deps: Pick<LegalBodyOrderDeps, "adoptions">,
+  orderId: string,
+  adoptionDigest: Hex | null,
+): void {
+  const stored = deps.adoptions.find(orderId)?.digest;
+  if (
+    stored !== undefined &&
+    adoptionDigest !== null &&
+    stored.toLowerCase() === adoptionDigest.toLowerCase()
+  )
+    return;
+  opsLog("legal_body_adoption_digest_differs", {
+    level: "error",
+    orderId,
+    chainDigest: adoptionDigest,
+    storedDigest: stored ?? null,
+  });
+}
+
+/**
+ * A creation the chain settles an order with, and the digest of the adoption the factory used up
+ * for its body: from the creating receipt, which always holds it, or from the factory's log, which
+ * may hold none. Every way of marking an order deployed carries one, so none can skip the compare.
+ */
+type SettlingCreation =
+  | { from: "receipt"; created: LegalBodyCreated; adoptionDigest: Hex }
+  | { from: "factory_log"; created: LegalBodyCreated; adoptionDigest: Hex | null };
+
+/** A receipt's `created` answer, as the creation that settles the order. */
+function fromReceipt(outcome: Extract<CreateOutcome, { status: "created" }>): SettlingCreation {
+  return { from: "receipt", created: outcome.created, adoptionDigest: outcome.adoptionDigest };
+}
+
 /** `reserved` → `deployed`, with the hash and the block time the chain gave, and the binding
- *  check scheduled from now, every minute; one transaction. A row moved meanwhile is left alone. */
+ *  check scheduled from now, every minute; one transaction. A row moved meanwhile is left alone.
+ *  The adoption the factory used up is compared first (`compareAdoptedDigest`), on every path. */
 function deployed(
   deps: LegalBodyOrderDeps,
   id: string,
-  created: LegalBodyCreated,
-  from: "receipt" | "factory_log",
+  { from, created, adoptionDigest }: SettlingCreation,
 ): Settled {
+  compareAdoptedDigest(deps, id, adoptionDigest);
   const moved = deps.transaction(() => {
     if (!deps.repo.markDeployed(id, { txHash: created.txHash, deployedAt: created.deployedAt }))
       return false;

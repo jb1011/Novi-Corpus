@@ -134,6 +134,7 @@ function bodyStatusName(body: Address, value: number): (typeof BODY_STATUSES)[nu
 
 /** The factory's event for a body it created. */
 const LEGAL_BODY_CREATED = getAbiItem({ abi: legalBodyFactoryAbi, name: "LegalBodyCreated" });
+const LEGAL_BODY_ADOPTED = getAbiItem({ abi: legalBodyFactoryAbi, name: "LegalBodyAdopted" });
 
 /** The gas limit a create is sent with: the estimate plus {CREATE_GAS_HEADROOM_PERCENT}. */
 function createGasLimit(estimate: bigint): bigint {
@@ -258,6 +259,16 @@ export interface LegalBodyCreated {
   deployedAt: number;
 }
 
+/**
+ * A creation the factory's log names ({LegalBodyChain.findCreation}), with the digest of the
+ * adoption the factory used up for the body in the same transaction: its `LegalBodyAdopted` there,
+ * or null when the node gives none.
+ */
+export interface FoundCreation {
+  created: LegalBodyCreated;
+  adoptionDigest: Hex | null;
+}
+
 /** What {LegalBodyChain.submitCreate} did with the create it signed. */
 export type SubmitCreateResult =
   | { status: "sent"; txHash: Hex; rawTx: Hex; nonce: number }
@@ -265,9 +276,10 @@ export type SubmitCreateResult =
   | { status: "not_recorded" };
 
 /** What the chain says, at the moment it is asked, about one create transaction
- *  ({LegalBodyChain.createOutcome}). */
+ *  ({LegalBodyChain.createOutcome}). `created` carries the digest of the guardian's adoption the
+ *  factory used up for the body in that transaction (its `LegalBodyAdopted`). */
 export type CreateOutcome =
-  | { status: "created"; created: LegalBodyCreated }
+  | { status: "created"; created: LegalBodyCreated; adoptionDigest: Hex }
   | { status: "reverted" }
   | { status: "absent" };
 
@@ -1147,10 +1159,12 @@ export class LegalBodyChain {
    * - `absent`: the node has no receipt for it (viem's TransactionReceiptNotFoundError, and only
    *   that): not mined yet, or never;
    * - `reverted`: mined, and reverted;
-   * - `created`: mined, with the factory's `LegalBodyCreated` for `expected.bodyAddress`.
+   * - `created`: mined, with the factory's `LegalBodyCreated` for `expected.bodyAddress`, and the
+   *   digest from the factory's `LegalBodyAdopted` for that body in the same receipt: the adoption
+   *   the create used up.
    *
-   * A successful receipt without that event throws, and so does any failure to read the receipt (a
-   * rate limit, a timeout): neither is an answer about the transaction.
+   * A successful receipt without either event throws, and so does any failure to read the receipt
+   * (a rate limit, a timeout): neither is an answer about the transaction.
    */
   async createOutcome(txHash: Hex, expected: { bodyAddress: Address }): Promise<CreateOutcome> {
     let receipt: TransactionReceipt;
@@ -1161,9 +1175,11 @@ export class LegalBodyChain {
       throw e;
     }
     if (receipt.status !== "success") return { status: "reverted" };
+    const created = await this.creationIn(txHash, receipt, expected.bodyAddress);
     return {
       status: "created",
-      created: await this.creationIn(txHash, receipt, expected.bodyAddress),
+      created,
+      adoptionDigest: this.adoptionDigestIn(txHash, receipt, expected.bodyAddress),
     };
   }
 
@@ -1205,12 +1221,17 @@ export class LegalBodyChain {
    * large" answer halves it for the rest of the search, down to {CREATION_LOG_WINDOW_FLOOR}; a
    * refusal at the floor throws. Any other failure to read throws. `undefined` means the whole range
    * was searched and the factory did not create the body in it. A log a reorg removed is ignored.
+   *
+   * A creation found comes with the digest of the adoption the factory used up for the body: its
+   * `LegalBodyAdopted` in the creating transaction, read by the body's indexed topic in that one
+   * block ({adoptedDigestLogged}). Without one, the creation is still found, and the digest is null:
+   * the chain says the body was created.
    */
   async findCreation(p: {
     bodyAddress: Address;
     fromBlock: bigint;
     toBlock?: bigint;
-  }): Promise<LegalBodyCreated | undefined> {
+  }): Promise<FoundCreation | undefined> {
     const toBlock = p.toBlock ?? (await this.head()).number;
     let window = CREATION_LOG_WINDOW_BLOCKS;
     let cursor = p.fromBlock;
@@ -1232,14 +1253,36 @@ export class LegalBodyChain {
         continue;
       }
       const log = this.factoryCreation(logs, p.bodyAddress);
-      if (log)
-        return this.creationRecord(log.args, {
-          txHash: log.transactionHash,
-          blockNumber: log.blockNumber,
-        });
+      if (log) {
+        const at = { txHash: log.transactionHash, blockNumber: log.blockNumber };
+        const created = await this.creationRecord(log.args, at);
+        return { created, adoptionDigest: await this.adoptedDigestLogged(p.bodyAddress, at) };
+      }
       cursor = end + 1n;
     }
     return undefined;
+  }
+
+  /**
+   * The digest of the adoption the factory used up for `bodyAddress` in the transaction `at`, from
+   * its `LegalBodyAdopted` logs for the body (by the body's indexed topic) in that transaction's one
+   * block, or null when there is none. Only a log of that transaction counts, and among its logs
+   * only one the factory emitted for the body, as in a receipt ({factoryAdoption}). A failure to
+   * read throws.
+   */
+  private async adoptedDigestLogged(
+    bodyAddress: Address,
+    at: { txHash: Hex; blockNumber: bigint },
+  ): Promise<Hex | null> {
+    const logs = await this.d.publicClient.getLogs({
+      address: this.d.factory,
+      event: LEGAL_BODY_ADOPTED,
+      args: { legalBody: bodyAddress },
+      fromBlock: at.blockNumber,
+      toBlock: at.blockNumber,
+    });
+    const ofTx = logs.filter((l) => l.transactionHash.toLowerCase() === at.txHash.toLowerCase());
+    return this.factoryAdoption(ofTx, bodyAddress)?.args.adoptionDigest ?? null;
   }
 
   /** The factory's `LegalBodyCreated` logs for `bodyAddress` in blocks `fromBlock` to `toBlock`,
@@ -1282,6 +1325,32 @@ export class LegalBodyChain {
         `createLegalBody ${txHash} succeeded, but the factory emitted no LegalBodyCreated for ${bodyAddress} in it`,
       );
     return this.creationRecord(log.args, { txHash, blockNumber: receipt.blockNumber });
+  }
+
+  /**
+   * The factory's `LegalBodyAdopted` for `bodyAddress` among `logs`, or `undefined`. As for the
+   * creation ({factoryCreation}), only a log the FACTORY emitted counts, and not one a reorg
+   * removed.
+   */
+  private factoryAdoption(logs: readonly Log<bigint, number, false>[], bodyAddress: Address) {
+    const fromFactory = logs.filter((l) => !l.removed && isAddressEqual(l.address, this.d.factory));
+    return parseEventLogs({
+      abi: legalBodyFactoryAbi,
+      eventName: "LegalBodyAdopted",
+      logs: fromFactory,
+    }).find((l) => isAddressEqual(l.args.legalBody, bodyAddress));
+  }
+
+  /** The digest of the adoption the factory used up for `bodyAddress` in a SUCCESSFUL receipt of
+   *  the create `txHash`: its `LegalBodyAdopted` for the body ({factoryAdoption}). Without it, it
+   *  throws: the factory emits it in every creation, beside `LegalBodyCreated`. */
+  private adoptionDigestIn(txHash: Hex, receipt: TransactionReceipt, bodyAddress: Address): Hex {
+    const log = this.factoryAdoption(receipt.logs, bodyAddress);
+    if (!log)
+      throw new Error(
+        `createLegalBody ${txHash} succeeded, but the factory emitted no LegalBodyAdopted for ${bodyAddress} in it`,
+      );
+    return log.args.adoptionDigest;
   }
 
   /** A creation's record. `deployedAt` is the timestamp of the block it was mined in, read from

@@ -45,7 +45,7 @@ import {
   takeDoorTokens,
   toOrderView,
 } from "./orders";
-import { resolveOrder } from "./resolver";
+import { compareAdoptedDigest, resolveOrder } from "./resolver";
 import { refusal } from "./sentences";
 import { type LegalText, LegalTextNotApprovedError, assertTextsServable } from "./texts/index";
 
@@ -588,6 +588,8 @@ const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(r
  * A create that was recorded, sent or perhaps sent, is read at most `DOOR_RECEIPT_READS` times,
  * `DOOR_RECEIPT_INTERVAL_MS` apart, each read through `chainCall`:
  *  - `created`: the order is deployed, and its binding check is scheduled from now, every minute;
+ *    the adoption the factory used up is compared with the stored one first
+ *    (`compareAdoptedDigest`: a difference writes one error line and changes nothing);
  *  - `reverted`: the wait ends with one resolver pass (`resolveOrder`), run under the lock this
  *    door already holds. It settles the order from the chain: it may submit the create again,
  *    lapse the order, or leave it `reserved` on the resolve schedule;
@@ -638,6 +640,7 @@ export async function createAfterReserve(
     }
     if (outcome.status === "created") {
       const { created } = outcome;
+      compareAdoptedDigest(deps, orderId, outcome.adoptionDigest);
       deps.transaction(() => {
         if (
           deps.repo.markDeployed(orderId, {

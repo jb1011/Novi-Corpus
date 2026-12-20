@@ -235,8 +235,16 @@ async function submitFor(
   return submitLinkAndCreate(p.deps ?? deps(), row.tenantId, row.legalBodyId, signed);
 }
 
-/** The chain's answer for a create that made the body it was expected to make. */
-function createdAs(txHash: Hex, bodyAddress: Address): CreateOutcome {
+/** The digest of the order's stored adoption. */
+function storedDigestOf(row: LegalBodyRecord): Hex {
+  const digest = s.adoptions.find(row.legalBodyId)?.digest;
+  if (digest === undefined) throw new Error(`order ${row.legalBodyId} holds no adoption`);
+  return digest;
+}
+
+/** The chain's answer for a create that made the body it was expected to make, using up the
+ *  adoption whose digest is `adoptionDigest`. */
+function createdAs(txHash: Hex, bodyAddress: Address, adoptionDigest: Hex): CreateOutcome {
   return {
     status: "created",
     created: {
@@ -249,6 +257,7 @@ function createdAs(txHash: Hex, bodyAddress: Address): CreateOutcome {
       blockNumber: Number(LINK_HEAD.number) + 1,
       deployedAt: DEPLOYED_AT,
     },
+    adoptionDigest,
   };
 }
 
@@ -335,7 +344,7 @@ describe("the order of effects, through a real LegalBodyChain", () => {
     const row = draft();
     const { seam, steps } = realCreate(row.legalBodyId);
     chain.createOutcome.mockImplementation(async (txHash, expected) =>
-      createdAs(txHash, expected.bodyAddress),
+      createdAs(txHash, expected.bodyAddress, storedDigestOf(row)),
     );
 
     const result = await submitFor(row);
@@ -409,7 +418,9 @@ describe("the door's wait for the receipt", () => {
     const row = draft();
     chain.createOutcome
       .mockResolvedValueOnce({ status: "absent" })
-      .mockImplementationOnce(async (txHash, expected) => createdAs(txHash, expected.bodyAddress));
+      .mockImplementationOnce(async (txHash, expected) =>
+        createdAs(txHash, expected.bodyAddress, storedDigestOf(row)),
+      );
 
     const result = await submitFor(row);
 
@@ -426,6 +437,46 @@ describe("the door's wait for the receipt", () => {
     expect(chain.createOutcome).toHaveBeenCalledWith(SIGNED.txHash, {
       bodyAddress: after.bodyAddress,
     });
+  });
+
+  test("a receipt that names the stored adoption as the one the factory used up writes no line about it", async () => {
+    const row = draft();
+    chain.createOutcome.mockImplementationOnce(async (txHash, expected) =>
+      createdAs(txHash, expected.bodyAddress, storedDigestOf(row)),
+    );
+
+    expect(await submitFor(row)).toMatchObject({ status: "deployed" });
+
+    expect(opsLines().filter((l) => l.opslog === "legal_body_adoption_digest_differs")).toEqual([]);
+  });
+
+  test("a receipt that names another adoption than the stored one: the order is deployed all the same and its adoption stays as stored, with one error line naming the order and both digests", async () => {
+    const row = draft();
+    const stored = s.adoptions.find(row.legalBodyId);
+    const other = H("e");
+    chain.createOutcome.mockImplementationOnce(async (txHash, expected) =>
+      createdAs(txHash, expected.bodyAddress, other),
+    );
+
+    const result = await submitFor(row);
+
+    const after = rowOf(row.legalBodyId);
+    expect(after.bindingState).toBe("deployed");
+    expect(after.createTxHash).toBe(SIGNED.txHash);
+    expect(after.deployedAt).toBe(DEPLOYED_AT);
+    expect(after.nextBindingCheckAt).toBe(startedAt);
+    expect(result).toEqual({ status: "deployed", order: orderViewOf(deps(), after) });
+    expect(s.adoptions.find(row.legalBodyId)).toEqual(stored);
+    expect(opsLines().filter((l) => l.opslog === "legal_body_adoption_digest_differs")).toEqual([
+      {
+        opslog: "legal_body_adoption_digest_differs",
+        at: expect.any(String),
+        level: "error",
+        orderId: row.legalBodyId,
+        chainDigest: other,
+        storedDigest: storedDigestOf(row),
+      },
+    ]);
   });
 
   test("a create still absent after five reads leaves the order reserved, on its schedule, with its one submission", async () => {
@@ -878,7 +929,7 @@ describe("the link door on REST, with the create", () => {
     const app = makeApp(deps());
     const row = draft();
     chain.createOutcome.mockImplementationOnce(async (txHash, expected) =>
-      createdAs(txHash, expected.bodyAddress),
+      createdAs(txHash, expected.bodyAddress, storedDigestOf(row)),
     );
 
     const res = await answerOf(

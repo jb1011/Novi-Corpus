@@ -418,20 +418,32 @@ async function door(method: "GET" | "POST", path: string, body?: object) {
 }
 
 /**
- * The Guardian's order on the Charter with grant `A`, adopted with the Guardian's own wallet (the
- * served adoption message, signed as it arrives), linked for the identity by the owner's signature
- * of the served link message as it arrives, then pointed at by the owner as the binding door's
- * intent describes: the sweeper's next tick sees it linked. The steps of the harness's
- * `linkedOrder`, with the grant the Charter requires on the order.
+ * The Guardian's order on the Charter with grant `A`, adopted with the Guardian's own wallet for
+ * the identity (the served adoption message, in the factory's form, naming the contract account as
+ * the agent's key, signed as it arrives), linked for the identity by the owner's signature of the
+ * served link message as it arrives, then pointed at by the owner as the binding door's intent
+ * describes: the sweeper's next tick sees it linked. The steps of the harness's `linkedOrder`, with
+ * the grant the Charter requires on the order.
  */
 async function linkedCharterOrder(): Promise<{ id: string; body: Address }> {
   const ordered = await door("POST", ORDERS, { companyId: g.companyId, grant: structuredClone(A) });
   expect(ordered.status).toBe(201);
   const id: string = ordered.body.id;
-  const adoption = await door("POST", `${ORDERS}/${id}/adoption-message`, {});
+  // A block after the order is placed, as the chain makes one every half second: the message door
+  // dates the adoption by the head, and takes no head from before the second the order was placed.
+  await node.mine({ blocks: 1 });
+  const adoption = await door("POST", `${ORDERS}/${id}/adoption-message`, {
+    agentId: agentId.toString(),
+  });
   expect(adoption.status).toBe(200);
-  expect(adoption.body.typedData.primaryType).toBe("LegalBodyCharterAdoption");
+  expect(adoption.body.typedData.primaryType).toBe("LegalBodyAdoption");
+  expect(adoption.body.typedData.message).toMatchObject({
+    agentId: agentId.toString(),
+    agentKey: wallet,
+    guardian: g.address,
+  });
   const adopted = await door("POST", `${ORDERS}/${id}/adoption`, {
+    agentId: agentId.toString(),
     issuedAt: adoption.body.issuedAt,
     signature: await g.account.signTypedData(adoption.body.typedData),
   });

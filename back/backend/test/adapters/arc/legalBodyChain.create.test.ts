@@ -755,6 +755,51 @@ function createdLog(
   };
 }
 
+/** The digest of the adoption the factory used up in the default create. */
+const ADOPTION_DIGEST = `0x${"ad".repeat(32)}` as Hex;
+/** The `LegalBodyAdopted` event, as the factory's ABI declares it. */
+const LEGAL_BODY_ADOPTED = getAbiItem({ abi: legalBodyFactoryAbi, name: "LegalBodyAdopted" });
+
+/** A `LegalBodyAdopted` log as a node returns it: by default the factory's, for BODY, in the same
+ *  transaction and block as `createdLog`'s, with ADOPTION_DIGEST. */
+function adoptedLog(
+  p: {
+    emitter?: Address;
+    body?: Address;
+    digest?: Hex;
+    blockNumber?: bigint;
+    txHash?: Hex;
+    removed?: boolean;
+  } = {},
+): Log<bigint, number, false> {
+  return {
+    address: p.emitter ?? FACTORY,
+    topics: encodeEventTopics({
+      abi: legalBodyFactoryAbi,
+      eventName: "LegalBodyAdopted",
+      args: { legalBody: p.body ?? BODY, guardian: GUARDIAN, agentKey: ADOPTION.agentKey },
+    }) as [Hex, ...Hex[]],
+    // The six fields the event does not index, in its order.
+    data: encodeAbiParameters(
+      LEGAL_BODY_ADOPTED.inputs.filter((input) => !input.indexed),
+      [
+        p.digest ?? ADOPTION_DIGEST,
+        ADOPTION.statement,
+        ADOPTION.version,
+        "0x00000000000000000000000000000000000001e1",
+        ADOPTION.issuedAt,
+        ADOPTION.signature,
+      ],
+    ),
+    blockNumber: p.blockNumber ?? CREATED_IN,
+    blockHash: `0x${"b1".repeat(32)}`,
+    transactionHash: p.txHash ?? SIGNED.txHash,
+    transactionIndex: 0,
+    logIndex: 1,
+    removed: p.removed ?? false,
+  };
+}
+
 /** What the chain says the factory created for the default log mined in `blockNumber`. */
 function creation(blockNumber = CREATED_IN): LegalBodyCreated {
   return {
@@ -789,6 +834,9 @@ interface NodeOptions {
   wait?: () => Promise<unknown>;
   /** Every log on this chain; `getLogs` answers with those that match, as a node does. */
   logs?: Log<bigint, number, false>[];
+  /** Logs `getLogs` adds to every answer, whatever was asked: a node, or something in front of
+   *  one, that does not filter. */
+  unfiltered?: Log<bigint, number, false>[];
   /** The widest range, in blocks, the node answers `getLogs` for. A wider one is refused. */
   maxLogRange?: bigint;
   /** A `getLogs` answer that is a failure, whatever the range. */
@@ -802,8 +850,10 @@ function onChain(opts: NodeOptions = {}) {
   const unexpected = (method: string) => async (): Promise<never> => {
     throw new Error(`unexpected ${method}`);
   };
-  /** Every range `getLogs` was asked for, in order, refused or not. */
+  /** Every range `getLogs` was asked for the factory's `LegalBodyCreated` logs, in order, refused
+   *  or not; and every range it was asked for its `LegalBodyAdopted` logs. */
   const ranges: [bigint, bigint][] = [];
+  const adoptionRanges: [bigint, bigint][] = [];
   const getLogs = vi.fn(
     async (q: {
       address: Address;
@@ -812,22 +862,28 @@ function onChain(opts: NodeOptions = {}) {
       fromBlock: bigint;
       toBlock: bigint;
     }) => {
-      ranges.push([q.fromBlock, q.toBlock]);
+      (q.event.name === "LegalBodyAdopted" ? adoptionRanges : ranges).push([
+        q.fromBlock,
+        q.toBlock,
+      ]);
       if (opts.logsFail !== undefined) throw opts.logsFail;
       if (opts.maxLogRange !== undefined && q.toBlock - q.fromBlock + 1n > opts.maxLogRange)
         throw rangeTooLarge();
-      const [signature, , body] = encodeEventTopics({
+      // The event's signature and the body's indexed topic, each at its place in the event.
+      const wanted = encodeEventTopics({
         abi: [q.event],
         args: { legalBody: q.args.legalBody },
       });
-      return (opts.logs ?? []).filter(
-        (l) =>
-          isAddressEqual(l.address, q.address) &&
-          l.blockNumber >= q.fromBlock &&
-          l.blockNumber <= q.toBlock &&
-          l.topics[0] === signature &&
-          l.topics[2] === body,
-      );
+      return [
+        ...(opts.logs ?? []).filter(
+          (l) =>
+            isAddressEqual(l.address, q.address) &&
+            l.blockNumber >= q.fromBlock &&
+            l.blockNumber <= q.toBlock &&
+            wanted.every((topic, at) => topic === null || l.topics[at] === topic),
+        ),
+        ...(opts.unfiltered ?? []),
+      ];
     },
   );
   const getBlock = vi.fn(async (q: { blockNumber?: bigint; blockTag?: string }) => {
@@ -845,7 +901,15 @@ function onChain(opts: NodeOptions = {}) {
     waitForTransactionReceipt,
   } as unknown as PublicClient;
   const { chain } = world({ publicClient });
-  return { chain, getLogs, getBlock, getTransactionReceipt, waitForTransactionReceipt, ranges };
+  return {
+    chain,
+    getLogs,
+    getBlock,
+    getTransactionReceipt,
+    waitForTransactionReceipt,
+    ranges,
+    adoptionRanges,
+  };
 }
 
 const EXPECTED = { bodyAddress: BODY };
@@ -878,7 +942,7 @@ describe("createOutcome", () => {
     }
   });
 
-  test("createOutcome: a reverted receipt is reverted; the factory's LegalBodyCreated for the body is created", async () => {
+  test("createOutcome: a reverted receipt is reverted; the factory's LegalBodyCreated and LegalBodyAdopted for the body are created, with the digest of the adoption it used up", async () => {
     await expect(
       onChain({ receipt: async () => receipt("reverted") }).chain.createOutcome(
         SIGNED.txHash,
@@ -886,12 +950,37 @@ describe("createOutcome", () => {
       ),
     ).resolves.toEqual({ status: "reverted" });
 
-    const created = onChain({ receipt: async () => receipt("success", [createdLog()]) });
+    // A look-alike from another contract, and the factory's adoption for another body, come first.
+    const created = onChain({
+      receipt: async () =>
+        receipt("success", [
+          adoptedLog({ emitter: LOOKALIKE, digest: `0x${"01".repeat(32)}` }),
+          adoptedLog({ body: LOOKALIKE, digest: `0x${"02".repeat(32)}` }),
+          createdLog(),
+          adoptedLog(),
+        ]),
+    });
     await expect(created.chain.createOutcome(SIGNED.txHash, EXPECTED)).resolves.toEqual({
       status: "created",
       created: creation(),
+      adoptionDigest: ADOPTION_DIGEST,
     });
     expect(created.waitForTransactionReceipt).not.toHaveBeenCalled();
+  });
+
+  test("createOutcome: a successful receipt with the factory's LegalBodyCreated for the body but no LegalBodyAdopted of the factory for it throws", async () => {
+    for (const logs of [
+      [createdLog()],
+      [createdLog(), adoptedLog({ emitter: LOOKALIKE })],
+      [createdLog(), adoptedLog({ body: LOOKALIKE })],
+      // A log a reorg removed does not count.
+      [createdLog(), adoptedLog({ removed: true })],
+    ]) {
+      const { chain } = onChain({ receipt: async () => receipt("success", logs) });
+      await expect(chain.createOutcome(SIGNED.txHash, EXPECTED)).rejects.toThrow(
+        /no LegalBodyAdopted/,
+      );
+    }
   });
 
   test("createOutcome: a receipt status that is neither success nor reverted counts as reverted", async () => {
@@ -991,27 +1080,45 @@ describe("confirmCreate", () => {
 describe("findCreation", () => {
   const FROM = 1_000n;
 
-  test("findCreation: found in the first window, by the factory's address, the event and the body's topic", async () => {
-    const { chain, getLogs, ranges } = onChain({ logs: [createdLog({ blockNumber: 3_000n })] });
+  test("findCreation: found in the first window, by the factory's address, the event and the body's topic; the adoption beside it, by the same, in the creation's one block", async () => {
+    const { chain, getLogs, ranges, adoptionRanges } = onChain({
+      logs: [createdLog({ blockNumber: 3_000n }), adoptedLog({ blockNumber: 3_000n })],
+    });
     await expect(
       chain.findCreation({ bodyAddress: BODY, fromBlock: FROM, toBlock: 30_000n }),
-    ).resolves.toEqual(creation(3_000n));
+    ).resolves.toEqual({ created: creation(3_000n), adoptionDigest: ADOPTION_DIGEST });
     expect(CREATION_LOG_WINDOW_BLOCKS).toBe(5_000n);
     expect(ranges).toEqual([[FROM, 5_999n]]);
-    expect(getLogs).toHaveBeenCalledWith({
-      address: FACTORY,
-      event: LEGAL_BODY_CREATED,
-      args: { legalBody: BODY },
-      fromBlock: FROM,
-      toBlock: 5_999n,
-    });
+    expect(adoptionRanges).toEqual([[3_000n, 3_000n]]);
+    expect(getLogs.mock.calls).toEqual([
+      [
+        {
+          address: FACTORY,
+          event: LEGAL_BODY_CREATED,
+          args: { legalBody: BODY },
+          fromBlock: FROM,
+          toBlock: 5_999n,
+        },
+      ],
+      [
+        {
+          address: FACTORY,
+          event: LEGAL_BODY_ADOPTED,
+          args: { legalBody: BODY },
+          fromBlock: 3_000n,
+          toBlock: 3_000n,
+        },
+      ],
+    ]);
   });
 
   test("findCreation: found in the third window, one window at a time", async () => {
-    const { chain, ranges } = onChain({ logs: [createdLog({ blockNumber: 11_042n })] });
+    const { chain, ranges } = onChain({
+      logs: [createdLog({ blockNumber: 11_042n }), adoptedLog({ blockNumber: 11_042n })],
+    });
     await expect(
       chain.findCreation({ bodyAddress: BODY, fromBlock: FROM, toBlock: 30_000n }),
-    ).resolves.toEqual(creation(11_042n));
+    ).resolves.toEqual({ created: creation(11_042n), adoptionDigest: ADOPTION_DIGEST });
     expect(ranges).toEqual([
       [FROM, 5_999n],
       [6_000n, 10_999n],
@@ -1022,12 +1129,12 @@ describe("findCreation", () => {
   test("findCreation: a range too large answer halves the window, and the search still completes", async () => {
     const TO = FROM + 4_999n;
     const { chain, ranges } = onChain({
-      logs: [createdLog({ blockNumber: TO - 10n })],
+      logs: [createdLog({ blockNumber: TO - 10n }), adoptedLog({ blockNumber: TO - 10n })],
       maxLogRange: 1_500n,
     });
     await expect(
       chain.findCreation({ bodyAddress: BODY, fromBlock: FROM, toBlock: TO }),
-    ).resolves.toEqual(creation(TO - 10n));
+    ).resolves.toEqual({ created: creation(TO - 10n), adoptionDigest: ADOPTION_DIGEST });
     expect(ranges).toEqual([
       [FROM, FROM + 4_999n], // 5,000: refused
       [FROM, FROM + 2_499n], // 2,500: refused
@@ -1089,15 +1196,53 @@ describe("findCreation", () => {
       logs: [
         createdLog({ blockNumber: 2_000n, removed: true }),
         createdLog({ blockNumber: 7_000n }),
+        adoptedLog({ blockNumber: 7_000n }),
       ],
     });
     await expect(
       chain.findCreation({ bodyAddress: BODY, fromBlock: FROM, toBlock: 30_000n }),
-    ).resolves.toEqual(creation(7_000n));
+    ).resolves.toEqual({ created: creation(7_000n), adoptionDigest: ADOPTION_DIGEST });
     expect(ranges).toEqual([
       [FROM, 5_999n],
       [6_000n, 10_999n],
     ]);
+  });
+
+  test("findCreation: the adoption beside the creation is the factory's LegalBodyAdopted for the body in the creating transaction, past a look-alike from another contract, another body's, another transaction's and a removed log; with none, the creation is still found, with no digest", async () => {
+    const IN = 3_000n;
+    const lookalike = (seed: string) => `0x${seed.repeat(32)}` as Hex;
+    const { chain } = onChain({
+      logs: [
+        createdLog({ blockNumber: IN }),
+        adoptedLog({ blockNumber: IN, digest: lookalike("a1"), removed: true }),
+        adoptedLog({ blockNumber: IN, digest: lookalike("a2"), txHash: `0x${"7b".repeat(32)}` }),
+        adoptedLog({ blockNumber: IN }),
+      ],
+      // Answered whatever was asked: the adapter's own guards must leave them out.
+      unfiltered: [
+        adoptedLog({ blockNumber: IN, digest: lookalike("a3"), emitter: LOOKALIKE }),
+        adoptedLog({ blockNumber: IN, digest: lookalike("a4"), body: LOOKALIKE }),
+      ],
+    });
+    await expect(
+      chain.findCreation({ bodyAddress: BODY, fromBlock: FROM, toBlock: 30_000n }),
+    ).resolves.toEqual({ created: creation(IN), adoptionDigest: ADOPTION_DIGEST });
+
+    const none = onChain({
+      logs: [
+        createdLog({ blockNumber: IN }),
+        adoptedLog({ blockNumber: IN, digest: lookalike("a1"), removed: true }),
+        adoptedLog({ blockNumber: IN, digest: lookalike("a2"), txHash: `0x${"7b".repeat(32)}` }),
+      ],
+      unfiltered: [
+        adoptedLog({ blockNumber: IN, digest: lookalike("a3"), emitter: LOOKALIKE }),
+        adoptedLog({ blockNumber: IN, digest: lookalike("a4"), body: LOOKALIKE }),
+      ],
+    });
+    await expect(
+      none.chain.findCreation({ bodyAddress: BODY, fromBlock: FROM, toBlock: 30_000n }),
+    ).resolves.toEqual({ created: creation(IN), adoptionDigest: null });
+    expect(none.adoptionRanges).toEqual([[IN, IN]]);
   });
 
   test("findCreation: an RPC failure throws, and is not retried as a range refusal", async () => {
@@ -1114,7 +1259,7 @@ describe("findCreation", () => {
 describe("deployedAt", () => {
   test("deployedAt is the creating block's time, read by number; a failed read throws, in all three", async () => {
     const at = onChain({
-      receipt: async () => receipt("success", [createdLog()]),
+      receipt: async () => receipt("success", [createdLog(), adoptedLog()]),
       logs: [createdLog()],
     });
     await at.chain.createOutcome(SIGNED.txHash, EXPECTED);
@@ -1126,7 +1271,7 @@ describe("deployedAt", () => {
 
     const failure = timedOut();
     const broken = onChain({
-      receipt: async () => receipt("success", [createdLog()]),
+      receipt: async () => receipt("success", [createdLog(), adoptedLog()]),
       wait: async () => receipt("success", [createdLog()]),
       logs: [createdLog()],
       block: failing(failure),

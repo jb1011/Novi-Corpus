@@ -321,8 +321,16 @@ const opsLines = () =>
     }
   });
 
-/** The create found mined at the first read of its receipt. */
-function created(txHash: Hex, bodyAddress: Address): CreateOutcome {
+/** The digest of the order's stored adoption in `w`. */
+function storedDigestIn(w: World, id: string): Hex {
+  const digest = w.s.adoptions.find(id)?.digest;
+  if (digest === undefined) throw new Error(`order ${id} holds no adoption`);
+  return digest;
+}
+
+/** The create found mined at the first read of its receipt, using up the adoption whose digest is
+ *  `adoptionDigest`. */
+function created(txHash: Hex, bodyAddress: Address, adoptionDigest: Hex): CreateOutcome {
   return {
     status: "created",
     created: {
@@ -335,19 +343,24 @@ function created(txHash: Hex, bodyAddress: Address): CreateOutcome {
       blockNumber: Number(LINK_HEAD.number) + 1,
       deployedAt: Number(LINK_HEAD.timestamp) + 2,
     },
+    adoptionDigest,
   };
 }
 
 /**
  * One order linked twice from the same state: through the door in one world and through the tool
- * in its twin, both chains steered alike, with the same signed link.
+ * in its twin, both chains steered alike, with the same signed link. `steer` is told the digest of
+ * the order's stored adoption, the same in both worlds.
  */
-async function linkedBothWays(steer: (chain: FakeLinkChainMembers) => void = () => {}) {
+async function linkedBothWays(
+  steer: (chain: FakeLinkChainMembers, adoptionDigest: Hex) => void = () => {},
+) {
   const door = world();
   const row = await ordered(door);
   const tool = twinOf(door);
-  steer(door.chain);
-  steer(tool.chain);
+  const adoptionDigest = storedDigestIn(door, row.legalBodyId);
+  steer(door.chain, adoptionDigest);
+  steer(tool.chain, adoptionDigest);
   const signed = await signedLink(linkFor(row));
   const viaDoor = await answerOf(
     await call(door.app, "POST", linkPath(row.legalBodyId), await sessionOf(guardian), signed),
@@ -554,9 +567,9 @@ describe("each tool answers what its door answers for the same input", () => {
       ),
     );
 
-    const deployed = await linkedBothWays((chain) =>
+    const deployed = await linkedBothWays((chain, adoptionDigest) =>
       chain.createOutcome.mockImplementation(async (txHash, expected) =>
-        created(txHash, expected.bodyAddress),
+        created(txHash, expected.bodyAddress, adoptionDigest),
       ),
     );
     expect(deployed.viaDoor.status).toBe(200);
@@ -601,7 +614,7 @@ describe("each tool answers what its door answers for the same input", () => {
     const key = keyOf(w, guardian.address);
     const token = await sessionOf(guardian);
     w.chain.createOutcome.mockImplementation(async (txHash, expected) =>
-      created(txHash, expected.bodyAddress),
+      created(txHash, expected.bodyAddress, storedDigestIn(w, row.legalBodyId)),
     );
 
     const readBoth = async (): Promise<Json> => {

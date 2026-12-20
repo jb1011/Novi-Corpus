@@ -444,7 +444,12 @@ describe("a refresh of the binding", () => {
       deployedAt: nowSeconds() - 5,
     };
     chain.createdState.mockResolvedValue("created");
-    chain.createOutcome.mockResolvedValue({ status: "created", created });
+    // The adoption the factory used up: a placeholder, as this order holds none.
+    chain.createOutcome.mockResolvedValue({
+      status: "created",
+      created,
+      adoptionDigest: keccak256(toHex("adoption-digest")),
+    });
 
     const res = await answerOf(
       await call(app, "POST", refreshPath(row.legalBodyId), await sessionOf(guardian)),
