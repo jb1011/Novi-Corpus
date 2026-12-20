@@ -19,7 +19,7 @@ import {
   LegalBodyGasTooHighError,
 } from "../../src/adapters/arc/legalBodyChain";
 import { ContractRevertError } from "../../src/adapters/arc/relay";
-import { linkOfRow } from "../../src/legalBody/create";
+import { adoptionOfRow, linkOfRow } from "../../src/legalBody/create";
 import { offChainLinkDigest } from "../../src/legalBody/link";
 import { submitLinkAndCreate } from "../../src/legalBody/linkDoor";
 import { type LegalBodyOrderDeps, createOrder, orderLockKey } from "../../src/legalBody/orders";
@@ -574,16 +574,19 @@ describe("rule 3: the head's time is past the deadline", () => {
 // ── Rule 4: nothing was submitted ───────────────────────────────────────────────────────────
 
 describe("rule 4: no submission recorded", () => {
-  test("the link is checked again and the create submitted with the row's own link and signature, recorded at the nonce it was signed with", async () => {
+  test("the link is checked again with the guardian's adoption and the create submitted with the row's own link, signature and adoption, recorded at the nonce it was signed with", async () => {
     const row = await reservedOrder();
     signedNonce = 9;
 
     expect(await resolveOrder(deps(), row.legalBodyId)).toBe("resubmitted");
 
-    expect(chain.estimateCreate.mock.calls).toEqual([[linkOfRow(row), row.linkSignature]]);
+    const adoption = adoptionOfRow(deps(), row);
+    expect(chain.estimateCreate.mock.calls).toEqual([
+      [linkOfRow(row), row.linkSignature, adoption],
+    ]);
     expect(chain.submitCreate).toHaveBeenCalledOnce();
     expect(chain.submitCreate.mock.calls[0]?.[0]).toEqual(
-      expect.objectContaining({ link: linkOfRow(row), signature: row.linkSignature }),
+      expect.objectContaining({ link: linkOfRow(row), signature: row.linkSignature, adoption }),
     );
     expect(s.repo.listDeploySubmissions(row.legalBodyId)).toEqual([
       expect.objectContaining({ nonce: 9 }),
@@ -864,6 +867,26 @@ describe("the re-submit step", () => {
         outcome: "waiting",
         why: "link_refused",
         code: "agent_wallet_required",
+      }),
+    ]);
+  });
+
+  test("a registry that names another wallet at the create than the key adopted with waits with create_refused and the name AgentKeyChangedError, and nothing is recorded", async () => {
+    const row = await reservedOrder();
+    chain.agentWallet.mockResolvedValue(getAddress("0x00000000000000000000000000000000000000b2"));
+
+    expect(await resolveOrder(deps(), row.legalBodyId)).toBe("waiting");
+
+    expect(chain.submitCreate).not.toHaveBeenCalled();
+    expect(s.repo.listDeploySubmissions(row.legalBodyId)).toEqual([]);
+    expect(rowOf(row.legalBodyId).bindingState).toBe("reserved");
+    expect(opsLines()).toEqual([
+      expect.objectContaining({
+        opslog: "legal_body_resolve",
+        orderId: row.legalBodyId,
+        outcome: "waiting",
+        why: "create_refused",
+        errorName: "AgentKeyChangedError",
       }),
     ]);
   });

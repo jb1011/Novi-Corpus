@@ -306,7 +306,7 @@ export class FakeStatementChain implements StatementChainPort {
     this.bodies.set(bodyAddress.toLowerCase(), {
       creator: identityOwner,
       status: "active",
-      metaAgentId: BigInt(agentId),
+      bodyAgentId: BigInt(agentId),
       oaHash: oaManifestHash,
       ...over,
     });

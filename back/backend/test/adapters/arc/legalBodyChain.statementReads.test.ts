@@ -26,8 +26,8 @@ import {
 import { describe, expect, test, vi } from "vitest";
 import {
   iIdentityRegistryAbi,
+  legalBodyAbi,
   legalBodyFactoryAbi,
-  legalManagerAbi,
 } from "../../../src/abis/generated";
 import {
   type AgentSnapshot,
@@ -90,8 +90,10 @@ interface FakeBody {
   creator: Address;
   /** The raw `status()`. The contract's enum is Active, WindingDown, Dissolved. */
   status: number;
-  /** `meta()`: the EIN, the formation date, the operating agreement's hash, the agent id. */
-  meta: readonly [string, bigint, Hex, bigint];
+  /** `agentId()`: the agent the body names itself. */
+  agentId: bigint;
+  /** `operatingAgreementHash()`. */
+  oaHash: Hex;
 }
 
 /** A factory's list of versions: each published version, from version 1, and per body the version
@@ -127,13 +129,13 @@ function emptyChain(): FakeChain {
 }
 
 /** The factory's window for executing an upgrade once its delay has passed: 30 days. */
-const UPGRADE_EXECUTION_WINDOW = 30n * 24n * 60n * 60n;
+const EXECUTION_WINDOW = 30n * 24n * 60n * 60n;
 
 type Contract = "factory" | "registry" | "body";
 const ABI: Record<Contract, Abi> = {
   factory: legalBodyFactoryAbi,
   registry: iIdentityRegistryAbi,
-  body: legalManagerAbi,
+  body: legalBodyAbi,
 };
 
 function contractAt(chain: FakeChain, to: Address): Contract | undefined {
@@ -153,14 +155,16 @@ function viewValue(
   switch (`${contract}.${functionName}`) {
     case "factory.linkedLegalBody":
       return chain.linked.get(args[0] as bigint) ?? zeroAddress;
-    case "factory.identityOwnerAtCreation":
+    case "factory.identityOwnerOf":
       return chain.bodies.get(getAddress(args[0] as Address))?.creator ?? zeroAddress;
     case "registry.getAgentWallet":
       return chain.wallets.get(args[0] as bigint) ?? zeroAddress;
     case "body.status":
       return chain.bodies.get(getAddress(to))?.status;
-    case "body.meta":
-      return chain.bodies.get(getAddress(to))?.meta;
+    case "body.agentId":
+      return chain.bodies.get(getAddress(to))?.agentId;
+    case "body.operatingAgreementHash":
+      return chain.bodies.get(getAddress(to))?.oaHash;
   }
   const versions = chain.versions;
   if (contract !== "factory" || versions === undefined) return undefined;
@@ -173,8 +177,8 @@ function viewValue(
       const pending = versions.pending.get(getAddress(args[0] as Address));
       return pending === undefined ? [0n, 0n] : [pending.version, pending.executableAt];
     }
-    case "UPGRADE_EXECUTION_WINDOW":
-      return UPGRADE_EXECUTION_WINDOW;
+    case "EXECUTION_WINDOW":
+      return EXECUTION_WINDOW;
     case "versionInfo": {
       // An unlisted version reverts, as the factory's `UnknownVersion` does.
       const listed = versions.versions[Number(args[0] as bigint) - 1];
@@ -341,15 +345,16 @@ function viewsRead(chain: FakeChain, node: FakeRpcNode): string[] {
 }
 
 /** The views a snapshot of `requests` reads, in order: per agent, its linked body and its wallet;
- *  per body, its creator, its status and its meta. */
+ *  per body, its creator, its status, its agent and its agreement's hash. */
 function viewsOf(requests: readonly SnapshotRequest[]): string[] {
   return requests.flatMap(({ agentId, bodies }) => [
     `factory.linkedLegalBody(${agentId})`,
     `registry.getAgentWallet(${agentId})`,
     ...bodies.flatMap((b) => [
-      `factory.identityOwnerAtCreation(${b})`,
+      `factory.identityOwnerOf(${b})`,
       `${b}.status()`,
-      `${b}.meta()`,
+      `${b}.agentId()`,
+      `${b}.operatingAgreementHash()`,
     ]),
   ]);
 }
@@ -358,24 +363,21 @@ function viewsOf(requests: readonly SnapshotRequest[]): string[] {
  * Two agents and three bodies, every fact distinct:
  * - agent 1000 is linked to its body 1 and has a wallet; its body 2 is dissolved, and the factory
  *   recorded no creator for it;
- * - agent 1001 is linked to nothing and has no wallet; its body 3 is winding down, carries an EIN
- *   and a formation date, and names agent 4242 in its own meta.
+ * - agent 1001 is linked to nothing and has no wallet; its body 3 is winding down, and names
+ *   agent 4242 as its own.
  */
 function twoAgentsThreeBodies(): { chain: FakeChain; requests: SnapshotRequest[] } {
   const chain = emptyChain();
   chain.linked.set(1000n, bodyAt(1));
   chain.wallets.set(1000n, WALLET);
-  chain.bodies.set(bodyAt(1), { creator: OWNER, status: 0, meta: ["", 0n, word("AB"), 1000n] });
+  chain.bodies.set(bodyAt(1), { creator: OWNER, status: 0, agentId: 1000n, oaHash: word("AB") });
   chain.bodies.set(bodyAt(2), {
     creator: zeroAddress,
     status: 2,
-    meta: ["", 0n, word("cd"), 1000n],
+    agentId: 1000n,
+    oaHash: word("cd"),
   });
-  chain.bodies.set(bodyAt(3), {
-    creator: OWNER,
-    status: 1,
-    meta: ["00-0000000", 1_700_000_000n, word("ef"), 4242n],
-  });
+  chain.bodies.set(bodyAt(3), { creator: OWNER, status: 1, agentId: 4242n, oaHash: word("ef") });
   return {
     chain,
     requests: [
@@ -392,12 +394,12 @@ const TWO_AGENTS: AgentSnapshot[] = [
     linked: bodyAt(1),
     agentWallet: WALLET,
     bodies: [
-      { body: bodyAt(1), creator: OWNER, status: "active", metaAgentId: 1000n, oaHash: word("ab") },
+      { body: bodyAt(1), creator: OWNER, status: "active", bodyAgentId: 1000n, oaHash: word("ab") },
       {
         body: bodyAt(2),
         creator: undefined,
         status: "dissolved",
-        metaAgentId: 1000n,
+        bodyAgentId: 1000n,
         oaHash: word("cd"),
       },
     ],
@@ -411,7 +413,7 @@ const TWO_AGENTS: AgentSnapshot[] = [
         body: bodyAt(3),
         creator: OWNER,
         status: "winding_down",
-        metaAgentId: 4242n,
+        bodyAgentId: 4242n,
         oaHash: word("ef"),
       },
     ],
@@ -423,17 +425,20 @@ const TWO_AGENTS: AgentSnapshot[] = [
 const TWO_AGENTS_VIEWS = [
   "factory.linkedLegalBody(1000)",
   "registry.getAgentWallet(1000)",
-  `factory.identityOwnerAtCreation(${bodyAt(1)})`,
+  `factory.identityOwnerOf(${bodyAt(1)})`,
   `${bodyAt(1)}.status()`,
-  `${bodyAt(1)}.meta()`,
-  `factory.identityOwnerAtCreation(${bodyAt(2)})`,
+  `${bodyAt(1)}.agentId()`,
+  `${bodyAt(1)}.operatingAgreementHash()`,
+  `factory.identityOwnerOf(${bodyAt(2)})`,
   `${bodyAt(2)}.status()`,
-  `${bodyAt(2)}.meta()`,
+  `${bodyAt(2)}.agentId()`,
+  `${bodyAt(2)}.operatingAgreementHash()`,
   "factory.linkedLegalBody(1001)",
   "registry.getAgentWallet(1001)",
-  `factory.identityOwnerAtCreation(${bodyAt(3)})`,
+  `factory.identityOwnerOf(${bodyAt(3)})`,
   `${bodyAt(3)}.status()`,
-  `${bodyAt(3)}.meta()`,
+  `${bodyAt(3)}.agentId()`,
+  `${bodyAt(3)}.operatingAgreementHash()`,
 ];
 
 /**
@@ -459,7 +464,8 @@ function manyAgents(
       chain.bodies.set(body, {
         creator: n % 2 === 0 ? zeroAddress : OWNER,
         status: n % 3,
-        meta: ["", 0n, word(n.toString(16).padStart(2, "0")), agentId],
+        agentId,
+        oaHash: word(n.toString(16).padStart(2, "0")),
       });
     }
     if (bodies[0]) chain.linked.set(agentId, bodies[0]);
@@ -489,8 +495,8 @@ function heldBy(chain: FakeChain, requests: readonly SnapshotRequest[]): AgentSn
         body,
         creator: isAddressEqual(held.creator, zeroAddress) ? undefined : held.creator,
         status,
-        metaAgentId: held.meta[3],
-        oaHash: held.meta[2].toLowerCase() as Hex,
+        bodyAgentId: held.agentId,
+        oaHash: held.oaHash.toLowerCase() as Hex,
       };
     }),
   }));
@@ -566,15 +572,19 @@ describe.each(MODES)("readStatementSnapshot $mode", ({ deps }) => {
     expect(node.calls).toEqual(["eth_getBlockByNumber"]);
   });
 
-  test.each(["linkedLegalBody", "getAgentWallet", "identityOwnerAtCreation", "status", "meta"])(
-    "one failing call throws: a reverted %s is no answer",
-    async (view) => {
-      const { chain, requests } = twoAgentsThreeBodies();
-      chain.failing.add(view);
-      const err = await failureOf(chainOver(nodeOver(chain), deps).readStatementSnapshot(requests));
-      expect(causeChain(err)).toContain("ContractFunctionRevertedError");
-    },
-  );
+  test.each([
+    "linkedLegalBody",
+    "getAgentWallet",
+    "identityOwnerOf",
+    "status",
+    "agentId",
+    "operatingAgreementHash",
+  ])("one failing call throws: a reverted %s is no answer", async (view) => {
+    const { chain, requests } = twoAgentsThreeBodies();
+    chain.failing.add(view);
+    const err = await failureOf(chainOver(nodeOver(chain), deps).readStatementSnapshot(requests));
+    expect(causeChain(err)).toContain("ContractFunctionRevertedError");
+  });
 
   test("a body with no code throws: its empty answer is no status", async () => {
     const { chain, requests } = twoAgentsThreeBodies();
@@ -670,7 +680,7 @@ describe("readStatementSnapshot through Multicall3", () => {
 
   test("a failed sub-call fails the snapshot in its one eth_call", async () => {
     const { chain, requests } = twoAgentsThreeBodies();
-    chain.failing.add("meta");
+    chain.failing.add("agentId");
     const node = nodeOver(chain);
 
     await expect(chainOver(node, withMulticall).readStatementSnapshot(requests)).rejects.toThrow();
@@ -686,14 +696,14 @@ describe("readStatementSnapshot with separate reads", () => {
     await chainOver(node).readStatementSnapshot(requests);
 
     const calls = ethCalls(node);
-    expect(calls).toHaveLength(13);
+    expect(calls).toHaveLength(16);
     for (const call of calls) {
       expect(isAddressEqual(targetOf(call), MULTICALL3)).toBe(false);
       expect(call.params[1]).toBe(HEAD_ON_WIRE);
     }
   });
 
-  test("100 agents with one body each: 500 reads, never more than 20 in flight", async () => {
+  test("100 agents with one body each: 600 reads, never more than 20 in flight", async () => {
     const { chain, requests } = manyAgents(100, 1);
     const node = nodeOver(chain);
     const counted = countingInFlight(node);
@@ -702,14 +712,14 @@ describe("readStatementSnapshot with separate reads", () => {
 
     expect(snapshot.agents).toStrictEqual(heldBy(chain, requests));
     const calls = ethCalls(node);
-    expect(calls).toHaveLength(500);
+    expect(calls).toHaveLength(600);
     for (const call of calls) expect(call.params[1]).toBe(HEAD_ON_WIRE);
     expect([...viewsRead(chain, node)].sort()).toEqual(viewsOf(requests).sort());
     // 20 at once while more wait their turn, and never more.
     expect(counted.peak()).toBe(20);
   });
 
-  test("a node refusing every read is asked 20 times, not 500", async () => {
+  test("a node refusing every read is asked 20 times, not 600", async () => {
     const { chain, requests } = manyAgents(100, 1);
     const node = nodeOver(chain, (method) =>
       method === "eth_call" ? { httpStatus: 429, body: "Too Many Requests" } : undefined,
@@ -741,7 +751,7 @@ describe("readStatementSnapshot with separate reads", () => {
 
     expect(causeChain(err)).toContain("HttpRequestError");
     expect(reads.mock.calls.length).toBe(startedWhenItFailed);
-    expect(startedWhenItFailed).toBeLessThan(500);
+    expect(startedWhenItFailed).toBeLessThan(600);
   });
 });
 
@@ -911,7 +921,7 @@ describe("bodyCode", () => {
       expect(viewsRead(chain, node)).toEqual([
         `factory.versionOf(${bodyAt(1)})`,
         `factory.pendingUpgrade(${bodyAt(1)})`,
-        "factory.UPGRADE_EXECUTION_WINDOW()",
+        "factory.EXECUTION_WINDOW()",
         "factory.versionInfo(2)",
       ]);
       // Every read is at the given block.
@@ -931,7 +941,7 @@ describe("bodyCode", () => {
           version: 3n,
           implementation: V3,
           executableAt: 1_900_100_000n,
-          lapsesAt: 1_900_100_000n + UPGRADE_EXECUTION_WINDOW,
+          lapsesAt: 1_900_100_000n + EXECUTION_WINDOW,
           withdrawn: true,
         },
       });

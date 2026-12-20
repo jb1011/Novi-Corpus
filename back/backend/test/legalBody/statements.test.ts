@@ -974,7 +974,7 @@ describe("a refusal for integrity", () => {
 
   test("the body names another agent: agent_mismatch", async () => {
     const row = linkedBody();
-    chain.addBody(row, { metaAgentId: 43n });
+    chain.addBody(row, { bodyAgentId: 43n });
     await expectRefused(
       (signer) => agent42(statementDeps(s, chain, { signer })),
       row.legalBodyId,

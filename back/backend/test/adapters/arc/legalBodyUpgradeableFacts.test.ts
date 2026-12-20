@@ -82,7 +82,7 @@ interface Answers {
   factoryMaxDelay: Answer;
   proxiableUUID: Answer;
   initializedVersion: Answer;
-  manager: Answer;
+  registrar: Answer;
   codeMaxDelay: Answer;
 }
 
@@ -115,7 +115,7 @@ function chain(over: Partial<Answers> = {}, calls?: string[]): PublicClient {
     factoryMaxDelay: 2_592_000n,
     proxiableUUID: SLOT,
     initializedVersion: LOCKED,
-    manager: zeroAddress,
+    registrar: zeroAddress,
     codeMaxDelay: 31_536_000n,
     ...over,
   };
@@ -126,14 +126,14 @@ function chain(over: Partial<Answers> = {}, calls?: string[]): PublicClient {
     [at(FACTORY, "versionOfImplementation"), a.versionOfImplementation],
     [at(FACTORY, "proxyInitCodeHash"), a.proxyInitCodeHash],
     [at(FACTORY, "predictLegalBody"), a.predictLegalBody],
-    [at(FACTORY, "UPGRADE_EXECUTION_WINDOW"), a.window],
+    [at(FACTORY, "EXECUTION_WINDOW"), a.window],
     [at(FACTORY, "UPGRADE_TYPEHASH"), a.upgradeTypehash],
     [at(FACTORY, "UPGRADE_CANCEL_TYPEHASH"), a.cancelTypehash],
     [at(FACTORY, "MIN_AMENDMENT_DELAY"), a.factoryMinDelay],
     [at(FACTORY, "MAX_AMENDMENT_DELAY"), a.factoryMaxDelay],
     [at(CODE, "proxiableUUID"), a.proxiableUUID],
     [at(CODE, "initializedVersion"), a.initializedVersion],
-    [at(CODE, "manager"), a.manager],
+    [at(CODE, "registrar"), a.registrar],
     [at(CODE, "MAX_AMENDMENT_DELAY"), a.codeMaxDelay],
   ]);
   const readContract = async (call: {
@@ -181,7 +181,7 @@ const NOT_PROXY_LOGIC = `${REFUSED}the legal bodies of LEGAL_BODY_FACTORY_ADDRES
 const NOT_ONE_CREATION_CODE = (how: string) =>
   `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} does not create every legal body from one creation code at the address it predicts (${how}), and this version says a legal body keeps one address for its whole life`;
 const NOT_LOCKED = (answers: string) =>
-  `${REFUSED}the legal bodies of LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} run the code at ${CODE}, which ${answers}, while locked legal-body code answers initializedVersion() with 18446744073709551615 and manager() with the zero address, and this version says an upgrade is carried out only if the version's one-time setup step is counted under its number`;
+  `${REFUSED}the legal bodies of LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} run the code at ${CODE}, which ${answers}, while locked legal-body code answers initializedVersion() with 18446744073709551615 and registrar() with the zero address, and this version says an upgrade is carried out only if the version's one-time setup step is counted under its number`;
 const OTHER_SIGNATURE = (how: string) =>
   `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} ${how}, and this version says an upgrade's signature names the legal body, the version, the address of that version's code, a number that works once and a time limit, and a cancel's names the legal body, the version, that number and a time limit`;
 const NOT_CANCELLABLE = `${REFUSED}the legal bodies of LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} run code under which the wallet that started a dissolution cannot cancel it, and this version says the Guardian Wallet can`;
@@ -262,32 +262,32 @@ test.each<[string, Partial<Answers>, string]>([
   [
     "7a, the code's initializedVersion() reverts",
     { initializedVersion: REVERTS },
-    NOT_LOCKED("does not answer initializedVersion() and manager()"),
+    NOT_LOCKED("does not answer initializedVersion() and registrar()"),
   ],
   [
-    "7b, the code's manager() reverts",
-    { manager: REVERTS },
-    NOT_LOCKED("does not answer initializedVersion() and manager()"),
+    "7b, the code's registrar() reverts",
+    { registrar: REVERTS },
+    NOT_LOCKED("does not answer initializedVersion() and registrar()"),
   ],
   [
     "7c, the code was set up once and can be set up again",
     { initializedVersion: 1n },
-    NOT_LOCKED(`answers initializedVersion() with 1 and manager() with ${zeroAddress}`),
+    NOT_LOCKED(`answers initializedVersion() with 1 and registrar() with ${zeroAddress}`),
   ],
   [
-    "7d, the code has a manager",
-    { manager: OTHER_CODE },
+    "7d, the code has a registrar",
+    { registrar: OTHER_CODE },
     NOT_LOCKED(
-      `answers initializedVersion() with 18446744073709551615 and manager() with ${OTHER_CODE}`,
+      `answers initializedVersion() with 18446744073709551615 and registrar() with ${OTHER_CODE}`,
     ),
   ],
   [
-    "8a, UPGRADE_EXECUTION_WINDOW() reverts",
+    "8a, EXECUTION_WINDOW() reverts",
     { window: REVERTS },
     `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} does not answer how long an upgrade can be carried out once its delay has passed, and this version states 2592000 seconds`,
   ],
   [
-    "8b, UPGRADE_EXECUTION_WINDOW() answers 7 days",
+    "8b, EXECUTION_WINDOW() answers 7 days",
     { window: 604_800n },
     `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} leaves 604800 seconds to carry out an upgrade once its delay has passed, and this version states 2592000`,
   ],
@@ -364,8 +364,8 @@ test.each<[string, Partial<Answers>]>([
   ["4", { versionOfImplementation: transportFault("versionOfImplementation", FACTORY) }],
   ["5", { predictLegalBody: transportFault("predictLegalBody", FACTORY) }],
   ["6", { proxiableUUID: transportFault("proxiableUUID", CODE) }],
-  ["7", { manager: transportFault("manager", CODE) }],
-  ["8", { window: transportFault("UPGRADE_EXECUTION_WINDOW", FACTORY) }],
+  ["7", { registrar: transportFault("registrar", CODE) }],
+  ["8", { window: transportFault("EXECUTION_WINDOW", FACTORY) }],
   ["9", { cancelTypehash: transportFault("UPGRADE_CANCEL_TYPEHASH", FACTORY) }],
   ["10", { factoryMinDelay: transportFault("MIN_AMENDMENT_DELAY", FACTORY) }],
   ["11", { codeMaxDelay: transportFault("MAX_AMENDMENT_DELAY", CODE) }],
@@ -391,8 +391,8 @@ test("the reads are made in order, and a refusal stops them", async () => {
     [1, [at(FACTORY, "versionOfImplementation")]],
     [2, [at(FACTORY, "proxyInitCodeHash"), at(FACTORY, "predictLegalBody")]],
     [1, [at(CODE, "proxiableUUID")]],
-    [2, [at(CODE, "initializedVersion"), at(CODE, "manager")]],
-    [1, [at(FACTORY, "UPGRADE_EXECUTION_WINDOW")]],
+    [2, [at(CODE, "initializedVersion"), at(CODE, "registrar")]],
+    [1, [at(FACTORY, "EXECUTION_WINDOW")]],
     [2, [at(FACTORY, "UPGRADE_TYPEHASH"), at(FACTORY, "UPGRADE_CANCEL_TYPEHASH")]],
     [2, [at(FACTORY, "MIN_AMENDMENT_DELAY"), at(FACTORY, "MAX_AMENDMENT_DELAY")]],
     [1, [at(CODE, "MAX_AMENDMENT_DELAY")]],

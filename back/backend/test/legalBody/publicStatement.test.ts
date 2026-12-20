@@ -150,7 +150,7 @@ const BODY_SNAPSHOT: BodySnapshot = {
   body: BODY,
   creator: OWNER,
   status: "active",
-  metaAgentId: 42n,
+  bodyAgentId: 42n,
   oaHash: FROZEN,
 };
 const AGENT: AgentSnapshot = {
@@ -610,7 +610,7 @@ describe("assembleStatement", () => {
       ],
       [
         "the body names another agent",
-        { body: { ...BODY_SNAPSHOT, metaAgentId: 43n } },
+        { body: { ...BODY_SNAPSHOT, bodyAgentId: 43n } },
         "agent_mismatch",
       ],
       [
@@ -625,17 +625,17 @@ describe("assembleStatement", () => {
 
     test("checked in order: the body, then its creator, then the agent", () => {
       const allWrong: Over = {
-        body: { ...BODY_SNAPSHOT, body: OTHER_BODY, creator: OTHER_OWNER, metaAgentId: 43n },
+        body: { ...BODY_SNAPSHOT, body: OTHER_BODY, creator: OTHER_OWNER, bodyAgentId: 43n },
         agent: { ...AGENT, agentId: 43n },
       };
       expect(problemOf(allWrong)).toBe("body_mismatch");
       expect(
         problemOf({
-          body: { ...BODY_SNAPSHOT, creator: undefined, metaAgentId: 43n },
+          body: { ...BODY_SNAPSHOT, creator: undefined, bodyAgentId: 43n },
           agent: { ...AGENT, agentId: 43n },
         }),
       ).toBe("not_ours");
-      expect(problemOf({ body: { ...BODY_SNAPSHOT, metaAgentId: 43n } })).toBe("agent_mismatch");
+      expect(problemOf({ body: { ...BODY_SNAPSHOT, bodyAgentId: 43n } })).toBe("agent_mismatch");
     });
 
     test("a company of any provider is stated: no provider is refused", () => {

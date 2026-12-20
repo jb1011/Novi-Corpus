@@ -19,6 +19,7 @@ import { bucketsByKey } from "../../src/api/routes/legalBodyOrders";
 import { ApiError } from "../../src/errors";
 import { agreementDocNames, buildAgreement, storeAgreement } from "../../src/legalBody/agreement";
 import type { LinkRefusalCode } from "../../src/legalBody/checkLink";
+import { adoptionOfRow } from "../../src/legalBody/create";
 import {
   type LegalBodyLink,
   MAX_SERVED_LINK_TTL_SECONDS,
@@ -701,7 +702,11 @@ describe("submitLink: the accepted link", () => {
       bindingCheckIntervalMs: 30_000,
     });
     expect(s.repo.acceptedAtBlock(row.legalBodyId)).toBe(Number(LINK_HEAD.number));
-    expect(chain.estimateCreate).toHaveBeenCalledWith(link, signed.signature);
+    expect(chain.estimateCreate).toHaveBeenCalledWith(
+      link,
+      signed.signature,
+      adoptionOfRow(deps(), row),
+    );
     // The block time is the head read after the check.
     expect(a.create).toHaveBeenCalledOnce();
     expect(a.create).toHaveBeenCalledWith(reserved, Number(LATER_HEAD.timestamp));
@@ -1055,7 +1060,11 @@ describe("submitLink: refusals before the reserve keep the draft", () => {
       chain.estimateCreate.mockRejectedValueOnce(revert("BadSignature"));
       const result = await submitFor(row, { signature });
       expect(result).toMatchObject({ status: "refused", code: "unsupported_signer" });
-      expect(chain.estimateCreate).toHaveBeenCalledWith(linkFor(row), signature);
+      expect(chain.estimateCreate).toHaveBeenCalledWith(
+        linkFor(row),
+        signature,
+        adoptionOfRow(deps(), row),
+      );
     }
   });
 
@@ -1350,6 +1359,10 @@ describe("the link door's codes", () => {
       already_created: true,
       gas_too_high: true,
       create_would_revert: true,
+      adoption_not_accepted: true,
+      adoption_expired: true,
+      adoption_already_used: true,
+      start_version_not_offered: true,
     };
     for (const code of [
       ...Object.keys(checkCodes),

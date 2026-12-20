@@ -662,14 +662,17 @@ export class Monitor {
     }
   }
 
+  /** The hash of the amendment pending on `body`, the first of the pair `pendingAmendment(body)`
+   *  answers (the hash, then the time it may execute), or `undefined` when it cannot be read. */
   private async readPendingAmendment(factory: Address, body: Address): Promise<Hex | undefined> {
     try {
-      return (await this.deps.rpc.readContract({
+      const [newHash] = (await this.deps.rpc.readContract({
         address: factory,
         abi: legalBodyFactoryAbi,
         functionName: "pendingAmendment",
         args: [body],
-      })) as Hex;
+      })) as readonly [Hex, bigint];
+      return newHash;
     } catch (err) {
       // Unreadable, not matching: the amendment rule escalates rather than trusting a guess.
       this.log("monitor_pending_amendment_read_failed", {

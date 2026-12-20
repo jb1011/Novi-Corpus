@@ -16,7 +16,7 @@ import { mnemonicToAccount, privateKeyToAccount } from "viem/accounts";
 import { expect } from "vitest";
 import {
   iIdentityRegistryAbi,
-  legalManagerAbi,
+  legalBodyAbi,
   mockIdentityRegistryAbi,
 } from "../../src/abis/generated";
 import { signSession } from "../../src/auth/session";
@@ -319,7 +319,7 @@ export async function asGuardian(
     h.pub,
     await walletOf(h.rpcUrl, g.account).writeContract({
       address: body,
-      abi: legalManagerAbi,
+      abi: legalBodyAbi,
       functionName,
       account: g.account,
       chain: anvilChain,
@@ -339,10 +339,10 @@ async function door(
 }
 
 /**
- * A new order of `g`, whose agreement `g` adopts with its own wallet (the served adoption message,
- * signed as it arrives, as the web app has it do before any link), linked for `agentId` by
- * `owner`'s signature of the served link message as it arrives: the link door answers it
- * `deployed`.
+ * A new order of `g`, whose agreement `g` adopts with its own wallet for `agentId` (the served
+ * adoption message, in the factory's form, signed as it arrives, as the web app has it do before
+ * any link), linked for `agentId` by `owner`'s signature of the served link message as it arrives:
+ * the link door answers it `deployed`.
  */
 export async function deployedOrder(
   h: LinkedHarness,
@@ -354,9 +354,12 @@ export async function deployedOrder(
   const ordered = await door(h, "POST", ORDERS, g, { companyId: g.companyId });
   expect(ordered.status).toBe(201);
   const id: string = ordered.body.id;
-  const adoption = await door(h, "POST", `${ORDERS}/${id}/adoption-message`, g, {});
+  const adoption = await door(h, "POST", `${ORDERS}/${id}/adoption-message`, g, {
+    agentId: agentId.toString(),
+  });
   expect(adoption.status).toBe(200);
   const adopted = await door(h, "POST", `${ORDERS}/${id}/adoption`, g, {
+    agentId: agentId.toString(),
     issuedAt: adoption.body.issuedAt,
     signature: await g.account.signTypedData(adoption.body.typedData),
   });

@@ -756,9 +756,13 @@ describe("roleLabel", () => {
   test("names the two legal-body roles", () => {
     // Role ids built from the function signatures, independently of the list roleLabel reads.
     const role = (sig: string) => pad(toFunctionSelector(sig), { dir: "right", size: 32 });
-    expect(roleLabel(role("createLegalBody(uint256,address,uint256,bytes32,uint256,bytes)"))).toBe(
-      "LegalBodyFactory.createLegalBody",
-    );
+    expect(
+      roleLabel(
+        role(
+          "createLegalBody((uint256,address,uint256,bytes32,uint256),bytes,(string,address,uint256,uint256,bytes))",
+        ),
+      ),
+    ).toBe("LegalBodyFactory.createLegalBody");
     expect(roleLabel(role("scheduleOperatingAgreementUpdate(address,bytes32,uint256,bytes)"))).toBe(
       "LegalBodyFactory.scheduleOperatingAgreementUpdate",
     );
@@ -939,6 +943,12 @@ describe("legal-body factories", () => {
         identityOwner: ADDR.operator,
         guardian: ADDR.guardian,
         linkDigest: `0x${"cd".repeat(32)}`,
+        amendmentDelay: 172_800n,
+        operatingAgreementHash: `0x${"ab".repeat(32)}`,
+        deadline: 1_900_000_000n,
+        linkSignature: `0x${"5e".repeat(65)}`,
+        number: 1n,
+        previousCreationBlock: 0n,
       },
       address,
       blockNumber: 321n,
@@ -1350,6 +1360,12 @@ describe("legal bodies: the Upgraded a body emits when its code is set", () => {
         identityOwner: ADDR.operator,
         guardian: ADDR.guardian,
         linkDigest: `0x${"cd".repeat(32)}`,
+        amendmentDelay: 172_800n,
+        operatingAgreementHash: `0x${"ab".repeat(32)}`,
+        deadline: 1_900_000_000n,
+        linkSignature: `0x${"5e".repeat(65)}`,
+        number: 1n,
+        previousCreationBlock: 0n,
       },
       address: ADDR.legalBodyFactory,
       transactionHash: over.tx ?? TX,

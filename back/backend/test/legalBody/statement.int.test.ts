@@ -653,7 +653,7 @@ describe.each([
     const creator = await pub.readContract({
       address: stack.factory,
       abi: legalBodyFactoryAbi,
-      functionName: "identityOwnerAtCreation",
+      functionName: "identityOwnerOf",
       args: [body],
       blockNumber: at,
     });

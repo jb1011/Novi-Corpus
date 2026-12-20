@@ -17,8 +17,8 @@ import {
 } from "viem";
 import {
   iIdentityRegistryAbi,
+  legalBodyAbi,
   legalBodyFactoryAbi,
-  legalManagerAbi,
   noviControllerAbi,
 } from "../../abis/generated";
 import { ChainTxRevertedError, ChainTxUnconfirmedError } from "../../errors";
@@ -84,24 +84,31 @@ export interface LegalBodyChainDeps {
 /** Headroom added to the node's estimate to get the gas limit a create is sent with. */
 export const CREATE_GAS_HEADROOM_PERCENT = 25n;
 /**
- * The highest gas LIMIT a create may be sent with. The factory checks a contract owner's signature
- * by calling the owner, so part of a create's gas is spent in code the platform does not control;
- * this ceiling and {CREATE_MAX_FEE_WEI} bound what one create can cost. It bounds the limit, not
- * the estimate: the limit is what the transaction may spend.
+ * The highest gas LIMIT a create may be sent with. The factory checks two signatures, the identity
+ * owner's of the link and the guardian's of the adoption, and checks either one by calling the
+ * signer when it is a contract (ERC-1271), so part of a create's gas is spent in code the platform
+ * does not control; this ceiling and {CREATE_MAX_FEE_WEI} bound what one create can cost. It bounds
+ * the limit, not the estimate: the limit is what the transaction may spend.
  *
- * What it leaves an owner that is a contract: with each legal body created as a proxy, a create
- * for an owner that signs with a key is estimated near 355,000 gas on a local chain, a limit near
- * 445,000 (measured 2026-11-22), and somewhat more through a live controller. The highest estimate
- * the ceiling admits is 544,000, so a contract owner's own signature check (ERC-1271) has roughly
- * 170,000 to 190,000 gas: what it had when each legal body was a fixed copy, which cost less to
- * create. A check that needs more is refused before anything is signed
- * ({LegalBodyGasTooHighError}); raising the ceiling is the way to admit it.
+ * How it was set: `(estimate + 380,000) × 125 / 100`, rounded up to the next 10,000, where the
+ * estimate is the node's for a create through the real controller on version 1 with two signers
+ * that sign with a key. Measured 2026-12-20 on a local chain, for a factory's first create (its
+ * creation counters still zero, the dearest case): 444,490 gas with 38 bytes of words of adoption,
+ * 455,617 with the Charter's 483 bytes, and 494,215 with 2,048 bytes, the longest words the
+ * factory takes. The ceiling is set from that last one, so it holds for every adoption the factory
+ * accepts: (494,215 + 380,000) × 125 / 100 is 1,092,768.75, rounded up to 1,100,000.
+ *
+ * What it leaves a signer that is a contract: the highest estimate the ceiling admits is 880,000,
+ * so even with the longest words the two signature checks keep about 190,000 gas each, the room
+ * one contract owner had when the create checked one signature. A create whose checks need more is
+ * refused before anything is signed ({LegalBodyGasTooHighError}); raising the ceiling is the way to
+ * admit it.
  *
  * The ceiling is not what bounds the money. At Arc's usual 20 gwei base fee a create at the full
- * ceiling costs under 0.02 USDC, and {CREATE_MAX_FEE_WEI} refuses any create above 0.25 USDC
+ * ceiling costs about 0.022 USDC, and {CREATE_MAX_FEE_WEI} refuses any create above 0.25 USDC
  * whatever the gas.
  */
-export const CREATE_GAS_CEILING = 680_000n;
+export const CREATE_GAS_CEILING = 1_100_000n;
 /** The most a create's fee may reach, `gas × fee per gas`, in wei of the gas token: 0.25 USDC. */
 export const CREATE_MAX_FEE_WEI = 250_000_000_000_000_000n;
 /** How many blocks one search for a creation's log asks the node about. */
@@ -110,7 +117,7 @@ export const CREATION_LOG_WINDOW_BLOCKS = 5_000n;
  *  A node that refuses this many blocks is not refusing the width. */
 const CREATION_LOG_WINDOW_FLOOR = 500n;
 
-/** A legal body's own `status()`: LegalManager's `Status` enum, by its value (Active, WindingDown,
+/** A legal body's own `status()`: LegalBody's `Status` enum, by its value (Active, WindingDown,
  *  Dissolved, in declaration order). */
 const BODY_STATUSES = ["active", "winding_down", "dissolved"] as const;
 
@@ -199,7 +206,8 @@ export class LegalBodyChainFaultError extends Error {
  * The revert names that make a create's simulation a platform FAULT: every error the controller
  * declares (its grants, its target bindings, its checks of the relay bytes), the factory's
  * ownership errors (the controller must own it), and the factory's errors about the code behind a
- * body.
+ * body. Each of the four factory names is still declared in the factory's ABI as generated from
+ * the contract that takes the guardian's adoption.
  *
  * The factory creates each body as a proxy of its own, with no deployment library in between: a
  * creation that fails at the CREATE2 itself reverts with no data and so no name, and cannot be
@@ -207,11 +215,12 @@ export class LegalBodyChainFaultError extends Error {
  * factory's ABI does not declare; the factory's checks before the creation make neither reachable.
  *
  * Any other revert stays the ContractRevertError the relay seam built: the factory's refusals of
- * the link (`BadSignature`, `BadDeadline`, `LegalBodyExists`, `BadGuardian`, `BadDelay`), and a
- * revert with any other name or none.
+ * the link (`BadSignature`, `BadDeadline`, `LegalBodyExists`, `BadGuardian`, `BadDelay`), of the
+ * adoption (`BadAdoptionSignature`, `BadAdoptionTime`, `AdoptionAlreadyUsed`, `BadAgentKey`,
+ * `BadStatement`) and of the version it names, and a revert with any other name or none.
  *
- * BY NAME, and valid only with the FACTORY as the relay's target: a legal body declares a
- * `NotAuthorized()` of its own, so a call relayed to a body needs its own list.
+ * BY NAME, and valid only with the FACTORY as the relay's target: a legal body declares errors of
+ * its own, so a call relayed to a body needs its own list.
  */
 const CREATE_FAULT_NAMES: ReadonlySet<string> = new Set([
   ...noviControllerAbi.flatMap((item) => (item.type === "error" ? [item.name] : [])),
@@ -220,6 +229,20 @@ const CREATE_FAULT_NAMES: ReadonlySet<string> = new Set([
   "NotContract",
   "NotImplementation",
 ]);
+
+/**
+ * The guardian's adoption as the factory's `createLegalBody` takes it, beside the link: the words
+ * it signed, the agent's key it adopted for, the number of the version the body starts on, the
+ * time it was issued (unix seconds), and its signature. The factory takes the key as signed; it
+ * does not ask the registry for it.
+ */
+export interface CreateAdoption {
+  statement: string;
+  agentKey: Address;
+  version: bigint;
+  issuedAt: bigint;
+  signature: Hex;
+}
 
 /** A body the factory created, as its `LegalBodyCreated` log and that log's block tell it. */
 export interface LegalBodyCreated {
@@ -347,12 +370,12 @@ export interface SnapshotRequest {
 /** One body, as the chain stood at the snapshot's block. */
 export interface BodySnapshot {
   body: Address;
-  /** `factory.identityOwnerAtCreation(body)`; the zero address is `undefined`. */
+  /** `factory.identityOwnerOf(body)`; the zero address is `undefined`. */
   creator: Address | undefined;
   status: "active" | "winding_down" | "dissolved";
-  /** `meta().agentId`: the agent the body names itself. */
-  metaAgentId: bigint;
-  /** `meta().operatingAgreementHash`, in lower case. */
+  /** The body's own `agentId()`: the agent the body names itself. */
+  bodyAgentId: bigint;
+  /** The body's own `operatingAgreementHash()`, in lower case. */
   oaHash: Hex;
 }
 
@@ -403,7 +426,7 @@ export interface PendingBodyUpgrade {
   implementation: Address;
   /** Unix seconds, from `pendingUpgrade(body)`: the first second it may execute. */
   executableAt: bigint;
-  /** Unix seconds: `executableAt + UPGRADE_EXECUTION_WINDOW`, the last second it may execute. */
+  /** Unix seconds: `executableAt + EXECUTION_WINDOW`, the last second it may execute. */
   lapsesAt: bigint;
   /** `versionInfo(version).withdrawn`: a withdrawn version can no longer be executed. */
   withdrawn: boolean;
@@ -417,14 +440,6 @@ type VersionInfo = {
   codehash: Hex;
 };
 
-/** A body's `meta()`, as viem decodes its four values, in the contract's order. */
-type BodyMeta = readonly [
-  ein: string,
-  formationDate: bigint,
-  operatingAgreementHash: Hex,
-  agentId: bigint,
-];
-
 /** The most agents one snapshot reads. */
 const SNAPSHOT_MAX_AGENTS = 100;
 /** The most bodies one snapshot reads for one agent. */
@@ -434,8 +449,9 @@ const SNAPSHOT_MAX_BODIES = 100;
 /** Through Multicall3, the most sub-call data, in bytes, one `aggregate3` carries (viem's
  *  `batchSize`): beyond it, viem starts another `eth_call`, at the same block. */
 const SNAPSHOT_MULTICALL_BATCH_BYTES = 4096;
-/** Without Multicall3, the most reads in flight at once. A snapshot of 100 bodies is 500 reads,
- *  which a rate-limited node would refuse if they all went at once. */
+/** Without Multicall3, the most reads in flight at once. A snapshot of 100 agents with one body
+ *  each is 600 reads (two per agent, four per body), which a rate-limited node would refuse if they
+ *  all went at once. */
 const SNAPSHOT_READS_IN_FLIGHT = 20;
 
 /** Refuse a snapshot outside its bounds, before anything is read: 1 to {SNAPSHOT_MAX_AGENTS}
@@ -597,6 +613,45 @@ export class LegalBodyChain {
     });
   }
 
+  /**
+   * The digest the guardian signs to adopt the agreement of `link` for one agent, as the factory
+   * computes it: the link's agent, guardian, delay and agreement (its deadline is not part of it),
+   * the words, the agent's key, and the version the body starts on with that version's
+   * implementation, issued at `issuedAt`.
+   */
+  adoptionDigest(
+    link: LegalBodyLink,
+    a: {
+      statement: string;
+      agentKey: Address;
+      version: bigint;
+      implementation: Address;
+      issuedAt: bigint;
+    },
+    blockNumber?: bigint,
+  ): Promise<Hex> {
+    return this.d.publicClient.readContract({
+      address: this.d.factory,
+      abi: legalBodyFactoryAbi,
+      functionName: "adoptionDigest",
+      args: [
+        {
+          agentId: link.agentId,
+          guardian: link.guardian,
+          amendmentDelay: link.amendmentDelay,
+          operatingAgreementHash: link.operatingAgreementHash,
+          deadline: link.deadline,
+        },
+        a.statement,
+        a.agentKey,
+        a.version,
+        a.implementation,
+        a.issuedAt,
+      ],
+      blockNumber,
+    });
+  }
+
   /** The address the body for this link digest has, or will have. */
   predictLegalBody(linkDigest: Hex, blockNumber?: bigint): Promise<Address> {
     return this.d.publicClient.readContract({
@@ -609,12 +664,12 @@ export class LegalBodyChain {
   }
 
   /** The identity owner whose signature created this body, or `undefined` when the factory did not
-   *  create it (its `identityOwnerAtCreation` is the zero address). */
+   *  create it (its `identityOwnerOf` is the zero address). */
   async bodyCreator(legalBody: Address, blockNumber?: bigint): Promise<Address | undefined> {
     const creator = await this.d.publicClient.readContract({
       address: this.d.factory,
       abi: legalBodyFactoryAbi,
-      functionName: "identityOwnerAtCreation",
+      functionName: "identityOwnerOf",
       args: [legalBody],
       blockNumber,
     });
@@ -690,7 +745,7 @@ export class LegalBodyChain {
   ): Promise<"active" | "winding_down" | "dissolved"> {
     const value = await this.d.publicClient.readContract({
       address: body,
-      abi: legalManagerAbi,
+      abi: legalBodyAbi,
       functionName: "status",
       blockNumber,
     });
@@ -700,10 +755,10 @@ export class LegalBodyChain {
   /**
    * Every chain fact a statement rests on, read at ONE block: the head's, read once and refused
    * when stale, as {head} refuses it. Per agent, the factory's `linkedLegalBody` and the
-   * registry's `getAgentWallet`; per body, the factory's `identityOwnerAtCreation` and the body's
-   * own `status()` and `meta()`. The identity's owner is not read on its own: `linkedLegalBody`
-   * names a body only while the identity still belongs to the body's creator, the factory
-   * comparing the two on chain.
+   * registry's `getAgentWallet`; per body, the factory's `identityOwnerOf` and the body's own
+   * `status()`, `agentId()` and `operatingAgreementHash()`. The identity's owner is not read on
+   * its own: `linkedLegalBody` names a body only while the identity still belongs to the body's
+   * creator, the factory comparing the two on chain.
    *
    * With `multicall3` set, the calls go through it, which viem cuts into `aggregate3` calls of at
    * most {SNAPSHOT_MULTICALL_BATCH_BYTES} bytes of sub-call data. Without it, each call is a read
@@ -718,7 +773,7 @@ export class LegalBodyChain {
     const head = await this.head();
 
     // Each fact's position in `calls`, which is its position in the answers. Agent by agent, in
-    // the requests' order: its two reads, then its bodies' three each.
+    // the requests' order: its two reads, then its bodies' four each.
     const calls: ContractFunctionParameters[] = [];
     const slot = (call: ContractFunctionParameters): number => calls.push(call) - 1;
     const slots = requests.map(({ agentId, bodies }) => ({
@@ -740,11 +795,12 @@ export class LegalBodyChain {
         creator: slot({
           address: this.d.factory,
           abi: legalBodyFactoryAbi,
-          functionName: "identityOwnerAtCreation",
+          functionName: "identityOwnerOf",
           args: [body],
         }),
-        status: slot({ address: body, abi: legalManagerAbi, functionName: "status" }),
-        meta: slot({ address: body, abi: legalManagerAbi, functionName: "meta" }),
+        status: slot({ address: body, abi: legalBodyAbi, functionName: "status" }),
+        agentId: slot({ address: body, abi: legalBodyAbi, functionName: "agentId" }),
+        oaHash: slot({ address: body, abi: legalBodyAbi, functionName: "operatingAgreementHash" }),
       })),
     }));
 
@@ -758,13 +814,12 @@ export class LegalBodyChain {
         agentWallet: answers[agent.agentWallet] as Address,
         bodies: agent.bodies.map((b): BodySnapshot => {
           const creator = answers[b.creator] as Address;
-          const [, , oaHash, metaAgentId] = answers[b.meta] as BodyMeta;
           return {
             body: b.body,
             creator: isAddressEqual(creator, zeroAddress) ? undefined : creator,
             status: bodyStatusName(b.body, answers[b.status] as number),
-            metaAgentId,
-            oaHash: oaHash.toLowerCase() as Hex,
+            bodyAgentId: answers[b.agentId] as bigint,
+            oaHash: (answers[b.oaHash] as Hex).toLowerCase() as Hex,
           };
         }),
       };
@@ -808,7 +863,7 @@ export class LegalBodyChain {
    * The factory's kind comes first, as the start checks proved it (`factoryListsVersions`): a
    * factory with no list of versions answers `fixed` with no read at all. A factory that lists versions is
    * read in two rounds, both at `blockNumber` and through the same path as the snapshot: first
-   * `versionOf(body)`, `pendingUpgrade(body)` and `UPGRADE_EXECUTION_WINDOW()`, then `versionInfo`
+   * `versionOf(body)`, `pendingUpgrade(body)` and `EXECUTION_WINDOW()`, then `versionInfo`
    * of the version the body runs and, when an upgrade is pending, of that version.
    *
    * With the second round, two reads of the body itself at the same block: its code and its
@@ -827,7 +882,7 @@ export class LegalBodyChain {
       [
         { ...factory, functionName: "versionOf", args: [body] },
         { ...factory, functionName: "pendingUpgrade", args: [body] },
-        { ...factory, functionName: "UPGRADE_EXECUTION_WINDOW" },
+        { ...factory, functionName: "EXECUTION_WINDOW" },
       ],
       blockNumber,
     );
@@ -957,39 +1012,55 @@ export class LegalBodyChain {
     return executor;
   }
 
-  /** The factory's `createLegalBody` for `link`: its five fields in the contract's order, then the
-   *  identity owner's signature. */
-  private createCall(link: LegalBodyLink, signature: Hex): RelayedCall {
+  /** The factory's `createLegalBody` for `link`: three arguments in the contract's order, the link
+   *  as its five fields, the identity owner's signature, and the guardian's adoption as its five
+   *  fields. */
+  private createCall(link: LegalBodyLink, signature: Hex, adoption: CreateAdoption): RelayedCall {
     return {
       target: this.d.factory,
       abi: legalBodyFactoryAbi as Abi,
       functionName: "createLegalBody",
       args: [
-        link.agentId,
-        link.guardian,
-        link.amendmentDelay,
-        link.operatingAgreementHash,
-        link.deadline,
+        {
+          agentId: link.agentId,
+          guardian: link.guardian,
+          amendmentDelay: link.amendmentDelay,
+          operatingAgreementHash: link.operatingAgreementHash,
+          deadline: link.deadline,
+        },
         signature,
+        {
+          statement: adoption.statement,
+          agentKey: adoption.agentKey,
+          version: adoption.version,
+          issuedAt: adoption.issuedAt,
+          signature: adoption.signature,
+        },
       ],
     };
   }
 
   /**
-   * Simulate the relayed create of the body for `link` and return the gas LIMIT to send it with:
-   * the estimate plus {CREATE_GAS_HEADROOM_PERCENT}. A limit above {CREATE_GAS_CEILING} throws
+   * Simulate the relayed create of the body for `link`, signed by `signature`, with the guardian's
+   * `adoption`, and return the gas LIMIT to send it with: the estimate plus
+   * {CREATE_GAS_HEADROOM_PERCENT}. A limit above {CREATE_GAS_CEILING} throws
    * {LegalBodyGasTooHighError}.
    *
-   * The simulation is the contract's verdict on the link. A revert that names a platform fault
-   * (see {CREATE_FAULT_NAMES}) becomes {LegalBodyChainFaultError}; any other revert, the
-   * factory's refusals of the link included, is rethrown as the relay seam's ContractRevertError.
-   * A failure that is not a revert, such as an RPC outage, is rethrown untouched.
+   * The simulation is the contract's verdict on the link and on the adoption. A revert that names a
+   * platform fault (see {CREATE_FAULT_NAMES}) becomes {LegalBodyChainFaultError}; any other revert,
+   * the factory's refusals of the link and of the adoption included, is rethrown as the relay
+   * seam's ContractRevertError. A failure that is not a revert, such as an RPC outage, is rethrown
+   * untouched.
    */
-  async estimateCreate(link: LegalBodyLink, signature: Hex): Promise<bigint> {
+  async estimateCreate(
+    link: LegalBodyLink,
+    signature: Hex,
+    adoption: CreateAdoption,
+  ): Promise<bigint> {
     this.requireExecutor();
     let estimate: bigint;
     try {
-      estimate = await this.d.arc.estimateRelayedCall(this.createCall(link, signature));
+      estimate = await this.d.arc.estimateRelayedCall(this.createCall(link, signature, adoption));
     } catch (e) {
       if (e instanceof ContractRevertError && e.errorName && CREATE_FAULT_NAMES.has(e.errorName))
         throw new LegalBodyChainFaultError(e.errorName, { cause: e });
@@ -1001,7 +1072,7 @@ export class LegalBodyChain {
   }
 
   /**
-   * Create the body for `link`: simulate, bound, sign, record, send.
+   * Create the body for `link` with the guardian's `adoption`: simulate, bound, sign, record, send.
    *
    * Outside the executor's sender lock: a fresh simulation ({estimateCreate}; no gas figure can be
    * passed in, so it cannot be skipped), the preparation at that limit, then the fee cap
@@ -1018,11 +1089,15 @@ export class LegalBodyChain {
   async submitCreate(p: {
     link: LegalBodyLink;
     signature: Hex;
+    adoption: CreateAdoption;
     record: (signed: { txHash: Hex; rawTx: Hex; nonce: number }) => boolean;
   }): Promise<SubmitCreateResult> {
     const executor = this.requireExecutor();
-    const gas = await this.estimateCreate(p.link, p.signature);
-    const prepared = await this.d.arc.prepareRelayedCall(this.createCall(p.link, p.signature), gas);
+    const gas = await this.estimateCreate(p.link, p.signature, p.adoption);
+    const prepared = await this.d.arc.prepareRelayedCall(
+      this.createCall(p.link, p.signature, p.adoption),
+      gas,
+    );
     checkCreateFee(prepared);
     return withSenderLock(executor, async (): Promise<SubmitCreateResult> => {
       const { txHash, rawTx, nonce } = await this.d.arc.signRelayedCall(prepared);

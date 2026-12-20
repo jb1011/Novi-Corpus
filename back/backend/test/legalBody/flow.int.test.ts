@@ -80,6 +80,7 @@ import {
 } from "../../src/config/env";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import { checkLink } from "../../src/legalBody/checkLink";
+import { adoptionOfRow } from "../../src/legalBody/create";
 import {
   type CustomerCompanyDeps,
   createCustomerCompany,
@@ -927,7 +928,7 @@ describe("an order becomes a linked body on a local chain", () => {
       pub.readContract({
         address: stack.factory,
         abi: legalBodyFactoryAbi,
-        functionName: "identityOwnerAtCreation",
+        functionName: "identityOwnerOf",
         args: [predicted],
       }),
     ).resolves.toBe(owner.address);
@@ -1083,7 +1084,7 @@ describe("an order becomes a linked body on a local chain", () => {
         pub.readContract({
           address: stack.factory,
           abi: legalBodyFactoryAbi,
-          functionName: "identityOwnerAtCreation",
+          functionName: "identityOwnerOf",
           args: [view.bodyAddress],
         }),
       ).resolves.toBe(signer);
@@ -1314,7 +1315,7 @@ describe("an agent that holds the identity owner's key, and the gas seed, on a l
         pub.readContract({
           address: stack.factory,
           abi: legalBodyFactoryAbi,
-          functionName: "identityOwnerAtCreation",
+          functionName: "identityOwnerOf",
           args: [body],
         }),
       ).resolves.toBe(owner.address);
@@ -1532,6 +1533,7 @@ describe("an order survives a lost response, a restart, a transfer and a nonce g
     const check = await checkLink(lb, {
       link,
       signature,
+      adoption: adoptionOfRow({ adoptions: new SqliteLegalBodyAdoptionRepository(d.db) }, draft),
       expected: {
         tenant: g.address,
         operatingAgreementHash: draft.oaManifestHash,
@@ -1805,7 +1807,7 @@ describe("an order survives a lost response, a restart, a transfer and a nonce g
       pub.readContract({
         address: stack.factory,
         abi: legalBodyFactoryAbi,
-        functionName: "identityOwnerAtCreation",
+        functionName: "identityOwnerOf",
         args: [linked.body.bodyAddress],
       }),
     ).resolves.toBe(buyer.address);

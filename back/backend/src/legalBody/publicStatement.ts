@@ -270,7 +270,7 @@ export function assembleStatement(p: StatementInputs): {
   if (body.creator === undefined || !isAddressEqual(body.creator, row.identityOwner))
     throw new StatementIntegrityError("not_ours");
   // A row's agent id is a canonical decimal, compared as text: no other spelling names the agent.
-  if (agent.agentId.toString() !== row.agentId || body.metaAgentId.toString() !== row.agentId)
+  if (agent.agentId.toString() !== row.agentId || body.bodyAgentId.toString() !== row.agentId)
     throw new StatementIntegrityError("agent_mismatch");
 
   const bindingState: PublicBindingState =

@@ -20,8 +20,8 @@ import {
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   iIdentityRegistryAbi,
+  legalBodyAbi,
   legalBodyFactoryAbi,
-  legalManagerAbi,
 } from "../../../src/abis/generated";
 import {
   LegalBodyChain,
@@ -57,7 +57,7 @@ afterEach(() => resetSenderNonces());
 type Contract = "factory" | "body" | "registry";
 const ABI_OF: Record<Contract, Abi> = {
   factory: legalBodyFactoryAbi as Abi,
-  body: legalManagerAbi as Abi,
+  body: legalBodyAbi as Abi,
   registry: iIdentityRegistryAbi as Abi,
 };
 

@@ -13,8 +13,10 @@ import type {
 } from "../persistence/legalBodyRepository";
 import { checkLink } from "./checkLink";
 import {
+  AgentKeyChangedError,
   CreateCapError,
   MAX_CREATE_SUBMISSIONS_PER_ORDER,
+  adoptionOfRow,
   linkOfRow,
   submitCreateFor,
 } from "./create";
@@ -159,9 +161,10 @@ function reservedLink(row: LegalBodyRecord): ReservedLink {
  *
  * The re-submit step, in this order: three submissions already is `waiting`, with no chain call;
  * a revoked order, or a company no longer eligible, is `waiting`; the link is checked again with
- * the row's own link and signature (a throw is `unknown`; a refusal, or an acceptance for another
- * owner than the row's, is `waiting`, and rule 3 lapses the row at its deadline); then
- * `submitCreateFor`: `resubmitted`, or `waiting` for a create not recorded, a cap or a refusal.
+ * the row's own link and signature and the guardian's stored adoption (a throw is `unknown`; a
+ * refusal, or an acceptance for another owner than the row's, is `waiting`, and rule 3 lapses the
+ * row at its deadline); then `submitCreateFor`: `resubmitted`, or `waiting` for a create not
+ * recorded, a cap or a refusal, a registry that no longer names the adopted key included.
  */
 export async function resolveOrder(deps: LegalBodyOrderDeps, id: string): Promise<ResolveOutcome> {
   const row = deps.repo.findById(id);
@@ -369,10 +372,12 @@ async function resubmit(
   const operatingAgreementHash = row.oaManifestHash;
   if (signature === null || operatingAgreementHash === null)
     throw new Error(`legal body ${id} is reserved without its signature or agreement`);
+  const adoption = adoptionOfRow(deps, row);
   const check = await fromChain("check_link", () =>
     checkLink(deps.chain, {
       link,
       signature,
+      adoption,
       expected: {
         tenant: row.tenantId,
         operatingAgreementHash,
@@ -399,13 +404,17 @@ async function resubmit(
 }
 
 /**
- * The chain's refusal of the create, before anything was sent: a revert with data (named or not:
- * the bytes, not the name, make it deterministic), or the gas ceiling. Anything else that
- * `submitCreate` throws (a platform fault, the fee cap, a node that could not answer) is not an
- * answer about the link.
+ * The refusal of the create, before anything was sent: the chain's revert with data (named or not:
+ * the bytes, not the name, make it deterministic), the gas ceiling, or a registry that no longer
+ * names the key the guardian adopted with. Anything else that `submitCreate` throws (a platform
+ * fault, the fee cap, a node that could not answer) is not an answer about the link.
  */
 function isCreateRefusal(err: unknown): boolean {
-  return err instanceof ContractRevertError || err instanceof LegalBodyGasTooHighError;
+  return (
+    err instanceof ContractRevertError ||
+    err instanceof LegalBodyGasTooHighError ||
+    err instanceof AgentKeyChangedError
+  );
 }
 
 const now = (deps: LegalBodyOrderDeps) => (deps.now ?? Date.now)();

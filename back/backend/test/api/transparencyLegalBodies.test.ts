@@ -170,7 +170,7 @@ function situations(): Record<string, LegalBodyRecord> {
 
   // A body that names another agent than its row's.
   rows.otherAgent = linkedBody("11");
-  chain.addBody(rows.otherAgent, { metaAgentId: 99n });
+  chain.addBody(rows.otherAgent, { bodyAgentId: 99n });
   return rows;
 }
 
@@ -335,7 +335,7 @@ describe("activeLegalBodies", () => {
   test("a row the chain or the records disagree with is skipped, with the statement's integrity ops line", async () => {
     const good = linkedBody("1");
     const otherAgent = linkedBody("2");
-    chain.addBody(otherAgent, { metaAgentId: 99n });
+    chain.addBody(otherAgent, { bodyAgentId: 99n });
     const noCreator = linkedBody("3");
     chain.addBody(noCreator, { creator: undefined });
     const otherCreator = linkedBody("4");
@@ -488,7 +488,7 @@ describe("activeLegalBodies", () => {
   test("no ops line carries a name, a filing number, an address or an error's text", async () => {
     linkedBody("1");
     const refused = linkedBody("2");
-    chain.addBody(refused, { metaAgentId: 99n });
+    chain.addBody(refused, { bodyAgentId: 99n });
     await list();
     chain.beforeSnapshot = () => {
       throw new TransportFailure();

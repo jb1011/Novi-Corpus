@@ -22,9 +22,11 @@ import {
   TimeoutError,
   TransactionReceiptNotFoundError,
   WaitForTransactionReceiptTimeoutError,
+  decodeFunctionData,
   encodeAbiParameters,
   encodeErrorResult,
   encodeEventTopics,
+  encodeFunctionData,
   getAbiItem,
   isAddressEqual,
 } from "viem";
@@ -35,6 +37,7 @@ import {
   CREATE_GAS_CEILING,
   CREATE_MAX_FEE_WEI,
   CREATION_LOG_WINDOW_BLOCKS,
+  type CreateAdoption,
   LegalBodyChain,
   LegalBodyChainFaultError,
   type LegalBodyCreated,
@@ -68,6 +71,14 @@ const LINK: LegalBodyLink = {
   deadline: 1_900_003_600n,
 };
 const SIGNATURE = `0x${"5a".repeat(65)}` as Hex;
+/** The guardian's adoption the create carries beside the link. */
+const ADOPTION: CreateAdoption = {
+  statement: "Words of adoption, written for a test.",
+  agentKey: "0x00000000000000000000000000000000000000A1" as Address,
+  version: 1n,
+  issuedAt: 1_899_990_000n,
+  signature: `0x${"6b".repeat(65)}` as Hex,
+};
 
 /** The node's estimate unless a test says otherwise, and the limit it gives with 25 % on top. */
 const ESTIMATE = 300_000n;
@@ -245,47 +256,75 @@ const PLATFORM_FAULTS = [
 ];
 /** The factory's refusals of the link itself. */
 const LINK_REFUSALS = ["BadSignature", "BadDeadline", "LegalBodyExists", "BadGuardian", "BadDelay"];
+/** The factory's refusals of the guardian's adoption, and of the version it names. */
+const ADOPTION_REFUSALS = [
+  "BadAdoptionSignature",
+  "BadAdoptionTime",
+  "AdoptionAlreadyUsed",
+  "BadAgentKey",
+  "BadStatement",
+  "UnknownVersion",
+  "VersionIsWithdrawn",
+  "VersionTooYoung",
+  "VersionCodeChanged",
+  "VersionBrokeBody",
+];
 
 describe("estimateCreate", () => {
-  test("estimateCreate relays createLegalBody at the factory with the six arguments, and adds 25 %", async () => {
+  test("estimateCreate relays createLegalBody at the factory with three arguments in the contract's order, the link, its signature and the adoption, and adds 25 %", async () => {
     const { chain, arc } = world();
-    await expect(chain.estimateCreate(LINK, SIGNATURE)).resolves.toBe(LIMIT);
+    await expect(chain.estimateCreate(LINK, SIGNATURE, ADOPTION)).resolves.toBe(LIMIT);
 
     expect(arc.estimateRelayedCall).toHaveBeenCalledTimes(1);
     const call = arc.estimateRelayedCall.mock.calls[0]![0];
     expect(call.target).toBe(FACTORY);
     expect(call.abi).toBe(legalBodyFactoryAbi);
     expect(call.functionName).toBe("createLegalBody");
-    expect(call.args).toEqual([
-      LINK.agentId,
-      LINK.guardian,
-      LINK.amendmentDelay,
-      LINK.operatingAgreementHash,
-      LINK.deadline,
-      SIGNATURE,
-    ]);
+
+    // The call data the seam encodes, read back with the generated ABI, field by field.
+    const data = encodeFunctionData({
+      abi: call.abi,
+      functionName: call.functionName,
+      args: call.args,
+    });
+    const decoded = decodeFunctionData({ abi: legalBodyFactoryAbi, data });
+    expect(decoded.functionName).toBe("createLegalBody");
+    if (decoded.functionName !== "createLegalBody") throw new Error("not the create");
+    const [link, signature, adoption] = decoded.args;
+    expect(decoded.args).toHaveLength(3);
+    expect(link.agentId).toBe(LINK.agentId);
+    expect(link.guardian).toBe(LINK.guardian);
+    expect(link.amendmentDelay).toBe(LINK.amendmentDelay);
+    expect(link.operatingAgreementHash).toBe(LINK.operatingAgreementHash);
+    expect(link.deadline).toBe(LINK.deadline);
+    expect(signature).toBe(SIGNATURE);
+    expect(adoption.statement).toBe(ADOPTION.statement);
+    expect(adoption.agentKey).toBe(ADOPTION.agentKey);
+    expect(adoption.version).toBe(ADOPTION.version);
+    expect(adoption.issuedAt).toBe(ADOPTION.issuedAt);
+    expect(adoption.signature).toBe(ADOPTION.signature);
   });
 
-  test("the ceiling bounds the LIMIT: an estimate of 544,000 passes at 680,000; 544,001 throws", async () => {
-    expect(CREATE_GAS_CEILING).toBe(680_000n);
+  test("the ceiling bounds the LIMIT: an estimate of 880,000 passes at 1,100,000; 880,001 throws", async () => {
+    expect(CREATE_GAS_CEILING).toBe(1_100_000n);
     await expect(
-      world({ estimate: async () => 544_000n }).chain.estimateCreate(LINK, SIGNATURE),
-    ).resolves.toBe(680_000n);
+      world({ estimate: async () => 880_000n }).chain.estimateCreate(LINK, SIGNATURE, ADOPTION),
+    ).resolves.toBe(1_100_000n);
 
     const err = await failureOf(
-      world({ estimate: async () => 544_001n }).chain.estimateCreate(LINK, SIGNATURE),
+      world({ estimate: async () => 880_001n }).chain.estimateCreate(LINK, SIGNATURE, ADOPTION),
     );
     expect(err).toBeInstanceOf(LegalBodyGasTooHighError);
-    expect((err as LegalBodyGasTooHighError).estimate).toBe(544_001n);
-    // The estimate is below the ceiling; it is the limit, 680,001, that is above it.
-    expect((err as Error).message).toContain("544001");
-    expect((err as Error).message).toContain("680001");
-    expect((err as Error).message).toContain("680000");
+    expect((err as LegalBodyGasTooHighError).estimate).toBe(880_001n);
+    // The estimate is below the ceiling; it is the limit, 1,100,001, that is above it.
+    expect((err as Error).message).toContain("880001");
+    expect((err as Error).message).toContain("1100001");
+    expect((err as Error).message).toContain("1100000");
   });
 
   test("NotAuthorized and OwnableUnauthorizedAccount are platform faults; BadSignature and NotLegalBody stay contract reverts", async () => {
     const estimating = (e: unknown) =>
-      failureOf(world({ estimate: failing(e) }).chain.estimateCreate(LINK, SIGNATURE));
+      failureOf(world({ estimate: failing(e) }).chain.estimateCreate(LINK, SIGNATURE, ADOPTION));
 
     const notAuthorized = revertOf(
       encodeErrorResult({
@@ -334,7 +373,7 @@ describe("estimateCreate", () => {
       const revert = revertOf(revertBytes(name));
       expect(revert.errorName).toBe(name);
       const fault = await failureOf(
-        world({ estimate: failing(revert) }).chain.estimateCreate(LINK, SIGNATURE),
+        world({ estimate: failing(revert) }).chain.estimateCreate(LINK, SIGNATURE, ADOPTION),
       );
       expect(fault).toBeInstanceOf(LegalBodyChainFaultError);
       expect(fault).not.toBeInstanceOf(ContractRevertError);
@@ -343,13 +382,13 @@ describe("estimateCreate", () => {
     },
   );
 
-  test.each(LINK_REFUSALS)(
+  test.each([...LINK_REFUSALS, ...ADOPTION_REFUSALS])(
     "%s from the simulation stays the ContractRevertError, and is never a platform fault",
     async (name) => {
       const revert = revertOf(revertBytes(name));
       expect(revert.errorName).toBe(name);
       const refusal = await failureOf(
-        world({ estimate: failing(revert) }).chain.estimateCreate(LINK, SIGNATURE),
+        world({ estimate: failing(revert) }).chain.estimateCreate(LINK, SIGNATURE, ADOPTION),
       );
       expect(refusal).toBe(revert);
       expect(refusal).not.toBeInstanceOf(LegalBodyChainFaultError);
@@ -359,7 +398,7 @@ describe("estimateCreate", () => {
   test("a failure of the simulation that is not a revert, a timeout, comes back as the same object", async () => {
     const timeout = new TimeoutError({ body: { method: "eth_fillTransaction" }, url: NODE_URL });
     await expect(
-      world({ estimate: failing(timeout) }).chain.estimateCreate(LINK, SIGNATURE),
+      world({ estimate: failing(timeout) }).chain.estimateCreate(LINK, SIGNATURE, ADOPTION),
     ).rejects.toBe(timeout);
   });
 
@@ -373,10 +412,10 @@ describe("estimateCreate", () => {
 
   test("with no executor, estimateCreate and submitCreate throw before estimating", async () => {
     const { chain, arc, record } = world({ executor: null });
-    await expect(chain.estimateCreate(LINK, SIGNATURE)).rejects.toThrow("no executor");
-    await expect(chain.submitCreate({ link: LINK, signature: SIGNATURE, record })).rejects.toThrow(
-      "no executor",
-    );
+    await expect(chain.estimateCreate(LINK, SIGNATURE, ADOPTION)).rejects.toThrow("no executor");
+    await expect(
+      chain.submitCreate({ link: LINK, signature: SIGNATURE, adoption: ADOPTION, record }),
+    ).rejects.toThrow("no executor");
     expect(arc.estimateRelayedCall).not.toHaveBeenCalled();
   });
 });
@@ -384,7 +423,12 @@ describe("estimateCreate", () => {
 describe("submitCreate", () => {
   test("happy path: estimate, prepare, then sign, record and send, with the lock held for exactly those three", async () => {
     const { chain, arc, record, steps } = world();
-    const result = await chain.submitCreate({ link: LINK, signature: SIGNATURE, record });
+    const result = await chain.submitCreate({
+      link: LINK,
+      signature: SIGNATURE,
+      adoption: ADOPTION,
+      record,
+    });
 
     expect(result).toEqual({ status: "sent", ...SIGNED });
     expect(steps).toEqual([
@@ -412,6 +456,7 @@ describe("submitCreate", () => {
     const result: SubmitCreateResult = await chain.submitCreate({
       link: LINK,
       signature: SIGNATURE,
+      adoption: ADOPTION,
       record,
     });
 
@@ -428,9 +473,9 @@ describe("submitCreate", () => {
   ])("record returns $returned: a throw, and nothing is sent", async ({ value, error }) => {
     const { chain, arc } = world();
     const record = vi.fn(() => value() as unknown as boolean);
-    await expect(chain.submitCreate({ link: LINK, signature: SIGNATURE, record })).rejects.toThrow(
-      error,
-    );
+    await expect(
+      chain.submitCreate({ link: LINK, signature: SIGNATURE, adoption: ADOPTION, record }),
+    ).rejects.toThrow(error);
     expect(record).toHaveBeenCalledTimes(1);
     expect(arc.sendRawRelayedCall).not.toHaveBeenCalled();
   });
@@ -452,7 +497,7 @@ describe("submitCreate", () => {
     process.on("unhandledRejection", onUnhandled);
     try {
       await expect(
-        chain.submitCreate({ link: LINK, signature: SIGNATURE, record }),
+        chain.submitCreate({ link: LINK, signature: SIGNATURE, adoption: ADOPTION, record }),
       ).rejects.toThrow(
         "createLegalBody: record returned a promise; it must record synchronously and return true or false. Nothing was sent",
       );
@@ -471,7 +516,7 @@ describe("submitCreate", () => {
     const { chain, arc, record, steps } = world({ fees: {} });
     await whileLockHeldElsewhere(async () => {
       await expect(
-        chain.submitCreate({ link: LINK, signature: SIGNATURE, record }),
+        chain.submitCreate({ link: LINK, signature: SIGNATURE, adoption: ADOPTION, record }),
       ).rejects.toThrow(/no fee/);
     });
     expect(steps).toEqual([
@@ -489,16 +534,21 @@ describe("submitCreate", () => {
     const record = vi.fn((): boolean => {
       throw failure;
     });
-    await expect(chain.submitCreate({ link: LINK, signature: SIGNATURE, record })).rejects.toBe(
-      failure,
-    );
+    await expect(
+      chain.submitCreate({ link: LINK, signature: SIGNATURE, adoption: ADOPTION, record }),
+    ).rejects.toBe(failure);
     expect(arc.sendRawRelayedCall).not.toHaveBeenCalled();
   });
 
   test("the send fails after the record: the result is unconfirmed, with the hash, the bytes and the cause", async () => {
     const cause = new TimeoutError({ body: { method: "eth_sendRawTransaction" }, url: NODE_URL });
     const { chain, record, steps } = world({ send: failing(cause) });
-    const result = await chain.submitCreate({ link: LINK, signature: SIGNATURE, record });
+    const result = await chain.submitCreate({
+      link: LINK,
+      signature: SIGNATURE,
+      adoption: ADOPTION,
+      record,
+    });
 
     expect(result).toEqual({ status: "unconfirmed", ...SIGNED, cause });
     expect(result.status === "unconfirmed" && result.cause).toBe(cause);
@@ -514,14 +564,24 @@ describe("submitCreate", () => {
 
     const atCap = world({ estimate, fees: { maxFeePerGas: AT_CAP } });
     await expect(
-      atCap.chain.submitCreate({ link: LINK, signature: SIGNATURE, record: atCap.record }),
+      atCap.chain.submitCreate({
+        link: LINK,
+        signature: SIGNATURE,
+        adoption: ADOPTION,
+        record: atCap.record,
+      }),
     ).resolves.toMatchObject({ status: "sent" });
 
     for (const fees of [{ maxFeePerGas: AT_CAP + 1n }, { gasPrice: AT_CAP + 1n }]) {
       const over = world({ estimate, fees });
       const err = await whileLockHeldElsewhere(() =>
         failureOf(
-          over.chain.submitCreate({ link: LINK, signature: SIGNATURE, record: over.record }),
+          over.chain.submitCreate({
+            link: LINK,
+            signature: SIGNATURE,
+            adoption: ADOPTION,
+            record: over.record,
+          }),
         ),
       );
       expect(err).toBeInstanceOf(LegalBodyFeeTooHighError);
@@ -540,13 +600,23 @@ describe("submitCreate", () => {
     // At the cap by maxFeePerGas, above it by gasPrice: signed and sent.
     const atCap = world({ estimate, fees: { maxFeePerGas: AT_CAP, gasPrice: AT_CAP + 1n } });
     await expect(
-      atCap.chain.submitCreate({ link: LINK, signature: SIGNATURE, record: atCap.record }),
+      atCap.chain.submitCreate({
+        link: LINK,
+        signature: SIGNATURE,
+        adoption: ADOPTION,
+        record: atCap.record,
+      }),
     ).resolves.toMatchObject({ status: "sent" });
 
     // Above the cap by maxFeePerGas, at it by gasPrice: refused, priced on maxFeePerGas.
     const over = world({ estimate, fees: { maxFeePerGas: AT_CAP + 1n, gasPrice: AT_CAP } });
     const err = await failureOf(
-      over.chain.submitCreate({ link: LINK, signature: SIGNATURE, record: over.record }),
+      over.chain.submitCreate({
+        link: LINK,
+        signature: SIGNATURE,
+        adoption: ADOPTION,
+        record: over.record,
+      }),
     );
     expect(err).toBeInstanceOf(LegalBodyFeeTooHighError);
     expect((err as LegalBodyFeeTooHighError).fee).toBe(500_000n * (AT_CAP + 1n));
@@ -558,9 +628,9 @@ describe("submitCreate", () => {
   test("a refusal from estimateCreate (a ContractRevertError) propagates from submitCreate; nothing is prepared", async () => {
     const refusal = revertOf(BAD_SIGNATURE);
     const { chain, arc, record } = world({ estimate: failing(refusal) });
-    await expect(chain.submitCreate({ link: LINK, signature: SIGNATURE, record })).rejects.toBe(
-      refusal,
-    );
+    await expect(
+      chain.submitCreate({ link: LINK, signature: SIGNATURE, adoption: ADOPTION, record }),
+    ).rejects.toBe(refusal);
     expect(arc.prepareRelayedCall).not.toHaveBeenCalled();
     expect(arc.signRelayedCall).not.toHaveBeenCalled();
     expect(record).not.toHaveBeenCalled();
@@ -662,7 +732,20 @@ function createdLog(
       eventName: "LegalBodyCreated",
       args: { agentId: LINK.agentId, legalBody: p.body ?? BODY, identityOwner: p.owner ?? OWNER },
     }) as [Hex, ...Hex[]],
-    data: encodeAbiParameters([{ type: "address" }, { type: "bytes32" }], [GUARDIAN, DIGEST]),
+    // The eight fields the event does not index, in its order.
+    data: encodeAbiParameters(
+      LEGAL_BODY_CREATED.inputs.filter((input) => !input.indexed),
+      [
+        GUARDIAN,
+        DIGEST,
+        LINK.amendmentDelay,
+        LINK.operatingAgreementHash,
+        LINK.deadline,
+        SIGNATURE,
+        3n,
+        CREATED_IN - 100n,
+      ],
+    ),
     blockNumber: p.blockNumber ?? CREATED_IN,
     blockHash: `0x${"b1".repeat(32)}`,
     transactionHash: SIGNED.txHash,

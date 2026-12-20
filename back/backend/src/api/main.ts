@@ -362,12 +362,13 @@ async function main() {
       console.log(
         `[boot] legal-body contract facts verified on-chain for agreement ${legalTexts.agreement.text.version}: ${LEGAL_BODY_CONTRACT_FACTS_PROVED[legalTexts.contractFacts]}`,
       );
-      // The agreement describes the version a legal body is created on, and a legal body is still
-      // created on the first whatever has been published since. So a longer list does not stop
-      // the start: it is said, because the text served was read against the first version only.
+      // The agreement describes the version a legal body is created on, and a legal body is
+      // created on the start version the setting names (LEGAL_BODY_START_VERSION), whatever has
+      // been published since. So a longer list does not stop the start: it is said, because the
+      // text served was read against the first version only.
       if (versionCount !== null && versionCount > 1n)
         console.warn(
-          `[boot] WARNING: the legal-body factory lists ${versionCount} versions of the legal body's code, and agreement ${legalTexts.agreement.text.version} describes the first. A legal body is still created on the first version. Read the agreement against each later version before a guardian is offered an upgrade to it.`,
+          `[boot] WARNING: the legal-body factory lists ${versionCount} versions of the legal body's code, and agreement ${legalTexts.agreement.text.version} describes the first. A legal body is created on the start version, ${start.version}. Read the agreement against each later version before a guardian is offered an upgrade to it.`,
         );
     }
   }

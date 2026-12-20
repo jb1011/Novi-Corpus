@@ -1,4 +1,4 @@
-import { type Address, getAddress, pad, toFunctionSelector } from "viem";
+import { type Address, type Hex, getAddress, pad, toFunctionSelector } from "viem";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { legalBodyFactoryAbi, legalManagerAbi, noviControllerAbi } from "../../src/abis/generated";
 import { LEGAL_BODY_GRANTED_SELECTORS, selectorRole } from "../../src/adapters/arc/bootVerify";
@@ -1027,6 +1027,12 @@ describe("legal bodies", () => {
         identityOwner: ADDR.operator,
         guardian: ADDR.guardian,
         linkDigest: `0x${"cd".repeat(32)}`,
+        amendmentDelay: 172_800n,
+        operatingAgreementHash: `0x${"ab".repeat(32)}`,
+        deadline: 1_900_000_000n,
+        linkSignature: `0x${"5e".repeat(65)}`,
+        number: 1n,
+        previousCreationBlock: 0n,
       },
       address: factory,
       blockNumber: block,
@@ -1182,27 +1188,30 @@ describe("legal bodies", () => {
     expect(ownAddresses(rpc, before)).toContain(NEW_BODY.toLowerCase());
   });
 
-  test("an amendment on a body reads pendingAmendment(body) from the body's factory", async () => {
+  test("an amendment on a body reads pendingAmendment(body) from the body's factory, and compares the hash of the pair it answers", async () => {
     const hash = `0x${"5a".repeat(32)}` as const;
     const reads: { address: string; functionName: string; args?: readonly unknown[] }[] = [];
-    const rpc = rpcStub({
-      head: 1000n,
-      logsFor: chain([
-        makeLog({
-          abi: legalManagerAbi,
-          eventName: "AmendmentScheduled",
-          args: { newHash: hash, executableAt: 1_800_000_000n },
-          address: ADDR.body,
-          blockNumber: 1000n,
-        }),
-      ]),
-      read: async (p) => {
-        reads.push({ address: p.address, functionName: p.functionName, args: p.args });
-        return hash;
-      },
-    });
-    const { monitor, alerts } = watcher({ rpc, recorded: [RECORDED] });
-    await monitor.tick();
+    const scheduled = (answer: readonly [Hex, bigint]) =>
+      rpcStub({
+        head: 1000n,
+        logsFor: chain([
+          makeLog({
+            abi: legalManagerAbi,
+            eventName: "AmendmentScheduled",
+            args: { newHash: hash, executableAt: 1_800_000_000n },
+            address: ADDR.body,
+            blockNumber: 1000n,
+          }),
+        ]),
+        // The factory answers its pending amendment as a pair: the hash and when it may execute.
+        read: async (p) => {
+          reads.push({ address: p.address, functionName: p.functionName, args: p.args });
+          return answer;
+        },
+      });
+
+    const held = watcher({ rpc: scheduled([hash, 1_800_000_000n]), recorded: [RECORDED] });
+    await held.monitor.tick();
     expect(reads).toEqual([
       {
         address: ADDR.legalBodyFactory,
@@ -1210,7 +1219,17 @@ describe("legal bodies", () => {
         args: [ADDR.body],
       },
     ]);
-    expect(alerts.find((a) => a.rule === "legal_body_amendment_scheduled")?.severity).toBe("WARN");
+    const warned = held.alerts.find((a) => a.rule === "legal_body_amendment_scheduled");
+    expect(warned?.severity).toBe("WARN");
+    expect(warned?.detail).toMatchObject({ pendingHash: hash, matchesPending: true });
+
+    // The pair's hash is what is compared: another hash in it is CRITICAL.
+    const other = `0x${"6b".repeat(32)}` as const;
+    const elsewhere = watcher({ rpc: scheduled([other, 1_800_000_000n]), recorded: [RECORDED] });
+    await elsewhere.monitor.tick();
+    const raised = elsewhere.alerts.find((a) => a.rule === "legal_body_amendment_scheduled");
+    expect(raised?.severity).toBe("CRITICAL");
+    expect(raised?.detail).toMatchObject({ pendingHash: other, matchesPending: false });
   });
 
   describe("a body that is a proxy", () => {

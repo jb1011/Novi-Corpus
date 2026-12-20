@@ -791,7 +791,7 @@ async function assertCancellableDissolution(
   try {
     codeMaxDelay = (await publicClient.readContract({
       address: code,
-      abi: legalManagerAbi,
+      abi: legalBodyAbi,
       functionName: "MAX_AMENDMENT_DELAY",
     })) as bigint;
   } catch (err) {
@@ -879,10 +879,10 @@ async function factRead<T>(
  *    was deployed, at an address the request alone decides.
  * 6. `proxiableUUID()` on the code: it names the ERC-1967 slot, so the code is one a legal body
  *    can leave by an upgrade.
- * 7. `initializedVersion()` and `manager()` on the code: the code itself is locked, set up by no
+ * 7. `initializedVersion()` and `registrar()` on the code: the code itself is locked, set up by no
  *    one, and it answers the count of setup steps an upgrade is checked against.
- * 8. `UPGRADE_EXECUTION_WINDOW()` on the factory: an upgrade can be carried out for thirty days
- *    once its delay has passed.
+ * 8. `EXECUTION_WINDOW()` on the factory: an upgrade can be carried out for thirty days once its
+ *    delay has passed.
  * 9. `UPGRADE_TYPEHASH()` and `UPGRADE_CANCEL_TYPEHASH()` on the factory: what the Guardian
  *    Wallet's signature names for an upgrade and for its cancel.
  * 10. `MIN_AMENDMENT_DELAY()` and `MAX_AMENDMENT_DELAY()` on the factory: the bounds of the
@@ -990,26 +990,28 @@ async function proveGuardianSignedUpgrades(publicClient: PublicClient, s: Contra
 
   // 7. The code itself is locked, and answers the count of setup steps.
   const notLocked = (answers: string) =>
-    `the legal bodies of LEGAL_BODY_FACTORY_ADDRESS ${s.factory} run the code at ${code}, which ${answers}, while locked legal-body code answers initializedVersion() with ${LOCKED_CODE_INITIALIZED_VERSION} and manager() with the zero address, and this version says an upgrade is carried out only if the version's one-time setup step is counted under its number`;
-  const [initialized, manager] = await factRead(
+    `the legal bodies of LEGAL_BODY_FACTORY_ADDRESS ${s.factory} run the code at ${code}, which ${answers}, while locked legal-body code answers initializedVersion() with ${LOCKED_CODE_INITIALIZED_VERSION} and registrar() with the zero address, and this version says an upgrade is carried out only if the version's one-time setup step is counted under its number`;
+  const [initialized, registrar] = await factRead(
     s,
-    notLocked("does not answer initializedVersion() and manager()"),
+    notLocked("does not answer initializedVersion() and registrar()"),
     () =>
       Promise.all([
         publicClient.readContract({ ...logic, functionName: "initializedVersion" }),
-        publicClient.readContract({ ...logic, functionName: "manager" }),
+        publicClient.readContract({ ...logic, functionName: "registrar" }),
       ]),
   );
-  if (initialized !== LOCKED_CODE_INITIALIZED_VERSION || !isAddressEqual(manager, zeroAddress))
+  if (initialized !== LOCKED_CODE_INITIALIZED_VERSION || !isAddressEqual(registrar, zeroAddress))
     throw s.notServable(
-      notLocked(`answers initializedVersion() with ${initialized} and manager() with ${manager}`),
+      notLocked(
+        `answers initializedVersion() with ${initialized} and registrar() with ${registrar}`,
+      ),
     );
 
   // 8. How long an upgrade can be carried out once its delay has passed.
   const window = await factRead(
     s,
     `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} does not answer how long an upgrade can be carried out once its delay has passed, and this version states ${STATED_UPGRADE_EXECUTION_WINDOW} seconds`,
-    () => publicClient.readContract({ ...factory, functionName: "UPGRADE_EXECUTION_WINDOW" }),
+    () => publicClient.readContract({ ...factory, functionName: "EXECUTION_WINDOW" }),
   );
   if (window !== STATED_UPGRADE_EXECUTION_WINDOW)
     throw s.notServable(

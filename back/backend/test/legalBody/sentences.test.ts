@@ -74,6 +74,10 @@ const LINK_REFUSAL_CODES: Record<LinkRefusalCode, true> = {
   already_created: true,
   gas_too_high: true,
   create_would_revert: true,
+  adoption_not_accepted: true,
+  adoption_expired: true,
+  adoption_already_used: true,
+  start_version_not_offered: true,
 };
 
 /** The codes the flow answers by name, beside the link check's: the walk must find each one. */

@@ -18,8 +18,8 @@ import {
 import { screenAtDoor } from "../screening/screen";
 import { ownAgentWallet } from "./agentWalletRule";
 import { readVerifiedAgreement } from "./agreement";
-import { type LinkCheck, type LinkRefusalCode, checkLink } from "./checkLink";
-import { CreateCapError, submitCreateFor } from "./create";
+import { type LinkCheck, type LinkRefusalCode, checkLink, createRevertCode } from "./checkLink";
+import { AgentKeyChangedError, CreateCapError, createAdoptionOf, submitCreateFor } from "./create";
 import { FACTORY_MAX_ADOPTION_AGE_SECONDS } from "./factoryAdoption";
 import type { Grant } from "./grant";
 import {
@@ -222,6 +222,20 @@ export function assertHeldToAdoption(
   agentWallet: Address,
   deadline: bigint,
 ): void {
+  const factory = assertAdoptionForAgent(row, adoption, agentId);
+  if (!isAddressEqual(factory.agentKey, agentWallet)) throw refusal("agent_key_changed", 409);
+  if (BigInt(adoption.issuedAt) + FACTORY_MAX_ADOPTION_AGE_SECONDS < deadline)
+    throw refusal("adoption_expired", 409);
+}
+
+/** The first two refusals of `assertHeldToAdoption`, which need no chain read: the adoption is the
+ *  order's own and in the factory's form, and for the agent `agentId` (canonical decimal). Answers
+ *  the adoption's factory fields. */
+function assertAdoptionForAgent(
+  row: LegalBodyRecord,
+  adoption: AgreementAdoption,
+  agentId: string,
+): NonNullable<AgreementAdoption["factory"]> {
   if (
     adoption.legalBodyId !== row.legalBodyId ||
     row.oaManifestHash === null ||
@@ -230,10 +244,7 @@ export function assertHeldToAdoption(
   )
     throw refusal("agreement_not_adopted", 409);
   if (adoption.factory.agentId !== agentId) throw refusal("agent_differs_from_adoption", 409);
-  if (!isAddressEqual(adoption.factory.agentKey, agentWallet))
-    throw refusal("agent_key_changed", 409);
-  if (BigInt(adoption.issuedAt) + FACTORY_MAX_ADOPTION_AGE_SECONDS < deadline)
-    throw refusal("adoption_expired", 409);
+  return adoption.factory;
 }
 
 /** Whether this deployment serves `text`, the agreement of the pair it serves. */
@@ -372,7 +383,10 @@ class ReserveRefused extends Error {
  *     cannot empty the bucket the owner's tenant needs;
  *  5. the create caps, per tenant (429) and for the deployment (503), counted over 24 hours,
  *     reverted and re-sent creates included;
- *  6. `checkLink`: a refusal is answered with its code, the order and a detail of hex and
+ *  6. the adoption is the order's own, in the factory's form, and for the link's agent (409
+ *     `agreement_not_adopted` or `agent_differs_from_adoption`, and the draft is kept), since the
+ *     create carries it and the factory would refuse it in less precise words; then `checkLink`,
+ *     with that adoption: a refusal is answered with its code, the order and a detail of hex and
  *     decimals, and the draft is kept; then the accepted link held to the adoption, on the agent's
  *     wallet the check read (`assertHeldToAdoption`: a 409, and the draft is kept);
  *  6a. the door checks (`screenAtDoor`), on the identity's owner and the agent's wallet the
@@ -440,10 +454,13 @@ export async function submitLink(
       throw refusal("busy", 503);
 
     // 6.
+    assertAdoptionForAgent(row, adoption, link.agentId.toString());
+    const createAdoption = createAdoptionOf(adoption);
     const check = await chainCall(orderId, "check_link", () =>
       checkLink(deps.chain, {
         link,
         signature,
+        adoption: createAdoption,
         expected: {
           tenant: tenantId,
           operatingAgreementHash: agreementHash,
@@ -553,10 +570,12 @@ const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(r
  *
  * THE ONE EXCEPTION TO `chainCall`: the submission is awaited in its own try/catch, because its
  * throws must be told apart. Every one of them means nothing was sent:
- *  - a refusal of the link (a named revert, or the gas ceiling) with no submission recorded for
- *    the order: the reservation is released at once (`lapsed`, `refused_before_send`), and the
- *    answer is `refused` with the code `checkLink` gives the same error. The order is over: the
- *    customer starts a new one;
+ *  - a refusal of the link (a named revert, of the link, of the adoption or of the version it
+ *    names, or the gas ceiling) with no submission recorded for the order, or a registry that no
+ *    longer names the key the guardian adopted with (`AgentKeyChangedError`, `agent_key_changed`):
+ *    the reservation is released at once (`lapsed`, `refused_before_send`), and the answer is
+ *    `refused` with the code `checkLink` gives the same error. The order is over: the customer
+ *    starts a new one;
  *  - anything else (a create cap, a platform fault, the fee cap, a revert with no name, a chain
  *    that could not answer): one line naming the order and the error's NAME, and the answer
  *    `reserved`. The order stays `reserved` with no submission, on its resolve schedule, and the
@@ -677,28 +696,27 @@ function submissionThrew(
 }
 
 /**
- * The refusal `checkLink` gives the same error, for a create the chain refused before anything
- * was sent: a revert with a name, or the gas ceiling. `undefined` for anything else. The detail
- * repeats only the name of one of the factory's own errors.
+ * The refusal `checkLink` gives the same error, for a create refused before anything was sent: a
+ * revert with a name (`createRevertCode`, and `bad_signature` for `BadSignature`), the gas ceiling,
+ * or a registry that no longer names the key the guardian adopted with (`agent_key_changed`).
+ * `undefined` for anything else. The detail repeats only the name of one of the factory's own
+ * errors, on `create_would_revert`.
  */
 function createRefusalOf(
   err: unknown,
-): { code: LinkRefusalCode; detail: Record<string, string> } | undefined {
+): { code: LinkRefusalCode | "agent_key_changed"; detail: Record<string, string> } | undefined {
   if (err instanceof LegalBodyGasTooHighError) return { code: "gas_too_high", detail: {} };
+  if (err instanceof AgentKeyChangedError) return { code: "agent_key_changed", detail: {} };
   if (!(err instanceof ContractRevertError) || !err.errorName) return undefined;
-  switch (err.errorName) {
-    case "BadSignature":
-      return { code: "bad_signature", detail: {} };
-    case "LegalBodyExists":
-      return { code: "already_created", detail: {} };
-    case "BadDeadline":
-      return { code: "deadline_out_of_window", detail: {} };
-    default:
-      return {
-        code: "create_would_revert",
-        detail: FACTORY_ERROR_NAMES.has(err.errorName) ? { errorName: err.errorName } : {},
-      };
-  }
+  if (err.errorName === "BadSignature") return { code: "bad_signature", detail: {} };
+  const code = createRevertCode(err.errorName);
+  return {
+    code,
+    detail:
+      code === "create_would_revert" && FACTORY_ERROR_NAMES.has(err.errorName)
+        ? { errorName: err.errorName }
+        : {},
+  };
 }
 
 /**

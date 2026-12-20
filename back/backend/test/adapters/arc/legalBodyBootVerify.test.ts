@@ -56,7 +56,9 @@ test("the legal-body grant set is exactly the factory's two relayed functions, i
     "LegalBodyFactory.scheduleOperatingAgreementUpdate",
   ]);
   expect(LEGAL_BODY_GRANTED_SELECTORS[0]!.selector).toBe(
-    toFunctionSelector("createLegalBody(uint256,address,uint256,bytes32,uint256,bytes)"),
+    toFunctionSelector(
+      "createLegalBody((uint256,address,uint256,bytes32,uint256),bytes,(string,address,uint256,uint256,bytes))",
+    ),
   );
   expect(LEGAL_BODY_GRANTED_SELECTORS[1]!.selector).toBe(
     toFunctionSelector("scheduleOperatingAgreementUpdate(address,bytes32,uint256,bytes)"),

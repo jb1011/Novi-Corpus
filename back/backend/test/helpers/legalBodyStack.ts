@@ -25,7 +25,7 @@ export interface LegalBodyStack {
  */
 export const LEGAL_BODY_FACTORY_SELECTORS = {
   createLegalBody: toFunctionSelector(
-    "createLegalBody(uint256,address,uint256,bytes32,uint256,bytes)",
+    "createLegalBody((uint256,address,uint256,bytes32,uint256),bytes,(string,address,uint256,uint256,bytes))",
   ),
   scheduleOperatingAgreementUpdate: toFunctionSelector(
     "scheduleOperatingAgreementUpdate(address,bytes32,uint256,bytes)",
@@ -39,6 +39,15 @@ export const LEGAL_BODY_FACTORY_SELECTORS = {
 export const LEGAL_BODY_RELEASE_SELECTORS = {
   publishVersion: toFunctionSelector("publishVersion(address)"),
   withdrawVersion: toFunctionSelector("withdrawVersion(uint256)"),
+} as const;
+
+/**
+ * The factory's take-back, by which its owner disavows a body it created, spelled from the Solidity
+ * signature for the same reason. The ceremony pins it to the factory and grants it to no one, as a
+ * real deploy does.
+ */
+export const LEGAL_BODY_TAKE_BACK_SELECTORS = {
+  disavowLegalBody: toFunctionSelector("disavowLegalBody(address,string)"),
 } as const;
 
 /** The controller's role for a selector: the four bytes LEFT-aligned in a bytes32. */
@@ -120,7 +129,8 @@ export function revokeSelector(p: {
  * implementation, the REAL NoviController with no standing grant, and the REAL LegalBodyFactory
  * owned by that controller. Then the admin's ceremony: each factory selector is pinned to the
  * factory first, and only then granted to the executor, so no selector is ever relayable to
- * another target. The two release selectors are pinned to the factory and granted to no one.
+ * another target. The two release selectors and the take-back are pinned to the factory and
+ * granted to no one.
  */
 export async function deployLegalBodyStack(p: {
   deployer: WalletClient;
@@ -146,7 +156,11 @@ export async function deployLegalBodyStack(p: {
 
   const selectors = Object.values(LEGAL_BODY_FACTORY_SELECTORS);
   const ctl = { admin: p.admin, pub: p.pub, controller };
-  for (const selector of [...selectors, ...Object.values(LEGAL_BODY_RELEASE_SELECTORS)])
+  for (const selector of [
+    ...selectors,
+    ...Object.values(LEGAL_BODY_RELEASE_SELECTORS),
+    ...Object.values(LEGAL_BODY_TAKE_BACK_SELECTORS),
+  ])
     await asControllerAdmin(ctl, { functionName: "setBoundTarget", args: [selector, factory] });
   for (const selector of selectors) await grantSelector({ ...ctl, selector, account: p.executor });
   return { registry, implementation, controller, factory };
