@@ -1,7 +1,13 @@
 import Link from "next/link";
 import type { RecordListLoad } from "@/lib/home/publicRecord";
 
-export function RecordsIndex({ load }: { load: RecordListLoad }) {
+export function RecordsIndex({
+  load,
+  recordsBase = "/records",
+}: {
+  load: RecordListLoad;
+  recordsBase?: string;
+}) {
   return (
     <div className="rec-index">
       <div className="eyebrow">
@@ -17,7 +23,7 @@ export function RecordsIndex({ load }: { load: RecordListLoad }) {
       {load.kind === "list" ? (
         <div className="rec-list">
           {load.records.map((record) => (
-            <Link key={record.agentId} className="rec-row" href={`/records/${record.agentId}`}>
+            <Link key={record.agentId} className="rec-row" href={`${recordsBase}/${record.agentId}`}>
               <span>
                 <b>
                   {record.legalName}

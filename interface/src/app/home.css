@@ -178,3 +178,6 @@ html:not([data-theme="dark"]) .home2 .switch [data-theme-set="light"]{background
 .home2 .attest .line .sig{margin-left:0;justify-self:end}
 .home2 .tpanel.on .v-body .orbit{transform-box:fill-box;transform-origin:center;animation:spin 90s linear infinite}
 @media(prefers-reduced-motion:reduce){.home2 .v-body .orbit,.home2 .v-body .linkline{animation:none}}
+.home2 .btn.account{gap:8px}
+.home2 .btn.account i{width:7px;height:7px;border-radius:50%;background:var(--mint);display:block;box-shadow:0 0 0 4px color-mix(in srgb,var(--mint) 18%,transparent)}
+.home2 .btn.account .addr{font-variant-numeric:tabular-nums;color:var(--muted)}

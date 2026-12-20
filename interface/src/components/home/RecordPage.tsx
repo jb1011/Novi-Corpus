@@ -30,11 +30,11 @@ function Event({ when, title, detail }: { when: string; title: string; detail: s
   );
 }
 
-function Frame({ children }: { children: ReactNode }) {
+function Frame({ children, recordsBase }: { children: ReactNode; recordsBase: string }) {
   return (
     <div className="pub">
       <div className="pub-top">
-        <Link href="/records" style={{ fontSize: 13, color: "var(--dim)" }}>
+        <Link href={recordsBase} style={{ fontSize: 13, color: "var(--dim)" }}>
           ← All records
         </Link>
         <span className="badge">Readable with no account</span>
@@ -44,9 +44,9 @@ function Frame({ children }: { children: ReactNode }) {
   );
 }
 
-function Record({ record }: { record: PublicRecordView }) {
+function Record({ record, recordsBase }: { record: PublicRecordView; recordsBase: string }) {
   return (
-    <Frame>
+    <Frame recordsBase={recordsBase}>
       <div className="pub-head">
         <div>
           <div className="eyebrow">
@@ -260,20 +260,26 @@ function Record({ record }: { record: PublicRecordView }) {
   );
 }
 
-export function RecordPage({ load }: { load: PublicRecordLoad }) {
+export function RecordPage({
+  load,
+  recordsBase = "/records",
+}: {
+  load: PublicRecordLoad;
+  recordsBase?: string;
+}) {
   if (load.kind === "empty") {
     return (
-      <Frame>
+      <Frame recordsBase={recordsBase}>
         <p className="sub">No legal body is linked yet.</p>
       </Frame>
     );
   }
   if (load.kind === "unavailable") {
     return (
-      <Frame>
+      <Frame recordsBase={recordsBase}>
         <p className="sub">The legal body list could not be read just now.</p>
       </Frame>
     );
   }
-  return <Record record={load.record} />;
+  return <Record record={load.record} recordsBase={recordsBase} />;
 }

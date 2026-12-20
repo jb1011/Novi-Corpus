@@ -2,7 +2,9 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { shortAddress } from '@/components/onboarding/types';
+import { getAuthSessionSnapshot, subscribeAuthSession } from '@/lib/api/config';
 
 const THEME_KEY = 'novi-mock-theme';
 
@@ -122,7 +124,7 @@ export function HomeShell({ children, variant = "site" }: { children?: ReactNode
               <Link className="btn sm" href="/agents">Open app</Link>
             ) : (
               <>
-                <Link className="btn sm" href="/start">Sign in</Link>
+                <HomeAccountButton />
                 <Link className="btn sm primary" href="/start">Get started</Link>
               </>
             )}
@@ -216,5 +218,23 @@ export function HomeShell({ children, variant = "site" }: { children?: ReactNode
         )}
       </main>
     </div>
+  );
+}
+
+function HomeAccountButton() {
+  const session = useSyncExternalStore(subscribeAuthSession, getAuthSessionSnapshot, () => null);
+  if (!session) {
+    return (
+      <Link className="btn sm" href="/login">
+        Sign in
+      </Link>
+    );
+  }
+  return (
+    <Link className="btn sm account" href="/agents">
+      <i aria-hidden="true" />
+      <span className="addr">{shortAddress(session.address)}</span>
+      Dashboard
+    </Link>
   );
 }
