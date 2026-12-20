@@ -10,6 +10,12 @@ import {TreasuryRecord} from "../src/TreasuryRecord.sol";
 import {IGatewayWallet} from "../src/interfaces/IGatewayWallet.sol";
 import {ILegalBodyFactoryReads} from "../src/interfaces/ILegalBodyFactoryReads.sol";
 
+/// @dev The one read of Circle Gateway's wallet that only this script makes: its own number at
+///      the Gateway.
+interface IGatewayWalletDomain {
+    function domain() external view returns (uint32);
+}
+
 /// @notice Deploys the three treasury contracts a chain has once, in this order: the treasury
 ///         record on the legal body factory; the Company record on the same factory and that
 ///         record; and the creator of receiving contracts on that record and Circle's Gateway.
@@ -42,14 +48,16 @@ import {ILegalBodyFactoryReads} from "../src/interfaces/ILegalBodyFactoryReads.s
 ///         body; a Gateway wallet or minter with no code; two of USDC, the wallet and the minter
 ///         at one address; a USDC that does not answer six decimals, asked for its decimals and
 ///         not for its code, because USDC may be a system address; a wallet whose
-///         `availableBalance` reverts; a zero owner; and a confirmer that is the owner. So a
-///         zero factory, wallet, minter, USDC or owner is refused there. These checks do not
-///         prove that the inputs are the right ones, the Gateway domain least of all: compare
-///         each with the values above before a broadcast. Each constructor still refuses what it
+///         `availableBalance` or `domain()` reverts; a GATEWAY_DOMAIN other than the wallet's
+///         own answer to `domain()`; a zero owner; and a confirmer that is the owner. So a zero
+///         factory, wallet, minter, USDC or owner is refused there. These checks do not prove
+///         that the inputs are the right ones: the Gateway domain is compared with the answer of
+///         the wallet given, which proves it right only if that wallet is Circle's. Compare each
+///         input with the values above before a broadcast. Each constructor still refuses what it
 ///         refuses: the treasury record a zero factory; the Company record a zero factory or
 ///         record, and a zero owner through OpenZeppelin's `OwnableInvalidOwner`; the creator a
 ///         zero record, USDC, wallet or minter. A zero confirmer is allowed, and so is domain
-///         zero, a real Gateway domain.
+///         zero, a real Gateway domain, when the wallet answers zero.
 ///         `deploy` reads every contract back before it returns, so a run whose contracts do
 ///         not hold the inputs reverts in the local simulation, before anything is sent.
 contract DeployTreasury is Script {
@@ -144,6 +152,10 @@ contract DeployTreasury is Script {
         );
         require(IERC20Metadata(usdc).decimals() == 6, "USDC does not answer six decimals");
         IGatewayWallet(gatewayWallet).availableBalance(usdc, address(0)); // must not revert
+        require(
+            IGatewayWalletDomain(gatewayWallet).domain() == gatewayDomain,
+            "GATEWAY_DOMAIN is not the Gateway wallet's own"
+        );
         require(companyRecordOwner != address(0), "COMPANY_RECORD_OWNER is zero");
         require(companyRecordConfirmer != companyRecordOwner, "the confirmer is the owner");
 

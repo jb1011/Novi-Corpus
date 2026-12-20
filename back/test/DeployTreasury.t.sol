@@ -30,6 +30,17 @@ contract LookAlikeFactory {
     }
 }
 
+/// @dev The Gateway wallet stand-in that also answers the wallet's own number at the Gateway,
+///      `domain()`, as Circle's wallet does. The number is held in the code, so a copy of the
+///      code elsewhere answers the same number.
+contract MockGatewayWalletWithDomain is MockGatewayWallet {
+    uint32 public immutable domain;
+
+    constructor(address token_, uint256 delay_, uint32 domain_) MockGatewayWallet(token_, delay_) {
+        domain = domain_;
+    }
+}
+
 /// @dev The deploy script's `deploy`, driven with explicit inputs on the real legal body factory.
 ///      With no broadcast on, the three creations come from the script contract itself, which is
 ///      then the deployer. One test drives `run` too, from inputs it sets in the environment.
@@ -39,7 +50,7 @@ contract DeployTreasuryTest is LegalBodyFactoryTestBase {
 
     DeployTreasury internal script;
     MockUSDC internal usdc;
-    MockGatewayWallet internal gatewayWallet;
+    MockGatewayWalletWithDomain internal gatewayWallet;
     address internal gatewayMinter = makeAddr("gatewayMinter");
     /// @dev The Company record's owner and confirmer.
     address internal cold = makeAddr("cold");
@@ -49,7 +60,8 @@ contract DeployTreasuryTest is LegalBodyFactoryTestBase {
         super.setUp();
         script = new DeployTreasury();
         usdc = new MockUSDC();
-        gatewayWallet = new MockGatewayWallet(address(usdc), 1_000);
+        // The wallet answers DOMAIN, the domain the tests deploy with.
+        gatewayWallet = new MockGatewayWalletWithDomain(address(usdc), 1_000, DOMAIN);
         // The creator only keeps the minter's address and never calls it here. One byte of code
         // there passes the script's check that a Gateway address has code.
         vm.etch(gatewayMinter, hex"00");
@@ -147,8 +159,9 @@ contract DeployTreasuryTest is LegalBodyFactoryTestBase {
         _assertDeployment(d, cold, address(0), DOMAIN);
     }
 
-    /// Domain zero is a real Gateway domain, so it is not refused.
+    /// Domain zero is a real Gateway domain, so it is not refused when the wallet answers zero.
     function test_deploy_zeroDomainDeploys() public {
+        gatewayWallet = new MockGatewayWalletWithDomain(address(usdc), 1_000, 0);
         DeployTreasury.Deployment memory d = _deploy(cold, hot, 0);
         _assertDeployment(d, cold, hot, 0);
     }
@@ -266,6 +279,21 @@ contract DeployTreasuryTest is LegalBodyFactoryTestBase {
     function test_deploy_walletWhoseBalanceReadRevertsReverts() public {
         address wallet = address(new MockMisbehaving(MockMisbehaving.Mode.Reverts, 0));
         _assertDeployRevertsWithNoData(address(factory), address(usdc), wallet, gatewayMinter);
+    }
+
+    /// A GATEWAY_DOMAIN other than the Gateway wallet's own answer, the next number and zero, is
+    /// refused with the script's own message, and nothing is created.
+    function test_deploy_domainThatIsNotTheWalletsOwnReverts() public {
+        uint64 nonce = vm.getNonce(address(script));
+        address first = _nextCreation(0);
+
+        vm.expectRevert(bytes("GATEWAY_DOMAIN is not the Gateway wallet's own"));
+        _deploy(cold, hot, DOMAIN + 1);
+        vm.expectRevert(bytes("GATEWAY_DOMAIN is not the Gateway wallet's own"));
+        _deploy(cold, hot, 0);
+
+        assertEq(vm.getNonce(address(script)), nonce, "the script created nothing");
+        assertEq(first.code.length, 0, "no treasury record");
     }
 
     /// The confirmer given is the owner given.
