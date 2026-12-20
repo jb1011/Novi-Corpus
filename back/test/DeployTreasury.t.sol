@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
+import {VmSafe} from "forge-std/Vm.sol";
 import {DeployTreasury} from "../script/DeployTreasury.s.sol";
 import {AgentReceiverFactory} from "../src/AgentReceiverFactory.sol";
 import {TreasuryRecord} from "../src/TreasuryRecord.sol";
@@ -281,19 +282,34 @@ contract DeployTreasuryTest is LegalBodyFactoryTestBase {
         _assertDeployRevertsWithNoData(address(factory), address(usdc), wallet, gatewayMinter);
     }
 
-    /// A GATEWAY_DOMAIN other than the Gateway wallet's own answer, the next number and zero, is
-    /// refused with the script's own message, and nothing is created.
-    function test_deploy_domainThatIsNotTheWalletsOwnReverts() public {
-        uint64 nonce = vm.getNonce(address(script));
-        address first = _nextCreation(0);
+    /// A Gateway wallet with no `domain()`: the shared stand-in, which answers `availableBalance`
+    /// and has no fallback. It differs from the fixture's wallet only by that read, so the
+    /// script's read of the domain is what reverts, with no data.
+    function test_deploy_walletWithNoDomainReadReverts() public {
+        address wallet = address(new MockGatewayWallet(address(usdc), 1_000));
+        _assertDeployRevertsWithNoData(address(factory), address(usdc), wallet, gatewayMinter);
+    }
 
+    /// A GATEWAY_DOMAIN other than the Gateway wallet's own answer, the next number and zero, is
+    /// refused with the script's own message, before any creation. The recorder keeps the
+    /// accesses of a reverted call, so a creation the revert undid would still show.
+    function test_deploy_domainThatIsNotTheWalletsOwnReverts() public {
+        assertEq(gatewayWallet.domain(), DOMAIN, "the wallet answers DOMAIN");
+
+        vm.startStateDiffRecording();
         vm.expectRevert(bytes("GATEWAY_DOMAIN is not the Gateway wallet's own"));
         _deploy(cold, hot, DOMAIN + 1);
         vm.expectRevert(bytes("GATEWAY_DOMAIN is not the Gateway wallet's own"));
         _deploy(cold, hot, 0);
+        VmSafe.AccountAccess[] memory accesses = vm.stopAndReturnStateDiff();
 
-        assertEq(vm.getNonce(address(script)), nonce, "the script created nothing");
-        assertEq(first.code.length, 0, "no treasury record");
+        bool walletRead;
+        for (uint256 i; i < accesses.length; ++i) {
+            assertTrue(accesses[i].kind != VmSafe.AccountAccessKind.Create, "nothing is created");
+            if (accesses[i].account == address(gatewayWallet)) walletRead = true;
+        }
+        // The wallet is read only inside the two refused calls: their accesses were recorded.
+        assertTrue(walletRead, "the refused calls are recorded");
     }
 
     /// The confirmer given is the owner given.
