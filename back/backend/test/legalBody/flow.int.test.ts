@@ -23,8 +23,9 @@
  * The first `describe` is the path; the second is the path an agent takes through the MCP
  * endpoint's tools, and the gas seed an owner that holds nothing pays for its pointer with; the
  * third is what the path survives: a lost response, a restart, a transfer of the identity, a gap in
- * the platform key's nonces, and the payment quote that waits for a linked body. The path's last
- * case, which moves the clocks by days, comes after all three. Every answer a door or a tool gives
+ * the platform key's nonces, and the payment quote that waits for a linked body; the fourth is the
+ * factory's changes on a linked body, sent by a key that is not its guardian's, found on chain and
+ * told to its Guardian. The path's last case, which moves the clocks by days, comes after all four. Every answer a door or a tool gives
  * in the file is checked as it arrives: no bigint, no node URL and no text of a thrown error.
  *
  * The app's throttles never refuse here; the caps are the deployment's defaults. Its formation
@@ -81,7 +82,9 @@ import {
   DEFAULT_LEGAL_BODY_SWEEP_INTERVAL_MS,
   LEGAL_BODY_FLOW_DEFAULTS,
 } from "../../src/config/env";
+import { SqliteEmailOutbox } from "../../src/email/outbox";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
+import { type ChangeNoticeDeps, readChangeNotices } from "../../src/legalBody/changeNotices";
 import { checkLink, createRevertCode } from "../../src/legalBody/checkLink";
 import { adoptionOfRow, linkOfRow } from "../../src/legalBody/create";
 import {
@@ -116,7 +119,10 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationPartyRepository } from "../../src/persistence/formationPartyRepository";
 import { SqliteFormationPaymentRepository } from "../../src/persistence/formationPaymentRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
+import { SqliteGrantNoticeLinkRepository } from "../../src/persistence/grantNoticeLinkRepository";
+import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEmailRepository";
 import { SqliteLegalBodyAdoptionRepository } from "../../src/persistence/legalBodyAdoptionRepository";
+import { SqliteLegalBodyNoticeCursorRepository } from "../../src/persistence/legalBodyNoticeCursorRepository";
 import { SqliteLegalBodyRepository } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
@@ -281,6 +287,8 @@ beforeAll(async () => {
     factoryListsVersions: true,
     // The version offered to new legal bodies, as the setting gives it by default.
     startVersion: 1n,
+    // The deployment's controller: an amendment it relays is the platform's.
+    controller: stack.controller,
     maxHeadAgeSeconds: 120,
     now,
   });
@@ -293,6 +301,7 @@ afterAll(() => anvil?.stop());
 /** What one case runs on: its stores, the doors' dependencies, the app and the sweeper. */
 interface Deployment {
   db: Database.Database;
+  docStore: FileDocumentStore;
   checks: SqliteCompanyCheckRepository;
   store: SqliteWorldStore;
   legalBodies: SqliteLegalBodyRepository;
@@ -469,6 +478,7 @@ function deploy(opts: { charging?: boolean; gasSeedUsdc?: string } = {}): Deploy
   });
   return {
     db,
+    docStore,
     checks,
     store,
     legalBodies,
@@ -2264,6 +2274,153 @@ describe("an order survives a lost response, a restart, a transfer and a nonce g
     for (const status of [200, 201, 202, 400, 422, 429, 503])
       expect(statuses.has(status), `an answer with status ${status}`).toBe(true);
     for (const answer of answers) expectWireSafe(answer);
+  });
+});
+
+// ── The factory's changes, told to the Guardian ───────────────────────────────────────────────
+
+/** The Guardian's recorded address, an invention, and the notice's postal line. */
+const GUARDIAN_EMAIL = "guardian@example.test";
+const POSTAL_ADDRESS = "1 Example Street, Suite 100, Dover, DE 19901, USA";
+/** The guardian's two approvals' window, after the latest block: the factory takes at most a
+ *  day. */
+const APPROVAL_DEADLINE_SECONDS = 600n;
+
+describe("the factory's changes on a linked body, told to its Guardian", () => {
+  test("a recovery wallet set and a change of guardian scheduled, each sent by a key that is not the guardian's: the reader finds both on chain and queues one email for each, to the Guardian's recorded address, under its kind's subject, naming the wallets", async () => {
+    const g = await newGuardian();
+    const agentId = await identityOfKey();
+    const { id, body } = await linkedOrder(g, agentId, 3_600);
+    const row = d.legalBodies.findById(id);
+    if (row === undefined) throw new Error(`order ${id} is not stored`);
+
+    const latest = await pub.getBlock({ blockTag: "latest" });
+    const guardianEmails = new SqliteGuardianEmailRepository(d.db);
+    guardianEmails.record(g.address, GUARDIAN_EMAIL, Number(latest.timestamp) - 1);
+    const transaction = <T>(fn: () => T): T => d.legalBodies.transaction(fn);
+    const cursor = new SqliteLegalBodyNoticeCursorRepository(d.db);
+    const reader: ChangeNoticeDeps = {
+      repo: d.legalBodies,
+      chain: lb,
+      docStore: d.docStore,
+      cursor,
+      // The real outbox over the case's database, and no sender: the queued rows are read here.
+      notice: {
+        outbox: new SqliteEmailOutbox(d.db, { now }),
+        emails: guardianEmails,
+        links: new SqliteGrantNoticeLinkRepository(d.db),
+        publicAppUrl: "https://www.example.com",
+        postalAddress: POSTAL_ADDRESS,
+        transaction,
+      },
+      transaction,
+    };
+
+    // The first run starts the cursor after the head: what came before it is not told.
+    expect(await readChangeNotices(reader)).toEqual({ windows: 0, queued: 0 });
+    const firstBlock = cursor.get(anvilChain.id, stack.factory);
+    expect(firstBlock).toBe(latest.number + 1n);
+
+    const guardianNonce = () =>
+      pub.readContract({
+        address: stack.factory,
+        abi: legalBodyFactoryAbi,
+        functionName: "guardianNonce",
+        args: [body],
+      });
+    const deadline = latest.timestamp + APPROVAL_DEADLINE_SECONDS;
+
+    // The guardian approves a recovery wallet; a key that is not the guardian's sends it.
+    const recovery = keyAt(7);
+    const walletDigest = await pub.readContract({
+      address: stack.factory,
+      abi: legalBodyFactoryAbi,
+      functionName: "recoveryWalletDigest",
+      args: [body, recovery.address, await guardianNonce(), deadline],
+    });
+    await mined(
+      await walletOf(stranger).writeContract({
+        address: stack.factory,
+        abi: legalBodyFactoryAbi,
+        functionName: "setRecoveryWallet",
+        args: [body, recovery.address, deadline, await g.account.sign({ hash: walletDigest })],
+        account: stranger,
+        chain: anvilChain,
+      }),
+    );
+
+    // The guardian and the next wallet approve a change of guardian; the same key sends it.
+    const next = keyAt(8);
+    const statement =
+      "The wallet that signs this takes over the Guardian's role for this legal body.";
+    const agreementHash = await pub.readContract({
+      address: body,
+      abi: legalBodyAbi,
+      functionName: "operatingAgreementHash",
+    });
+    const changeDigest = await pub.readContract({
+      address: stack.factory,
+      abi: legalBodyFactoryAbi,
+      functionName: "guardianChangeDigest",
+      args: [
+        statement,
+        body,
+        g.address,
+        next.address,
+        agreementHash,
+        await guardianNonce(),
+        deadline,
+      ],
+    });
+    await mined(
+      await walletOf(stranger).writeContract({
+        address: stack.factory,
+        abi: legalBodyFactoryAbi,
+        functionName: "scheduleGuardianChange",
+        args: [
+          body,
+          next.address,
+          statement,
+          deadline,
+          await g.account.sign({ hash: changeDigest }),
+          await next.sign({ hash: changeDigest }),
+        ],
+        account: stranger,
+        chain: anvilChain,
+      }),
+    );
+    const head = await pub.getBlock({ blockTag: "latest" });
+
+    expect(await readChangeNotices(reader)).toEqual({ windows: 1, queued: 2 });
+
+    const queued = d.db
+      .prepare("SELECT * FROM email_outbox WHERE kind = 'legal_body_change_notice'")
+      .all() as Record<string, unknown>[];
+    expect(queued).toHaveLength(2);
+    const bySubject = Object.fromEntries(queued.map((r) => [String(r.subject), r]));
+    const recoverySubject = `The recovery wallet of the legal body of ${COMPANY_NAME} changed`;
+    const changeSubject = `A change of Guardian Wallet is waiting on the legal body of ${COMPANY_NAME}`;
+    expect(Object.keys(bySubject).sort()).toEqual([changeSubject, recoverySubject].sort());
+    for (const email of queued)
+      expect(email).toMatchObject({
+        to_address: GUARDIAN_EMAIL,
+        subject_ref: row.publicId,
+        status: "pending",
+      });
+    expect(String(bySubject[recoverySubject]?.text)).toContain(
+      `(agent ${agentId}) was set to ${recovery.address}.`,
+    );
+    expect(String(bySubject[changeSubject]?.text)).toContain(
+      `from ${g.address} to ${next.address}.`,
+    );
+    expect(
+      d.legalBodies
+        .listEvents(id)
+        .filter((e) => e.kind === "note" && (e.detail as { act?: string }).act === "chain_change")
+        .map((e) => (e.detail as { kind: string }).kind),
+    ).toEqual(["recovery_wallet_set", "guardian_change_scheduled"]);
+    expect(cursor.get(anvilChain.id, stack.factory)).toBe(head.number + 1n);
+    expect(printed.join("\n")).not.toContain(GUARDIAN_EMAIL);
   });
 });
 

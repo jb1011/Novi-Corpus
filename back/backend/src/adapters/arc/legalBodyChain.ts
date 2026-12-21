@@ -10,9 +10,13 @@ import {
   type TransactionReceipt,
   TransactionReceiptNotFoundError,
   WaitForTransactionReceiptTimeoutError,
+  decodeEventLog,
+  formatLog,
   getAbiItem,
   isAddressEqual,
+  numberToHex,
   parseEventLogs,
+  toEventSelector,
   zeroAddress,
 } from "viem";
 import {
@@ -21,6 +25,7 @@ import {
   legalBodyFactoryAbi,
   noviControllerAbi,
 } from "../../abis/generated";
+import type { LegalBodyChange } from "../../email/legalBodyChangeNotice";
 import { ChainTxRevertedError, ChainTxUnconfirmedError } from "../../errors";
 import type { LinkChainPort } from "../../legalBody/checkLink";
 import type { LegalBodyLink } from "../../legalBody/link";
@@ -79,6 +84,11 @@ export interface LegalBodyChainDeps {
    *  ({assertStartVersionOffered}). {LegalBodyChain.startVersion} reads this version and no
    *  other: the version offered is never the latest one the factory lists. */
   startVersion: bigint;
+  /** This deployment's NoviController, the factory's owner, through which the platform relays
+   *  what it sends to the factory: an amendment whose `recordedBy` it is was sent by the platform
+   *  ({LegalBodyChain.factoryChanges}). Unset, `factoryChanges` throws: it cannot say who
+   *  recorded an amendment. No other read uses it. */
+  controller?: Address;
 }
 
 /** Headroom added to the node's estimate to get the gas limit a create is sent with. */
@@ -135,6 +145,31 @@ function bodyStatusName(body: Address, value: number): (typeof BODY_STATUSES)[nu
 /** The factory's event for a body it created. */
 const LEGAL_BODY_CREATED = getAbiItem({ abi: legalBodyFactoryAbi, name: "LegalBodyCreated" });
 const LEGAL_BODY_ADOPTED = getAbiItem({ abi: legalBodyFactoryAbi, name: "LegalBodyAdopted" });
+
+/**
+ * The factory's six events of a change its Guardian is told of ({LegalBodyChain.factoryChanges}):
+ * an amendment recorded, by any sender; a change of guardian scheduled; a recovery scheduled; the
+ * recovery wallet set, changed or removed; the body linked again to its agent; a change of
+ * guardian completed. The factory's other events are not among them.
+ */
+const FACTORY_CHANGE_EVENTS = [
+  getAbiItem({ abi: legalBodyFactoryAbi, name: "OperatingAgreementUpdateRecorded" }),
+  getAbiItem({ abi: legalBodyFactoryAbi, name: "GuardianChangeScheduled" }),
+  getAbiItem({ abi: legalBodyFactoryAbi, name: "GuardianRecoveryScheduled" }),
+  getAbiItem({ abi: legalBodyFactoryAbi, name: "RecoveryWalletSet" }),
+  getAbiItem({ abi: legalBodyFactoryAbi, name: "LegalBodyRelinked" }),
+  getAbiItem({ abi: legalBodyFactoryAbi, name: "GuardianChanged" }),
+] as const;
+/** Their topics, one OR-list of a log's first topic. */
+const FACTORY_CHANGE_TOPICS: Hex[] = FACTORY_CHANGE_EVENTS.map((event) => toEventSelector(event));
+
+/** A time the factory records, unix seconds, as a number. One above what a number holds exactly
+ *  throws: it is no time the factory sets. */
+function secondsOf(value: bigint): number {
+  if (value > BigInt(Number.MAX_SAFE_INTEGER))
+    throw new Error(`LegalBodyChain: ${value} is not a time in seconds a number holds exactly`);
+  return Number(value);
+}
 
 /** The gas limit a create is sent with: the estimate plus {CREATE_GAS_HEADROOM_PERCENT}. */
 function createGasLimit(estimate: bigint): bigint {
@@ -257,6 +292,20 @@ export interface LegalBodyCreated {
   blockNumber: number;
   /** The creating block's timestamp, in seconds. */
   deployedAt: number;
+}
+
+/** A change the factory recorded on a legal body, as its log and that log's block tell it
+ *  ({LegalBodyChain.factoryChanges}). */
+export interface FactoryChange {
+  /** The legal body the change is on. */
+  body: Address;
+  change: LegalBodyChange;
+  /** The transaction that recorded it, and the index of its log in the block. */
+  txHash: Hex;
+  logIndex: number;
+  blockNumber: bigint;
+  /** The time of the block, unix seconds. */
+  blockTime: number;
 }
 
 /**
@@ -535,7 +584,8 @@ async function mapInFlight<T, R>(
  * and bounded before it is signed, and its signed bytes are recorded before they are sent
  * ({submitCreate}). Whether it created the body is the chain's to say, from its receipt
  * ({createOutcome}, {confirmCreate}) or, with no transaction to ask about, from the factory's
- * logs ({findCreation}).
+ * logs ({findCreation}). The changes the factory records on the bodies it created are read from
+ * its logs too, a window of blocks at a time ({factoryChanges}).
  */
 export class LegalBodyChain {
   constructor(private readonly d: LegalBodyChainDeps) {
@@ -1388,6 +1438,149 @@ export class LegalBodyChain {
       deployedAt: Number(block.timestamp),
     };
   }
+
+  /**
+   * The changes the factory recorded on legal bodies in blocks `fromBlock` to `toBlock`, inclusive:
+   * its logs of the six events of {FACTORY_CHANGE_EVENTS}, asked in ONE `eth_getLogs` on the
+   * factory's address with the six topics in one list, each decoded with the generated ABI into
+   * its change, in the chain's order (by block, then by the log's index). An amendment's
+   * `byPlatform` says whether its `recordedBy` is this deployment's controller. Each block's time
+   * comes from one read of that block, however many changes it holds.
+   *
+   * Nothing is passed over: a log that does not decode, a log of another event or of another
+   * address than the factory, a log that names no block, transaction or index, and any read that
+   * fails, each throw, so the caller reads the window again. Every log is decoded before any block
+   * is read. A log a reorg removed is not a change. Without this deployment's controller, and for
+   * a window that holds no block, it throws before asking the node anything.
+   */
+  async factoryChanges(p: { fromBlock: bigint; toBlock: bigint }): Promise<FactoryChange[]> {
+    const controller = this.d.controller;
+    if (controller === undefined)
+      throw new Error(
+        "LegalBodyChain: factoryChanges needs this deployment's controller to say who recorded an amendment, and none is configured",
+      );
+    if (p.fromBlock > p.toBlock)
+      throw new Error(
+        `LegalBodyChain: factoryChanges reads a window of blocks, and fromBlock ${p.fromBlock} is after toBlock ${p.toBlock}`,
+      );
+    // The raw request, not `getLogs` with the events: that one drops a log it cannot decode.
+    const logs = await this.d.publicClient.request({
+      method: "eth_getLogs",
+      params: [
+        {
+          address: this.d.factory,
+          topics: [FACTORY_CHANGE_TOPICS],
+          fromBlock: numberToHex(p.fromBlock),
+          toBlock: numberToHex(p.toBlock),
+        },
+      ],
+    });
+    const changes = logs
+      .map((raw) => formatLog(raw))
+      .filter((log) => !log.removed)
+      .map((log) => this.factoryChangeOf(log, controller))
+      .sort((a, b) =>
+        a.blockNumber === b.blockNumber
+          ? a.logIndex - b.logIndex
+          : a.blockNumber < b.blockNumber
+            ? -1
+            : 1,
+      );
+    const times = new Map<bigint, number>();
+    for (const { blockNumber } of changes) {
+      if (times.has(blockNumber)) continue;
+      const block = await this.d.publicClient.getBlock({ blockNumber });
+      times.set(blockNumber, secondsOf(block.timestamp));
+    }
+    return changes.map((c) => ({ ...c, blockTime: times.get(c.blockNumber) as number }));
+  }
+
+  /** One log of the factory's changes, decoded into its change; anything else throws
+   *  ({factoryChanges}). */
+  private factoryChangeOf(log: Log, controller: Address): Omit<FactoryChange, "blockTime"> {
+    if (!isAddressEqual(log.address, this.d.factory))
+      throw new Error(
+        `LegalBodyChain: the node answered a read of the factory's changes with a log of ${log.address}, not the factory`,
+      );
+    const { blockNumber, transactionHash, logIndex } = log;
+    if (blockNumber === null || transactionHash === null || logIndex === null)
+      throw new Error(
+        "LegalBodyChain: a log of the factory's changes names no block, transaction or index",
+      );
+    const at = { txHash: transactionHash, logIndex, blockNumber };
+    const event = decodeEventLog({
+      abi: FACTORY_CHANGE_EVENTS,
+      data: log.data,
+      topics: log.topics,
+      strict: true,
+    });
+    switch (event.eventName) {
+      case "OperatingAgreementUpdateRecorded": {
+        const { legalBody, newHash, recordedBy, executableAt } = event.args;
+        return {
+          body: legalBody,
+          change: {
+            kind: "amendment_scheduled",
+            newHash,
+            recordedBy,
+            byPlatform: isAddressEqual(recordedBy, controller),
+            executableAt: secondsOf(executableAt),
+          },
+          ...at,
+        };
+      }
+      case "GuardianChangeScheduled": {
+        const { legalBody, currentGuardian, newGuardian, executableAt } = event.args;
+        return {
+          body: legalBody,
+          change: {
+            kind: "guardian_change_scheduled",
+            currentGuardian,
+            newGuardian,
+            executableAt: secondsOf(executableAt),
+          },
+          ...at,
+        };
+      }
+      case "GuardianRecoveryScheduled": {
+        const { legalBody, currentGuardian, recoveryWallet, executableAt } = event.args;
+        return {
+          body: legalBody,
+          change: {
+            kind: "guardian_recovery_scheduled",
+            currentGuardian,
+            recoveryWallet,
+            executableAt: secondsOf(executableAt),
+          },
+          ...at,
+        };
+      }
+      case "RecoveryWalletSet": {
+        const { legalBody, previousWallet, wallet } = event.args;
+        return {
+          body: legalBody,
+          change: { kind: "recovery_wallet_set", previousWallet, wallet },
+          ...at,
+        };
+      }
+      case "LegalBodyRelinked": {
+        const { legalBody, previousOwner, newOwner } = event.args;
+        return { body: legalBody, change: { kind: "relinked", previousOwner, newOwner }, ...at };
+      }
+      case "GuardianChanged": {
+        const { legalBody, previousGuardian, newGuardian, byRecovery } = event.args;
+        return {
+          body: legalBody,
+          change: { kind: "guardian_changed", previousGuardian, newGuardian, byRecovery },
+          ...at,
+        };
+      }
+      default:
+        throw new Error(
+          `LegalBodyChain: no change is read from the factory's event ${String((event as { eventName?: unknown }).eventName)}`,
+        );
+    }
+  }
 }
 
 /** What the create's caller needs of a LegalBodyChain. */
@@ -1423,4 +1616,14 @@ export type LegalBodyChainPort = LinkChainPort &
 export type StatementChainPort = Pick<
   LegalBodyChain,
   "chainId" | "factory" | "readStatementSnapshot" | "codeKind" | "bodyCode" | "bodyCodeFaults"
+>;
+
+/**
+ * What the reader of the factory's changes needs of a LegalBodyChain: the chain and factory whose
+ * changes it reads, the head, and the changes in a window of blocks. Built from public members
+ * only, so a plain object satisfies it.
+ */
+export type ChangeNoticeChainPort = Pick<
+  LegalBodyChain,
+  "chainId" | "factory" | "head" | "factoryChanges"
 >;

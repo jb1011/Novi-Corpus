@@ -130,6 +130,7 @@ import { SqliteFormationRepository } from "../persistence/formationRepository";
 import { SqliteGrantNoticeLinkRepository } from "../persistence/grantNoticeLinkRepository";
 import { SqliteGuardianEmailRepository } from "../persistence/guardianEmailRepository";
 import { SqliteLegalBodyAdoptionRepository } from "../persistence/legalBodyAdoptionRepository";
+import { SqliteLegalBodyNoticeCursorRepository } from "../persistence/legalBodyNoticeCursorRepository";
 import { SqliteLegalBodyPotRepository } from "../persistence/legalBodyPotRepository";
 import { SqliteLegalBodyRepository } from "../persistence/legalBodyRepository";
 import { SqliteLegalBodyStatementRepository } from "../persistence/legalBodyStatementRepository";
@@ -845,10 +846,12 @@ async function main() {
    */
   const grantNoticeLinks = new SqliteGrantNoticeLinkRepository(db);
   /**
-   * The ONE chain of the legal-body feature, for the order doors and the public statement alike.
-   * Neither believes a head more than two minutes old: a create is not sent on a stale view, and
-   * a statement never signs one. A statement's snapshot reads through the Multicall3 listed for
-   * this chain, if one is; every other read ignores it.
+   * The ONE chain of the legal-body feature, for the order doors, the public statement and the
+   * reader of the factory's changes alike. None believes a head more than two minutes old: a
+   * create is not sent on a stale view, a statement never signs one, and no window of changes is
+   * read past one. A statement's snapshot reads through the Multicall3 listed for this chain, if
+   * one is; every other read ignores it. The controller is the one the platform relays through:
+   * an amendment it recorded is the platform's.
    */
   const legalBodyChain =
     legalBodies && cfg.legalBodyFactory
@@ -862,6 +865,7 @@ async function main() {
           multicall3: MULTICALL3_BY_CHAIN[cfg.chainId],
           factoryListsVersions: factoryKindProved(legalBodyFactoryVersionCount) !== null,
           startVersion: legalBodyStartVersion,
+          controller: cfg.controllerAddress,
         })
       : undefined;
   const legalBodyOrders =
@@ -1281,6 +1285,13 @@ async function main() {
    * transaction: a write made meanwhile by another connection (an operator's command) is waited
    * for, not turned into a skipped busy error. The same housekeeping clears the Guardians' previous
    * email addresses whose seven days are over, on the sweeper's clock.
+   *
+   * Every tick, after the binding checks, it reads the factory's changes and tells each body's
+   * Guardian of them, on every deployment with a legal-body factory, with no setting: through the
+   * order doors' repository, the one chain and the same document store, the notice's queue the
+   * change doors use (none without an email system: the notice is skipped with its line, and the
+   * change is still noted), and its cursor over the same db handle, so the window's notes and the
+   * cursor's move are one transaction of that handle.
    */
   const legalBodySweepMs = cfg.legalBodySweepIntervalMs ?? DEFAULT_LEGAL_BODY_SWEEP_INTERVAL_MS;
   const legalBodySweeper = legalBodyOrders
@@ -1288,6 +1299,16 @@ async function main() {
         ...legalBodyOrders,
         intervalMs: legalBodySweepMs,
         maxPerTick: LEGAL_BODY_SWEEP_MAX_PER_TICK,
+        changeNotices: legalBodyChain
+          ? {
+              repo: legalBodyOrders.repo,
+              chain: legalBodyChain,
+              docStore,
+              cursor: new SqliteLegalBodyNoticeCursorRepository(db),
+              notice: legalBodyOrders.grantSafety?.notice,
+              transaction: <T>(fn: () => T) => legalBodyOrders.repo.transaction(fn),
+            }
+          : undefined,
         housekeeping: {
           expireEvidence: () =>
             expireEvidenceBytes({ documents: formationDocuments, docStore }, HOUSEKEEPING_BATCH),

@@ -2784,6 +2784,27 @@ const GRANT_NOTICE_LINKS_DDL = `
   END;
 `;
 
+/**
+ * THE CURSOR OF THE READER OF A FACTORY'S CHANGES (`legalBody/changeNotices.ts`): for each chain
+ * and legal-body factory, the next block the reader reads the factory's changes from. The reader
+ * writes it once, at the head plus one, the first time it runs, and from then on moves it only
+ * forward, to the block after a window it has read, in the transaction that notes the window's
+ * changes on their orders (`SqliteLegalBodyNoticeCursorRepository`).
+ *
+ * Its own table, outside `LEGAL_BODIES_DDL`: the legal-body schema step never sees it, and it
+ * references no table, so `migrate` creates it anywhere. The guards: the factory is an address
+ * (the repository stores it checksummed, one spelling per factory), the block a whole number from
+ * zero.
+ */
+const LEGAL_BODY_NOTICE_CURSOR_DDL = `
+  CREATE TABLE IF NOT EXISTS legal_body_notice_cursor (
+    chain_id   INTEGER NOT NULL,
+    factory    TEXT NOT NULL CHECK (${sqlIsAddress("factory")}),
+    next_block INTEGER NOT NULL CHECK (typeof(next_block) = 'integer' AND next_block >= 0),
+    PRIMARY KEY (chain_id, factory)
+  );
+`;
+
 /** Create tables if absent. Idempotent. */
 export function migrate(db: Database.Database): void {
   db.exec(`
@@ -3703,6 +3724,8 @@ export function migrate(db: Database.Database): void {
   // The links of the Guardian's notices reference `legal_bodies`, as the treasury of record and
   // the pot's notes do.
   db.exec(GRANT_NOTICE_LINKS_DDL);
+  // The cursor of the reader of the factory's changes references nothing.
+  db.exec(LEGAL_BODY_NOTICE_CURSOR_DDL);
   // An outbox made before its latest kind is rebuilt with every kind; no write lock when they are
   // all in place (`migrateEmailOutboxKinds`).
   migrateEmailOutboxKinds(db);

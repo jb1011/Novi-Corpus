@@ -45,9 +45,20 @@ export type { LegalBodyChange } from "./templates/legalBodyChangeNotice";
  * change by its kind, never an email address, a wallet address, a hash or a token:
  * `legal_body_change_notice_queued` (info), `legal_body_change_notice_skipped` with its reason
  * (info: no email system on this deployment, or no address recorded),
- * `legal_body_change_notice_enqueue_failed` (error: an agreement that prints no company name, an
- * order with no agent, a change the words cannot state, a write that failed). A repeat writes
- * none.
+ * `legal_body_change_notice_enqueue_failed` (error) with the failure's class, never the error's
+ * text. A repeat writes none.
+ *
+ * A FAILURE SAYS ITS CLASS (`failed`), because the reader of the factory's changes answers the two
+ * differently:
+ *  - `"words"`: what cannot be told truthfully. The key or the words refuse their input: an
+ *    agreement that prints no company name, an order with no agent, a recovery wallet set from
+ *    none to none, a hash, an address or a log's index of the wrong shape. Asked again, the same
+ *    change fails the same way, so the reader notes it and moves on: holding it would hold every
+ *    change after it, for good.
+ *  - `"store"`: a fault of a read or a write of the database: the repeat check (`findByKey`), the
+ *    read of the recorded address (`recipientsAt`), the write transaction. It may pass (a busy
+ *    database, a full disk put right), so the reader stops and reads the window again later,
+ *    which the key makes safe; moving on would lose the notice for good.
  */
 
 /** The change as the reader found it on chain, with the order's agreement. */
@@ -62,10 +73,15 @@ export interface LegalBodyChangeNoticeEvent {
   termsDoc: string;
 }
 
+/** The class of a failure: what cannot be told truthfully, or a fault of the database. */
+export type LegalBodyChangeNoticeFailure = "words" | "store";
+
 export interface LegalBodyChangeNoticeResult {
   /** True when the notice of this change is in the outbox: written now, or by an earlier call. */
   queued: boolean;
   skipped?: GrantNoticeSkipReason;
+  /** Set when the notice was neither queued nor skipped. */
+  failed?: LegalBodyChangeNoticeFailure;
 }
 
 /** Queues the notice of the change `e` on the legal body `row`. Undefined deps: the deployment has
@@ -82,15 +98,21 @@ export function queueLegalBodyChangeNotice(
     return { queued: false, skipped: reason };
   };
   if (deps === undefined) return skipped("no_email_system");
+  // The class a throw from here on is answered with: each step says which it is before it runs.
+  let failed: LegalBodyChangeNoticeFailure = "words";
   try {
-    const key = (recipient: "current" | "previous") =>
-      legalBodyChangeNoticeIdempotencyKey(publicId, e.txHash, e.logIndex, recipient);
+    const keys = {
+      current: legalBodyChangeNoticeIdempotencyKey(publicId, e.txHash, e.logIndex, "current"),
+      previous: legalBodyChangeNoticeIdempotencyKey(publicId, e.txHash, e.logIndex, "previous"),
+    };
 
+    failed = "store";
     // A repeat reads, and takes no write lock: a window of blocks may be read again.
-    if (deps.outbox.findByKey(key("current")) !== undefined) return { queued: true };
-
+    if (deps.outbox.findByKey(keys.current) !== undefined) return { queued: true };
     const to = deps.emails.recipientsAt(row.tenantId, e.blockTime);
     if (to === undefined) return skipped("no_address");
+
+    failed = "words";
     const legalName = agreementCompanyName(e.termsDoc);
     if (legalName === null)
       throw new Error("legal body change notice: the agreement prints no company name");
@@ -104,14 +126,15 @@ export function queueLegalBodyChangeNotice(
       postalAddress: deps.postalAddress,
     });
 
+    failed = "store";
     const written = deps.transaction(() => {
       // Asked again under the write lock: another process may have written it in between.
-      if (deps.outbox.findByKey(key("current")) !== undefined) return null;
+      if (deps.outbox.findByKey(keys.current) !== undefined) return null;
       return enqueueNoticeEmails(deps, {
         kind: "legal_body_change_notice",
         subjectRef: publicId,
         to,
-        keys: { current: key("current"), previous: key("previous") },
+        keys,
         words,
       });
     });
@@ -127,7 +150,7 @@ export function queueLegalBodyChangeNotice(
     return { queued: true };
   } catch {
     // Never the error's text: it may quote an address.
-    opsLog("legal_body_change_notice_enqueue_failed", { level: "error", publicId, kind });
-    return { queued: false };
+    opsLog("legal_body_change_notice_enqueue_failed", { level: "error", publicId, kind, failed });
+    return { queued: false, failed };
   }
 }

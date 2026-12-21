@@ -4,7 +4,8 @@
  * recorded for the order's tenant, and one to the address it replaced while its seven days run,
  * once per change (the key names the legal body, the transaction and the log), with no link and no
  * token. It never throws: a skip and a failure are each one line, and a repeat writes nothing and
- * no line.
+ * no line. A failure names its class: the words (what cannot be told truthfully), or the store (a
+ * fault of a read or a write of the database).
  *
  * On a real in-memory database, a legal body created on the Charter for the fixtures' company, a
  * fixed clock and the console sender. Every key is one of anvil's published test accounts, every
@@ -414,35 +415,82 @@ describe("queueLegalBodyChangeNotice", () => {
     expect(outboxRows()).toEqual([]);
   });
 
-  test("an outbox that throws: one error line naming the legal body, no throw", () => {
-    emails.record(guardian.address, FIRST, T);
-    const body = createdBody();
-    const broken = {
-      findByKey: () => undefined,
-      find: () => undefined,
-      enqueue: () => {
-        throw new Error(`disk full while writing ${FIRST}`);
-      },
-    } as unknown as EmailOutbox;
-    expect(
-      queueLegalBodyChangeNotice(
-        deps(broken),
-        body.row,
-        event(body, CHANGES[0]?.change as LegalBodyChange),
-      ),
-    ).toEqual({ queued: false });
-    expect(ops()).toEqual([
-      {
-        opslog: "legal_body_change_notice_enqueue_failed",
-        at: expect.any(String),
-        level: "error",
-        publicId: body.row.publicId,
-        kind: "amendment_scheduled",
-      },
-    ]);
-  });
+  /** A fault of the database, with a text that must never reach a line. */
+  const storeFault = () => {
+    const err = new Error(`database is locked while writing ${FIRST}`);
+    err.name = "SqliteError";
+    return err;
+  };
 
-  test("a failure after the first email is written takes it back: both rows or none", () => {
+  test.each<{ name: string; broken: () => GrantNoticeDeps }>([
+    {
+      name: "the repeat check (the outbox's read by key)",
+      broken: () => {
+        vi.spyOn(outbox, "findByKey").mockImplementation(() => {
+          throw storeFault();
+        });
+        return deps();
+      },
+    },
+    {
+      name: "the read of the recorded address",
+      broken: () => {
+        vi.spyOn(emails, "recipientsAt").mockImplementation(() => {
+          throw storeFault();
+        });
+        return deps();
+      },
+    },
+    {
+      name: "the write (the outbox throws)",
+      broken: () =>
+        deps({
+          findByKey: () => undefined,
+          find: () => undefined,
+          enqueue: () => {
+            throw storeFault();
+          },
+        } as unknown as EmailOutbox),
+    },
+    {
+      name: "the write transaction itself (busy past its timeout)",
+      broken: () => ({
+        ...deps(),
+        transaction: () => {
+          throw storeFault();
+        },
+      }),
+    },
+  ])(
+    "a fault of the database in $name is a failure of the store: one error line naming the legal body and the class, never the error's text, nothing written, no throw",
+    ({ broken }) => {
+      emails.record(guardian.address, FIRST, T);
+      const body = createdBody();
+      const brokenDeps = broken();
+      expect(
+        queueLegalBodyChangeNotice(
+          brokenDeps,
+          body.row,
+          event(body, CHANGES[0]?.change as LegalBodyChange),
+        ),
+      ).toEqual({ queued: false, failed: "store" });
+      expect(ops()).toEqual([
+        {
+          opslog: "legal_body_change_notice_enqueue_failed",
+          at: expect.any(String),
+          level: "error",
+          publicId: body.row.publicId,
+          kind: "amendment_scheduled",
+          failed: "store",
+        },
+      ]);
+      expect(outboxRows()).toEqual([]);
+      expect(printed.join("\n")).not.toContain(FIRST);
+      expect(printed.join("\n")).not.toContain("locked");
+    },
+  );
+
+  test("a failure after the first email is written takes it back, both rows or none, and is a failure of the store", () => {
     emails.record(guardian.address, FIRST, T);
     emails.record(guardian.address, SECOND, T + 10);
     const body = createdBody();
@@ -462,18 +510,19 @@ describe("queueLegalBodyChangeNotice", () => {
         body.row,
         event(body, CHANGES[0]?.change as LegalBodyChange),
       ),
-    ).toEqual({ queued: false });
+    ).toEqual({ queued: false, failed: "store" });
     expect(calls).toBe(2);
     expect(outboxRows()).toEqual([]);
     expect(ops()).toEqual([
       expect.objectContaining({
         opslog: "legal_body_change_notice_enqueue_failed",
         level: "error",
+        failed: "store",
       }),
     ]);
   });
 
-  test("what cannot be told truthfully is a failure with its line, never a guess: no company name, no agent, a recovery wallet from none to none, a bad hash", () => {
+  test("what cannot be told truthfully is a failure of the words, with its line, never a guess: no company name, no agent, a recovery wallet from none to none, a bad hash, a bad address, a bad log index", () => {
     emails.record(guardian.address, FIRST, T);
     const body = createdBody();
     const amendment = CHANGES[0]?.change as LegalBodyChange;
@@ -482,16 +531,29 @@ describe("queueLegalBodyChangeNotice", () => {
       [{ ...body.row, agentId: null }, event(body, amendment)],
       [body.row, event(body, { kind: "recovery_wallet_set", previousWallet: ZERO, wallet: ZERO })],
       [body.row, { ...event(body, amendment), txHash: "0x1234" as Hex }],
+      [
+        body.row,
+        event(body, {
+          kind: "guardian_changed",
+          previousGuardian: guardian.address,
+          newGuardian: "0x1234" as Address,
+          byRecovery: false,
+        }),
+      ],
       [body.row, { ...event(body, amendment), logIndex: -1 }],
     ];
     for (const [row, e] of cases)
-      expect(queueLegalBodyChangeNotice(deps(), row, e)).toEqual({ queued: false });
+      expect(queueLegalBodyChangeNotice(deps(), row, e)).toEqual({
+        queued: false,
+        failed: "words",
+      });
     expect(ops()).toHaveLength(cases.length);
     for (const line of ops())
       expect(line).toMatchObject({
         opslog: "legal_body_change_notice_enqueue_failed",
         level: "error",
         publicId: body.row.publicId,
+        failed: "words",
       });
     expect(outboxRows()).toEqual([]);
   });
