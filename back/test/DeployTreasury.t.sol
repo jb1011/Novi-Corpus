@@ -167,6 +167,28 @@ contract DeployTreasuryTest is LegalBodyFactoryTestBase {
         _assertDeployment(d, cold, hot, 0);
     }
 
+    /// Circle's Gateway wallet on Arc is built for newer rules than this project compiles for:
+    /// its code uses PUSH0. A wallet whose code does (it answers 26 to every call) cannot be
+    /// read under the rules this suite starts with. `deploy` reads it all the same, because it
+    /// first sets the rules the script runs under to Osaka.
+    function test_deploy_readsAWalletWhoseCodeUsesPush0() public {
+        address wallet = makeAddr("push0Wallet");
+        // PUSH1 26, PUSH0, MSTORE, PUSH1 32, PUSH0, RETURN
+        vm.etch(wallet, hex"601a5f5260205ff3");
+        (bool readBefore,) = wallet.staticcall(abi.encodeWithSignature("domain()"));
+        assertFalse(readBefore, "the suite starts under rules where this wallet's code cannot run");
+
+        DeployTreasury.Deployment memory d =
+            script.deploy(address(factory), cold, hot, address(usdc), wallet, gatewayMinter, DOMAIN);
+
+        assertEq(vm.getEvmVersion(), "osaka", "deploy set the rules the script runs under");
+        assertEq(d.receiverFactory.gatewayWallet(), wallet, "the creator holds the wallet");
+        assertEq(d.receiverFactory.gatewayDomain(), DOMAIN, "and the domain the wallet answered");
+        (bool readAfter, bytes memory answer) = wallet.staticcall(abi.encodeWithSignature("domain()"));
+        assertTrue(readAfter, "the wallet's code runs now");
+        assertEq(abi.decode(answer, (uint256)), DOMAIN, "and answers 26");
+    }
+
     // ------------------------------------------------------------------
     // The run, from the environment
     // ------------------------------------------------------------------

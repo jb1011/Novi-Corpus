@@ -60,6 +60,11 @@ interface IGatewayWalletDomain {
 ///         zero, a real Gateway domain, when the wallet answers zero.
 ///         `deploy` reads every contract back before it returns, so a run whose contracts do
 ///         not hold the inputs reverts in the local simulation, before anything is sent.
+///         Arc runs the Osaka rules and Circle's Gateway is built for them, while this project
+///         compiles for paris. So `deploy` first sets the rules forge runs the script under to
+///         Osaka (`vm.setEvmVersion`). That changes how forge runs the script locally, never
+///         what is compiled or sent: the three contracts are the paris build. Without it the
+///         read of the Gateway wallet stops in the local simulation.
 contract DeployTreasury is Script {
     /// @dev The three contracts, as `deploy` created them.
     struct Deployment {
@@ -136,6 +141,12 @@ contract DeployTreasury is Script {
             gatewayMinter: gatewayMinter,
             gatewayDomain: gatewayDomain
         });
+        // Arc runs the Osaka rules, and Circle's Gateway wallet is built for them: its code uses
+        // PUSH0. This project compiles for paris, and forge would also run the reads below under
+        // paris, where the wallet's code cannot run. This line sets the rules forge runs this
+        // script under, not the rules the contracts are compiled for: the three contracts
+        // created below are the paris build, unchanged.
+        vm.setEvmVersion("osaka");
         // The inputs, before any creation: the record and every receiving contract are tied to
         // them for life.
         require(legalBodyFactory.code.length != 0, "LEGAL_BODY_FACTORY has no code");
