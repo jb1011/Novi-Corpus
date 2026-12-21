@@ -175,7 +175,9 @@ contract DeployTreasuryTest is LegalBodyFactoryTestBase {
         address wallet = makeAddr("push0Wallet");
         // PUSH1 26, PUSH0, MSTORE, PUSH1 32, PUSH0, RETURN
         vm.etch(wallet, hex"601a5f5260205ff3");
-        (bool readBefore,) = wallet.staticcall(abi.encodeWithSignature("domain()"));
+        // A call that stops at an instruction the rules do not know burns all the gas it was
+        // given: give it little.
+        (bool readBefore,) = wallet.staticcall{gas: 100_000}(abi.encodeWithSignature("domain()"));
         assertFalse(readBefore, "the suite starts under rules where this wallet's code cannot run");
 
         DeployTreasury.Deployment memory d =
