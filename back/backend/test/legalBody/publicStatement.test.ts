@@ -602,8 +602,8 @@ describe("assembleStatement", () => {
         "not_ours",
       ],
       [
-        "the body was created by another identity owner",
-        { body: { ...BODY_SNAPSHOT, creator: OTHER_OWNER } },
+        "the factory records the zero address as the body's identity owner",
+        { body: { ...BODY_SNAPSHOT, creator: zeroAddress } },
         "not_ours",
       ],
       [
@@ -641,6 +641,21 @@ describe("assembleStatement", () => {
       expect(problemOf({ body: { ...BODY_SNAPSHOT, bodyAgentId: 43n } })).toBe("agent_mismatch");
     });
 
+    test("after a re-link the factory records the identity's new owner, not the row's: the statement is issued and names the new owner", () => {
+      // The row keeps the owner the link was accepted from; the factory's record moved on.
+      const { statement, reasons } = assembleStatement(
+        inputs({ body: { ...BODY_SNAPSHOT, creator: lower(OTHER_OWNER) } }),
+      );
+      expect(statement.identityOwnerAtCreation).toBe(OTHER_OWNER);
+      expect(statement.identityOwnerAtCreation).not.toBe(OWNER);
+      expect([statement.bindingState, statement.standing, reasons]).toEqual([
+        "linked",
+        "active",
+        [],
+      ]);
+      expect(statementFromJson(statementJson(statement))).toEqual(statement);
+    });
+
     test("a company of any provider is stated: no provider is refused", () => {
       for (const provider of ["customer", "doola", "example-formation-provider"])
         expect(problemOf({ provider }), provider).toBe("none");
@@ -658,7 +673,7 @@ describe("assembleStatement", () => {
     test("a refusal is a StatementIntegrityError whose message names the problem and no address", () => {
       let caught: unknown;
       try {
-        assembleStatement(inputs({ body: { ...BODY_SNAPSHOT, creator: OTHER_OWNER } }));
+        assembleStatement(inputs({ body: { ...BODY_SNAPSHOT, creator: undefined } }));
       } catch (e) {
         caught = e;
       }

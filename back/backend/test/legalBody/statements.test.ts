@@ -1115,14 +1115,27 @@ describe("when the chain or the signer fails", () => {
 });
 
 describe("a refusal for integrity", () => {
-  test("the factory recorded another creator for the body: not_ours", async () => {
+  test("after a re-link the factory records the identity's new owner: the statement is signed and names that owner, whose code is the one read", async () => {
     const row = linkedBody();
     chain.addBody(row, { creator: OTHER_OWNER });
-    await expectRefused(
-      (signer) => agent42(statementDeps(s, chain, { signer })),
-      row.legalBodyId,
-      "not_ours",
-    );
+    chain.codes.set(OTHER_OWNER.toLowerCase(), "contract");
+    const { signer, signed } = countingSigner();
+
+    const out = expectStatement(await agent42(statementDeps(s, chain, { signer })));
+    expect(out.legalBodyId).toBe(row.legalBodyId);
+    expect(out.standing).toBe("active");
+    expect(out.statement.message).toMatchObject({
+      legalBody: row.bodyAddress,
+      identityOwnerAtCreation: OTHER_OWNER,
+      identityOwnerIsContract: true,
+      bindingState: "linked",
+      standing: "active",
+    });
+    // The row still holds the owner the link was accepted from.
+    expect(s.repo.findById(row.legalBodyId)?.identityOwner).toBe(OWNER);
+    expect(chain.codeReads.map((r) => r.address)).toEqual([OTHER_OWNER, OWNER]);
+    expect(signed()).toBe(1);
+    expect(opsLines("legal_body_statement_integrity")).toEqual([]);
   });
 
   test("the factory recorded no creator for the body: not_ours, before any other read", async () => {
@@ -1661,7 +1674,7 @@ test("no ops line carries a name, a filing number, an address or an error's text
   // A body with no public row, a refusal, a failing log write, a failing chain.
   chain.linked.set("42", STRAY_BODY);
   await statementForAgent(deps, "42");
-  chain.link(row, { wallet: WALLET, creator: OTHER_OWNER });
+  chain.link(row, { wallet: WALLET, creator: undefined });
   await statementForAgent(deps, "42");
   chain.link(row, { wallet: WALLET });
   const append = vi.spyOn(s.statements, "appendIfChanged").mockImplementation(() => {

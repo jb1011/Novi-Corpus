@@ -1003,6 +1003,58 @@ test("the identity is transferred: inactive; the test registry keeps the wallet,
   expect(await verifies(byFormerOwner.body.statement)).toBe(true);
 });
 
+test("the identity is transferred and the body re-linked to its new owner: the statement is active again and names the owner the factory records, which the order's row does not", async () => {
+  const { g, agentId, id, body } = await linkedBody();
+  const factory = { address: stack.factory, abi: legalBodyFactoryAbi } as const;
+
+  await transferIdentity(d.h, owner, buyer.address, agentId);
+  const transferred = await byAgent(agentId);
+  expect(transferred.body.statement.message).toMatchObject({
+    bindingState: "broken",
+    standing: "inactive",
+    identityOwnerAtCreation: owner.address,
+  });
+
+  // The guardian signs the factory's own digest of the re-link; the new owner approves it by
+  // sending it, with an empty signature of its own.
+  const { timestamp } = await pub.getBlock({ blockTag: "latest" });
+  const deadline = timestamp + 600n;
+  const nonce = await pub.readContract({ ...factory, functionName: "relinkNonce", args: [body] });
+  const digest = await pub.readContract({
+    ...factory,
+    functionName: "relinkDigest",
+    args: [body, agentId, buyer.address, nonce, deadline],
+  });
+  await mined(
+    pub,
+    await walletOf(rpcUrl, buyer).writeContract({
+      ...factory,
+      functionName: "relink",
+      args: [body, deadline, "0x", await g.account.sign({ hash: digest })],
+      account: buyer,
+      chain: anvilChain,
+    }),
+  );
+  await expect(
+    pub.readContract({ ...factory, functionName: "identityOwnerOf", args: [body] }),
+  ).resolves.toBe(buyer.address);
+  // The row still records the owner the link was accepted from.
+  expect(d.legalBodies.findById(id)?.identityOwner).toBe(owner.address);
+
+  await pastMemo();
+  const res = await byAgent(agentId);
+  expect(res.status).toBe(200);
+  expect(res.body).toMatchObject({ legalBody: true, standing: "active" });
+  expect(res.body.statement.message).toMatchObject({
+    legalBody: body,
+    bindingState: "linked",
+    standing: "active",
+    identityOwnerAtCreation: buyer.address,
+  });
+  expect(await verifies(res.body.statement)).toBe(true);
+  expect(opsLines("legal_body_statement_integrity")).toEqual([]);
+});
+
 test("a node that answers 429: unknown, unsigned and not stored, with no memo entry and no log row; the next request once it recovers is active", async () => {
   const { agentId } = await linkedBody();
 

@@ -464,10 +464,11 @@ async function snapshotOf(
  *     snapshot of its own so every fact is of one block; failing that, `none` and an ops line.
  *     When the chain links nothing, the most recent linked stretch: the first candidate ever
  *     linked, or `none`. A body never linked is stated only while the chain links it.
- *  5. The codes at the body's creator and at the agent's wallet, at the snapshot's block (no read
- *     for the zero wallet, one for a wallet that is the creator), then the code the body runs and
- *     the upgrade waiting for it, at the same block. A body the factory records no creator for is
- *     refused (`not_ours`) before anything more is read.
+ *  5. The codes at the identity owner the factory records for the body (after a re-link, the
+ *     identity's new owner, whom the row does not record) and at the agent's wallet, at the
+ *     snapshot's block (no read for the zero wallet, one for a wallet that is that owner), then
+ *     the code the body runs and the upgrade waiting for it, at the same block. A body the factory
+ *     records no owner for is refused (`not_ours`) before anything more is read.
  *  6. The recorded facts, each row read once, with the guardian the factory records for the body
  *     in the same snapshot (`recordedFacts`).
  *  7. The statement, assembled and signed. A row the chain disagrees with, or a company this
@@ -815,7 +816,9 @@ function assembled(
  *
  *  1. The candidate agents: those whose rows record the address as the identity owner, then those
  *     whose logged statements record it as the agent's wallet; each once, at most 5, in that order.
- *     None: `none`, with no chain read. A value that is not an address reads nothing at all.
+ *     None: `none`, with no chain read. A value that is not an address reads nothing at all. The
+ *     row's owner is the one the link was accepted from: after a re-link the first list still
+ *     names the agent under that owner, not the new one (see `assembleStatement`).
  *  2. One snapshot of their wallets. Confirmed: the candidates whose wallet is the address, in any
  *     letter case. A failed read, or a snapshot that does not hold exactly the candidates asked
  *     for (`snapshotAt`, as by agent): `unknown`, with no agent id.

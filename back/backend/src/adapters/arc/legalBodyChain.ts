@@ -729,8 +729,9 @@ export class LegalBodyChain {
     });
   }
 
-  /** The identity owner whose signature created this body, or `undefined` when the factory did not
-   *  create it (its `identityOwnerOf` is the zero address). */
+  /** The identity owner the factory records for this body (its `identityOwnerOf`): the owner whose
+   *  signature created it, until a re-link moves the record to the identity's new owner; or
+   *  `undefined` when the factory did not create it (the zero address). */
   async bodyCreator(legalBody: Address, blockNumber?: bigint): Promise<Address | undefined> {
     const creator = await this.d.publicClient.readContract({
       address: this.d.factory,

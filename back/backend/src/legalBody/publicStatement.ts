@@ -128,13 +128,14 @@ export interface LegalBodyStatement {
   agentId: bigint;
   /** The agent's wallet in the identity registry; the zero address when it has none. */
   agentWallet: Address;
-  /** The identity's owner the factory records for the body: its `identityOwnerOf(body)`, the owner
-   *  at creation until a re-link moves it to the identity's new owner. The field keeps its name
-   *  until the statement's next version. */
+  /** The identity's owner the factory records for the body now: its `identityOwnerOf(body)`, the
+   *  owner at creation until a re-link moves it to the identity's new owner. After a re-link it is
+   *  that new owner, while the order's row keeps the owner the link was accepted from. The field
+   *  keeps its name until the statement's next version. */
   identityOwnerAtCreation: Address;
   bindingState: PublicBindingState;
-  /** The identity owner at creation holds contract code (a delegated account does not count):
-   *  verify its signatures with ERC-1271, not ecrecover. */
+  /** The identity owner the factory records holds contract code (a delegated account does not
+   *  count): verify its signatures with ERC-1271, not ecrecover. */
   identityOwnerIsContract: boolean;
   /** The same for the agent's wallet; false for the zero wallet. */
   agentWalletIsContract: boolean;
@@ -213,6 +214,8 @@ export interface StatementInputs {
   row: {
     bodyAddress: Address;
     agentId: string;
+    /** The owner the order's link was accepted from. Never compared with the factory's record,
+     *  which a re-link moves while the row keeps this one (see {@link assembleStatement}). */
     identityOwner: Address;
     oaManifestHash: Hex;
     oaManifestVersion: number;
@@ -221,7 +224,8 @@ export interface StatementInputs {
   agent: AgentSnapshot;
   body: BodySnapshot;
   observedAtBlock: bigint;
-  /** The code at the body's creator, and at the agent's wallet, at `observedAtBlock`. */
+  /** The code at the identity owner the factory records for the body, and at the agent's wallet,
+   *  at `observedAtBlock`. */
   ownerCode: CodeKind;
   walletCode: CodeKind;
   /** The company's provider: the statement's `source` (`companySourceOf`). */
@@ -245,8 +249,17 @@ export interface StatementInputs {
  *
  * REFUSED with a StatementIntegrityError, checked in this order, when:
  *  1. `body_mismatch`: the body read is not the row's;
- *  2. `not_ours`: the factory recorded no creator for it, or another than the row's identity owner;
+ *  2. `not_ours`: the factory records no identity owner for it (the zero address): it did not
+ *     create the body;
  *  3. `agent_mismatch`: the agent read, or the agent the body names itself, is not the row's.
+ *
+ * THE OWNER is any the factory records but the zero address, and it is the one stated. A re-link
+ * moves the factory's record to the identity's new owner and leaves the row's owner as it was, so
+ * the two are not compared; the body's address and the agent's number say the body is the row's.
+ * A LIMIT this leaves: the listing by owner (`listAgentIdsByIdentityOwner`, step 1 of
+ * `statementForAddress`) reads the owner the row stores, so after a re-link it still lists the
+ * legal body under its first owner, never under the new one. The new owner's address proposes the
+ * agent there only once a logged statement records that address as the agent's wallet.
  *
  * THE SOURCE is the provider's (`companySourceOf`): `customer` for a customer's own company, `novi`
  * for one Novi formed. The EIN is stated only for a company Novi formed.
@@ -269,7 +282,9 @@ export function assembleStatement(p: StatementInputs): {
   const { row, agent, body } = p;
   if (!isAddressEqual(body.body, row.bodyAddress))
     throw new StatementIntegrityError("body_mismatch");
-  if (body.creator === undefined || !isAddressEqual(body.creator, row.identityOwner))
+  // Any owner the factory records but the zero address: a re-link moves the record to the
+  // identity's new owner and leaves the row's as it was, so the two are not compared.
+  if (body.creator === undefined || isAddressEqual(body.creator, zeroAddress))
     throw new StatementIntegrityError("not_ours");
   // A row's agent id is a canonical decimal, compared as text: no other spelling names the agent.
   if (agent.agentId.toString() !== row.agentId || body.bodyAgentId.toString() !== row.agentId)
