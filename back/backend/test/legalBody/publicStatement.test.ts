@@ -78,6 +78,8 @@ const WALLET: Address = "0x00000000000000000000000000000000000A11e7";
 const OWNER: Address = "0x00000000000000000000000000000000000a0001";
 const OTHER_BODY = getAddress("0x00000000000000000000000000000000000b0d1f");
 const OTHER_OWNER = getAddress("0x00000000000000000000000000000000000a0002");
+/** The guardian the factory records for the body: the statement does not state it. */
+const GUARDIAN = getAddress("0x00000000000000000000000000000000000a0003");
 
 /** A 32-byte value: one byte, written as two hex digits, repeated. */
 const H = (byte: string) => `0x${byte.repeat(32)}` as Hex;
@@ -149,6 +151,7 @@ const DATE_FIELDS: readonly string[] = ["filedAt", "lastFiledAt", "nextDue"];
 const BODY_SNAPSHOT: BodySnapshot = {
   body: BODY,
   creator: OWNER,
+  guardian: GUARDIAN,
   status: "active",
   bodyAgentId: 42n,
   oaHash: FROZEN,

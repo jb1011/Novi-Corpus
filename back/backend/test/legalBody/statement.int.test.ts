@@ -2,7 +2,8 @@
  * THE PUBLIC LEGAL-BODY STATEMENT ON A LOCAL CHAIN: a linked legal body of a checked company is
  * stated by agent and by address, signed, and read at one block, through the canonical Multicall3
  * and without it; and each later fact (a revocation, a cleared pointer, a dissolution, a transfer,
- * a node that throttles, a payment, a filing) changes what the next statement says.
+ * a node that throttles, a payment, a filing, a change of guardian) changes what the next
+ * statement says.
  *
  * The real API app with its order doors, the public lookup by address and the statement by agent;
  * the real repositories over a database file and a file document store; the real sweeper; and the
@@ -98,6 +99,7 @@ import {
   identityOfKey,
   keyAt,
   linkedOrder,
+  mined,
   newGuardian,
   recordPassedCheck,
   setAgentWallet,
@@ -130,6 +132,8 @@ const attestor = keyAt(6);
 const FIRST_GUARDIAN_INDEX = 10;
 /** A wallet the owner binds to its identity after the link. It never pays for anything. */
 const secondWallet = keyAt(1_001);
+/** The wallet a change of guardian hands a body to. It only signs. */
+const nextGuardianWallet = keyAt(1_002);
 
 /** The links the deployment serves: placeholders. */
 const TRANSPARENCY = "https://www.example.test/transparency";
@@ -737,12 +741,13 @@ describe.each([
       });
       expect(toMulticall3).toHaveLength(3);
     } else {
-      // linkedLegalBody and getAgentWallet; the body's creator, status(), agentId() and
-      // operatingAgreementHash(); the factory's versionOf(), pendingUpgrade() and
-      // EXECUTION_WINDOW(); and the versionInfo() of the version the body runs.
+      // linkedLegalBody and getAgentWallet; the body's creator, its record (the guardian),
+      // status(), agentId() and operatingAgreementHash(); the factory's versionOf(),
+      // pendingUpgrade() and EXECUTION_WINDOW(); and the versionInfo() of the version the body
+      // runs.
       expect(byMethod(during)).toEqual({
         eth_getBlockByNumber: 1,
-        eth_call: 10,
+        eth_call: 11,
         eth_getCode: 2,
         eth_getStorageAt: 1,
       });
@@ -1144,4 +1149,131 @@ test("/transparency lists the active body, with what its statement states and no
   expect(after.body.legalBodiesAvailable).toBe(true);
   expect(after.body.legalBodies).toEqual([]);
   expect(after.body.stats.legalBodies).toBe(0);
+});
+
+/**
+ * Last in the file: it moves the chain's clock and the shared one by the change's wait, two weeks.
+ */
+test("a change of guardian, scheduled with both wallets' signatures and executed after its wait: the statement no longer calls the guardian verified, and is still signed and served", async () => {
+  const { g, agentId, id, body } = await linkedBody();
+  const factory = { address: stack.factory, abi: legalBodyFactoryAbi } as const;
+
+  const before = await byAgent(agentId);
+  expect(before.body.statement.message).toMatchObject({
+    standing: "active",
+    guardianHumanVerified: true,
+  });
+  expect(d.statementLog.latest(id)?.evidence).toMatchObject({ humanVerified: true });
+
+  // Both wallets sign the factory's own digest of the change, over the body's agreement and the
+  // guardian nonce; a key that owns nothing sends it.
+  const words = "I take over as the guardian of this legal body, under its operating agreement.";
+  const { timestamp } = await pub.getBlock({ blockTag: "latest" });
+  const deadline = timestamp + 600n;
+  const agreementHash = await pub.readContract({
+    address: body,
+    abi: legalBodyAbi,
+    functionName: "operatingAgreementHash",
+  });
+  const nonce = await pub.readContract({ ...factory, functionName: "guardianNonce", args: [body] });
+  const digest = await pub.readContract({
+    ...factory,
+    functionName: "guardianChangeDigest",
+    args: [words, body, g.address, nextGuardianWallet.address, agreementHash, nonce, deadline],
+  });
+  const scheduled = await mined(
+    pub,
+    await walletOf(rpcUrl, stranger).writeContract({
+      ...factory,
+      functionName: "scheduleGuardianChange",
+      args: [
+        body,
+        nextGuardianWallet.address,
+        words,
+        deadline,
+        await g.account.sign({ hash: digest }),
+        await nextGuardianWallet.sign({ hash: digest }),
+      ],
+      account: stranger,
+      chain: anvilChain,
+    }),
+  );
+
+  // It waits the longer of the body's delay and the factory's least wait for a change of guardian.
+  const scheduledAt = (await pub.getBlock({ blockNumber: scheduled.blockNumber })).timestamp;
+  const [, delay] = await pub.readContract({
+    ...factory,
+    functionName: "bodyRecord",
+    args: [body],
+  });
+  const minDelay = await pub.readContract({
+    ...factory,
+    functionName: "GUARDIAN_CHANGE_MIN_DELAY",
+  });
+  const [pendingGuardian, executableAt] = await pub.readContract({
+    ...factory,
+    functionName: "pendingGuardianChange",
+    args: [body],
+  });
+  expect(minDelay).toBe(1_209_600n);
+  expect(pendingGuardian).toBe(nextGuardianWallet.address);
+  expect(executableAt).toBe(scheduledAt + (delay > minDelay ? delay : minDelay));
+
+  // Scheduled is not done: the factory still records the guardian, who is still verified.
+  await pastMemo();
+  const pending = await byAgent(agentId);
+  expect(pending.body.statement.message.guardianHumanVerified).toBe(true);
+  expect(opsLines("legal_body_guardian_differs")).toEqual([]);
+
+  // Past the wait, inside the window, anyone completes it.
+  const head = await pub.getBlock({ blockTag: "latest" });
+  await moveTime(Number(executableAt - head.timestamp) + 1);
+  const window = await pub.readContract({ ...factory, functionName: "EXECUTION_WINDOW" });
+  expect((await pub.getBlock({ blockTag: "latest" })).timestamp).toBeLessThan(
+    executableAt + window,
+  );
+  await mined(
+    pub,
+    await walletOf(rpcUrl, stranger).writeContract({
+      ...factory,
+      functionName: "executeGuardianChange",
+      args: [body],
+      account: stranger,
+      chain: anvilChain,
+    }),
+  );
+  const [onRecord] = await pub.readContract({
+    ...factory,
+    functionName: "bodyRecord",
+    args: [body],
+  });
+  expect(onRecord).toBe(nextGuardianWallet.address);
+  await expect(
+    pub.readContract({ address: body, abi: legalBodyAbi, functionName: "guardian" }),
+  ).resolves.toBe(nextGuardianWallet.address);
+  // The row still records the guardian it was ordered by.
+  expect(d.legalBodies.findById(id)?.guardian).toBe(g.address);
+
+  const after = await byAgent(agentId);
+  expect(after.status).toBe(200);
+  expect(after.cache).toBe(FRESH);
+  expect(after.body).toMatchObject({ legalBody: true, standing: "active" });
+  expect(after.body.statement.message).toMatchObject({
+    legalBody: body,
+    bindingState: "linked",
+    standing: "active",
+    guardianHumanVerified: false,
+  });
+  expect(await verifies(after.body.statement)).toBe(true);
+  // Both flags as the statement log records them. On this sandbox the identity flag is false
+  // either way and is not served beside the statement.
+  expect(d.statementLog.latest(id)?.evidence).toMatchObject({
+    humanVerified: false,
+    identityVerified: false,
+  });
+  expect("guardianIdentityVerified" in after.body).toBe(false);
+  // One line, the legal body's id only.
+  expect(
+    opsLines("legal_body_guardian_differs").map(({ opslog: _e, at: _at, ...fields }) => fields),
+  ).toEqual([{ legalBodyId: id }]);
 });

@@ -384,6 +384,10 @@ export interface BodySnapshot {
   body: Address;
   /** `factory.identityOwnerOf(body)`; the zero address is `undefined`. */
   creator: Address | undefined;
+  /** The first value of `factory.bodyRecord(body)`: the guardian the factory records for the body,
+   *  which a completed change of guardian replaces. The zero address for a body the factory did
+   *  not create. */
+  guardian: Address;
   status: "active" | "winding_down" | "dissolved";
   /** The body's own `agentId()`: the agent the body names itself. */
   bodyAgentId: bigint;
@@ -462,7 +466,7 @@ const SNAPSHOT_MAX_BODIES = 100;
  *  `batchSize`): beyond it, viem starts another `eth_call`, at the same block. */
 const SNAPSHOT_MULTICALL_BATCH_BYTES = 4096;
 /** Without Multicall3, the most reads in flight at once. A snapshot of 100 agents with one body
- *  each is 600 reads (two per agent, four per body), which a rate-limited node would refuse if they
+ *  each is 700 reads (two per agent, five per body), which a rate-limited node would refuse if they
  *  all went at once. */
 const SNAPSHOT_READS_IN_FLIGHT = 20;
 
@@ -767,10 +771,11 @@ export class LegalBodyChain {
   /**
    * Every chain fact a statement rests on, read at ONE block: the head's, read once and refused
    * when stale, as {head} refuses it. Per agent, the factory's `linkedLegalBody` and the
-   * registry's `getAgentWallet`; per body, the factory's `identityOwnerOf` and the body's own
-   * `status()`, `agentId()` and `operatingAgreementHash()`. The identity's owner is not read on
-   * its own: `linkedLegalBody` names a body only while the identity still belongs to the body's
-   * creator, the factory comparing the two on chain.
+   * registry's `getAgentWallet`; per body, the factory's `identityOwnerOf` and `bodyRecord` (of
+   * whose three values the guardian is kept), and the body's own `status()`, `agentId()` and
+   * `operatingAgreementHash()`. The identity's owner is not read on its own: `linkedLegalBody`
+   * names a body only while the identity still belongs to the body's creator, the factory
+   * comparing the two on chain.
    *
    * With `multicall3` set, the calls go through it, which viem cuts into `aggregate3` calls of at
    * most {SNAPSHOT_MULTICALL_BATCH_BYTES} bytes of sub-call data. Without it, each call is a read
@@ -785,7 +790,7 @@ export class LegalBodyChain {
     const head = await this.head();
 
     // Each fact's position in `calls`, which is its position in the answers. Agent by agent, in
-    // the requests' order: its two reads, then its bodies' four each.
+    // the requests' order: its two reads, then its bodies' five each.
     const calls: ContractFunctionParameters[] = [];
     const slot = (call: ContractFunctionParameters): number => calls.push(call) - 1;
     const slots = requests.map(({ agentId, bodies }) => ({
@@ -810,6 +815,12 @@ export class LegalBodyChain {
           functionName: "identityOwnerOf",
           args: [body],
         }),
+        record: slot({
+          address: this.d.factory,
+          abi: legalBodyFactoryAbi,
+          functionName: "bodyRecord",
+          args: [body],
+        }),
         status: slot({ address: body, abi: legalBodyAbi, functionName: "status" }),
         agentId: slot({ address: body, abi: legalBodyAbi, functionName: "agentId" }),
         oaHash: slot({ address: body, abi: legalBodyAbi, functionName: "operatingAgreementHash" }),
@@ -826,9 +837,12 @@ export class LegalBodyChain {
         agentWallet: answers[agent.agentWallet] as Address,
         bodies: agent.bodies.map((b): BodySnapshot => {
           const creator = answers[b.creator] as Address;
+          // (guardian, delay, version): the statement reads the guardian only.
+          const [guardian] = answers[b.record] as readonly [Address, bigint, number];
           return {
             body: b.body,
             creator: isAddressEqual(creator, zeroAddress) ? undefined : creator,
+            guardian,
             status: bodyStatusName(b.body, answers[b.status] as number),
             bodyAgentId: answers[b.agentId] as bigint,
             oaHash: (answers[b.oaHash] as Hex).toLowerCase() as Hex,

@@ -70,6 +70,11 @@ import type { Standing } from "./standing";
  * `linked`, `broken` or `superseded`, that was linked once or that the chain links now. A body the
  * chain links with no such row gets no statement, and an ops line.
  *
+ * THE GUARDIAN IS THE FACTORY'S: the "guardian verified" flags speak of the guardian the row
+ * records, the wallet the World row and the identity record are about. Each statement reads the
+ * guardian the factory records for the body in its own snapshot; once a change of guardian has
+ * completed, the two differ and both flags are false until the new wallet's holder is checked.
+ *
  * BY ADDRESS, THE DATABASE IS NEVER BELIEVED ALONE: an address is answered for an agent only when
  * the agent's wallet, read fresh, is that address, and again at the statement's own block. A legal
  * body's own address is answered only with the statement of the row's agent, made fresh, and only
@@ -93,7 +98,8 @@ export interface LegalBodyStatementDeps {
   formationSteps: (companyId: string) => FormationRequestRecord[];
   world: WorldIdDeps | undefined;
   /** The guardian identity record, read on production only, for the unsigned
-   *  `guardianIdentityVerified` fact; a sandbox never reads it. */
+   *  `guardianIdentityVerified` fact; a sandbox never reads it, nor a statement whose body the
+   *  factory records another guardian for than the row does. */
   identity: IdentityDeps | undefined;
   chain: StatementChainPort;
   deployment: Deployment;
@@ -276,12 +282,42 @@ async function attempt<T>(stage: Stage, run: () => Promise<T>): Promise<T> {
  *  a key inside it, or an address. */
 const nameOf = (e: unknown): string => (e instanceof Error ? e.name : "not_an_error");
 
-/** How often the line of one body's mismatch is written again, per check, in this process. */
-const CODE_MISMATCH_LINE_EVERY_MS = 60 * 60 * 1000;
-/** How many body and check pairs are remembered; the oldest is forgotten first. */
-const CODE_MISMATCH_LINES_REMEMBERED = 1024;
-/** `body:check` → when its line was last written, oldest first. */
-const codeMismatchLinesAt = new Map<string, number>();
+/** How often a limited line is written again for the same key, in this process. */
+const LIMITED_LINE_EVERY_MS = 60 * 60 * 1000;
+/** How many keys a limited line remembers; the oldest is forgotten first. */
+const LIMITED_LINE_KEYS_REMEMBERED = 1024;
+
+/**
+ * The limit of a line that every request about one thing would write again: due at once for a key,
+ * then at most once an hour per key in this process, remembering the last
+ * {LIMITED_LINE_KEYS_REMEMBERED} keys. Each line has a limit, and so keys, of its own.
+ */
+class LineLimit {
+  /** Key → when its line was last written, oldest first. */
+  private readonly writtenAt = new Map<string, number>();
+
+  /** Whether the line of `key` is to be written at `now`; if so, `now` is remembered for it. */
+  due(key: string, now: number): boolean {
+    const last = this.writtenAt.get(key);
+    if (last !== undefined && now - last < LIMITED_LINE_EVERY_MS) return false;
+    this.writtenAt.delete(key);
+    this.writtenAt.set(key, now);
+    if (this.writtenAt.size > LIMITED_LINE_KEYS_REMEMBERED) {
+      const oldest = this.writtenAt.keys().next().value;
+      if (oldest !== undefined) this.writtenAt.delete(oldest);
+    }
+    return true;
+  }
+
+  forget(): void {
+    this.writtenAt.clear();
+  }
+}
+
+/** Keyed by `body:check`. */
+const codeMismatchLines = new LineLimit();
+/** Keyed by the legal body's id. */
+const guardianDiffersLines = new LineLimit();
 
 /**
  * The error line of a body whose own code is not what its factory records: written at once, then
@@ -291,21 +327,29 @@ const codeMismatchLinesAt = new Map<string, number>();
  * (`legal_body_code_mismatch`, CRITICAL, once per body and code seen).
  */
 function codeMismatchLine(body: Address, check: "runtime" | "implementation", now: number): void {
-  const key = `${body.toLowerCase()}:${check}`;
-  const last = codeMismatchLinesAt.get(key);
-  if (last !== undefined && now - last < CODE_MISMATCH_LINE_EVERY_MS) return;
-  codeMismatchLinesAt.delete(key);
-  codeMismatchLinesAt.set(key, now);
-  if (codeMismatchLinesAt.size > CODE_MISMATCH_LINES_REMEMBERED) {
-    const oldest = codeMismatchLinesAt.keys().next().value;
-    if (oldest !== undefined) codeMismatchLinesAt.delete(oldest);
-  }
+  if (!codeMismatchLines.due(`${body.toLowerCase()}:${check}`, now)) return;
   opsLog("legal_body_code_mismatch", { level: "error", body, check });
+}
+
+/**
+ * The line of a legal body whose guardian on the factory's record is not the guardian its row
+ * records, so its statements no longer call the guardian verified: written at once, then at most
+ * once an hour per legal body in this process, as the mismatch line is, so a busy lookup does not
+ * flood the log. It holds the legal body's id only: never a wallet.
+ */
+function guardianDiffersLine(legalBodyId: string, now: number): void {
+  if (!guardianDiffersLines.due(legalBodyId, now)) return;
+  opsLog("legal_body_guardian_differs", { legalBodyId });
 }
 
 /** Forgets every mismatch line written. For tests, which run many cases in one process. */
 export function forgetCodeMismatchLines(): void {
-  codeMismatchLinesAt.clear();
+  codeMismatchLines.forget();
+}
+
+/** Forgets every line written of a guardian that differs. For tests, as above. */
+export function forgetGuardianDiffersLines(): void {
+  guardianDiffersLines.forget();
 }
 
 /** The deps' clock, in milliseconds. */
@@ -424,7 +468,8 @@ async function snapshotOf(
  *     for the zero wallet, one for a wallet that is the creator), then the code the body runs and
  *     the upgrade waiting for it, at the same block. A body the factory records no creator for is
  *     refused (`not_ours`) before anything more is read.
- *  6. The recorded facts, each row read once (`recordedFacts`).
+ *  6. The recorded facts, each row read once, with the guardian the factory records for the body
+ *     in the same snapshot (`recordedFacts`).
  *  7. The statement, assembled and signed. A row the chain disagrees with, or a company this
  *     deployment does not state, is refused, unsigned: `none` and an ops line.
  *  8. The log: one row per distinct set of claims. A failed write is an ops line, and the
@@ -518,7 +563,7 @@ async function stateRow(
     return { ownerCode, walletCode, code };
   });
 
-  const facts = recordedFacts(deps, row);
+  const facts = recordedFacts(deps, row, body.guardian);
   const statement = assembled(
     deps,
     row,
@@ -605,16 +650,26 @@ interface RecordedFacts {
  *    date the State filed it (`filed_at`, the day doola reported, stored at its UTC midnight) once
  *    the filing is confirmed, with no report recorded (`formedOn`: a filed company whose `filed_at`
  *    is missing or not such a date reads `unverified`, and writes an ops line);
+ *  - whether `chainGuardian`, the guardian the factory records for the body in the statement's
+ *    own snapshot (`bodyRecord`), is the guardian the row records, in any letter case. When it is
+ *    not, a change of guardian has completed and the wallet now guarding the body is not the one
+ *    the records below are about: both flags are false, neither the World row nor the identity
+ *    record is read, and one limited line names the legal body (`guardianDiffersLine`). When it
+ *    is, both are read as below;
  *  - whether the guardian is a verified human. A failed read of it throws: it says nothing about
  *    the guardian;
  *  - on production, whether the guardian's identity record is verified at the issue
  *    (`currentRecord`) and is the person of the account's current World row (`agreesWithWorld`):
  *    false when the tenant has no record, the record is another person's, or the record is not
- *    wired on this deployment. A sandbox never reads it, and states false. Not signed: the lookup by agent
- *    states it beside the statement.
+ *    wired on this deployment. A sandbox never reads it, and states false. Not signed: the lookup
+ *    by agent states it beside the statement.
  * A database read that fails throws.
  */
-function recordedFacts(deps: LegalBodyStatementDeps, row: PublicRow): RecordedFacts {
+function recordedFacts(
+  deps: LegalBodyStatementDeps,
+  row: PublicRow,
+  chainGuardian: Address,
+): RecordedFacts {
   const company = deps.companies.find(row.companyId);
   if (company === undefined) throw new RowRefused(row.legalBodyId, "company_missing");
   const customer = company.provider === CUSTOMER_PROVIDER;
@@ -653,7 +708,12 @@ function recordedFacts(deps: LegalBodyStatementDeps, row: PublicRow): RecordedFa
     lastReport,
     today: wyomingDate(issuedAt),
   });
-  const guardianHumanVerified = realHumanState(deps.world, row.tenantId, deps.environment).ok;
+  // "The guardian is a verified human" is false while we do not know who holds the wallet that now
+  // guards the body.
+  const guardianKnown = isAddressEqual(chainGuardian, row.guardian);
+  if (!guardianKnown) guardianDiffersLine(row.legalBodyId, nowMs);
+  const guardianHumanVerified =
+    guardianKnown && realHumanState(deps.world, row.tenantId, deps.environment).ok;
   // On the statement's own clock, so the fact is of the instant the statement is issued at. The
   // record is keyed by the checksummed tenant id, and the repository refuses any other spelling:
   // a row an older version stored unchecksummed must not make the answer throw. A record of
@@ -661,7 +721,7 @@ function recordedFacts(deps: LegalBodyStatementDeps, row: PublicRow): RecordedFa
   // a test record (written on a sandbox, or synthetic) on production.
   const identityTenant = getAddress(row.tenantId);
   const record =
-    deps.environment === "production" && deps.identity !== undefined
+    guardianKnown && deps.environment === "production" && deps.identity !== undefined
       ? currentRecord(deps.identity.repo, identityTenant, nowMs, deps.environment)
       : undefined;
   const guardianIdentityVerified =
@@ -691,10 +751,10 @@ function recordedFacts(deps: LegalBodyStatementDeps, row: PublicRow): RecordedFa
  * missing (doola reported no date with the filing) or is not such a date. A null makes the filing
  * facts `unverified`, so the standing reads `unknown`, and writes one ops line naming the body, the
  * company and the reason's code, never the stored value, so an operator knows why. Like this
- * module's other lines but one it is written by every statement and listing that reads it: the
- * module limits only the line of a body's code mismatch (`codeMismatchLine`), the statement routes
- * spend the shared read budget, and `/transparency` computes its listing at most once per its
- * ten-second cache.
+ * module's other lines but two it is written by every statement and listing that reads it: the
+ * module limits only the lines of a body's code mismatch (`codeMismatchLine`) and of a guardian
+ * that differs (`guardianDiffersLine`), the statement routes spend the shared read budget, and
+ * `/transparency` computes its listing at most once per its ten-second cache.
  */
 function formedOn(row: PublicRow, company: CompanyRecord): string | null {
   const date = company.filedAt === null ? null : calendarDateOfUtcMidnight(company.filedAt);
@@ -883,11 +943,12 @@ function linkedRow(r: LegalBodyRecord): LinkedRow {
  *     `limit` (the repository allows 1 to 100). None: an empty list, with no chain read. A row
  *     missing a field its state requires is skipped (`row_incomplete`).
  *  2. ONE snapshot: every row's agent and body, at one block.
- *  3. For each row, its recorded facts (`recordedFacts`) and its statement, assembled unsigned
- *     (`assembled`) with no code read: the two flags the codes set do not move the standing, and
- *     are not listed. A row is listed exactly when that statement reads `active`, with the body
- *     and the names it states, so the statement's integrity refusals and its names rule decide
- *     here too. A refused row is skipped, with the statement's ops line.
+ *  3. For each row, its recorded facts (`recordedFacts`, with the guardian the snapshot holds for
+ *     its body) and its statement, assembled unsigned (`assembled`) with no code read: the two
+ *     flags the codes set do not move the standing, and are not listed. A row is listed exactly
+ *     when that statement reads `active`, with the body and the names it states, so the
+ *     statement's integrity refusals and its names rule decide here too. A refused row is
+ *     skipped, with the statement's ops line.
  *  4. ONE check of the listed bodies' own code (`bodyCodeFaults`), at the snapshot's block: a body
  *     that is not the standard proxy, or whose slot names other code than its recorded version,
  *     has no statement, so it is not listed either, with the limited `legal_body_code_mismatch`
@@ -936,7 +997,7 @@ export async function activeLegalBodies(
     const body = agent.bodies[0] as BodySnapshot;
     let statement: LegalBodyStatement;
     try {
-      const facts = recordedFacts(deps, row);
+      const facts = recordedFacts(deps, row, body.guardian);
       statement = assembled(
         deps,
         row,

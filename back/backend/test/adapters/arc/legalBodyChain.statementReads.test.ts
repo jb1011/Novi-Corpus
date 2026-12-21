@@ -63,6 +63,9 @@ const REGISTRY = getAddress("0x0000000000000000000000000000000000000002");
 const CONTROLLER = getAddress("0x000000000000000000000000000000000000c0de");
 const OWNER = getAddress("0x000000000000000000000000000000000000b0b0");
 const WALLET = getAddress("0x00000000000000000000000000000000000a11e7");
+/** Two guardians the factory records. */
+const GUARDIAN = getAddress("0x00000000000000000000000000000000000a0a01");
+const OTHER_GUARDIAN = getAddress("0x00000000000000000000000000000000000a0a02");
 /** The canonical Multicall3 deployment's address. */
 const MULTICALL3 = getAddress("0xcA11bde05977b3631167028862bE2a173976CA11");
 
@@ -88,6 +91,9 @@ const MAX_HEAD_AGE_SECONDS = 120;
 /** A body as the fake chain holds it. */
 interface FakeBody {
   creator: Address;
+  /** The guardian `bodyRecord(body)` returns first: the zero address for a body the factory did
+   *  not create, as the factory's empty record. */
+  guardian: Address;
   /** The raw `status()`. The contract's enum is Active, WindingDown, Dissolved. */
   status: number;
   /** `agentId()`: the agent the body names itself. */
@@ -157,6 +163,11 @@ function viewValue(
       return chain.linked.get(args[0] as bigint) ?? zeroAddress;
     case "factory.identityOwnerOf":
       return chain.bodies.get(getAddress(args[0] as Address))?.creator ?? zeroAddress;
+    case "factory.bodyRecord": {
+      // (guardian, delay, version): the delay and the version are not the snapshot's.
+      const held = chain.bodies.get(getAddress(args[0] as Address));
+      return held === undefined ? [zeroAddress, 0n, 0] : [held.guardian, 172_800n, 1];
+    }
     case "registry.getAgentWallet":
       return chain.wallets.get(args[0] as bigint) ?? zeroAddress;
     case "body.status":
@@ -345,13 +356,15 @@ function viewsRead(chain: FakeChain, node: FakeRpcNode): string[] {
 }
 
 /** The views a snapshot of `requests` reads, in order: per agent, its linked body and its wallet;
- *  per body, its creator, its status, its agent and its agreement's hash. */
+ *  per body, its creator, its record (the guardian), its status, its agent and its agreement's
+ *  hash. */
 function viewsOf(requests: readonly SnapshotRequest[]): string[] {
   return requests.flatMap(({ agentId, bodies }) => [
     `factory.linkedLegalBody(${agentId})`,
     `registry.getAgentWallet(${agentId})`,
     ...bodies.flatMap((b) => [
       `factory.identityOwnerOf(${b})`,
+      `factory.bodyRecord(${b})`,
       `${b}.status()`,
       `${b}.agentId()`,
       `${b}.operatingAgreementHash()`,
@@ -362,22 +375,35 @@ function viewsOf(requests: readonly SnapshotRequest[]): string[] {
 /**
  * Two agents and three bodies, every fact distinct:
  * - agent 1000 is linked to its body 1 and has a wallet; its body 2 is dissolved, and the factory
- *   recorded no creator for it;
- * - agent 1001 is linked to nothing and has no wallet; its body 3 is winding down, and names
- *   agent 4242 as its own.
+ *   recorded no creator and no guardian for it;
+ * - agent 1001 is linked to nothing and has no wallet; its body 3 is winding down, names agent
+ *   4242 as its own, and has another guardian than body 1.
  */
 function twoAgentsThreeBodies(): { chain: FakeChain; requests: SnapshotRequest[] } {
   const chain = emptyChain();
   chain.linked.set(1000n, bodyAt(1));
   chain.wallets.set(1000n, WALLET);
-  chain.bodies.set(bodyAt(1), { creator: OWNER, status: 0, agentId: 1000n, oaHash: word("AB") });
+  chain.bodies.set(bodyAt(1), {
+    creator: OWNER,
+    guardian: GUARDIAN,
+    status: 0,
+    agentId: 1000n,
+    oaHash: word("AB"),
+  });
   chain.bodies.set(bodyAt(2), {
     creator: zeroAddress,
+    guardian: zeroAddress,
     status: 2,
     agentId: 1000n,
     oaHash: word("cd"),
   });
-  chain.bodies.set(bodyAt(3), { creator: OWNER, status: 1, agentId: 4242n, oaHash: word("ef") });
+  chain.bodies.set(bodyAt(3), {
+    creator: OWNER,
+    guardian: OTHER_GUARDIAN,
+    status: 1,
+    agentId: 4242n,
+    oaHash: word("ef"),
+  });
   return {
     chain,
     requests: [
@@ -394,10 +420,18 @@ const TWO_AGENTS: AgentSnapshot[] = [
     linked: bodyAt(1),
     agentWallet: WALLET,
     bodies: [
-      { body: bodyAt(1), creator: OWNER, status: "active", bodyAgentId: 1000n, oaHash: word("ab") },
+      {
+        body: bodyAt(1),
+        creator: OWNER,
+        guardian: GUARDIAN,
+        status: "active",
+        bodyAgentId: 1000n,
+        oaHash: word("ab"),
+      },
       {
         body: bodyAt(2),
         creator: undefined,
+        guardian: zeroAddress,
         status: "dissolved",
         bodyAgentId: 1000n,
         oaHash: word("cd"),
@@ -412,6 +446,7 @@ const TWO_AGENTS: AgentSnapshot[] = [
       {
         body: bodyAt(3),
         creator: OWNER,
+        guardian: OTHER_GUARDIAN,
         status: "winding_down",
         bodyAgentId: 4242n,
         oaHash: word("ef"),
@@ -426,16 +461,19 @@ const TWO_AGENTS_VIEWS = [
   "factory.linkedLegalBody(1000)",
   "registry.getAgentWallet(1000)",
   `factory.identityOwnerOf(${bodyAt(1)})`,
+  `factory.bodyRecord(${bodyAt(1)})`,
   `${bodyAt(1)}.status()`,
   `${bodyAt(1)}.agentId()`,
   `${bodyAt(1)}.operatingAgreementHash()`,
   `factory.identityOwnerOf(${bodyAt(2)})`,
+  `factory.bodyRecord(${bodyAt(2)})`,
   `${bodyAt(2)}.status()`,
   `${bodyAt(2)}.agentId()`,
   `${bodyAt(2)}.operatingAgreementHash()`,
   "factory.linkedLegalBody(1001)",
   "registry.getAgentWallet(1001)",
   `factory.identityOwnerOf(${bodyAt(3)})`,
+  `factory.bodyRecord(${bodyAt(3)})`,
   `${bodyAt(3)}.status()`,
   `${bodyAt(3)}.agentId()`,
   `${bodyAt(3)}.operatingAgreementHash()`,
@@ -444,8 +482,8 @@ const TWO_AGENTS_VIEWS = [
 /**
  * `agents` agents from id 2000, each with `perAgent` bodies of its own, the facts varied enough
  * that a fact read for the wrong agent or body would show: each agent is linked to its first body,
- * every other agent has a wallet of its own; each body has its own status and hash, and every
- * other one has no creator.
+ * every other agent has a wallet of its own; each body has its own status, hash and guardian, and
+ * every other one has no creator and no guardian.
  */
 function manyAgents(
   agents: number,
@@ -463,6 +501,10 @@ function manyAgents(
       bodies.push(body);
       chain.bodies.set(body, {
         creator: n % 2 === 0 ? zeroAddress : OWNER,
+        guardian:
+          n % 2 === 0
+            ? zeroAddress
+            : getAddress(`0x${(0x9a0000000 + n).toString(16).padStart(40, "0")}`),
         status: n % 3,
         agentId,
         oaHash: word(n.toString(16).padStart(2, "0")),
@@ -494,6 +536,7 @@ function heldBy(chain: FakeChain, requests: readonly SnapshotRequest[]): AgentSn
       return {
         body,
         creator: isAddressEqual(held.creator, zeroAddress) ? undefined : held.creator,
+        guardian: held.guardian,
         status,
         bodyAgentId: held.agentId,
         oaHash: held.oaHash.toLowerCase() as Hex,
@@ -537,6 +580,26 @@ describe.each(MODES)("readStatementSnapshot $mode", ({ deps }) => {
     expect([...viewsRead(chain, node)].sort()).toEqual([...TWO_AGENTS_VIEWS].sort());
   });
 
+  test("each body's guardian is the first of the three values of the factory's bodyRecord(body), read at the head's block: the zero address for a body the factory did not create", async () => {
+    const { chain, requests } = twoAgentsThreeBodies();
+    const node = nodeOver(chain);
+
+    const snapshot = await chainOver(node, deps).readStatementSnapshot(requests);
+
+    expect(snapshot.agents.flatMap((a) => a.bodies.map((b) => [b.body, b.guardian]))).toEqual([
+      [bodyAt(1), GUARDIAN],
+      [bodyAt(2), zeroAddress],
+      [bodyAt(3), OTHER_GUARDIAN],
+    ]);
+    // Asked once per body, of the factory, and every call that carried it was at the head's block.
+    expect(viewsRead(chain, node).filter((v) => v.startsWith("factory.bodyRecord("))).toEqual([
+      `factory.bodyRecord(${bodyAt(1)})`,
+      `factory.bodyRecord(${bodyAt(2)})`,
+      `factory.bodyRecord(${bodyAt(3)})`,
+    ]);
+    for (const call of ethCalls(node)) expect(call.params[1]).toBe(HEAD_ON_WIRE);
+  });
+
   test("each snapshot makes exactly one head read", async () => {
     const { chain, requests } = twoAgentsThreeBodies();
     const node = nodeOver(chain);
@@ -576,6 +639,7 @@ describe.each(MODES)("readStatementSnapshot $mode", ({ deps }) => {
     "linkedLegalBody",
     "getAgentWallet",
     "identityOwnerOf",
+    "bodyRecord",
     "status",
     "agentId",
     "operatingAgreementHash",
@@ -633,7 +697,7 @@ describe("readStatementSnapshot through Multicall3", () => {
     expect(viewsRead(chain, node)).toEqual(TWO_AGENTS_VIEWS);
   });
 
-  test("100 agents with one body each: three eth_calls, all to Multicall3 at the head's block", async () => {
+  test("100 agents with one body each: four eth_calls, all to Multicall3 at the head's block", async () => {
     const { chain, requests } = manyAgents(100, 1);
     const node = nodeOver(chain);
 
@@ -641,7 +705,7 @@ describe("readStatementSnapshot through Multicall3", () => {
 
     expect(snapshot.agents).toStrictEqual(heldBy(chain, requests));
     const calls = ethCalls(node);
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(4);
     for (const call of calls) {
       expect(isAddressEqual(targetOf(call), MULTICALL3)).toBe(true);
       expect(call.params[1]).toBe(HEAD_ON_WIRE);
@@ -659,7 +723,7 @@ describe("readStatementSnapshot through Multicall3", () => {
     expect(snapshot.agents).toStrictEqual(heldBy(chain, requests));
     expect(snapshot.agents.flatMap((a) => a.bodies)).toHaveLength(100);
     const calls = ethCalls(node);
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
     for (const call of calls) expect(call.params[1]).toBe(HEAD_ON_WIRE);
     expect(viewsRead(chain, node)).toEqual(viewsOf(requests));
   });
@@ -696,14 +760,14 @@ describe("readStatementSnapshot with separate reads", () => {
     await chainOver(node).readStatementSnapshot(requests);
 
     const calls = ethCalls(node);
-    expect(calls).toHaveLength(16);
+    expect(calls).toHaveLength(19);
     for (const call of calls) {
       expect(isAddressEqual(targetOf(call), MULTICALL3)).toBe(false);
       expect(call.params[1]).toBe(HEAD_ON_WIRE);
     }
   });
 
-  test("100 agents with one body each: 600 reads, never more than 20 in flight", async () => {
+  test("100 agents with one body each: 700 reads, never more than 20 in flight", async () => {
     const { chain, requests } = manyAgents(100, 1);
     const node = nodeOver(chain);
     const counted = countingInFlight(node);
@@ -712,14 +776,14 @@ describe("readStatementSnapshot with separate reads", () => {
 
     expect(snapshot.agents).toStrictEqual(heldBy(chain, requests));
     const calls = ethCalls(node);
-    expect(calls).toHaveLength(600);
+    expect(calls).toHaveLength(700);
     for (const call of calls) expect(call.params[1]).toBe(HEAD_ON_WIRE);
     expect([...viewsRead(chain, node)].sort()).toEqual(viewsOf(requests).sort());
     // 20 at once while more wait their turn, and never more.
     expect(counted.peak()).toBe(20);
   });
 
-  test("a node refusing every read is asked 20 times, not 600", async () => {
+  test("a node refusing every read is asked 20 times, not 700", async () => {
     const { chain, requests } = manyAgents(100, 1);
     const node = nodeOver(chain, (method) =>
       method === "eth_call" ? { httpStatus: 429, body: "Too Many Requests" } : undefined,
@@ -751,7 +815,7 @@ describe("readStatementSnapshot with separate reads", () => {
 
     expect(causeChain(err)).toContain("HttpRequestError");
     expect(reads.mock.calls.length).toBe(startedWhenItFailed);
-    expect(startedWhenItFailed).toBeLessThan(600);
+    expect(startedWhenItFailed).toBeLessThan(700);
   });
 });
 

@@ -128,7 +128,9 @@ export interface LegalBodyStatement {
   agentId: bigint;
   /** The agent's wallet in the identity registry; the zero address when it has none. */
   agentWallet: Address;
-  /** The identity's owner when the body was created, as the factory recorded it. */
+  /** The identity's owner the factory records for the body: its `identityOwnerOf(body)`, the owner
+   *  at creation until a re-link moves it to the identity's new owner. The field keeps its name
+   *  until the statement's next version. */
   identityOwnerAtCreation: Address;
   bindingState: PublicBindingState;
   /** The identity owner at creation holds contract code (a delegated account does not count):
