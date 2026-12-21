@@ -1,15 +1,20 @@
 import {
   type Abi,
+  type AbiEvent,
   type Address,
   type Hex,
   decodeEventLog,
+  getAbiItem,
   getAddress,
   isAddress,
   isAddressEqual,
+  toEventSelector,
+  toFunctionSelector,
   zeroAddress,
 } from "viem";
 import {
   agentTreasuryAbi,
+  legalBodyAbi,
   legalBodyFactoryAbi,
   legalManagerAbi,
   legalManagerFactoryAbi,
@@ -34,7 +39,7 @@ import {
 } from "./events";
 import type { RawLog } from "./rpc";
 import { logKey } from "./scan";
-import type { OpenGrant, SeenLegalBody } from "./store";
+import type { LegalBodyGuardian, OpenGrant, SeenLegalBody } from "./store";
 
 /**
  * The rule set from docs/design/2026-08-13-novi-controller-design.md §8.
@@ -77,8 +82,12 @@ export interface RuleDeps {
   now(): number;
   /** Current on-chain `payoutAddress` of a treasury; undefined when the read failed. */
   currentPayout(treasury: Address): Promise<Address | undefined>;
-  /** `factory.pendingAmendment(body)` on chain; undefined when the read failed. */
-  pendingAmendment(factory: Address, body: Address): Promise<Hex | undefined>;
+  /** `factory.pendingAmendment(body)` on chain: the hash pending on the body and the time from
+   *  which it may execute. undefined when the read failed. */
+  pendingAmendment(
+    factory: Address,
+    body: Address,
+  ): Promise<{ newHash: Hex; executableAt: bigint } | undefined>;
   /** Every log the monitor read from the transaction of `log`, `log` included. */
   sameTransaction(log: RawLog): readonly RawLog[];
   /** `factory.implementation()` on chain: version 1 of the body's code, the one every body is
@@ -96,6 +105,11 @@ export interface RuleOutcome {
   grants: GrantOp[];
   /** Legal bodies whose creation this log records; the monitor appends them to its own set. */
   legalBodies?: SeenLegalBody[];
+  /** Changes of guardian this log records; the monitor's own set names the new guardian. */
+  guardians?: LegalBodyGuardian[];
+  /** Why a log of a watched legal-body contract did not decode: the error, for the ops line the
+   *  monitor writes for any log that fails. Never in an alert. */
+  unreadable?: Error;
 }
 
 const EMPTY: RuleOutcome = { alerts: [], grants: [] };
@@ -112,14 +126,21 @@ function isoFromSeconds(seconds: bigint): string {
 
 /**
  * Every selector this build can name: the executor's standing grants (the controller's seven and
- * the two legal-body grants) and the two release selectors, which are pinned and granted to no
- * one. Naming a release selector does not make it standing: a grant of one still pages as a role
- * outside the standing set, and the page then says which function it opens.
+ * the two legal-body grants), the two release selectors and the take-back, which are pinned and
+ * granted to no one. Naming one of those three does not make it standing: a grant of one still
+ * pages as a role outside the standing set, and the page then says which function it opens. The
+ * take-back is taken from the generated ABI, as bootVerify takes every selector it checks.
  */
 const NAMED_SELECTORS = [
   ...CONTROLLER_GRANTED_SELECTORS,
   ...LEGAL_BODY_GRANTED_SELECTORS,
   ...LEGAL_BODY_RELEASE_SELECTORS,
+  {
+    name: "LegalBodyFactory.disavowLegalBody",
+    selector: toFunctionSelector(
+      getAbiItem({ abi: legalBodyFactoryAbi, name: "disavowLegalBody" }),
+    ),
+  },
 ];
 
 /** "AgentTreasury.schedulePolicyUpdate" for a selector role this build can name
@@ -157,9 +178,12 @@ function alert(
 }
 
 /**
- * Route one log to its rule. Unknown addresses and unknown topics are silently ignored: we read
- * every log our own contracts emit (cheap, and it means a new event never needs a filter change),
- * so most of what arrives here legitimately has no rule.
+ * Route one log to its rule. Unknown addresses are silently ignored, and so are unknown topics
+ * from every watched contract but the legal-body ones: we read every log our own contracts emit
+ * (cheap, and it means a new event never needs a filter change), so most of what arrives here
+ * legitimately has no rule. The exception: a log of a watched legal-body factory or legal body that
+ * this build's generated ABI for that contract cannot read, an unknown topic or data that does not
+ * decode, is an alert (`unreadableLegalBodyLog`), never a silence.
  */
 export async function evaluateLog(
   log: RawLog,
@@ -168,12 +192,16 @@ export async function evaluateLog(
 ): Promise<RuleOutcome> {
   const address = log.address.toLowerCase();
   const topic0 = log.topics[0]?.toLowerCase();
-  if (!topic0) return EMPTY;
 
-  if (address === ctx.controller.toLowerCase()) return controllerRule(log, topic0, ctx, deps);
-  if (ctx.beacons.has(address)) return beaconRule(log, topic0, deps);
+  if (address === ctx.controller.toLowerCase())
+    return topic0 ? controllerRule(log, topic0, ctx, deps) : EMPTY;
+  if (ctx.beacons.has(address)) return topic0 ? beaconRule(log, topic0, deps) : EMPTY;
   // Before the full-product factories: an address on both lists must not lose its creation log.
-  if (ctx.legalBodyFactories.has(address)) return legalBodyFactoryRule(log, topic0, ctx, deps);
+  if (ctx.legalBodyFactories.has(address)) {
+    const read = readLegalBodyLog(log, LEGAL_BODY_FACTORY_EVENTS, deps);
+    return typeof read === "string" ? legalBodyFactoryRule(log, read, ctx, deps) : read;
+  }
+  if (!topic0) return ctx.legalBodies.has(address) ? topiclessBodyLog(log, ctx, deps) : EMPTY;
   if (ctx.factories.has(address)) return factoryRule(log, topic0, ctx, deps);
   if (address === ctx.registry.toLowerCase()) return registryRule(log, topic0, ctx, deps);
   const treasuryOwner = ctx.entities.byTreasury.get(address);
@@ -181,8 +209,130 @@ export async function evaluateLog(
   const proxyOwner = ctx.entities.byProxy.get(address);
   if (proxyOwner) return legalManagerRule(log, topic0, proxyOwner, deps);
   const body = ctx.legalBodies.get(address);
-  if (body) return legalBodyRule(log, topic0, body, ctx, deps);
+  if (body) {
+    const read = readLegalBodyLog(log, LEGAL_BODY_EVENTS, deps);
+    return typeof read === "string" ? legalBodyRule(log, read, body, ctx, deps) : read;
+  }
   return EMPTY;
+}
+
+// --- Legal-body logs this build cannot read ----------------------------------------------------
+
+/** What this build can read from one kind of legal-body contract: its generated ABI's events. */
+interface LegalBodyEvents {
+  abi: Abi;
+  /** The topic0 of every event item of `abi`, lowercased. */
+  topics: ReadonlySet<string>;
+  /** Whether the contract is a factory, whose logs name the body they are about. */
+  factory: boolean;
+}
+
+function legalBodyEvents(abi: Abi, factory: boolean): LegalBodyEvents {
+  const topics = new Set(
+    abi
+      .filter((item): item is AbiEvent => item.type === "event")
+      .map((item) => toEventSelector(item).toLowerCase()),
+  );
+  return { abi, topics, factory };
+}
+
+/*
+ * Every event of the two generated ABIs is known. Some known events have no rule and stay silent,
+ * on purpose: the body's `OperatingAgreementUpdated`, `AmendmentVetoed`, `VetoLifted`,
+ * `AssetsSwept`, `NativeSwept` and `Initialized`, and the factory's `EIP712DomainChanged`. They
+ * decode, so they are not unreadable, and no rule reads them. (`Recorded` and `LegalBodyAdopted`
+ * raise nothing of their own either; each is read with the change it goes with.)
+ */
+const LEGAL_BODY_FACTORY_EVENTS = legalBodyEvents(legalBodyFactoryAbi as Abi, true);
+const LEGAL_BODY_EVENTS = legalBodyEvents(legalBodyAbi as Abi, false);
+
+/**
+ * A log of a watched legal-body factory or body: its topic0, lowercased, when this build's ABI for
+ * that contract knows the topic and the log decodes with it; otherwise the outcome that says so.
+ */
+function readLegalBodyLog(
+  log: RawLog,
+  events: LegalBodyEvents,
+  deps: RuleDeps,
+): string | RuleOutcome {
+  const topic0 = log.topics[0]?.toLowerCase();
+  if (!topic0 || !events.topics.has(topic0))
+    return unreadableLegalBodyLog(log, events, "unknown_topic", deps);
+  try {
+    decode(log, events.abi);
+  } catch (err) {
+    return {
+      ...unreadableLegalBodyLog(log, events, "decode_failed", deps),
+      unreadable: err instanceof Error ? err : new Error(String(err)),
+    };
+  }
+  return topic0;
+}
+
+/** A body's log with no topic: it names no event, so this build cannot read it. */
+function topiclessBodyLog(log: RawLog, ctx: RuleContext, deps: RuleDeps): RuleOutcome {
+  // Same order as the routing in `evaluateLog`: an address that is also a full-product factory,
+  // the registry, a treasury or a full-product proxy keeps that contract's handling.
+  const address = log.address.toLowerCase();
+  if (
+    ctx.factories.has(address) ||
+    address === ctx.registry.toLowerCase() ||
+    ctx.entities.byTreasury.has(address) ||
+    ctx.entities.byProxy.has(address)
+  )
+    return EMPTY;
+  return unreadableLegalBodyLog(log, LEGAL_BODY_EVENTS, "unknown_topic", deps);
+}
+
+/**
+ * WARN: a log of a watched legal-body contract that this build's ABI for it cannot read. A
+ * factory or body of another build emits it, or the log is not what the contract emits; either
+ * way a person looks. The alert holds where the log is and why it is unreadable, nothing of its
+ * contents. It is on the body: the emitting body, or the body a factory's log names in the topic
+ * its known event gives the body, when there is one; otherwise on the factory.
+ */
+function unreadableLegalBodyLog(
+  log: RawLog,
+  events: LegalBodyEvents,
+  reason: "unknown_topic" | "decode_failed",
+  deps: RuleDeps,
+): RuleOutcome {
+  const subject = events.factory ? (bodyNamedBy(log, events.abi) ?? log.address) : log.address;
+  return single(
+    alert(
+      "WARN",
+      "legal_body_log_unreadable",
+      subject,
+      {
+        tx: log.transactionHash,
+        block: s(log.blockNumber),
+        logIndex: log.logIndex,
+        address: log.address,
+        topic0: log.topics[0] ?? null,
+        reason,
+      },
+      deps.now(),
+      logKey("legal_body_log_unreadable", log),
+    ),
+  );
+}
+
+/**
+ * The body a factory's log names, read from the topic its event gives `legalBody` alone, when the
+ * event is in `abi` and that topic holds an address. undefined otherwise.
+ */
+function bodyNamedBy(log: RawLog, abi: Abi): Address | undefined {
+  const topic0 = log.topics[0]?.toLowerCase();
+  if (!topic0) return undefined;
+  const item = abi.find(
+    (i): i is AbiEvent => i.type === "event" && toEventSelector(i).toLowerCase() === topic0,
+  );
+  const indexed = item?.inputs.filter((input) => input.indexed) ?? [];
+  const position = indexed.findIndex((input) => input.name === "legalBody");
+  if (position < 0) return undefined;
+  const word = log.topics[position + 1];
+  if (!word || !/^0x0{24}[0-9a-fA-F]{40}$/.test(word)) return undefined;
+  return getAddress(`0x${word.slice(26)}`);
 }
 
 // --- Rules 1, 3, 4, 5, 11: the controller itself -----------------------------------------------
@@ -517,12 +667,18 @@ function factoryRule(log: RawLog, topic0: string, ctx: RuleContext, deps: RuleDe
 
 /**
  * A LegalBodyFactory. Its ownership events take the full-product factory's rule unchanged (same
- * Ownable2Step events, same CRITICAL: the owner schedules every amendment and creates every body).
- * A `LegalBodyCreated` is recorded at INFO and hands the new body to the monitor's own watch set,
- * so the body is watched even if the API never records it.
+ * Ownable2Step events, same CRITICAL: the owner creates every body). A `LegalBodyCreated` is
+ * recorded at INFO and hands the new body to the monitor's own watch set, so the body is watched
+ * even if the API never records it. Its alert carries the agent's key from the guardian's
+ * `LegalBodyAdopted` of the same transaction, which raises nothing of its own.
  *
- * A factory that lists versions of the body's code also reports the list and each body's move
- * through it (`legalBodyVersionRule`).
+ * The factory also reports the versions of the body's code it lists and each body's move through
+ * them (`legalBodyVersionRule`), and every other change of a body made through it
+ * (`legalBodyChangeRule`).
+ *
+ * The factory is read with this build's generated ABI. A factory of an earlier contract emits
+ * topics this build does not know, each a WARN `legal_body_log_unreadable` (`evaluateLog`): it
+ * must not be on the watch list (`MONITOR_WATCH_LEGAL_BODY_FACTORIES`).
  */
 function legalBodyFactoryRule(
   log: RawLog,
@@ -530,8 +686,14 @@ function legalBodyFactoryRule(
   ctx: RuleContext,
   deps: RuleDeps,
 ): RuleOutcome {
+  // Known, and read with its creation (`adoptedAgentKey`).
+  if (topic0 === TOPIC.legalBodyAdopted.toLowerCase()) return EMPTY;
   if (topic0 !== TOPIC.legalBodyCreated.toLowerCase())
-    return legalBodyVersionRule(log, topic0, deps) ?? factoryRule(log, topic0, ctx, deps);
+    return (
+      legalBodyVersionRule(log, topic0, deps) ??
+      legalBodyChangeRule(log, topic0, ctx, deps) ??
+      factoryRule(log, topic0, ctx, deps)
+    );
   const { agentId, legalBody, identityOwner, guardian } = decode(log, legalBodyFactoryAbi) as {
     agentId: bigint;
     legalBody: Address;
@@ -552,6 +714,7 @@ function legalBodyFactoryRule(
           agentId: s(agentId),
           guardian,
           identityOwner,
+          agentKey: adoptedAgentKey(log, legalBody, deps),
         },
         deps.now(),
         logKey("legal_body_created", log),
@@ -572,6 +735,276 @@ function legalBodyFactoryRule(
 }
 
 /**
+ * The agent's key the guardian adopted the body for, from the factory's `LegalBodyAdopted` for
+ * this body in the transaction of its creation; null when there is none that decodes. Only the
+ * key: the adoption's words and its signature stay out of every alert.
+ */
+function adoptedAgentKey(log: RawLog, legalBody: Address, deps: RuleDeps): Address | null {
+  const [adopted] = factoryRecords(
+    log,
+    deps,
+    log.address.toLowerCase(),
+    TOPIC.legalBodyAdopted,
+    legalBody,
+  );
+  return (adopted?.agentKey as Address | undefined) ?? null;
+}
+
+/**
+ * The decoded fields of each log `factory` (lowercased) emitted with `topic` about `body` in the
+ * transaction of `log`, in their order. A log that does not decode is left out: it names nothing,
+ * so a match that needs it stays unmatched and its rule escalates.
+ */
+function factoryRecords(
+  log: RawLog,
+  deps: RuleDeps,
+  factory: string,
+  topic: Hex,
+  body: Address,
+): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  for (const l of deps.sameTransaction(log)) {
+    if (l.address.toLowerCase() !== factory) continue;
+    if (l.topics[0]?.toLowerCase() !== topic.toLowerCase()) continue;
+    let args: Record<string, unknown>;
+    try {
+      args = decode(l, legalBodyFactoryAbi);
+    } catch {
+      continue;
+    }
+    const named = args.legalBody as Address | undefined;
+    if (named !== undefined && isAddressEqual(named, body)) out.push(args);
+  }
+  return out;
+}
+
+/**
+ * What changes a body through its LegalBodyFactory after its creation. `undefined` for any other
+ * event. Each alert is on the body and carries the transaction, the block and the event's fields,
+ * never a signature and never the words of a statement.
+ *
+ * Every change but the take-back needs the body's guardian: its signature, its call, or, for a
+ * recovery, the signature of the recovery wallet it named. So each is the guardian acting or a key
+ * in the wrong hands. A change of guardian and a recovery are CRITICAL while they wait: a person
+ * confirms with the guardian, who can cancel either until it completes. A completed change is
+ * CRITICAL: another wallet controls a body this platform serves, and the outcome hands it to the
+ * monitor's own set, so later alerts name it. An amendment recorded, a cancelled change of
+ * guardian, a recovery wallet set and a re-link are WARN; a cancelled amendment is INFO, the trail.
+ * The take-back is owner-only, pinned on the controller and granted to no one: CRITICAL.
+ */
+function legalBodyChangeRule(
+  log: RawLog,
+  topic0: string,
+  ctx: RuleContext,
+  deps: RuleDeps,
+): RuleOutcome | undefined {
+  const ts = deps.now();
+  const on = (
+    severity: Severity,
+    rule: string,
+    body: Address,
+    detail: Record<string, unknown>,
+  ): Alert =>
+    alert(
+      severity,
+      rule,
+      body,
+      { tx: log.transactionHash, block: s(log.blockNumber), factory: log.address, body, ...detail },
+      ts,
+      logKey(rule, log),
+    );
+
+  if (topic0 === TOPIC.operatingAgreementUpdateRecorded.toLowerCase()) {
+    const { legalBody, newHash, recordedBy, nonce, executableAt } = decode(
+      log,
+      legalBodyFactoryAbi,
+    ) as {
+      legalBody: Address;
+      newHash: Hex;
+      recordedBy: Address;
+      nonce: bigint;
+      executableAt: bigint;
+    };
+    // The factory takes the guardian's approval from any sender: through this platform's
+    // controller, or straight from another wallet.
+    const byPlatform = isAddressEqual(recordedBy, ctx.controller);
+    return single(
+      on("WARN", "legal_body_amendment_recorded", legalBody, {
+        newHash,
+        recordedBy,
+        byPlatform,
+        nonce: s(nonce),
+        executableAt: isoFromSeconds(executableAt),
+        meaning: byPlatform
+          ? "relayed by this platform: an amendment the guardian of this legal body approved, or someone holding the guardian's key, was recorded; the guardian can cancel it until it is carried out"
+          : "recorded directly, not through this platform: an amendment the guardian of this legal body approved, or someone holding the guardian's key, was recorded; the guardian can cancel it until it is carried out",
+      }),
+    );
+  }
+
+  if (topic0 === TOPIC.operatingAgreementUpdateCancelled.toLowerCase()) {
+    const { legalBody, newHash } = decode(log, legalBodyFactoryAbi) as {
+      legalBody: Address;
+      newHash: Hex;
+    };
+    return single(
+      on("INFO", "legal_body_amendment_cancelled", legalBody, {
+        newHash,
+        meaning:
+          "the amendment pending for this legal body was cancelled, by its guardian or by a change of its guardian",
+      }),
+    );
+  }
+
+  if (topic0 === TOPIC.guardianChangeScheduled.toLowerCase()) {
+    const { legalBody, currentGuardian, newGuardian, executableAt, operatingAgreementHash } =
+      decode(log, legalBodyFactoryAbi) as {
+        legalBody: Address;
+        currentGuardian: Address;
+        newGuardian: Address;
+        executableAt: bigint;
+        operatingAgreementHash: Hex;
+      };
+    return single(
+      on("CRITICAL", "legal_body_guardian_change_scheduled", legalBody, {
+        currentGuardian,
+        newGuardian,
+        executableAt: isoFromSeconds(executableAt),
+        operatingAgreementHash,
+        meaning:
+          "the guardian of this legal body and a new wallet signed a change of its guardian, or someone holds the guardian's key; confirm with the guardian before the wait runs out: the guardian can cancel it until it completes",
+      }),
+    );
+  }
+
+  if (topic0 === TOPIC.guardianRecoveryScheduled.toLowerCase()) {
+    const { legalBody, currentGuardian, recoveryWallet, executableAt, operatingAgreementHash } =
+      decode(log, legalBodyFactoryAbi) as {
+        legalBody: Address;
+        currentGuardian: Address;
+        recoveryWallet: Address;
+        executableAt: bigint;
+        operatingAgreementHash: Hex;
+      };
+    return single(
+      on("CRITICAL", "legal_body_guardian_recovery_scheduled", legalBody, {
+        currentGuardian,
+        recoveryWallet,
+        executableAt: isoFromSeconds(executableAt),
+        operatingAgreementHash,
+        meaning:
+          "the recovery wallet of this legal body started taking it over as its guardian, or someone holds the recovery wallet's key; confirm with the guardian before the wait runs out: the guardian can cancel it until it completes",
+      }),
+    );
+  }
+
+  if (topic0 === TOPIC.guardianChangeCancelled.toLowerCase()) {
+    const { legalBody, newGuardian } = decode(log, legalBodyFactoryAbi) as {
+      legalBody: Address;
+      newGuardian: Address;
+    };
+    return single(
+      on("WARN", "legal_body_guardian_change_cancelled", legalBody, {
+        newGuardian,
+        meaning:
+          "the change of guardian that was waiting for this legal body was cancelled; its guardian stays",
+      }),
+    );
+  }
+
+  if (topic0 === TOPIC.guardianChanged.toLowerCase()) {
+    const { legalBody, previousGuardian, newGuardian, byRecovery } = decode(
+      log,
+      legalBodyFactoryAbi,
+    ) as {
+      legalBody: Address;
+      previousGuardian: Address;
+      newGuardian: Address;
+      byRecovery: boolean;
+    };
+    return {
+      alerts: [
+        on("CRITICAL", "legal_body_guardian_changed", legalBody, {
+          previousGuardian,
+          newGuardian,
+          byRecovery,
+          meaning: byRecovery
+            ? "another wallet controls this legal body now: its recovery wallet took it over as its guardian"
+            : "another wallet controls this legal body now: the change of guardian its guardian signed was carried out",
+        }),
+      ],
+      grants: [],
+      guardians: [
+        {
+          address: legalBody.toLowerCase(),
+          guardian: newGuardian.toLowerCase(),
+          block: log.blockNumber,
+          tx: log.transactionHash,
+        },
+      ],
+    };
+  }
+
+  if (topic0 === TOPIC.recoveryWalletSet.toLowerCase()) {
+    const { legalBody, previousWallet, wallet } = decode(log, legalBodyFactoryAbi) as {
+      legalBody: Address;
+      previousWallet: Address;
+      wallet: Address;
+    };
+    const outcome = isAddressEqual(wallet, zeroAddress)
+      ? "removed"
+      : isAddressEqual(previousWallet, zeroAddress)
+        ? "set"
+        : "replaced";
+    return single(
+      on("WARN", "legal_body_recovery_wallet_set", legalBody, {
+        previousWallet,
+        wallet,
+        outcome,
+        meaning:
+          outcome === "removed"
+            ? "this legal body has no recovery wallet any more: its guardian removed it, or a change of guardian did"
+            : "the guardian of this legal body named a recovery wallet, or someone holds the guardian's key; that wallet can take the body over after a wait the guardian can cancel",
+      }),
+    );
+  }
+
+  if (topic0 === TOPIC.legalBodyRelinked.toLowerCase()) {
+    const { legalBody, agentId, previousOwner, newOwner } = decode(log, legalBodyFactoryAbi) as {
+      legalBody: Address;
+      agentId: bigint;
+      previousOwner: Address;
+      newOwner: Address;
+    };
+    return single(
+      on("WARN", "legal_body_relinked", legalBody, {
+        agentId: s(agentId),
+        previousOwner,
+        newOwner,
+        meaning:
+          "the link of this legal body now names the identity's new owner, approved by that owner and by the guardian",
+      }),
+    );
+  }
+
+  if (topic0 === TOPIC.legalBodyDisavowed.toLowerCase()) {
+    const { legalBody, reason } = decode(log, legalBodyFactoryAbi) as {
+      legalBody: Address;
+      reason: string;
+    };
+    return single(
+      on("CRITICAL", "legal_body_disavowed", legalBody, {
+        reason,
+        meaning:
+          "the factory took back, for good, what it says of this legal body; only the controller's admin can do it, in a ceremony. The body and its guardian's rights stay",
+      }),
+    );
+  }
+
+  return undefined;
+}
+
+/**
  * The versions of the body's code a LegalBodyFactory lists, and each body's move between them.
  * `undefined` for any other event.
  *
@@ -581,6 +1014,9 @@ function legalBodyFactoryRule(
  * A listed version moves no body. Only a guardian's signature schedules an upgrade, so a scheduled
  * upgrade is the guardian acting or the guardian's key in the wrong hands: WARN, during the delay
  * in which the guardian can still cancel. A cancel and a completed upgrade are INFO: the trail.
+ * A body created on a later version is moved to it in its creation, through the same step: the
+ * factory's `LegalBodyUpgraded` then comes before its `LegalBodyCreated` for the body in the same
+ * transaction, and reads as the version the body was created on.
  */
 function legalBodyVersionRule(
   log: RawLog,
@@ -693,6 +1129,9 @@ function legalBodyVersionRule(
       version: bigint;
       implementation: Address;
     };
+    const atCreation =
+      factoryRecords(log, deps, log.address.toLowerCase(), TOPIC.legalBodyCreated, legalBody)
+        .length > 0;
     return single(
       alert(
         "INFO",
@@ -703,8 +1142,12 @@ function legalBodyVersionRule(
           body: legalBody,
           version: s(version),
           implementation,
-          meaning:
-            "the upgrade its guardian signed was carried out: this legal body now runs this version",
+          ...(atCreation
+            ? { atCreation: true, meaning: "this legal body was created on this version" }
+            : {
+                meaning:
+                  "the upgrade its guardian signed was carried out: this legal body now runs this version",
+              }),
         },
         ts,
         logKey("legal_body_upgraded", log),
@@ -722,10 +1165,12 @@ function legalBodyVersionRule(
  *
  * A body's code is set in two places only, both inside its factory. An executed upgrade: the
  * factory emits `LegalBodyUpgraded` for this body and this code in the same transaction. The
- * creation: the proxy emits `Upgraded` once as it is built, in the transaction of the factory's
- * `LegalBodyCreated` for this body, and always to version 1. The second case matters because the
- * monitor reads a new body's own logs over the window it was created in: without it, every
- * creation would look like an upgrade nobody recorded.
+ * creation: the proxy emits `Upgraded` as it is built, to version 1, in the transaction of the
+ * factory's `LegalBodyCreated` for this body. A body created on a later version is then moved to it
+ * in that same transaction, and that second `Upgraded` is matched by the factory's
+ * `LegalBodyUpgraded`, as an executed upgrade is. The creation matters because the monitor reads a
+ * new body's own logs over the window it was created in: without it, every creation would look
+ * like an upgrade nobody recorded.
  *
  * The comparison only ever escalates: a factory that is unknown or not watched, a log that does
  * not decode, a first version that could not be read, each leaves the upgrade unmatched.
@@ -743,26 +1188,16 @@ async function bodyUpgradeMatch(
   if (!ctx.legalBodyFactories.has(factory))
     return "the factory of this legal body is not on the watch list, so its record of the upgrade was not read";
 
-  const fromFactory = deps.sameTransaction(log).filter((l) => l.address.toLowerCase() === factory);
-  const names = (l: RawLog, topic: Hex, sameCode: boolean): boolean => {
-    if (l.topics[0]?.toLowerCase() !== topic.toLowerCase()) return false;
-    try {
-      const args = decode(l, legalBodyFactoryAbi) as {
-        legalBody?: Address;
-        implementation?: Address;
-      };
-      if (!args.legalBody || !isAddressEqual(args.legalBody, log.address)) return false;
-      return (
-        !sameCode ||
-        (args.implementation !== undefined && isAddressEqual(args.implementation, implementation))
-      );
-    } catch {
-      return false;
-    }
-  };
-
-  if (fromFactory.some((l) => names(l, TOPIC.legalBodyUpgraded, true))) return "matched";
-  if (fromFactory.some((l) => names(l, TOPIC.legalBodyCreated, false))) {
+  const records = (topic: Hex) => factoryRecords(log, deps, factory, topic, log.address);
+  if (
+    records(TOPIC.legalBodyUpgraded).some(
+      (r) =>
+        r.implementation !== undefined &&
+        isAddressEqual(r.implementation as Address, implementation),
+    )
+  )
+    return "matched";
+  if (records(TOPIC.legalBodyCreated).length > 0) {
     const first = await deps.firstVersion(getAddress(factory));
     if (first === undefined)
       return "this legal body was created in this transaction, but version 1 of its factory's code could not be read to compare";
@@ -773,24 +1208,55 @@ async function bodyUpgradeMatch(
   return "its factory recorded no upgrade of this legal body to this code in the same transaction: the code was replaced outside the factory";
 }
 
+/**
+ * Whether `log`, a body's own `GuardianChanged(previous, new)`, is one its factory accounts for:
+ * the factory's `GuardianChanged` for this body and this new guardian in the same transaction.
+ * `matched` when it is; a sentence saying why not otherwise. The body takes a new guardian from
+ * its factory only, so the factory's record is always there for a change made through it. Same
+ * shape as `bodyUpgradeMatch`, and it only ever escalates in the same ways.
+ */
+function bodyGuardianMatch(
+  log: RawLog,
+  newGuardian: Address,
+  body: WatchedLegalBody,
+  ctx: RuleContext,
+  deps: RuleDeps,
+): "matched" | string {
+  const factory = body.factory;
+  if (factory === null)
+    return "the factory of this legal body is unknown, so its record of the change of guardian could not be read";
+  if (!ctx.legalBodyFactories.has(factory))
+    return "the factory of this legal body is not on the watch list, so its record of the change of guardian was not read";
+  const recorded = factoryRecords(log, deps, factory, TOPIC.guardianChanged, log.address).some(
+    (r) => r.newGuardian !== undefined && isAddressEqual(r.newGuardian as Address, newGuardian),
+  );
+  return recorded
+    ? "matched"
+    : "its factory recorded no change of this legal body's guardian to this wallet in the same transaction: the guardian was replaced outside the factory";
+}
+
 // --- Legal bodies ------------------------------------------------------------------------------
 
 /**
- * A legal body (a LegalManager clone the LegalBodyFactory made). The guardian alone can start a
- * dissolution, so `DissolutionInitiated` is either the guardian acting or the guardian's key in the
- * wrong hands, and a human looks at once. A cancel and the final dissolution are WARN: neither
- * removes a control, but the platform must know a body it serves changed state.
+ * A legal body (a LegalBody its LegalBodyFactory created), read with the legal body's own generated
+ * ABI. The guardian alone can start a dissolution, so `DissolutionInitiated` is either the guardian
+ * acting or the guardian's key in the wrong hands, and a human looks at once. A cancel and the
+ * final dissolution are WARN: neither removes a control, but the platform must know a body it
+ * serves changed state.
  *
- * An amendment on a body is scheduled only through its factory, which records the hash as the
- * body's single pending amendment in the same call. So the factory's `pendingAmendment(body)` is
- * the second opinion: a scheduled hash it does not hold means a path outside the factory, which is
- * CRITICAL. As with the full product's amendment rule, the comparison only ever escalates: an
- * unreadable pending slot, or a body whose factory is unknown, is CRITICAL too.
+ * An amendment on a body is scheduled only through its factory, which records the hash and the
+ * time it may execute as the body's single pending amendment in the same call. So the factory's
+ * `pendingAmendment(body)` is the second opinion: a scheduled hash it does not hold, or a time it
+ * does not hold for it, means a path outside the factory, which is CRITICAL. As with the full
+ * product's amendment rule, the comparison only ever escalates: an unreadable pending slot, or a
+ * body whose factory is unknown, is CRITICAL too.
  *
- * A body that is a proxy emits `Upgraded` when its code is set. Its factory is the only caller the
- * body's code accepts, so an `Upgraded` the factory does not account for in the same transaction
- * means the lock on the body's code failed: CRITICAL. One the factory accounts for raises nothing
- * here: the factory's own event is the record (`legalBodyVersionRule`, `bodyUpgradeMatch`).
+ * A body takes a new code and a new guardian from its factory only. So an `Upgraded` or a
+ * `GuardianChanged` the factory does not account for in the same transaction means the lock on
+ * the body failed: CRITICAL. One the factory accounts for raises nothing here: the factory's own
+ * event is the record (`legalBodyVersionRule`, `bodyUpgradeMatch`; `legalBodyChangeRule`,
+ * `bodyGuardianMatch`). `Recorded`, the record each change of the body leaves next to the change's
+ * own event, raises nothing.
  */
 async function legalBodyRule(
   log: RawLog,
@@ -810,8 +1276,10 @@ async function legalBodyRule(
     guardian: body.guardian,
   };
 
+  if (topic0 === TOPIC.recorded.toLowerCase()) return EMPTY;
+
   if (topic0 === TOPIC.dissolutionInitiated.toLowerCase()) {
-    const { initiator, executableAt } = decode(log, legalManagerAbi) as {
+    const { initiator, executableAt } = decode(log, legalBodyAbi) as {
       initiator: Address;
       executableAt: bigint;
     };
@@ -833,8 +1301,8 @@ async function legalBodyRule(
     );
   }
 
-  if (topic0 === TOPIC.dissolutionVetoed.toLowerCase()) {
-    const { vetoedBy } = decode(log, legalManagerAbi) as { vetoedBy: Address };
+  if (topic0 === TOPIC.dissolutionCancelled.toLowerCase()) {
+    const { cancelledBy } = decode(log, legalBodyAbi) as { cancelledBy: Address };
     return single(
       alert(
         "WARN",
@@ -842,7 +1310,7 @@ async function legalBodyRule(
         bodyAddress,
         {
           ...base,
-          caller: vetoedBy,
+          cancelledBy,
           meaning: "the dissolution was cancelled; the body is Active again",
         },
         ts,
@@ -864,7 +1332,7 @@ async function legalBodyRule(
     );
 
   if (topic0 === TOPIC.amendmentScheduled.toLowerCase()) {
-    const { newHash, executableAt } = decode(log, legalManagerAbi) as {
+    const { newHash, executableAt } = decode(log, legalBodyAbi) as {
       newHash: Hex;
       executableAt: bigint;
     };
@@ -872,26 +1340,37 @@ async function legalBodyRule(
       body.factory === null
         ? undefined
         : await deps.pendingAmendment(getAddress(body.factory), bodyAddress);
-    const matchesPending = pending !== undefined && pending.toLowerCase() === newHash.toLowerCase();
+    const matchesPending =
+      pending !== undefined && pending.newHash.toLowerCase() === newHash.toLowerCase();
+    const matchesExecutableAt = pending !== undefined && pending.executableAt === executableAt;
     const note =
       body.factory === null
         ? "the factory of this legal body is unknown, so the scheduled hash could not be checked against its pending amendment"
         : pending === undefined
           ? "the factory's pending amendment for this body could not be read"
-          : matchesPending
-            ? "this is the amendment the factory holds as pending for this body"
-            : "the factory does not hold this hash as pending: the amendment was scheduled outside the factory";
+          : !matchesPending
+            ? "the factory does not hold this hash as pending: the amendment was scheduled outside the factory"
+            : !matchesExecutableAt
+              ? "the factory holds this hash as pending from another time than the body's: the amendment's wait was set outside the factory"
+              : "this is the amendment the factory holds as pending for this body";
     return single(
       alert(
-        matchesPending ? "WARN" : "CRITICAL",
+        matchesPending && matchesExecutableAt ? "WARN" : "CRITICAL",
         "legal_body_amendment_scheduled",
         bodyAddress,
         {
           ...base,
           newHash,
-          pendingHash: body.factory === null ? null : (pending ?? "unreadable"),
+          pendingHash: body.factory === null ? null : (pending?.newHash ?? "unreadable"),
           matchesPending,
           vetoDeadline: isoFromSeconds(executableAt),
+          pendingExecutableAt:
+            body.factory === null
+              ? null
+              : pending === undefined
+                ? "unreadable"
+                : isoFromSeconds(pending.executableAt),
+          matchesExecutableAt,
           note,
         },
         ts,
@@ -900,8 +1379,34 @@ async function legalBodyRule(
     );
   }
 
+  if (topic0 === TOPIC.bodyGuardianChanged.toLowerCase()) {
+    const { previousGuardian, newGuardian } = decode(log, legalBodyAbi) as {
+      previousGuardian: Address;
+      newGuardian: Address;
+    };
+    const match = bodyGuardianMatch(log, newGuardian, body, ctx, deps);
+    if (match === "matched") return EMPTY;
+    return single(
+      alert(
+        "CRITICAL",
+        "legal_body_guardian_changed_outside_factory",
+        bodyAddress,
+        {
+          ...base,
+          previousGuardian,
+          newGuardian,
+          note: match,
+          meaning:
+            "the guardian this legal body names was replaced with no matching record from its factory; treat the body as compromised until its guardian is checked against the factory's record",
+        },
+        ts,
+        logKey("legal_body_guardian_changed_outside_factory", log),
+      ),
+    );
+  }
+
   if (topic0 === TOPIC.upgraded.toLowerCase()) {
-    const { implementation } = decode(log, [beaconUpgradedEvent]) as { implementation: Address };
+    const { implementation } = decode(log, legalBodyAbi) as { implementation: Address };
     const match = await bodyUpgradeMatch(log, implementation, body, ctx, deps);
     if (match === "matched") return EMPTY;
     return single(

@@ -12,7 +12,7 @@ import type { Alert, Severity } from "./alerts";
  * runnable from a different box, or deleted and restarted from a cold cursor, without touching
  * anything the API owns.
  *
- * Four tables:
+ * Five tables:
  *  - `cursor`      the single last-scanned block; the reason a restart does not re-page.
  *  - `open_grants` grants seen but not yet revoked — the working set rule 2 sweeps for TTL.
  *  - `alerts`      every alert at every severity. This IS the audit log and the guardian
@@ -23,6 +23,10 @@ import type { Alert, Severity } from "./alerts";
  *                  API's own record of legal bodies is the other half of the watch set; this half
  *                  covers a body created while the API was down, or on a factory the API no longer
  *                  names, so the monitor keeps watching it either way.
+ *  - `legal_body_guardians` the last change of guardian the monitor read on chain for each legal
+ *                  body (the factory's `GuardianChanged`). It names the body's guardian in the
+ *                  watch set over both halves above, which keep the guardian of the creation, so
+ *                  alerts name the wallet that controls the body now, after a restart too.
  */
 
 /** A legal body as the monitor first saw it created. Addresses are stored lowercase. */
@@ -32,6 +36,14 @@ export interface SeenLegalBody {
   /** decimal string */
   agentId: string | null;
   guardian: string | null;
+  block: bigint;
+  tx: string;
+}
+
+/** The last change of guardian read for a legal body. Addresses are stored lowercase. */
+export interface LegalBodyGuardian {
+  address: string;
+  guardian: string;
   block: bigint;
   tx: string;
 }
@@ -82,6 +94,10 @@ export interface MonitorStore {
   /** Idempotent: the first sighting of a body wins (a re-scanned creation log is a no-op). */
   recordLegalBody(body: SeenLegalBody): void;
   listLegalBodies(): SeenLegalBody[];
+  /** One row a body: a change read in the same block or a later one replaces it, a change from
+   *  an earlier block is a no-op. */
+  recordLegalBodyGuardian(change: LegalBodyGuardian): void;
+  listLegalBodyGuardians(): LegalBodyGuardian[];
   close(): void;
 }
 
@@ -167,6 +183,14 @@ export function migrateMonitor(db: Database.Database): void {
       factory  TEXT NOT NULL,
       agent_id TEXT,
       guardian TEXT,
+      block    INTEGER NOT NULL,
+      tx       TEXT NOT NULL
+    );
+
+    -- One row a body: its guardian after the last change the monitor read, and where it read it.
+    CREATE TABLE IF NOT EXISTS legal_body_guardians (
+      address  TEXT PRIMARY KEY,
+      guardian TEXT NOT NULL,
       block    INTEGER NOT NULL,
       tx       TEXT NOT NULL
     );
@@ -365,6 +389,35 @@ export class SqliteMonitorStore implements MonitorStore {
       address: r.address,
       factory: r.factory,
       agentId: r.agent_id,
+      guardian: r.guardian,
+      block: BigInt(r.block),
+      tx: r.tx,
+    }));
+  }
+
+  recordLegalBodyGuardian(change: LegalBodyGuardian): void {
+    // A change read again with its window is the same row; a later one moves it on.
+    this.db
+      .prepare(
+        `INSERT INTO legal_body_guardians (address, guardian, block, tx) VALUES (?,?,?,?)
+         ON CONFLICT(address) DO UPDATE SET guardian = excluded.guardian, block = excluded.block, tx = excluded.tx
+         WHERE excluded.block >= legal_body_guardians.block`,
+      )
+      .run(
+        change.address.toLowerCase(),
+        change.guardian.toLowerCase(),
+        change.block,
+        change.tx.toLowerCase(),
+      );
+  }
+
+  listLegalBodyGuardians(): LegalBodyGuardian[] {
+    const rows = this.db
+      .prepare("SELECT address, guardian, block, tx FROM legal_body_guardians ORDER BY rowid")
+      .safeIntegers(true)
+      .all() as { address: string; guardian: string; block: bigint; tx: string }[];
+    return rows.map((r) => ({
+      address: r.address,
       guardian: r.guardian,
       block: BigInt(r.block),
       tx: r.tx,

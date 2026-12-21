@@ -1,4 +1,4 @@
-import { keccak256, toHex } from "viem";
+import { keccak256, toEventSelector, toHex } from "viem";
 import { describe, expect, test } from "vitest";
 import {
   CONTROLLER_GRANTED_SELECTORS,
@@ -10,6 +10,7 @@ import {
   DEFAULT_ADMIN_ROLE,
   TOPIC,
   WILDCARD_ROLE,
+  legalBodyEvent,
   legalManagerEvent,
   standingRoles,
 } from "../../src/monitor/events";
@@ -65,6 +66,63 @@ describe("topic pins against live Arc-testnet logs", () => {
       "0x2ac6109326e720d1435c0db66f7e35eda7839f52b6f1f5520a60788e132b4e39",
     );
     expect(AGENT_WALLET_KEY_TOPIC).toBe(keccak256(toHex(AGENT_WALLET_KEY)));
+  });
+
+  test("a legal body's topics come from its own generated ABI; where the full product's LegalManager has the same event, one entry serves both", () => {
+    // The same signature in both contracts, so one entry each: checked here, on both ABIs.
+    for (const [name, topic] of [
+      ["AmendmentScheduled", TOPIC.amendmentScheduled],
+      ["Dissolved", TOPIC.dissolved],
+      ["DissolutionInitiated", TOPIC.dissolutionInitiated],
+    ] as const) {
+      expect(toEventSelector(legalBodyEvent(name))).toBe(topic);
+      expect(toEventSelector(legalManagerEvent(name))).toBe(topic);
+    }
+    // The legal body's own, which the full product's LegalManager does not have.
+    expect(TOPIC.dissolutionCancelled).toBe(keccak256(toHex("DissolutionCancelled(address)")));
+    expect(TOPIC.bodyGuardianChanged).toBe(keccak256(toHex("GuardianChanged(address,address)")));
+    expect(TOPIC.recorded).toBe(keccak256(toHex("Recorded(uint64,uint64)")));
+    // The full product's cancel of a dissolution stays, and is not the legal body's.
+    expect(TOPIC.dissolutionVetoed).toBe(keccak256(toHex("DissolutionVetoed(address)")));
+    expect(TOPIC.dissolutionVetoed).not.toBe(TOPIC.dissolutionCancelled);
+    expect(() => legalBodyEvent("DissolutionVetoed")).toThrow(/has no event DissolutionVetoed/);
+  });
+
+  test("the factory's events about a body are pinned to their signatures", () => {
+    expect(TOPIC.legalBodyCreated).toBe(
+      keccak256(
+        toHex(
+          "LegalBodyCreated(uint256,address,address,address,bytes32,uint256,bytes32,uint256,bytes,uint64,uint64)",
+        ),
+      ),
+    );
+    const pins: [keyof typeof TOPIC, string][] = [
+      [
+        "legalBodyAdopted",
+        "LegalBodyAdopted(address,address,address,bytes32,string,uint256,address,uint256,bytes)",
+      ],
+      [
+        "operatingAgreementUpdateRecorded",
+        "OperatingAgreementUpdateRecorded(address,bytes32,address,uint256,uint256)",
+      ],
+      ["operatingAgreementUpdateCancelled", "OperatingAgreementUpdateCancelled(address,bytes32)"],
+      [
+        "guardianChangeScheduled",
+        "GuardianChangeScheduled(address,address,address,uint256,bytes32,string,bytes,bytes)",
+      ],
+      [
+        "guardianRecoveryScheduled",
+        "GuardianRecoveryScheduled(address,address,address,uint256,bytes32,string,bytes)",
+      ],
+      ["guardianChangeCancelled", "GuardianChangeCancelled(address,address)"],
+      ["guardianChanged", "GuardianChanged(address,address,address,bool)"],
+      ["recoveryWalletSet", "RecoveryWalletSet(address,address,address)"],
+      ["legalBodyRelinked", "LegalBodyRelinked(address,uint256,address,address)"],
+      ["legalBodyDisavowed", "LegalBodyDisavowed(address,string)"],
+    ];
+    for (const [name, signature] of pins) expect(TOPIC[name]).toBe(keccak256(toHex(signature)));
+    // The factory's change of guardian and the body's own are two topics, read by two rules.
+    expect(TOPIC.guardianChanged).not.toBe(TOPIC.bodyGuardianChanged);
   });
 
   test("every watched topic is distinct (a collision would silently merge two rules)", () => {

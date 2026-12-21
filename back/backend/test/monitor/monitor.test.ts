@@ -1,6 +1,6 @@
-import { type Address, type Hex, getAddress, pad, toFunctionSelector } from "viem";
+import { type Address, type Hex, getAddress, pad, toEventSelector, toFunctionSelector } from "viem";
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import { legalBodyFactoryAbi, legalManagerAbi, noviControllerAbi } from "../../src/abis/generated";
+import { legalBodyAbi, legalBodyFactoryAbi, noviControllerAbi } from "../../src/abis/generated";
 import { LEGAL_BODY_GRANTED_SELECTORS, selectorRole } from "../../src/adapters/arc/bootVerify";
 import type { BodyCodeFault } from "../../src/adapters/arc/legalBodyProxyCode";
 import { type Alert, type AlertSink, buildAlertSink } from "../../src/monitor/alerts";
@@ -1042,7 +1042,7 @@ describe("legal bodies", () => {
 
   function dissolution(body: Address, block: bigint): RawLog {
     return makeLog({
-      abi: legalManagerAbi,
+      abi: legalBodyAbi,
       eventName: "DissolutionInitiated",
       args: { initiator: ADDR.guardian, executableAt: 1_800_000_000n },
       address: body,
@@ -1188,17 +1188,18 @@ describe("legal bodies", () => {
     expect(ownAddresses(rpc, before)).toContain(NEW_BODY.toLowerCase());
   });
 
-  test("an amendment on a body reads pendingAmendment(body) from the body's factory, and compares the hash of the pair it answers", async () => {
+  test("an amendment on a body reads pendingAmendment(body) from the body's factory, and compares both values of the pair it answers", async () => {
     const hash = `0x${"5a".repeat(32)}` as const;
+    const at = 1_800_000_000n;
     const reads: { address: string; functionName: string; args?: readonly unknown[] }[] = [];
     const scheduled = (answer: readonly [Hex, bigint]) =>
       rpcStub({
         head: 1000n,
         logsFor: chain([
           makeLog({
-            abi: legalManagerAbi,
+            abi: legalBodyAbi,
             eventName: "AmendmentScheduled",
-            args: { newHash: hash, executableAt: 1_800_000_000n },
+            args: { newHash: hash, executableAt: at },
             address: ADDR.body,
             blockNumber: 1000n,
           }),
@@ -1210,7 +1211,7 @@ describe("legal bodies", () => {
         },
       });
 
-    const held = watcher({ rpc: scheduled([hash, 1_800_000_000n]), recorded: [RECORDED] });
+    const held = watcher({ rpc: scheduled([hash, at]), recorded: [RECORDED] });
     await held.monitor.tick();
     expect(reads).toEqual([
       {
@@ -1221,15 +1222,306 @@ describe("legal bodies", () => {
     ]);
     const warned = held.alerts.find((a) => a.rule === "legal_body_amendment_scheduled");
     expect(warned?.severity).toBe("WARN");
-    expect(warned?.detail).toMatchObject({ pendingHash: hash, matchesPending: true });
+    expect(warned?.detail).toMatchObject({
+      pendingHash: hash,
+      matchesPending: true,
+      matchesExecutableAt: true,
+    });
 
-    // The pair's hash is what is compared: another hash in it is CRITICAL.
+    // Another hash in the pair is CRITICAL.
     const other = `0x${"6b".repeat(32)}` as const;
-    const elsewhere = watcher({ rpc: scheduled([other, 1_800_000_000n]), recorded: [RECORDED] });
+    const elsewhere = watcher({ rpc: scheduled([other, at]), recorded: [RECORDED] });
     await elsewhere.monitor.tick();
     const raised = elsewhere.alerts.find((a) => a.rule === "legal_body_amendment_scheduled");
     expect(raised?.severity).toBe("CRITICAL");
     expect(raised?.detail).toMatchObject({ pendingHash: other, matchesPending: false });
+
+    // The same hash from another time is CRITICAL too.
+    const later = watcher({ rpc: scheduled([hash, at + 60n]), recorded: [RECORDED] });
+    await later.monitor.tick();
+    const timed = later.alerts.find((a) => a.rule === "legal_body_amendment_scheduled");
+    expect(timed?.severity).toBe("CRITICAL");
+    expect(timed?.detail).toMatchObject({
+      pendingHash: hash,
+      matchesPending: true,
+      matchesExecutableAt: false,
+    });
+  });
+
+  test("a body the API records on a factory that is not on the watch list is not watched", async () => {
+    const rpc = rpcStub({ head: 1000n });
+    const { monitor } = watcher({
+      rpc,
+      recorded: [RECORDED, { ...RECORDED, address: NEW_BODY, factory: ADDR.oldLegalBodyFactory }],
+    });
+    await monitor.tick();
+    const own = ownAddresses(rpc);
+    expect(own).toContain(ADDR.body.toLowerCase());
+    expect(own).not.toContain(NEW_BODY.toLowerCase());
+  });
+
+  describe("a change of guardian on the factory", () => {
+    const NEW_GUARDIAN = "0x6767676767676767676767676767676767676767" as Address;
+    const CHANGE_TX = "c7";
+
+    function factoryChanged(block: bigint): RawLog {
+      return makeLog({
+        abi: legalBodyFactoryAbi,
+        eventName: "GuardianChanged",
+        args: {
+          legalBody: ADDR.body,
+          previousGuardian: ADDR.guardian,
+          newGuardian: NEW_GUARDIAN,
+          byRecovery: false,
+        },
+        address: ADDR.legalBodyFactory,
+        blockNumber: block,
+        transactionHash: `0x${CHANGE_TX.repeat(32)}`,
+        logIndex: 3,
+      });
+    }
+
+    function bodyChanged(block: bigint): RawLog {
+      return makeLog({
+        abi: legalBodyAbi,
+        eventName: "GuardianChanged",
+        args: { previousGuardian: ADDR.guardian, newGuardian: NEW_GUARDIAN },
+        address: ADDR.body,
+        blockNumber: block,
+        transactionHash: `0x${CHANGE_TX.repeat(32)}`,
+        logIndex: 1,
+      });
+    }
+
+    test("pages once, from the factory; the watch set then names the new guardian, in the same window, at the next tick and after a restart", async () => {
+      const rpc = rpcStub({
+        head: 1010n,
+        logsFor: chain([bodyChanged(1002n), factoryChanged(1002n), dissolution(ADDR.body, 1005n)]),
+      });
+      const { monitor, store, alerts } = watcher({ rpc, recorded: [RECORDED] });
+      await monitor.tick();
+      expect(alerts.map((a) => `${a.severity} ${a.rule}`)).toEqual([
+        "CRITICAL legal_body_guardian_changed",
+        "CRITICAL legal_body_dissolution_initiated",
+      ]);
+      // A body alert later in the same window names the new guardian.
+      expect(alerts[1]?.detail.guardian).toBe(NEW_GUARDIAN.toLowerCase());
+      expect(store.listLegalBodyGuardians()).toEqual([
+        {
+          address: ADDR.body.toLowerCase(),
+          guardian: NEW_GUARDIAN.toLowerCase(),
+          block: 1002n,
+          tx: `0x${CHANGE_TX.repeat(32)}`,
+        },
+      ]);
+
+      // A restarted monitor, same monitor.db, the API's record still naming the old guardian.
+      const next = rpcStub({
+        head: 1020n,
+        logsFor: chain([{ ...dissolution(ADDR.body, 1015n), logIndex: 7 }]),
+      });
+      const restarted = watcher({ rpc: next, store, recorded: [RECORDED] });
+      await restarted.monitor.tick();
+      expect(restarted.alerts).toHaveLength(1);
+      expect(restarted.alerts[0]?.detail.guardian).toBe(NEW_GUARDIAN.toLowerCase());
+    });
+
+    test("a store that cannot record the change still names the new guardian for this process", async () => {
+      const real = SqliteMonitorStore.open(":memory:");
+      real.setCursor(999n);
+      const broken = new Proxy(real, {
+        get(target, prop) {
+          if (prop === "recordLegalBodyGuardian")
+            return () => {
+              throw new Error("attempt to write a readonly database");
+            };
+          const value = Reflect.get(target, prop);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      const serve = chain([factoryChanged(1002n), dissolution(ADDR.body, 1015n)]);
+      let head = 1010n;
+      const rpc = rpcStub({ head: 1010n, logsFor: serve });
+      rpc.getBlockNumber = async () => head;
+      const { monitor, alerts } = watcher({ rpc, store: broken, recorded: [RECORDED] });
+      await monitor.tick();
+      head = 1020n;
+      await monitor.tick();
+      const dissolving = alerts.find((a) => a.rule === "legal_body_dissolution_initiated");
+      expect(dissolving?.detail.guardian).toBe(NEW_GUARDIAN.toLowerCase());
+    });
+
+    test("a log that does not decode still escalates: the body's change with an unreadable record from its factory pages, and the factory's log is itself an alert", async () => {
+      const lines: string[] = [];
+      const broken = { ...factoryChanged(1002n), topics: factoryChanged(1002n).topics.slice(0, 2) };
+      const rpc = rpcStub({ head: 1010n, logsFor: chain([bodyChanged(1002n), broken]) });
+      const store = SqliteMonitorStore.open(":memory:");
+      store.setCursor(999n);
+      const { sink, alerts } = collectingSink();
+      await new Monitor({
+        rpc,
+        store,
+        entities: lookup([entity()], [RECORDED]),
+        sink,
+        cfg: CFG,
+        log: (event) => void lines.push(event),
+      }).tick();
+      expect(alerts.map((a) => `${a.severity} ${a.rule}`)).toEqual([
+        "CRITICAL legal_body_guardian_changed_outside_factory",
+        "WARN legal_body_log_unreadable",
+      ]);
+      expect(alerts[1]?.detail.reason).toBe("decode_failed");
+      // The factory's log is also the failed evaluation it always was: a line too.
+      expect(lines).toContain("monitor_log_eval_failed");
+      // Nothing names a guardian the factory's record did not.
+      expect(store.listLegalBodyGuardians()).toEqual([]);
+    });
+  });
+
+  describe("a log of a watched legal-body contract this build cannot read", () => {
+    const TX = `0x${"d3".repeat(32)}` as const;
+    const UNKNOWN = toEventSelector(
+      "event SomethingElse(address indexed legalBody, uint256 value)",
+    );
+
+    /** The factory's GuardianChanged for the body, with data that does not decode. */
+    function badFactoryLog(block: bigint): RawLog {
+      const good = makeLog({
+        abi: legalBodyFactoryAbi,
+        eventName: "GuardianChanged",
+        args: {
+          legalBody: ADDR.body,
+          previousGuardian: ADDR.guardian,
+          newGuardian: ADDR.attacker,
+          byRecovery: false,
+        },
+        address: ADDR.legalBodyFactory,
+      });
+      return { ...good, data: "0x1234", blockNumber: block, transactionHash: TX, logIndex: 2 };
+    }
+
+    test("reaches the sink as WARN, the ops line is still written, and the window goes on to the next log", async () => {
+      const lines: { event: string; fields?: Record<string, unknown> }[] = [];
+      const unknown: RawLog = {
+        address: ADDR.body,
+        topics: [UNKNOWN, pad(ADDR.guardian)],
+        data: pad("0x01"),
+        blockNumber: 1003n,
+        transactionHash: `0x${"d4".repeat(32)}`,
+        logIndex: 5,
+      };
+      const rpc = rpcStub({
+        head: 1010n,
+        logsFor: chain([badFactoryLog(1002n), unknown, dissolution(ADDR.body, 1005n)]),
+      });
+      const store = SqliteMonitorStore.open(":memory:");
+      store.setCursor(999n);
+      const { sink, alerts } = collectingSink();
+      await new Monitor({
+        rpc,
+        store,
+        entities: lookup([entity()], [RECORDED]),
+        sink,
+        cfg: CFG,
+        log: (event, fields) => void lines.push({ event, fields }),
+      }).tick();
+      expect(alerts.map((a) => `${a.severity} ${a.rule} ${a.detail.reason ?? ""}`.trim())).toEqual([
+        "WARN legal_body_log_unreadable decode_failed",
+        "WARN legal_body_log_unreadable unknown_topic",
+        "CRITICAL legal_body_dissolution_initiated",
+      ]);
+      expect(alerts[0]).toMatchObject({
+        subject: ADDR.body,
+        detail: { address: ADDR.legalBodyFactory },
+      });
+      expect(alerts[1]).toMatchObject({ subject: ADDR.body, detail: { address: ADDR.body } });
+      // The decode failure is the ops line it always was, once, with the error text there only.
+      const failed = lines.filter((l) => l.event === "monitor_log_eval_failed");
+      expect(failed).toHaveLength(1);
+      expect(failed[0]?.fields).toMatchObject({ tx: TX, logIndex: 2 });
+      expect(typeof failed[0]?.fields?.message).toBe("string");
+      expect(JSON.stringify(alerts)).not.toContain(failed[0]?.fields?.message as string);
+      // The window was read to its end, and no guardian was taken from the broken log.
+      expect(store.getCursor()).toBe(1010n);
+      expect(store.listLegalBodyGuardians()).toEqual([]);
+    });
+
+    /** A tick over `logs` with the API's record of the body; the alerts and the ops lines. */
+    async function tickOver(logs: RawLog[]) {
+      const lines: { event: string; fields?: Record<string, unknown> }[] = [];
+      const store = SqliteMonitorStore.open(":memory:");
+      store.setCursor(999n);
+      const { sink, alerts } = collectingSink();
+      await new Monitor({
+        rpc: rpcStub({ head: 1010n, logsFor: chain(logs) }),
+        store,
+        entities: lookup([entity()], [RECORDED]),
+        sink,
+        cfg: CFG,
+        log: (event, fields) => void lines.push({ event, fields }),
+      }).tick();
+      return { alerts, lines, store };
+    }
+
+    test("a change of guardian whose data does not decode: the ops line holds the error's name and short message, never the log's data", async () => {
+      // Too short to decode, and the only words of it are the marker.
+      const MARKER = "dead".repeat(16);
+      const good = makeLog({
+        abi: legalBodyFactoryAbi,
+        eventName: "GuardianChangeScheduled",
+        args: {
+          legalBody: ADDR.body,
+          currentGuardian: ADDR.guardian,
+          newGuardian: ADDR.attacker,
+          executableAt: 1_800_000_000n,
+          operatingAgreementHash: `0x${"ab".repeat(32)}`,
+          statement: "a statement",
+          currentGuardianSignature: `0x${"5f".repeat(65)}`,
+          newGuardianSignature: `0x${"6f".repeat(65)}`,
+        },
+        address: ADDR.legalBodyFactory,
+      });
+      const { alerts, lines } = await tickOver([
+        { ...good, data: `0x${MARKER}`, blockNumber: 1002n, transactionHash: TX, logIndex: 2 },
+      ]);
+      expect(alerts.map((a) => `${a.severity} ${a.rule} ${a.detail.reason}`)).toEqual([
+        "WARN legal_body_log_unreadable decode_failed",
+      ]);
+      const failed = lines.filter((l) => l.event === "monitor_log_eval_failed");
+      expect(failed).toHaveLength(1);
+      expect(failed[0]?.fields).toEqual({
+        tx: TX,
+        logIndex: 2,
+        error: "DecodeLogDataMismatch",
+        message: "Data size of 32 bytes is too small for non-indexed event parameters.",
+      });
+      expect(JSON.stringify(lines).toLowerCase()).not.toContain(MARKER);
+      expect(JSON.stringify(alerts).toLowerCase()).not.toContain(MARKER);
+    });
+
+    test("a log of another watched contract that does not decode: the ops line of the catch holds the error's name and short message, never the log's data", async () => {
+      const MARKER = "dead".repeat(8);
+      const good = makeLog({
+        abi: noviControllerAbi,
+        eventName: "DefaultAdminTransferScheduled",
+        args: { newAdmin: ADDR.attacker, acceptSchedule: 1_800_000_000n },
+        address: ADDR.controller,
+      });
+      const { alerts, lines } = await tickOver([
+        { ...good, data: `0x${MARKER}`, blockNumber: 1002n, transactionHash: TX, logIndex: 6 },
+      ]);
+      // The controller's rules are not the legal body's: no alert, the line as before.
+      expect(alerts).toEqual([]);
+      const failed = lines.filter((l) => l.event === "monitor_log_eval_failed");
+      expect(failed).toHaveLength(1);
+      expect(failed[0]?.fields).toEqual({
+        tx: TX,
+        logIndex: 6,
+        error: "DecodeLogDataMismatch",
+        message: "Data size of 16 bytes is too small for non-indexed event parameters.",
+      });
+      expect(JSON.stringify(lines).toLowerCase()).not.toContain(MARKER);
+    });
   });
 
   describe("a body that is a proxy", () => {
@@ -1314,6 +1606,30 @@ describe("legal bodies", () => {
       await monitor.tick();
       expect(store.getCursor()).toBe(1010n);
       expect(alerts.map((a) => a.rule)).not.toContain(OUTSIDE);
+    });
+
+    test("a creation on a later version raises one INFO creation, one INFO 'created on this version' and no page", async () => {
+      // As the factory emits it: the proxy is built on version 1 and moved to version 2 in the
+      // same transaction, then the factory records the move and the creation.
+      const rpc = rpcStub({
+        head: 1010n,
+        logsFor: chain([
+          upgraded(NEW_BODY, V1, 1001n, "e1"),
+          { ...upgraded(NEW_BODY, V2, 1001n, "e1"), logIndex: 2 },
+          { ...factoryUpgraded(NEW_BODY, 1001n, "e1"), logIndex: 3 },
+          { ...created(ADDR.legalBodyFactory, 1001n), logIndex: 4 },
+        ]),
+        read: firstVersion(V1).read,
+      });
+      const { monitor, store, alerts } = watcher({ rpc });
+      await monitor.tick();
+      expect(alerts.map((a) => `${a.severity} ${a.rule}`)).toEqual([
+        "INFO legal_body_upgraded",
+        "INFO legal_body_created",
+      ]);
+      expect(alerts[0]?.detail.meaning).toBe("this legal body was created on this version");
+      expect(alerts.some((a) => a.severity === "CRITICAL")).toBe(false);
+      expect(store.getCursor()).toBe(1010n);
     });
 
     test("a body created on code that is not its factory's version 1 pages", async () => {

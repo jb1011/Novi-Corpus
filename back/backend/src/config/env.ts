@@ -428,8 +428,11 @@ const EnvSchema = z.object({
   MONITOR_WATCH_BEACONS: z.string().optional(),
   MONITOR_WATCH_FACTORIES: z.string().optional(),
   /** Extra LegalBodyFactory addresses to watch, comma-separated. LEGAL_BODY_FACTORY_ADDRESS is
-   *  watched anyway; after a factory redeploy the old one goes here, so the bodies it created
-   *  stay watched. */
+   *  watched anyway; after a redeploy of the same contract the old one goes here, so the bodies
+   *  it created stay watched. A factory from before this contract must not stay here: the monitor
+   *  reads every factory listed, and each body it created, with this build's ABIs only, so it
+   *  would not see that factory's creations and would misread its bodies. Only the bodies of the
+   *  factories watched are watched. */
   MONITOR_WATCH_LEGAL_BODY_FACTORIES: z.string().optional(),
 
   // --- doola formation provider (docs/design/2026-08-19-doola-formation-provider-design.md §2).
