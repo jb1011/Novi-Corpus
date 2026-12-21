@@ -21,14 +21,18 @@ export const OUTBOX_KINDS = [
   "invite_code",
   "identity_link",
   "contact_upsert",
-  // The two emails of a legal body's grant, named here before their senders are built, because
-  // the table's list of kinds is fixed when the table is first made: the notice to the Guardian
-  // when a grant, or a widening of one, is served for the Guardian Wallet's signature (with its
-  // link to cancel), and the notice when the Guardian narrows or revokes a grant. Their
-  // `subject_ref` is the legal body's public id, never a wallet, so a log prints it whole.
+  // The emails to a legal body's Guardian: the notice when a grant, or a widening of one, is
+  // served for the Guardian Wallet's signature (with its link to cancel), the notice when the
+  // Guardian narrows or revokes a grant, and the notice of a change recorded on the legal body on
+  // chain (an amendment, a change or recovery of the Guardian Wallet, the recovery wallet, a
+  // re-link), whoever sent it. Their `subject_ref` is the legal body's public id, never a wallet,
+  // so a log prints it whole.
   "grant_signature_notice",
   "grant_change_notice",
+  "legal_body_change_notice",
 ] as const;
+// The table's CHECK lists these kinds. A database made before a kind was added here is rebuilt
+// with the whole list at the start (`migrateEmailOutboxKinds` in db.ts).
 export type OutboxKind = (typeof OUTBOX_KINDS)[number];
 
 export const OUTBOX_STATUSES = ["pending", "sent", "failed"] as const;
@@ -59,7 +63,8 @@ export interface OutboxRow {
   /** A company id, a waitlist entry id, an invite hash, a tenant id; a contact write's source. */
   subjectRef: string | null;
   idempotencyKey: string;
-  /** Null for a contact write. Subjects carry no personal data. */
+  /** Null for a contact write. Subjects carry no personal data, except the subject of a
+   *  `legal_body_change_notice`, which names the company. */
   subject: string | null;
   status: OutboxStatus;
   /** The attempts that failed. */

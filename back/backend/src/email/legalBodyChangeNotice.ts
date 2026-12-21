@@ -1,0 +1,133 @@
+import type { Hex } from "viem";
+import { agreementCompanyName } from "../legalBody/agreement";
+import { opsLog } from "../observability/opsLog";
+import type { LegalBodyRecord } from "../persistence/legalBodyRepository";
+import {
+  type GrantNoticeDeps,
+  type GrantNoticeSkipReason,
+  enqueueNoticeEmails,
+} from "./grantNotice";
+import {
+  type LegalBodyChange,
+  legalBodyChangeNoticeEmail,
+  legalBodyChangeNoticeIdempotencyKey,
+} from "./templates/legalBodyChangeNotice";
+
+export type { LegalBodyChange } from "./templates/legalBodyChangeNotice";
+
+/**
+ * THE QUEUE OF THE NOTICE TO THE GUARDIAN OF A CHANGE RECORDED ON A LEGAL BODY. The reader of the
+ * factory's changes calls this for each change it finds on a legal body this deployment created,
+ * whoever sent the transaction: an amendment recorded, a change or a recovery of the Guardian
+ * Wallet scheduled, the recovery wallet set, changed or removed, the legal body linked again to its
+ * agent, a change of Guardian Wallet completed (`LegalBodyChange`). It is sent on every deployment
+ * where it can be, with no mode and no setting.
+ *
+ * Who is told, and how, as the notice of a change of a grant (`grantChangeNotice.ts`, whose deps it
+ * shares): the address recorded for the order's tenant, read at the block's second, and the address
+ * it replaced while that one's seven days run (`recipientsAt`), both with the same words. After a
+ * completed change of Guardian Wallet the address is still the one of the person who created the
+ * order, and the notices keep going to it: that person is the one a theft would hurt. No link and
+ * no token: there is nothing to click, so no row in `grant_notice_links`. The emails are written in
+ * one transaction (`enqueueNoticeEmails`): both, or none. `subject_ref` is the legal body's public
+ * id.
+ *
+ * Once per change: the key holds the legal body's public id, the transaction's hash and the log's
+ * index (`legalBodyChangeNoticeIdempotencyKey`). Asked again for the same change, as when a window
+ * of blocks is read twice, it writes nothing and no line, and answers that the notice is queued.
+ *
+ * The words (`templates/legalBodyChangeNotice.ts`) are taken from the record and the chain, never
+ * restated: the company's name as the order's agreement prints it (`agreementCompanyName`), the
+ * agent's number the order holds, the block's time, the change's own addresses, fingerprint and
+ * times, and the transaction's hash.
+ *
+ * NEVER THROWS. Each outcome is at most one line, naming the legal body by its public id and the
+ * change by its kind, never an email address, a wallet address, a hash or a token:
+ * `legal_body_change_notice_queued` (info), `legal_body_change_notice_skipped` with its reason
+ * (info: no email system on this deployment, or no address recorded),
+ * `legal_body_change_notice_enqueue_failed` (error: an agreement that prints no company name, an
+ * order with no agent, a change the words cannot state, a write that failed). A repeat writes
+ * none.
+ */
+
+/** The change as the reader found it on chain, with the order's agreement. */
+export interface LegalBodyChangeNoticeEvent {
+  change: LegalBodyChange;
+  /** The transaction that recorded the change, and the index of its log in the block. */
+  txHash: Hex;
+  logIndex: number;
+  /** The time of the block, unix seconds. */
+  blockTime: number;
+  /** The order's frozen agreement, as read and checked (`readVerifiedAgreement`). */
+  termsDoc: string;
+}
+
+export interface LegalBodyChangeNoticeResult {
+  /** True when the notice of this change is in the outbox: written now, or by an earlier call. */
+  queued: boolean;
+  skipped?: GrantNoticeSkipReason;
+}
+
+/** Queues the notice of the change `e` on the legal body `row`. Undefined deps: the deployment has
+ *  no email system. */
+export function queueLegalBodyChangeNotice(
+  deps: GrantNoticeDeps | undefined,
+  row: Pick<LegalBodyRecord, "publicId" | "tenantId" | "agentId">,
+  e: LegalBodyChangeNoticeEvent,
+): LegalBodyChangeNoticeResult {
+  const { publicId } = row;
+  const kind = e.change.kind;
+  const skipped = (reason: GrantNoticeSkipReason): LegalBodyChangeNoticeResult => {
+    opsLog("legal_body_change_notice_skipped", { level: "info", publicId, kind, reason });
+    return { queued: false, skipped: reason };
+  };
+  if (deps === undefined) return skipped("no_email_system");
+  try {
+    const key = (recipient: "current" | "previous") =>
+      legalBodyChangeNoticeIdempotencyKey(publicId, e.txHash, e.logIndex, recipient);
+
+    // A repeat reads, and takes no write lock: a window of blocks may be read again.
+    if (deps.outbox.findByKey(key("current")) !== undefined) return { queued: true };
+
+    const to = deps.emails.recipientsAt(row.tenantId, e.blockTime);
+    if (to === undefined) return skipped("no_address");
+    const legalName = agreementCompanyName(e.termsDoc);
+    if (legalName === null)
+      throw new Error("legal body change notice: the agreement prints no company name");
+    if (row.agentId === null) throw new Error("legal body change notice: the order has no agent");
+    const words = legalBodyChangeNoticeEmail({
+      change: e.change,
+      legalName,
+      agentId: row.agentId,
+      recordedAt: e.blockTime,
+      txHash: e.txHash,
+      postalAddress: deps.postalAddress,
+    });
+
+    const written = deps.transaction(() => {
+      // Asked again under the write lock: another process may have written it in between.
+      if (deps.outbox.findByKey(key("current")) !== undefined) return null;
+      return enqueueNoticeEmails(deps, {
+        kind: "legal_body_change_notice",
+        subjectRef: publicId,
+        to,
+        keys: { current: key("current"), previous: key("previous") },
+        words,
+      });
+    });
+
+    if (written !== null)
+      opsLog("legal_body_change_notice_queued", {
+        level: "info",
+        publicId,
+        kind,
+        emailId: written.email.emailId,
+        previousEmailId: written.previousEmailId,
+      });
+    return { queued: true };
+  } catch {
+    // Never the error's text: it may quote an address.
+    opsLog("legal_body_change_notice_enqueue_failed", { level: "error", publicId, kind });
+    return { queued: false };
+  }
+}

@@ -5,6 +5,7 @@ import Database from "better-sqlite3";
 import { getAddress, isAddress } from "viem";
 import { DEFAULT_DESCRIPTION, DEFAULT_INDUSTRY, companyNameOptions } from "../formation/intake";
 import { opsLog } from "../observability/opsLog";
+import { OUTBOX_KINDS } from "./emailOutboxRepository";
 
 /** Open (and create dirs for) a SQLite db. Use ":memory:" in tests. */
 export function openDatabase(path: string): Database.Database {
@@ -1389,20 +1390,29 @@ const SCHEDULED_JOB_RUNS_DDL = `
  *    resend, and its failure time, `failed_at`; the delivery job deletes it 30 days after it;
  *  - once `sent`, it holds no address, no text and no HTML: an email carries invite codes, tokens
  *    and links meant for one person, and those must not outlive the send in this database (the
- *    invite table itself keeps only a hash). The subject, the kind, the ids and the states stay,
- *    and subjects carry no personal data;
+ *    invite table itself keeps only a hash). The subject, the kind, the ids and the states stay.
+ *    Subjects carry no personal data, except the subject of the notice of a change recorded on a
+ *    legal body (`legal_body_change_notice`), which names the company: a company's name can carry
+ *    its founder's name, and a sent row keeps it;
  *  - a contact write never has a subject or a body;
  *  - the states hang together: a pending row has its next attempt, a sent row its message id and
  *    time, and only a sent row a delivery state (with its time).
  * `last_error` holds an HTTP status and the provider's code, never a body the provider wrote.
  * Times are ms. The due index serves the job's one query: pending rows by their next attempt.
+ *
+ * The kinds are a CHECK, which SQLite cannot change in place: a database made before a kind was
+ * added is brought to this list by `migrateEmailOutboxKinds`, which rebuilds the table.
+ *
+ * The table's definition is written once, for two names: `IF NOT EXISTS email_outbox`, as the
+ * start runs it, and `email_outbox_next`, the name the rebuild writes a new table under first.
  */
-const EMAIL_OUTBOX_DDL = `
-  CREATE TABLE IF NOT EXISTS email_outbox (
+const emailOutboxTableDdl = (name: "IF NOT EXISTS email_outbox" | "email_outbox_next") => `
+  CREATE TABLE ${name} (
     email_id            TEXT PRIMARY KEY,
     kind                TEXT NOT NULL CHECK (kind IN ('filing_landed', 'waitlist_confirm',
                           'invite_code', 'identity_link', 'contact_upsert',
-                          'grant_signature_notice', 'grant_change_notice')),
+                          'grant_signature_notice', 'grant_change_notice',
+                          'legal_body_change_notice')),
     subject_ref         TEXT,
     idempotency_key     TEXT NOT NULL UNIQUE CHECK (length(idempotency_key) BETWEEN 1 AND 256),
     to_address          TEXT CHECK (to_address IS NULL OR to_address != ''),
@@ -1432,12 +1442,66 @@ const EMAIL_OUTBOX_DDL = `
     CHECK (delivery_state IS NULL OR status = 'sent'),
     CHECK ((delivery_state IS NULL) = (delivery_at IS NULL))
   );
+`;
+
+/** The outbox's three indexes: made with the table, and made again after a rebuild. */
+const EMAIL_OUTBOX_INDEXES_DDL = `
   CREATE INDEX IF NOT EXISTS idx_email_outbox_due ON email_outbox(status, next_attempt_at);
   CREATE INDEX IF NOT EXISTS idx_email_outbox_failed ON email_outbox(failed_at)
     WHERE failed_at IS NOT NULL;
   CREATE INDEX IF NOT EXISTS idx_email_outbox_provider_message
     ON email_outbox(provider_message_id) WHERE provider_message_id IS NOT NULL;
 `;
+
+const EMAIL_OUTBOX_DDL = `${emailOutboxTableDdl("IF NOT EXISTS email_outbox")}${EMAIL_OUTBOX_INDEXES_DDL}`;
+
+/**
+ * THE KINDS OF THE EMAIL OUTBOX, ON A DATABASE MADE BEFORE ONE OF THEM WAS ADDED. `CREATE TABLE IF
+ * NOT EXISTS` leaves an older table as it was made, with the older CHECK on its kinds, and SQLite
+ * cannot change a CHECK in place. So when the stored definition of `email_outbox` does not name
+ * every kind of `OUTBOX_KINDS`, the table is rebuilt from the code's definition: a new table is
+ * made under `email_outbox_next`, every row is copied into it with every column of the older table,
+ * its rowid included, the older table is dropped with its indexes, the new one takes its name, and
+ * the three indexes are made again. Every row keeps its id, its state and every value; every rule
+ * of the table but the list of kinds is the same before and after. Nothing else in the database
+ * names `email_outbox` (no foreign key, trigger or view), so nothing else is touched. A fresh
+ * database is made with the code's definition and has nothing to do here.
+ *
+ * As the funnel step does it: a look first, at the definition `sqlite_master` stores, which takes no
+ * write lock, so a start that finds every kind in place never waits for another process's write.
+ * When a kind is missing, one IMMEDIATE transaction looks again under the write lock (another
+ * process may have rebuilt the table in between, and then nothing is written) and makes the whole
+ * move, so a failure part-way leaves the table as it was. The new table is made without `IF NOT
+ * EXISTS`: a table already under that name stops the move, and is never handed the rows.
+ *
+ * After the rename SQLite stores the definition as `CREATE TABLE "email_outbox" (...)`, the name in
+ * quotes. The look reads only the quoted kinds in the text, so it finds them there as well.
+ */
+export function migrateEmailOutboxKinds(db: Database.Database): void {
+  const kindsMissing = (): boolean => {
+    const table = db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'email_outbox'")
+      .get() as { sql: string } | undefined;
+    // `migrate` makes the table before this step; with no table there is nothing to bring up.
+    if (table === undefined) return false;
+    return OUTBOX_KINDS.some((kind) => !table.sql.includes(`'${kind}'`));
+  };
+  if (!kindsMissing()) return;
+  db.transaction(() => {
+    if (!kindsMissing()) return;
+    const columns = (db.prepare("PRAGMA table_info(email_outbox)").all() as { name: string }[])
+      .map((c) => `"${c.name}"`)
+      .join(", ");
+    db.exec(emailOutboxTableDdl("email_outbox_next"));
+    // Every column of the older table: one the new table did not have would stop the move.
+    db.exec(
+      `INSERT INTO email_outbox_next (rowid, ${columns}) SELECT rowid, ${columns} FROM email_outbox`,
+    );
+    db.exec("DROP TABLE email_outbox");
+    db.exec("ALTER TABLE email_outbox_next RENAME TO email_outbox");
+    db.exec(EMAIL_OUTBOX_INDEXES_DDL);
+  }).immediate();
+}
 
 /**
  * THE DELIVERY EVENTS NO SENT EMAIL CLAIMS YET (`email_delivery_orphans`, see
@@ -3639,6 +3703,9 @@ export function migrate(db: Database.Database): void {
   // The links of the Guardian's notices reference `legal_bodies`, as the treasury of record and
   // the pot's notes do.
   db.exec(GRANT_NOTICE_LINKS_DDL);
+  // An outbox made before its latest kind is rebuilt with every kind; no write lock when they are
+  // all in place (`migrateEmailOutboxKinds`).
+  migrateEmailOutboxKinds(db);
 
   // Founding 5 applications. Additive and independent of formation: a row is a person who asked
   // to be considered, not a company. Nothing here mints an invite or waives a filing fee. It lives

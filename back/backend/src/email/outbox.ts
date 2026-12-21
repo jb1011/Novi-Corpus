@@ -117,8 +117,9 @@ export interface DeliverOptions {
 export interface EmailOutbox {
   /** Written once per key: a second enqueue with the same key writes nothing and answers the
    *  first row's id with `inserted: false`. A contact write has no subject and no body; every
-   *  other kind has all three. Subjects carry no personal data, and keys never hold an address,
-   *  a code or a token. */
+   *  other kind has all three. Subjects carry no personal data, except the subject of a
+   *  `legal_body_change_notice`, which names the company; keys never hold an address, a code or a
+   *  token. */
   enqueue(e: {
     kind: OutboxKind;
     subjectRef: string | null;
