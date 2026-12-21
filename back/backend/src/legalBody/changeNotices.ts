@@ -2,6 +2,7 @@ import { isAddressEqual } from "viem";
 import type { ChangeNoticeChainPort, FactoryChange } from "../adapters/arc/legalBodyChain";
 import type { GrantNoticeDeps } from "../email/grantNotice";
 import { queueLegalBodyChangeNotice } from "../email/legalBodyChangeNotice";
+import { isRangeTooLargeError } from "../monitor/scan";
 import { opsLog } from "../observability/opsLog";
 import type { DocumentStore } from "../persistence/documentStore";
 import type { LegalBodyNoticeCursorStore } from "../persistence/legalBodyNoticeCursorRepository";
@@ -20,9 +21,19 @@ import { readVerifiedAgreement } from "./agreement";
  * One run:
  *  1. It reads the head. With no cursor yet, it records the cursor at the head plus one and stops.
  *     A first start tells of nothing that happened before it: a change recorded before the
- *     reader's first run on a deployment is never told.
- *  2. From the cursor towards the head, it reads up to `NOTICE_WINDOWS_PER_TICK` windows of at
- *     most `NOTICE_WINDOW_BLOCKS` blocks, one after the other.
+ *     reader's first run on a deployment is never told. The start is the head as read, not the
+ *     head less the margin of step 2: the blocks after it are read once the margin is past them,
+ *     like every other block, so nothing after the start is passed and nothing before it is told.
+ *  2. From the cursor towards the head LESS `NOTICE_HEAD_MARGIN_BLOCKS`, it reads up to
+ *     `NOTICE_WINDOWS_PER_TICK` windows of at most `NOTICE_WINDOW_BLOCKS` blocks, one after the
+ *     other. The head and the logs are two calls, which a load-balanced node can answer from two
+ *     machines, the second a block or two behind; such a node can answer a window above its own
+ *     head with a short list and no error. Read the margin behind the head, a window is never
+ *     above the head of a node that is a little behind. A head less the margin below the cursor
+ *     reads nothing and moves nothing. A window the node refuses as too wide
+ *     (`isRangeTooLargeError`) is halved for the rest of the run, as the search for a creation's
+ *     log halves its own, down to `NOTICE_WINDOW_FLOOR_BLOCKS`; refused at the floor too, it is a
+ *     read that fails.
  *  3. In a window, each change in the chain's order: the body's row (`findByBodyAddress`). No row,
  *     or a row of another factory: a body created elsewhere, not ours to tell of, skipped with no
  *     line. For a body of ours, the order's agreement is read and checked
@@ -37,29 +48,42 @@ import { readVerifiedAgreement } from "./agreement";
  *
  * IT ONLY EVER ESCALATES, and its cursor never passes a block it did not read, nor a notice the
  * database failed to keep:
- *  - a read that fails (the head, the window's changes, a log that does not decode) stops the
- *    run, leaves the cursor where it was, and writes one line, `legal_body_change_read_failed`,
- *    with the error's name, never its message, which can quote a log's data. The next tick reads
- *    the same window again;
+ *  - a read that fails (the head, the window's changes, a log that does not decode, a window
+ *    refused at the floor) stops the run, leaves the cursor where it was, and writes one warn
+ *    line, `legal_body_change_read_failed`, with the error's name, never its message, which can
+ *    quote a log's data. The next tick reads the same window again; a read that keeps failing
+ *    pages through the stall alarm below;
  *  - an agreement that cannot be read or does not re-hash is a read that fails too: the run stops
- *    before any notice or note of its window, of any body, and the line names the stop
+ *    before any notice or note of its window, of any body, and the line, CRITICAL, names the stop
  *    (`AgreementUnverifiable`), after the agreement's own error line. Until that agreement is put
  *    right, no change the factory records after the cursor is told;
  *  - a notice the queue could not write for a fault of the database (`failed: "store"`: its
  *    repeat check, the read of the recorded address, its write) stops the run as a failed read
- *    does: no note of the window, the cursor where it was, the queue's line and one
+ *    does: no note of the window, the cursor where it was, the queue's line and one CRITICAL
  *    `legal_body_change_read_failed` line naming the stop (`NoticeNotStored`). The fault may pass,
  *    and the next tick reads the window again; the outbox's keys make that safe: a notice already
  *    written is not written twice. Moving on would lose that notice for good;
- *  - a notice that is skipped (no email system, no address recorded) or whose words cannot be
- *    written (`failed: "words"`: no company name, no agent, a recovery wallet from none to none, a
- *    shape the words refuse) writes the queue's own line; the change is still noted, and the window
- *    moves on. Those answers are the same each time the change is asked about: holding the window
- *    for them would hold every change after it, for good;
+ *  - a notice that is skipped (no email system, no address recorded, a recovery wallet set from
+ *    none to none) or whose words cannot be written (`failed: "words"`: no company name, no agent,
+ *    a shape the words refuse) writes the queue's own line, CRITICAL for the words, and for a skip
+ *    for no email system or no address on a production deployment (`environment`); the change is
+ *    still noted, and the window moves on. Those answers are the same each time the change is
+ *    asked about: holding the window for them would hold every change after it, for good;
  *  - a fault of the database (the cursor, a note) is thrown to the caller, whose line names it,
  *    and the window's transaction keeps nothing of it;
  *  - a cursor that another run moved meanwhile is left where that run put it: this run writes
  *    nothing of the window, says so in one line, `legal_body_change_cursor_moved`, and stops.
+ *
+ * THE STALL ALARM. After every run that read a head and a cursor, whatever ended it (a window
+ * the node refuses, a failed read, either stop above, a fault of the database thrown out of the
+ * window's transaction), a cursor more than `NOTICE_BEHIND_ALARM_BLOCKS` behind that head writes
+ * one CRITICAL line, `legal_body_change_reader_behind`, with the lag in blocks (the blocks from
+ * the cursor to the head, both included). It is written once a run, and the forwarder of
+ * CRITICAL lines limits the pages (`criticalAlerts.ts`): the key is the line's name alone, so a
+ * stall pages once, then at most once an hour while it lasts, saying how many runs it held back.
+ * A run that found the cursor moved by another run writes none: that run knows the lag. No stored
+ * column: the lag is the head less the cursor.
+ *
  * No line holds an email address, a token, a signature or words of a change.
  *
  * It takes no order lock: it writes no order state, only a note and the outbox.
@@ -79,6 +103,16 @@ import { readVerifiedAgreement } from "./agreement";
 export const NOTICE_WINDOW_BLOCKS = 5_000n;
 /** The most windows one run reads. */
 export const NOTICE_WINDOWS_PER_TICK = 3;
+/** How far behind the head a run stops reading: 20 blocks, about 10 seconds on Arc, which makes
+ *  about 2 blocks a second. Nothing against a wait of 14 or 30 days that a notice tells of. */
+export const NOTICE_HEAD_MARGIN_BLOCKS = 20n;
+/** The narrowest window a node's "range too large" answer halves a window to: the floor of the
+ *  search for a creation's log (`findCreation`). */
+export const NOTICE_WINDOW_FLOOR_BLOCKS = 500n;
+/** How far behind the head the cursor may be after a run before the stall alarm is written:
+ *  about 15 minutes of blocks, at Arc's 2 blocks a second (15 x 60 x 2). A reader at work is
+ *  about the margin and one tick's blocks behind (30 seconds, about 60 blocks). */
+export const NOTICE_BEHIND_ALARM_BLOCKS = 1_800n;
 
 export interface ChangeNoticeDeps {
   /** The legal bodies: whose body a change is on, and the notes of its order. */
@@ -93,6 +127,9 @@ export interface ChangeNoticeDeps {
   notice: GrantNoticeDeps | undefined;
   /** One IMMEDIATE transaction on the database the repository and the cursor write to. */
   transaction: <T>(fn: () => T) => T;
+  /** The deployment's environment (`legalBodyEnvironment`): on production a notice skipped for
+   *  no email system or no address is a CRITICAL line. */
+  environment: "sandbox" | "production";
 }
 
 /** The note a change on chain leaves on its order. */
@@ -138,57 +175,86 @@ export async function readChangeNotices(
     return done;
   }
 
-  let next: bigint = recorded;
-  while (done.windows < NOTICE_WINDOWS_PER_TICK && next <= head) {
+  // The cursor as this run left it, for the stall alarm; undefined once another run moved it.
+  const run: { next: bigint | undefined } = { next: recorded };
+  try {
+    await readWindows(deps, head, run, done);
+  } finally {
+    // After the run, whatever ended it, a fault thrown out of a window's transaction included.
+    if (run.next !== undefined) stallAlarm(head, run.next);
+  }
+  return done;
+}
+
+/** Steps 2 to 4 of a run, from `run.next`, which each window's move advances. */
+async function readWindows(
+  deps: ChangeNoticeDeps,
+  head: bigint,
+  run: { next: bigint | undefined },
+  done: { windows: number; queued: number },
+): Promise<void> {
+  const { chain, cursor } = deps;
+  const readTo = head - NOTICE_HEAD_MARGIN_BLOCKS;
+  let width = NOTICE_WINDOW_BLOCKS;
+  let next = run.next as bigint;
+  while (done.windows < NOTICE_WINDOWS_PER_TICK && next <= readTo) {
     const fromBlock: bigint = next;
-    const last = fromBlock + NOTICE_WINDOW_BLOCKS - 1n;
-    const toBlock = last < head ? last : head;
+    const last = fromBlock + width - 1n;
+    const toBlock = last < readTo ? last : readTo;
     const window = { fromBlock: Number(fromBlock), toBlock: Number(toBlock) };
 
     let changes: FactoryChange[];
     try {
       changes = await chain.factoryChanges({ fromBlock, toBlock });
     } catch (err) {
+      // Halved from the window asked, which the head less the margin may have cut.
+      const asked = toBlock - fromBlock + 1n;
+      if (isRangeTooLargeError(err) && asked > NOTICE_WINDOW_FLOOR_BLOCKS) {
+        const halved = asked / 2n;
+        width = halved < NOTICE_WINDOW_FLOOR_BLOCKS ? NOTICE_WINDOW_FLOOR_BLOCKS : halved;
+        continue;
+      }
       opsLog("legal_body_change_read_failed", {
         level: "warn",
         stage: "changes",
         errorName: nameOf(err),
         ...window,
       });
-      return done;
+      return;
     }
 
     const ours = oursOf(deps, changes);
     if ("unverifiable" in ours) {
       opsLog("legal_body_change_read_failed", {
         level: "error",
+        severity: "CRITICAL",
         stage: "agreement",
         errorName: AGREEMENT_UNVERIFIABLE,
         legalBodyId: ours.unverifiable,
         ...window,
       });
-      return done;
+      return;
     }
 
     for (const { row, found, termsDoc } of ours.told) {
       const { change, txHash, logIndex, blockTime } = found;
-      const notice = queueLegalBodyChangeNotice(deps.notice, row, {
-        change,
-        txHash,
-        logIndex,
-        blockTime,
-        termsDoc,
-      });
+      const notice = queueLegalBodyChangeNotice(
+        deps.notice,
+        row,
+        { change, txHash, logIndex, blockTime, termsDoc },
+        deps.environment,
+      );
       if (notice.failed === "store") {
         // The queue's line is written; the window is read again, from the same block, next tick.
         opsLog("legal_body_change_read_failed", {
-          level: "warn",
+          level: "error",
+          severity: "CRITICAL",
           stage: "notice",
           errorName: NOTICE_NOT_STORED,
           legalBodyId: row.legalBodyId,
           ...window,
         });
-        return done;
+        return;
       }
       if (notice.queued) done.queued++;
     }
@@ -204,13 +270,28 @@ export async function readChangeNotices(
       return true;
     });
     if (!moved) {
+      run.next = undefined;
       opsLog("legal_body_change_cursor_moved", { level: "info", ...window });
-      return done;
+      return;
     }
     done.windows++;
     next = toBlock + 1n;
+    run.next = next;
   }
-  return done;
+}
+
+/** The stall alarm (see the header): one CRITICAL line when the cursor `next` is more than
+ *  `NOTICE_BEHIND_ALARM_BLOCKS` behind `head`. Block numbers and the lag only. */
+function stallAlarm(head: bigint, next: bigint): void {
+  const lag = head + 1n - next;
+  if (lag <= NOTICE_BEHIND_ALARM_BLOCKS) return;
+  opsLog("legal_body_change_reader_behind", {
+    level: "error",
+    severity: "CRITICAL",
+    lagBlocks: Number(lag),
+    nextBlock: Number(next),
+    headBlock: Number(head),
+  });
 }
 
 /**

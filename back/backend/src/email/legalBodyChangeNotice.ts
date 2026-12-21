@@ -1,4 +1,4 @@
-import type { Hex } from "viem";
+import { type Hex, zeroAddress } from "viem";
 import { agreementCompanyName } from "../legalBody/agreement";
 import { opsLog } from "../observability/opsLog";
 import type { LegalBodyRecord } from "../persistence/legalBodyRepository";
@@ -43,22 +43,29 @@ export type { LegalBodyChange } from "./templates/legalBodyChangeNotice";
  *
  * NEVER THROWS. Each outcome is at most one line, naming the legal body by its public id and the
  * change by its kind, never an email address, a wallet address, a hash or a token:
- * `legal_body_change_notice_queued` (info), `legal_body_change_notice_skipped` with its reason
- * (info: no email system on this deployment, or no address recorded),
- * `legal_body_change_notice_enqueue_failed` (error) with the failure's class, never the error's
- * text. A repeat writes none.
+ *  - `legal_body_change_notice_queued` (info);
+ *  - `legal_body_change_notice_skipped` with its reason (`LegalBodyChangeNoticeSkipReason`): no
+ *    email system on this deployment, or no address recorded, an info line, and on a production
+ *    deployment a CRITICAL one, since there the guardian is then never told; a recovery wallet set
+ *    from none to none, a warn line on every deployment, with its own code
+ *    (`recovery_wallet_none_to_none`), and no email: nothing changed and no sentence is true of
+ *    it, so it is asked about first;
+ *  - `legal_body_change_notice_enqueue_failed` (error) with the failure's class, never the error's
+ *    text, CRITICAL for the words.
+ * A repeat writes none.
  *
  * A FAILURE SAYS ITS CLASS (`failed`), because the reader of the factory's changes answers the two
  * differently:
  *  - `"words"`: what cannot be told truthfully. The key or the words refuse their input: an
- *    agreement that prints no company name, an order with no agent, a recovery wallet set from
- *    none to none, a hash, an address or a log's index of the wrong shape. Asked again, the same
- *    change fails the same way, so the reader notes it and moves on: holding it would hold every
- *    change after it, for good.
+ *    agreement that prints no company name, an order with no agent, a hash, an address or a log's
+ *    index of the wrong shape. Asked again, the same change fails the same way, so the reader
+ *    notes it and moves on: holding it would hold every change after it, for good. The notice is
+ *    then lost for good, so its line is CRITICAL.
  *  - `"store"`: a fault of a read or a write of the database: the repeat check (`findByKey`), the
  *    read of the recorded address (`recipientsAt`), the write transaction. It may pass (a busy
  *    database, a full disk put right), so the reader stops and reads the window again later,
- *    which the key makes safe; moving on would lose the notice for good.
+ *    which the key makes safe; moving on would lose the notice for good. The reader's stop line
+ *    is the CRITICAL one; this line stays an error, so one fault pages once.
  */
 
 /** The change as the reader found it on chain, with the order's agreement. */
@@ -76,27 +83,58 @@ export interface LegalBodyChangeNoticeEvent {
 /** The class of a failure: what cannot be told truthfully, or a fault of the database. */
 export type LegalBodyChangeNoticeFailure = "words" | "store";
 
+/**
+ * Why a notice of a change is not sent although nothing failed: the reasons of the grant notices
+ * (no email system, no address recorded), and a recovery wallet set from none to none, a call the
+ * factory takes that changes nothing and of which no sentence is true. Its own type, so the grant
+ * notices' list stays as it is.
+ */
+export type LegalBodyChangeNoticeSkipReason =
+  | GrantNoticeSkipReason
+  | "recovery_wallet_none_to_none";
+
 export interface LegalBodyChangeNoticeResult {
   /** True when the notice of this change is in the outbox: written now, or by an earlier call. */
   queued: boolean;
-  skipped?: GrantNoticeSkipReason;
+  skipped?: LegalBodyChangeNoticeSkipReason;
   /** Set when the notice was neither queued nor skipped. */
   failed?: LegalBodyChangeNoticeFailure;
 }
 
+/** A recovery wallet set from none to none: no wallet before, and none after. Compared as text,
+ *  which never throws: a value that is no address is not the zero address, and the words refuse
+ *  it as they refuse any shape they cannot tell. */
+function isNoneToNone(change: LegalBodyChange): boolean {
+  return (
+    change.kind === "recovery_wallet_set" &&
+    String(change.previousWallet).toLowerCase() === zeroAddress &&
+    String(change.wallet).toLowerCase() === zeroAddress
+  );
+}
+
 /** Queues the notice of the change `e` on the legal body `row`. Undefined deps: the deployment has
- *  no email system. */
+ *  no email system. `environment` is the deployment's: on production a skip for no email system
+ *  or no address is a CRITICAL line. */
 export function queueLegalBodyChangeNotice(
   deps: GrantNoticeDeps | undefined,
   row: Pick<LegalBodyRecord, "publicId" | "tenantId" | "agentId">,
   e: LegalBodyChangeNoticeEvent,
+  environment: "sandbox" | "production",
 ): LegalBodyChangeNoticeResult {
   const { publicId } = row;
   const kind = e.change.kind;
-  const skipped = (reason: GrantNoticeSkipReason): LegalBodyChangeNoticeResult => {
-    opsLog("legal_body_change_notice_skipped", { level: "info", publicId, kind, reason });
+  const skipped = (reason: LegalBodyChangeNoticeSkipReason): LegalBodyChangeNoticeResult => {
+    // A change that changes nothing pages no one; a guardian left untold on production does.
+    const level =
+      reason === "recovery_wallet_none_to_none"
+        ? { level: "warn" }
+        : environment === "production"
+          ? { level: "error", severity: "CRITICAL" }
+          : { level: "info" };
+    opsLog("legal_body_change_notice_skipped", { ...level, publicId, kind, reason });
     return { queued: false, skipped: reason };
   };
+  if (isNoneToNone(e.change)) return skipped("recovery_wallet_none_to_none");
   if (deps === undefined) return skipped("no_email_system");
   // The class a throw from here on is answered with: each step says which it is before it runs.
   let failed: LegalBodyChangeNoticeFailure = "words";
@@ -149,8 +187,15 @@ export function queueLegalBodyChangeNotice(
       });
     return { queued: true };
   } catch {
-    // Never the error's text: it may quote an address.
-    opsLog("legal_body_change_notice_enqueue_failed", { level: "error", publicId, kind, failed });
+    // Never the error's text: it may quote an address. A notice dropped for its words is lost for
+    // good and pages; a fault of the store pages through the reader's stop line instead.
+    opsLog("legal_body_change_notice_enqueue_failed", {
+      level: "error",
+      ...(failed === "words" ? { severity: "CRITICAL" } : {}),
+      publicId,
+      kind,
+      failed,
+    });
     return { queued: false, failed };
   }
 }

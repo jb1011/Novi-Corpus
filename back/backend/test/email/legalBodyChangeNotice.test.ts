@@ -196,7 +196,7 @@ describe("queueLegalBodyChangeNotice", () => {
       const { publicId, agentId } = body.row;
       if (agentId === null) throw new Error("the fixture row has no agent");
 
-      expect(queueLegalBodyChangeNotice(deps(), body.row, event(body, change))).toEqual({
+      expect(queueLegalBodyChangeNotice(deps(), body.row, event(body, change), "sandbox")).toEqual({
         queued: true,
       });
 
@@ -251,7 +251,7 @@ describe("queueLegalBodyChangeNotice", () => {
       wallet: RECOVERY,
     };
 
-    expect(queueLegalBodyChangeNotice(deps(), body.row, event(body, again))).toEqual({
+    expect(queueLegalBodyChangeNotice(deps(), body.row, event(body, again), "sandbox")).toEqual({
       queued: true,
     });
 
@@ -287,6 +287,7 @@ describe("queueLegalBodyChangeNotice", () => {
       deps(),
       body.row,
       event(body, CHANGES[1]?.change as LegalBodyChange),
+      "sandbox",
     );
 
     const byKey = Object.fromEntries(outboxRows().map((r) => [r.idempotency_key, r]));
@@ -321,6 +322,7 @@ describe("queueLegalBodyChangeNotice", () => {
       deps(),
       body.row,
       event(body, CHANGES[0]?.change as LegalBodyChange),
+      "sandbox",
     );
     expect(outboxRows()).toEqual([
       expect.objectContaining({
@@ -334,12 +336,13 @@ describe("queueLegalBodyChangeNotice", () => {
     emails.record(guardian.address, FIRST, T);
     const body = createdBody();
     const changed = CHANGES.find((c) => c.name === "guardian_changed")?.change as LegalBodyChange;
-    queueLegalBodyChangeNotice(deps(), body.row, event(body, changed));
+    queueLegalBodyChangeNotice(deps(), body.row, event(body, changed), "sandbox");
     // And so does every later change, though the Guardian Wallet is now another.
     queueLegalBodyChangeNotice(
       deps(),
       body.row,
       event(body, { kind: "recovery_wallet_set", previousWallet: ZERO, wallet: RECOVERY }, 9),
+      "sandbox",
     );
     expect(outboxRows().map((r) => r.to_address)).toEqual([FIRST, FIRST]);
   });
@@ -348,13 +351,13 @@ describe("queueLegalBodyChangeNotice", () => {
     emails.record(guardian.address, FIRST, T);
     const body = createdBody();
     const change = CHANGES[0]?.change as LegalBodyChange;
-    expect(queueLegalBodyChangeNotice(deps(), body.row, event(body, change))).toEqual({
+    expect(queueLegalBodyChangeNotice(deps(), body.row, event(body, change), "sandbox")).toEqual({
       queued: true,
     });
     const first = outboxRows();
     printed = [];
 
-    expect(queueLegalBodyChangeNotice(deps(), body.row, event(body, change))).toEqual({
+    expect(queueLegalBodyChangeNotice(deps(), body.row, event(body, change), "sandbox")).toEqual({
       queued: true,
     });
     expect(outboxRows()).toEqual(first);
@@ -362,11 +365,13 @@ describe("queueLegalBodyChangeNotice", () => {
 
     // The same key under any letter case of the hash.
     const upper = { ...event(body, change), txHash: TX.toUpperCase().replace("0X", "0x") as Hex };
-    expect(queueLegalBodyChangeNotice(deps(), body.row, upper)).toEqual({ queued: true });
+    expect(queueLegalBodyChangeNotice(deps(), body.row, upper, "sandbox")).toEqual({
+      queued: true,
+    });
     expect(outboxRows()).toEqual(first);
     expect(printed).toEqual([]);
 
-    queueLegalBodyChangeNotice(deps(), body.row, event(body, change, 5));
+    queueLegalBodyChangeNotice(deps(), body.row, event(body, change, 5), "sandbox");
     expect(outboxRows()).toHaveLength(2);
   });
 
@@ -377,6 +382,7 @@ describe("queueLegalBodyChangeNotice", () => {
         deps(),
         body.row,
         event(body, CHANGES[0]?.change as LegalBodyChange),
+        "sandbox",
       ),
     ).toEqual({ queued: false, skipped: "no_address" });
     expect(ops()).toEqual([
@@ -400,6 +406,7 @@ describe("queueLegalBodyChangeNotice", () => {
         undefined,
         body.row,
         event(body, CHANGES[2]?.change as LegalBodyChange),
+        "sandbox",
       ),
     ).toEqual({ queued: false, skipped: "no_email_system" });
     expect(ops()).toEqual([
@@ -472,6 +479,7 @@ describe("queueLegalBodyChangeNotice", () => {
           brokenDeps,
           body.row,
           event(body, CHANGES[0]?.change as LegalBodyChange),
+          "sandbox",
         ),
       ).toEqual({ queued: false, failed: "store" });
       expect(ops()).toEqual([
@@ -509,6 +517,7 @@ describe("queueLegalBodyChangeNotice", () => {
         deps(failsSecond),
         body.row,
         event(body, CHANGES[0]?.change as LegalBodyChange),
+        "sandbox",
       ),
     ).toEqual({ queued: false, failed: "store" });
     expect(calls).toBe(2);
@@ -522,14 +531,13 @@ describe("queueLegalBodyChangeNotice", () => {
     ]);
   });
 
-  test("what cannot be told truthfully is a failure of the words, with its line, never a guess: no company name, no agent, a recovery wallet from none to none, a bad hash, a bad address, a bad log index", () => {
+  test("what cannot be told truthfully is a failure of the words, with one CRITICAL line, never a guess: no company name, no agent, a bad hash, a bad address, a bad log index", () => {
     emails.record(guardian.address, FIRST, T);
     const body = createdBody();
     const amendment = CHANGES[0]?.change as LegalBodyChange;
     const cases: [LegalBodyRecord, LegalBodyChangeNoticeEvent][] = [
       [body.row, { ...event(body, amendment), termsDoc: "no title" }],
       [{ ...body.row, agentId: null }, event(body, amendment)],
-      [body.row, event(body, { kind: "recovery_wallet_set", previousWallet: ZERO, wallet: ZERO })],
       [body.row, { ...event(body, amendment), txHash: "0x1234" as Hex }],
       [
         body.row,
@@ -542,20 +550,114 @@ describe("queueLegalBodyChangeNotice", () => {
       ],
       [body.row, { ...event(body, amendment), logIndex: -1 }],
     ];
-    for (const [row, e] of cases)
-      expect(queueLegalBodyChangeNotice(deps(), row, e)).toEqual({
-        queued: false,
-        failed: "words",
-      });
-    expect(ops()).toHaveLength(cases.length);
+    for (const environment of ["sandbox", "production"] as const)
+      for (const [row, e] of cases)
+        expect(queueLegalBodyChangeNotice(deps(), row, e, environment)).toEqual({
+          queued: false,
+          failed: "words",
+        });
+    expect(ops()).toHaveLength(2 * cases.length);
     for (const line of ops())
       expect(line).toMatchObject({
         opslog: "legal_body_change_notice_enqueue_failed",
         level: "error",
+        severity: "CRITICAL",
         publicId: body.row.publicId,
         failed: "words",
       });
     expect(outboxRows()).toEqual([]);
+  });
+
+  test("a recovery wallet set from none to none is skipped with its own code and one warn line, on every deployment: nothing written, no CRITICAL line", () => {
+    emails.record(guardian.address, FIRST, T);
+    const body = createdBody();
+    const noneToNone: LegalBodyChange = {
+      kind: "recovery_wallet_set",
+      previousWallet: ZERO,
+      wallet: ZERO,
+    };
+    for (const environment of ["sandbox", "production"] as const) {
+      expect(
+        queueLegalBodyChangeNotice(deps(), body.row, event(body, noneToNone), environment),
+      ).toEqual({ queued: false, skipped: "recovery_wallet_none_to_none" });
+      // With no email system too: the change itself has nothing to tell.
+      expect(
+        queueLegalBodyChangeNotice(undefined, body.row, event(body, noneToNone), environment),
+      ).toEqual({ queued: false, skipped: "recovery_wallet_none_to_none" });
+    }
+    expect(ops()).toEqual(
+      Array.from({ length: 4 }, () => ({
+        opslog: "legal_body_change_notice_skipped",
+        at: expect.any(String),
+        level: "warn",
+        publicId: body.row.publicId,
+        kind: "recovery_wallet_set",
+        reason: "recovery_wallet_none_to_none",
+      })),
+    );
+    expect(outboxRows()).toEqual([]);
+  });
+
+  test("on a production deployment, no recorded address and no email system are each a CRITICAL skip, with its reason; nothing written", () => {
+    const silentBody = createdBody(silent.address);
+    emails.record(guardian.address, FIRST, T);
+    const body = createdBody();
+    const amendment = CHANGES[0]?.change as LegalBodyChange;
+    expect(
+      queueLegalBodyChangeNotice(
+        deps(),
+        silentBody.row,
+        event(silentBody, amendment),
+        "production",
+      ),
+    ).toEqual({ queued: false, skipped: "no_address" });
+    expect(
+      queueLegalBodyChangeNotice(undefined, body.row, event(body, amendment), "production"),
+    ).toEqual({ queued: false, skipped: "no_email_system" });
+    expect(ops()).toEqual([
+      {
+        opslog: "legal_body_change_notice_skipped",
+        at: expect.any(String),
+        level: "error",
+        severity: "CRITICAL",
+        publicId: silentBody.row.publicId,
+        kind: "amendment_scheduled",
+        reason: "no_address",
+      },
+      {
+        opslog: "legal_body_change_notice_skipped",
+        at: expect.any(String),
+        level: "error",
+        severity: "CRITICAL",
+        publicId: body.row.publicId,
+        kind: "amendment_scheduled",
+        reason: "no_email_system",
+      },
+    ]);
+    expect(outboxRows()).toEqual([]);
+  });
+
+  test("a failure of the store is no CRITICAL line of the queue's own, on production too: the reader's stop pages for it", () => {
+    emails.record(guardian.address, FIRST, T);
+    const body = createdBody();
+    vi.spyOn(emails, "recipientsAt").mockImplementation(() => {
+      throw new Error("database is locked");
+    });
+    expect(
+      queueLegalBodyChangeNotice(
+        deps(),
+        body.row,
+        event(body, CHANGES[0]?.change as LegalBodyChange),
+        "production",
+      ),
+    ).toEqual({ queued: false, failed: "store" });
+    expect(ops()).toEqual([
+      expect.objectContaining({
+        opslog: "legal_body_change_notice_enqueue_failed",
+        failed: "store",
+      }),
+    ]);
+    expect(ops()[0]?.severity).toBeUndefined();
   });
 
   test("the lines hold no email address, no wallet address, no hash and no words of the email", () => {
@@ -565,14 +667,19 @@ describe("queueLegalBodyChangeNotice", () => {
     const body = createdBody();
     const amendment = CHANGES[0]?.change as LegalBodyChange;
     CHANGES.forEach(({ change }, i) => {
-      queueLegalBodyChangeNotice(deps(), body.row, event(body, change, i));
+      queueLegalBodyChangeNotice(deps(), body.row, event(body, change, i), "sandbox");
     });
-    queueLegalBodyChangeNotice(undefined, body.row, event(body, amendment));
-    queueLegalBodyChangeNotice(deps(), silentBody.row, event(silentBody, amendment));
-    queueLegalBodyChangeNotice(deps(), body.row, {
-      ...event(body, amendment, 99),
-      termsDoc: "no title",
-    });
+    queueLegalBodyChangeNotice(undefined, body.row, event(body, amendment), "sandbox");
+    queueLegalBodyChangeNotice(deps(), silentBody.row, event(silentBody, amendment), "sandbox");
+    queueLegalBodyChangeNotice(
+      deps(),
+      body.row,
+      {
+        ...event(body, amendment, 99),
+        termsDoc: "no title",
+      },
+      "sandbox",
+    );
     expect(ops().map((l) => l.opslog)).toEqual([
       ...CHANGES.map(() => "legal_body_change_notice_queued"),
       "legal_body_change_notice_skipped",

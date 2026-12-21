@@ -1289,9 +1289,10 @@ async function main() {
    * Every tick, after the binding checks, it reads the factory's changes and tells each body's
    * Guardian of them, on every deployment with a legal-body factory, with no setting: through the
    * order doors' repository, the one chain and the same document store, the notice's queue the
-   * change doors use (none without an email system: the notice is skipped with its line, and the
-   * change is still noted), and its cursor over the same db handle, so the window's notes and the
-   * cursor's move are one transaction of that handle.
+   * change doors use (none without an email system: the notice is skipped with its line, a
+   * CRITICAL one on a production deployment, and the change is still noted), and its cursor over
+   * the same db handle, so the window's notes and the cursor's move are one transaction of that
+   * handle.
    */
   const legalBodySweepMs = cfg.legalBodySweepIntervalMs ?? DEFAULT_LEGAL_BODY_SWEEP_INTERVAL_MS;
   const legalBodySweeper = legalBodyOrders
@@ -1307,6 +1308,7 @@ async function main() {
               cursor: new SqliteLegalBodyNoticeCursorRepository(db),
               notice: legalBodyOrders.grantSafety?.notice,
               transaction: <T>(fn: () => T) => legalBodyOrders.repo.transaction(fn),
+              environment: legalBodyEnvironment(cfg),
             }
           : undefined,
         housekeeping: {

@@ -23,7 +23,10 @@ import type {
   LegalBodyCreated,
 } from "../../src/adapters/arc/legalBodyChain";
 import { DEFAULT_LEGAL_BODY_SWEEP_INTERVAL_MS, loadConfig } from "../../src/config/env";
-import type { ChangeNoticeDeps } from "../../src/legalBody/changeNotices";
+import {
+  type ChangeNoticeDeps,
+  NOTICE_HEAD_MARGIN_BLOCKS,
+} from "../../src/legalBody/changeNotices";
 import { type LegalBodyOrderDeps, createOrder, orderLockKey } from "../../src/legalBody/orders";
 import {
   HOUSEKEEPING_BATCH,
@@ -680,6 +683,7 @@ describe("the factory's changes", () => {
       cursor,
       notice: undefined,
       transaction: (fn) => s.repo.transaction(fn),
+      environment: "sandbox",
     };
   }
 
@@ -703,7 +707,8 @@ describe("the factory's changes", () => {
     expect(bindingRead).toBeLessThan(noticeHeadRead as number);
     expect(noticeHeadRead).toBeLessThan(housekeepingRun as number);
 
-    noticeHead = 9_040n;
+    // The reader stays the margin behind the head.
+    noticeHead = 9_040n + NOTICE_HEAD_MARGIN_BLOCKS;
     await sw.tick();
     expect(noticeChain.factoryChanges.mock.calls).toEqual([
       [{ fromBlock: 9_001n, toBlock: 9_040n }],

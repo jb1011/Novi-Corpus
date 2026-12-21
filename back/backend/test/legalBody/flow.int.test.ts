@@ -84,7 +84,11 @@ import {
 } from "../../src/config/env";
 import { SqliteEmailOutbox } from "../../src/email/outbox";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
-import { type ChangeNoticeDeps, readChangeNotices } from "../../src/legalBody/changeNotices";
+import {
+  type ChangeNoticeDeps,
+  NOTICE_HEAD_MARGIN_BLOCKS,
+  readChangeNotices,
+} from "../../src/legalBody/changeNotices";
 import { checkLink, createRevertCode } from "../../src/legalBody/checkLink";
 import { adoptionOfRow, linkOfRow } from "../../src/legalBody/create";
 import {
@@ -2314,6 +2318,7 @@ describe("the factory's changes on a linked body, told to its Guardian", () => {
         transaction,
       },
       transaction,
+      environment: "sandbox",
     };
 
     // The first run starts the cursor after the head: what came before it is not told.
@@ -2390,6 +2395,8 @@ describe("the factory's changes on a linked body, told to its Guardian", () => {
       }),
     );
     const head = await pub.getBlock({ blockTag: "latest" });
+    // The reader stays the margin behind the head: the chain moves on past it.
+    await node.mine({ blocks: Number(NOTICE_HEAD_MARGIN_BLOCKS) });
 
     expect(await readChangeNotices(reader)).toEqual({ windows: 1, queued: 2 });
 

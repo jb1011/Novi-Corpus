@@ -25,11 +25,15 @@ import {
 } from "../../src/legalBody/agreement";
 import {
   type ChangeNoticeDeps,
+  NOTICE_BEHIND_ALARM_BLOCKS,
+  NOTICE_HEAD_MARGIN_BLOCKS,
   NOTICE_WINDOWS_PER_TICK,
   NOTICE_WINDOW_BLOCKS,
+  NOTICE_WINDOW_FLOOR_BLOCKS,
   readChangeNotices,
 } from "../../src/legalBody/changeNotices";
 import { orderLockKey } from "../../src/legalBody/orders";
+import { alertOf } from "../../src/observability/criticalAlerts";
 import { withKeyedLock } from "../../src/payments/keyedMutex";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteGrantNoticeLinkRepository } from "../../src/persistence/grantNoticeLinkRepository";
@@ -75,6 +79,8 @@ const BLOCK_TIME = T + 100;
 /** The cursor's block in most cases, and the head the fake chain answers. */
 const NEXT = 1_000n;
 const HEAD = 1_200n;
+/** The last block a run reads at HEAD: the head less the margin. */
+const READ_TO = HEAD - NOTICE_HEAD_MARGIN_BLOCKS;
 const NEW_HASH = keccak256(toHex("the amended text"));
 
 /** One change of each of the six kinds, on a body whose Guardian is `guardian`. */
@@ -152,6 +158,7 @@ function deps(over: Partial<ChangeNoticeDeps> = {}): ChangeNoticeDeps {
     cursor,
     notice: noticeDeps(),
     transaction: (fn) => s.repo.transaction(fn),
+    environment: "sandbox",
     ...over,
   };
 }
@@ -284,7 +291,7 @@ describe("a window", () => {
 
     expect(await readChangeNotices(deps())).toEqual({ windows: 1, queued: 6 });
 
-    expect(chain.port.factoryChanges.mock.calls).toEqual([[{ fromBlock: NEXT, toBlock: HEAD }]]);
+    expect(chain.port.factoryChanges.mock.calls).toEqual([[{ fromBlock: NEXT, toBlock: READ_TO }]]);
     const legalName = legalNameOf(row);
     const rows = Object.fromEntries(outboxRows().map((r) => [r.idempotency_key, r]));
     expect(Object.keys(rows).sort()).toEqual(made.map((c) => keyOf(row, c)).sort());
@@ -314,7 +321,7 @@ describe("a window", () => {
         { act: "chain_change", kind: c.change.kind, txHash: c.txHash },
       ]),
     );
-    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(HEAD + 1n);
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(READ_TO + 1n);
     expect(opsNamed("legal_body_change_notice_queued").map((l) => l.kind)).toEqual(
       SIX.map((c) => c.kind),
     );
@@ -358,7 +365,7 @@ describe("a window", () => {
     expect(outboxRows().map((r) => r.idempotency_key)).toEqual([keyOf(row, ours)]);
     expect(changeNotes(elsewhere)).toEqual([]);
     expect(changeNotes(row)).toHaveLength(1);
-    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(HEAD + 1n);
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(READ_TO + 1n);
     expect(ops().map((l) => l.opslog)).toEqual(["legal_body_change_notice_queued"]);
   });
 
@@ -383,7 +390,7 @@ describe("a window", () => {
     expect(changeNotes(row).map((e) => e.detail)).toEqual([
       { act: "chain_change", kind: "guardian_recovery_scheduled", txHash: made.txHash },
     ]);
-    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(HEAD + 1n);
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(READ_TO + 1n);
   });
 
   test("a Guardian with no recorded address: the notice is skipped with its line, the note is written, and the cursor moves", async () => {
@@ -398,7 +405,7 @@ describe("a window", () => {
       expect.objectContaining({ kind: "amendment_scheduled", reason: "no_address" }),
     ]);
     expect(changeNotes(row)).toHaveLength(1);
-    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(HEAD + 1n);
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(READ_TO + 1n);
   });
 
   test("it takes no order lock: a change on a body whose order a door holds is told at once", async () => {
@@ -423,7 +430,7 @@ describe("a window", () => {
   test("the windows: each at most NOTICE_WINDOW_BLOCKS blocks, at most NOTICE_WINDOWS_PER_TICK a run, from the cursor towards the head; the next run goes on where it stopped, up to the head", async () => {
     const row = ourBody();
     cursor.start(CHAIN_ID, FACTORY, NEXT);
-    chain.state.head = NEXT + 4n * NOTICE_WINDOW_BLOCKS + 10n;
+    chain.state.head = NEXT + 4n * NOTICE_WINDOW_BLOCKS + 10n + NOTICE_HEAD_MARGIN_BLOCKS;
     const late = onChain(
       row.bodyAddress as Address,
       SIX[3] as LegalBodyChange,
@@ -466,6 +473,72 @@ describe("a window", () => {
     expect(await readChangeNotices(deps())).toEqual({ windows: 0, queued: 0 });
     expect(chain.port.factoryChanges).not.toHaveBeenCalled();
     expect(cursor.get(CHAIN_ID, FACTORY)).toBe(HEAD + 1n);
+  });
+});
+
+// ── The margin behind the head ──────────────────────────────────────────────────────────────
+
+describe("the margin behind the head", () => {
+  test("every window ends NOTICE_HEAD_MARGIN_BLOCKS below the head: a change inside the margin is read by a later run, once the head has moved past it", async () => {
+    const row = ourBody();
+    cursor.start(CHAIN_ID, FACTORY, NEXT);
+    const inside = onChain(row.bodyAddress as Address, SIX[1] as LegalBodyChange, READ_TO + 1n);
+
+    expect(await readChangeNotices(deps())).toEqual({ windows: 1, queued: 0 });
+    expect(chain.port.factoryChanges.mock.calls).toEqual([[{ fromBlock: NEXT, toBlock: READ_TO }]]);
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(READ_TO + 1n);
+    expect(outboxRows()).toEqual([]);
+
+    chain.state.head = HEAD + 1n;
+    expect(await readChangeNotices(deps())).toEqual({ windows: 1, queued: 1 });
+    expect(chain.port.factoryChanges.mock.calls[1]).toEqual([
+      { fromBlock: READ_TO + 1n, toBlock: READ_TO + 1n },
+    ]);
+    expect(outboxRows().map((r) => r.idempotency_key)).toEqual([keyOf(row, inside)]);
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(READ_TO + 2n);
+  });
+
+  test("the margin bounds every window of a run, the last one included", async () => {
+    cursor.start(CHAIN_ID, FACTORY, NEXT);
+    chain.state.head = NEXT + 2n * NOTICE_WINDOW_BLOCKS + 7n + NOTICE_HEAD_MARGIN_BLOCKS;
+
+    expect(await readChangeNotices(deps())).toEqual({ windows: 3, queued: 0 });
+    const readTo = chain.state.head - NOTICE_HEAD_MARGIN_BLOCKS;
+    for (const [window] of chain.port.factoryChanges.mock.calls)
+      expect(window.toBlock).toBeLessThanOrEqual(readTo);
+    expect(chain.port.factoryChanges.mock.calls.at(-1)).toEqual([
+      { fromBlock: NEXT + 2n * NOTICE_WINDOW_BLOCKS, toBlock: readTo },
+    ]);
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(readTo + 1n);
+  });
+
+  test("a head inside the margin reads nothing and moves nothing; one block past it reads one block", async () => {
+    cursor.start(CHAIN_ID, FACTORY, NEXT);
+    chain.state.head = NEXT + NOTICE_HEAD_MARGIN_BLOCKS - 1n;
+    expect(await readChangeNotices(deps())).toEqual({ windows: 0, queued: 0 });
+    expect(chain.port.factoryChanges).not.toHaveBeenCalled();
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(NEXT);
+    expect(ops()).toEqual([]);
+
+    chain.state.head = NEXT + NOTICE_HEAD_MARGIN_BLOCKS;
+    expect(await readChangeNotices(deps())).toEqual({ windows: 1, queued: 0 });
+    expect(chain.port.factoryChanges.mock.calls).toEqual([[{ fromBlock: NEXT, toBlock: NEXT }]]);
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(NEXT + 1n);
+  });
+
+  test("after a first start, the next run reads nothing until the head is the margin past the start", async () => {
+    expect(await readChangeNotices(deps())).toEqual({ windows: 0, queued: 0 });
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(HEAD + 1n);
+
+    chain.state.head = HEAD + NOTICE_HEAD_MARGIN_BLOCKS;
+    expect(await readChangeNotices(deps())).toEqual({ windows: 0, queued: 0 });
+    expect(chain.port.factoryChanges).not.toHaveBeenCalled();
+
+    chain.state.head = HEAD + NOTICE_HEAD_MARGIN_BLOCKS + 1n;
+    expect(await readChangeNotices(deps())).toEqual({ windows: 1, queued: 0 });
+    expect(chain.port.factoryChanges.mock.calls).toEqual([
+      [{ fromBlock: HEAD + 1n, toBlock: HEAD + 1n }],
+    ]);
   });
 });
 
@@ -512,7 +585,7 @@ describe("a read that fails", () => {
         stage: "changes",
         errorName: "NodeFault",
         fromBlock: Number(NEXT),
-        toBlock: Number(HEAD),
+        toBlock: Number(READ_TO),
       },
     ]);
     expect(printed.join("\n")).not.toContain(FIRST);
@@ -520,17 +593,17 @@ describe("a read that fails", () => {
 
     expect(await readChangeNotices(deps())).toEqual({ windows: 1, queued: 1 });
     expect(chain.port.factoryChanges.mock.calls).toEqual([
-      [{ fromBlock: NEXT, toBlock: HEAD }],
-      [{ fromBlock: NEXT, toBlock: HEAD }],
+      [{ fromBlock: NEXT, toBlock: READ_TO }],
+      [{ fromBlock: NEXT, toBlock: READ_TO }],
     ]);
     expect(outboxRows().map((r) => r.idempotency_key)).toEqual([keyOf(row, made)]);
-    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(HEAD + 1n);
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(READ_TO + 1n);
   });
 
   test("a failure in the second window keeps the first window's move, and the cursor stops where the unread blocks start", async () => {
     const row = ourBody();
     cursor.start(CHAIN_ID, FACTORY, NEXT);
-    chain.state.head = NEXT + 2n * NOTICE_WINDOW_BLOCKS;
+    chain.state.head = NEXT + 2n * NOTICE_WINDOW_BLOCKS + NOTICE_HEAD_MARGIN_BLOCKS;
     onChain(row.bodyAddress as Address, SIX[3] as LegalBodyChange, NEXT + 1n);
     chain.port.factoryChanges.mockImplementationOnce(async ({ fromBlock, toBlock }) =>
       chain.state.changes.filter((c) => c.blockNumber >= fromBlock && c.blockNumber <= toBlock),
@@ -551,7 +624,7 @@ describe("a read that fails", () => {
     ]);
   });
 
-  test("an agreement that does not re-hash is a read that fails: the run stops before any notice or note of its window, of every body, the cursor stays, one line names the stop; the next run reads the same window again", async () => {
+  test("an agreement that does not re-hash is a read that fails: the run stops before any notice or note of its window, of every body, the cursor stays, one CRITICAL line names the stop; the next run reads the same window again", async () => {
     const fine = ourBody(secondGuardian.address, SECOND);
     const broken = ourBody(guardian.address, FIRST);
     cursor.start(CHAIN_ID, FACTORY, NEXT);
@@ -579,19 +652,27 @@ describe("a read that fails", () => {
         opslog: "legal_body_change_read_failed",
         at: expect.any(String),
         level: "error",
+        severity: "CRITICAL",
         stage: "agreement",
         errorName: "AgreementUnverifiable",
         legalBodyId: broken.legalBodyId,
         fromBlock: Number(NEXT),
-        toBlock: Number(HEAD),
+        toBlock: Number(READ_TO),
       },
     ]);
+
+    // The forwarder posts it; no field of it leaves.
+    expect(alertOf("legal_body_change_read_failed", ops()[1] as Record<string, unknown>)).toEqual({
+      rule: "legal_body_change_read_failed",
+      key: "legal_body_change_read_failed",
+      detail: {},
+    });
 
     printed = [];
     expect(await readChangeNotices(deps())).toEqual({ windows: 0, queued: 0 });
     expect(chain.port.factoryChanges.mock.calls).toEqual([
-      [{ fromBlock: NEXT, toBlock: HEAD }],
-      [{ fromBlock: NEXT, toBlock: HEAD }],
+      [{ fromBlock: NEXT, toBlock: READ_TO }],
+      [{ fromBlock: NEXT, toBlock: READ_TO }],
     ]);
     expect(cursor.get(CHAIN_ID, FACTORY)).toBe(NEXT);
     expect(opsNamed("legal_body_change_read_failed")).toHaveLength(1);
@@ -601,7 +682,7 @@ describe("a read that fails", () => {
 // ── A notice the queue could not write ──────────────────────────────────────────────────────
 
 describe("a notice the queue could not write", () => {
-  test("a fault of the store stops the run as a failed read does: no note of the window, the cursor stays, one line with a fixed name and no error text; the next run, with the store put right, queues the notice once, notes each change once and moves the cursor", async () => {
+  test("a fault of the store stops the run as a failed read does: no note of the window, the cursor stays, one CRITICAL line with a fixed name and no error text; the next run, with the store put right, queues the notice once, notes each change once and moves the cursor", async () => {
     const row = ourBody();
     cursor.start(CHAIN_ID, FACTORY, NEXT);
     const made = [
@@ -639,16 +720,26 @@ describe("a notice the queue could not write", () => {
       {
         opslog: "legal_body_change_read_failed",
         at: expect.any(String),
-        level: "warn",
+        level: "error",
+        severity: "CRITICAL",
         stage: "notice",
         errorName: "NoticeNotStored",
         legalBodyId: row.legalBodyId,
         fromBlock: Number(NEXT),
-        toBlock: Number(HEAD),
+        toBlock: Number(READ_TO),
       },
     ]);
     expect(printed.join("\n")).not.toContain("hidden-location");
     expect(printed.join("\n")).not.toContain(FIRST);
+    // The forwarder posts the stop; the queue's own line of the store is no page of its own.
+    expect(alertOf("legal_body_change_read_failed", ops()[2] as Record<string, unknown>)).toEqual({
+      rule: "legal_body_change_read_failed",
+      key: "legal_body_change_read_failed",
+      detail: {},
+    });
+    expect(
+      alertOf("legal_body_change_notice_enqueue_failed", ops()[1] as Record<string, unknown>),
+    ).toBeUndefined();
 
     recipientsAt.mockRestore();
     printed = [];
@@ -667,10 +758,49 @@ describe("a notice the queue could not write", () => {
     expect(changeNotes(row).map((e) => (e.detail as { txHash: Hex }).txHash)).toEqual(
       made.map((c) => c.txHash),
     );
-    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(HEAD + 1n);
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(READ_TO + 1n);
   });
 
-  test("a notice whose words cannot be written is a failure of the words: its line, the change still noted, and the window moves on, never held", async () => {
+  test("a notice whose words cannot be written is a failure of the words: one CRITICAL line, the change still noted, and the window moves on, never held", async () => {
+    const row = ourBody();
+    cursor.start(CHAIN_ID, FACTORY, NEXT);
+    // A log's index the notice's key refuses: what cannot be told truthfully.
+    const made = [
+      onChain(row.bodyAddress as Address, SIX[3] as LegalBodyChange, NEXT + 1n, -1),
+      onChain(row.bodyAddress as Address, SIX[1] as LegalBodyChange, NEXT + 2n),
+    ];
+
+    expect(await readChangeNotices(deps())).toEqual({ windows: 1, queued: 1 });
+
+    expect(outboxRows().map((r) => r.idempotency_key)).toEqual([
+      keyOf(row, made[1] as FactoryChange),
+    ]);
+    const failed = opsNamed("legal_body_change_notice_enqueue_failed");
+    expect(failed).toEqual([
+      {
+        opslog: "legal_body_change_notice_enqueue_failed",
+        at: expect.any(String),
+        level: "error",
+        severity: "CRITICAL",
+        publicId: row.publicId,
+        kind: "recovery_wallet_set",
+        failed: "words",
+      },
+    ]);
+    // The forwarder posts it, with the change's kind only.
+    expect(
+      alertOf("legal_body_change_notice_enqueue_failed", failed[0] as Record<string, unknown>)
+        ?.detail,
+    ).toEqual({ kind: "recovery_wallet_set" });
+    expect(opsNamed("legal_body_change_read_failed")).toEqual([]);
+    expect(changeNotes(row).map((e) => e.detail)).toEqual([
+      { act: "chain_change", kind: "recovery_wallet_set", txHash: made[0]?.txHash },
+      { act: "chain_change", kind: "guardian_change_scheduled", txHash: made[1]?.txHash },
+    ]);
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(READ_TO + 1n);
+  });
+
+  test("a recovery wallet set from none to none is skipped with its own code and one warn line: no email, no CRITICAL line, the change still noted, and the window moves on", async () => {
     const row = ourBody();
     cursor.start(CHAIN_ID, FACTORY, NEXT);
     const noneToNone: LegalBodyChange = {
@@ -688,15 +818,23 @@ describe("a notice the queue could not write", () => {
     expect(outboxRows().map((r) => r.idempotency_key)).toEqual([
       keyOf(row, made[1] as FactoryChange),
     ]);
-    expect(opsNamed("legal_body_change_notice_enqueue_failed")).toEqual([
-      expect.objectContaining({ kind: "recovery_wallet_set", failed: "words" }),
+    expect(opsNamed("legal_body_change_notice_skipped")).toEqual([
+      {
+        opslog: "legal_body_change_notice_skipped",
+        at: expect.any(String),
+        level: "warn",
+        publicId: row.publicId,
+        kind: "recovery_wallet_set",
+        reason: "recovery_wallet_none_to_none",
+      },
     ]);
-    expect(opsNamed("legal_body_change_read_failed")).toEqual([]);
+    expect(opsNamed("legal_body_change_notice_enqueue_failed")).toEqual([]);
+    expect(ops().filter((l) => l.severity === "CRITICAL")).toEqual([]);
     expect(changeNotes(row).map((e) => e.detail)).toEqual([
       { act: "chain_change", kind: "recovery_wallet_set", txHash: made[0]?.txHash },
       { act: "chain_change", kind: "guardian_change_scheduled", txHash: made[1]?.txHash },
     ]);
-    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(HEAD + 1n);
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(READ_TO + 1n);
   });
 });
 
@@ -736,7 +874,7 @@ describe("a crash, and another run", () => {
     expect(changeNotes(row).map((e) => (e.detail as { txHash: Hex }).txHash)).toEqual(
       made.map((c) => c.txHash),
     );
-    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(HEAD + 1n);
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(READ_TO + 1n);
   });
 
   test("a note that cannot be written takes the cursor's move and the window's other notes back with it", async () => {
@@ -795,11 +933,268 @@ describe("a crash, and another run", () => {
   });
 });
 
+// ── What pages someone ──────────────────────────────────────────────────────────────────────
+
+/** A node's refusal of a window as too wide, as Arc's node words it. */
+class RangeTooLarge extends Error {
+  constructor() {
+    super("requested range too large");
+    this.name = "RangeTooLarge";
+  }
+}
+
+describe("a window the node refuses as too wide", () => {
+  test("it is halved, down to the floor, and the run goes on with the narrower window", async () => {
+    const row = ourBody();
+    cursor.start(CHAIN_ID, FACTORY, NEXT);
+    chain.state.head = NEXT + NOTICE_WINDOW_BLOCKS + NOTICE_HEAD_MARGIN_BLOCKS;
+    const made = onChain(row.bodyAddress as Address, SIX[3] as LegalBodyChange, NEXT + 1_300n);
+    // The node serves 1,250 blocks at most.
+    chain.port.factoryChanges.mockImplementation(async ({ fromBlock, toBlock }) => {
+      if (toBlock - fromBlock + 1n > 1_250n) throw new RangeTooLarge();
+      return chain.state.changes.filter(
+        (c) => c.blockNumber >= fromBlock && c.blockNumber <= toBlock,
+      );
+    });
+
+    expect(await readChangeNotices(deps())).toEqual({ windows: 3, queued: 1 });
+
+    expect(chain.port.factoryChanges.mock.calls).toEqual([
+      [{ fromBlock: NEXT, toBlock: NEXT + 4_999n }],
+      [{ fromBlock: NEXT, toBlock: NEXT + 2_499n }],
+      [{ fromBlock: NEXT, toBlock: NEXT + 1_249n }],
+      [{ fromBlock: NEXT + 1_250n, toBlock: NEXT + 2_499n }],
+      [{ fromBlock: NEXT + 2_500n, toBlock: NEXT + 3_749n }],
+    ]);
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(NEXT + 3_750n);
+    expect(outboxRows().map((r) => r.idempotency_key)).toEqual([keyOf(row, made)]);
+    expect(opsNamed("legal_body_change_read_failed")).toEqual([]);
+  });
+
+  test("refused at the floor too: the run stops with the cursor in place and one warn line; the stall alarm pages once the cursor is far enough behind", async () => {
+    cursor.start(CHAIN_ID, FACTORY, NEXT);
+    chain.state.head = NEXT + NOTICE_BEHIND_ALARM_BLOCKS + NOTICE_HEAD_MARGIN_BLOCKS;
+    chain.port.factoryChanges.mockRejectedValue(new RangeTooLarge());
+
+    expect(await readChangeNotices(deps())).toEqual({ windows: 0, queued: 0 });
+
+    // The first window is cut at the head less the margin, then halved down to the floor.
+    const first = NOTICE_BEHIND_ALARM_BLOCKS + 1n;
+    expect(chain.port.factoryChanges.mock.calls).toEqual([
+      [{ fromBlock: NEXT, toBlock: NEXT + first - 1n }],
+      [{ fromBlock: NEXT, toBlock: NEXT + first / 2n - 1n }],
+      [{ fromBlock: NEXT, toBlock: NEXT + NOTICE_WINDOW_FLOOR_BLOCKS - 1n }],
+    ]);
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(NEXT);
+    expect(opsNamed("legal_body_change_read_failed")).toEqual([
+      {
+        opslog: "legal_body_change_read_failed",
+        at: expect.any(String),
+        level: "warn",
+        stage: "changes",
+        errorName: "RangeTooLarge",
+        fromBlock: Number(NEXT),
+        toBlock: Number(NEXT + NOTICE_WINDOW_FLOOR_BLOCKS - 1n),
+      },
+    ]);
+    expect(opsNamed("legal_body_change_reader_behind")).toEqual([
+      expect.objectContaining({
+        severity: "CRITICAL",
+        lagBlocks: Number(NOTICE_BEHIND_ALARM_BLOCKS + NOTICE_HEAD_MARGIN_BLOCKS + 1n),
+      }),
+    ]);
+    expect(printed.join("\n")).not.toContain("requested range");
+  });
+});
+
+describe("the stall alarm", () => {
+  test("a run that ends more than NOTICE_BEHIND_ALARM_BLOCKS behind the head writes one CRITICAL line with the lag in blocks, whatever stopped it: here the node refuses the window", async () => {
+    ourBody();
+    cursor.start(CHAIN_ID, FACTORY, NEXT);
+    chain.state.head = NEXT + NOTICE_BEHIND_ALARM_BLOCKS;
+    chain.port.factoryChanges.mockRejectedValue(new NodeFault());
+
+    expect(await readChangeNotices(deps())).toEqual({ windows: 0, queued: 0 });
+
+    const behind = opsNamed("legal_body_change_reader_behind");
+    expect(behind).toEqual([
+      {
+        opslog: "legal_body_change_reader_behind",
+        at: expect.any(String),
+        level: "error",
+        severity: "CRITICAL",
+        lagBlocks: Number(NOTICE_BEHIND_ALARM_BLOCKS + 1n),
+        nextBlock: Number(NEXT),
+        headBlock: Number(NEXT + NOTICE_BEHIND_ALARM_BLOCKS),
+      },
+    ]);
+    // The forwarder posts the lag; the key is the line's name alone, so a lag that grows run after
+    // run is one alert, posted once, then at most once an hour.
+    const posted = alertOf("legal_body_change_reader_behind", behind[0] as Record<string, unknown>);
+    expect(posted).toEqual({
+      rule: "legal_body_change_reader_behind",
+      key: "legal_body_change_reader_behind",
+      detail: { lagBlocks: Number(NOTICE_BEHIND_ALARM_BLOCKS + 1n) },
+    });
+    chain.state.head += 60n;
+    await readChangeNotices(deps());
+    const later = opsNamed("legal_body_change_reader_behind")[1] as Record<string, unknown>;
+    expect(later.lagBlocks).toBe(Number(NOTICE_BEHIND_ALARM_BLOCKS + 61n));
+    expect(alertOf("legal_body_change_reader_behind", later)?.key).toBe(posted?.key);
+    expect(printed.join("\n")).not.toContain("abab");
+  });
+
+  test("at the alarm's bound, or when the run caught up, no line", async () => {
+    cursor.start(CHAIN_ID, FACTORY, NEXT);
+    chain.state.head = NEXT + NOTICE_BEHIND_ALARM_BLOCKS - 1n;
+    chain.port.factoryChanges.mockRejectedValueOnce(new NodeFault());
+    await readChangeNotices(deps());
+    expect(opsNamed("legal_body_change_reader_behind")).toEqual([]);
+
+    // Behind by far more, but the run reads its windows and is then within the bound.
+    chain.state.head = NEXT + 2n * NOTICE_WINDOW_BLOCKS;
+    expect(await readChangeNotices(deps())).toEqual({ windows: 2, queued: 0 });
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(chain.state.head - NOTICE_HEAD_MARGIN_BLOCKS + 1n);
+    expect(opsNamed("legal_body_change_reader_behind")).toEqual([]);
+  });
+
+  test("a run that reads its three windows and is still behind writes the line: a long outage pages while it is caught up", async () => {
+    cursor.start(CHAIN_ID, FACTORY, NEXT);
+    chain.state.head = NEXT + 3n * NOTICE_WINDOW_BLOCKS + NOTICE_BEHIND_ALARM_BLOCKS;
+
+    expect(await readChangeNotices(deps())).toEqual({ windows: 3, queued: 0 });
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(NEXT + 3n * NOTICE_WINDOW_BLOCKS);
+    expect(opsNamed("legal_body_change_reader_behind")).toEqual([
+      expect.objectContaining({ lagBlocks: Number(NOTICE_BEHIND_ALARM_BLOCKS + 1n) }),
+    ]);
+  });
+
+  test("the agreement stop pages at once, and the alarm too once the run is far enough behind", async () => {
+    const broken = ourBody();
+    cursor.start(CHAIN_ID, FACTORY, NEXT);
+    chain.state.head = NEXT + NOTICE_BEHIND_ALARM_BLOCKS + 5n;
+    onChain(broken.bodyAddress as Address, SIX[5] as LegalBodyChange, NEXT + 2n);
+    s.docStore.put(
+      agreementDocNames(broken.legalBodyId).terms,
+      "a text that is not the one hashed",
+    );
+
+    expect(await readChangeNotices(deps())).toEqual({ windows: 0, queued: 0 });
+    expect(
+      ops()
+        .filter((l) => l.severity === "CRITICAL")
+        .map((l) => [l.opslog, l.stage]),
+    ).toEqual([
+      ["legal_body_change_read_failed", "agreement"],
+      ["legal_body_change_reader_behind", undefined],
+    ]);
+  });
+
+  test("a fault of the database that throws out of the run still writes the line, from the cursor the run last moved", async () => {
+    const row = ourBody();
+    cursor.start(CHAIN_ID, FACTORY, NEXT);
+    chain.state.head = NEXT + NOTICE_WINDOW_BLOCKS + NOTICE_BEHIND_ALARM_BLOCKS;
+    onChain(row.bodyAddress as Address, SIX[1] as LegalBodyChange, NEXT + NOTICE_WINDOW_BLOCKS);
+    const real = cursor.advance.bind(cursor);
+    let moves = 0;
+    vi.spyOn(cursor, "advance").mockImplementation((...args) => {
+      if (++moves === 2) throw new DiskFault();
+      return real(...args);
+    });
+
+    await expect(readChangeNotices(deps())).rejects.toThrow(DiskFault);
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(NEXT + NOTICE_WINDOW_BLOCKS);
+    expect(opsNamed("legal_body_change_reader_behind")).toEqual([
+      expect.objectContaining({
+        lagBlocks: Number(NOTICE_BEHIND_ALARM_BLOCKS + 1n),
+        nextBlock: Number(NEXT + NOTICE_WINDOW_BLOCKS),
+      }),
+    ]);
+    expect(printed.join("\n")).not.toContain("hidden-location");
+  });
+
+  test("a head that cannot be read, a first start, and a cursor another run moved write no alarm", async () => {
+    chain.port.head.mockRejectedValueOnce(new NodeFault());
+    await readChangeNotices(deps());
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBeUndefined();
+
+    // A first start far up the chain: the cursor is at the head plus one, nothing behind it.
+    chain.state.head = HEAD + 10n * NOTICE_BEHIND_ALARM_BLOCKS;
+    await readChangeNotices(deps());
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(chain.state.head + 1n);
+
+    // Another run moves the cursor up to the head while this one reads a window far behind it:
+    // this run says so and stops, and the run that moved it is the one that knows the lag.
+    db.prepare("DELETE FROM legal_body_notice_cursor").run();
+    cursor.start(CHAIN_ID, FACTORY, NEXT);
+    const top = chain.state.head + 1n;
+    chain.port.factoryChanges.mockImplementationOnce(async ({ fromBlock }) => {
+      cursor.advance(CHAIN_ID, FACTORY, fromBlock, top);
+      return [];
+    });
+    expect(await readChangeNotices(deps())).toEqual({ windows: 0, queued: 0 });
+    expect(opsNamed("legal_body_change_cursor_moved")).toHaveLength(1);
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(top);
+    expect(opsNamed("legal_body_change_reader_behind")).toEqual([]);
+  });
+});
+
+describe("a notice skipped on a production deployment", () => {
+  test("with no email system, or no address recorded, the skip is a CRITICAL line the forwarder posts; the change is still noted, and the window moves on", async () => {
+    const row = ourBody(guardian.address, null);
+    cursor.start(CHAIN_ID, FACTORY, NEXT);
+    onChain(row.bodyAddress as Address, SIX[0] as LegalBodyChange, NEXT + 1n);
+    onChain(row.bodyAddress as Address, SIX[2] as LegalBodyChange, NEXT + 2n, 4);
+
+    expect(await readChangeNotices(deps({ environment: "production" }))).toEqual({
+      windows: 1,
+      queued: 0,
+    });
+    chain.state.head += 1n;
+    onChain(row.bodyAddress as Address, SIX[1] as LegalBodyChange, READ_TO + 1n);
+    expect(await readChangeNotices(deps({ environment: "production", notice: undefined }))).toEqual(
+      { windows: 1, queued: 0 },
+    );
+
+    const skipped = opsNamed("legal_body_change_notice_skipped");
+    expect(skipped.map((l) => [l.level, l.severity, l.kind, l.reason])).toEqual([
+      ["error", "CRITICAL", "amendment_scheduled", "no_address"],
+      ["error", "CRITICAL", "guardian_recovery_scheduled", "no_address"],
+      ["error", "CRITICAL", "guardian_change_scheduled", "no_email_system"],
+    ]);
+    for (const line of skipped)
+      expect(alertOf("legal_body_change_notice_skipped", line)?.detail).toEqual({
+        kind: line.kind,
+      });
+    expect(changeNotes(row)).toHaveLength(3);
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(READ_TO + 2n);
+  });
+
+  test("on a sandbox deployment the same skips stay info lines, which page no one", async () => {
+    const row = ourBody(guardian.address, null);
+    cursor.start(CHAIN_ID, FACTORY, NEXT);
+    onChain(row.bodyAddress as Address, SIX[0] as LegalBodyChange, NEXT + 1n);
+    await readChangeNotices(deps());
+    const [line] = opsNamed("legal_body_change_notice_skipped");
+    expect(line).toMatchObject({ level: "info", reason: "no_address" });
+    expect(line?.severity).toBeUndefined();
+    expect(alertOf("legal_body_change_notice_skipped", line as Record<string, unknown>)).toBe(
+      undefined,
+    );
+  });
+});
+
 // ── The values ──────────────────────────────────────────────────────────────────────────────
 
 describe("the values", () => {
   test("windows of 5,000 blocks, three a run", () => {
     expect(NOTICE_WINDOW_BLOCKS).toBe(5_000n);
     expect(NOTICE_WINDOWS_PER_TICK).toBe(3);
+  });
+
+  test("a margin of 20 blocks behind the head, a floor of 500 blocks for a halved window, and an alarm past 1,800 blocks behind (15 minutes at 2 blocks a second)", () => {
+    expect(NOTICE_HEAD_MARGIN_BLOCKS).toBe(20n);
+    expect(NOTICE_WINDOW_FLOOR_BLOCKS).toBe(500n);
+    expect(NOTICE_BEHIND_ALARM_BLOCKS).toBe(1_800n);
   });
 });
