@@ -236,13 +236,34 @@ function legalBodyEvents(abi: Abi, factory: boolean): LegalBodyEvents {
   return { abi, topics, factory };
 }
 
-/*
- * Every event of the two generated ABIs is known. Some known events have no rule and stay silent,
- * on purpose: the body's `OperatingAgreementUpdated`, `AmendmentVetoed`, `VetoLifted`,
- * `AssetsSwept`, `NativeSwept` and `Initialized`, and the factory's `EIP712DomainChanged`. They
- * decode, so they are not unreadable, and no rule reads them. (`Recorded` and `LegalBodyAdopted`
- * raise nothing of their own either; each is read with the change it goes with.)
+/**
+ * The events of the two generated ABIs that raise no alert of their own, on purpose: the one list
+ * of them. Most have no rule and stay silent; `LegalBodyAdopted` is read with its creation, and
+ * `Recorded` is left next to each change's own event. Every other event of the two ABIs has a
+ * rule: a test runs every event of both through `evaluateLog`, with sample values, and holds each
+ * to at least one alert of its own or to a place here, and each listed event to none
+ * (`rules.test.ts`), so an event a regenerated ABI adds with no rule fails it. A listed event
+ * decodes, so it is not unreadable.
  */
+export const SILENT_LEGAL_BODY_EVENTS = {
+  factory: [
+    // Read with its creation (`adoptedAgentKey`).
+    "LegalBodyAdopted",
+    "EIP712DomainChanged",
+  ],
+  body: [
+    "OperatingAgreementUpdated",
+    "AmendmentVetoed",
+    "VetoLifted",
+    "AssetsSwept",
+    "NativeSwept",
+    "Initialized",
+    // Left next to each change's own event, which the rules read.
+    "Recorded",
+  ],
+} as const satisfies Record<"factory" | "body", readonly string[]>;
+
+/* Every event of the two generated ABIs is known: no log of one is unreadable for its topic. */
 const LEGAL_BODY_FACTORY_EVENTS = legalBodyEvents(legalBodyFactoryAbi as Abi, true);
 const LEGAL_BODY_EVENTS = legalBodyEvents(legalBodyAbi as Abi, false);
 

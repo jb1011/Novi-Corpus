@@ -33,6 +33,7 @@ import {
 } from "../../src/monitor/events";
 import type { RawLog } from "../../src/monitor/rpc";
 import {
+  SILENT_LEGAL_BODY_EVENTS,
   evaluateLog,
   grantNowStandingAlert,
   isPermanentGrant,
@@ -2333,6 +2334,41 @@ describe("a log this build cannot read, from a watched legal-body contract", () 
           item.name,
         ).toEqual([]);
         expect(out.unreadable, item.name).toBeUndefined();
+      }
+    }
+  });
+
+  test("every event of the two generated ABIs raises an alert of its own, or is on the one list of silent events the rules state (SILENT_LEGAL_BODY_EVENTS), and then raises none: an event a regenerated ABI adds with no rule fails here", async () => {
+    // The values of the test above: the body for `legalBody`, a helper for every other address,
+    // none of them the body's recorded guardian, so a rule that compares sees a change.
+    const sample = (type: string, name: string): unknown => {
+      if (name === "legalBody") return ADDR.body;
+      if (type === "address") return ADDR.helper;
+      if (type === "bool") return false;
+      if (type === "string") return "";
+      if (type === "bytes") return "0x";
+      if (type.startsWith("bytes")) return `0x${"00".repeat(Number(type.slice(5)))}`;
+      return 1n;
+    };
+    for (const [abi, address, silent] of [
+      [legalBodyFactoryAbi, ADDR.legalBodyFactory, SILENT_LEGAL_BODY_EVENTS.factory],
+      [legalBodyAbi, ADDR.body, SILENT_LEGAL_BODY_EVENTS.body],
+    ] as const) {
+      const events = (abi as Abi).filter((i): i is AbiEvent => i.type === "event");
+      const names = events.map((e) => e.name);
+      // The list names events of its own ABI only, once each: a name an ABI no longer has fails.
+      for (const name of silent) expect(names, name).toContain(name);
+      expect(new Set(silent).size).toBe(silent.length);
+      for (const item of events) {
+        const args = Object.fromEntries(
+          item.inputs.map((i) => [i.name, sample(i.type, i.name ?? "")]),
+        );
+        const log = makeLog({ abi, eventName: item.name, args, address });
+        const out = await evaluateLog(log, ruleContext(), ruleDeps());
+        const own = out.alerts.filter((a) => a.rule !== KIND);
+        if ((silent as readonly string[]).includes(item.name))
+          expect(own, `${item.name} is on the silent list`).toEqual([]);
+        else expect(own.length, `${item.name} has no rule`).toBeGreaterThan(0);
       }
     }
   });

@@ -1324,8 +1324,8 @@ test("a change of guardian, scheduled with both wallets' signatures and executed
     identityVerified: false,
   });
   expect("guardianIdentityVerified" in after.body).toBe(false);
-  // One line, the legal body's id only.
+  // One warn line, the legal body's id only.
   expect(
     opsLines("legal_body_guardian_differs").map(({ opslog: _e, at: _at, ...fields }) => fields),
-  ).toEqual([{ legalBodyId: id }]);
+  ).toEqual([{ level: "warn", legalBodyId: id }]);
 });

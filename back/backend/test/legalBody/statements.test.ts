@@ -636,7 +636,7 @@ describe("the guardian the factory records", () => {
     expect(opsLines("legal_body_guardian_differs")).toEqual([]);
   });
 
-  test("the factory records another guardian: both flags false though the tenant is a verified human with a verified identity, neither record is read, and one line holds the legal body's id only", async () => {
+  test("the factory records another guardian: both flags false though the tenant is a verified human with a verified identity, neither record is read, and one warn line holds the legal body's id only", async () => {
     const row = linkedBody();
     chain.addBody(row, { guardian: NEW_GUARDIAN });
     const { deps, reads } = verifiedOnProduction();
@@ -662,7 +662,9 @@ describe("the guardian the factory records", () => {
       humanVerified: false,
       identityVerified: false,
     });
-    expect(opsLines("legal_body_guardian_differs")).toEqual([{ legalBodyId: row.legalBodyId }]);
+    expect(opsLines("legal_body_guardian_differs")).toEqual([
+      { level: "warn", legalBodyId: row.legalBodyId },
+    ]);
     const all = printed.join("\n").toLowerCase();
     for (const wallet of [NEW_GUARDIAN, TENANT])
       expect(all).not.toContain(wallet.slice(2).toLowerCase());
@@ -697,9 +699,9 @@ describe("the guardian the factory records", () => {
 
     expect(opsLines("legal_body_statement")).toHaveLength(4);
     expect(opsLines("legal_body_guardian_differs")).toEqual([
-      { legalBodyId: row.legalBodyId },
-      { legalBodyId: row.legalBodyId },
-      { legalBodyId: other.legalBodyId },
+      { level: "warn", legalBodyId: row.legalBodyId },
+      { level: "warn", legalBodyId: row.legalBodyId },
+      { level: "warn", legalBodyId: other.legalBodyId },
     ]);
   });
 
@@ -709,7 +711,9 @@ describe("the guardian the factory records", () => {
     const out = expectStatement(await statementForAddress(statementDeps(s, chain), OWNER));
     expect(out.legalBodyId).toBe(row.legalBodyId);
     expect(out.statement.message.guardianHumanVerified).toBe(false);
-    expect(opsLines("legal_body_guardian_differs")).toEqual([{ legalBodyId: row.legalBodyId }]);
+    expect(opsLines("legal_body_guardian_differs")).toEqual([
+      { level: "warn", legalBodyId: row.legalBodyId },
+    ]);
   });
 
   test("a linked body beyond the four candidates: the guardian of the snapshot of its own, read at that block", async () => {
@@ -727,7 +731,9 @@ describe("the guardian the factory records", () => {
     expect(out.legalBodyId).toBe(first.legalBodyId);
     expect(chain.snapshots).toHaveLength(2);
     expect(out.statement.message.guardianHumanVerified).toBe(false);
-    expect(opsLines("legal_body_guardian_differs")).toEqual([{ legalBodyId: first.legalBodyId }]);
+    expect(opsLines("legal_body_guardian_differs")).toEqual([
+      { level: "warn", legalBodyId: first.legalBodyId },
+    ]);
   });
 
   test("/transparency: each row is read with the guardian of its own body in the one snapshot; another guardian moves no standing, writes its line, and reads no World row", async () => {
@@ -740,7 +746,9 @@ describe("the guardian the factory records", () => {
     if (listed === "unavailable") throw new Error("the listing was unavailable");
     expect(listed.map((entry) => entry.agentId).sort()).toEqual(["42", "7"]);
     expect(chain.snapshots).toHaveLength(1);
-    expect(opsLines("legal_body_guardian_differs")).toEqual([{ legalBodyId: changed.legalBodyId }]);
+    expect(opsLines("legal_body_guardian_differs")).toEqual([
+      { level: "warn", legalBodyId: changed.legalBodyId },
+    ]);
     // Only the row whose guardian is the factory's had its World row read.
     expect(world).toHaveBeenCalledTimes(1);
   });

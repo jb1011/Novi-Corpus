@@ -332,14 +332,14 @@ function codeMismatchLine(body: Address, check: "runtime" | "implementation", no
 }
 
 /**
- * The line of a legal body whose guardian on the factory's record is not the guardian its row
+ * The warn line of a legal body whose guardian on the factory's record is not the guardian its row
  * records, so its statements no longer call the guardian verified: written at once, then at most
  * once an hour per legal body in this process, as the mismatch line is, so a busy lookup does not
  * flood the log. It holds the legal body's id only: never a wallet.
  */
 function guardianDiffersLine(legalBodyId: string, now: number): void {
   if (!guardianDiffersLines.due(legalBodyId, now)) return;
-  opsLog("legal_body_guardian_differs", { legalBodyId });
+  opsLog("legal_body_guardian_differs", { level: "warn", legalBodyId });
 }
 
 /** Forgets every mismatch line written. For tests, which run many cases in one process. */
