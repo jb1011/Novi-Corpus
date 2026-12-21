@@ -85,21 +85,42 @@ import { assertRealHuman } from "./worldId";
  *    serves `{ typedData, issuedAt }`: the EIP-712 message, in the legal-body factory's own form
  *    (`LegalBodyAdoption`), by which the guardian adopts the draft's frozen agreement for that
  *    agent and the wallet the registry names for it, on the version of the legal body's code the
- *    deployment offers, dated by the chain's head (`legalBody/adoption.ts`). It answers 400
- *    `invalid_agent_id`, 404 `identity_not_found`, 409 `agent_wallet_required`, 409
- *    `start_version_not_offered`, and, for an order adopted for another agent, 409
- *    `agent_differs_from_adoption`; a chain that cannot answer is the 503 `chain_unavailable`. It
- *    writes nothing but the notice to the Guardian's recorded email address, which it queues where
- *    the order's grant needs one (`legalBody/grantSafetyDoors.ts`);
+ *    deployment offers, dated by the chain's head (`legalBody/adoption.ts`). After the answers
+ *    both adoption doors share (below), and before the chain is read, it answers 400
+ *    `invalid_agent_id`, and, for an order adopted for another agent, 409
+ *    `agent_differs_from_adoption`. Then it takes a token from the tenant's bucket and the doors'
+ *    budget, as the link message door does: 429 `rate_limited` when either is empty, so a screen
+ *    that asks again while the notice is pending costs none. Then, from the chain at one head, 404
+ *    `identity_not_found`, 409 `agent_wallet_required` and 409 `start_version_not_offered`. A
+ *    chain that cannot answer is the 503 `chain_unavailable`; so is a head whose time the acting
+ *    door would refuse (older than the deployment's window, more than a minute ahead of the
+ *    server's clock, or before the second the order was placed: the stage `head_time`), and where
+ *    the notice was required, a head before the second it was sent is 409 `grant_notice_pending`,
+ *    with `Retry-After: 5` as below. It writes nothing but the notice to the Guardian's recorded
+ *    email address, which it queues where the order's grant needs one
+ *    (`legalBody/grantSafetyDoors.ts`);
  *  - `POST /legal-body-orders/:id/adoption` with `{ agentId, issuedAt, signature,
  *    guardianNoticeVersion? }` builds that message again from the order, the agent, the time and
- *    the chain, and stores the guardian's signature of it, once: 200 with `{ adoptedAt }`. An order
- *    already adopted answers the stored time before anything is read, whatever is posted, as does
- *    one since reserved, deployed or linked. Both link doors refuse 409 `agreement_not_adopted`
- *    until it is stored, and then hold the link to it: 409 `agent_differs_from_adoption`,
- *    `agent_key_changed` or `adoption_expired`. Where the deployment shows the Guardian's notice,
- *    both adoption doors first take back the version the agreement's answer carried (409
- *    `guardian_notice_required`, 409 `guardian_notice_outdated`; on production a draft notice is
+ *    the chain, and stores the guardian's signature of it, once: 200 with `{ adoptedAt }`. It
+ *    takes its token first, after the real human (429 `rate_limited`). An order already adopted
+ *    answers the stored time before anything is read, whatever is posted, as does one since
+ *    reserved, deployed or linked; one of those of another deployment is 409 `other_deployment`,
+ *    and one with no adoption stored 409 `order_closed`. After the answers both doors share, it
+ *    answers, in this order, 400 `invalid_agent_id`; 400 `adoption_not_valid` for a time that is
+ *    not a whole number of seconds in canonical decimal; from the chain at one head, the message
+ *    door's 404 `identity_not_found`, 409 `agent_wallet_required`, 409
+ *    `start_version_not_offered` and 503 `chain_unavailable`; then, over the message it builds
+ *    again, 400 `adoption_stale` for a time older than the deployment's window, more than a
+ *    minute ahead of the server's clock, or before the second the order was placed or, where the
+ *    notice was required, the second it was sent, and 400 `adoption_not_valid` for a signature
+ *    that is malformed, of another message or of another signer; and 409 `order_closed` for a
+ *    draft abandoned meanwhile. Both link doors refuse 409 `agreement_not_adopted` until it is
+ *    stored, and then hold the link to it: 409 `agent_differs_from_adoption`, `agent_key_changed`
+ *    or `adoption_expired`. From the first second of the grant's last day (UTC), both adoption
+ *    doors answer 409 `grant_ends_too_soon`, the acting door where it has no adoption stored to
+ *    answer. Where the deployment shows the Guardian's notice, both adoption doors first take
+ *    back the version the agreement's answer carried (409 `guardian_notice_required`, 409
+ *    `guardian_notice_outdated`; on production a draft notice is
  *    503 `legal_text_not_approved`), and the adoption's row keeps it. Then, where the grant needs the
  *    steps, both answer the account's hold of the door checks (409 `request_under_review`, 403
  *    `request_not_served`); where the notice to the recorded address is required, they answer 409

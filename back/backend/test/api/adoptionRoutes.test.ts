@@ -542,21 +542,28 @@ describe("POST /legal-body-orders/:id/adoption", () => {
 });
 
 describe("the throttle", () => {
-  test("the adoption takes a token from the tenant's bucket and the doors' budget, as the link doors do: either empty is a 429 rate_limited, and nothing is stored", async () => {
-    const empty = { take: () => false };
-    for (const over of [{ tenantBucket: () => empty }, { doorBudget: empty }]) {
+  test("both adoption doors take a token from the tenant's bucket and the doors' budget, as the link doors do: either empty is a 429 rate_limited at each, and nothing is stored", async () => {
+    // Open while the message is served and signed, then empty.
+    let open = true;
+    const gate = { take: () => open };
+    for (const over of [{ tenantBucket: () => gate }, { doorBudget: gate }]) {
+      open = true;
       const app = makeApp(orderDeps(over));
       const id = (await ordered(app)).legalBodyId;
-      // The message writes nothing, and is free, as the agreement's read is.
       const signedNow = await servedAndSigned(app, id);
+      open = false;
       const before = snapshot();
+      const message = await answerOf(
+        await call(app, "POST", messagePath(id), await sessionOf(guardian), { agentId: AGENT_ID }),
+      );
+      expectRefusal(message, "rate_limited", 429);
       expectRefusal(await adopt(app, id, signedNow), "rate_limited", 429);
       expect(snapshot()).toEqual(before);
       expect(s.adoptions.find(id)).toBeUndefined();
     }
   });
 
-  test("the bucket is asked only once the tenant is a real human", async () => {
+  test("the bucket is asked only once the tenant is a real human, and once at each door: the message, then the adoption", async () => {
     let asked = 0;
     const app = makeApp(
       orderDeps({
@@ -569,11 +576,17 @@ describe("the throttle", () => {
       }),
     );
     const id = (await ordered(app)).legalBodyId;
+    const waiverMessage = await call(app, "POST", messagePath(id), await sessionOf(waived), {
+      agentId: AGENT_ID,
+    });
+    expect(waiverMessage.status).toBe(403);
     const waiver = await adopt(app, id, {}, waived);
     expect(waiver.status).toBe(403);
     expect(asked).toBe(0);
-    await adopt(app, id, await servedAndSigned(app, id));
+    const signedNow = await servedAndSigned(app, id);
     expect(asked).toBe(1);
+    await adopt(app, id, signedNow);
+    expect(asked).toBe(2);
   });
 });
 

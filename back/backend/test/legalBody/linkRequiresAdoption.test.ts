@@ -571,7 +571,8 @@ describe("the guardian's whole path fits the doors' throttles", () => {
     );
     expect(link.status).toBe(202);
     expect(link.body).toMatchObject({ id, state: "reserved" });
-    // Three tokens of five: a retry or a refresh of the binding still finds one.
+    // Four tokens of five, one at each of the four doors: a retry or a refresh of the binding
+    // still finds one.
     expect(tenantBucket(tenant).take()).toBe(true);
   });
 });

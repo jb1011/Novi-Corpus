@@ -622,15 +622,20 @@ async function readAdoptionFacts(
  *  2. `input.agentId` is a uint256 in canonical decimal, else 400 `invalid_agent_id`; a draft
  *     already adopted in the factory's form is served the message for the agent it was adopted
  *     for, and another agentId is a 409 `agent_differs_from_adoption`, before the chain is read;
- *  3. the chain at one head, and its rules (`readAdoptionFacts`), the head's time first held to
- *     what the acting door takes (`assertHeadDatesAdoption`: 503 `chain_unavailable`, or 409
- *     `grant_notice_pending` for a head before the notice's sending second);
+ *  3. the tenant's bucket and the doors' budget, as the link message door takes them
+ *     (`takeDoorTokens`, 429 `rate_limited`), then the chain at one head, and its rules
+ *     (`readAdoptionFacts`), the head's time first held to what the acting door takes
+ *     (`assertHeadDatesAdoption`: 503 `chain_unavailable`, or 409 `grant_notice_pending` for a
+ *     head before the notice's sending second). The token is taken here, after every answer
+ *     the chain is not read for: a screen that asks again while the notice of step 1 is pending
+ *     costs none;
  *  4. the message: the words, the agent and its wallet, the order's guardian, delay and agreement,
  *     the version and its implementation, dated by the HEAD's time, never the server's clock (see
  *     the comment at the message).
  * A draft already adopted gets a new message: the acting door answers its stored adoption without
- * reading a signature, so a signature of this message adopts nothing new. It takes no token, as the
- * agreement's read takes none, and writes nothing but the notice, which it queues when the order's
+ * reading a signature, so a signature of this message adopts nothing new. It takes one token, at
+ * step 3, since it reads the chain four times (the head, the identity's owner, the agent's wallet
+ * and the start version), and writes nothing but the notice, which it queues when the order's
  * grant needs one and it is not queued yet.
  */
 export async function adoptionMessage(
@@ -660,7 +665,9 @@ export async function adoptionMessage(
   if (stored?.factory != null && stored.factory.agentId !== agentId.toString())
     throw refusal("agent_differs_from_adoption", 409);
 
-  // 3.
+  // 3. The token just before the chain is read, as the link message door takes one: a screen
+  // that asks while the notice is pending (step 1) costs none.
+  takeDoorTokens(deps, tenantId);
   const facts = await readAdoptionFacts(deps, row, frozen, agentId, (head) =>
     assertHeadDatesAdoption(deps, row, notice, nowSec, head.timestamp),
   );

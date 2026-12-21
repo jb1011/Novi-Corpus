@@ -749,6 +749,59 @@ describe("the adoption doors serve the factory's form, for one agent and its key
     expect(chainReads()).toBe(0);
   });
 
+  test("the message door takes a token from the tenant's bucket and the doors' budget just before it reads the chain, as the link message door does: a call beyond the limit is a 429 rate_limited, with nothing read from the chain and nothing written", async () => {
+    const row = charterOrder();
+    // Two tokens in the tenant's bucket: two messages are served, the third is refused.
+    let left = 2;
+    const tenantAsks: string[] = [];
+    const twoTokens = (tenantId: string) => {
+      tenantAsks.push(tenantId);
+      return { take: () => left-- > 0 };
+    };
+    const d = doors({ tenantBucket: twoTokens });
+    await adoptionMessage(d, guardian.address, row.legalBodyId, { agentId: "42" });
+    await adoptionMessage(d, guardian.address, row.legalBodyId, { agentId: "42" });
+    expect(tenantAsks).toEqual([guardian.address, guardian.address]);
+    const reads = chainReads();
+    const before = everyTable();
+    await refusedAs(
+      () => adoptionMessage(d, guardian.address, row.legalBodyId, { agentId: "42" }),
+      "rate_limited",
+      429,
+    );
+    expect(chainReads()).toBe(reads);
+    expect(everyTable()).toEqual(before);
+
+    // The doors' budget, which every tenant shares, the same way; asked only once the tenant's
+    // bucket gave a token.
+    const empty = { take: () => false };
+    await refusedAs(
+      () =>
+        adoptionMessage(doors({ doorBudget: empty }), guardian.address, row.legalBodyId, {
+          agentId: "42",
+        }),
+      "rate_limited",
+      429,
+    );
+    expect(chainReads()).toBe(reads);
+    expect(everyTable()).toEqual(before);
+
+    // The answers before the chain is read cost no token: an agentId of the wrong shape is its
+    // own 400 with both empty.
+    await refusedAs(
+      () =>
+        adoptionMessage(
+          doors({ tenantBucket: () => empty, doorBudget: empty }),
+          guardian.address,
+          row.legalBodyId,
+          { agentId: "042" },
+        ),
+      "invalid_agent_id",
+      400,
+    );
+    expect(chainReads()).toBe(reads);
+  });
+
   test("an identity the registry does not know is a 404 identity_not_found at both doors: its wallet and the start version are not read", async () => {
     const row = charterOrder();
     chain.identityOwner.mockResolvedValue(undefined);
@@ -2460,6 +2513,52 @@ describe("the notice before a grant is served for signature", () => {
       noticeSentAt: sentAt,
     });
     expect(outboxRows()).toEqual([{ idempotency_key: key, status: "sent" }]);
+  });
+
+  test("a screen that asks the message door while the notice is pending costs no token: grant_notice_pending is answered before the chain is read, with both throttles empty; once the notice is sent, the message takes its token", async () => {
+    const row = charterDraft();
+    record();
+    let asked = 0;
+    const empty = {
+      take: () => {
+        asked += 1;
+        return false;
+      },
+    };
+    const throttled = production({ tenantBucket: () => empty, doorBudget: empty });
+    for (let poll = 0; poll < 3; poll += 1)
+      await refusedAs(
+        () =>
+          adoptionMessage(throttled, guardian.address, row.legalBodyId, {
+            agentId: AGENT_ID,
+            ...SHOWN,
+          }),
+        "grant_notice_pending",
+        409,
+      );
+    expect(asked).toBe(0);
+    expect(chain.head).not.toHaveBeenCalled();
+
+    clock += 3_000;
+    expect(await deliver()).toMatchObject({ sent: 1 });
+    clock += 2_000;
+    await refusedAs(
+      () =>
+        adoptionMessage(throttled, guardian.address, row.legalBodyId, {
+          agentId: AGENT_ID,
+          ...SHOWN,
+        }),
+      "rate_limited",
+      429,
+    );
+    // The tenant's bucket refused: the doors' budget was not asked.
+    expect(asked).toBe(1);
+    expect(chain.head).not.toHaveBeenCalled();
+    const served = await adoptionMessage(production(), guardian.address, row.legalBodyId, {
+      agentId: AGENT_ID,
+      ...SHOWN,
+    });
+    expect(served.issuedAt).toBe(String(seconds()));
   });
 
   test("a notice that failed for good is 409 grant_notice_failed at both doors; a new address is told under its own key, and an email to the replaced one that failed for good does not hold the doors", async () => {
