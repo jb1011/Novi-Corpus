@@ -141,16 +141,27 @@ export function adoptionRuleOfVersion(version: string): string | null {
  *
  * - `fixed_copy_cancellable_dissolution`: each legal body is a fixed copy of one code, which
  *   nothing can replace. Charter draft 5 says so, and no pair a deployment can name holds it.
- * - `guardian_signed_upgrades_cancellable_dissolution`: each legal body keeps one address and
- *   runs one version from a list its factory keeps. It is created on the first, and moves to a
- *   later one only with its Guardian Wallet's signature. Charter draft 6 says so.
+ * - `guardian_signed_upgrades_cancellable_dissolution`: the facts of the earlier upgradeable
+ *   contract, before the change of guardian wallet, the recovery wallet and the adoption on
+ *   chain: each legal body keeps one address, is created on the first version of a list its
+ *   factory keeps, and moves to a later one only with its Guardian Wallet's signature. Charter
+ *   draft 6 says so. This build serves the factory of the later contract and refuses this name at
+ *   start, whatever the factory answers.
+ * - `guardian_signed_changes_adoption_on_chain`: the facts of the later contract. Each legal body
+ *   keeps one address, is created from the code of the first version of its factory's list and
+ *   starts on the version its Guardian Wallet adopted, and moves to a later one only with that
+ *   wallet's signature. The factory creates it only from that adoption, with its words, and
+ *   checks it. The Guardian Wallet can be changed after a wait it can cancel, and a recovery
+ *   wallet it names can take its place after thirty days, which it can cancel too. The factory's
+ *   owner can take a legal body back only in its first fourteen days. No pair names it yet.
  *
- * Both say the amendment delay's bounds, and that the wallet that started a dissolution can
- * cancel it. An agreement states one or the other: a factory satisfies at most one.
+ * Each says the amendment delay's bounds, and that the wallet that started a dissolution can
+ * cancel it. An agreement states one of them: a factory satisfies at most one.
  */
 export type LegalBodyContractFacts =
   | "fixed_copy_cancellable_dissolution"
-  | "guardian_signed_upgrades_cancellable_dissolution";
+  | "guardian_signed_upgrades_cancellable_dissolution"
+  | "guardian_signed_changes_adoption_on_chain";
 
 /** What a production deployment must have built before it serves a pair. */
 export const PRODUCTION_NEEDS = [

@@ -2,6 +2,9 @@
 # A local chain for trying the legal-body screens: a local copy of Arc testnet, today's Minimal
 # Novi contracts deployed on it, and the settings the API needs to run against them.
 #
+# The contracts it deploys take an adoption only with its words, and the server it configures
+# starts only with a text pair written for them.
+#
 #   scripts/local-chain.sh up     start the chain, deploy, write .local-chain/api.env
 #   scripts/local-chain.sh down   stop the chain
 #   scripts/local-chain.sh status say whether the chain is up, what was deployed, and the address

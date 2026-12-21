@@ -449,7 +449,7 @@ function highS(signature: Hex): Hex {
 }
 
 describe("the create, relayed through the real controller to the real factory", () => {
-  test("the boot-time wiring check passes: the controller owns the factory, which reads this registry and signs for this chain, both factory selectors are pinned to it and granted to the executor, and it lists one version with both release selectors pinned and granted to no one", async () => {
+  test("the boot-time wiring check passes: the controller owns the factory, which reads this registry and signs for this chain, both factory selectors are pinned to it and granted to the executor, and it lists one version with both release selectors and the take-back selector pinned and granted to no one", async () => {
     await expect(
       assertLegalBodyFactoryWiring(pub, {
         factory: stack.factory,
@@ -471,12 +471,26 @@ describe("the create, relayed through the real controller to the real factory", 
     ).rejects.toThrow(/does not create each legal body as a fixed copy/);
   });
 
-  test("an agreement written for legal bodies their guardian can upgrade is proved at start: the factory lists its first version as the code a body is created on, that code is the logic of a proxy, and an upgrade can be carried out for thirty days", async () => {
+  test("an agreement written for the legal body contract before the change of guardian wallet, the recovery wallet and the adoption on chain is refused at start on this factory", async () => {
     await expect(
       assertLegalBodyContractFacts(pub, {
         factory: stack.factory,
         facts: "guardian_signed_upgrades_cancellable_dissolution",
         agreementVersion: "an-agreement-for-upgradeable-bodies",
+      }),
+    ).rejects.toThrow(
+      new Error(
+        "boot: LEGAL_BODY_AGREEMENT_VERSION an-agreement-for-upgradeable-bodies cannot be served: this agreement was written for the legal body contract before the change of guardian wallet, the recovery wallet and the adoption on chain, and this server serves the factory of the later contract",
+      ),
+    );
+  });
+
+  test("an agreement written for legal bodies with a changeable guardian and an adoption on chain is proved at start against the real factory: its versions and code, every wait and limit, the adoption's form and the form of every other signature it takes, each type hash equal to the hash of the type string this build states", async () => {
+    await expect(
+      assertLegalBodyContractFacts(pub, {
+        factory: stack.factory,
+        facts: "guardian_signed_changes_adoption_on_chain",
+        agreementVersion: "an-agreement-for-the-later-contract",
       }),
     ).resolves.toBeUndefined();
   });

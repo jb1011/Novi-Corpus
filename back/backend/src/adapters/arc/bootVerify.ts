@@ -28,6 +28,11 @@ import {
   legalManagerFactoryAbi,
   noviControllerAbi,
 } from "../../abis/generated";
+import {
+  FACTORY_ADOPTION_TYPE,
+  FACTORY_MAX_ADOPTION_AGE_SECONDS,
+  MAX_ADOPTION_STATEMENT_BYTES,
+} from "../../legalBody/factoryAdoption";
 import type { LegalBodyContractFacts } from "../../legalBody/texts/sets";
 import { versionCountOf } from "./legalBodyVersions";
 
@@ -731,9 +736,21 @@ const STATED_MAX_AMENDMENT_DELAY = 2_592_000n;
  *  dissolution can cancel it. */
 const CANCELLABLE_DISSOLUTION_CODE_MAX_AMENDMENT_DELAY = 31_536_000n;
 
-/** How long, in seconds, an upgrade can be carried out once its delay has passed, as the version
- *  states it: thirty days. */
-const STATED_UPGRADE_EXECUTION_WINDOW = 2_592_000n;
+/** How long, in seconds, a scheduled amendment, upgrade or change of guardian can be carried out
+ *  once its wait has passed, as the version states the factory's `EXECUTION_WINDOW()`: thirty
+ *  days. */
+const STATED_EXECUTION_WINDOW = 2_592_000n;
+
+/** The waits of a change of guardian, in seconds, as the version states them: a change the
+ *  Guardian Wallet and the new wallet approve waits the body's delay or fourteen days, whichever
+ *  is longer (`GUARDIAN_CHANGE_MIN_DELAY()`); a recovery its recovery wallet starts waits thirty
+ *  days (`GUARDIAN_RECOVERY_DELAY()`). */
+const STATED_GUARDIAN_CHANGE_MIN_DELAY = 1_209_600n;
+const STATED_GUARDIAN_RECOVERY_DELAY = 2_592_000n;
+
+/** How long, in seconds, after a legal body's creation the factory's owner can take it back, as
+ *  the version states the factory's `DISAVOWAL_WINDOW()`: fourteen days. */
+const STATED_DISAVOWAL_WINDOW = 1_209_600n;
 
 /** What a factory's `UPGRADE_TYPEHASH()` and `UPGRADE_CANCEL_TYPEHASH()` are the hashes of: what
  *  the Guardian Wallet signs for an upgrade, and for its cancel, as the version states them. */
@@ -741,6 +758,83 @@ const STATED_UPGRADE_TYPE =
   "LegalBodyUpgrade(address legalBody,uint256 version,address implementation,uint256 nonce,uint256 deadline)";
 const STATED_UPGRADE_CANCEL_TYPE =
   "LegalBodyUpgradeCancel(address legalBody,uint256 version,uint256 nonce,uint256 deadline)";
+
+/** What the factory's other type hashes are the hashes of, as the version states them, each copied
+ *  from `LegalBodyFactory.sol` character for character: the Guardian Wallet's approval of an
+ *  amendment and its cancel, the approval of a change of guardian by the Guardian Wallet and the
+ *  new wallet and the Guardian Wallet's cancel of it, the recovery wallet's start of a recovery,
+ *  the Guardian Wallet's naming of a recovery wallet, and the approval of a re-link by the
+ *  identity owner and the Guardian Wallet. What the Guardian Wallet signs to adopt is
+ *  `FACTORY_ADOPTION_TYPE`, the one string the adoption message the server serves is built on. */
+const STATED_AMENDMENT_TYPE =
+  "OperatingAgreementUpdate(address legalBody,bytes32 newHash,uint256 nonce,uint256 deadline)";
+const STATED_AMENDMENT_CANCEL_TYPE =
+  "OperatingAgreementUpdateCancel(address legalBody,bytes32 newHash,uint256 nonce,uint256 deadline)";
+const STATED_GUARDIAN_CHANGE_TYPE =
+  "GuardianChange(string statement,address legalBody,address currentGuardian,address newGuardian,bytes32 operatingAgreementHash,uint256 nonce,uint256 deadline)";
+const STATED_GUARDIAN_CHANGE_CANCEL_TYPE =
+  "GuardianChangeCancel(address legalBody,address newGuardian,uint256 nonce,uint256 deadline)";
+const STATED_GUARDIAN_RECOVERY_TYPE =
+  "GuardianRecovery(string statement,address legalBody,address currentGuardian,address recoveryWallet,bytes32 operatingAgreementHash,uint256 nonce,uint256 deadline)";
+const STATED_RECOVERY_WALLET_TYPE =
+  "RecoveryWallet(address legalBody,address recoveryWallet,uint256 nonce,uint256 deadline)";
+const STATED_RELINK_TYPE =
+  "LegalBodyRelink(address legalBody,uint256 agentId,address identityOwner,uint256 nonce,uint256 deadline)";
+
+/**
+ * The seven other signatures the factory takes, in the order the proof compares them: the getter
+ * of the factory's type hash, the type string it is the hash of, and how a refusal names the
+ * signature and what the version says it names.
+ */
+const STATED_SIGNATURES = [
+  {
+    getter: "AMENDMENT_TYPEHASH",
+    type: STATED_AMENDMENT_TYPE,
+    signature: "the Guardian Wallet's approval of an amendment",
+    names:
+      "the legal body, the fingerprint of the new operating agreement, a number that works once and a time limit",
+  },
+  {
+    getter: "AMENDMENT_CANCEL_TYPEHASH",
+    type: STATED_AMENDMENT_CANCEL_TYPE,
+    signature: "the Guardian Wallet's cancel of an amendment",
+    names:
+      "the legal body, the fingerprint of the amendment it cancels, a number that works once and a time limit",
+  },
+  {
+    getter: "GUARDIAN_CHANGE_TYPEHASH",
+    type: STATED_GUARDIAN_CHANGE_TYPE,
+    signature: "the Guardian Wallet's and the new wallet's approval of a change of guardian",
+    names:
+      "the words by which the new wallet takes the legal body over, the legal body, the Guardian Wallet, the new wallet, the fingerprint of the operating agreement in force, a number that works once and a time limit",
+  },
+  {
+    getter: "GUARDIAN_CHANGE_CANCEL_TYPEHASH",
+    type: STATED_GUARDIAN_CHANGE_CANCEL_TYPE,
+    signature: "the Guardian Wallet's cancel of a change of guardian",
+    names: "the legal body, the new wallet, a number that works once and a time limit",
+  },
+  {
+    getter: "GUARDIAN_RECOVERY_TYPEHASH",
+    type: STATED_GUARDIAN_RECOVERY_TYPE,
+    signature: "the recovery wallet's start of a recovery",
+    names:
+      "the words by which the recovery wallet takes the legal body over, the legal body, the Guardian Wallet, the recovery wallet, the fingerprint of the operating agreement in force, a number that works once and a time limit",
+  },
+  {
+    getter: "RECOVERY_WALLET_TYPEHASH",
+    type: STATED_RECOVERY_WALLET_TYPE,
+    signature: "the Guardian Wallet's naming of a recovery wallet",
+    names: "the legal body, the recovery wallet, a number that works once and a time limit",
+  },
+  {
+    getter: "RELINK_TYPEHASH",
+    type: STATED_RELINK_TYPE,
+    signature: "the identity owner's and the Guardian Wallet's approval of a re-link",
+    names:
+      "the legal body, the agent, the identity owner, a number that works once and a time limit",
+  },
+] as const;
 
 /** What `initializedVersion()` answers on locked code: the largest count, which no setup step can
  *  follow. */
@@ -755,7 +849,9 @@ const ERC1967_IMPLEMENTATION_SLOT: Hex = toHex(
 
 /**
  * What the start line says was proved, for each named set of facts. A name without a line here,
- * or without a proof in {assertLegalBodyContractFacts}, does not compile.
+ * or without a proof in {assertLegalBodyContractFacts}, does not compile. The line of
+ * `guardian_signed_upgrades_cancellable_dissolution` says what those facts were; this build never
+ * prints it, as its proof always refuses ({refuseEarlierContract}).
  */
 export const LEGAL_BODY_CONTRACT_FACTS_PROVED: Readonly<Record<LegalBodyContractFacts, string>> =
   Object.freeze({
@@ -763,6 +859,8 @@ export const LEGAL_BODY_CONTRACT_FACTS_PROVED: Readonly<Record<LegalBodyContract
       "fixed copies of one code, amendment delay bounds, a dissolution its starter can cancel",
     guardian_signed_upgrades_cancellable_dissolution:
       "a list of versions whose first is the code a legal body is created on, one creation code for every legal body at the address the factory predicts, locked code a legal body can leave by an upgrade, thirty days to carry out an upgrade, what the Guardian Wallet signs for an upgrade and for its cancel, amendment delay bounds, a dissolution its starter can cancel",
+    guardian_signed_changes_adoption_on_chain:
+      "a list of versions whose first is the code every legal body is created from, one creation code for every legal body at the address the factory predicts, locked code a legal body can leave by an upgrade, thirty days to carry out a scheduled amendment, upgrade or change of guardian, what the Guardian Wallet signs for an upgrade and for its cancel, amendment delay bounds, a dissolution its starter can cancel, a change of guardian that waits at least fourteen days and a recovery thirty, the adoption the factory checks with its age, the age of its version, the length of its words and its form, what each other signature names, a take-back that closes fourteen days after creation",
   });
 
 /** One proof's subject, and how it words a refusal and a read the node could not answer. */
@@ -774,7 +872,7 @@ interface ContractFactsSubject {
   readonly notServable: (fact: string, cause?: unknown) => Error;
 }
 
-/** `implementation()` on the factory: the address of the code its legal bodies are created on. */
+/** `implementation()` on the factory: the address of the code its legal bodies are created from. */
 async function legalBodyCodeOf(publicClient: PublicClient, s: ContractFactsSubject) {
   try {
     return (await publicClient.readContract({
@@ -908,13 +1006,16 @@ async function factRead<T>(
 }
 
 /**
- * `guardian_signed_upgrades_cancellable_dissolution`, in fifteen reads and one local computation,
- * in this order:
- * 1. `implementation()` on the factory: the address of the code a legal body is created on.
+ * `guardian_signed_changes_adoption_on_chain`, in twenty-nine reads and one local computation, in
+ * this order:
+ * 1. `implementation()` on the factory: the address of the code every legal body is created from.
  * 2. `versionCount()` on the factory: it keeps a list of versions of that code. A factory that
  *    does not answer creates each legal body as a fixed copy, and is refused.
  * 3. `versionInfo(1)` on the factory: the first version on the list is the code of read 1 and is
- *    not withdrawn, so a legal body is created on the first version.
+ *    not withdrawn. Every legal body is created from that code and, in the same transaction,
+ *    moved to the version its Guardian Wallet adopted when that is a later one. The version this
+ *    deployment offers new legal bodies is the configured start version
+ *    (LEGAL_BODY_START_VERSION), which {assertStartVersionOffered} checks, not this proof.
  * 4. `versionOfImplementation` on the factory, for that code: the list files it under version 1
  *    and under no other number.
  * 5. `proxyInitCodeHash()` and `predictLegalBody` on the factory, with a salt of 32 zero bytes,
@@ -925,35 +1026,47 @@ async function factRead<T>(
  *    can leave by an upgrade.
  * 7. `initializedVersion()` and `registrar()` on the code: the code itself is locked, set up by no
  *    one, and it answers the count of setup steps an upgrade is checked against.
- * 8. `EXECUTION_WINDOW()` on the factory: an upgrade can be carried out for thirty days once its
- *    delay has passed.
+ * 8. `EXECUTION_WINDOW()` on the factory: a scheduled amendment, upgrade or change of guardian can
+ *    be carried out for thirty days once its wait has passed.
  * 9. `UPGRADE_TYPEHASH()` and `UPGRADE_CANCEL_TYPEHASH()` on the factory: what the Guardian
  *    Wallet's signature names for an upgrade and for its cancel.
  * 10. `MIN_AMENDMENT_DELAY()` and `MAX_AMENDMENT_DELAY()` on the factory: the bounds of the
  *    amendment delay, which is also the delay of an upgrade.
  * 11. `MAX_AMENDMENT_DELAY()` on the code: the wallet that started a dissolution can cancel it.
+ * 12. `GUARDIAN_CHANGE_MIN_DELAY()` and `GUARDIAN_RECOVERY_DELAY()` on the factory: the waits of a
+ *    change of guardian, fourteen days at least, and of a recovery, thirty days.
+ * 13. `MAX_ADOPTION_AGE()`, `MIN_VERSION_AGE()`, `MAX_STATEMENT_BYTES()` and `ADOPTION_TYPEHASH()`
+ *    on the factory: the rules by which it takes the Guardian Wallet's adoption are the ones the
+ *    server checks an adoption against before it is sent (`FACTORY_MAX_ADOPTION_AGE_SECONDS`,
+ *    {STATED_MIN_VERSION_AGE}, `MAX_ADOPTION_STATEMENT_BYTES`), and its type hash is the hash of
+ *    `FACTORY_ADOPTION_TYPE`, the type string of the adoption message the server serves.
+ * 14. The seven other type hashes on the factory ({STATED_SIGNATURES}): what each other signature
+ *    it takes names.
+ * 15. `DISAVOWAL_WINDOW()` on the factory: its owner can take a legal body back only in the
+ *    body's first fourteen days.
  *
- * Four limits. What a later version does is not proved, and cannot be: the agreement describes
- * the version a legal body is created on. The first version's code is not compared with a hash:
- * a logic contract of this kind holds its own address, so its code differs at each deployment,
- * and reads 6, 7 and 11 are the proof of what it is. The creation code of read 5 is not compared
- * with the ERC-1967 proxy's either: compiled code ends with a hash of its build's settings,
- * which differs between two builds of the same source, so that comparison holds only in the
- * build that deployed the factory, where the deploy script makes it (`DeployMinimal.s.sol`).
- * What the factory created is checked on each body instead, when the statement states its code
- * (`LegalBodyChain.bodyCode`): the runtime, its trailer cut, is the pinned standard proxy, and the
- * implementation slot names the version the factory records. And that the factory's own code
- * cannot be changed rests on which contract stands at the address, as
+ * Four limits. What a later version does is not proved: reads 6, 7 and 11 are of the first
+ * version's code, which every legal body is created from, and a legal body that starts on a
+ * later version runs code this proof does not read. The first version's code is not compared
+ * with a hash: a logic contract of this kind holds its own address, so its code differs at each
+ * deployment, and reads 6, 7 and 11 are the proof of what it is. The creation code of read 5 is
+ * not compared with the ERC-1967 proxy's either: compiled code ends with a hash of its build's
+ * settings, which differs between two builds of the same source, so that comparison holds only
+ * in the build that deployed the factory, where the deploy script makes it
+ * (`DeployMinimal.s.sol`). What the factory created is checked on each body instead, when the
+ * statement states its code (`LegalBodyChain.bodyCode`): the runtime, its trailer cut, is the
+ * pinned standard proxy, and the implementation slot names the version the factory records. And
+ * that the factory's own code cannot be changed rests on which contract stands at the address, as
  * {assertLegalBodyContractFacts} says.
  *
- * That only the controller's admin can add a version to the list or withdraw one, through
- * selectors pinned to the factory and granted to no one, is proved with the factory's wiring
- * ({assertLegalBodyFactoryWiring}), not here.
+ * That only the controller's admin can add a version to the list, withdraw one or take a legal
+ * body back, through selectors pinned to the factory and granted to no one, is proved with the
+ * factory's wiring ({assertLegalBodyFactoryWiring}), not here.
  */
-async function proveGuardianSignedUpgrades(publicClient: PublicClient, s: ContractFactsSubject) {
+async function proveGuardianSignedChanges(publicClient: PublicClient, s: ContractFactsSubject) {
   const factory = { address: s.factory, abi: legalBodyFactoryAbi } as const;
 
-  // 1. The code a legal body is created on.
+  // 1. The code every legal body is created from.
   const code = await legalBodyCodeOf(publicClient, s);
   const logic = { address: code, abi: legalBodyAbi } as const;
 
@@ -969,9 +1082,9 @@ async function proveGuardianSignedUpgrades(publicClient: PublicClient, s: Contra
       `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} keeps no list of versions of the legal body's code, so its legal bodies are fixed copies, and this version is written for legal bodies whose code moves to a later version with the Guardian Wallet's signature`,
     );
 
-  // 3. A legal body is created on the first version.
+  // 3. The first version on the list is that code, and is not withdrawn.
   const notCreatedOnFirst = (first: string) =>
-    `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} creates each legal body on the code at ${code}, and its first version is ${first}, while this version says a legal body is created on the factory's first version`;
+    `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} creates each legal body from the code at ${code}, and its first version is ${first}, while this version says a legal body is created from the code of the factory's first version`;
   if (versionCount < 1n) throw s.notServable(notCreatedOnFirst("not listed"));
   const first = await factRead(s, notCreatedOnFirst("not readable"), () =>
     publicClient.readContract({ ...factory, functionName: "versionInfo", args: [1n] }),
@@ -983,7 +1096,7 @@ async function proveGuardianSignedUpgrades(publicClient: PublicClient, s: Contra
   // 4. The list files that code under version 1.
   const filedUnder = await factRead(
     s,
-    `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} does not answer which version the code at ${code} is, and this version says a legal body is created on the factory's first version`,
+    `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} does not answer which version the code at ${code} is, and this version says a legal body is created from the code of the factory's first version`,
     () =>
       publicClient.readContract({
         ...factory,
@@ -993,7 +1106,7 @@ async function proveGuardianSignedUpgrades(publicClient: PublicClient, s: Contra
   );
   if (filedUnder !== 1n)
     throw s.notServable(
-      `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} lists the code at ${code} as its first version and files that code under version ${filedUnder}, while this version says a legal body is created on the factory's first version`,
+      `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} lists the code at ${code} as its first version and files that code under version ${filedUnder}, while this version says a legal body is created from the code of the factory's first version`,
     );
 
   // 5. Every legal body is created from one creation code, at an address the factory predicts.
@@ -1051,15 +1164,16 @@ async function proveGuardianSignedUpgrades(publicClient: PublicClient, s: Contra
       ),
     );
 
-  // 8. How long an upgrade can be carried out once its delay has passed.
+  // 8. How long a scheduled amendment, upgrade or change of guardian can be carried out once its
+  //    wait has passed.
   const window = await factRead(
     s,
-    `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} does not answer how long an upgrade can be carried out once its delay has passed, and this version states ${STATED_UPGRADE_EXECUTION_WINDOW} seconds`,
+    `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} does not answer how long a scheduled amendment, upgrade or change of guardian can be carried out once its wait has passed, and this version states ${STATED_EXECUTION_WINDOW} seconds`,
     () => publicClient.readContract({ ...factory, functionName: "EXECUTION_WINDOW" }),
   );
-  if (window !== STATED_UPGRADE_EXECUTION_WINDOW)
+  if (window !== STATED_EXECUTION_WINDOW)
     throw s.notServable(
-      `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} leaves ${window} seconds to carry out an upgrade once its delay has passed, and this version states ${STATED_UPGRADE_EXECUTION_WINDOW}`,
+      `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} leaves ${window} seconds to carry out a scheduled amendment, upgrade or change of guardian once its wait has passed, and this version states ${STATED_EXECUTION_WINDOW}`,
     );
 
   // 9. What the Guardian Wallet's signature names, for an upgrade and for its cancel.
@@ -1090,6 +1204,99 @@ async function proveGuardianSignedUpgrades(publicClient: PublicClient, s: Contra
 
   // 11. The code lets the wallet that started a dissolution cancel it.
   await assertCancellableDissolution(publicClient, s, code);
+
+  // 12. The waits of a change of guardian and of a recovery.
+  const [changeMinDelay, recoveryDelay] = await factRead(
+    s,
+    `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} does not answer how long a change of guardian waits, and this version states at least ${STATED_GUARDIAN_CHANGE_MIN_DELAY} seconds for a change and ${STATED_GUARDIAN_RECOVERY_DELAY} seconds for a recovery`,
+    () =>
+      Promise.all([
+        publicClient.readContract({ ...factory, functionName: "GUARDIAN_CHANGE_MIN_DELAY" }),
+        publicClient.readContract({ ...factory, functionName: "GUARDIAN_RECOVERY_DELAY" }),
+      ]),
+  );
+  if (
+    changeMinDelay !== STATED_GUARDIAN_CHANGE_MIN_DELAY ||
+    recoveryDelay !== STATED_GUARDIAN_RECOVERY_DELAY
+  )
+    throw s.notServable(
+      `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} makes a change of guardian wait at least ${changeMinDelay} seconds and a recovery ${recoveryDelay} seconds, and this version states ${STATED_GUARDIAN_CHANGE_MIN_DELAY} and ${STATED_GUARDIAN_RECOVERY_DELAY}`,
+    );
+
+  // 13. The rules by which the factory takes the Guardian Wallet's adoption, and its form.
+  const maxStatementBytes = BigInt(MAX_ADOPTION_STATEMENT_BYTES);
+  const [adoptionAge, versionAge, statementBytes, adoptionType] = await factRead(
+    s,
+    `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} does not answer the rules by which it takes the Guardian Wallet's adoption, and this version says a legal body is created only from that adoption, checked by the factory`,
+    () =>
+      Promise.all([
+        publicClient.readContract({ ...factory, functionName: "MAX_ADOPTION_AGE" }),
+        publicClient.readContract({ ...factory, functionName: "MIN_VERSION_AGE" }),
+        publicClient.readContract({ ...factory, functionName: "MAX_STATEMENT_BYTES" }),
+        publicClient.readContract({ ...factory, functionName: "ADOPTION_TYPEHASH" }),
+      ]),
+  );
+  if (adoptionAge !== FACTORY_MAX_ADOPTION_AGE_SECONDS)
+    throw s.notServable(
+      `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} creates a legal body from an adoption up to ${adoptionAge} seconds after it was signed, and this version states ${FACTORY_MAX_ADOPTION_AGE_SECONDS}`,
+    );
+  if (versionAge !== STATED_MIN_VERSION_AGE)
+    throw s.notServable(
+      `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} creates a legal body on a version other than the first once that version has been published ${versionAge} seconds, and this version states ${STATED_MIN_VERSION_AGE}`,
+    );
+  if (statementBytes !== maxStatementBytes)
+    throw s.notServable(
+      `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} takes words of adoption, of a change of guardian and of a recovery of up to ${statementBytes} bytes, and this version states ${maxStatementBytes}`,
+    );
+  if (adoptionType.toLowerCase() !== keccak256(toHex(FACTORY_ADOPTION_TYPE)))
+    throw s.notServable(
+      `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} takes the Guardian Wallet's adoption in another form, and this version says the adoption names its words, the agent, the agent's key, the Guardian Wallet, the amendment delay, the fingerprint of the operating agreement, the version the legal body starts on and the address of its code, and the time it was signed`,
+    );
+
+  // 14. What each other signature the factory takes names.
+  const otherTypes = await factRead(
+    s,
+    `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} does not answer the form of the signatures it takes for an amendment and its cancel, a change of guardian and its cancel, a recovery, a recovery wallet and a re-link, and this version says what each names`,
+    () =>
+      Promise.all(
+        STATED_SIGNATURES.map((stated) =>
+          publicClient.readContract({ ...factory, functionName: stated.getter }),
+        ),
+      ),
+  );
+  for (const [i, stated] of STATED_SIGNATURES.entries())
+    if (otherTypes[i]?.toLowerCase() !== keccak256(toHex(stated.type)))
+      throw s.notServable(
+        `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} takes ${stated.signature} in another form, and this version says it names ${stated.names}`,
+      );
+
+  // 15. How long after its creation a legal body can be taken back.
+  const takeBackWindow = await factRead(
+    s,
+    `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} does not answer how long after its creation a legal body can be taken back, and this version states ${STATED_DISAVOWAL_WINDOW} seconds`,
+    () => publicClient.readContract({ ...factory, functionName: "DISAVOWAL_WINDOW" }),
+  );
+  if (takeBackWindow !== STATED_DISAVOWAL_WINDOW)
+    throw s.notServable(
+      `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} lets a legal body be taken back up to ${takeBackWindow} seconds after its creation, and this version states ${STATED_DISAVOWAL_WINDOW}`,
+    );
+}
+
+/**
+ * `guardian_signed_upgrades_cancellable_dissolution`, on this build: refused, whatever the factory
+ * answers, with no read. These are the facts of the legal body contract before the change of
+ * guardian wallet, the recovery wallet and the adoption on chain, and this build serves the
+ * factory of the later contract. The text that names them says the factory is the body's
+ * "manager" and that a lost Guardian Wallet can never be replaced: both are false on the later
+ * contract, and the facts name cannot say so.
+ */
+async function refuseEarlierContract(
+  _publicClient: PublicClient,
+  s: ContractFactsSubject,
+): Promise<void> {
+  throw s.notServable(
+    "this agreement was written for the legal body contract before the change of guardian wallet, the recovery wallet and the adoption on chain, and this server serves the factory of the later contract",
+  );
 }
 
 /** The proof of each named set of facts. */
@@ -1097,7 +1304,8 @@ const CONTRACT_FACTS_PROOFS: Readonly<
   Record<LegalBodyContractFacts, (c: PublicClient, s: ContractFactsSubject) => Promise<void>>
 > = {
   fixed_copy_cancellable_dissolution: proveFixedCopies,
-  guardian_signed_upgrades_cancellable_dissolution: proveGuardianSignedUpgrades,
+  guardian_signed_upgrades_cancellable_dissolution: refuseEarlierContract,
+  guardian_signed_changes_adoption_on_chain: proveGuardianSignedChanges,
 };
 
 /**
@@ -1112,9 +1320,11 @@ const CONTRACT_FACTS_PROOFS: Readonly<
  * that read's message. Only a read the node could not answer is a fault: `unreadable`, a
  * verification outage.
  *
- * Each named set of facts has its own proof ({proveFixedCopies}, {proveGuardianSignedUpgrades}), and
- * a name with none does not compile. The two sets exclude each other: a factory whose legal
- * bodies are fixed copies fails the proof written for upgradeable ones, and the reverse.
+ * Each named set of facts has its own proof, and a name with none does not compile. The facts of
+ * fixed copies ({proveFixedCopies}) and those of the later upgradeable contract
+ * ({proveGuardianSignedChanges}) exclude each other: a factory whose legal bodies are fixed
+ * copies fails the proof written for upgradeable ones, and the reverse. The facts of the earlier
+ * upgradeable contract are refused on this build with no read ({refuseEarlierContract}).
  */
 export async function assertLegalBodyContractFacts(
   publicClient: PublicClient,

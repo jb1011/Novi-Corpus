@@ -13,15 +13,17 @@ import {
   zeroAddress,
   zeroHash,
 } from "viem";
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import {
   LEGAL_BODY_CONTRACT_FACTS_PROVED,
   assertLegalBodyContractFacts,
 } from "../../../src/adapters/arc/bootVerify";
 
 /**
- * The start check for an agreement written for legal bodies their guardian can upgrade: what it
- * reads, in which order, and what each refusal says.
+ * The start check for an agreement written for legal bodies their guardian can upgrade, on the
+ * legal body contract with a changeable Guardian Wallet, a recovery wallet and the adoption on
+ * chain (`guardian_signed_changes_adoption_on_chain`): what it reads, in which order, and what
+ * each refusal says. And the facts name of the earlier contract, which this build refuses.
  */
 
 const FACTORY = "0x5FbDB2315678afecb367f032d93F642f64180aa3" as Address;
@@ -45,15 +47,35 @@ const PROXY = getContractAddress({
   bytecodeHash: INIT_CODE_HASH,
 });
 
+/** The type strings of `back/src/LegalBodyFactory.sol`, copied character for character. */
+const UPGRADE_TYPE =
+  "LegalBodyUpgrade(address legalBody,uint256 version,address implementation,uint256 nonce,uint256 deadline)";
+const UPGRADE_CANCEL_TYPE =
+  "LegalBodyUpgradeCancel(address legalBody,uint256 version,uint256 nonce,uint256 deadline)";
+const ADOPTION_TYPE =
+  "LegalBodyAdoption(string statement,uint256 agentId,address agentKey,address guardian,uint256 amendmentDelay,bytes32 operatingAgreementHash,uint256 version,address implementation,uint256 issuedAt)";
+const AMENDMENT_TYPE =
+  "OperatingAgreementUpdate(address legalBody,bytes32 newHash,uint256 nonce,uint256 deadline)";
+const AMENDMENT_CANCEL_TYPE =
+  "OperatingAgreementUpdateCancel(address legalBody,bytes32 newHash,uint256 nonce,uint256 deadline)";
+const GUARDIAN_CHANGE_TYPE =
+  "GuardianChange(string statement,address legalBody,address currentGuardian,address newGuardian,bytes32 operatingAgreementHash,uint256 nonce,uint256 deadline)";
+const GUARDIAN_CHANGE_CANCEL_TYPE =
+  "GuardianChangeCancel(address legalBody,address newGuardian,uint256 nonce,uint256 deadline)";
+const RECOVERY_WALLET_TYPE =
+  "RecoveryWallet(address legalBody,address recoveryWallet,uint256 nonce,uint256 deadline)";
+const GUARDIAN_RECOVERY_TYPE =
+  "GuardianRecovery(string statement,address legalBody,address currentGuardian,address recoveryWallet,bytes32 operatingAgreementHash,uint256 nonce,uint256 deadline)";
+const RELINK_TYPE =
+  "LegalBodyRelink(address legalBody,uint256 agentId,address identityOwner,uint256 nonce,uint256 deadline)";
+
+const hashOf = (type: string) => keccak256(toHex(type));
+/** The hash of the same type with its last field typed otherwise: a form one field away. */
+const nearMiss = (type: string) => hashOf(type.replace(/uint256 (\w+)\)$/, "uint64 $1)"));
+
 /** What the Guardian Wallet signs for an upgrade, and for its cancel. */
-const UPGRADE_TYPEHASH = keccak256(
-  toHex(
-    "LegalBodyUpgrade(address legalBody,uint256 version,address implementation,uint256 nonce,uint256 deadline)",
-  ),
-);
-const CANCEL_TYPEHASH = keccak256(
-  toHex("LegalBodyUpgradeCancel(address legalBody,uint256 version,uint256 nonce,uint256 deadline)"),
-);
+const UPGRADE_TYPEHASH = hashOf(UPGRADE_TYPE);
+const CANCEL_TYPEHASH = hashOf(UPGRADE_CANCEL_TYPE);
 const LOCKED = 2n ** 64n - 1n;
 const upper = (hex: Hex) => hex.toUpperCase().replace("0X", "0x") as Hex;
 
@@ -67,7 +89,7 @@ type VersionInfo = {
 };
 type Answer = Address | Hex | bigint | VersionInfo | typeof REVERTS | Error;
 
-/** What the fifteen reads answer: eleven at the factory, four at the code. */
+/** What the twenty-nine reads answer: twenty-five at the factory, four at the code. */
 interface Answers {
   implementation: Answer;
   versionCount: Answer;
@@ -84,7 +106,89 @@ interface Answers {
   initializedVersion: Answer;
   registrar: Answer;
   codeMaxDelay: Answer;
+  guardianChangeMinDelay: Answer;
+  guardianRecoveryDelay: Answer;
+  maxAdoptionAge: Answer;
+  minVersionAge: Answer;
+  maxStatementBytes: Answer;
+  adoptionTypehash: Answer;
+  amendmentTypehash: Answer;
+  amendmentCancelTypehash: Answer;
+  guardianChangeTypehash: Answer;
+  guardianChangeCancelTypehash: Answer;
+  guardianRecoveryTypehash: Answer;
+  recoveryWalletTypehash: Answer;
+  relinkTypehash: Answer;
+  disavowalWindow: Answer;
 }
+
+/**
+ * The seven other signatures the factory takes, in the order the proof compares them: the answer
+ * that holds the factory's type hash, its getter, the type string it is the hash of, and how a
+ * refusal names the signature and what it names.
+ */
+const SIGNATURES = [
+  {
+    key: "amendmentTypehash",
+    getter: "AMENDMENT_TYPEHASH",
+    type: AMENDMENT_TYPE,
+    signature: "the Guardian Wallet's approval of an amendment",
+    names:
+      "the legal body, the fingerprint of the new operating agreement, a number that works once and a time limit",
+  },
+  {
+    key: "amendmentCancelTypehash",
+    getter: "AMENDMENT_CANCEL_TYPEHASH",
+    type: AMENDMENT_CANCEL_TYPE,
+    signature: "the Guardian Wallet's cancel of an amendment",
+    names:
+      "the legal body, the fingerprint of the amendment it cancels, a number that works once and a time limit",
+  },
+  {
+    key: "guardianChangeTypehash",
+    getter: "GUARDIAN_CHANGE_TYPEHASH",
+    type: GUARDIAN_CHANGE_TYPE,
+    signature: "the Guardian Wallet's and the new wallet's approval of a change of guardian",
+    names:
+      "the words by which the new wallet takes the legal body over, the legal body, the Guardian Wallet, the new wallet, the fingerprint of the operating agreement in force, a number that works once and a time limit",
+  },
+  {
+    key: "guardianChangeCancelTypehash",
+    getter: "GUARDIAN_CHANGE_CANCEL_TYPEHASH",
+    type: GUARDIAN_CHANGE_CANCEL_TYPE,
+    signature: "the Guardian Wallet's cancel of a change of guardian",
+    names: "the legal body, the new wallet, a number that works once and a time limit",
+  },
+  {
+    key: "guardianRecoveryTypehash",
+    getter: "GUARDIAN_RECOVERY_TYPEHASH",
+    type: GUARDIAN_RECOVERY_TYPE,
+    signature: "the recovery wallet's start of a recovery",
+    names:
+      "the words by which the recovery wallet takes the legal body over, the legal body, the Guardian Wallet, the recovery wallet, the fingerprint of the operating agreement in force, a number that works once and a time limit",
+  },
+  {
+    key: "recoveryWalletTypehash",
+    getter: "RECOVERY_WALLET_TYPEHASH",
+    type: RECOVERY_WALLET_TYPE,
+    signature: "the Guardian Wallet's naming of a recovery wallet",
+    names: "the legal body, the recovery wallet, a number that works once and a time limit",
+  },
+  {
+    key: "relinkTypehash",
+    getter: "RELINK_TYPEHASH",
+    type: RELINK_TYPE,
+    signature: "the identity owner's and the Guardian Wallet's approval of a re-link",
+    names:
+      "the legal body, the agent, the identity owner, a number that works once and a time limit",
+  },
+] as const satisfies readonly {
+  key: keyof Answers;
+  getter: string;
+  type: string;
+  signature: string;
+  names: string;
+}[];
 
 const firstVersion = (over: Partial<VersionInfo> = {}): VersionInfo => ({
   implementation: CODE,
@@ -96,29 +200,57 @@ const firstVersion = (over: Partial<VersionInfo> = {}): VersionInfo => ({
 
 const at = (address: Address, functionName: string) => `${address.toLowerCase()} ${functionName}`;
 
+/** Every answer as the factory and its code answer, each value written out here. */
+const STATED: Answers = {
+  implementation: CODE,
+  versionCount: 1n,
+  versionInfo: firstVersion(),
+  versionOfImplementation: 1n,
+  proxyInitCodeHash: INIT_CODE_HASH,
+  predictLegalBody: PROXY,
+  window: 2_592_000n,
+  upgradeTypehash: UPGRADE_TYPEHASH,
+  cancelTypehash: CANCEL_TYPEHASH,
+  factoryMinDelay: 172_800n,
+  factoryMaxDelay: 2_592_000n,
+  proxiableUUID: SLOT,
+  initializedVersion: LOCKED,
+  registrar: zeroAddress,
+  codeMaxDelay: 31_536_000n,
+  guardianChangeMinDelay: 1_209_600n,
+  guardianRecoveryDelay: 2_592_000n,
+  maxAdoptionAge: 604_800n,
+  minVersionAge: 604_800n,
+  maxStatementBytes: 2_048n,
+  adoptionTypehash: hashOf(ADOPTION_TYPE),
+  amendmentTypehash: hashOf(AMENDMENT_TYPE),
+  amendmentCancelTypehash: hashOf(AMENDMENT_CANCEL_TYPE),
+  guardianChangeTypehash: hashOf(GUARDIAN_CHANGE_TYPE),
+  guardianChangeCancelTypehash: hashOf(GUARDIAN_CHANGE_CANCEL_TYPE),
+  guardianRecoveryTypehash: hashOf(GUARDIAN_RECOVERY_TYPE),
+  recoveryWalletTypehash: hashOf(RECOVERY_WALLET_TYPE),
+  relinkTypehash: hashOf(RELINK_TYPE),
+  disavowalWindow: 1_209_600n,
+};
+
+/** The reads the later contract added: a factory of the earlier contract answers none of them. */
+const LATER_READS = [
+  "guardianChangeMinDelay",
+  "guardianRecoveryDelay",
+  "maxAdoptionAge",
+  "minVersionAge",
+  "maxStatementBytes",
+  "adoptionTypehash",
+  ...SIGNATURES.map((s) => s.key),
+  "disavowalWindow",
+] as const satisfies readonly (keyof Answers)[];
+
 /**
  * A chain that answers by address and function name. Every other read reverts, as a contract
  * without that function answers. `calls`, when given, records each read in the order it was made.
  */
 function chain(over: Partial<Answers> = {}, calls?: string[]): PublicClient {
-  const a: Answers = {
-    implementation: CODE,
-    versionCount: 1n,
-    versionInfo: firstVersion(),
-    versionOfImplementation: 1n,
-    proxyInitCodeHash: INIT_CODE_HASH,
-    predictLegalBody: PROXY,
-    window: 2_592_000n,
-    upgradeTypehash: UPGRADE_TYPEHASH,
-    cancelTypehash: CANCEL_TYPEHASH,
-    factoryMinDelay: 172_800n,
-    factoryMaxDelay: 2_592_000n,
-    proxiableUUID: SLOT,
-    initializedVersion: LOCKED,
-    registrar: zeroAddress,
-    codeMaxDelay: 31_536_000n,
-    ...over,
-  };
+  const a: Answers = { ...STATED, ...over };
   const answers = new Map<string, Answer>([
     [at(FACTORY, "implementation"), a.implementation],
     [at(FACTORY, "versionCount"), a.versionCount],
@@ -131,6 +263,14 @@ function chain(over: Partial<Answers> = {}, calls?: string[]): PublicClient {
     [at(FACTORY, "UPGRADE_CANCEL_TYPEHASH"), a.cancelTypehash],
     [at(FACTORY, "MIN_AMENDMENT_DELAY"), a.factoryMinDelay],
     [at(FACTORY, "MAX_AMENDMENT_DELAY"), a.factoryMaxDelay],
+    [at(FACTORY, "GUARDIAN_CHANGE_MIN_DELAY"), a.guardianChangeMinDelay],
+    [at(FACTORY, "GUARDIAN_RECOVERY_DELAY"), a.guardianRecoveryDelay],
+    [at(FACTORY, "MAX_ADOPTION_AGE"), a.maxAdoptionAge],
+    [at(FACTORY, "MIN_VERSION_AGE"), a.minVersionAge],
+    [at(FACTORY, "MAX_STATEMENT_BYTES"), a.maxStatementBytes],
+    [at(FACTORY, "ADOPTION_TYPEHASH"), a.adoptionTypehash],
+    ...SIGNATURES.map((s) => [at(FACTORY, s.getter), a[s.key]] as const),
+    [at(FACTORY, "DISAVOWAL_WINDOW"), a.disavowalWindow],
     [at(CODE, "proxiableUUID"), a.proxiableUUID],
     [at(CODE, "initializedVersion"), a.initializedVersion],
     [at(CODE, "registrar"), a.registrar],
@@ -160,7 +300,7 @@ function chain(over: Partial<Answers> = {}, calls?: string[]): PublicClient {
 
 const facts = {
   factory: FACTORY,
-  facts: "guardian_signed_upgrades_cancellable_dissolution" as const,
+  facts: "guardian_signed_changes_adoption_on_chain" as const,
   agreementVersion: VERSION,
 };
 
@@ -176,7 +316,7 @@ async function failure(over: Partial<Answers>): Promise<Error> {
 
 const REFUSED = `boot: LEGAL_BODY_AGREEMENT_VERSION ${VERSION} cannot be served: `;
 const NOT_FIRST = (first: string) =>
-  `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} creates each legal body on the code at ${CODE}, and its first version is ${first}, while this version says a legal body is created on the factory's first version`;
+  `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} creates each legal body from the code at ${CODE}, and its first version is ${first}, while this version says a legal body is created from the code of the factory's first version`;
 const NOT_PROXY_LOGIC = `${REFUSED}the legal bodies of LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} run the code at ${CODE}, which does not answer proxiableUUID() with the ERC-1967 implementation slot, and this version says a legal body keeps one address while its code moves to a later version`;
 const NOT_ONE_CREATION_CODE = (how: string) =>
   `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} does not create every legal body from one creation code at the address it predicts (${how}), and this version says a legal body keeps one address for its whole life`;
@@ -185,12 +325,19 @@ const NOT_LOCKED = (answers: string) =>
 const OTHER_SIGNATURE = (how: string) =>
   `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} ${how}, and this version says an upgrade's signature names the legal body, the version, the address of that version's code, a number that works once and a time limit, and a cancel's names the legal body, the version, that number and a time limit`;
 const NOT_CANCELLABLE = `${REFUSED}the legal bodies of LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} run code under which the wallet that started a dissolution cannot cancel it, and this version says the Guardian Wallet can`;
+const NO_WINDOW = `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} does not answer how long a scheduled amendment, upgrade or change of guardian can be carried out once its wait has passed, and this version states 2592000 seconds`;
+const NO_GUARDIAN_WAITS = `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} does not answer how long a change of guardian waits, and this version states at least 1209600 seconds for a change and 2592000 seconds for a recovery`;
+const GUARDIAN_WAITS = (change: bigint, recovery: bigint) =>
+  `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} makes a change of guardian wait at least ${change} seconds and a recovery ${recovery} seconds, and this version states 1209600 and 2592000`;
+const NO_ADOPTION_RULES = `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} does not answer the rules by which it takes the Guardian Wallet's adoption, and this version says a legal body is created only from that adoption, checked by the factory`;
+const OTHER_FORMS = `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} does not answer the form of the signatures it takes for an amendment and its cancel, a change of guardian and its cancel, a recovery, a recovery wallet and a re-link, and this version says what each names`;
+const NO_TAKE_BACK_WINDOW = `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} does not answer how long after its creation a legal body can be taken back, and this version states 1209600 seconds`;
 
-test("the facts hold on a factory that lists versions and creates each legal body as a proxy on the first", async () => {
+test("the facts hold on a factory that lists versions, creates each legal body as a proxy from the first, and answers every wait, limit and form as stated", async () => {
   await expect(assertLegalBodyContractFacts(chain(), facts)).resolves.toBeUndefined();
 });
 
-test("a factory with more than one version still holds: only the first is the code a body is created on", async () => {
+test("a factory with more than one version still holds: only the first is the code every legal body is created from", async () => {
   await expect(
     assertLegalBodyContractFacts(chain({ versionCount: 3n }), facts),
   ).resolves.toBeUndefined();
@@ -222,12 +369,12 @@ test.each<[string, Partial<Answers>, string]>([
   [
     "4a, versionOfImplementation reverts",
     { versionOfImplementation: REVERTS },
-    `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} does not answer which version the code at ${CODE} is, and this version says a legal body is created on the factory's first version`,
+    `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} does not answer which version the code at ${CODE} is, and this version says a legal body is created from the code of the factory's first version`,
   ],
   [
     "4b, the list files the code under version 2",
     { versionOfImplementation: 2n },
-    `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} lists the code at ${CODE} as its first version and files that code under version 2, while this version says a legal body is created on the factory's first version`,
+    `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} lists the code at ${CODE} as its first version and files that code under version 2, while this version says a legal body is created from the code of the factory's first version`,
   ],
   [
     "5a, proxyInitCodeHash() reverts",
@@ -281,15 +428,11 @@ test.each<[string, Partial<Answers>, string]>([
       `answers initializedVersion() with 18446744073709551615 and registrar() with ${OTHER_CODE}`,
     ),
   ],
-  [
-    "8a, EXECUTION_WINDOW() reverts",
-    { window: REVERTS },
-    `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} does not answer how long an upgrade can be carried out once its delay has passed, and this version states 2592000 seconds`,
-  ],
+  ["8a, EXECUTION_WINDOW() reverts", { window: REVERTS }, NO_WINDOW],
   [
     "8b, EXECUTION_WINDOW() answers 7 days",
     { window: 604_800n },
-    `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} leaves 604800 seconds to carry out an upgrade once its delay has passed, and this version states 2592000`,
+    `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} leaves 604800 seconds to carry out a scheduled amendment, upgrade or change of guardian once its wait has passed, and this version states 2592000`,
   ],
   [
     "9a, UPGRADE_TYPEHASH() reverts",
@@ -331,10 +474,84 @@ test.each<[string, Partial<Answers>, string]>([
     { codeMaxDelay: 2_592_000n },
     NOT_CANCELLABLE,
   ],
+  [
+    "12a, GUARDIAN_CHANGE_MIN_DELAY() reverts",
+    { guardianChangeMinDelay: REVERTS },
+    NO_GUARDIAN_WAITS,
+  ],
+  ["12b, GUARDIAN_RECOVERY_DELAY() reverts", { guardianRecoveryDelay: REVERTS }, NO_GUARDIAN_WAITS],
+  [
+    "12c, GUARDIAN_CHANGE_MIN_DELAY() answers 2 days",
+    { guardianChangeMinDelay: 172_800n },
+    GUARDIAN_WAITS(172_800n, 2_592_000n),
+  ],
+  [
+    "12d, GUARDIAN_RECOVERY_DELAY() answers 14 days",
+    { guardianRecoveryDelay: 1_209_600n },
+    GUARDIAN_WAITS(1_209_600n, 1_209_600n),
+  ],
+  ["13a, MAX_ADOPTION_AGE() reverts", { maxAdoptionAge: REVERTS }, NO_ADOPTION_RULES],
+  ["13b, MIN_VERSION_AGE() reverts", { minVersionAge: REVERTS }, NO_ADOPTION_RULES],
+  ["13c, MAX_STATEMENT_BYTES() reverts", { maxStatementBytes: REVERTS }, NO_ADOPTION_RULES],
+  ["13d, ADOPTION_TYPEHASH() reverts", { adoptionTypehash: REVERTS }, NO_ADOPTION_RULES],
+  [
+    "13e, MAX_ADOPTION_AGE() answers 1 day",
+    { maxAdoptionAge: 86_400n },
+    `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} creates a legal body from an adoption up to 86400 seconds after it was signed, and this version states 604800`,
+  ],
+  [
+    "13f, MIN_VERSION_AGE() answers 0",
+    { minVersionAge: 0n },
+    `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} creates a legal body on a version other than the first once that version has been published 0 seconds, and this version states 604800`,
+  ],
+  [
+    "13g, MAX_STATEMENT_BYTES() answers 1024",
+    { maxStatementBytes: 1_024n },
+    `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} takes words of adoption, of a change of guardian and of a recovery of up to 1024 bytes, and this version states 2048`,
+  ],
+  [
+    "13h, the adoption is signed in another form",
+    { adoptionTypehash: nearMiss(ADOPTION_TYPE) },
+    `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} takes the Guardian Wallet's adoption in another form, and this version says the adoption names its words, the agent, the agent's key, the Guardian Wallet, the amendment delay, the fingerprint of the operating agreement, the version the legal body starts on and the address of its code, and the time it was signed`,
+  ],
+  ...SIGNATURES.map(
+    (s, i) =>
+      [`14${"abcdefg"[i]}, ${s.getter}() reverts`, { [s.key]: REVERTS }, OTHER_FORMS] as [
+        string,
+        Partial<Answers>,
+        string,
+      ],
+  ),
+  ...SIGNATURES.map(
+    (s, i) =>
+      [
+        `14${"hijklmn"[i]}, ${s.getter}() is the hash of another form`,
+        { [s.key]: nearMiss(s.type) },
+        `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} takes ${s.signature} in another form, and this version says it names ${s.names}`,
+      ] as [string, Partial<Answers>, string],
+  ),
+  ["15a, DISAVOWAL_WINDOW() reverts", { disavowalWindow: REVERTS }, NO_TAKE_BACK_WINDOW],
+  [
+    "15b, DISAVOWAL_WINDOW() answers 30 days",
+    { disavowalWindow: 2_592_000n },
+    `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} lets a legal body be taken back up to 2592000 seconds after its creation, and this version states 1209600`,
+  ],
 ])("a fact that does not hold refuses the start, read %s", async (_, over, message) => {
   await expect(assertLegalBodyContractFacts(chain(over), facts)).rejects.toThrow(
     new Error(message),
   );
+});
+
+test("each other signature's form is the contract's own: a near miss of one field is refused, the hash of another signature's type too", async () => {
+  // Every pair of the seven, each answered with the other's hash: no two are taken for each other.
+  for (const s of SIGNATURES)
+    for (const other of SIGNATURES) {
+      if (other === s) continue;
+      const failed = await failure({ [s.key]: hashOf(other.type) } as Partial<Answers>);
+      expect(failed.message, `${s.getter} answers ${other.getter}`).toBe(
+        `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} takes ${s.signature} in another form, and this version says it names ${s.names}`,
+      );
+    }
 });
 
 test("a hash is compared whatever the case of the answer", async () => {
@@ -345,6 +562,8 @@ test("a hash is compared whatever the case of the answer", async () => {
         proxyInitCodeHash: upper(INIT_CODE_HASH),
         upgradeTypehash: upper(UPGRADE_TYPEHASH),
         cancelTypehash: upper(CANCEL_TYPEHASH),
+        adoptionTypehash: upper(hashOf(ADOPTION_TYPE)),
+        ...Object.fromEntries(SIGNATURES.map((s) => [s.key, upper(hashOf(s.type))])),
       }),
       facts,
     ),
@@ -369,6 +588,10 @@ test.each<[string, Partial<Answers>]>([
   ["9", { cancelTypehash: transportFault("UPGRADE_CANCEL_TYPEHASH", FACTORY) }],
   ["10", { factoryMinDelay: transportFault("MIN_AMENDMENT_DELAY", FACTORY) }],
   ["11", { codeMaxDelay: transportFault("MAX_AMENDMENT_DELAY", CODE) }],
+  ["12", { guardianRecoveryDelay: transportFault("GUARDIAN_RECOVERY_DELAY", FACTORY) }],
+  ["13", { adoptionTypehash: transportFault("ADOPTION_TYPEHASH", FACTORY) }],
+  ["14", { relinkTypehash: transportFault("RELINK_TYPEHASH", FACTORY) }],
+  ["15", { disavowalWindow: transportFault("DISAVOWAL_WINDOW", FACTORY) }],
   ["2, a bare error", { versionCount: new Error("socket hang up") }],
 ])("a node that cannot answer read %s is a fault, not a refusal", async (_, over) => {
   const down = Object.values(over)[0];
@@ -382,7 +605,7 @@ test.each<[string, Partial<Answers>]>([
 test("the reads are made in order, and a refusal stops them", async () => {
   const calls: string[] = [];
   await assertLegalBodyContractFacts(chain({}, calls), facts);
-  expect(calls).toHaveLength(15);
+  expect(calls).toHaveLength(29);
   // Reads made together have no fixed order between them: each step is compared as a set.
   const steps: [number, string[]][] = [
     [1, [at(FACTORY, "implementation")]],
@@ -396,6 +619,18 @@ test("the reads are made in order, and a refusal stops them", async () => {
     [2, [at(FACTORY, "UPGRADE_TYPEHASH"), at(FACTORY, "UPGRADE_CANCEL_TYPEHASH")]],
     [2, [at(FACTORY, "MIN_AMENDMENT_DELAY"), at(FACTORY, "MAX_AMENDMENT_DELAY")]],
     [1, [at(CODE, "MAX_AMENDMENT_DELAY")]],
+    [2, [at(FACTORY, "GUARDIAN_CHANGE_MIN_DELAY"), at(FACTORY, "GUARDIAN_RECOVERY_DELAY")]],
+    [
+      4,
+      [
+        at(FACTORY, "MAX_ADOPTION_AGE"),
+        at(FACTORY, "MIN_VERSION_AGE"),
+        at(FACTORY, "MAX_STATEMENT_BYTES"),
+        at(FACTORY, "ADOPTION_TYPEHASH"),
+      ],
+    ],
+    [7, SIGNATURES.map((s) => at(FACTORY, s.getter))],
+    [1, [at(FACTORY, "DISAVOWAL_WINDOW")]],
   ];
   let from = 0;
   for (const [count, reads] of steps) {
@@ -410,7 +645,7 @@ test("the reads are made in order, and a refusal stops them", async () => {
   expect(stopped).toEqual([at(FACTORY, "implementation"), at(FACTORY, "versionCount")]);
 });
 
-test("the two sets of facts exclude each other on one factory", async () => {
+test("the two sets of facts the proofs read exclude each other on one factory", async () => {
   // This factory lists versions and predicts the address of an ERC-1967 proxy, not of a minimal
   // proxy: the proof written for fixed copies refuses it at its second read.
   await expect(
@@ -422,13 +657,71 @@ test("the two sets of facts exclude each other on one factory", async () => {
   ).rejects.toThrow(/does not create each legal body as a fixed copy/);
 });
 
+describe("the facts of the legal body contract before the change of guardian wallet, the recovery wallet and the adoption on chain", () => {
+  const earlier = {
+    factory: FACTORY,
+    facts: "guardian_signed_upgrades_cancellable_dissolution" as const,
+    agreementVersion: VERSION,
+  };
+  const EARLIER = `${REFUSED}this agreement was written for the legal body contract before the change of guardian wallet, the recovery wallet and the adoption on chain, and this server serves the factory of the later contract`;
+
+  /** The error the check fails with. Fails if it passes. */
+  const refusedOn = (client: PublicClient) =>
+    assertLegalBodyContractFacts(client, earlier).then(
+      () => {
+        throw new Error("expected the start check to refuse, but it passed");
+      },
+      (err: unknown) => err as Error,
+    );
+
+  test.each<[string, Partial<Answers>]>([
+    ["a factory that answers every read of the later contract's facts as stated", {}],
+    [
+      "a factory that answers the reads the earlier contract's facts were proved by, and none the later contract added",
+      Object.fromEntries(LATER_READS.map((k) => [k, REVERTS])) as Partial<Answers>,
+    ],
+    ["a factory of fixed copies, with no list of versions", { versionCount: REVERTS }],
+    [
+      "a node that answers no read",
+      Object.fromEntries(
+        (Object.keys(STATED) as (keyof Answers)[]).map((k) => [k, new Error("socket hang up")]),
+      ) as Partial<Answers>,
+    ],
+  ])("are refused at start, before any read, on %s", async (_, over) => {
+    const calls: string[] = [];
+    const failed = await refusedOn(chain(over, calls));
+    expect(failed.message).toBe(EARLIER);
+    expect(failed.message).not.toMatch(/could not verify|RPC read failed/);
+    expect(calls).toEqual([]);
+  });
+});
+
+test("a facts name with no proof does not compile, and stops the start if it is reached anyway", async () => {
+  const calls: string[] = [];
+  await expect(
+    assertLegalBodyContractFacts(chain({}, calls), {
+      factory: FACTORY,
+      // @ts-expect-error a name with no proof is not a facts name
+      facts: "guardian_signed_changes",
+      agreementVersion: VERSION,
+    }),
+  ).rejects.toThrow(
+    new Error("boot: no proof is written for the contract facts guardian_signed_changes"),
+  );
+  expect(calls).toEqual([]);
+});
+
 test("each named set of facts has a line for the start log", () => {
   expect(Object.keys(LEGAL_BODY_CONTRACT_FACTS_PROVED).sort()).toEqual([
     "fixed_copy_cancellable_dissolution",
+    "guardian_signed_changes_adoption_on_chain",
     "guardian_signed_upgrades_cancellable_dissolution",
   ]);
   for (const line of Object.values(LEGAL_BODY_CONTRACT_FACTS_PROVED)) {
     expect(line).toContain("amendment delay bounds");
     expect(line).toContain("a dissolution its starter can cancel");
   }
+  expect(LEGAL_BODY_CONTRACT_FACTS_PROVED.guardian_signed_changes_adoption_on_chain).toBe(
+    "a list of versions whose first is the code every legal body is created from, one creation code for every legal body at the address the factory predicts, locked code a legal body can leave by an upgrade, thirty days to carry out a scheduled amendment, upgrade or change of guardian, what the Guardian Wallet signs for an upgrade and for its cancel, amendment delay bounds, a dissolution its starter can cancel, a change of guardian that waits at least fourteen days and a recovery thirty, the adoption the factory checks with its age, the age of its version, the length of its words and its form, what each other signature names, a take-back that closes fourteen days after creation",
+  );
 });
