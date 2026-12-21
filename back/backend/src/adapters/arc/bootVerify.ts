@@ -141,6 +141,26 @@ export const LEGAL_BODY_RELEASE_SELECTORS: readonly GrantedSelector[] = [
   },
 ] as const;
 
+/** The take-back by name, as the start's refusals say it ({LEGAL_BODY_TAKE_BACK_SELECTORS}). */
+const LEGAL_BODY_TAKE_BACK: readonly GrantedSelector[] = [
+  {
+    name: "LegalBodyFactory.disavowLegalBody",
+    selector: selectorOf(legalBodyFactoryAbi, "LegalBodyFactory", "disavowLegalBody"),
+  },
+];
+
+/**
+ * The factory's take-back: its owner takes back, for good, what the factory says of a body it
+ * created, within fourteen days of its creation. Derived from the generated ABI, never hardcoded.
+ * Pinned to the factory on the controller and granted to no one, as the release selectors are: a
+ * take-back is a cold-key ceremony, and the executor key must never be able to take a legal body
+ * back. When the factory lists versions, boot refuses to start unless it is pinned to the factory
+ * and the executor does not hold it.
+ */
+export const LEGAL_BODY_TAKE_BACK_SELECTORS: readonly Hex[] = LEGAL_BODY_TAKE_BACK.map(
+  (s) => s.selector,
+);
+
 /**
  * `role id = bytes32(bytes4 selector)` — the selector LEFT-aligned in a bytes32 (the Euler shape
  * the controller uses). Right-padding is what makes the selector namespace disjoint from
@@ -335,12 +355,13 @@ export const LEGAL_BODY_FACTORY_DOMAIN = { name: "Novi LegalBodyFactory", versio
  *
  * A factory that lists versions of the legal body's code gets three more checks: it lists at least
  * one version (its constructor lists the first, so a count of zero is not this build's factory),
- * both release selectors are pinned to it, and the executor holds neither (a release is a cold-key
- * ceremony). A factory with no list of versions gets none of the three, and boots only once it
- * shows it creates fixed copies ({assertCreatesFixedCopies}): a `versionCount()` that comes back
- * refused is not, alone, taken for a factory without versions. The result says which kind stands
- * at the address: the number of versions listed, or `null` for a factory proved to create fixed
- * copies. The backend states each legal body's code from that result for as long as it runs.
+ * both release selectors and the take-back selector are pinned to it, and the executor holds none
+ * of the three (a release and a take-back are cold-key ceremonies). A factory with no list of
+ * versions gets none of these checks, and boots only once it shows it creates fixed copies
+ * ({assertCreatesFixedCopies}): a `versionCount()` that comes back refused is not, alone, taken
+ * for a factory without versions. The result says which kind stands at the address: the number of
+ * versions listed, or `null` for a factory proved to create fixed copies. The backend states each
+ * legal body's code from that result for as long as it runs.
  *
  * Why the domain and the chain id: every legal-body record stores its chain id, write-once, and
  * every link signature is bound to this domain (name, version, chain id, the factory's address).
@@ -483,12 +504,41 @@ export async function assertLegalBodyFactoryWiring(
     throw new Error(
       `boot: LEGAL_BODY_FACTORY_ADDRESS ${p.factory} lists no version of the legal body's code, though a legal-body factory lists its first version when it is deployed — this is not a factory this build can serve`,
     );
-  let releasePins: readonly Address[];
-  let releaseGrants: readonly boolean[];
+  await assertPinnedAndNotGranted(
+    publicClient,
+    p,
+    LEGAL_BODY_RELEASE_SELECTORS,
+    "the release selectors",
+    "a release of legal-body code is a cold-key ceremony",
+  );
+  await assertPinnedAndNotGranted(
+    publicClient,
+    p,
+    LEGAL_BODY_TAKE_BACK,
+    "the take-back selector",
+    "a take-back of a legal body is a cold-key ceremony",
+  );
+  return { versionCount };
+}
+
+/**
+ * The rule for a selector only a cold key may use: each of `selectors` is pinned to the factory on
+ * the controller, and the executor does not hold it. `what` names the list when a read fails;
+ * `ceremony` says, in the refusal of a grant, why no executor may hold it.
+ */
+async function assertPinnedAndNotGranted(
+  publicClient: PublicClient,
+  p: { factory: Address; controller: Address; executor: Address },
+  selectors: readonly GrantedSelector[],
+  what: string,
+  ceremony: string,
+): Promise<void> {
+  let pins: readonly Address[];
+  let grants: readonly boolean[];
   try {
-    [releasePins, releaseGrants] = await Promise.all([
+    [pins, grants] = await Promise.all([
       Promise.all(
-        LEGAL_BODY_RELEASE_SELECTORS.map(
+        selectors.map(
           (s) =>
             publicClient.readContract({
               address: p.controller,
@@ -499,7 +549,7 @@ export async function assertLegalBodyFactoryWiring(
         ),
       ),
       Promise.all(
-        LEGAL_BODY_RELEASE_SELECTORS.map(
+        selectors.map(
           (s) =>
             publicClient.readContract({
               address: p.controller,
@@ -512,29 +562,22 @@ export async function assertLegalBodyFactoryWiring(
     ]);
   } catch (err) {
     const refused = contractRefusal(err);
-    if (!refused)
-      throw unreadable(
-        `the release selectors of the legal-body factory (factory ${p.factory})`,
-        err,
-      );
+    if (!refused) throw unreadable(`${what} of the legal-body factory (factory ${p.factory})`, err);
     throw new Error(
       `boot: CONTROLLER_ADDRESS ${p.controller} does not answer as the controller of LEGAL_BODY_FACTORY_ADDRESS ${p.factory} on this chain (${refused.reason})`,
       { cause: err },
     );
   }
-  const unpinned = LEGAL_BODY_RELEASE_SELECTORS.filter(
-    (_, i) => !releasePins[i] || !isAddressEqual(releasePins[i]!, p.factory),
-  );
+  const unpinned = selectors.filter((_, i) => !pins[i] || !isAddressEqual(pins[i]!, p.factory));
   if (unpinned.length > 0)
     throw new Error(
       `boot: ${unpinned.map((s) => `${s.name} (${s.selector})`).join(", ")} not pinned to LEGAL_BODY_FACTORY_ADDRESS ${p.factory} on CONTROLLER_ADDRESS ${p.controller} — pin each selector to the factory (setBoundTarget) from the controller admin`,
     );
-  const released = LEGAL_BODY_RELEASE_SELECTORS.filter((_, i) => releaseGrants[i]);
-  if (released.length > 0)
+  const held = selectors.filter((_, i) => grants[i]);
+  if (held.length > 0)
     throw new Error(
-      `boot: executor ${p.executor} (the address of PLATFORM_PRIVATE_KEY) holds ${released.map((s) => `${s.name} (${s.selector})`).join(", ")} on CONTROLLER_ADDRESS ${p.controller} — a release of legal-body code is a cold-key ceremony and no executor may hold it; revoke the grant from the controller admin`,
+      `boot: executor ${p.executor} (the address of PLATFORM_PRIVATE_KEY) holds ${held.map((s) => `${s.name} (${s.selector})`).join(", ")} on CONTROLLER_ADDRESS ${p.controller} — ${ceremony} and no executor may hold it; revoke the grant from the controller admin`,
     );
-  return { versionCount };
 }
 
 /**
@@ -542,8 +585,9 @@ export async function assertLegalBodyFactoryWiring(
  * `predictLegalBody` with a salt of 32 zero bytes answers the CREATE2 address of a minimal proxy
  * (EIP-1167) to the code `implementation()` names. A factory that lists versions predicts the
  * address of an ERC-1967 proxy instead, so a `versionCount()` refused by a node that reports a
- * failure as a revert stops the start here. Without this, the release-selector checks would be
- * skipped and every legal body of an upgradeable factory would be stated as fixed code.
+ * failure as a revert stops the start here. Without this, the checks of the release selectors and
+ * of the take-back selector would be skipped, and every legal body of an upgradeable factory would
+ * be stated as fixed code.
  */
 async function assertCreatesFixedCopies(publicClient: PublicClient, factory: Address) {
   const notFixedCopies = `boot: LEGAL_BODY_FACTORY_ADDRESS ${factory} answers no versionCount(), and does not show that it creates each legal body as a fixed copy of its code: this build serves a factory that lists versions or one that creates fixed copies, and cannot tell which this is`;

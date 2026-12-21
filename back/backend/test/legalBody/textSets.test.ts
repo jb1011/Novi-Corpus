@@ -19,6 +19,7 @@ import {
   AGREEMENT_TEXTS,
   type AgreementText,
   CHARTER_LEGAL_TEXTS,
+  type LegalTextSet,
   PRODUCTION_NEEDS,
   PRODUCTION_NEEDS_BUILT,
   type ProductionNeed,
@@ -26,6 +27,7 @@ import {
   adoptionRuleOfVersion,
   adoptionStatementOfVersion,
   agreementTextOfVersion,
+  assertAdoptionWordsServed,
   assertContractFactsProvable,
   assertProductionNeedsBuilt,
   assertSetUsable,
@@ -271,6 +273,73 @@ test("a pair that states contract facts is served only where a legal-body factor
   expect(() => assertContractFactsProvable(octoberLegalTexts(), undefined)).not.toThrow();
 });
 
+// ── the words of adoption a legal-body factory takes: 1 to 2,048 bytes in UTF-8 ──
+
+const FACTORY = "0x3333333333333333333333333333333333333333";
+
+/** The start's refusal of a pair whose words of adoption the factory would not take. */
+const wordsRefused = (version: string, what: string) =>
+  new Error(
+    `boot: LEGAL_BODY_AGREEMENT_VERSION ${version} cannot be served with LEGAL_BODY_FACTORY_ADDRESS: this factory takes an adoption only with its words, and this text ${what}`,
+  );
+
+/** The Charter pair, with other words of adoption. */
+function charterWith(adoptionStatement: string | null): LegalTextSet {
+  const charter = CHARTER_LEGAL_TEXTS.agreement;
+  if (charter.kind !== "charter") throw new Error("the Charter pair holds a Charter");
+  return { ...CHARTER_LEGAL_TEXTS, agreement: { ...charter, adoptionStatement } };
+}
+
+/** A two-byte character in UTF-8, written as its code. */
+const E_ACUTE = String.fromCharCode(0xe9);
+
+test("with a legal-body factory, a pair whose agreement has no words of adoption is refused at start: the October pair", () => {
+  expect(() => assertAdoptionWordsServed(octoberLegalTexts(), FACTORY)).toThrow(
+    wordsRefused("2026-10-draft-1", "has none"),
+  );
+  // A Charter with no words, or with words that are empty, has none either.
+  for (const words of [null, ""])
+    expect(() => assertAdoptionWordsServed(charterWith(words), FACTORY)).toThrow(
+      wordsRefused("2026-11-draft-6", "has none"),
+    );
+});
+
+test("with no legal-body factory, the words of adoption are not asked for", () => {
+  expect(() => assertAdoptionWordsServed(octoberLegalTexts(), undefined)).not.toThrow();
+  expect(() => assertAdoptionWordsServed(charterWith(null), undefined)).not.toThrow();
+  expect(() => assertAdoptionWordsServed(charterWith("a".repeat(2049)), undefined)).not.toThrow();
+});
+
+test("with a legal-body factory, a pair with words of adoption of 1 to 2,048 bytes is served: the Charter pair", () => {
+  expect(() => assertAdoptionWordsServed(CHARTER_LEGAL_TEXTS, FACTORY)).not.toThrow();
+  for (const words of ["a", "a".repeat(2048), E_ACUTE.repeat(1024)])
+    expect(() => assertAdoptionWordsServed(charterWith(words), FACTORY)).not.toThrow();
+});
+
+test("words of adoption over 2,048 bytes in UTF-8 are refused, counted in bytes and not in characters", () => {
+  expect(() => assertAdoptionWordsServed(charterWith("a".repeat(2049)), FACTORY)).toThrow(
+    wordsRefused("2026-11-draft-6", "is one whose words are 2,049 bytes, over the factory's 2,048"),
+  );
+  // 1,025 characters of two bytes each: under 2,048 characters, over 2,048 bytes.
+  expect(() => assertAdoptionWordsServed(charterWith(E_ACUTE.repeat(1025)), FACTORY)).toThrow(
+    wordsRefused("2026-11-draft-6", "is one whose words are 2,050 bytes, over the factory's 2,048"),
+  );
+});
+
+test("every version tagged with words of adoption has words of 1 to 2,048 bytes in UTF-8", () => {
+  const withWords = AGREEMENT_TEXTS.flatMap((t) =>
+    t.kind === "charter" && t.adoptionStatement !== null
+      ? [[t.text.version, t.adoptionStatement] as const]
+      : [],
+  );
+  expect(withWords.length).toBeGreaterThan(0);
+  for (const [version, words] of withWords) {
+    const bytes = Buffer.byteLength(words, "utf8");
+    expect(bytes, version).toBeGreaterThanOrEqual(1);
+    expect(bytes, version).toBeLessThanOrEqual(2048);
+  }
+});
+
 test("the pair is chosen once, at start, by the setting", () => {
   const files = sourcesUnder(SRC);
   const naming = (name: string) =>
@@ -294,6 +363,10 @@ test("the pair is chosen once, at start, by the setting", () => {
     "legalBody/texts/sets.ts",
   ]);
   expect(naming("assertContractFactsProvable").sort()).toEqual([
+    "api/main.ts",
+    "legalBody/texts/sets.ts",
+  ]);
+  expect(naming("assertAdoptionWordsServed").sort()).toEqual([
     "api/main.ts",
     "legalBody/texts/sets.ts",
   ]);
@@ -359,6 +432,15 @@ test("the start checks what the pair's steps before a grant is served for signat
   expect(main.match(/\bassertGrantSafetyWiring\(/g)).toHaveLength(1);
   expect(main).toMatch(
     /\n {2}assertProductionNeedsBuilt\(legalTexts, legalBodyEnvironment\(cfg\), PRODUCTION_NEEDS_BUILT\);\n {2}assertGrantSafetyWiring\(legalTexts, legalBodyEnvironment\(cfg\), cfg\);\n/,
+  );
+});
+
+test("the start checks the pair's words of adoption right after its contract facts, against the factory it names", () => {
+  // Before the database is opened: a pair the factory would take no adoption on never starts.
+  const main = readFileSync(join(SRC, "api/main.ts"), "utf8");
+  expect(main.match(/\bassertAdoptionWordsServed\(/g)).toHaveLength(1);
+  expect(main).toMatch(
+    /\n {2}assertContractFactsProvable\(legalTexts, cfg\.legalBodyFactory\);\n {2}assertAdoptionWordsServed\(legalTexts, cfg\.legalBodyFactory\);\n/,
   );
 });
 

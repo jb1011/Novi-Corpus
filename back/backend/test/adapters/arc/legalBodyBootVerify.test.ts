@@ -22,6 +22,8 @@ import { legalBodyFactoryAbi } from "../../../src/abis/generated";
 import {
   CONTROLLER_GRANTED_SELECTORS,
   LEGAL_BODY_GRANTED_SELECTORS,
+  LEGAL_BODY_RELEASE_SELECTORS,
+  LEGAL_BODY_TAKE_BACK_SELECTORS,
   STATED_MIN_VERSION_AGE,
   assertLegalBodyContractFacts,
   assertLegalBodyFactoryWiring,
@@ -97,15 +99,23 @@ interface World {
   pins: ReadonlyMap<Hex, Address>;
   /** The (selector, account) grants the controller holds. */
   grants: readonly (readonly [selector: Hex, account: Address])[];
-  /** The factory's `implementation()` and `predictLegalBody(0)`. Unset, the read reverts. The
-   *  factory reverts `versionCount()`, so the boot check reads these to prove fixed copies. */
+  /** What the factory's `versionCount()` answers: a factory that lists versions. Unset, the read
+   *  reverts, as a factory of fixed copies answers. */
+  versionCount?: bigint;
+  /** The factory's `implementation()` and `predictLegalBody(0)`. Unset, the read reverts. A
+   *  factory that reverts `versionCount()` gets these read, to prove it creates fixed copies. */
   implementation?: Address;
   predicted?: Address;
   /** Those two reads fail with this, as a node failing mid-check would. */
   kindDown?: Error;
+  /** The controller's two reads of this selector, its pin and the executor's grant of it, fail
+   *  with this error, as a node failing mid-check would. */
+  selectorDown?: { readonly selector: Hex; readonly error: Error };
   /** Every read fails with this, as a dead RPC would. */
   down?: Error;
 }
+
+const sameHex = (a: unknown, b: Hex) => String(a).toLowerCase() === b.toLowerCase();
 
 const grantKey = (role: string, account: string) =>
   `${role.toLowerCase()}:${account.toLowerCase()}`;
@@ -163,6 +173,9 @@ function chain(over: Partial<World> = {}): PublicClient {
             zeroHash,
             [],
           ];
+        case "versionCount":
+          if (world.versionCount !== undefined) return world.versionCount;
+          break;
         case "implementation":
           if (world.kindDown) throw world.kindDown;
           if (world.implementation) return world.implementation;
@@ -175,8 +188,12 @@ function chain(over: Partial<World> = {}): PublicClient {
     if (isAddressEqual(call.address, CONTROLLER))
       switch (call.functionName) {
         case "boundTarget":
+          if (world.selectorDown && sameHex(args[0], world.selectorDown.selector))
+            throw world.selectorDown.error;
           return world.pins.get((args[0] as string).toLowerCase() as Hex) ?? zeroAddress;
         case "hasRole":
+          if (world.selectorDown && sameHex(args[0], selectorRole(world.selectorDown.selector)))
+            throw world.selectorDown.error;
           return granted.has(grantKey(args[0] as string, args[1] as string));
       }
     const { abi, functionName } = call;
@@ -382,6 +399,100 @@ test("an RPC failure is reported as 'could not verify', never as misconfiguratio
     expect(message).toMatch(/could not verify.*RPC read failed/s);
     expect(message).not.toContain("does not answer");
   }
+});
+
+/**
+ * THE SELECTORS ONLY A COLD KEY MAY USE, on a factory that lists versions: the two release
+ * selectors and the take-back, the factory's `disavowLegalBody(address,string)`, by which its owner
+ * takes back a body it created. Boot treats the take-back as it treats the release selectors:
+ * pinned to the factory on the controller, and not granted to the executor. Each selector is
+ * spelled from its Solidity signature, not read from the lists the check uses.
+ */
+const PUBLISH = toFunctionSelector("publishVersion(address)");
+const WITHDRAW = toFunctionSelector("withdrawVersion(uint256)");
+const TAKE_BACK = toFunctionSelector("disavowLegalBody(address,string)");
+const TAKE_BACK_NAMED = `LegalBodyFactory.disavowLegalBody (${TAKE_BACK})`;
+/** The long dash of the start's sentences, U+2014, written as its code. */
+const DASH = String.fromCharCode(0x2014);
+
+/** Every selector pinned to the factory, as a real deploy leaves the controller. */
+const PINNED: ReadonlyMap<Hex, Address> = new Map<Hex, Address>([
+  ...LEGAL_BODY_GRANTED_SELECTORS.map((s) => [s.selector, LB_FACTORY] as const),
+  [PUBLISH, LB_FACTORY],
+  [WITHDRAW, LB_FACTORY],
+  [TAKE_BACK, LB_FACTORY],
+]);
+/** A factory that lists one version, every selector pinned to it, and the executor holding the
+ *  two legal-body grants and nothing else. */
+const listing = (over: Partial<World> = {}): Partial<World> => ({
+  versionCount: 1n,
+  pins: PINNED,
+  ...over,
+});
+/** The pins with `selector` pinned to `target`, or left out when `target` is undefined. */
+const pinnedTo = (selector: Hex, target: Address | undefined): ReadonlyMap<Hex, Address> => {
+  const pins = new Map(PINNED);
+  if (target === undefined) pins.delete(selector);
+  else pins.set(selector, target);
+  return pins;
+};
+/** The executor's two legal-body grants, and `selector` granted to it as well. */
+const executorAlsoHolds = (selector: Hex) => [
+  ...LEGAL_BODY_GRANTED_SELECTORS.map((s) => [s.selector, EXECUTOR] as const),
+  [selector, EXECUTOR] as const,
+];
+
+describe("the release selectors", () => {
+  test("one not pinned: the start is refused, naming only that one", async () => {
+    expect(await refusal(listing({ pins: pinnedTo(WITHDRAW, undefined) }))).toBe(
+      `boot: LegalBodyFactory.withdrawVersion (${WITHDRAW}) not pinned to LEGAL_BODY_FACTORY_ADDRESS ${LB_FACTORY} on CONTROLLER_ADDRESS ${CONTROLLER} ${DASH} pin each selector to the factory (setBoundTarget) from the controller admin`,
+    );
+  });
+
+  test("one granted to the executor: the start is refused, naming that one and the key", async () => {
+    expect(await refusal(listing({ grants: executorAlsoHolds(PUBLISH) }))).toBe(
+      `boot: executor ${EXECUTOR} (the address of PLATFORM_PRIVATE_KEY) holds LegalBodyFactory.publishVersion (${PUBLISH}) on CONTROLLER_ADDRESS ${CONTROLLER} ${DASH} a release of legal-body code is a cold-key ceremony and no executor may hold it; revoke the grant from the controller admin`,
+    );
+  });
+});
+
+describe("the take-back selector", () => {
+  const notPinned = `boot: ${TAKE_BACK_NAMED} not pinned to LEGAL_BODY_FACTORY_ADDRESS ${LB_FACTORY} on CONTROLLER_ADDRESS ${CONTROLLER} ${DASH} pin each selector to the factory (setBoundTarget) from the controller admin`;
+
+  test("the take-back list is exactly the factory's disavowLegalBody(address,string)", () => {
+    expect(LEGAL_BODY_TAKE_BACK_SELECTORS).toEqual([TAKE_BACK]);
+  });
+
+  test("pinned to the factory and granted to no one: the start passes, with the versions listed", async () => {
+    await expect(assertLegalBodyFactoryWiring(chain(listing()), wiring)).resolves.toEqual({
+      versionCount: 1n,
+    });
+  });
+
+  test("not pinned: the start is refused, naming the take-back and no release selector", async () => {
+    const message = await refusal(listing({ pins: pinnedTo(TAKE_BACK, undefined) }));
+    expect(message).toBe(notPinned);
+    for (const s of LEGAL_BODY_RELEASE_SELECTORS) expect(message).not.toContain(s.name);
+  });
+
+  test("pinned to another contract: the start is refused, naming the take-back", async () => {
+    expect(await refusal(listing({ pins: pinnedTo(TAKE_BACK, OTHER) }))).toBe(notPinned);
+  });
+
+  test("granted to the executor: the start is refused, naming the take-back and the key", async () => {
+    const message = await refusal(listing({ grants: executorAlsoHolds(TAKE_BACK) }));
+    expect(message).toBe(
+      `boot: executor ${EXECUTOR} (the address of PLATFORM_PRIVATE_KEY) holds ${TAKE_BACK_NAMED} on CONTROLLER_ADDRESS ${CONTROLLER} ${DASH} a take-back of a legal body is a cold-key ceremony and no executor may hold it; revoke the grant from the controller admin`,
+    );
+    for (const s of LEGAL_BODY_RELEASE_SELECTORS) expect(message).not.toContain(s.name);
+  });
+
+  test("a node failing while the take-back is read is 'could not verify', never a refusal", async () => {
+    const error = new Error("socket hang up");
+    expect(await refusal(listing({ selectorDown: { selector: TAKE_BACK, error } }))).toBe(
+      `boot: could not verify the take-back selector of the legal-body factory (factory ${LB_FACTORY}) on-chain (RPC read failed against ARC_TESTNET_RPC_URL) ${DASH} the deployment may be fine, but it cannot be confirmed; fix connectivity and restart`,
+    );
+  });
 });
 
 /**

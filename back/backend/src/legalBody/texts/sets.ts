@@ -1,3 +1,5 @@
+import type { Address } from "viem";
+import { MAX_ADOPTION_STATEMENT_BYTES, utf8ByteLength } from "../../persistence/legalBodyInput";
 import { SCHEDULE_A_WORDING } from "../grant";
 import {
   CHARTER_ADOPTION_RULE_2026_11_DRAFT_1,
@@ -290,6 +292,33 @@ export function assertContractFactsProvable(set: LegalTextSet, factory: string |
   if (set.contractFacts === null || factory !== undefined) return;
   throw new Error(
     `Invalid config: LEGAL_BODY_AGREEMENT_VERSION ${set.agreement.text.version} needs LEGAL_BODY_FACTORY_ADDRESS: what this version says of the legal body's contract is proved against that factory at start`,
+  );
+}
+
+/** A whole number with a comma between groups of three digits, as the start's sentences write
+ *  it: `2,048`. Not `toLocaleString`, whose output depends on the machine's locale data. */
+const groupDigits = (n: number): string => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+
+/**
+ * Throws when the deployment names a legal-body factory and `set` cannot be adopted on it: that
+ * factory creates a legal body only from an adoption that carries its words, of 1 to
+ * `MAX_ADOPTION_STATEMENT_BYTES` bytes in UTF-8, and the words are the ones the agreement's version
+ * is tagged with, which the agreement carries and the adoption doors read by its version
+ * (`adoptionStatementOfVersion`). A text with none, or with longer words, would fail every order
+ * at its adoption, so the pair is not served. With no legal-body factory nothing is adopted on
+ * chain, and nothing is asked.
+ */
+export function assertAdoptionWordsServed(set: LegalTextSet, factory: Address | undefined): void {
+  if (factory === undefined) return;
+  const { agreement } = set;
+  const words = agreement.kind === "charter" ? agreement.adoptionStatement : null;
+  const bytes = words === null ? 0 : utf8ByteLength(words);
+  if (bytes >= 1 && bytes <= MAX_ADOPTION_STATEMENT_BYTES) return;
+  const refused = `boot: LEGAL_BODY_AGREEMENT_VERSION ${agreement.text.version} cannot be served with LEGAL_BODY_FACTORY_ADDRESS: this factory takes an adoption only with its words, and this text`;
+  throw new Error(
+    bytes === 0
+      ? `${refused} has none`
+      : `${refused} is one whose words are ${groupDigits(bytes)} bytes, over the factory's ${groupDigits(MAX_ADOPTION_STATEMENT_BYTES)}`,
   );
 }
 

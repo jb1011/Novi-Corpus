@@ -88,6 +88,7 @@ import {
 import {
   PRODUCTION_NEEDS_BUILT,
   adoptionRuleOfVersion,
+  assertAdoptionWordsServed,
   assertContractFactsProvable,
   assertProductionNeedsBuilt,
   assertSetUsable,
@@ -201,15 +202,16 @@ async function main() {
    * customer company doors its declaration, and the config answer the status of both. A name that
    * is not a selectable version, a pair no order can be placed on, a pair a production deployment
    * cannot serve yet, a pair whose steps before a grant is served for signature this production
-   * deployment cannot take (World ID set for production, the email provider's sender), or a pair
-   * whose contract facts have no legal-body factory to be proved against stops the boot before
-   * the database is opened.
+   * deployment cannot take (World ID set for production, the email provider's sender), a pair
+   * whose contract facts have no legal-body factory to be proved against, or a pair with no words
+   * of adoption the named legal-body factory takes stops the boot before the database is opened.
    */
   const legalTexts = legalTextsOf(cfg.legalBodyAgreementVersion);
   assertSetUsable(legalTexts);
   assertProductionNeedsBuilt(legalTexts, legalBodyEnvironment(cfg), PRODUCTION_NEEDS_BUILT);
   assertGrantSafetyWiring(legalTexts, legalBodyEnvironment(cfg), cfg);
   assertContractFactsProvable(legalTexts, cfg.legalBodyFactory);
+  assertAdoptionWordsServed(legalTexts, cfg.legalBodyFactory);
   console.log(
     `[boot] legal texts: agreement ${legalTexts.agreement.text.version} (${legalTexts.agreement.text.status}), declaration ${legalTexts.declaration.version} (${legalTexts.declaration.status})`,
   );
@@ -342,7 +344,7 @@ async function main() {
       `[boot] legal-body factory wiring verified on-chain: owner, registry, typed-data domain on chain ${cfg.chainId}, ${LEGAL_BODY_GRANTED_SELECTORS.length} pinned executor grants${
         versionCount === null
           ? ", a factory with no list of versions (its legal bodies are fixed copies): no start version can be offered on it"
-          : `, ${versionCount} version(s) of the legal body's code listed, the 2 release selectors pinned and not granted to the executor`
+          : `, ${versionCount} version(s) of the legal body's code listed, the 2 release selectors and the take-back selector pinned and not granted to the executor`
       }`,
     );
     legalBodyFactoryVersionCount = versionCount;
