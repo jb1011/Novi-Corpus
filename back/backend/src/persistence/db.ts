@@ -1390,10 +1390,8 @@ const SCHEDULED_JOB_RUNS_DDL = `
  *    resend, and its failure time, `failed_at`; the delivery job deletes it 30 days after it;
  *  - once `sent`, it holds no address, no text and no HTML: an email carries invite codes, tokens
  *    and links meant for one person, and those must not outlive the send in this database (the
- *    invite table itself keeps only a hash). The subject, the kind, the ids and the states stay.
- *    Subjects carry no personal data, except the subject of the notice of a change recorded on a
- *    legal body (`legal_body_change_notice`), which names the company: a company's name can carry
- *    its founder's name, and a sent row keeps it;
+ *    invite table itself keeps only a hash). The subject, the kind, the ids and the states stay,
+ *    and subjects carry no personal data;
  *  - a contact write never has a subject or a body;
  *  - the states hang together: a pending row has its next attempt, a sent row its message id and
  *    time, and only a sent row a delivery state (with its time).

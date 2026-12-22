@@ -119,11 +119,12 @@ export function writeNoticeEmails(
 
 /**
  * Writes the emails of one notice to the Guardian, inside the caller's transaction: the email to
- * the current address under `keys.current` and, when there is one, the same email to the previous
- * address under `keys.previous`. The notices with a link reach it through `writeNoticeEmails`; the
- * notice of a change recorded on a legal body, which carries none, calls it directly. Throws when
- * the current key is taken: the row there is not this call's. Answers the email to the current
- * address as anyone may read it, and the other email's id.
+ * the current address under `keys.current` and, when there is one, the email to the previous
+ * address under `keys.previous`, in `previousWords` when given and otherwise in the same words.
+ * The notices with a link reach it through `writeNoticeEmails`, with one set of words; the notice
+ * of a change recorded on a legal body, which carries no link, calls it directly, with a set of
+ * words for each address. Throws when the current key is taken: the row there is not this call's.
+ * Answers the email to the current address as anyone may read it, and the other email's id.
  */
 export function enqueueNoticeEmails(
   deps: Pick<GrantNoticeDeps, "outbox">,
@@ -137,11 +138,14 @@ export function enqueueNoticeEmails(
     to: Pick<GuardianEmailRecipients, "current" | "previous">;
     keys: { current: string; previous: string };
     words: { subject: string; text: string; html: string };
+    /** The words of the email to the previous address; absent, they are `words`. */
+    previousWords?: { subject: string; text: string; html: string };
   },
 ): { email: OutboxRow; previousEmailId: string | null } {
-  const notice = { kind: input.kind, subjectRef: input.subjectRef, ...input.words };
+  const notice = { kind: input.kind, subjectRef: input.subjectRef };
   const current = deps.outbox.enqueue({
     ...notice,
+    ...input.words,
     idempotencyKey: input.keys.current,
     to: input.to.current,
   });
@@ -151,6 +155,7 @@ export function enqueueNoticeEmails(
       ? null
       : deps.outbox.enqueue({
           ...notice,
+          ...(input.previousWords ?? input.words),
           idempotencyKey: input.keys.previous,
           to: input.to.previous,
         });

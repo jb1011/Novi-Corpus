@@ -1,4 +1,4 @@
-import { type Hex, zeroAddress } from "viem";
+import type { Hex } from "viem";
 import { agreementCompanyName } from "../legalBody/agreement";
 import { opsLog } from "../observability/opsLog";
 import type { LegalBodyRecord } from "../persistence/legalBodyRepository";
@@ -19,18 +19,19 @@ export type { LegalBodyChange } from "./templates/legalBodyChangeNotice";
  * THE QUEUE OF THE NOTICE TO THE GUARDIAN OF A CHANGE RECORDED ON A LEGAL BODY. The reader of the
  * factory's changes calls this for each change it finds on a legal body this deployment created,
  * whoever sent the transaction: an amendment recorded, a change or a recovery of the Guardian
- * Wallet scheduled, the recovery wallet set, changed or removed, the legal body linked again to its
- * agent, a change of Guardian Wallet completed (`LegalBodyChange`). It is sent on every deployment
- * where it can be, with no mode and no setting.
+ * Wallet scheduled, the recovery wallet set, a re-link recorded after the agent's identity moved to
+ * another owner, a change of Guardian Wallet completed (`LegalBodyChange`). It is sent on every
+ * deployment where it can be, with no mode and no setting.
  *
  * Who is told, and how, as the notice of a change of a grant (`grantChangeNotice.ts`, whose deps it
  * shares): the address recorded for the order's tenant, read at the block's second, and the address
- * it replaced while that one's seven days run (`recipientsAt`), both with the same words. After a
- * completed change of Guardian Wallet the address is still the one of the person who created the
- * order, and the notices keep going to it: that person is the one a theft would hurt. No link and
- * no token: there is nothing to click, so no row in `grant_notice_links`. The emails are written in
- * one transaction (`enqueueNoticeEmails`): both, or none. `subject_ref` is the legal body's public
- * id.
+ * it replaced while that one's seven days run (`recipientsAt`). The two carry the same subject and
+ * body, and each its own sentences of why its address receives it (the template's `recipient`).
+ * After a completed change of Guardian Wallet the address is still the one of the person who
+ * created the order, and the notices keep going to it: that person is the one a theft would hurt.
+ * No link and no token: there is nothing to click, so no row in `grant_notice_links`. The emails
+ * are written in one transaction (`enqueueNoticeEmails`): both, or none. `subject_ref` is the legal
+ * body's public id.
  *
  * Once per change: the key holds the legal body's public id, the transaction's hash and the log's
  * index (`legalBodyChangeNoticeIdempotencyKey`). Asked again for the same change, as when a window
@@ -44,12 +45,9 @@ export type { LegalBodyChange } from "./templates/legalBodyChangeNotice";
  * NEVER THROWS. Each outcome is at most one line, naming the legal body by its public id and the
  * change by its kind, never an email address, a wallet address, a hash or a token:
  *  - `legal_body_change_notice_queued` (info);
- *  - `legal_body_change_notice_skipped` with its reason (`LegalBodyChangeNoticeSkipReason`): no
- *    email system on this deployment, or no address recorded, an info line, and on a production
- *    deployment a CRITICAL one, since there the guardian is then never told; a recovery wallet set
- *    from none to none, a warn line on every deployment, with its own code
- *    (`recovery_wallet_none_to_none`), and no email: nothing changed and no sentence is true of
- *    it, so it is asked about first;
+ *  - `legal_body_change_notice_skipped` with its reason (`GrantNoticeSkipReason`): no email system
+ *    on this deployment, or no address recorded, an info line, and on a production deployment a
+ *    CRITICAL one, since there the guardian is then never told;
  *  - `legal_body_change_notice_enqueue_failed` (error) with the failure's class, never the error's
  *    text, CRITICAL for the words.
  * A repeat writes none.
@@ -83,33 +81,13 @@ export interface LegalBodyChangeNoticeEvent {
 /** The class of a failure: what cannot be told truthfully, or a fault of the database. */
 export type LegalBodyChangeNoticeFailure = "words" | "store";
 
-/**
- * Why a notice of a change is not sent although nothing failed: the reasons of the grant notices
- * (no email system, no address recorded), and a recovery wallet set from none to none, a call the
- * factory takes that changes nothing and of which no sentence is true. Its own type, so the grant
- * notices' list stays as it is.
- */
-export type LegalBodyChangeNoticeSkipReason =
-  | GrantNoticeSkipReason
-  | "recovery_wallet_none_to_none";
-
 export interface LegalBodyChangeNoticeResult {
   /** True when the notice of this change is in the outbox: written now, or by an earlier call. */
   queued: boolean;
-  skipped?: LegalBodyChangeNoticeSkipReason;
+  /** Why it is not sent although nothing failed: the grant notices' reasons. */
+  skipped?: GrantNoticeSkipReason;
   /** Set when the notice was neither queued nor skipped. */
   failed?: LegalBodyChangeNoticeFailure;
-}
-
-/** A recovery wallet set from none to none: no wallet before, and none after. Compared as text,
- *  which never throws: a value that is no address is not the zero address, and the words refuse
- *  it as they refuse any shape they cannot tell. */
-function isNoneToNone(change: LegalBodyChange): boolean {
-  return (
-    change.kind === "recovery_wallet_set" &&
-    String(change.previousWallet).toLowerCase() === zeroAddress &&
-    String(change.wallet).toLowerCase() === zeroAddress
-  );
 }
 
 /** Queues the notice of the change `e` on the legal body `row`. Undefined deps: the deployment has
@@ -123,18 +101,13 @@ export function queueLegalBodyChangeNotice(
 ): LegalBodyChangeNoticeResult {
   const { publicId } = row;
   const kind = e.change.kind;
-  const skipped = (reason: LegalBodyChangeNoticeSkipReason): LegalBodyChangeNoticeResult => {
-    // A change that changes nothing pages no one; a guardian left untold on production does.
+  const skipped = (reason: GrantNoticeSkipReason): LegalBodyChangeNoticeResult => {
+    // A guardian left untold on production pages.
     const level =
-      reason === "recovery_wallet_none_to_none"
-        ? { level: "warn" }
-        : environment === "production"
-          ? { level: "error", severity: "CRITICAL" }
-          : { level: "info" };
+      environment === "production" ? { level: "error", severity: "CRITICAL" } : { level: "info" };
     opsLog("legal_body_change_notice_skipped", { ...level, publicId, kind, reason });
     return { queued: false, skipped: reason };
   };
-  if (isNoneToNone(e.change)) return skipped("recovery_wallet_none_to_none");
   if (deps === undefined) return skipped("no_email_system");
   // The class a throw from here on is answered with: each step says which it is before it runs.
   let failed: LegalBodyChangeNoticeFailure = "words";
@@ -154,15 +127,20 @@ export function queueLegalBodyChangeNotice(
     const legalName = agreementCompanyName(e.termsDoc);
     if (legalName === null)
       throw new Error("legal body change notice: the agreement prints no company name");
-    if (row.agentId === null) throw new Error("legal body change notice: the order has no agent");
-    const words = legalBodyChangeNoticeEmail({
-      change: e.change,
-      legalName,
-      agentId: row.agentId,
-      recordedAt: e.blockTime,
-      txHash: e.txHash,
-      postalAddress: deps.postalAddress,
-    });
+    const agentId = row.agentId;
+    if (agentId === null) throw new Error("legal body change notice: the order has no agent");
+    const wordsFor = (recipient: "current" | "previous") =>
+      legalBodyChangeNoticeEmail({
+        change: e.change,
+        legalName,
+        agentId,
+        recordedAt: e.blockTime,
+        txHash: e.txHash,
+        postalAddress: deps.postalAddress,
+        recipient,
+      });
+    const words = wordsFor("current");
+    const previousWords = to.previous === null ? undefined : wordsFor("previous");
 
     failed = "store";
     const written = deps.transaction(() => {
@@ -174,6 +152,7 @@ export function queueLegalBodyChangeNotice(
         to,
         keys,
         words,
+        ...(previousWords === undefined ? {} : { previousWords }),
       });
     });
 

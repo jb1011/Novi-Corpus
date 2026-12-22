@@ -89,7 +89,6 @@ const SIX: LegalBodyChange[] = [
     kind: "amendment_scheduled",
     newHash: NEW_HASH,
     recordedBy: RELAYER,
-    byPlatform: true,
     executableAt: BLOCK_TIME + 172_800,
   },
   {
@@ -236,6 +235,18 @@ function onChain(
     blockNumber: block,
     blockTime: BLOCK_TIME + Number(block - NEXT),
   };
+  chain.state.changes.push(made);
+  return made;
+}
+
+/** `change` on `body`, recorded in the transaction and block of `with`, at log `logIndex`. */
+function inTheSameTransaction(
+  with_: FactoryChange,
+  body: Address,
+  change: LegalBodyChange,
+  logIndex: number,
+): FactoryChange {
+  const made: FactoryChange = { ...with_, body, change, logIndex };
   chain.state.changes.push(made);
   return made;
 }
@@ -800,7 +811,7 @@ describe("a notice the queue could not write", () => {
     expect(cursor.get(CHAIN_ID, FACTORY)).toBe(READ_TO + 1n);
   });
 
-  test("a recovery wallet set from none to none is skipped with its own code and one warn line: no email, no CRITICAL line, the change still noted, and the window moves on", async () => {
+  test("a recovery wallet set from none to none is told as any other change: one email in its own words, the change noted, no skip and no CRITICAL line, and the window moves on", async () => {
     const row = ourBody();
     cursor.start(CHAIN_ID, FACTORY, NEXT);
     const noneToNone: LegalBodyChange = {
@@ -813,21 +824,30 @@ describe("a notice the queue could not write", () => {
       onChain(row.bodyAddress as Address, SIX[1] as LegalBodyChange, NEXT + 2n),
     ];
 
-    expect(await readChangeNotices(deps())).toEqual({ windows: 1, queued: 1 });
+    expect(await readChangeNotices(deps())).toEqual({ windows: 1, queued: 2 });
 
-    expect(outboxRows().map((r) => r.idempotency_key)).toEqual([
-      keyOf(row, made[1] as FactoryChange),
+    const rows = Object.fromEntries(outboxRows().map((r) => [r.idempotency_key, r]));
+    expect(Object.keys(rows).sort()).toEqual(made.map((c) => keyOf(row, c)).sort());
+    const words = legalBodyChangeNoticeEmail({
+      change: noneToNone,
+      legalName: legalNameOf(row),
+      agentId: row.agentId as string,
+      recordedAt: made[0]?.blockTime as number,
+      txHash: made[0]?.txHash as Hex,
+      postalAddress: POSTAL,
+    });
+    expect(rows[keyOf(row, made[0] as FactoryChange)]).toMatchObject({
+      kind: "legal_body_change_notice",
+      to_address: FIRST,
+      subject: "Guardian notice: a call left a legal body with no recovery wallet, as before",
+      text: words.text,
+      html: words.html,
+    });
+    expect(opsNamed("legal_body_change_notice_queued").map((l) => l.kind)).toEqual([
+      "recovery_wallet_set",
+      "guardian_change_scheduled",
     ]);
-    expect(opsNamed("legal_body_change_notice_skipped")).toEqual([
-      {
-        opslog: "legal_body_change_notice_skipped",
-        at: expect.any(String),
-        level: "warn",
-        publicId: row.publicId,
-        kind: "recovery_wallet_set",
-        reason: "recovery_wallet_none_to_none",
-      },
-    ]);
+    expect(opsNamed("legal_body_change_notice_skipped")).toEqual([]);
     expect(opsNamed("legal_body_change_notice_enqueue_failed")).toEqual([]);
     expect(ops().filter((l) => l.severity === "CRITICAL")).toEqual([]);
     expect(changeNotes(row).map((e) => e.detail)).toEqual([
@@ -835,6 +855,111 @@ describe("a notice the queue could not write", () => {
       { act: "chain_change", kind: "guardian_change_scheduled", txHash: made[1]?.txHash },
     ]);
     expect(cursor.get(CHAIN_ID, FACTORY)).toBe(READ_TO + 1n);
+  });
+});
+
+// ── A completed change of Guardian Wallet, and the recovery wallet it removed ───────────────
+
+describe("a completed change of Guardian Wallet, and the recovery wallet it removed", () => {
+  /** The factory's completion: the recovery wallet removed, then the Guardian Wallet changed, in
+   *  one transaction, in that order. */
+  const REMOVED: LegalBodyChange = {
+    kind: "recovery_wallet_set",
+    previousWallet: RECOVERY,
+    wallet: zeroAddress,
+  };
+
+  test.each([
+    { name: "a change", newGuardian: NEW_GUARDIAN, byRecovery: false },
+    { name: "a recovery", newGuardian: RECOVERY, byRecovery: true },
+  ])(
+    "$name completed: the removal of the recovery wallet in its transaction, on the same legal body, sends no email, and the Guardian-changed email says it; both changes are noted, no line is written for the removal, and the window moves on",
+    async ({ newGuardian, byRecovery }) => {
+      const row = ourBody();
+      cursor.start(CHAIN_ID, FACTORY, NEXT);
+      const body = row.bodyAddress as Address;
+      const removal = onChain(body, REMOVED, NEXT + 1n, 2);
+      const changed = inTheSameTransaction(
+        removal,
+        body,
+        {
+          kind: "guardian_changed",
+          previousGuardian: guardian.address,
+          newGuardian,
+          byRecovery,
+        },
+        3,
+      );
+
+      expect(await readChangeNotices(deps())).toEqual({ windows: 1, queued: 1 });
+
+      const rows = outboxRows();
+      expect(rows.map((r) => r.idempotency_key)).toEqual([keyOf(row, changed)]);
+      expect(rows[0]).toMatchObject({
+        to_address: FIRST,
+        subject: "Guardian notice: the Guardian Wallet of a legal body has changed",
+      });
+      expect(String(rows[0]?.text)).toContain(
+        "A completed change removes the recovery wallet, if the legal body had one.",
+      );
+      expect(opsNamed("legal_body_change_notice_queued").map((l) => l.kind)).toEqual([
+        "guardian_changed",
+      ]);
+      expect(opsNamed("legal_body_change_notice_skipped")).toEqual([]);
+      expect(opsNamed("legal_body_change_notice_enqueue_failed")).toEqual([]);
+      expect(changeNotes(row).map((e) => e.detail)).toEqual([
+        { act: "chain_change", kind: "recovery_wallet_set", txHash: removal.txHash },
+        { act: "chain_change", kind: "guardian_changed", txHash: changed.txHash },
+      ]);
+      expect(cursor.get(CHAIN_ID, FACTORY)).toBe(READ_TO + 1n);
+    },
+  );
+
+  test("a removal in another transaction, a removal of another legal body in the same transaction, and a wallet set in the transaction that completed the change are each told as any other", async () => {
+    const first = ourBody(guardian.address, FIRST);
+    const second = ourBody(secondGuardian.address, SECOND);
+    cursor.start(CHAIN_ID, FACTORY, NEXT);
+    const firstBody = first.bodyAddress as Address;
+    const changed = onChain(firstBody, SIX[5] as LegalBodyChange, NEXT + 1n, 3);
+    const told = [
+      // The other legal body's removal, in the transaction that changed the first's Guardian.
+      inTheSameTransaction(changed, second.bodyAddress as Address, REMOVED, 4),
+      // A wallet named in that transaction: not a removal.
+      inTheSameTransaction(
+        changed,
+        firstBody,
+        { kind: "recovery_wallet_set", previousWallet: zeroAddress, wallet: OTHER },
+        5,
+      ),
+      // The first legal body's removal, in a transaction of its own.
+      onChain(firstBody, REMOVED, NEXT + 2n, 2),
+    ];
+
+    expect(await readChangeNotices(deps())).toEqual({ windows: 1, queued: 4 });
+
+    const rows = Object.fromEntries(outboxRows().map((r) => [r.idempotency_key, r]));
+    expect(Object.keys(rows).sort()).toEqual(
+      [
+        keyOf(first, changed),
+        keyOf(second, told[0] as FactoryChange),
+        keyOf(first, told[1] as FactoryChange),
+        keyOf(first, told[2] as FactoryChange),
+      ].sort(),
+    );
+    expect(rows[keyOf(second, told[0] as FactoryChange)]).toMatchObject({
+      to_address: SECOND,
+      subject: "Guardian notice: the recovery wallet of a legal body was removed",
+    });
+    expect(rows[keyOf(first, told[1] as FactoryChange)]).toMatchObject({
+      to_address: FIRST,
+      subject: "Guardian notice: the recovery wallet of a legal body was set",
+    });
+    expect(rows[keyOf(first, told[2] as FactoryChange)]).toMatchObject({
+      to_address: FIRST,
+      subject: "Guardian notice: the recovery wallet of a legal body was removed",
+    });
+    expect(changeNotes(first)).toHaveLength(3);
+    expect(changeNotes(second)).toHaveLength(1);
   });
 });
 

@@ -63,8 +63,7 @@ export interface OutboxRow {
   /** A company id, a waitlist entry id, an invite hash, a tenant id; a contact write's source. */
   subjectRef: string | null;
   idempotencyKey: string;
-  /** Null for a contact write. Subjects carry no personal data, except the subject of a
-   *  `legal_body_change_notice`, which names the company. */
+  /** Null for a contact write. Subjects carry no personal data. */
   subject: string | null;
   status: OutboxStatus;
   /** The attempts that failed. */

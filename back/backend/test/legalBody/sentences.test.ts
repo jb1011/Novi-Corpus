@@ -274,6 +274,23 @@ describe("what the sentences say", () => {
     expect(sentence).toMatch(/new order/);
   });
 
+  test("the four sentences of the factory's refusals of an adoption or of a start version: words that hold in every case the factory refuses, each with the next step that works, under 200 characters", () => {
+    const four = {
+      start_version_not_offered:
+        "The factory refuses the version of the legal body's code this order would start on. Try again later, with a new order if this one is adopted. If it stays refused, the operator must offer another.",
+      adoption_expired:
+        "The Guardian's adoption of this order is dated ahead of the chain's clock, or is older than the factory accepts by this link's deadline: start a new order.",
+      adoption_not_accepted:
+        "The factory does not accept the Guardian's signed adoption that this legal body would be created with, and nothing was sent. Start a new order: the Guardian signs a new adoption there.",
+      adoption_already_used:
+        "The Guardian's adoption was already used to create a legal body, and one adoption creates one legal body: nothing was sent. Start a new order: the Guardian signs a new adoption there.",
+    };
+    for (const [code, sentence] of Object.entries(four)) {
+      expect(LEGAL_BODY_SENTENCES[code], code).toBe(sentence);
+      expect(sentence.length, code).toBeLessThan(200);
+    }
+  });
+
   test("only codes never answered once anything changed say that nothing was changed", () => {
     const sayNothingChanged = Object.keys(LEGAL_BODY_SENTENCES)
       .filter((code) => NOTHING_CHANGED.test(LEGAL_BODY_SENTENCES[code] as string))

@@ -2,10 +2,10 @@
  * The queue of the notice to the Guardian of a change recorded on a legal body
  * (`queueLegalBodyChangeNotice`, src/email/legalBodyChangeNotice.ts): one email to the address
  * recorded for the order's tenant, and one to the address it replaced while its seven days run,
- * once per change (the key names the legal body, the transaction and the log), with no link and no
- * token. It never throws: a skip and a failure are each one line, and a repeat writes nothing and
- * no line. A failure names its class: the words (what cannot be told truthfully), or the store (a
- * fault of a read or a write of the database).
+ * each saying why its address receives it, once per change (the key names the legal body, the
+ * transaction and the log), with no link and no token. It never throws: a skip and a failure are
+ * each one line, and a repeat writes nothing and no line. A failure names its class: the words (what
+ * cannot be told truthfully), or the store (a fault of a read or a write of the database).
  *
  * On a real in-memory database, a legal body created on the Charter for the fixtures' company, a
  * fixed clock and the console sender. Every key is one of anvil's published test accounts, every
@@ -122,7 +122,8 @@ const event = (
   termsDoc: body.termsDoc,
 });
 
-/** One change of each kind and form, and the subject it is sent under. */
+/** One change of each kind and form, and the subject it is sent under: a constant, with no
+ *  company name. */
 const CHANGES: { name: string; change: LegalBodyChange; subject: string }[] = [
   {
     name: "amendment_scheduled",
@@ -130,10 +131,9 @@ const CHANGES: { name: string; change: LegalBodyChange; subject: string }[] = [
       kind: "amendment_scheduled",
       newHash: NEW_HASH,
       recordedBy: RELAYER,
-      byPlatform: true,
       executableAt: BLOCK_TIME + 172_800,
     },
-    subject: `An amendment is waiting on the legal body of ${COMPANY}`,
+    subject: "Guardian notice: an amendment is waiting on a legal body",
   },
   {
     name: "guardian_change_scheduled",
@@ -143,7 +143,7 @@ const CHANGES: { name: string; change: LegalBodyChange; subject: string }[] = [
       newGuardian: NEW_GUARDIAN,
       executableAt: BLOCK_TIME + 1_209_600,
     },
-    subject: `A change of Guardian Wallet is waiting on the legal body of ${COMPANY}`,
+    subject: "Guardian notice: a change of Guardian Wallet is waiting on a legal body",
   },
   {
     name: "guardian_recovery_scheduled",
@@ -153,27 +153,37 @@ const CHANGES: { name: string; change: LegalBodyChange; subject: string }[] = [
       recoveryWallet: RECOVERY,
       executableAt: BLOCK_TIME + 2_592_000,
     },
-    subject: `A recovery of the Guardian Wallet is waiting on the legal body of ${COMPANY}`,
+    subject: "Guardian notice: a recovery of the Guardian Wallet is waiting on a legal body",
   },
   {
     name: "recovery_wallet_set (set)",
     change: { kind: "recovery_wallet_set", previousWallet: ZERO, wallet: RECOVERY },
-    subject: `The recovery wallet of the legal body of ${COMPANY} changed`,
+    subject: "Guardian notice: the recovery wallet of a legal body was set",
+  },
+  {
+    name: "recovery_wallet_set (set again)",
+    change: { kind: "recovery_wallet_set", previousWallet: RECOVERY, wallet: RECOVERY },
+    subject: "Guardian notice: the recovery wallet of a legal body was set again",
   },
   {
     name: "recovery_wallet_set (changed)",
     change: { kind: "recovery_wallet_set", previousWallet: RECOVERY, wallet: OTHER },
-    subject: `The recovery wallet of the legal body of ${COMPANY} changed`,
+    subject: "Guardian notice: the recovery wallet of a legal body was changed",
   },
   {
     name: "recovery_wallet_set (removed)",
     change: { kind: "recovery_wallet_set", previousWallet: RECOVERY, wallet: ZERO },
-    subject: `The recovery wallet of the legal body of ${COMPANY} changed`,
+    subject: "Guardian notice: the recovery wallet of a legal body was removed",
+  },
+  {
+    name: "recovery_wallet_set (none to none)",
+    change: { kind: "recovery_wallet_set", previousWallet: ZERO, wallet: ZERO },
+    subject: "Guardian notice: a call left a legal body with no recovery wallet, as before",
   },
   {
     name: "relinked",
     change: { kind: "relinked", previousOwner: OTHER, newOwner: RELAYER },
-    subject: `The legal body of ${COMPANY} was linked again to its agent`,
+    subject: "Guardian notice: a re-link of a legal body was recorded",
   },
   {
     name: "guardian_changed",
@@ -183,7 +193,7 @@ const CHANGES: { name: string; change: LegalBodyChange; subject: string }[] = [
       newGuardian: NEW_GUARDIAN,
       byRecovery: false,
     },
-    subject: `The Guardian Wallet of the legal body of ${COMPANY} has changed`,
+    subject: "Guardian notice: the Guardian Wallet of a legal body has changed",
   },
 ];
 
@@ -222,7 +232,11 @@ describe("queueLegalBodyChangeNotice", () => {
       expect(row?.subject).toBe(words.subject);
       expect(row?.text).toBe(words.text);
       expect(row?.html).toBe(words.html);
+      expect(String(row?.subject)).not.toContain(COMPANY);
       expect(String(row?.text)).toContain(COMPANY);
+      expect(String(row?.text)).toContain(
+        "You receive this because this address is recorded as the Guardian's contact for this legal body.",
+      );
       expect(String(row?.text)).toContain(`agent ${agentId}`);
       expect(String(row?.text)).toContain(`Transaction: ${TX}.`);
       expect(String(row?.text)).not.toContain(APP);
@@ -241,7 +255,7 @@ describe("queueLegalBodyChangeNotice", () => {
     },
   );
 
-  test("the same recovery wallet set again: one email, told as set, never as changed from it to itself", () => {
+  test("the same recovery wallet set again: one email, told as set again, with the recovery it may have cancelled, never as changed from it to itself", () => {
     emails.record(guardian.address, FIRST, T);
     const body = createdBody();
     const publicId = body.row.publicId;
@@ -262,12 +276,13 @@ describe("queueLegalBodyChangeNotice", () => {
       subject_ref: publicId,
       idempotency_key: `legal-body-change:${publicId}:${TX}:4`,
       to_address: FIRST,
-      subject: `The recovery wallet of the legal body of ${COMPANY} changed`,
+      subject: "Guardian notice: the recovery wallet of a legal body was set again",
       status: "pending",
     });
     expect(String(rows[0]?.text)).toContain(
-      `(agent ${body.row.agentId}) was set to ${RECOVERY}. A recovery wallet can do one thing:`,
+      `(agent ${body.row.agentId}) was set again to ${RECOVERY}, the wallet it already was. A recovery wallet can do one thing:`,
     );
+    expect(String(rows[0]?.text)).toContain("If a recovery was waiting, this cancelled it.");
     expect(String(rows[0]?.text)).not.toContain("changed from");
     expect(ops()).toEqual([
       expect.objectContaining({
@@ -277,18 +292,14 @@ describe("queueLegalBodyChangeNotice", () => {
     ]);
   });
 
-  test("inside the previous address's seven days: two emails, the same words, no link", () => {
+  test("inside the previous address's seven days: two emails, the same subject and body, each with its own sentences of why its address receives it; no link", () => {
     emails.record(guardian.address, FIRST, T);
     emails.record(guardian.address, SECOND, T + 50);
     const body = createdBody();
     const publicId = body.row.publicId;
+    const change = CHANGES[1]?.change as LegalBodyChange;
 
-    queueLegalBodyChangeNotice(
-      deps(),
-      body.row,
-      event(body, CHANGES[1]?.change as LegalBodyChange),
-      "sandbox",
-    );
+    queueLegalBodyChangeNotice(deps(), body.row, event(body, change), "sandbox");
 
     const byKey = Object.fromEntries(outboxRows().map((r) => [r.idempotency_key, r]));
     const key = `legal-body-change:${publicId}:${TX}:4`;
@@ -301,9 +312,34 @@ describe("queueLegalBodyChangeNotice", () => {
       subject_ref: publicId,
       kind: "legal_body_change_notice",
     });
+    // Each copy carries the template's words for its own address.
+    const wordsFor = (recipient: "current" | "previous") =>
+      legalBodyChangeNoticeEmail({
+        change,
+        legalName: COMPANY,
+        agentId: body.row.agentId as string,
+        recordedAt: BLOCK_TIME,
+        txHash: TX,
+        postalAddress: POSTAL,
+        recipient,
+      });
+    for (const [row, recipient] of [
+      [current, "current"],
+      [previous, "previous"],
+    ] as const) {
+      const words = wordsFor(recipient);
+      expect(row?.subject, recipient).toBe(words.subject);
+      expect(row?.text, recipient).toBe(words.text);
+      expect(row?.html, recipient).toBe(words.html);
+    }
     expect(previous?.subject).toBe(current?.subject);
-    expect(previous?.text).toBe(current?.text);
-    expect(previous?.html).toBe(current?.html);
+    expect(String(current?.text)).toContain(
+      "You receive this because this address is recorded as the Guardian's contact for this legal body.",
+    );
+    expect(String(previous?.text)).toContain(
+      "You receive this because this address was the Guardian's contact for this legal body before it was changed. For seven days after a change of contact, notices also go to an earlier address.",
+    );
+    expect(String(previous?.text)).not.toContain("is recorded as the Guardian's contact");
     expect(linkRows()).toEqual([]);
     expect(ops()).toEqual([
       expect.objectContaining({
@@ -568,7 +604,7 @@ describe("queueLegalBodyChangeNotice", () => {
     expect(outboxRows()).toEqual([]);
   });
 
-  test("a recovery wallet set from none to none is skipped with its own code and one warn line, on every deployment: nothing written, no CRITICAL line", () => {
+  test("a recovery wallet set from none to none is told as any other change, on every deployment: one email in its own words, its queued line; with no email system, the skip of any other change", () => {
     emails.record(guardian.address, FIRST, T);
     const body = createdBody();
     const noneToNone: LegalBodyChange = {
@@ -576,26 +612,39 @@ describe("queueLegalBodyChangeNotice", () => {
       previousWallet: ZERO,
       wallet: ZERO,
     };
-    for (const environment of ["sandbox", "production"] as const) {
+    for (const [i, environment] of (["sandbox", "production"] as const).entries()) {
       expect(
-        queueLegalBodyChangeNotice(deps(), body.row, event(body, noneToNone), environment),
-      ).toEqual({ queued: false, skipped: "recovery_wallet_none_to_none" });
-      // With no email system too: the change itself has nothing to tell.
+        queueLegalBodyChangeNotice(deps(), body.row, event(body, noneToNone, i), environment),
+      ).toEqual({ queued: true });
       expect(
-        queueLegalBodyChangeNotice(undefined, body.row, event(body, noneToNone), environment),
-      ).toEqual({ queued: false, skipped: "recovery_wallet_none_to_none" });
+        queueLegalBodyChangeNotice(
+          undefined,
+          body.row,
+          event(body, noneToNone, 7 + i),
+          environment,
+        ),
+      ).toEqual({ queued: false, skipped: "no_email_system" });
     }
-    expect(ops()).toEqual(
-      Array.from({ length: 4 }, () => ({
-        opslog: "legal_body_change_notice_skipped",
-        at: expect.any(String),
-        level: "warn",
-        publicId: body.row.publicId,
-        kind: "recovery_wallet_set",
-        reason: "recovery_wallet_none_to_none",
-      })),
-    );
-    expect(outboxRows()).toEqual([]);
+    const rows = outboxRows();
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row).toMatchObject({
+        kind: "legal_body_change_notice",
+        to_address: FIRST,
+        subject: "Guardian notice: a call left a legal body with no recovery wallet, as before",
+        status: "pending",
+      });
+      expect(String(row.text)).toContain(
+        `the Guardian Wallet approved a call to remove the recovery wallet of the legal body of ${COMPANY} (agent ${body.row.agentId}). The legal body had no recovery wallet before the call and none after it. The call voided the approvals for a change of Guardian Wallet or for a recovery wallet that were signed before it and not yet sent.`,
+      );
+    }
+    expect(ops().map((l) => [l.opslog, l.level, l.severity, l.reason])).toEqual([
+      ["legal_body_change_notice_queued", "info", undefined, undefined],
+      ["legal_body_change_notice_skipped", "info", undefined, "no_email_system"],
+      ["legal_body_change_notice_queued", "info", undefined, undefined],
+      ["legal_body_change_notice_skipped", "error", "CRITICAL", "no_email_system"],
+    ]);
+    expect(ops().every((l) => l.kind === "recovery_wallet_set")).toBe(true);
   });
 
   test("on a production deployment, no recorded address and no email system are each a CRITICAL skip, with its reason; nothing written", () => {

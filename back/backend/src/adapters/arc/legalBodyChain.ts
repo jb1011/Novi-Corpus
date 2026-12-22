@@ -84,11 +84,6 @@ export interface LegalBodyChainDeps {
    *  ({assertStartVersionOffered}). {LegalBodyChain.startVersion} reads this version and no
    *  other: the version offered is never the latest one the factory lists. */
   startVersion: bigint;
-  /** This deployment's NoviController, the factory's owner, through which the platform relays
-   *  what it sends to the factory: an amendment whose `recordedBy` it is was sent by the platform
-   *  ({LegalBodyChain.factoryChanges}). Unset, `factoryChanges` throws: it cannot say who
-   *  recorded an amendment. No other read uses it. */
-  controller?: Address;
 }
 
 /** Headroom added to the node's estimate to get the gas limit a create is sent with. */
@@ -149,8 +144,8 @@ const LEGAL_BODY_ADOPTED = getAbiItem({ abi: legalBodyFactoryAbi, name: "LegalBo
 /**
  * The factory's six events of a change its Guardian is told of ({LegalBodyChain.factoryChanges}):
  * an amendment recorded, by any sender; a change of guardian scheduled; a recovery scheduled; the
- * recovery wallet set, changed or removed; the body linked again to its agent; a change of
- * guardian completed. The factory's other events are not among them.
+ * recovery wallet set, changed or removed; a re-link of the body to its agent's identity; a change
+ * of guardian completed. The factory's other events are not among them.
  */
 const FACTORY_CHANGE_EVENTS = [
   getAbiItem({ abi: legalBodyFactoryAbi, name: "OperatingAgreementUpdateRecorded" }),
@@ -1444,22 +1439,18 @@ export class LegalBodyChain {
    * The changes the factory recorded on legal bodies in blocks `fromBlock` to `toBlock`, inclusive:
    * its logs of the six events of {FACTORY_CHANGE_EVENTS}, asked in ONE `eth_getLogs` on the
    * factory's address with the six topics in one list, each decoded with the generated ABI into
-   * its change, in the chain's order (by block, then by the log's index). An amendment's
-   * `byPlatform` says whether its `recordedBy` is this deployment's controller. Each block's time
-   * comes from one read of that block, however many changes it holds.
+   * its change, in the chain's order (by block, then by the log's index). An amendment names its
+   * sender, `recordedBy`, as the log does: whoever sends one, the factory records it only with the
+   * Guardian Wallet's approval. Each block's time comes from one read of that block, however many
+   * changes it holds.
    *
    * Nothing is passed over: a log that does not decode, a log of another event or of another
    * address than the factory, a log that names no block, transaction or index, and any read that
    * fails, each throw, so the caller reads the window again. Every log is decoded before any block
-   * is read. A log a reorg removed is not a change. Without this deployment's controller, and for
-   * a window that holds no block, it throws before asking the node anything.
+   * is read. A log a reorg removed is not a change. For a window that holds no block, it throws
+   * before asking the node anything.
    */
   async factoryChanges(p: { fromBlock: bigint; toBlock: bigint }): Promise<FactoryChange[]> {
-    const controller = this.d.controller;
-    if (controller === undefined)
-      throw new Error(
-        "LegalBodyChain: factoryChanges needs this deployment's controller to say who recorded an amendment, and none is configured",
-      );
     if (p.fromBlock > p.toBlock)
       throw new Error(
         `LegalBodyChain: factoryChanges reads a window of blocks, and fromBlock ${p.fromBlock} is after toBlock ${p.toBlock}`,
@@ -1479,7 +1470,7 @@ export class LegalBodyChain {
     const changes = logs
       .map((raw) => formatLog(raw))
       .filter((log) => !log.removed)
-      .map((log) => this.factoryChangeOf(log, controller))
+      .map((log) => this.factoryChangeOf(log))
       .sort((a, b) =>
         a.blockNumber === b.blockNumber
           ? a.logIndex - b.logIndex
@@ -1498,7 +1489,7 @@ export class LegalBodyChain {
 
   /** One log of the factory's changes, decoded into its change; anything else throws
    *  ({factoryChanges}). */
-  private factoryChangeOf(log: Log, controller: Address): Omit<FactoryChange, "blockTime"> {
+  private factoryChangeOf(log: Log): Omit<FactoryChange, "blockTime"> {
     if (!isAddressEqual(log.address, this.d.factory))
       throw new Error(
         `LegalBodyChain: the node answered a read of the factory's changes with a log of ${log.address}, not the factory`,
@@ -1524,7 +1515,6 @@ export class LegalBodyChain {
             kind: "amendment_scheduled",
             newHash,
             recordedBy,
-            byPlatform: isAddressEqual(recordedBy, controller),
             executableAt: secondsOf(executableAt),
           },
           ...at,

@@ -850,8 +850,7 @@ async function main() {
    * reader of the factory's changes alike. None believes a head more than two minutes old: a
    * create is not sent on a stale view, a statement never signs one, and no window of changes is
    * read past one. A statement's snapshot reads through the Multicall3 listed for this chain, if
-   * one is; every other read ignores it. The controller is the one the platform relays through:
-   * an amendment it recorded is the platform's.
+   * one is; every other read ignores it.
    */
   const legalBodyChain =
     legalBodies && cfg.legalBodyFactory
@@ -865,7 +864,6 @@ async function main() {
           multicall3: MULTICALL3_BY_CHAIN[cfg.chainId],
           factoryListsVersions: factoryKindProved(legalBodyFactoryVersionCount) !== null,
           startVersion: legalBodyStartVersion,
-          controller: cfg.controllerAddress,
         })
       : undefined;
   const legalBodyOrders =

@@ -60,7 +60,7 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // that is not the first and was published less than seven days before the head; and the link
   // check and the create, for the factory's refusal of the version the adoption names.
   start_version_not_offered:
-    "The version of the legal body's code this deployment offers is not one the factory accepts for a new legal body just now: try again later.",
+    "The factory refuses the version of the legal body's code this order would start on. Try again later, with a new order if this one is adopted. If it stays refused, the operator must offer another.",
   // The adoption message door, for an order adopted for another agent, and both link doors and
   // both link tools, for a link for another agent than the one the Guardian adopted for.
   agent_differs_from_adoption:
@@ -72,15 +72,15 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // link's deadline; and the link check and the create, for the factory's refusal of the
   // adoption's time (`BadAdoptionTime`).
   adoption_expired:
-    "The Guardian's adoption of this order is older than the factory accepts by this link's deadline: start a new order.",
+    "The Guardian's adoption of this order is dated ahead of the chain's clock, or is older than the factory accepts by this link's deadline: start a new order.",
   // The link check and the create: the factory does not take the Guardian's signature of the
   // adoption it carries (`BadAdoptionSignature`).
   adoption_not_accepted:
-    "The factory does not accept the Guardian's signed adoption that this legal body would be created with, and nothing was sent.",
+    "The factory does not accept the Guardian's signed adoption that this legal body would be created with, and nothing was sent. Start a new order: the Guardian signs a new adoption there.",
   // The link check and the create: the factory already created a legal body from this adoption
   // (`AdoptionAlreadyUsed`).
   adoption_already_used:
-    "The Guardian's adoption was already used to create a legal body, and one adoption creates one legal body: nothing was sent.",
+    "The Guardian's adoption was already used to create a legal body, and one adoption creates one legal body: nothing was sent. Start a new order: the Guardian signs a new adoption there.",
   // The two doors that take the Guardian's signed narrowing or revocation of a grant, for a
   // message issued outside the adoption's window.
   grant_change_expired:

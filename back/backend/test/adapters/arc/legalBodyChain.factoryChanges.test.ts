@@ -144,7 +144,6 @@ function chainOver(node: FakeRpcNode, deps: Partial<LegalBodyChainDeps> = {}): L
     identityRegistry: REGISTRY,
     factoryListsVersions: true,
     startVersion: 1n,
-    controller: CONTROLLER,
     ...deps,
   });
 }
@@ -252,7 +251,6 @@ describe("factoryChanges", () => {
           kind: "amendment_scheduled",
           newHash: NEW_HASH,
           recordedBy: CONTROLLER,
-          byPlatform: true,
           executableAt: 1_800_172_800,
         },
         ...at(0),
@@ -316,14 +314,14 @@ describe("factoryChanges", () => {
     ]);
   });
 
-  test("an amendment recorded by any other sender than this deployment's controller is not the platform's", async () => {
+  test("an amendment names its sender as the log does, checksummed, whoever it is, and says nothing of whose it is", async () => {
     const node = nodeWith([
       wireLog(
         "OperatingAgreementUpdateRecorded",
         {
           legalBody: BODY,
           newHash: NEW_HASH,
-          recordedBy: STRANGER,
+          recordedBy: STRANGER.toLowerCase(),
           nonce: 1n,
           executableAt: 1_800_172_800n,
         },
@@ -333,11 +331,10 @@ describe("factoryChanges", () => {
 
     const [only] = await chainOver(node).factoryChanges({ fromBlock: FROM, toBlock: TO });
 
-    expect(only?.change).toEqual({
+    expect(only?.change).toStrictEqual({
       kind: "amendment_scheduled",
       newHash: NEW_HASH,
       recordedBy: STRANGER,
-      byPlatform: false,
       executableAt: 1_800_172_800,
     });
   });
@@ -428,11 +425,8 @@ describe("factoryChanges", () => {
     ).rejects.toBeInstanceOf(Error);
   });
 
-  test("without this deployment's controller, or with a window that holds no block, it throws before asking the node anything", async () => {
+  test("with a window that holds no block, it throws before asking the node anything", async () => {
     const node = nodeWith(sixLogs());
-    await expect(
-      chainOver(node, { controller: undefined }).factoryChanges({ fromBlock: FROM, toBlock: TO }),
-    ).rejects.toThrow(/controller/);
     await expect(chainOver(node).factoryChanges({ fromBlock: TO, toBlock: FROM })).rejects.toThrow(
       /fromBlock/,
     );

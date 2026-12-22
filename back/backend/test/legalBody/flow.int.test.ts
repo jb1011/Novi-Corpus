@@ -292,8 +292,6 @@ beforeAll(async () => {
     factoryListsVersions: true,
     // The version offered to new legal bodies, as the setting gives it by default.
     startVersion: 1n,
-    // The deployment's controller: an amendment it relays is the platform's.
-    controller: stack.controller,
     maxHeadAgeSeconds: 120,
     now,
   });
@@ -2413,15 +2411,18 @@ describe("the factory's changes on a linked body, told to its Guardian", () => {
       .all() as Record<string, unknown>[];
     expect(queued).toHaveLength(2);
     const bySubject = Object.fromEntries(queued.map((r) => [String(r.subject), r]));
-    const recoverySubject = `The recovery wallet of the legal body of ${COMPANY_NAME} changed`;
-    const changeSubject = `A change of Guardian Wallet is waiting on the legal body of ${COMPANY_NAME}`;
+    const recoverySubject = "Guardian notice: the recovery wallet of a legal body was set";
+    const changeSubject = "Guardian notice: a change of Guardian Wallet is waiting on a legal body";
     expect(Object.keys(bySubject).sort()).toEqual([changeSubject, recoverySubject].sort());
-    for (const email of queued)
+    for (const email of queued) {
       expect(email).toMatchObject({
         to_address: GUARDIAN_EMAIL,
         subject_ref: row.publicId,
         status: "pending",
       });
+      // The company is named in the body, never in the subject.
+      expect(String(email.text)).toContain(`the legal body of ${COMPANY_NAME} (agent ${agentId})`);
+    }
     expect(String(bySubject[recoverySubject]?.text)).toContain(
       `(agent ${agentId}) was set to ${recovery.address}.`,
     );

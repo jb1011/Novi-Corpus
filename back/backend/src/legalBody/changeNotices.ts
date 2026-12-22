@@ -1,4 +1,4 @@
-import { isAddressEqual } from "viem";
+import { isAddressEqual, zeroAddress } from "viem";
 import type { ChangeNoticeChainPort, FactoryChange } from "../adapters/arc/legalBodyChain";
 import type { GrantNoticeDeps } from "../email/grantNotice";
 import { queueLegalBodyChangeNotice } from "../email/legalBodyChangeNotice";
@@ -14,8 +14,8 @@ import { readVerifiedAgreement } from "./agreement";
  * legal body this deployment created, whoever sent it, and queues the notice to the body's
  * Guardian (`queueLegalBodyChangeNotice`). The changes are the factory's six events
  * (`LegalBodyChain.factoryChanges`): an amendment recorded, a change of guardian or a recovery
- * scheduled, the recovery wallet set, the body linked again to its agent, a change of guardian
- * completed. The sweeper runs it every tick (`sweeper.ts`), on every deployment that has a
+ * scheduled, the recovery wallet set, a re-link of the body to its agent's identity, a change of
+ * guardian completed. The sweeper runs it every tick (`sweeper.ts`), on every deployment that has a
  * legal-body factory, with no setting.
  *
  * One run:
@@ -39,7 +39,12 @@ import { readVerifiedAgreement } from "./agreement";
  *     line. For a body of ours, the order's agreement is read and checked
  *     (`readVerifiedAgreement`), for the company's name the notice prints. Once every change of
  *     ours in the window has its agreement, the notice of each is queued, and each is noted on its
- *     order, by the system: `{ act: "chain_change", kind, txHash }`.
+ *     order, by the system: `{ act: "chain_change", kind, txHash }`. One change is noted and not
+ *     told: the removal of the recovery wallet in a transaction that also completed a change of
+ *     Guardian Wallet of the same body (`toldByTheGuardianChange`). The factory removes the
+ *     recovery wallet itself when it completes a change, and the Guardian-changed email of that
+ *     transaction, which is always sent, says so: the guardian gets one email for one act. Both
+ *     events are among the six read, and one transaction sits in one block, so in one window.
  *  4. The window's notes and the cursor's move to the block after the window are written in ONE
  *     transaction. The queue writes the outbox before it, in a transaction of its own, idempotent
  *     by its key (the legal body, the transaction, the log): a window read twice, after a crash
@@ -63,12 +68,12 @@ import { readVerifiedAgreement } from "./agreement";
  *    `legal_body_change_read_failed` line naming the stop (`NoticeNotStored`). The fault may pass,
  *    and the next tick reads the window again; the outbox's keys make that safe: a notice already
  *    written is not written twice. Moving on would lose that notice for good;
- *  - a notice that is skipped (no email system, no address recorded, a recovery wallet set from
- *    none to none) or whose words cannot be written (`failed: "words"`: no company name, no agent,
- *    a shape the words refuse) writes the queue's own line, CRITICAL for the words, and for a skip
- *    for no email system or no address on a production deployment (`environment`); the change is
- *    still noted, and the window moves on. Those answers are the same each time the change is
- *    asked about: holding the window for them would hold every change after it, for good;
+ *  - a notice that is skipped (no email system, no address recorded) or whose words cannot be
+ *    written (`failed: "words"`: no company name, no agent, a shape the words refuse) writes the
+ *    queue's own line, CRITICAL for the words, and for a skip for no email system or no address on
+ *    a production deployment (`environment`); the change is still noted, and the window moves on.
+ *    Those answers are the same each time the change is asked about: holding the window for them
+ *    would hold every change after it, for good;
  *  - a fault of the database (the cursor, a note) is thrown to the caller, whose line names it,
  *    and the window's transaction keeps nothing of it;
  *  - a cursor that another run moved meanwhile is left where that run put it: this run writes
@@ -95,7 +100,8 @@ import { readVerifiedAgreement } from "./agreement";
  *  - the factory's cancels, `GuardianChangeCancelled` and `OperatingAgreementUpdateCancelled`,
  *    which are not read. The factory emits `GuardianChangeCancelled` when a `setRecoveryWallet`
  *    cancels a pending recovery, whatever wallet it sets: the notice of that call's
- *    `RecoveryWalletSet` is sent, and says nothing of the cancel.
+ *    `RecoveryWalletSet` is sent, and says "If a recovery was waiting, this cancelled it." wherever
+ *    a wallet was set before, which is true without reading the cancel.
  */
 
 /** How many blocks one window asks the node about: the width a search for a creation's log uses
@@ -236,7 +242,11 @@ async function readWindows(
       return;
     }
 
-    for (const { row, found, termsDoc } of ours.told) {
+    const toldElsewhere = toldByTheGuardianChange(ours.told);
+    for (const told of ours.told) {
+      // Noted below with the rest; its fact is in the Guardian-changed email.
+      if (toldElsewhere.has(told)) continue;
+      const { row, found, termsDoc } = told;
       const { change, txHash, logIndex, blockTime } = found;
       const notice = queueLegalBodyChangeNotice(
         deps.notice,
@@ -279,6 +289,36 @@ async function readWindows(
     run.next = next;
   }
 }
+
+/**
+ * The window's removals of a recovery wallet that the Guardian-changed email of their transaction
+ * tells (see the header, step 3): a `RecoveryWalletSet` to no wallet, on a body whose
+ * `GuardianChanged` the same transaction holds. The factory emits the removal before the change, in
+ * the same transaction, when it completes a change of a body that had a recovery wallet. A batch
+ * that holds the guardian's own removal and a completion is the same pair, and after a completed
+ * change the body has no recovery wallet either way.
+ */
+function toldByTheGuardianChange(told: readonly Told[]): ReadonlySet<Told> {
+  const changed = new Set(
+    told
+      .filter((t) => t.found.change.kind === "guardian_changed")
+      .map((t) => sameBodyAndTransaction(t)),
+  );
+  return new Set(
+    told.filter(
+      (t) =>
+        t.found.change.kind === "recovery_wallet_set" &&
+        // As text, which never throws: a value that is no address is not a removal, and the
+        // words refuse it as they refuse any shape they cannot tell.
+        String(t.found.change.wallet).toLowerCase() === zeroAddress &&
+        changed.has(sameBodyAndTransaction(t)),
+    ),
+  );
+}
+
+/** A change's order and transaction, as one key; a hash's letter case is not information. */
+const sameBodyAndTransaction = (t: Told) =>
+  `${t.row.legalBodyId}:${String(t.found.txHash).toLowerCase()}`;
 
 /** The stall alarm (see the header): one CRITICAL line when the cursor `next` is more than
  *  `NOTICE_BEHIND_ALARM_BLOCKS` behind `head`. Block numbers and the lag only. */
