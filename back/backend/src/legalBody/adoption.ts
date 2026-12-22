@@ -281,31 +281,30 @@ export function adoptionDigest(chainId: number, factory: Address, m: AdoptionMes
 }
 
 /**
- * Whether a stored adoption still checks, in the form it was stored in, from its row and the
+ * Whether a stored adoption still checks, in the form it was stored in, from its row alone and the
  * deployment it was made under: the digest of the message the row states is the row's, and the
  * row's signature recovers to its guardian. A row in the factory's form (`factory` not null) states
  * a `LegalBodyAdoption` (`factoryAdoptionDigest`): its words, the agent, its key, its guardian, the
- * agreement's hash, the version, its implementation and its time, and the amendment delay of
- * `order`, which that form signs and the row does not hold (`legal_bodies.amendment_delay`, never
- * changed once written). Without `order` such a row does not check. Any other row states one of the
- * two forms above, by its words; `order` is not read for it. Reads nothing else. Never throws.
+ * amendment delay it signed, the agreement's hash, the version, its implementation and its time,
+ * every one of them the row's own. Such a row with no delay (one stored before the delay's column)
+ * does not check. Any other row states one of the two forms above, by its words. Reads nothing
+ * else: no order. Never throws.
  */
 export async function storedAdoptionChecks(
   row: AgreementAdoption,
   deployment: { chainId: number; factory: Address },
-  order?: Pick<LegalBodyRecord, "amendmentDelay">,
 ): Promise<boolean> {
   try {
     let digest: Hex;
     if (row.factory !== null) {
-      // The factory's form always holds its words, and signs the order's delay.
-      if (row.statement === null || order === undefined) return false;
+      // The factory's form always holds its words, and the delay it signed.
+      if (row.statement === null || row.factory.amendmentDelay === null) return false;
       digest = factoryAdoptionDigest(deployment.chainId, deployment.factory, {
         statement: row.statement,
         agentId: BigInt(row.factory.agentId),
         agentKey: row.factory.agentKey,
         guardian: row.guardian,
-        amendmentDelay: BigInt(order.amendmentDelay),
+        amendmentDelay: BigInt(row.factory.amendmentDelay),
         operatingAgreementHash: row.manifestHash,
         version: BigInt(row.factory.startVersion),
         implementation: row.factory.implementation,
@@ -757,10 +756,10 @@ function storedAdoption(
  *  - under the order's lock and in one transaction, the order read again (one abandoned since is 409
  *    `order_closed`) and `recordAdoption`, which keeps a first adoption stored in between and writes
  *    the note of the notice beside a new one.
- * The row holds the words, the factory's four fields (the agent, its key, the version and its
- * implementation), the digest and the signature in the one form the factory's check takes; the
- * version of the Guardian's notice where it was asked, and null where it was not, whatever was
- * posted.
+ * The row holds the words, the factory's five fields (the agent, its key, the version, its
+ * implementation and the order's amendment delay, as the message signed them), the digest and the
+ * signature in the one form the factory's check takes; the version of the Guardian's notice where
+ * it was asked, and null where it was not, whatever was posted.
  */
 export async function adoptAgreement(
   deps: LegalBodyOrderDeps,
@@ -837,6 +836,8 @@ export async function adoptAgreement(
       // The configured number, a positive safe integer (`LEGAL_BODY_START_VERSION`).
       startVersion: Number(message.version),
       implementation: message.implementation,
+      // The delay the guardian signed: the order's, which the message took from its row.
+      amendmentDelay: Number(message.amendmentDelay),
     },
   };
   return withKeyedLock(orderLockKey(row.legalBodyId), async () =>

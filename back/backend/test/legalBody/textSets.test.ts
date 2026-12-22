@@ -273,7 +273,7 @@ test("a pair that states contract facts is served only where a legal-body factor
   expect(() => assertContractFactsProvable(octoberLegalTexts(), undefined)).not.toThrow();
 });
 
-// ── the words of adoption a legal-body factory takes: 1 to 2,048 bytes in UTF-8 ──
+// ── the words of adoption a legal-body factory takes: 1 to 2,048 bytes in UTF-8, and at most the 2,000 characters an adoption's row holds ──
 
 const FACTORY = "0x3333333333333333333333333333333333333333";
 
@@ -292,6 +292,8 @@ function charterWith(adoptionStatement: string | null): LegalTextSet {
 
 /** A two-byte character in UTF-8, written as its code. */
 const E_ACUTE = String.fromCharCode(0xe9);
+/** A four-byte character in UTF-8, one code point and two units of UTF-16, written as its code. */
+const GRINNING = String.fromCodePoint(0x1f600);
 
 test("with a legal-body factory, a pair whose agreement has no words of adoption is refused at start: the October pair", () => {
   expect(() => assertAdoptionWordsServed(octoberLegalTexts(), FACTORY)).toThrow(
@@ -310,10 +312,40 @@ test("with no legal-body factory, the words of adoption are not asked for", () =
   expect(() => assertAdoptionWordsServed(charterWith("a".repeat(2049)), undefined)).not.toThrow();
 });
 
-test("with a legal-body factory, a pair with words of adoption of 1 to 2,048 bytes is served: the Charter pair", () => {
+test("with a legal-body factory, a pair with words of adoption of 1 to 2,048 bytes and at most 2,000 characters is served: the Charter pair", () => {
   expect(() => assertAdoptionWordsServed(CHARTER_LEGAL_TEXTS, FACTORY)).not.toThrow();
-  for (const words of ["a", "a".repeat(2048), E_ACUTE.repeat(1024)])
+  // 1,024 characters in 2,048 bytes; 2,000 characters in 2,000 bytes and in 2,048 bytes.
+  for (const words of [
+    "a",
+    E_ACUTE.repeat(1024),
+    "a".repeat(2000),
+    `${E_ACUTE.repeat(48)}${"a".repeat(1952)}`,
+  ])
     expect(() => assertAdoptionWordsServed(charterWith(words), FACTORY)).not.toThrow();
+});
+
+test("words of adoption over 2,000 characters are refused at start, even within 2,048 bytes: an adoption's row holds at most 2,000, counted one for each code point", () => {
+  const cases: [words: string, characters: string][] = [
+    ["a".repeat(2001), "2,001"],
+    ["a".repeat(2048), "2,048"],
+    // 2,001 characters in 2,048 bytes, 47 of them of two bytes.
+    [`${E_ACUTE.repeat(47)}${"a".repeat(1954)}`, "2,001"],
+    // 2,001 code points in 2,046 bytes, 15 of them of four bytes.
+    [`${GRINNING.repeat(15)}${"a".repeat(1986)}`, "2,001"],
+  ];
+  for (const [words, characters] of cases) {
+    expect(new TextEncoder().encode(words).length).toBeLessThanOrEqual(2048);
+    expect(() => assertAdoptionWordsServed(charterWith(words), FACTORY)).toThrow(
+      wordsRefused(
+        "2026-11-draft-6",
+        `is one whose words are ${characters} characters, over the 2,000 an adoption's row holds`,
+      ),
+    );
+  }
+  // 16 characters of four bytes: 2,016 units of UTF-16, but 2,000 code points, in 2,048 bytes.
+  expect(() =>
+    assertAdoptionWordsServed(charterWith(`${GRINNING.repeat(16)}${"a".repeat(1984)}`), FACTORY),
+  ).not.toThrow();
 });
 
 test("words of adoption over 2,048 bytes in UTF-8 are refused, counted in bytes and not in characters", () => {

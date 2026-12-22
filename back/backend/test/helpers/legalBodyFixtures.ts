@@ -319,6 +319,7 @@ export function adoptFor(
         agentKey: message.agentKey,
         startVersion: Number(message.version),
         implementation: message.implementation,
+        amendmentDelay: Number(message.amendmentDelay),
       },
     },
   );

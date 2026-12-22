@@ -62,6 +62,7 @@ import { CHARTER_LEGAL_TEXTS, adoptionStatementOfVersion } from "../../src/legal
 import {
   addAdoptionAgentIdColumn,
   addAdoptionAgentKeyColumn,
+  addAdoptionAmendmentDelayColumn,
   addAdoptionImplementationColumn,
   addAdoptionNoticeColumn,
   addAdoptionStartVersionColumn,
@@ -1029,7 +1030,7 @@ describe("the adoption doors serve the factory's form, for one agent and its key
     ).resolves.toEqual({ adoptedAt });
   });
 
-  test("the acting door stores the row in the factory's form: the words, the four fields the factory signs, the digest it computes, and the signature in the one form its check takes", async () => {
+  test("the acting door stores the row in the factory's form: the words, the five fields the factory signs beyond the earlier forms (the order's amendment delay among them), the digest it computes, and the signature in the one form its check takes", async () => {
     const row = charterOrder();
     chain.startVersion.mockResolvedValue({
       version: 3n,
@@ -1066,12 +1067,14 @@ describe("the adoption doors serve the factory's form, for one agent and its key
         agentKey: AGENT_WALLET,
         startVersion: 3,
         implementation: LATER_IMPLEMENTATION,
+        // The delay the guardian signed: the order's, as the message carries it.
+        amendmentDelay: row.amendmentDelay,
       },
     });
+    expect(message.amendmentDelay).toBe(BigInt(row.amendmentDelay));
     if (stored === undefined) throw new Error("no adoption stored");
-    expect(await storedAdoptionChecks(stored, { chainId: CHAIN_ID, factory: FACTORY }, row)).toBe(
-      true,
-    );
+    // Checked again from the row alone.
+    expect(await storedAdoptionChecks(stored, { chainId: CHAIN_ID, factory: FACTORY })).toBe(true);
     expect(
       s.repo.listEvents(row.legalBodyId).filter((e) => e.kind === "agreement_adopted"),
     ).toEqual([expect.objectContaining({ detail: { digest: stored.digest } })]);
@@ -1195,7 +1198,8 @@ describe("the stored adoption is written once", () => {
 
     if (stored === undefined) throw new Error("no adoption");
     const { createdAt: _, ...fresh } = stored;
-    expect(() => s.adoptions.insert(fresh)).toThrow();
+    // The row as read: its delay is the one written, so it is a row the repository takes.
+    expect(() => s.adoptions.insert(fresh as NewAgreementAdoption)).toThrow();
     expect(() =>
       db.prepare("UPDATE agreement_adoptions SET adopted_at = adopted_at + 1").run(),
     ).toThrow(/written once/);
@@ -1262,7 +1266,7 @@ describe("the stored adoption is written once", () => {
     expect(() =>
       db
         .prepare(
-          "INSERT INTO agreement_adoptions VALUES (?, ?, 't', 'v', ?, 1, '0x01', ?, 1, 'x', NULL, NULL, NULL, NULL, NULL, NULL)",
+          "INSERT INTO agreement_adoptions VALUES (?, ?, 't', 'v', ?, 1, '0x01', ?, 1, 'x', NULL, NULL, NULL, NULL, NULL, NULL, NULL)",
         )
         .run(draft().legalBodyId, H("a"), guardian.address, H("b")),
     ).toThrow(/CHECK/);
@@ -1498,9 +1502,9 @@ describe("the adoption in words", () => {
     if (stored === undefined) throw new Error("no adoption stored");
     expect(stored.statement).toBe(SENTENCE);
     expect(stored.digest).toBe(hashTypedData(asReceived(served.typedData)));
-    expect(await storedAdoptionChecks(stored, { chainId: CHAIN_ID, factory: FACTORY }, row)).toBe(
-      true,
-    );
+    // The served message's delay is the one the row holds, and the row checks again alone.
+    expect(stored.factory?.amendmentDelay).toBe(Number(served.typedData.message.amendmentDelay));
+    expect(await storedAdoptionChecks(stored, { chainId: CHAIN_ID, factory: FACTORY })).toBe(true);
   });
 
   /** A signature the doors must refuse: the order, the deps of its deployment, and the typed data
@@ -1654,8 +1658,8 @@ describe("the adoption in words", () => {
     });
   }
 
-  /** `row`'s adoption in the factory's own form, signed by the guardian and stored with its four
-   *  fields: the stored row. */
+  /** `row`'s adoption in the factory's own form, signed by the guardian and stored with its five
+   *  fields, the amendment delay it signed among them: the stored row. */
   async function adoptedInTheFactorysForm(row: LegalBodyRecord): Promise<AgreementAdoption> {
     const message = factoryMessage(row);
     const signature = (await guardian.signTypedData(
@@ -1678,6 +1682,7 @@ describe("the adoption in words", () => {
         agentKey: ANVIL_ACCOUNT_4.address,
         startVersion: 1,
         implementation: IMPLEMENTATION,
+        amendmentDelay: Number(message.amendmentDelay),
       },
     });
     const stored = s.adoptions.find(row.legalBodyId);
@@ -1685,7 +1690,7 @@ describe("the adoption in words", () => {
     return stored;
   }
 
-  test("a stored adoption is checked again in the form it was stored in: the factory's, the words, the six fields", async () => {
+  test("a stored adoption is checked again from its row alone, in the form it was stored in: the factory's with the amendment delay it signed, the words, the six fields; a row in the factory's form with no delay does not check, and never throws", async () => {
     const factoryOrder = charterDraft();
     const inFactoryForm = await adoptedInTheFactorysForm(factoryOrder);
     const inWords = await adoptedInAnEarlierForm(charterDraft());
@@ -1695,52 +1700,45 @@ describe("the adoption in words", () => {
       agentKey: getAddress(ANVIL_ACCOUNT_4.address),
       startVersion: 1,
       implementation: IMPLEMENTATION,
+      amendmentDelay: factoryOrder.amendmentDelay,
     });
     expect(inWords.factory).toBeNull();
     expect(october.factory).toBeNull();
     const deployment = { chainId: CHAIN_ID, factory: FACTORY };
-    expect(await storedAdoptionChecks(inFactoryForm, deployment, factoryOrder)).toBe(true);
+    // From the row alone: no order is asked for, in any form.
+    expect(await storedAdoptionChecks(inFactoryForm, deployment)).toBe(true);
     expect(await storedAdoptionChecks(inWords, deployment)).toBe(true);
     expect(await storedAdoptionChecks(october, deployment)).toBe(true);
-    // The order changes nothing for a row in an earlier form.
-    expect(await storedAdoptionChecks(inWords, deployment, factoryOrder)).toBe(true);
 
-    // The factory's form signs the order's amendment delay, which the row does not hold: without
-    // the order, or with another delay, the row does not check.
-    expect(await storedAdoptionChecks(inFactoryForm, deployment)).toBe(false);
-    expect(
-      await storedAdoptionChecks(inFactoryForm, deployment, {
-        amendmentDelay: factoryOrder.amendmentDelay + 1,
-      }),
-    ).toBe(false);
-    // Any one of its signed values changed, or the row read in another form: it does not check.
-    const four = inFactoryForm.factory as NonNullable<AgreementAdoption["factory"]>;
+    // Any one of its signed values changed, the delay included, or the row read in another form:
+    // it does not check.
+    const five = inFactoryForm.factory as NonNullable<AgreementAdoption["factory"]>;
     for (const changed of [
       { ...inFactoryForm, statement: OTHER_WORDS },
       { ...inFactoryForm, statement: null },
       { ...inFactoryForm, factory: null },
-      { ...inFactoryForm, factory: { ...four, agentId: "43" } },
-      { ...inFactoryForm, factory: { ...four, agentKey: getAddress(stranger.address) } },
-      { ...inFactoryForm, factory: { ...four, startVersion: 2 } },
-      { ...inFactoryForm, factory: { ...four, implementation: OTHER_FACTORY } },
+      { ...inFactoryForm, factory: { ...five, agentId: "43" } },
+      { ...inFactoryForm, factory: { ...five, agentKey: getAddress(stranger.address) } },
+      { ...inFactoryForm, factory: { ...five, startVersion: 2 } },
+      { ...inFactoryForm, factory: { ...five, implementation: OTHER_FACTORY } },
+      { ...inFactoryForm, factory: { ...five, amendmentDelay: factoryOrder.amendmentDelay + 1 } },
       { ...inFactoryForm, manifestHash: H("e") },
       { ...inFactoryForm, guardian: getAddress(stranger.address) },
       { ...inFactoryForm, issuedAt: NOW - 1 },
       { ...inFactoryForm, signature: PLACEHOLDER_ADOPTION_SIGNATURE },
     ])
-      expect(
-        await storedAdoptionChecks(changed, deployment, factoryOrder),
-        JSON.stringify(changed),
-      ).toBe(false);
+      expect(await storedAdoptionChecks(changed, deployment), JSON.stringify(changed)).toBe(false);
+    // A row in the factory's form with no delay, as one stored before the column would read: it
+    // does not check, and the check answers rather than throws.
+    const noDelay = { ...inFactoryForm, factory: { ...five, amendmentDelay: null } };
+    await expect(storedAdoptionChecks(noDelay, deployment)).resolves.toBe(false);
     for (const other of [
       { chainId: CHAIN_ID, factory: OTHER_FACTORY },
       { chainId: CHAIN_ID + 1, factory: FACTORY },
     ])
-      expect(await storedAdoptionChecks(inFactoryForm, other, factoryOrder)).toBe(false);
+      expect(await storedAdoptionChecks(inFactoryForm, other)).toBe(false);
     // A row in an earlier form read as the factory's does not check either.
-    expect(
-      await storedAdoptionChecks({ ...inWords, factory: four }, deployment, factoryOrder),
-    ).toBe(false);
+    expect(await storedAdoptionChecks({ ...inWords, factory: five }, deployment)).toBe(false);
     // A row rewritten whole, the agent's key and the digest together: the digest agrees with the
     // row, and the signature, made over the key that was signed, no longer recovers to the guardian.
     const rewritten = factoryAdoptionDigest(
@@ -1752,11 +1750,26 @@ describe("the adoption in words", () => {
       await storedAdoptionChecks(
         {
           ...inFactoryForm,
-          factory: { ...four, agentKey: getAddress(stranger.address) },
+          factory: { ...five, agentKey: getAddress(stranger.address) },
           digest: rewritten,
         },
         deployment,
-        factoryOrder,
+      ),
+    ).toBe(false);
+    // And the delay and the digest rewritten together: the same.
+    const otherDelay = factoryOrder.amendmentDelay + 86_400;
+    const rewrittenDelay = factoryAdoptionDigest(CHAIN_ID, FACTORY, {
+      ...factoryMessage(factoryOrder),
+      amendmentDelay: BigInt(otherDelay),
+    });
+    expect(
+      await storedAdoptionChecks(
+        {
+          ...inFactoryForm,
+          factory: { ...five, amendmentDelay: otherDelay },
+          digest: rewrittenDelay,
+        },
+        deployment,
       ),
     ).toBe(false);
   });
@@ -1803,6 +1816,7 @@ describe("the adoption in words", () => {
       addAdoptionAgentKeyColumn(old);
       addAdoptionStartVersionColumn(old);
       addAdoptionImplementationColumn(old);
+      addAdoptionAmendmentDelayColumn(old);
 
       const columns = (
         old.prepare("PRAGMA table_info(agreement_adoptions)").all() as { name: string }[]
@@ -1864,14 +1878,15 @@ describe("the version of the Guardian's notice in the adoption's row", () => {
       )
       .run(id, H("a"), guardian.address, NOW, PLACEHOLDER_ADOPTION_SIGNATURE, H("b"), NOW, version);
 
-  test("a database made fresh holds the column after the words, and the factory's four after it, in their order", () => {
-    expect(columnsOf(db).slice(-6)).toEqual([
+  test("a database made fresh holds the column after the words, and the factory's five after it, in their order", () => {
+    expect(columnsOf(db).slice(-7)).toEqual([
       "statement",
       "guardian_notice_version",
       "agent_id",
       "agent_key",
       "start_version",
       "implementation",
+      "amendment_delay",
     ]);
   });
 
@@ -1908,6 +1923,7 @@ describe("the version of the Guardian's notice in the adoption's row", () => {
       addAdoptionAgentKeyColumn(old);
       addAdoptionStartVersionColumn(old);
       addAdoptionImplementationColumn(old);
+      addAdoptionAmendmentDelayColumn(old);
       const before = new SqliteLegalBodyAdoptionRepository(old).find("lb_before");
       expect(before?.guardianNoticeVersion).toBeNull();
       expect(before?.statement).toBeNull();
@@ -2003,7 +2019,7 @@ describe("the version of the Guardian's notice in the adoption's row", () => {
 });
 
 describe("the adoption in the factory's form, in the adoption's row", () => {
-  /** The table as it was before the factory's four columns: its ten columns, the words, then the
+  /** The table as it was before the factory's columns: its ten columns, the words, then the
    *  version of the Guardian's notice, without the foreign key. */
   const BEFORE_THE_FACTORY = `
     CREATE TABLE agreement_adoptions (
@@ -2021,20 +2037,30 @@ describe("the adoption in the factory's form, in the adoption's row", () => {
       guardian_notice_version TEXT
     )
   `;
-  /** The four columns, in the order `migrate` adds them, and the steps that add each. */
-  const FACTORY_COLUMNS = ["agent_id", "agent_key", "start_version", "implementation"];
+  /** The five columns, in the order `migrate` adds them, and the steps that add each: the four
+   *  that came first, then the amendment delay. */
+  const FACTORY_COLUMNS = [
+    "agent_id",
+    "agent_key",
+    "start_version",
+    "implementation",
+    "amendment_delay",
+  ];
   const ADD_FACTORY_COLUMNS = [
     addAdoptionAgentIdColumn,
     addAdoptionAgentKeyColumn,
     addAdoptionStartVersionColumn,
     addAdoptionImplementationColumn,
+    addAdoptionAmendmentDelayColumn,
   ];
-  /** The four fields of an adoption in the factory's form. */
-  const FOUR = {
+  /** The five fields of an adoption in the factory's form: the delay is the shortest the factory
+   *  takes, 48 hours. */
+  const FIVE = {
     agentId: "42",
     agentKey: getAddress(ANVIL_ACCOUNT_4.address),
     startVersion: 1,
     implementation: IMPLEMENTATION,
+    amendmentDelay: 172_800,
   };
   /** A row of `row`'s order in the factory's form: the shapes, not a real signature. */
   const validOf = (row: LegalBodyRecord): NewAgreementAdoption => ({
@@ -2048,7 +2074,7 @@ describe("the adoption in the factory's form, in the adoption's row", () => {
     digest: H("d"),
     adoptedAt: NOW,
     statement: "For the Company, I adopt the agreement this message names.",
-    factory: FOUR,
+    factory: FIVE,
   });
   /** One adoption row of `id`, written by hand with `value` in `column`. */
   const insertWith =
@@ -2061,8 +2087,43 @@ describe("the adoption in the factory's form, in the adoption's row", () => {
            VALUES (?, ?, 't', 'v', ?, ?, ?, ?, ?, ?)`,
         )
         .run(id, H("a"), guardian.address, NOW, PLACEHOLDER_ADOPTION_SIGNATURE, H("b"), NOW, value);
-  /** A database made before the four columns, with one row, and the four added to it. */
-  function gainedTheFour(): Database.Database {
+  /** One adoption row of `id` in the factory's form, written by hand with its four first fields
+   *  and `delay` as its amendment delay. */
+  const insertFactoryForm = (handle: Database.Database, id: string, delay: unknown) => () =>
+    handle
+      .prepare(
+        `INSERT INTO agreement_adoptions
+           (legal_body_id, manifest_hash, text_id, text_version, guardian, issued_at, signature,
+            digest, adopted_at, statement, agent_id, agent_key, start_version, implementation,
+            amendment_delay)
+         VALUES (?, ?, 't', 'v', ?, ?, ?, ?, ?, 'I adopt.', '42', ?, 1, ?, ?)`,
+      )
+      .run(
+        id,
+        H("a"),
+        guardian.address,
+        NOW,
+        PLACEHOLDER_ADOPTION_SIGNATURE,
+        H("b"),
+        NOW,
+        FIVE.agentKey,
+        IMPLEMENTATION,
+        delay,
+      );
+  /** Runs `fn` inside a savepoint of the test's database that is then rolled back: a row written
+   *  there is gone after it, so one order takes as many trial rows as a test needs, under the cap
+   *  on a tenant's open orders (the table refuses a delete; a rollback is none). */
+  const rolledBack = (fn: () => void) => {
+    db.exec("SAVEPOINT trial");
+    try {
+      fn();
+    } finally {
+      db.exec("ROLLBACK TO trial");
+      db.exec("RELEASE trial");
+    }
+  };
+  /** A database made before the factory's columns, with one row, and the five added to it. */
+  function gainedTheFive(): Database.Database {
     const old = new Database(":memory:");
     old.exec(BEFORE_THE_FACTORY);
     old
@@ -2077,13 +2138,13 @@ describe("the adoption in the factory's form, in the adoption's row", () => {
     return old;
   }
 
-  test("a database made before the four gains each once, in order, twice in a row, and its rows read back with factory: null", () => {
-    const old = gainedTheFour();
+  test("a database made before the factory's five gains each once, in order, twice in a row, and its rows read back with factory: null", () => {
+    const old = gainedTheFive();
     try {
       for (const add of ADD_FACTORY_COLUMNS) add(old);
       for (const name of FACTORY_COLUMNS)
         expect(columnsOf(old).filter((c) => c === name)).toEqual([name]);
-      expect(columnsOf(old).slice(-6)).toEqual([
+      expect(columnsOf(old).slice(-7)).toEqual([
         "statement",
         "guardian_notice_version",
         ...FACTORY_COLUMNS,
@@ -2097,7 +2158,52 @@ describe("the adoption in the factory's form, in the adoption's row", () => {
     }
   });
 
-  test("migrate adds the four, in its order, to a database that lacks them", () => {
+  test("a database made after the four and before the amendment delay gains the delay's column once, after the four, twice in a row; a row in the factory's form stored before it reads back with its four and no delay", () => {
+    const old = new Database(":memory:");
+    try {
+      old.exec(BEFORE_THE_FACTORY);
+      for (const add of ADD_FACTORY_COLUMNS.slice(0, 4)) add(old);
+      old
+        .prepare(
+          `INSERT INTO agreement_adoptions
+             (legal_body_id, manifest_hash, text_id, text_version, guardian, issued_at, signature,
+              digest, adopted_at, statement, agent_id, agent_key, start_version, implementation)
+           VALUES (?, ?, 't', 'v', ?, ?, ?, ?, ?, 'I adopt.', '42', ?, 1, ?)`,
+        )
+        .run(
+          "lb_four",
+          H("a"),
+          guardian.address,
+          NOW,
+          PLACEHOLDER_ADOPTION_SIGNATURE,
+          H("b"),
+          NOW,
+          FIVE.agentKey,
+          IMPLEMENTATION,
+        );
+      expect(columnsOf(old)).not.toContain("amendment_delay");
+
+      addAdoptionAmendmentDelayColumn(old);
+      addAdoptionAmendmentDelayColumn(old);
+
+      expect(columnsOf(old).filter((c) => c === "amendment_delay")).toEqual(["amendment_delay"]);
+      expect(columnsOf(old).slice(-2)).toEqual(["implementation", "amendment_delay"]);
+      expect(new SqliteLegalBodyAdoptionRepository(old).find("lb_four")?.factory).toEqual({
+        ...FIVE,
+        amendmentDelay: null,
+      });
+      // The column's rule holds on a table that gained it.
+      expect(insertFactoryForm(old, "lb_short", 172_799)).toThrow(/CHECK/);
+      insertFactoryForm(old, "lb_delay", 172_800)();
+      expect(
+        new SqliteLegalBodyAdoptionRepository(old).find("lb_delay")?.factory?.amendmentDelay,
+      ).toBe(172_800);
+    } finally {
+      old.close();
+    }
+  });
+
+  test("migrate adds the factory's five, in its order, to a database that lacks them", () => {
     const handle = openDatabase(":memory:");
     try {
       migrate(handle);
@@ -2105,7 +2211,7 @@ describe("the adoption in the factory's form, in the adoption's row", () => {
         handle.exec(`ALTER TABLE agreement_adoptions DROP COLUMN ${name}`);
       expect(columnsOf(handle).slice(-2)).toEqual(["statement", "guardian_notice_version"]);
       migrate(handle);
-      expect(columnsOf(handle).slice(-6)).toEqual([
+      expect(columnsOf(handle).slice(-7)).toEqual([
         "statement",
         "guardian_notice_version",
         ...FACTORY_COLUMNS,
@@ -2116,7 +2222,7 @@ describe("the adoption in the factory's form, in the adoption's row", () => {
   });
 
   test("each column's CHECK refuses a value of the wrong shape, on a database that gained it", () => {
-    const old = gainedTheFour();
+    const old = gainedTheFive();
     try {
       const notAnAddress = [
         "0x01",
@@ -2136,6 +2242,11 @@ describe("the adoption in the factory's form, in the adoption's row", () => {
         ["agent_key", notAnAddress, anAddress],
         ["start_version", [0, -1, 1.5, "one", Buffer.from([1])], [1, 4_294_967_295]],
         ["implementation", notAnAddress, anAddress],
+        [
+          "amendment_delay",
+          [0, 172_799, 2_592_001, "two days", 172_800.5, Buffer.from([1])],
+          [172_800, 2_592_000, null],
+        ],
       ];
       let n = 0;
       for (const [column, refusedValues, acceptedValues] of cases) {
@@ -2150,8 +2261,60 @@ describe("the adoption in the factory's form, in the adoption's row", () => {
     }
   });
 
+  test("the amendment delay's CHECK is the order's: below 172,800 seconds, above 2,592,000, a text and a real are refused; null and the bounds are taken; on a database made fresh", () => {
+    const order = draft();
+    const insert = (id: string, delay: unknown) => () =>
+      db
+        .prepare(
+          `INSERT INTO agreement_adoptions
+             (legal_body_id, manifest_hash, text_id, text_version, guardian, issued_at, signature,
+              digest, adopted_at, amendment_delay)
+           VALUES (?, ?, 't', 'v', ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(id, H("a"), guardian.address, NOW, PLACEHOLDER_ADOPTION_SIGNATURE, H("b"), NOW, delay);
+    for (const delay of [172_799, 2_592_001, "two days", 172_800.5])
+      expect(insert(order.legalBodyId, delay), String(delay)).toThrow(/CHECK/);
+    for (const delay of [null, 172_800, 2_592_000])
+      rolledBack(() => {
+        insert(order.legalBodyId, delay)();
+        expect(
+          db
+            .prepare(
+              "SELECT amendment_delay AS d, typeof(amendment_delay) AS t FROM agreement_adoptions WHERE legal_body_id = ?",
+            )
+            .get(order.legalBodyId),
+        ).toEqual({ d: delay, t: delay === null ? "null" : "integer" });
+      });
+  });
+
+  test("the agent's column refuses hidden bytes: an agent number with an embedded NUL is refused by the CHECK, on a database made fresh and on one that gained it; null and a valid number are taken", () => {
+    const fresh = (id: string, value: unknown) => () =>
+      db
+        .prepare(
+          `INSERT INTO agreement_adoptions
+             (legal_body_id, manifest_hash, text_id, text_version, guardian, issued_at, signature,
+              digest, adopted_at, agent_id)
+           VALUES (?, ?, 't', 'v', ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(id, H("a"), guardian.address, NOW, PLACEHOLDER_ADOPTION_SIGNATURE, H("b"), NOW, value);
+    // Digits on both sides of the NUL: a rule that reads the text only up to the NUL sees "4".
+    const hidden = "4\u00002";
+    const order = draft();
+    expect(fresh(order.legalBodyId, hidden)).toThrow(/CHECK/);
+    expect(fresh(order.legalBodyId, "42\u0000")).toThrow(/CHECK/);
+    for (const value of [null, "42"]) rolledBack(fresh(order.legalBodyId, value));
+    const old = gainedTheFive();
+    try {
+      expect(insertWith(old, "lb_hidden", "agent_id", hidden)).toThrow(/CHECK/);
+      insertWith(old, "lb_none", "agent_id", null)();
+      insertWith(old, "lb_valid", "agent_id", "42")();
+    } finally {
+      old.close();
+    }
+  });
+
   test("a row the database holds with some of the four and not the others is never read as an earlier form: its read throws", () => {
-    const old = gainedTheFour();
+    const old = gainedTheFive();
     try {
       insertWith(old, "lb_mix", "agent_id", "42")();
       expect(() => new SqliteLegalBodyAdoptionRepository(old).find("lb_mix")).toThrow(
@@ -2162,58 +2325,95 @@ describe("the adoption in the factory's form, in the adoption's row", () => {
     }
   });
 
-  test("the repository writes the four or none: a mix, a value of the wrong shape and a factory-form row without words are refused before writing", () => {
+  test("a row the database holds with an amendment delay and none of the four is never read as an earlier form either: its read throws", () => {
+    const old = gainedTheFive();
+    try {
+      insertWith(old, "lb_delay_alone", "amendment_delay", 172_800)();
+      expect(() => new SqliteLegalBodyAdoptionRepository(old).find("lb_delay_alone")).toThrow(
+        /an amendment delay without the factory's four fields/,
+      );
+    } finally {
+      old.close();
+    }
+  });
+
+  test("the repository writes the five or none: a mix, a value of the wrong shape, and a factory-form row without its words or without its amendment delay are refused before writing; the five round-trip", () => {
     const row = draft();
     const valid = validOf(row);
-    const { startVersion: _, ...withoutTheVersion } = FOUR;
+    const { startVersion: _, ...withoutTheVersion } = FIVE;
+    const { amendmentDelay: _delay, ...withoutTheDelay } = FIVE;
     const bad: [string, unknown][] = [
-      ["no agentId", { ...FOUR, agentId: undefined }],
-      ["agentKey null", { ...FOUR, agentKey: null }],
+      ["no agentId", { ...FIVE, agentId: undefined }],
+      ["agentKey null", { ...FIVE, agentKey: null }],
       ["no startVersion", withoutTheVersion],
-      ["implementation null", { ...FOUR, implementation: null }],
+      ["implementation null", { ...FIVE, implementation: null }],
       ["the agent alone", { agentId: "42" }],
       ["an empty object", {}],
       ["absent", undefined],
       ["a string", "42"],
-      ["an array", [FOUR]],
-      ["agentId a number", { ...FOUR, agentId: 42 }],
-      ["agentId in hex", { ...FOUR, agentId: "0x2a" }],
-      ["agentId negative", { ...FOUR, agentId: "-1" }],
-      ["agentId empty", { ...FOUR, agentId: "" }],
-      ["agentId 2^256", { ...FOUR, agentId: (2n ** 256n).toString() }],
-      ["agentKey not an address", { ...FOUR, agentKey: "0x01" }],
-      ["startVersion 0", { ...FOUR, startVersion: 0 }],
-      ["startVersion 1.5", { ...FOUR, startVersion: 1.5 }],
-      ["startVersion as text", { ...FOUR, startVersion: "1" }],
-      ["implementation not an address", { ...FOUR, implementation: "0x01" }],
+      ["an array", [FIVE]],
+      ["agentId a number", { ...FIVE, agentId: 42 }],
+      ["agentId in hex", { ...FIVE, agentId: "0x2a" }],
+      ["agentId negative", { ...FIVE, agentId: "-1" }],
+      ["agentId empty", { ...FIVE, agentId: "" }],
+      ["agentId 2^256", { ...FIVE, agentId: (2n ** 256n).toString() }],
+      ["agentKey not an address", { ...FIVE, agentKey: "0x01" }],
+      ["startVersion 0", { ...FIVE, startVersion: 0 }],
+      ["startVersion 1.5", { ...FIVE, startVersion: 1.5 }],
+      ["startVersion as text", { ...FIVE, startVersion: "1" }],
+      ["implementation not an address", { ...FIVE, implementation: "0x01" }],
+      // The amendment delay the guardian signed: always there, and within the factory's bounds.
+      ["no amendmentDelay", withoutTheDelay],
+      ["amendmentDelay null", { ...FIVE, amendmentDelay: null }],
+      ["amendmentDelay below 48 hours", { ...FIVE, amendmentDelay: 172_799 }],
+      ["amendmentDelay above 30 days", { ...FIVE, amendmentDelay: 2_592_001 }],
+      ["amendmentDelay 1.5", { ...FIVE, amendmentDelay: 172_800.5 }],
+      ["amendmentDelay as text", { ...FIVE, amendmentDelay: "172800" }],
+      ["amendmentDelay a bigint", { ...FIVE, amendmentDelay: 172_800n }],
     ];
     for (const [name, factory] of bad)
       expect(
         () => s.adoptions.insert({ ...valid, factory } as unknown as NewAgreementAdoption),
         name,
       ).toThrow(LegalBodyInputError);
+    // A factory-form adoption without its delay is refused, with a sentence naming the field.
+    expect(() =>
+      s.adoptions.insert({ ...valid, factory: withoutTheDelay } as unknown as NewAgreementAdoption),
+    ).toThrow("factory.amendmentDelay must be a whole number of seconds from 172800 to 2592000");
     // An adoption in the factory's form always holds its words.
     const noWords = () => s.adoptions.insert({ ...valid, statement: null });
     expect(noWords).toThrow(LegalBodyInputError);
     expect(noWords).toThrow("an adoption in the factory's form must hold its words");
     expect(s.adoptions.find(row.legalBodyId)).toBeUndefined();
 
-    // The four, written: the agent id in its one spelling, the addresses checksummed.
+    // The longest delay the factory takes, written and read back (and rolled back, to keep the
+    // order for the five below).
+    rolledBack(() => {
+      s.adoptions.insert({ ...valid, factory: { ...FIVE, amendmentDelay: 2_592_000 } });
+      expect(s.adoptions.find(row.legalBodyId)?.factory?.amendmentDelay).toBe(2_592_000);
+    });
+    // The five, written: the agent id in its one spelling, the addresses checksummed, the delay
+    // as given.
     s.adoptions.insert({
       ...valid,
       factory: {
-        ...FOUR,
+        ...FIVE,
         agentId: "042",
-        agentKey: FOUR.agentKey.toLowerCase() as Address,
+        agentKey: FIVE.agentKey.toLowerCase() as Address,
         implementation: IMPLEMENTATION.toLowerCase() as Address,
       },
     });
-    expect(s.adoptions.find(row.legalBodyId)?.factory).toEqual(FOUR);
-    // And none: an adoption in an earlier form, with or without words.
+    expect(s.adoptions.find(row.legalBodyId)?.factory).toEqual(FIVE);
+    // And none: an adoption in an earlier form, with or without words, written with no delay.
     for (const statement of [null, "I adopt."]) {
       const other = draft();
       s.adoptions.insert({ ...validOf(other), statement, factory: null });
       expect(s.adoptions.find(other.legalBodyId)?.factory).toBeNull();
+      expect(
+        db
+          .prepare("SELECT amendment_delay FROM agreement_adoptions WHERE legal_body_id = ?")
+          .get(other.legalBodyId),
+      ).toEqual({ amendment_delay: null });
     }
   });
 
@@ -2225,17 +2425,75 @@ describe("the adoption in the factory's form, in the adoption's row", () => {
     expect(s.adoptions.find(row.legalBodyId)?.statement).toBe(words);
   });
 
-  test("a row in the factory's form is written once: a second insert, an update of any of the four, a delete and a replace are all refused", () => {
+  test("words over 2,000 characters are refused by the repository's own rule before the database, even within 2,048 bytes; characters are counted as the column counts them, one for each code point", () => {
+    /** Two bytes in UTF-8, one code point, one UTF-16 unit. */
+    const e = "é";
+    /** Four bytes in UTF-8, one code point, two UTF-16 units. */
+    const astral = "\u{1F600}";
+    const bytesOf = (text: string) => new TextEncoder().encode(text).length;
+    const charactersOf = (text: string) => [...text].length;
+    const taken: [string, string][] = [
+      ["2,000 plain characters", "a".repeat(2000)],
+      [
+        "2,000 characters in 2,048 bytes, 48 of them of two bytes",
+        `${e.repeat(48)}${"a".repeat(1952)}`,
+      ],
+      // 2,016 UTF-16 units but 2,000 code points, which the column counts.
+      [
+        "2,000 code points in 2,048 bytes, 16 of them of four bytes",
+        `${astral.repeat(16)}${"a".repeat(1984)}`,
+      ],
+    ];
+    const refused: [string, string][] = [
+      ["2,001 plain characters", "a".repeat(2001)],
+      [
+        "2,001 characters in 2,048 bytes, 47 of them of two bytes",
+        `${e.repeat(47)}${"a".repeat(1954)}`,
+      ],
+      [
+        "2,001 code points in 2,046 bytes, 15 of them of four bytes",
+        `${astral.repeat(15)}${"a".repeat(1986)}`,
+      ],
+    ];
+    expect(taken.map(([, w]) => [charactersOf(w), bytesOf(w)])).toEqual([
+      [2000, 2000],
+      [2000, 2048],
+      [2000, 2048],
+    ]);
+    expect(refused.map(([, w]) => [charactersOf(w), bytesOf(w)])).toEqual([
+      [2001, 2001],
+      [2001, 2048],
+      [2001, 2046],
+    ]);
+    const row = draft();
+    for (const [name, words] of taken)
+      rolledBack(() => {
+        s.adoptions.insert({ ...validOf(row), statement: words });
+        expect(s.adoptions.find(row.legalBodyId)?.statement, name).toBe(words);
+      });
+    for (const [name, words] of refused) {
+      const insert = () => s.adoptions.insert({ ...validOf(row), statement: words });
+      // The repository's own refusal, which names the rule, never the database's CHECK.
+      expect(insert, name).toThrow(LegalBodyInputError);
+      expect(insert, name).toThrow(
+        "statement must be null or 1 to 2048 bytes of text in UTF-8, and at most 2000 characters",
+      );
+      expect(s.adoptions.find(row.legalBodyId), name).toBeUndefined();
+    }
+  });
+
+  test("a row in the factory's form is written once: a second insert, an update of any of the five, a delete and a replace are all refused", () => {
     const row = draft();
     s.adoptions.insert(validOf(row));
     const stored = s.adoptions.find(row.legalBodyId);
-    expect(stored?.factory).toEqual(FOUR);
+    expect(stored?.factory).toEqual(FIVE);
     expect(() => s.adoptions.insert(validOf(row))).toThrow();
     for (const set of [
       "agent_id = '43'",
       `agent_key = '${getAddress(stranger.address)}'`,
       "start_version = start_version + 1",
       `implementation = '${OTHER_FACTORY}'`,
+      "amendment_delay = amendment_delay + 1",
     ])
       expect(() => db.prepare(`UPDATE agreement_adoptions SET ${set}`).run(), set).toThrow(
         /written once/,
@@ -2246,10 +2504,11 @@ describe("the adoption in the factory's form, in the adoption's row", () => {
         .prepare(
           `INSERT OR REPLACE INTO agreement_adoptions
              (legal_body_id, manifest_hash, text_id, text_version, guardian, issued_at, signature,
-              digest, adopted_at, statement, agent_id, agent_key, start_version, implementation)
+              digest, adopted_at, statement, agent_id, agent_key, start_version, implementation,
+              amendment_delay)
            SELECT legal_body_id, manifest_hash, text_id, text_version, guardian, issued_at,
                   signature, digest, adopted_at, statement, '43', agent_key, start_version,
-                  implementation
+                  implementation, amendment_delay
              FROM agreement_adoptions`,
         )
         .run(),
@@ -3226,11 +3485,10 @@ describe("the notice before a grant is served for signature", () => {
       // The adoption's signed fields and words are as before: the version is not among them.
       expect(Object.keys(served.typedData.message)).not.toContain("guardianNoticeVersion");
       expect(
-        await storedAdoptionChecks(
-          s.adoptions.find(row.legalBodyId) as AgreementAdoption,
-          { chainId: CHAIN_ID, factory: FACTORY },
-          row,
-        ),
+        await storedAdoptionChecks(s.adoptions.find(row.legalBodyId) as AgreementAdoption, {
+          chainId: CHAIN_ID,
+          factory: FACTORY,
+        }),
       ).toBe(true);
     });
 

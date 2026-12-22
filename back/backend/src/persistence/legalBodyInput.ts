@@ -76,6 +76,21 @@ export function utf8ByteLength(text: string): number {
   return new TextEncoder().encode(text).length;
 }
 
+/** The most characters of words of adoption an adoption's row holds: the CHECK of its column
+ *  (`AGREEMENT_ADOPTION_STATEMENT_COLUMN` in db.ts) counts them, and the factory's bytes allow more
+ *  (2,048 plain characters), so the repository and the start check refuse words over it before the
+ *  database does. */
+export const MAX_ADOPTION_STATEMENT_CHARACTERS = 2000;
+
+/** The length of `text` in characters as SQLite's `length()` counts a text: one for each code
+ *  point, so a character outside the Basic Multilingual Plane, two units of a JavaScript string,
+ *  counts once. */
+export function characterLength(text: string): number {
+  let n = 0;
+  for (const _ of text) n++;
+  return n;
+}
+
 /** The largest time the seconds columns hold. A time in milliseconds is past it for centuries. */
 export const MAX_UNIX_SECONDS = 99_999_999_999;
 

@@ -1,5 +1,10 @@
 import type { Address } from "viem";
-import { MAX_ADOPTION_STATEMENT_BYTES, utf8ByteLength } from "../../persistence/legalBodyInput";
+import {
+  MAX_ADOPTION_STATEMENT_BYTES,
+  MAX_ADOPTION_STATEMENT_CHARACTERS,
+  characterLength,
+  utf8ByteLength,
+} from "../../persistence/legalBodyInput";
 import { SCHEDULE_A_WORDING } from "../grant";
 import {
   CHARTER_ADOPTION_RULE_2026_11_DRAFT_1,
@@ -315,21 +320,31 @@ const groupDigits = (n: number): string => String(n).replace(/\B(?=(\d{3})+(?!\d
  * factory creates a legal body only from an adoption that carries its words, of 1 to
  * `MAX_ADOPTION_STATEMENT_BYTES` bytes in UTF-8, and the words are the ones the agreement's version
  * is tagged with, which the agreement carries and the adoption doors read by its version
- * (`adoptionStatementOfVersion`). A text with none, or with longer words, would fail every order
- * at its adoption, so the pair is not served. With no legal-body factory nothing is adopted on
- * chain, and nothing is asked.
+ * (`adoptionStatementOfVersion`). The adoption's row holds at most
+ * `MAX_ADOPTION_STATEMENT_CHARACTERS` characters of them, counted as its column counts them
+ * (`characterLength`). A text with none, with longer words in bytes, or with more characters than
+ * the row holds, would fail every order at its adoption, so the pair is not served. With no
+ * legal-body factory nothing is adopted on chain, and nothing is asked.
  */
 export function assertAdoptionWordsServed(set: LegalTextSet, factory: Address | undefined): void {
   if (factory === undefined) return;
   const { agreement } = set;
   const words = agreement.kind === "charter" ? agreement.adoptionStatement : null;
   const bytes = words === null ? 0 : utf8ByteLength(words);
-  if (bytes >= 1 && bytes <= MAX_ADOPTION_STATEMENT_BYTES) return;
+  const characters = words === null ? 0 : characterLength(words);
+  if (
+    bytes >= 1 &&
+    bytes <= MAX_ADOPTION_STATEMENT_BYTES &&
+    characters <= MAX_ADOPTION_STATEMENT_CHARACTERS
+  )
+    return;
   const refused = `boot: LEGAL_BODY_AGREEMENT_VERSION ${agreement.text.version} cannot be served with LEGAL_BODY_FACTORY_ADDRESS: this factory takes an adoption only with its words, and this text`;
   throw new Error(
     bytes === 0
       ? `${refused} has none`
-      : `${refused} is one whose words are ${groupDigits(bytes)} bytes, over the factory's ${groupDigits(MAX_ADOPTION_STATEMENT_BYTES)}`,
+      : bytes > MAX_ADOPTION_STATEMENT_BYTES
+        ? `${refused} is one whose words are ${groupDigits(bytes)} bytes, over the factory's ${groupDigits(MAX_ADOPTION_STATEMENT_BYTES)}`
+        : `${refused} is one whose words are ${groupDigits(characters)} characters, over the ${groupDigits(MAX_ADOPTION_STATEMENT_CHARACTERS)} an adoption's row holds`,
   );
 }
 

@@ -1881,9 +1881,12 @@ const STATEMENT_LOG_DDL = `
 
 /** The column of an adoption's words: the table's DDL and the step that adds it to a table made
  *  before it (`addAdoptionStatementColumn`) both use this one definition. Its CHECK counts
- *  characters, up to 2,000; the repository's rule counts bytes of UTF-8, up to the factory's 2,048
- *  (`requireStatement`). So words within both are stored, and words over 2,000 characters are
- *  refused here even within 2,048 bytes. */
+ *  characters, up to 2,000 (`length()` of a text: one for each code point). The repository's rule
+ *  (`requireStatement`) counts both: bytes of UTF-8, up to the factory's 2,048, and characters as
+ *  this CHECK counts them, up to its 2,000 (`MAX_ADOPTION_STATEMENT_CHARACTERS`), and so does the
+ *  start check of the words a deployment serves (in `legalBody/texts/sets.ts`). So words over 2,000
+ *  characters, even within 2,048 bytes, are refused before they reach this CHECK, which stays as
+ *  the database's own guard. */
 const AGREEMENT_ADOPTION_STATEMENT_COLUMN =
   "statement TEXT CHECK (statement IS NULL OR (typeof(statement) = 'text' AND length(statement) BETWEEN 1 AND 2000))";
 
@@ -1893,18 +1896,22 @@ const AGREEMENT_ADOPTION_STATEMENT_COLUMN =
 const AGREEMENT_ADOPTION_NOTICE_COLUMN =
   "guardian_notice_version TEXT CHECK (guardian_notice_version IS NULL OR length(guardian_notice_version) BETWEEN 1 AND 100)";
 
-/** The four columns of an adoption in the factory's own form (`legalBody/factoryAdoption.ts`): the
- *  agent's ERC-8004 agentId, the agent's key, the number of the version of the legal body's code
- *  the body starts on, and that version's implementation. Null in a row of an earlier form. The
- *  table's DDL and the step that adds each to a table made before it (`addAdoptionAgentIdColumn`,
+/** The five columns of an adoption in the factory's own form (`legalBody/factoryAdoption.ts`): the
+ *  agent's ERC-8004 agentId (in the one spelling `sqlIsAgentId` holds, hidden bytes refused), the
+ *  agent's key, the number of the version of the legal body's code the body starts on, that
+ *  version's implementation, and the amendment delay the guardian signed, under the same rule as
+ *  `legal_bodies.amendment_delay`. Null in a row of an earlier form. The table's DDL and the step
+ *  that adds each to a table made before it (`addAdoptionAgentIdColumn`,
  *  `addAdoptionAgentKeyColumn`, `addAdoptionStartVersionColumn`,
- *  `addAdoptionImplementationColumn`) both use these definitions. */
-const AGREEMENT_ADOPTION_AGENT_ID_COLUMN =
-  "agent_id TEXT CHECK (agent_id IS NULL OR (typeof(agent_id) = 'text' AND agent_id NOT GLOB '*[^0-9]*' AND length(agent_id) BETWEEN 1 AND 78 AND (agent_id = '0' OR substr(agent_id, 1, 1) != '0')))";
+ *  `addAdoptionImplementationColumn`, `addAdoptionAmendmentDelayColumn`) both use these
+ *  definitions. */
+const AGREEMENT_ADOPTION_AGENT_ID_COLUMN = `agent_id TEXT CHECK (agent_id IS NULL OR (${sqlIsAgentId("agent_id")}))`;
 const AGREEMENT_ADOPTION_AGENT_KEY_COLUMN = `agent_key TEXT CHECK (agent_key IS NULL OR (${sqlIsAddress("agent_key")}))`;
 const AGREEMENT_ADOPTION_START_VERSION_COLUMN =
   "start_version INTEGER CHECK (start_version IS NULL OR (typeof(start_version) = 'integer' AND start_version > 0))";
 const AGREEMENT_ADOPTION_IMPLEMENTATION_COLUMN = `implementation TEXT CHECK (implementation IS NULL OR (${sqlIsAddress("implementation")}))`;
+const AGREEMENT_ADOPTION_AMENDMENT_DELAY_COLUMN =
+  "amendment_delay INTEGER CHECK (amendment_delay IS NULL OR (typeof(amendment_delay) = 'integer' AND amendment_delay BETWEEN 172800 AND 2592000))";
 
 /**
  * THE ADOPTIONS OF AN ORDER'S OPERATING AGREEMENT (see `legalBodyAdoptionRepository.ts`): one row
@@ -1928,11 +1935,11 @@ const AGREEMENT_ADOPTION_IMPLEMENTATION_COLUMN = `implementation TEXT CHECK (imp
  * and v: the only form the adoption accepts). `statement` holds the words, when the adoption was
  * signed in the form that carries them, and is null otherwise. `guardian_notice_version` holds the
  * version of the Guardian's notice the screen named at the adoption, where the deployment shows
- * that notice, and is null otherwise. `agent_id`, `agent_key`, `start_version` and `implementation`
- * hold what an adoption in the factory's own form signs beyond the earlier forms, and are null in a
- * row of an earlier form; the repository writes the four or none, and with them always the words.
- * All six came after the table's first rows were written, so a table made before them gains each by
- * its own step, in this order.
+ * that notice, and is null otherwise. `agent_id`, `agent_key`, `start_version`, `implementation`
+ * and `amendment_delay` hold what an adoption in the factory's own form signs beyond the earlier
+ * forms, and are null in a row of an earlier form; the repository writes the five or none, and with
+ * them always the words, so the row is evidence on its own. All seven came after the table's first
+ * rows were written, so a table made before them gains each by its own step, in this order.
  */
 const AGREEMENT_ADOPTIONS_DDL = `
   CREATE TABLE IF NOT EXISTS agreement_adoptions (
@@ -1954,6 +1961,7 @@ const AGREEMENT_ADOPTIONS_DDL = `
     ${AGREEMENT_ADOPTION_AGENT_KEY_COLUMN},
     ${AGREEMENT_ADOPTION_START_VERSION_COLUMN},
     ${AGREEMENT_ADOPTION_IMPLEMENTATION_COLUMN},
+    ${AGREEMENT_ADOPTION_AMENDMENT_DELAY_COLUMN},
     CHECK (rowid > 0)
   );
 
@@ -2033,6 +2041,13 @@ export function addAdoptionStartVersionColumn(db: Database.Database): void {
  *  once (`addAdoptionColumn`), after the version, which `migrate` adds first. */
 export function addAdoptionImplementationColumn(db: Database.Database): void {
   addAdoptionColumn(db, "implementation", AGREEMENT_ADOPTION_IMPLEMENTATION_COLUMN);
+}
+
+/** Adds the column of the amendment delay an adoption in the factory's form signs to an
+ *  `agreement_adoptions` made before it, once (`addAdoptionColumn`), after the implementation,
+ *  which `migrate` adds first. The rows already stored read back with no delay. */
+export function addAdoptionAmendmentDelayColumn(db: Database.Database): void {
+  addAdoptionColumn(db, "amendment_delay", AGREEMENT_ADOPTION_AMENDMENT_DELAY_COLUMN);
 }
 
 /**
@@ -3659,6 +3674,7 @@ export function migrate(db: Database.Database): void {
   addAdoptionAgentKeyColumn(db);
   addAdoptionStartVersionColumn(db);
   addAdoptionImplementationColumn(db);
+  addAdoptionAmendmentDelayColumn(db);
   // The grants of an order reference `legal_bodies` as well, and stand outside that step alike.
   db.exec(CHARTER_GRANTS_DDL);
   // The first publications of a Charter reference `legal_bodies` too, and stand outside that step

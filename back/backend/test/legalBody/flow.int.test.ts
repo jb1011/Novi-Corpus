@@ -84,6 +84,7 @@ import {
 } from "../../src/config/env";
 import { SqliteEmailOutbox } from "../../src/email/outbox";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
+import { storedAdoptionChecks } from "../../src/legalBody/adoption";
 import {
   type ChangeNoticeDeps,
   NOTICE_HEAD_MARGIN_BLOCKS,
@@ -1117,6 +1118,8 @@ describe("an order becomes a linked body on a local chain", () => {
       agentKey: owner.address,
       startVersion: 1,
       implementation: stack.implementation,
+      // The delay the guardian signed, which the factory checked at the create: the order's.
+      amendmentDelay: LEGAL_BODY_FLOW_DEFAULTS.amendmentDelaySeconds,
     });
 
     // The one adoption the create used up, as the factory wrote it, under the digest it computed.
@@ -1139,6 +1142,11 @@ describe("an order becomes a linked body on a local chain", () => {
       adoptionDigest: stored.digest,
     });
     expect(opsLines("legal_body_adoption_digest_differs")).toEqual([]);
+    // The row is evidence on its own: it checks again with no order, under the digest the factory
+    // used up.
+    await expect(
+      storedAdoptionChecks(stored, { chainId: anvilChain.id, factory: stack.factory }),
+    ).resolves.toBe(true);
   });
 
   test("the owner writes the pointer the binding door's intent describes, and one sweeper tick finds the body linked", async () => {

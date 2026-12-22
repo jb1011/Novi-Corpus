@@ -31,8 +31,8 @@ import { EIP712_DOMAIN_FIELDS } from "./statement";
  * factory would refuse for either is never served.
  *
  * The signature is checked by local ECDSA recovery, with no node, as the earlier forms of the
- * adoption are (`adoption.ts`), so a stored adoption can be checked again from its row and its
- * order (`storedAdoptionChecks`).
+ * adoption are (`adoption.ts`), so a stored adoption can be checked again from its row alone,
+ * which holds the amendment delay it signed (`storedAdoptionChecks`).
  */
 
 export const FACTORY_ADOPTION_PRIMARY_TYPE = "LegalBodyAdoption";
