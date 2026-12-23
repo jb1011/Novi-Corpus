@@ -25,8 +25,11 @@
  * third is what the path survives: a lost response, a restart, a transfer of the identity, a gap in
  * the platform key's nonces, and the payment quote that waits for a linked body; the fourth is the
  * factory's changes on a linked body, sent by a key that is not its guardian's, found on chain and
- * told to its Guardian. The path's last case, which moves the clocks by days, comes after all four. Every answer a door or a tool gives
- * in the file is checked as it arrives: no bigint, no node URL and no text of a thrown error.
+ * told to its Guardian, and a recovery completed on chain, after which the narrowing doors refuse.
+ * That recovery moves the chain's clock alone by thirty days, then puts the chain back as it was
+ * (`evm_revert`) with its clock on the shared clock. The path's last case, which moves the clocks
+ * by days, comes after all four. Every answer a door or a tool gives in the file is checked as it
+ * arrives: no bigint, no node URL and no text of a thrown error.
  *
  * The app's throttles never refuse here; the caps are the deployment's defaults. Its formation
  * block and payment config are wired as a deployment that does not charge wires them, except in
@@ -2437,6 +2440,184 @@ describe("the factory's changes on a linked body, told to its Guardian", () => {
     ).toEqual(["recovery_wallet_set", "guardian_change_scheduled"]);
     expect(cursor.get(anvilChain.id, stack.factory)).toBe(head.number + 1n);
     expect(printed.join("\n")).not.toContain(GUARDIAN_EMAIL);
+  });
+
+  test("a recovery: the recovery wallet named, the recovery scheduled, thirty days on and the change completed, each sent by a key that is not the guardian's; the reader notes the completed change as guardian_changed, and the narrowing doors then refuse guardian_wallet_changed, the Guardian's own signature of a message served before included", async () => {
+    const g = await newGuardian();
+    const agentId = await identityOfKey();
+    const { id, body } = await linkedOrder(g, agentId, 3_600);
+    const reader: ChangeNoticeDeps = {
+      repo: d.legalBodies,
+      chain: lb,
+      docStore: d.docStore,
+      cursor: new SqliteLegalBodyNoticeCursorRepository(d.db),
+      // No email system: each change is noted all the same.
+      notice: undefined,
+      transaction: (fn) => d.legalBodies.transaction(fn),
+      environment: "sandbox",
+    };
+    // The first run starts the cursor after the head: what came before it is not read.
+    expect(await readChangeNotices(reader)).toEqual({ windows: 0, queued: 0 });
+
+    // Before any change, the Guardian signs a narrowing of its grant, as served.
+    const narrower = { ...structuredClone(A), counterparties: "active_legal_body" };
+    const served = await api("POST", `${orderPath(id)}/grant/narrowing-message`, g, {
+      grant: narrower,
+    });
+    expect(served.status).toBe(200);
+    const narrowing = {
+      grant: narrower,
+      issuedAt: served.body.issuedAt,
+      signature: await g.account.signTypedData(served.body.typedData),
+    };
+
+    const factory = { address: stack.factory, abi: legalBodyFactoryAbi } as const;
+    const guardianNonce = () =>
+      pub.readContract({ ...factory, functionName: "guardianNonce", args: [body] });
+    const latest = await pub.getBlock({ blockTag: "latest" });
+    const deadline = latest.timestamp + APPROVAL_DEADLINE_SECONDS;
+
+    // The guardian names a recovery wallet; a key that is not the guardian's sends it.
+    const recovery = keyAt(9);
+    const walletDigest = await pub.readContract({
+      ...factory,
+      functionName: "recoveryWalletDigest",
+      args: [body, recovery.address, await guardianNonce(), deadline],
+    });
+    await mined(
+      await walletOf(stranger).writeContract({
+        ...factory,
+        functionName: "setRecoveryWallet",
+        args: [body, recovery.address, deadline, await g.account.sign({ hash: walletDigest })],
+        account: stranger,
+        chain: anvilChain,
+      }),
+    );
+
+    // The recovery wallet approves the recovery; the same key sends it.
+    const statement =
+      "The recovery wallet that signs this takes over the Guardian's role for this legal body.";
+    const agreementHash = await pub.readContract({
+      address: body,
+      abi: legalBodyAbi,
+      functionName: "operatingAgreementHash",
+    });
+    const recoveryDigest = await pub.readContract({
+      ...factory,
+      functionName: "guardianRecoveryDigest",
+      args: [
+        statement,
+        body,
+        g.address,
+        recovery.address,
+        agreementHash,
+        await guardianNonce(),
+        deadline,
+      ],
+    });
+    const scheduled = await mined(
+      await walletOf(stranger).writeContract({
+        ...factory,
+        functionName: "scheduleGuardianRecovery",
+        args: [body, statement, deadline, await recovery.sign({ hash: recoveryDigest })],
+        account: stranger,
+        chain: anvilChain,
+      }),
+    );
+    const scheduledAt = (await pub.getBlock({ blockNumber: scheduled.blockNumber })).timestamp;
+    const wait = await pub.readContract({ ...factory, functionName: "GUARDIAN_RECOVERY_DELAY" });
+    expect(wait).toBe(BigInt(30 * DAY_SECONDS));
+    const [pending, executableAt, byRecovery] = await pub.readContract({
+      ...factory,
+      functionName: "pendingGuardianChange",
+      args: [body],
+    });
+    expect([pending, executableAt, byRecovery]).toEqual([
+      recovery.address,
+      scheduledAt + wait,
+      true,
+    ]);
+
+    // Thirty days on the chain alone, and the chain put back as it was at the end: the cases after
+    // this one place orders on the shared clock, which never moves here. Nothing read below takes
+    // the shared clock against the chain's but the adapter's head, which takes a head ahead of it.
+    const beforeTheWait = await node.snapshot();
+    try {
+      const head = await pub.getBlock({ blockTag: "latest" });
+      await node.increaseTime({ seconds: Number(executableAt - head.timestamp) + 1 });
+      await node.mine({ blocks: 1 });
+      const completed = await mined(
+        await walletOf(stranger).writeContract({
+          ...factory,
+          functionName: "executeGuardianChange",
+          args: [body],
+          account: stranger,
+          chain: anvilChain,
+        }),
+      );
+      const [onRecord] = await pub.readContract({
+        ...factory,
+        functionName: "bodyRecord",
+        args: [body],
+      });
+      expect(onRecord).toBe(recovery.address);
+      // The factory records a completed change, by recovery.
+      const atCompletion = await lb.factoryChanges({
+        fromBlock: completed.blockNumber,
+        toBlock: completed.blockNumber,
+      });
+      expect(atCompletion.map((found) => found.change)).toContainEqual({
+        kind: "guardian_changed",
+        previousGuardian: g.address,
+        newGuardian: recovery.address,
+        byRecovery: true,
+      });
+
+      // The reader stays the margin behind the head: until it has read the block, nothing is noted.
+      expect(d.legalBodies.guardianChangeNoted(id)).toBe(false);
+      await node.mine({ blocks: Number(NOTICE_HEAD_MARGIN_BLOCKS) });
+      expect(await readChangeNotices(reader)).toEqual({ windows: 1, queued: 0 });
+      expect(
+        d.legalBodies
+          .listEvents(id)
+          .filter((e) => e.kind === "note" && (e.detail as { act?: string }).act === "chain_change")
+          .map((e) => (e.detail as { kind: string }).kind),
+      ).toEqual([
+        "recovery_wallet_set",
+        "guardian_recovery_scheduled",
+        "recovery_wallet_set",
+        "guardian_changed",
+      ]);
+      expect(d.legalBodies.guardianChangeNoted(id)).toBe(true);
+
+      // The narrowing the Guardian signed before the change is refused, and so is a new message.
+      const refusal = {
+        code: "guardian_wallet_changed",
+        message: LEGAL_BODY_SENTENCES.guardian_wallet_changed,
+      };
+      const posted = await api("POST", `${orderPath(id)}/grant/narrowing`, g, narrowing);
+      expect(posted.status).toBe(409);
+      expect(posted.body.error).toMatchObject(refusal);
+      const again = await api("POST", `${orderPath(id)}/grant/narrowing-message`, g, {
+        grant: narrower,
+      });
+      expect(again.status).toBe(409);
+      expect(again.body.error).toMatchObject(refusal);
+      // Nothing was written: the grant keeps its one version, and no change.
+      expect(
+        d.db.prepare("SELECT COUNT(*) AS n FROM charter_grants WHERE legal_body_id = ?").get(id),
+      ).toEqual({ n: 1 });
+      expect(new SqliteCharterGrantChangeRepository(d.db).list(id)).toEqual([]);
+    } finally {
+      // The chain as it was before the wait. Its clock comes back at the snapshot's head and runs
+      // on from there, so the next block is set one second past the shared clock: never behind
+      // it, as a door takes no head from before the second an order was placed.
+      await node.revert({ id: beforeTheWait });
+      const { timestamp } = await pub.getBlock({ blockTag: "latest" });
+      const next = BigInt(Math.floor(now() / 1_000) + 1);
+      await node.setNextBlockTimestamp({ timestamp: next > timestamp ? next : timestamp });
+      await node.mine({ blocks: 1 });
+    }
   });
 });
 

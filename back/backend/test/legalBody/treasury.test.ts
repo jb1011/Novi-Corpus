@@ -132,6 +132,15 @@ const revoke = (row: LegalBodyRecord) =>
     reason: "Recorded for a test.",
   });
 
+/** The note the reader of the factory's changes writes on an order once the factory completes a
+ *  change of its Guardian Wallet (`changeNotices.ts`), for the transaction numbered `n`. */
+const noteGuardianChanged = (row: LegalBodyRecord, n = 1) =>
+  s.repo.recordEvent(row.legalBodyId, "note", "system", null, {
+    act: "chain_change",
+    kind: "guardian_changed",
+    txHash: `0x${n.toString(16).padStart(64, "0")}`,
+  });
+
 const notes = (row: LegalBodyRecord) =>
   s.repo
     .listEvents(row.legalBodyId)
@@ -453,6 +462,94 @@ describe("refused, with nothing stored and no event", () => {
       },
     ]);
     expect(printed.join("\n")).not.toContain("rpc.example");
+    expect(rows()).toEqual([]);
+  });
+});
+
+describe("once a completed change of the Guardian Wallet is noted on the order", () => {
+  const ok = { address: WALLET, provider: "crossmint" };
+
+  test("with no note a declaration is stored as before; with the note it is 409 guardian_wallet_changed, the registry not read and nothing written; a change back to the order's own wallet restores nothing", async () => {
+    const row = bodyInState();
+    // No note: stored, as before.
+    const first = await declare(row, ok);
+    expect(first).toMatchObject({ legalBodyId: row.legalBodyId, address: WALLET });
+    expect(getAgentWallet).toHaveBeenCalledTimes(1);
+
+    noteGuardianChanged(row, 1);
+    const stored = rows();
+    const events = s.repo.listEvents(row.legalBodyId);
+    const refused = await refusalOf(() => declare(row, { ...ok, provider: "own_key" }));
+    expect(refused).toMatchObject({ code: "guardian_wallet_changed", status: 409 });
+    expect(refused.message).toBe(LEGAL_BODY_SENTENCES.guardian_wallet_changed);
+    // Changed back to the order's own wallet, the registry still showing the agent's: refused all
+    // the same.
+    noteGuardianChanged(row, 2);
+    expect(await refusalOf(() => declare(row, ok))).toMatchObject({
+      code: "guardian_wallet_changed",
+      status: 409,
+    });
+    expect(getAgentWallet).toHaveBeenCalledTimes(1);
+    expect(rows()).toEqual(stored);
+    expect(treasuries.latest(row.legalBodyId)).toEqual(first);
+    expect(s.repo.listEvents(row.legalBodyId)).toHaveLength(events.length + 1);
+    expect(
+      notes(row).filter((e) => (e.detail as { act?: string }).act === "treasury_declared"),
+    ).toHaveLength(1);
+    expect(opsLines("legal_body_treasury_declared")).toHaveLength(1);
+  });
+
+  test("the refusals before it come first: a body not linked is order_closed, a revoked body legal_body_revoked, another tenant's the one 404", async () => {
+    const broken = bodyInState("broken");
+    noteGuardianChanged(broken);
+    expect(await refusalOf(() => declare(broken, ok))).toMatchObject({
+      code: "order_closed",
+      status: 409,
+    });
+    const revoked = bodyInState();
+    revoke(revoked);
+    noteGuardianChanged(revoked);
+    expect(await refusalOf(() => declare(revoked, ok))).toMatchObject({
+      code: "legal_body_revoked",
+      status: 409,
+    });
+    expect(await refusalOf(() => declare(revoked, ok, ANVIL_ACCOUNT_3.address))).toMatchObject({
+      code: "not_found",
+      status: 404,
+    });
+    expect(getAgentWallet).not.toHaveBeenCalled();
+    expect(rows()).toEqual([]);
+  });
+
+  test("a change noted while the registry is read is refused inside the transaction, 409 guardian_wallet_changed, after its two checks: nothing written", async () => {
+    const row = bodyInState();
+    getAgentWallet.mockImplementationOnce(async () => {
+      noteGuardianChanged(row);
+      return WALLET;
+    });
+    expect(await refusalOf(() => declare(row, ok))).toMatchObject({
+      code: "guardian_wallet_changed",
+      status: 409,
+    });
+    expect(getAgentWallet).toHaveBeenCalledTimes(1);
+    expect(rows()).toEqual([]);
+    expect(
+      notes(row).filter((e) => (e.detail as { act?: string }).act === "treasury_declared"),
+    ).toEqual([]);
+    expect(opsLines("legal_body_treasury_declared")).toEqual([]);
+  });
+
+  test("revoked and noted while the registry is read: inside the transaction the revocation is answered first, 409 legal_body_revoked", async () => {
+    const row = bodyInState();
+    getAgentWallet.mockImplementationOnce(async () => {
+      noteGuardianChanged(row);
+      revoke(row);
+      return WALLET;
+    });
+    expect(await refusalOf(() => declare(row, ok))).toMatchObject({
+      code: "legal_body_revoked",
+      status: 409,
+    });
     expect(rows()).toEqual([]);
   });
 });

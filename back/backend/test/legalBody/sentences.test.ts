@@ -120,6 +120,7 @@ const NAMED_CODES = [
   "treasury_invalid",
   "treasury_wallet_mismatch",
   "legal_body_revoked",
+  "guardian_wallet_changed",
   "grant_not_valid",
   "grant_not_taken",
   "grant_ends_too_soon",
@@ -321,6 +322,19 @@ describe("what the sentences say", () => {
     // door did not choose.
     for (const code of [...Object.keys(LINK_REFUSAL_CODES), "order_lapsed", "internal_error"])
       expect(LEGAL_BODY_SENTENCES[code], code).not.toMatch(NOTHING_CHANGED);
+  });
+
+  test("guardian_wallet_changed: the Charter's rule in the plan's words, a capital, a final stop, under 200 characters, and no claim that nothing was changed", () => {
+    const sentence = LEGAL_BODY_SENTENCES.guardian_wallet_changed as string;
+    expect(sentence).toBe(
+      "The Guardian Wallet of this legal body was changed on chain, so this service takes no further change or declaration for it.",
+    );
+    expect(sentence).toMatch(/^[A-Z].*\.$/);
+    expect(brokenRules(sentence)).toEqual([]);
+    // Answered at the four grant doors, the treasury's and the pot's: it says what the service
+    // takes, not what a request changed.
+    expect(sentence).not.toMatch(NOTHING_CHANGED);
+    expect(sentence).not.toMatch(/manager|enforced|guarantee|our agents|\bLLC\b|\u2014/i);
   });
 
   test("the pot's sentences: the brief's words, and none that claims more than was read", () => {

@@ -175,6 +175,12 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // `order_revoked` speaks of linking an order.
   legal_body_revoked:
     "This legal body was revoked by the operator: nothing more can be declared on it.",
+  // The four doors that narrow or revoke a grant, the treasury's and the pot's note doors, for a
+  // legal body whose order holds the note of a completed change of its Guardian Wallet
+  // (`guardianChangeNoted`), changed back or not: the Charter's rule, once the Guardian Wallet
+  // has been changed on chain. Each door's earlier refusals come first.
+  guardian_wallet_changed:
+    "The Guardian Wallet of this legal body was changed on chain, so this service takes no further change or declaration for it.",
   // `POST /legal-body-orders` and its grant preview, on a deployment whose agreement takes a grant,
   // and the two narrowing doors, for a grant the form's rules or the product's offer refuse (and,
   // at the narrowing doors, a changed end before today): its details list each field and the rule
@@ -287,7 +293,8 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
     "This take is above what is left of the ceiling in the current thirty-day period. Nothing was prepared.",
   // …an amount above what the pot holds.
   pot_take_over_balance: "This take is above what the pot holds. Nothing was prepared.",
-  // …a body that is not linked, or that the operator revoked (Ruling R17).
+  // …a body that is not linked, that the operator revoked (Ruling R17), or whose order holds the
+  // note of a completed change of its Guardian Wallet.
   pot_take_body_not_in_force:
     "This legal body is not in force, so no take is prepared for its agent.",
   // …a body whose grant, as it stands, the Guardian revoked or whose last day has passed

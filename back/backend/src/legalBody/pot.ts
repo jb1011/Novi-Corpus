@@ -420,8 +420,8 @@ function viewOf(notes: readonly PotNote[], latest: PotNote): OrderPotView {
   };
 }
 
-/** The body's own row, linked and not revoked, with its agent; else the refusal. One 404 for
- *  unknown and not yours. */
+/** The body's own row, linked, not revoked and with no completed change of its Guardian Wallet
+ *  noted on its order, with its agent; else the refusal. One 404 for unknown and not yours. */
 function linkedBodyOf(
   deps: Pick<LegalBodyPotDeps, "bodies">,
   tenantId: string,
@@ -432,6 +432,9 @@ function linkedBodyOf(
   if (row.bindingState !== "linked") throw refusal("order_closed", 409);
   // A revocation is an event, and leaves the row linked: a revoked body takes no pot.
   if (deps.bodies.isRevoked(row.legalBodyId)) throw refusal("legal_body_revoked", 409);
+  // Once a completed change of the Guardian Wallet is noted, for good.
+  if (deps.bodies.guardianChangeNoted(row.legalBodyId))
+    throw refusal("guardian_wallet_changed", 409);
   const agentId = row.agentId;
   // A linked row holds its agent (the table's CHECKs).
   if (agentId === null)
@@ -443,7 +446,10 @@ function linkedBodyOf(
  * The guardian notes the company's pot, before its setup transaction, in this order:
  *  0. the pot is offered (`assertPotOffered`): else 409 `pot_not_offered`, before anything is read;
  *  1. the body is the tenant's (one 404 for unknown and not yours) and `linked`, else 409
- *     `order_closed`; revoked is 409 `legal_body_revoked`;
+ *     `order_closed`; revoked is 409 `legal_body_revoked`; a body whose order holds the note of a
+ *     completed change of its Guardian Wallet, changed back or not, is 409
+ *     `guardian_wallet_changed`: the Charter's rule, this service then takes no further
+ *     declaration for it;
  *  2. the details are an object of the five keys and no other; the address and the first key in
  *     EIP-55 or lower case, never zero; the salt number a canonical decimal of at most 2^256 - 1;
  *     the ceiling a canonical decimal, a whole number of USDC from 1 to POT_CEILING_MAX_USDC, in
@@ -503,8 +509,9 @@ function linkedBodyOf(
  *     declared note, so no daily check has had it since it was taken off the record: within a day
  *     of their last verdicts nothing is asked again, and later both are asked. It throws the
  *     account's hold, or a pending check;
- * 10. one transaction: the body read again (still `linked`, not revoked); step 6 again, so two
- *     requests for two bodies at once never both note one address (Ruling R29): 409 `pot_taken`;
+ * 10. one transaction: the body read again (still `linked`, not revoked, no change of Guardian
+ *     Wallet noted, each with the refusal of step 1); step 6 again, so two requests for two
+ *     bodies at once never both note one address (Ruling R29): 409 `pot_taken`;
  *     the body's latest note read again, and when another note was written since step 7 read them,
  *     nothing is written and the note is checked again from step 7 (at most POT_NOTE_ATTEMPTS
  *     times, then the door's 429 `rate_limited`); else the note appended (`declared`, the birth
@@ -646,6 +653,7 @@ export async function declarePot(
     const view = deps.bodies.transaction((): OrderPotView | undefined => {
       if (deps.bodies.findById(id)?.bindingState !== "linked") throw refusal("order_closed", 409);
       if (deps.bodies.isRevoked(id)) throw refusal("legal_body_revoked", 409);
+      if (deps.bodies.guardianChangeNoted(id)) throw refusal("guardian_wallet_changed", 409);
       // Ruling R29: the check of step 6 again, under the write lock. Between the two there were
       // awaits (the code reads, the registry read), so another body's note of this address may
       // have been written since: one address belongs to one legal body.
@@ -1238,8 +1246,9 @@ export async function potForAgent(
  *     404, `pot_not_declared`;
  *  2. `to` an address in EIP-55 or lower case, never zero, and `amountUnits` a canonical decimal
  *     string above 0 and at most 2^96 - 1: else 400 `pot_take_invalid`, before any chain read;
- *  3. Ruling R17: a body that is not `linked`, or that the operator revoked, is not in force: 409
- *     `pot_take_body_not_in_force`, before any chain read;
+ *  3. Ruling R17: a body that is not `linked`, that the operator revoked, or whose order holds the
+ *     note of a completed change of its Guardian Wallet (changed back or not), is not in force:
+ *     409 `pot_take_body_not_in_force`, before any chain read;
  *  4. the pot's table and its address recomputed, as `potForAgent` does;
  *  5. a payee that is the pot itself, the token's contract or the AllowanceModule (the money would
  *     go back to the pot, or to a contract that cannot spend it): 409 `pot_take_bad_payee`;
@@ -1277,8 +1286,13 @@ export async function prepareTake(
   if (to === undefined || amount === undefined || amount === 0n || amount > UINT96_MAX)
     throw refusal("pot_take_invalid", 400);
 
-  // 3. A revocation is an event, and leaves the row linked.
-  if (noted.row.bindingState !== "linked" || deps.bodies.isRevoked(noted.row.legalBodyId))
+  // 3. A revocation is an event, and leaves the row linked; so does a noted change of Guardian
+  //    Wallet, which this door reads, never the chain.
+  if (
+    noted.row.bindingState !== "linked" ||
+    deps.bodies.isRevoked(noted.row.legalBodyId) ||
+    deps.bodies.guardianChangeNoted(noted.row.legalBodyId)
+  )
     throw refusal("pot_take_body_not_in_force", 409);
 
   // 4.
