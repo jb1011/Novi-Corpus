@@ -104,7 +104,7 @@ jobs:
         run: |
           mv "$OUT/slither.log" "$OUT/slither-first-attempt.log"
           rm -f "$OUT/slither.json" "$OUT/slither-checklist.md"
-          time forge build --build-info --skip test --skip script
+          time forge build --build-info --skip './test/**' './script/**'
           set +e
           slither . --foundry-ignore-compile --include-paths "$SCOPE_REGEX" --json "$OUT/slither.json" \
             --checklist --markdown-root "$ROOT_URL" --fail-none --disable-color \
@@ -112,7 +112,7 @@ jobs:
           rc=$?
           set -e
           tail -n 40 "$OUT/slither.log"
-          echo "Second attempt: forge build --build-info --skip test --skip script, then slither --foundry-ignore-compile: exit $rc" >> "$OUT/how-it-ran.txt"
+          echo "Second attempt: forge build --build-info --skip './test/**' './script/**', then slither --foundry-ignore-compile: exit $rc" >> "$OUT/how-it-ran.txt"
           exit $rc
 
       - name: Group the findings by impact
@@ -208,9 +208,11 @@ jobs:
           slither-mutate --help
           slither-mutate --list-mutators || true
 
+      # The same src-only build crytic-compile runs for Slither. The `test` alias of --skip
+      # only drops *.t.sol, which leaves helpers that import a test file without its AST.
       - name: Build the contracts with build-info (src only)
         working-directory: back
-        run: time forge build --build-info --skip test --skip script
+        run: time forge build --build-info --skip './test/**' './script/**'
 
       - name: Generate the mutants
         run: |
