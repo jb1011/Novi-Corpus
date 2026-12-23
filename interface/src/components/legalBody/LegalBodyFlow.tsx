@@ -110,6 +110,7 @@ import {
   type IdentitySuggestionEvent,
 } from "@/lib/legalBody/resume";
 import {
+  buildLegalBodyMemory,
   readLegalBodyMemory,
   writeLegalBodyMemory,
   type LegalBodyMemory,
@@ -300,7 +301,7 @@ function LegalBodyOpen({ config }: { config: AvailableConfig }) {
             derivation: previewDerivation(shown),
             kit: previewKit(config, shown),
             publicConfig,
-            memory: { tenant: PREVIEW_TENANT, door: previewDoor },
+            memory: buildLegalBodyMemory({ tenant: PREVIEW_TENANT, door: previewDoor }),
             companies: [],
             orders: [],
             company: null,
@@ -358,6 +359,7 @@ function LegalBodySession({
   const [returned, setReturned] = useState(() => returnedFromCheck(searchParams));
   const [view, setView] = useState<GateView>(() => arrivalGateView({ engaged, returned }));
   const [previewPhase, setPreviewPhase] = useState<LegalBodyRailPhase | null>(null);
+  const [previewFor, setPreviewFor] = useState<LegalBodyRailPhase | null>(null);
   // The token a step's request was refused under: that session is over, whatever it still says.
   const [refusedToken, setRefusedToken] = useState<string | null>(null);
   // An order or a company named in the address, read as this session mounts: the memory it hands
@@ -591,11 +593,13 @@ function LegalBodySession({
   const door = threadDoor(company, memory?.door ?? null);
   const phases = visibleLegalBodyPhases(config, door);
   const current = railCurrentOf(gate, derivation);
-  const shownCurrent = RAIL_PREVIEW && previewPhase ? previewPhase : current;
-
-  useEffect(() => {
+  // A live step change drops the preview. Done during render, so the rail never keeps a stale
+  // screen after the thread moves, and the hooks rule against setState in an effect stays clean.
+  if (previewFor !== current) {
+    setPreviewFor(current);
     setPreviewPhase(null);
-  }, [current]);
+  }
+  const shownCurrent = RAIL_PREVIEW && previewPhase ? previewPhase : current;
 
   function jump(target: LegalBodyRailPhase) {
     if (RAIL_PREVIEW) {

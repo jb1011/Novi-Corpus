@@ -125,6 +125,15 @@ describe("the account's review line", () => {
   });
 });
 
+describe("the rail preview", () => {
+  test("the signed out preview hands the screen a full memory, and a live step change drops the preview without an effect", () => {
+    expect(code).toContain("buildLegalBodyMemory({ tenant: PREVIEW_TENANT, door: previewDoor })");
+    expect(code).not.toContain("memory: { tenant: PREVIEW_TENANT, door: previewDoor }");
+    expect(code).not.toMatch(/useEffect\(\(\) => \{\s*setPreviewPhase\(null\);\s*\}, \[current\]\)/);
+    expect(code).toContain("if (previewFor !== current)");
+  });
+});
+
 describe("the access line and the review line together", () => {
   test("the frame renders each note once: the sandbox, then access, then review, above the step", () => {
     const layout = between("function FlowLayout({", "\n}\n");
