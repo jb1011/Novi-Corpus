@@ -36,8 +36,11 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   order_closed: "This order's state does not allow this action, and nothing was changed.",
   other_deployment:
     "This order was made under another legal-body factory or chain: it can be read here, and nothing else.",
+  // Every door that reads the chain, for each cause that answers it: a node that could not be
+  // read, a head outside the times the door takes, or a head still before the order's second (the
+  // adoption message door's stage `head_time`). The order routes send it with `Retry-After: 2`.
   chain_unavailable:
-    "The chain could not be read just now, and nothing was changed: try again in a moment.",
+    "The chain could not give a usable answer just now, and nothing was changed: try again in a moment.",
   rate_limited: "Too many requests: wait a few seconds and try again.",
   payload_too_large: "The request body is too large: a legal-body door reads at most 8 KiB.",
   agreement_unreadable:

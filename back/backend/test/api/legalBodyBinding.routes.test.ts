@@ -588,6 +588,30 @@ describe("when the chain cannot answer", () => {
       expect(read.body.state).toBe(row.bindingState);
     }
   });
+
+  test("a refresh's 503 chain_unavailable carries Retry-After: 2, for a binding check and for a resolver pass; its 409 other_deployment carries none", async () => {
+    const app = makeApp(orderDeps());
+    const token = await sessionOf(guardian);
+    const deployed = deploy((await ordered(app)).legalBodyId);
+    const reserved = reserve((await ordered(app)).legalBodyId);
+    for (const row of [deployed, reserved]) {
+      chain.head.mockRejectedValueOnce(new TransportFailure());
+      const res = await call(app, "POST", refreshPath(row.legalBodyId), token);
+      expect(res.status, row.bindingState).toBe(503);
+      expect(res.headers.get("retry-after"), row.bindingState).toBe("2");
+    }
+    const companyId = customerCompany(s, guardian.address, { filingNumber: "TEST-0950" });
+    const other = s.repo.create({
+      tenantId: guardian.address,
+      companyId,
+      chainId: CHAIN_ID,
+      factory: OTHER_FACTORY,
+      amendmentDelay: 172_800,
+    });
+    const res = await call(app, "POST", refreshPath(other.legalBodyId), token);
+    expect(res.status).toBe(409);
+    expect(res.headers.get("retry-after")).toBeNull();
+  });
 });
 
 // ── Who may use the doors ───────────────────────────────────────────────────────────────────
