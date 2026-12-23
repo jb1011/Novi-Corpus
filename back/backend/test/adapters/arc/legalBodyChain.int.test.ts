@@ -57,6 +57,7 @@ import { ArcAdapter } from "../../../src/adapters/arc/arcAdapter";
 import {
   assertLegalBodyContractFacts,
   assertLegalBodyFactoryWiring,
+  assertStartVersionOffered,
 } from "../../../src/adapters/arc/bootVerify";
 import {
   CREATE_GAS_CEILING,
@@ -461,12 +462,19 @@ describe("the create, relayed through the real controller to the real factory", 
     ).resolves.toEqual({ versionCount: 1n });
   });
 
+  test("the start version check offers version 1 on the real factory: listed, not withdrawn, and the code at its implementation is the code the factory recorded for it", async () => {
+    await expect(
+      assertStartVersionOffered(pub, { factory: stack.factory, startVersion: 1n }),
+    ).resolves.toEqual({ version: 1n, implementation: stack.implementation });
+  });
+
   test("an agreement that says each legal body is a fixed copy of its code is refused at start: this factory's legal bodies are proxies", async () => {
     await expect(
       assertLegalBodyContractFacts(pub, {
         factory: stack.factory,
         facts: "fixed_copy_cancellable_dissolution",
         agreementVersion: "an-agreement-for-fixed-copies",
+        start: { version: 1n, implementation: stack.implementation },
       }),
     ).rejects.toThrow(/does not create each legal body as a fixed copy/);
   });
@@ -477,6 +485,7 @@ describe("the create, relayed through the real controller to the real factory", 
         factory: stack.factory,
         facts: "guardian_signed_upgrades_cancellable_dissolution",
         agreementVersion: "an-agreement-for-upgradeable-bodies",
+        start: { version: 1n, implementation: stack.implementation },
       }),
     ).rejects.toThrow(
       new Error(
@@ -491,6 +500,7 @@ describe("the create, relayed through the real controller to the real factory", 
         factory: stack.factory,
         facts: "guardian_signed_changes_adoption_on_chain",
         agreementVersion: "an-agreement-for-the-later-contract",
+        start: { version: 1n, implementation: stack.implementation },
       }),
     ).resolves.toBeUndefined();
   });
@@ -1532,8 +1542,8 @@ describe("a legal body created on a later version", () => {
       .catch((e: unknown) => e);
     expect((reverted as ContractRevertError).errorName).toBe("VersionTooYoung");
 
-    // Seven days on, by the chain's clock. The last case of the file: no case after it reads the
-    // chain's time.
+    // Seven days on, by the chain's clock. No case after it reads the chain's time but the next,
+    // the start checks on version 2, which need it.
     const control = createTestClient({
       chain: anvilChain,
       mode: "anvil",
@@ -1571,5 +1581,22 @@ describe("a legal body created on a later version", () => {
       implementation: v2,
       pendingUpgrade: null,
     });
+  });
+
+  test("once version 2 is seven days old, the start checks offer it, the code at its implementation the code the factory recorded, and prove the agreement's contract facts on the first version's code and on version 2's", async () => {
+    const v2 = await publishedV2();
+    const start = await assertStartVersionOffered(pub, {
+      factory: stack.factory,
+      startVersion: 2n,
+    });
+    expect(start).toEqual({ version: 2n, implementation: v2 });
+    await expect(
+      assertLegalBodyContractFacts(pub, {
+        factory: stack.factory,
+        facts: "guardian_signed_changes_adoption_on_chain",
+        agreementVersion: "an-agreement-for-the-later-contract",
+        start,
+      }),
+    ).resolves.toBeUndefined();
   });
 });

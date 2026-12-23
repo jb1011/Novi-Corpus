@@ -6,6 +6,7 @@ import {
   type Hex,
   HttpRequestError,
   type PublicClient,
+  getAddress,
   getContractAddress,
   hexToBigInt,
   keccak256,
@@ -29,6 +30,8 @@ import {
 const FACTORY = "0x5FbDB2315678afecb367f032d93F642f64180aa3" as Address;
 const CODE = "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512" as Address;
 const OTHER_CODE = "0x000000000000000000000000000000000000dEaD" as Address;
+/** The code of a later version, the one a deployment offers when its start version is 2. */
+const START_CODE = getAddress("0x00000000000000000000000000000000000c0de2");
 const VERSION = "an-agreement-for-upgradeable-bodies";
 
 /** The slot an ERC-1967 proxy keeps its code's address in. */
@@ -89,7 +92,8 @@ type VersionInfo = {
 };
 type Answer = Address | Hex | bigint | VersionInfo | typeof REVERTS | Error;
 
-/** What the twenty-nine reads answer: twenty-five at the factory, four at the code. */
+/** What the twenty-nine reads answer, twenty-five at the factory and four at the code, and the four
+ *  reads at the start version's code, made when the start version is not the first. */
 interface Answers {
   implementation: Answer;
   versionCount: Answer;
@@ -120,6 +124,10 @@ interface Answers {
   recoveryWalletTypehash: Answer;
   relinkTypehash: Answer;
   disavowalWindow: Answer;
+  startProxiableUUID: Answer;
+  startInitializedVersion: Answer;
+  startRegistrar: Answer;
+  startCodeMaxDelay: Answer;
 }
 
 /**
@@ -231,6 +239,10 @@ const STATED: Answers = {
   recoveryWalletTypehash: hashOf(RECOVERY_WALLET_TYPE),
   relinkTypehash: hashOf(RELINK_TYPE),
   disavowalWindow: 1_209_600n,
+  startProxiableUUID: SLOT,
+  startInitializedVersion: LOCKED,
+  startRegistrar: zeroAddress,
+  startCodeMaxDelay: 31_536_000n,
 };
 
 /** The reads the later contract added: a factory of the earlier contract answers none of them. */
@@ -275,6 +287,10 @@ function chain(over: Partial<Answers> = {}, calls?: string[]): PublicClient {
     [at(CODE, "initializedVersion"), a.initializedVersion],
     [at(CODE, "registrar"), a.registrar],
     [at(CODE, "MAX_AMENDMENT_DELAY"), a.codeMaxDelay],
+    [at(START_CODE, "proxiableUUID"), a.startProxiableUUID],
+    [at(START_CODE, "initializedVersion"), a.startInitializedVersion],
+    [at(START_CODE, "registrar"), a.startRegistrar],
+    [at(START_CODE, "MAX_AMENDMENT_DELAY"), a.startCodeMaxDelay],
   ]);
   const readContract = async (call: {
     address: Address;
@@ -298,15 +314,20 @@ function chain(over: Partial<Answers> = {}, calls?: string[]): PublicClient {
   return { readContract } as unknown as PublicClient;
 }
 
+/** The facts, for a deployment whose start version is the first. */
 const facts = {
   factory: FACTORY,
   facts: "guardian_signed_changes_adoption_on_chain" as const,
   agreementVersion: VERSION,
+  start: { version: 1n, implementation: CODE },
 };
 
+/** The facts, for a deployment whose start version is 2, at its own code. */
+const onStartVersion2 = { ...facts, start: { version: 2n, implementation: START_CODE } };
+
 /** The error the check fails with. Fails if it passes. */
-async function failure(over: Partial<Answers>): Promise<Error> {
-  return assertLegalBodyContractFacts(chain(over), facts).then(
+async function failure(over: Partial<Answers>, p: typeof facts = facts): Promise<Error> {
+  return assertLegalBodyContractFacts(chain(over), p).then(
     () => {
       throw new Error("expected the start check to fail, but it passed");
     },
@@ -317,14 +338,20 @@ async function failure(over: Partial<Answers>): Promise<Error> {
 const REFUSED = `boot: LEGAL_BODY_AGREEMENT_VERSION ${VERSION} cannot be served: `;
 const NOT_FIRST = (first: string) =>
   `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} creates each legal body from the code at ${CODE}, and its first version is ${first}, while this version says a legal body is created from the code of the factory's first version`;
-const NOT_PROXY_LOGIC = `${REFUSED}the legal bodies of LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} run the code at ${CODE}, which does not answer proxiableUUID() with the ERC-1967 implementation slot, and this version says a legal body keeps one address while its code moves to a later version`;
+/** How a refusal of reads 6, 7 and 11 names the code it read: the first version's, or the start
+ *  version's when the start version is not the first. */
+const FIRST_CODE = `every legal body of LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} is created from the code of its first version, at ${CODE}`;
+const START_VERSION_CODE = `a legal body of LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} created now runs the code of the start version, LEGAL_BODY_START_VERSION 2, at ${START_CODE}`;
+const NOT_PROXY_LOGIC = (named: string) =>
+  `${REFUSED}${named}, which does not answer proxiableUUID() with the ERC-1967 implementation slot, and this version says a legal body keeps one address while its code moves to a later version`;
 const NOT_ONE_CREATION_CODE = (how: string) =>
   `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} does not create every legal body from one creation code at the address it predicts (${how}), and this version says a legal body keeps one address for its whole life`;
-const NOT_LOCKED = (answers: string) =>
-  `${REFUSED}the legal bodies of LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} run the code at ${CODE}, which ${answers}, while locked legal-body code answers initializedVersion() with 18446744073709551615 and registrar() with the zero address, and this version says an upgrade is carried out only if the version's one-time setup step is counted under its number`;
+const NOT_LOCKED = (answers: string, named = FIRST_CODE) =>
+  `${REFUSED}${named}, which ${answers}, while locked legal-body code answers initializedVersion() with 18446744073709551615 and registrar() with the zero address, and this version says an upgrade is carried out only if the version's one-time setup step is counted under its number`;
 const OTHER_SIGNATURE = (how: string) =>
   `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} ${how}, and this version says an upgrade's signature names the legal body, the version, the address of that version's code, a number that works once and a time limit, and a cancel's names the legal body, the version, that number and a time limit`;
-const NOT_CANCELLABLE = `${REFUSED}the legal bodies of LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} run code under which the wallet that started a dissolution cannot cancel it, and this version says the Guardian Wallet can`;
+const NOT_CANCELLABLE = (named: string) =>
+  `${REFUSED}${named}, under which the wallet that started a dissolution cannot cancel it, and this version says the Guardian Wallet can`;
 const NO_WINDOW = `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} does not answer how long a scheduled amendment, upgrade or change of guardian can be carried out once its wait has passed, and this version states 2592000 seconds`;
 const NO_GUARDIAN_WAITS = `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} does not answer how long a change of guardian waits, and this version states at least 1209600 seconds for a change and 2592000 seconds for a recovery`;
 const GUARDIAN_WAITS = (change: bigint, recovery: bigint) =>
@@ -400,11 +427,15 @@ test.each<[string, Partial<Answers>, string]>([
       "predictLegalBody does not answer the CREATE2 address of proxyInitCodeHash()",
     ),
   ],
-  ["6a, the code's proxiableUUID() reverts", { proxiableUUID: REVERTS }, NOT_PROXY_LOGIC],
+  [
+    "6a, the code's proxiableUUID() reverts",
+    { proxiableUUID: REVERTS },
+    NOT_PROXY_LOGIC(FIRST_CODE),
+  ],
   [
     "6b, the code's proxiableUUID() names another slot",
     { proxiableUUID: OTHER_SLOT },
-    NOT_PROXY_LOGIC,
+    NOT_PROXY_LOGIC(FIRST_CODE),
   ],
   [
     "7a, the code's initializedVersion() reverts",
@@ -468,11 +499,15 @@ test.each<[string, Partial<Answers>, string]>([
     { factoryMaxDelay: 31_536_000n },
     `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} takes an amendment delay from 172800 to 31536000 seconds, and this version states 172800 to 2592000`,
   ],
-  ["11a, the code's MAX_AMENDMENT_DELAY() reverts", { codeMaxDelay: REVERTS }, NOT_CANCELLABLE],
+  [
+    "11a, the code's MAX_AMENDMENT_DELAY() reverts",
+    { codeMaxDelay: REVERTS },
+    NOT_CANCELLABLE(FIRST_CODE),
+  ],
   [
     "11b, the code's MAX_AMENDMENT_DELAY() answers 2592000",
     { codeMaxDelay: 2_592_000n },
-    NOT_CANCELLABLE,
+    NOT_CANCELLABLE(FIRST_CODE),
   ],
   [
     "12a, GUARDIAN_CHANGE_MIN_DELAY() reverts",
@@ -536,11 +571,14 @@ test.each<[string, Partial<Answers>, string]>([
     { disavowalWindow: 2_592_000n },
     `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} lets a legal body be taken back up to 2592000 seconds after its creation, and this version states 1209600`,
   ],
-])("a fact that does not hold refuses the start, read %s", async (_, over, message) => {
-  await expect(assertLegalBodyContractFacts(chain(over), facts)).rejects.toThrow(
-    new Error(message),
-  );
-});
+])(
+  "a fact that does not hold refuses the start, read %s; a refusal of reads 6, 7 and 11 names the first version's code",
+  async (_, over, message) => {
+    await expect(assertLegalBodyContractFacts(chain(over), facts)).rejects.toThrow(
+      new Error(message),
+    );
+  },
+);
 
 test("each other signature's form is the contract's own: a near miss of one field is refused, the hash of another signature's type too", async () => {
   // Every pair of the seven, each answered with the other's hash: no two are taken for each other.
@@ -602,47 +640,175 @@ test.each<[string, Partial<Answers>]>([
   expect(failed.cause).toBe(down);
 });
 
-test("the reads are made in order, and a refusal stops them", async () => {
-  const calls: string[] = [];
-  await assertLegalBodyContractFacts(chain({}, calls), facts);
-  expect(calls).toHaveLength(29);
-  // Reads made together have no fixed order between them: each step is compared as a set.
-  const steps: [number, string[]][] = [
-    [1, [at(FACTORY, "implementation")]],
-    [1, [at(FACTORY, "versionCount")]],
-    [1, [at(FACTORY, "versionInfo")]],
-    [1, [at(FACTORY, "versionOfImplementation")]],
-    [2, [at(FACTORY, "proxyInitCodeHash"), at(FACTORY, "predictLegalBody")]],
-    [1, [at(CODE, "proxiableUUID")]],
-    [2, [at(CODE, "initializedVersion"), at(CODE, "registrar")]],
-    [1, [at(FACTORY, "EXECUTION_WINDOW")]],
-    [2, [at(FACTORY, "UPGRADE_TYPEHASH"), at(FACTORY, "UPGRADE_CANCEL_TYPEHASH")]],
-    [2, [at(FACTORY, "MIN_AMENDMENT_DELAY"), at(FACTORY, "MAX_AMENDMENT_DELAY")]],
-    [1, [at(CODE, "MAX_AMENDMENT_DELAY")]],
-    [2, [at(FACTORY, "GUARDIAN_CHANGE_MIN_DELAY"), at(FACTORY, "GUARDIAN_RECOVERY_DELAY")]],
+/** The twenty-nine reads, step by step: how many reads each step makes, and which. Reads made
+ *  together have no fixed order between them: each step is compared as a set. */
+const STEPS: [number, string[]][] = [
+  [1, [at(FACTORY, "implementation")]],
+  [1, [at(FACTORY, "versionCount")]],
+  [1, [at(FACTORY, "versionInfo")]],
+  [1, [at(FACTORY, "versionOfImplementation")]],
+  [2, [at(FACTORY, "proxyInitCodeHash"), at(FACTORY, "predictLegalBody")]],
+  [1, [at(CODE, "proxiableUUID")]],
+  [2, [at(CODE, "initializedVersion"), at(CODE, "registrar")]],
+  [1, [at(FACTORY, "EXECUTION_WINDOW")]],
+  [2, [at(FACTORY, "UPGRADE_TYPEHASH"), at(FACTORY, "UPGRADE_CANCEL_TYPEHASH")]],
+  [2, [at(FACTORY, "MIN_AMENDMENT_DELAY"), at(FACTORY, "MAX_AMENDMENT_DELAY")]],
+  [1, [at(CODE, "MAX_AMENDMENT_DELAY")]],
+  [2, [at(FACTORY, "GUARDIAN_CHANGE_MIN_DELAY"), at(FACTORY, "GUARDIAN_RECOVERY_DELAY")]],
+  [
+    4,
     [
-      4,
-      [
-        at(FACTORY, "MAX_ADOPTION_AGE"),
-        at(FACTORY, "MIN_VERSION_AGE"),
-        at(FACTORY, "MAX_STATEMENT_BYTES"),
-        at(FACTORY, "ADOPTION_TYPEHASH"),
-      ],
+      at(FACTORY, "MAX_ADOPTION_AGE"),
+      at(FACTORY, "MIN_VERSION_AGE"),
+      at(FACTORY, "MAX_STATEMENT_BYTES"),
+      at(FACTORY, "ADOPTION_TYPEHASH"),
     ],
-    [7, SIGNATURES.map((s) => at(FACTORY, s.getter))],
-    [1, [at(FACTORY, "DISAVOWAL_WINDOW")]],
-  ];
+  ],
+  [7, SIGNATURES.map((s) => at(FACTORY, s.getter))],
+  [1, [at(FACTORY, "DISAVOWAL_WINDOW")]],
+];
+
+/** The calls made, compared step by step with `steps`. */
+function expectSteps(calls: readonly string[], steps: readonly [number, string[]][]) {
   let from = 0;
   for (const [count, reads] of steps) {
     expect(new Set(calls.slice(from, from + count))).toEqual(new Set(reads));
     from += count;
   }
+}
+
+test("the reads are made in order, and a refusal stops them", async () => {
+  const calls: string[] = [];
+  await assertLegalBodyContractFacts(chain({}, calls), facts);
+  expect(calls).toHaveLength(29);
+  expectSteps(calls, STEPS);
 
   const stopped: string[] = [];
   await expect(
     assertLegalBodyContractFacts(chain({ versionCount: REVERTS }, stopped), facts),
   ).rejects.toThrow(/keeps no list of versions/);
   expect(stopped).toEqual([at(FACTORY, "implementation"), at(FACTORY, "versionCount")]);
+});
+
+describe("a start version other than the first: reads 6, 7 and 11 are made on its code too", () => {
+  /** The four reads at the start version's code, after read 15. */
+  const START_STEPS: [number, string[]][] = [
+    [1, [at(START_CODE, "proxiableUUID")]],
+    [2, [at(START_CODE, "initializedVersion"), at(START_CODE, "registrar")]],
+    [1, [at(START_CODE, "MAX_AMENDMENT_DELAY")]],
+  ];
+
+  test("the facts hold when both codes answer as stated, in thirty-three reads: the twenty-nine, then the four at the start version's code", async () => {
+    const calls: string[] = [];
+    await expect(
+      assertLegalBodyContractFacts(chain({ versionCount: 2n }, calls), onStartVersion2),
+    ).resolves.toBeUndefined();
+    expect(calls).toHaveLength(33);
+    expectSteps(calls, [...STEPS, ...START_STEPS]);
+  });
+
+  test("a start version that is the first: no read at any other code, even code that would be refused", async () => {
+    const calls: string[] = [];
+    await expect(
+      assertLegalBodyContractFacts(
+        chain(
+          {
+            versionCount: 2n,
+            startProxiableUUID: REVERTS,
+            startInitializedVersion: 1n,
+            startCodeMaxDelay: REVERTS,
+          },
+          calls,
+        ),
+        facts,
+      ),
+    ).resolves.toBeUndefined();
+    expect(calls).toHaveLength(29);
+    expect(calls.filter((call) => call.startsWith(START_CODE.toLowerCase()))).toEqual([]);
+  });
+
+  test.each<[string, Partial<Answers>, string]>([
+    [
+      "6a, its proxiableUUID() reverts",
+      { startProxiableUUID: REVERTS },
+      NOT_PROXY_LOGIC(START_VERSION_CODE),
+    ],
+    [
+      "6b, its proxiableUUID() names another slot",
+      { startProxiableUUID: OTHER_SLOT },
+      NOT_PROXY_LOGIC(START_VERSION_CODE),
+    ],
+    [
+      "7a, its initializedVersion() reverts",
+      { startInitializedVersion: REVERTS },
+      NOT_LOCKED("does not answer initializedVersion() and registrar()", START_VERSION_CODE),
+    ],
+    [
+      "7b, its registrar() reverts",
+      { startRegistrar: REVERTS },
+      NOT_LOCKED("does not answer initializedVersion() and registrar()", START_VERSION_CODE),
+    ],
+    [
+      "7c, it was set up and can be set up again",
+      { startInitializedVersion: 2n },
+      NOT_LOCKED(
+        `answers initializedVersion() with 2 and registrar() with ${zeroAddress}`,
+        START_VERSION_CODE,
+      ),
+    ],
+    [
+      "7d, it has a registrar",
+      { startRegistrar: OTHER_CODE },
+      NOT_LOCKED(
+        `answers initializedVersion() with 18446744073709551615 and registrar() with ${OTHER_CODE}`,
+        START_VERSION_CODE,
+      ),
+    ],
+    [
+      "11a, its MAX_AMENDMENT_DELAY() reverts",
+      { startCodeMaxDelay: REVERTS },
+      NOT_CANCELLABLE(START_VERSION_CODE),
+    ],
+    [
+      "11b, its MAX_AMENDMENT_DELAY() answers 2592000",
+      { startCodeMaxDelay: 2_592_000n },
+      NOT_CANCELLABLE(START_VERSION_CODE),
+    ],
+  ])(
+    "a fact that does not hold on the start version's code refuses the start, naming that code, though the first version's holds: read %s",
+    async (_, over, message) => {
+      const calls: string[] = [];
+      await expect(
+        assertLegalBodyContractFacts(chain({ versionCount: 2n, ...over }, calls), onStartVersion2),
+      ).rejects.toThrow(new Error(message));
+      // Each read of the first version's code was made, and answered as stated.
+      expectSteps(calls, STEPS);
+    },
+  );
+
+  test("the first version's code is read first: when both fail the same read, the refusal names the first version's", async () => {
+    const failed = await failure(
+      { versionCount: 2n, proxiableUUID: REVERTS, startProxiableUUID: REVERTS },
+      onStartVersion2,
+    );
+    expect(failed.message).toBe(NOT_PROXY_LOGIC(FIRST_CODE));
+  });
+
+  test.each<[string, Partial<Answers>]>([
+    ["6", { startProxiableUUID: transportFault("proxiableUUID", START_CODE) }],
+    ["7", { startRegistrar: transportFault("registrar", START_CODE) }],
+    ["11", { startCodeMaxDelay: transportFault("MAX_AMENDMENT_DELAY", START_CODE) }],
+  ])(
+    "a node that cannot answer read %s at the start version's code is a fault, not a refusal",
+    async (_, over) => {
+      const down = Object.values(over)[0];
+      const failed = await failure({ versionCount: 2n, ...over }, onStartVersion2);
+      expect(failed.message).toMatch(/could not verify.*RPC read failed/s);
+      expect(failed.message).toContain(VERSION);
+      expect(failed.message).not.toContain("cannot be served");
+      expect(failed.cause).toBe(down);
+    },
+  );
 });
 
 test("the two sets of facts the proofs read exclude each other on one factory", async () => {
@@ -653,6 +819,7 @@ test("the two sets of facts the proofs read exclude each other on one factory", 
       factory: FACTORY,
       facts: "fixed_copy_cancellable_dissolution",
       agreementVersion: "an-agreement-for-fixed-copies",
+      start: { version: 1n, implementation: CODE },
     }),
   ).rejects.toThrow(/does not create each legal body as a fixed copy/);
 });
@@ -662,6 +829,7 @@ describe("the facts of the legal body contract before the change of guardian wal
     factory: FACTORY,
     facts: "guardian_signed_upgrades_cancellable_dissolution" as const,
     agreementVersion: VERSION,
+    start: { version: 1n, implementation: CODE },
   };
   const EARLIER = `${REFUSED}this agreement was written for the legal body contract before the change of guardian wallet, the recovery wallet and the adoption on chain, and this server serves the factory of the later contract`;
 
@@ -704,6 +872,7 @@ test("a facts name with no proof does not compile, and stops the start if it is 
       // @ts-expect-error a name with no proof is not a facts name
       facts: "guardian_signed_changes",
       agreementVersion: VERSION,
+      start: { version: 1n, implementation: CODE },
     }),
   ).rejects.toThrow(
     new Error("boot: no proof is written for the contract facts guardian_signed_changes"),
