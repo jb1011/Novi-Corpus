@@ -80,28 +80,24 @@ CONTROLLER = [
 ]
 LEGAL_BODY = ["test/LegalBody*.t.sol", "test/DeployMinimal.t.sol"]
 
-# sec: measured wall seconds of one mutant run (compile of what the change dirties plus the
-# suites) on one worker. workers: parallel forge runs in one job. Both size the shards.
+# first: the suites run first for each mutant; the file's other suites run only when these
+# pass. sec: expected wall seconds per mutant for one forge slot; slots: forge runs expected at
+# once in one job (the runner caps them by measured memory). Both only size the shards.
 PLAN = {
-    "src/AgentReceiverFactory.sol": {"tests": RECEIVER, "sec": 300, "workers": 4},
-    "src/AgentReceiver.sol": {"tests": RECEIVER, "sec": 300, "workers": 4},
-    "src/libraries/GatewayBurnIntent.sol": {"tests": RECEIVER, "sec": 300, "workers": 4},
+    "src/AgentReceiverFactory.sol": {"tests": RECEIVER, "first": ["test/AgentReceiverFactory.t.sol"], "sec": 200, "slots": 3},
+    "src/AgentReceiver.sol": {"tests": RECEIVER, "first": ["test/AgentReceiver.t.sol"], "sec": 200, "slots": 3},
+    "src/libraries/GatewayBurnIntent.sol": {"tests": RECEIVER, "first": ["test/AgentReceiver.t.sol"], "sec": 200, "slots": 3},
     "src/CompanyRecord.sol": {"tests": ["test/CompanyRecord.t.sol", "test/DeployTreasury.t.sol",
-                                        "test/TreasurySurface.t.sol"], "sec": 300, "workers": 4},
-    "src/TreasuryRecord.sol": {"tests": TREASURY, "sec": 600, "workers": 3},
-    "src/libraries/SignatureRule.sol": {"tests": TREASURY, "sec": 600, "workers": 3},
-    "src/TextStore.sol": {"tests": ["test/TextStore.t.sol"] + TREASURY, "sec": 600, "workers": 3},
-    "src/NoviController.sol": {"tests": CONTROLLER, "sec": 400, "workers": 3},
-    "src/libraries/ControllerSelectors.sol": {"tests": CONTROLLER, "sec": 400, "workers": 3},
-    "src/BreakGlassOneShot.sol": {"tests": CONTROLLER, "sec": 400, "workers": 3},
-    "src/LegalBody.sol": {"tests": LEGAL_BODY, "sec": 900, "workers": 2},
-    "src/LegalBodyFactory.sol": {"tests": LEGAL_BODY, "sec": 900, "workers": 2},
-}
-
-# Extra suite sets that are only timed (no mutants), to compare their cost with the plan's.
-TIMING_VARIANTS = {
-    "src/LegalBody.sol": ["closure"],
-    "src/LegalBodyFactory.sol": ["closure"],
+                                        "test/TreasurySurface.t.sol"],
+                              "first": ["test/CompanyRecord.t.sol"], "sec": 200, "slots": 3},
+    "src/TreasuryRecord.sol": {"tests": TREASURY, "first": ["test/TreasuryRecord*.t.sol"], "sec": 400, "slots": 2},
+    "src/libraries/SignatureRule.sol": {"tests": TREASURY, "first": ["test/TreasuryRecordAct.t.sol"], "sec": 400, "slots": 2},
+    "src/TextStore.sol": {"tests": ["test/TextStore.t.sol"] + TREASURY, "first": ["test/TextStore.t.sol"], "sec": 300, "slots": 2},
+    "src/NoviController.sol": {"tests": CONTROLLER, "first": ["test/NoviController.t.sol"], "sec": 180, "slots": 3},
+    "src/libraries/ControllerSelectors.sol": {"tests": CONTROLLER, "first": ["test/NoviController.t.sol"], "sec": 180, "slots": 3},
+    "src/BreakGlassOneShot.sol": {"tests": CONTROLLER, "first": ["test/NoviController.t.sol"], "sec": 180, "slots": 3},
+    "src/LegalBody.sol": {"tests": LEGAL_BODY, "first": ["test/LegalBody.t.sol"], "sec": 500, "slots": 1},
+    "src/LegalBodyFactory.sol": {"tests": LEGAL_BODY, "first": ["test/LegalBodyFactory.t.sol"], "sec": 500, "slots": 1},
 }
 
 # Test settings of every mutant run, and of the unmutated runs before them.
@@ -312,29 +308,33 @@ def cmd_gen(a: argparse.Namespace) -> None:
 
 
 def cmd_plan(a: argparse.Namespace) -> None:
+    """first: one file's mutants in full and a small sample of every other file's (timing and
+    a check of the two steps). full: every mutant, the shards sized from PLAN."""
     data = json.loads(Path(a.mutants).read_text(encoding="utf8"))
     budget = a.budget_minutes * 60
     include = []
-    rows = ["| Entry | File | Mutants | Shard | Workers | Suites |", "|---|---|---|---|---|---|"]
+    rows = ["| Entry | File | Mutants in file | Shard | Max mutants | Workers | First step | All suites |",
+            "|---|---|---|---|---|---|---|---|"]
 
-    def add(name, f, shard, shards, workers, tests, max_mutants):
-        include.append({"name": name, "file": f, "shard": shard, "shards": shards,
-                        "workers": workers, "tests": " ".join(tests), "max_mutants": max_mutants})
-        rows.append(f"| {name} | `{f}` | {len(data['files'][f]['mutants'])} | {shard + 1}/{shards} "
-                    f"| {workers} | {' '.join(tests)} |")
+    def add(name, f, shard, shards, max_mutants):
+        p = PLAN[f]
+        workers = max(p["slots"], a.workers)
+        include.append({"name": name, "file": f, "shard": shard, "shards": shards, "workers": workers,
+                        "tests": " ".join(p["tests"]), "first": " ".join(p["first"]),
+                        "max_mutants": max_mutants})
+        rows.append(f"| {name} | `{f}` | {len(data['files'][f]['mutants'])} | {shard + 1}/{shards} | "
+                    f"{'all' if max_mutants < 0 else max_mutants} | {workers} | {' '.join(p['first'])} | "
+                    f"{' '.join(p['tests'])} |")
 
     for f in SCOPE:
         p = PLAN[f]
         n = len(data["files"][f]["mutants"])
-        mutate = a.mode == "full" or (a.mode == "first" and f in a.mutate)
-        if mutate:
-            shards = max(1, math.ceil(n * p["sec"] / (p["workers"] * budget)))
+        if a.mode == "full" or f in a.mutate:
+            shards = max(1, math.ceil(n * p["sec"] / (p["slots"] * budget)))
             for k in range(shards):
-                add(f"{short_name(f)}-{k + 1}of{shards}", f, k, shards, p["workers"], p["tests"], -1)
-        elif a.mode == "first":
-            add(f"{short_name(f)}-timing", f, 0, 1, p["workers"], p["tests"], 0)
-            for variant in TIMING_VARIANTS.get(f, []):
-                add(f"{short_name(f)}-timing-{variant}", f, 0, 1, p["workers"], [variant], 0)
+                add(f"{short_name(f)}-{k + 1}of{shards}", f, k, shards, -1)
+        else:
+            add(f"{short_name(f)}-sample", f, 0, 1, a.sample)
     matrix = json.dumps({"include": include}, separators=(",", ":"))
     print("\n".join(rows))
     print(f"{len(include)} entries")
@@ -444,6 +444,41 @@ def copy_tree(src: Path, dst: Path) -> None:
             subprocess.run(["cp", "-a", str(src / name), str(dst / name)], check=True)
 
 
+class MemoryBudget:
+    """First come, first served: a forge run starts when its expected memory fits next to the
+    runs already going, or when nothing else runs."""
+
+    def __init__(self, budget_mb: float) -> None:
+        self.budget = budget_mb
+        self.used = 0.0
+        self.cv = threading.Condition()
+        self.next_ticket = 0
+        self.serving = 0
+
+    def acquire(self, mb: float) -> None:
+        with self.cv:
+            ticket = self.next_ticket
+            self.next_ticket += 1
+            while not (self.serving == ticket and (self.used == 0 or self.used + mb <= self.budget)):
+                self.cv.wait()
+            self.serving += 1
+            self.used += mb
+            self.cv.notify_all()
+
+    def release(self, mb: float) -> None:
+        with self.cv:
+            self.used -= mb
+            self.cv.notify_all()
+
+
+def forge_test(suites: list[str]) -> list[str]:
+    return ["forge", "test", "--match-path", match_path(suites), "--fail-fast"]
+
+
+def show(cmd: list[str]) -> str:
+    return " ".join(cmd[:3]) + f" '{cmd[3]}' " + " ".join(cmd[4:])
+
+
 def cmd_run(a: argparse.Namespace) -> None:
     root = Path(a.root).resolve()
     outdir = Path(a.out).resolve()
@@ -454,24 +489,39 @@ def cmd_run(a: argparse.Namespace) -> None:
     if hashlib.sha256(original).hexdigest() != fdata["sha256"]:
         raise SystemExit(f"{a.file} differs from the file the mutants were generated from")
 
-    patterns = a.tests.split()
-    suites = expand_suites(root, patterns, a.file)
-    pattern = match_path(suites)
-    cmd = ["forge", "test", "--match-path", pattern, "--fail-fast"]
+    # The file's suites, in two steps: its own suites first, then the others only for a
+    # mutant the first step did not catch. A mutant is caught when any of its suites fails.
+    suites = expand_suites(root, a.tests.split(), a.file)
+    first = expand_suites(root, a.first.split(), a.file) if a.first else []
+    if not set(first) <= set(suites):
+        raise SystemExit(f"first-step suites {first} are not all in {suites}")
+    rest = [s for s in suites if s not in first]
+    steps = [first, rest] if first and rest else [suites]
+    cmds = [forge_test(x) for x in steps]
+    full = forge_test(suites)
     env = dict(os.environ, **TEST_ENV)
     mine = [m for m in fdata["mutants"] if m["id"] % a.shards == a.shard]
+    # A fixed shuffled order, so a shard stopped by the time limit has still sampled the whole file.
+    mine.sort(key=lambda m: hashlib.sha256(f"{a.file}:{m['id']}".encode()).hexdigest())
     if a.max_mutants >= 0:
         mine = mine[: a.max_mutants]
     hard_deadline = a.deadline_epoch
 
     meta = {
         "file": a.file, "shard": a.shard, "shards": a.shards, "workers": a.workers,
-        "suites": suites, "command": " ".join(cmd[:3]) + f" '{pattern}' " + " ".join(cmd[4:]),
+        "suites": suites, "steps": steps, "command": show(full),
+        "step_commands": [show(c) for c in cmds],
         "env": TEST_ENV, "mutants_in_file": len(fdata["mutants"]), "mutants_in_shard": len(mine),
         "slither_version": data["slither_version"],
     }
     print(json.dumps(meta, indent=1))
     (outdir / "meta.json").write_text(json.dumps(meta, indent=1), encoding="utf8")
+
+    def save_meta() -> None:
+        (outdir / "meta.json").write_text(json.dumps(meta, indent=1), encoding="utf8")
+
+    def write_log(name: str, r: dict) -> None:
+        (outdir / name).write_text(r["out"], encoding="utf8")
 
     mem = MemoryWatch()
     mem.start()
@@ -482,72 +532,57 @@ def cmd_run(a: argparse.Namespace) -> None:
         copy_tree(root, w)
     print(f"copied the project into {a.workers} worker folders in {time.time() - t:.0f}s")
 
-    def parallel(fn):
-        results = [None] * len(workers)
-
-        def go(i):
-            results[i] = fn(i, workers[i])
-
-        threads = [threading.Thread(target=go, args=(i,)) for i in range(len(workers))]
-        for th in threads:
-            th.start()
-        for th in threads:
-            th.join()
-        return results
-
-    def write_log(name: str, r: dict) -> None:
-        (outdir / name).write_text(r["out"], encoding="utf8")
-
-    # 1. The unmutated command, in every worker folder. It must pass.
-    base = parallel(lambda i, w: run_forge(cmd, w, env, a.baseline_timeout))
-    for i, r in enumerate(base):
-        write_log(f"baseline-w{i}.log", r)
-        print(f"baseline w{i}: exit {r['rc']} in {r['seconds']}s, compiled {r['compiled_files']} files, "
-              f"max rss {r['max_rss_mb']} MB, timed out {r['timed_out']}")
-    bad = [i for i, r in enumerate(base) if r["rc"] != 0 or r["timed_out"]]
-    if bad:
-        r = base[bad[0]]
-        print("\n".join(r["out"].splitlines()[-60:]))
+    # 1. The unmutated command (all of the file's suites at once). It must pass.
+    base = run_forge(full, workers[0], env, a.baseline_timeout)
+    write_log("baseline.log", base)
+    print(f"baseline: exit {base['rc']} in {base['seconds']}s, compiled {base['compiled_files']} files, "
+          f"max rss {base['max_rss_mb']} MB, timed out {base['timed_out']}")
+    tests_line = re.findall(r"^Ran \d+ test suites.*$", base["out"], re.M)
+    if tests_line:
+        print(tests_line[-1])
+        meta["baseline_tests"] = tests_line[-1]
+    if base["rc"] != 0 or base["timed_out"]:
+        print("\n".join(base["out"].splitlines()[-60:]))
         meta["baseline"] = "FAILED"
-        (outdir / "meta.json").write_text(json.dumps(meta, indent=1), encoding="utf8")
-        raise SystemExit(f"BASELINE FAILED: the unmutated command does not pass in worker {bad[0]} "
-                         f"(exit {r['rc']}, timed out {r['timed_out']}); no mutant was run")
+        save_meta()
+        raise SystemExit(f"BASELINE FAILED: the unmutated command does not pass (exit {base['rc']}, "
+                         f"timed out {base['timed_out']}); no mutant was run")
 
-    # 2. Timing: the same command after a change that recompiles what a mutant recompiles
-    #    (a comment appended to the file), in every worker at once. It must pass too.
-    def timing(i, w):
-        (w / a.file).write_bytes(original + f"\n// timing run {i}\n".encode())
-        try:
-            return run_forge(cmd, w, env, a.baseline_timeout)
-        finally:
-            (w / a.file).write_bytes(original)
-
-    calib = parallel(timing)
-    for i, r in enumerate(calib):
-        write_log(f"timing-w{i}.log", r)
-        print(f"timing w{i}: exit {r['rc']} in {r['seconds']}s, compiled {r['compiled_files']} files, "
-              f"max rss {r['max_rss_mb']} MB")
-    bad = [i for i, r in enumerate(calib) if r["rc"] != 0 or r["timed_out"]]
-    if bad:
-        r = calib[bad[0]]
-        print("\n".join(r["out"].splitlines()[-60:]))
-        meta["baseline"] = "FAILED (timing run)"
-        (outdir / "meta.json").write_text(json.dumps(meta, indent=1), encoding="utf8")
-        raise SystemExit(f"BASELINE FAILED: the recompiled unmutated command does not pass in worker "
-                         f"{bad[0]}; no mutant was run")
-    slowest = max(r["seconds"] for r in calib)
-    per_mutant_timeout = max(a.min_timeout, a.timeout_factor * slowest)
+    # 2. Timing: each step after a change that recompiles what a mutant recompiles (a comment
+    #    appended to the file), on one worker alone. Each must pass. Their time sets the
+    #    timeouts and their peak memory the number of forge runs that go at once.
+    (workers[0] / a.file).write_bytes(original + b"\n// timing run\n")
+    timing = []
+    try:
+        for k, c in enumerate(cmds):
+            r = run_forge(c, workers[0], env, a.baseline_timeout)
+            write_log(f"timing-step{k + 1}.log", r)
+            print(f"timing step {k + 1}: exit {r['rc']} in {r['seconds']}s, compiled {r['compiled_files']} "
+                  f"files, max rss {r['max_rss_mb']} MB")
+            timing.append(r)
+            if r["rc"] != 0 or r["timed_out"]:
+                print("\n".join(r["out"].splitlines()[-60:]))
+                meta["baseline"] = f"FAILED (timing run, step {k + 1})"
+                save_meta()
+                raise SystemExit(f"BASELINE FAILED: step {k + 1} does not pass after a recompile; "
+                                 "no mutant was run")
+    finally:
+        (workers[0] / a.file).write_bytes(original)
+    timeouts = [max(a.min_timeout, a.timeout_factor * r["seconds"]) for r in timing]
+    need_mb = [max(r["max_rss_mb"] or 1, 1) * 1.15 for r in timing]
+    budget = MemoryBudget(mem.total_mb * a.memory_share)
     meta.update({
-        "baseline": "passed",
-        "baseline_seconds": [r["seconds"] for r in base],
-        "timing_seconds": [r["seconds"] for r in calib],
-        "timing_compiled_files": [r["compiled_files"] for r in calib],
-        "timing_max_rss_mb": [r["max_rss_mb"] for r in calib],
-        "per_mutant_timeout_seconds": round(per_mutant_timeout),
+        "baseline": "passed", "baseline_seconds": base["seconds"],
+        "timing_seconds": [r["seconds"] for r in timing],
+        "timing_compiled_files": [r["compiled_files"] for r in timing],
+        "timing_max_rss_mb": [r["max_rss_mb"] for r in timing],
+        "per_mutant_timeout_seconds": [round(x) for x in timeouts],
+        "memory_budget_mb": round(budget.budget),
     })
-    (outdir / "meta.json").write_text(json.dumps(meta, indent=1), encoding="utf8")
-    print(f"per-mutant timeout: {per_mutant_timeout:.0f}s ({a.timeout_factor} x slowest timing run, "
-          f"at least {a.min_timeout}s); peak memory so far {mem.peak_used_mb} MB of {mem.total_mb} MB")
+    save_meta()
+    print(f"timeouts per step: {[round(x) for x in timeouts]}s ({a.timeout_factor} x the timing run, "
+          f"at least {a.min_timeout}s); memory budget {budget.budget:.0f} MB, per run "
+          f"{[round(x) for x in need_mb]} MB", flush=True)
 
     # 3. The mutants.
     lock = threading.Lock()
@@ -557,72 +592,91 @@ def cmd_run(a: argparse.Namespace) -> None:
     jsonl = open(outdir / "results.jsonl", "w", encoding="utf8")
     started = time.time()
 
-    def record(m: dict, status: str, detail: str, r: dict | None) -> None:
+    def record(m: dict, status: str, detail: str, runs: list[dict]) -> None:
         row = {
             "id": m["id"], "file": a.file, "line": m["line"], "mutator": m["mutator"],
             "kind": data["mutators"].get(m["mutator"], ""), "also": m["also"],
             "original": m["original"], "mutated": m["mutated"], "status": status,
-            "detail": detail,
+            "detail": detail, "step": len(runs),
+            "seconds": round(sum(r["seconds"] for r in runs), 1),
+            "step_seconds": [r["seconds"] for r in runs],
+            "compiled_files": [r["compiled_files"] for r in runs],
+            "max_rss_mb": [r["max_rss_mb"] for r in runs],
         }
-        if r:
-            row.update({"seconds": r["seconds"], "compiled_files": r["compiled_files"],
-                        "max_rss_mb": r["max_rss_mb"]})
         with lock:
             results.append(row)
             jsonl.write(json.dumps(row) + "\n")
             jsonl.flush()
-            n = len(results)
-            print(f"[{n}/{len(mine)}] #{m['id']} L{m['line']} {m['mutator']} "
+            print(f"[{len(results)}/{len(mine)}] #{m['id']} L{m['line']} {m['mutator']} "
                   f"{m['original'][:60]!r} -> {m['mutated'][:60]!r}: {status}"
-                  + (f" ({r['seconds']}s, {r['compiled_files']} files)" if r else ""), flush=True)
+                  + (f" at step {len(runs)} ({row['seconds']}s)" if runs else ""), flush=True)
 
-    def worker(i, w):
+    def worker(i: int, w: Path) -> None:
         target = w / a.file
         while True:
             with lock:
                 if not queue:
                     return
-                median = sorted(durations)[len(durations) // 2] if durations else slowest
-                if time.time() + 1.5 * median > hard_deadline:
+                typical = sorted(durations)[len(durations) // 2] if durations else timing[0]["seconds"]
+                if time.time() + 1.5 * typical > hard_deadline:
                     return
                 m = queue.pop(0)
-            mutated = original[: m["start"]] + m["mutated"].encode("utf8") + original[m["end"]:]
-            target.write_bytes(mutated)
+            target.write_bytes(original[: m["start"]] + m["mutated"].encode("utf8") + original[m["end"]:])
+            runs: list[dict] = []
+            cut = False
+            status, detail = "not_caught", ""
             try:
-                limit = min(per_mutant_timeout, max(1, hard_deadline - time.time()))
-                r = run_forge(cmd, w, env, limit)
+                for k, c in enumerate(cmds):
+                    limit = min(timeouts[k], max(1, hard_deadline - time.time()))
+                    budget.acquire(need_mb[k])
+                    try:
+                        r = run_forge(c, w, env, limit)
+                    finally:
+                        budget.release(need_mb[k])
+                    if r["timed_out"] and limit < timeouts[k]:
+                        cut = True
+                        break
+                    runs.append(r)
+                    status, detail = classify(r)
+                    if status == "error":
+                        (outdir / f"error-{m['id']}-step{k + 1}.log").write_text(r["out"], encoding="utf8")
+                    if status != "not_caught":
+                        break
             finally:
                 target.write_bytes(original)
-            if r["timed_out"] and limit < per_mutant_timeout:
+            if cut:
                 with lock:
                     queue.insert(0, m)
                 return
-            status, detail = classify(r)
-            if status == "error":
-                (outdir / f"error-{m['id']}.log").write_text(r["out"], encoding="utf8")
             with lock:
-                durations.append(r["seconds"])
-            record(m, status, detail, r)
+                durations.append(sum(r["seconds"] for r in runs))
+            record(m, status, detail, runs)
 
-    parallel(worker)
+    threads = [threading.Thread(target=worker, args=(i, w)) for i, w in enumerate(workers)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
     for m in queue:
-        record(m, "not_run", "stopped before the job's time limit", None)
+        record(m, "not_run", "stopped before the job's time limit", [])
     jsonl.close()
     mem.stop.set()
 
     totals = Counter(r["status"] for r in results)
     meta.update({
         "totals": {s: totals.get(s, 0) for s in STATUSES},
+        "decided_at_step": dict(Counter(str(r["step"]) for r in results if r["status"] != "not_run")),
         "mutant_phase_seconds": round(time.time() - started),
         "peak_memory_used_mb": mem.peak_used_mb, "memory_total_mb": mem.total_mb,
     })
-    (outdir / "meta.json").write_text(json.dumps(meta, indent=1), encoding="utf8")
+    save_meta()
     print(json.dumps(meta["totals"]))
-    print(f"peak memory used: {mem.peak_used_mb} MB of {mem.total_mb} MB")
+    print(f"decided at step: {meta['decided_at_step']}; peak memory used: {mem.peak_used_mb} MB "
+          f"of {mem.total_mb} MB")
     if a.summary:
         with open(a.summary, "a", encoding="utf8") as fh:
             fh.write(f"### {a.file} shard {a.shard + 1}/{a.shards}\n\n"
-                     f"Suites: {', '.join(suites)}\n\n"
+                     + "".join(f"- step {k + 1}: `{show(c)}`\n" for k, c in enumerate(cmds)) + "\n"
                      + " | ".join(f"{s}: {meta['totals'][s]}" for s in STATUSES) + "\n\n")
 
 
@@ -673,12 +727,15 @@ def cmd_summarize(a: argparse.Namespace) -> None:
                      f"{c['did_not_compile']} | {c['timed_out']} | {c['error']} | "
                      f"{c['not_run'] + missing} | {reported}/{max(shards)} |")
     lines += ["", "Not run = stopped by the job time limit, or in a shard that did not report.", ""]
-    lines += ["## Shards", "", "| File | Shard | Baseline | Timing run (s) | Files recompiled | Max RSS (MB) | Timeout per mutant (s) | Mutant phase (s) | Peak memory (MB) |",
-              "|---|---|---|---|---|---|---|---|---|"]
+    lines += ["## Shards", "", "Timing, files, RSS and timeouts are per step (first step, then the rest).", "",
+              "| File | Shard | Mutants in shard | Baseline | Timing run (s) | Files recompiled | Max RSS (MB) | Timeout per mutant (s) | Decided at step | Mutant phase (s) | Peak memory (MB) |",
+              "|---|---|---|---|---|---|---|---|---|---|---|"]
     for m in sorted(metas, key=lambda m: (m["file"], m["shard"])):
-        lines.append(f"| `{m['file']}` | {m['shard'] + 1}/{m['shards']} | {m.get('baseline', 'not reached')} | "
+        lines.append(f"| `{m['file']}` | {m['shard'] + 1}/{m['shards']} | {m.get('mutants_in_shard', '')} | "
+                     f"{m.get('baseline', 'not reached')} | "
                      f"{m.get('timing_seconds', '')} | {m.get('timing_compiled_files', '')} | "
                      f"{m.get('timing_max_rss_mb', '')} | {m.get('per_mutant_timeout_seconds', '')} | "
+                     f"{m.get('decided_at_step', '')} | "
                      f"{m.get('mutant_phase_seconds', '')} | {m.get('peak_memory_used_mb', '')} |")
     lines += ["", "## Suites per file", ""]
     seen = set()
@@ -686,7 +743,8 @@ def cmd_summarize(a: argparse.Namespace) -> None:
         if m["file"] in seen:
             continue
         seen.add(m["file"])
-        lines.append(f"- `{m['file']}`: `{m['command']}`")
+        steps = m.get("step_commands") or [m["command"]]
+        lines.append(f"- `{m['file']}`: " + "; then, if not caught: ".join(f"`{c}`" for c in steps))
     lines += ["", "## Mutants not caught", ""]
     for f in SCOPE:
         nc = sorted((r for r in by_file.get(f, []) if r["status"] == "not_caught"),
@@ -876,7 +934,9 @@ def main() -> None:
     s.add_argument("--mutants", required=True)
     s.add_argument("--mode", choices=["first", "full"], required=True)
     s.add_argument("--mutate", nargs="*", default=["src/AgentReceiverFactory.sol"])
-    s.add_argument("--budget-minutes", type=int, default=280)
+    s.add_argument("--sample", type=int, default=8)
+    s.add_argument("--workers", type=int, default=4, help="forge slots per job (memory caps them)")
+    s.add_argument("--budget-minutes", type=int, default=290)
     s.add_argument("--github-output")
     s.add_argument("--summary")
 
@@ -885,6 +945,7 @@ def main() -> None:
     s.add_argument("--mutants", required=True)
     s.add_argument("--file", required=True)
     s.add_argument("--tests", required=True)
+    s.add_argument("--first", default="", help="suites run first; the others only if they pass")
     s.add_argument("--shard", type=int, required=True)
     s.add_argument("--shards", type=int, required=True)
     s.add_argument("--workers", type=int, default=2)
@@ -895,6 +956,8 @@ def main() -> None:
     s.add_argument("--baseline-timeout", type=float, default=7200)
     s.add_argument("--timeout-factor", type=float, default=3.0)
     s.add_argument("--min-timeout", type=float, default=300)
+    s.add_argument("--memory-share", type=float, default=0.8,
+                   help="share of RAM (swap not counted) the parallel forge runs may plan to use")
     s.add_argument("--summary")
 
     s = sub.add_parser("summarize")

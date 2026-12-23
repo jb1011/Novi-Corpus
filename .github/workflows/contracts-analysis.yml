@@ -24,7 +24,8 @@ env:
   OZ_VERSION: v5.1.0
   FOUNDRY_VERSION: v1.5.1
   SOLC_VERSION: 0.8.24
-  # first: every file's suites are timed, and one file's mutants run. full: every mutant runs.
+  PYTHONUNBUFFERED: "1"
+  # first: one file's mutants and a sample of every other file's. full: every mutant runs.
   MUTATION_MODE: first
   # Slither results are kept when one of their elements is in one of these files.
   SCOPE_REGEX: 'src/(NoviController|LegalBodyFactory|LegalBody|BreakGlassOneShot|TextStore|TreasuryRecord|CompanyRecord|AgentReceiver|AgentReceiverFactory|libraries/ControllerSelectors|libraries/SignatureRule|libraries/GatewayBurnIntent)\.sol$'
@@ -224,17 +225,34 @@ jobs:
           python .github/scripts/contracts_analysis.py suites --root back --out "$RUNNER_TEMP/mutants/suites.md"
           { echo "### Suites per file"; echo; cat "$RUNNER_TEMP/mutants/suites.md"; } >> "$GITHUB_STEP_SUMMARY"
 
+      # The packed build of these exact sources, if an earlier run made it (saves the 17 min build).
+      - name: Restore the packed build
+        id: packed
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/forge-build
+          key: contracts-analysis-build-${{ runner.os }}-${{ env.FOUNDRY_VERSION }}-${{ env.FORGE_STD_VERSION }}-${{ env.OZ_VERSION }}-${{ hashFiles('back/foundry.toml', 'back/src/**', 'back/test/**', 'back/script/**') }}
+
       - name: Build everything (the mutation jobs start from this build)
+        if: steps.packed.outputs.cache-hit != 'true'
         working-directory: back
         run: |
           if [ -x /usr/bin/time ]; then /usr/bin/time -v forge build; else time forge build; fi
 
       - name: Pack the build
+        if: steps.packed.outputs.cache-hit != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/forge-build"
           tar --exclude=.git -C back -cf - out cache lib | zstd -T0 -3 -q -o "$RUNNER_TEMP/forge-build/back.tar.zst"
           tar -C "$HOME" -cf - .svm | zstd -T0 -3 -q -o "$RUNNER_TEMP/forge-build/svm.tar.zst"
           ls -la "$RUNNER_TEMP/forge-build"
+
+      - name: Save the packed build
+        if: steps.packed.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/forge-build
+          key: ${{ steps.packed.outputs.cache-primary-key }}
 
       - uses: actions/upload-artifact@v4
         with:
@@ -293,11 +311,25 @@ jobs:
           forge --version
           nproc; free -m; df -h "$RUNNER_TEMP" | tail -1
 
+      # A safety margin only: the runner plans its parallel forge runs on RAM alone.
+      - name: Add swap
+        run: |
+          swapon --show || true
+          avail=$(df --output=avail -BG /mnt 2>/dev/null | tail -1 | tr -dc 0-9)
+          if [ "${avail:-0}" -ge 40 ]; then f=/mnt/analysis.swap; size=16G; else f=/analysis.swap; size=8G; fi
+          if sudo fallocate -l "$size" "$f" && sudo chmod 600 "$f" && sudo mkswap "$f" > /dev/null && sudo swapon "$f"; then
+            echo "added $size of swap at $f"
+          else
+            echo "::warning::could not add swap"
+          fi
+          free -m
+
       - name: Run the mutants
         timeout-minutes: 342
         env:
           M_FILE: ${{ matrix.file }}
           M_TESTS: ${{ matrix.tests }}
+          M_FIRST: ${{ matrix.first }}
           M_SHARD: ${{ matrix.shard }}
           M_SHARDS: ${{ matrix.shards }}
           M_WORKERS: ${{ matrix.workers }}
@@ -305,7 +337,7 @@ jobs:
           M_NAME: ${{ matrix.name }}
         run: |
           python3 .github/scripts/contracts_analysis.py run --root back \
-            --mutants "$RUNNER_TEMP/mutants/mutants.json" --file "$M_FILE" --tests "$M_TESTS" \
+            --mutants "$RUNNER_TEMP/mutants/mutants.json" --file "$M_FILE" --tests "$M_TESTS" --first "$M_FIRST" \
             --shard "$M_SHARD" --shards "$M_SHARDS" --workers "$M_WORKERS" --max-mutants "$M_MAX" \
             --work "$RUNNER_TEMP/work" --out "$RUNNER_TEMP/result/$M_NAME" \
             --deadline-epoch $(( JOB_T0 + 335 * 60 )) --summary "$GITHUB_STEP_SUMMARY"
