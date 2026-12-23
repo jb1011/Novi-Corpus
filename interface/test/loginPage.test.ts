@@ -16,6 +16,21 @@ describe("the dashboard Records link", () => {
   });
 });
 
+describe("the dashboard Guardian, Companies, and Settings pages", () => {
+  test("stay in the dashboard frame, without the old inner surface", () => {
+    const shell = src("components/agents/AgentShell.tsx");
+    expect(shell).toContain('path === "/guardian"');
+    expect(shell).toContain('path.startsWith("/agents/companies")');
+    expect(shell).toContain('path.startsWith("/agents/account")');
+    expect(src("components/guardian/GuardianRecord.tsx")).toContain('className="page-head"');
+    expect(src("components/agents/CompaniesList.tsx")).toContain('className="page-head"');
+    expect(src("components/agents/CompanyDetail.tsx")).toContain('look="dash"');
+    expect(src("components/agents/TenantRecord.tsx")).toContain('className="page-head"');
+    expect(src("app/agents/account/page.tsx")).toContain('look="dash"');
+    expect(src("app/agents/account/page.tsx")).toContain("session?.address");
+  });
+});
+
 describe("the header Sign in", () => {
   test("opens the login page, and Get started still opens the start", () => {
     const shell = src("components/home/HomeShell.tsx");

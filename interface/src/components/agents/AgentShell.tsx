@@ -37,6 +37,16 @@ function initials(address: string | undefined): string {
   return address.slice(2, 4).toUpperCase();
 }
 
+function framedInDash(path: string): boolean {
+  return (
+    path === "/agents" ||
+    path === "/guardian" ||
+    path.startsWith("/agents/records") ||
+    path.startsWith("/agents/companies") ||
+    path.startsWith("/agents/account")
+  );
+}
+
 function crumbOf(path: string): string {
   if (path === "/guardian") return "Guardian";
   if (path.startsWith("/agents/companies")) return "Companies";
@@ -135,11 +145,7 @@ export function AgentShell({ children }: { children: ReactNode }) {
           <div className="content">
             <AccountAccess />
             <AccountReview />
-            {pathname === "/agents" || pathname.startsWith("/agents/records") ? (
-              children
-            ) : (
-              <div className="legacy">{children}</div>
-            )}
+            {framedInDash(pathname) ? children : <div className="legacy">{children}</div>}
           </div>
         </div>
       </div>

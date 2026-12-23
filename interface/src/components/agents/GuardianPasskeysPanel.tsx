@@ -4,7 +4,10 @@ import { useMemo, useState } from "react";
 import { usePasskeysQuery, useRevokePasskeyMutation } from "@/lib/api/hooks";
 import { RevokeButton } from "@/components/agents/connectionRow";
 
-export function GuardianPasskeysPanel({ hideHeader = false }: { hideHeader?: boolean } = {}) {
+export function GuardianPasskeysPanel({
+  hideHeader = false,
+  look = "app",
+}: { hideHeader?: boolean; look?: "app" | "dash" } = {}) {
   const { data: allPasskeys = [] } = usePasskeysQuery();
   const revokePasskey = useRevokePasskeyMutation();
   const [error, setError] = useState<string | null>(null);
@@ -21,6 +24,34 @@ export function GuardianPasskeysPanel({ hideHeader = false }: { hideHeader?: boo
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to revoke.");
     }
+  }
+
+  if (look === "dash") {
+    return (
+      <div>
+        {passkeys.length === 0 ? (
+          <p className="quiet">No guardian passkeys yet.</p>
+        ) : (
+          <ul className="set-list">
+            {passkeys.map((p) => (
+              <li key={p.id}>
+                <div>
+                  <b>{p.name ?? "Guardian passkey"}</b>
+                  <span className="mono">{p.id.slice(0, 8)}…</span>
+                </div>
+                <RevokeButton
+                  look="dash"
+                  disabled={revokePasskey.isPending}
+                  confirmMessage="Revoking stops this passkey from creating new agents. Existing agents are unaffected. Continue?"
+                  onRevoke={() => void onRevoke(p.id)}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+        {error ? <p className="note warn">{error}</p> : null}
+      </div>
+    );
   }
 
   return (

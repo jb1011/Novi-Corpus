@@ -24,12 +24,14 @@ export function DocumentList({
   companyId,
   documents,
   emptyNote,
+  look = "app",
 }: {
   /** The route is COMPANY-keyed since A3 — documents belong to the FILING, not to an agent. A
    *  backend that predates the field reports none, and the buttons say so rather than 404ing. */
   companyId: string | null;
   documents: FormationDocument[];
   emptyNote: string;
+  look?: "app" | "dash";
 }) {
   const { session } = useAuth();
   const [busyDocId, setBusyDocId] = useState<string | null>(null);
@@ -68,7 +70,39 @@ export function DocumentList({
   }
 
   if (documents.length === 0)
-    return <p className="mt-2 text-[11.5px] leading-[1.5] text-muted-2">{emptyNote}</p>;
+    return look === "dash" ? (
+      <p className="note">{emptyNote}</p>
+    ) : (
+      <p className="mt-2 text-[11.5px] leading-[1.5] text-muted-2">{emptyNote}</p>
+    );
+
+  if (look === "dash") {
+    return (
+      <>
+        <ul className="doc-list">
+          {documents.map((doc) => (
+            <li key={doc.id}>
+              <div className="min-w-0">
+                <b>{humanDocType(doc.type)}</b>
+                <span className="mono">
+                  sha256 {doc.sha256.slice(0, 18)}… · {formatBytes(doc.size)}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => void download(doc)}
+                disabled={busyDocId !== null}
+              >
+                {busyDocId === doc.id ? "Downloading…" : "Download PDF"}
+              </button>
+            </li>
+          ))}
+        </ul>
+        {error ? <p className="note warn">{error}</p> : null}
+      </>
+    );
+  }
 
   return (
     <>
