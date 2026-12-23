@@ -26,7 +26,7 @@ env:
   SOLC_VERSION: 0.8.24
   PYTHONUNBUFFERED: "1"
   # first: one file's mutants and a sample of every other file's. full: every mutant runs.
-  MUTATION_MODE: first
+  MUTATION_MODE: full
   # Slither results are kept when one of their elements is in one of these files.
   SCOPE_REGEX: 'src/(NoviController|LegalBodyFactory|LegalBody|BreakGlassOneShot|TextStore|TreasuryRecord|CompanyRecord|AgentReceiver|AgentReceiverFactory|libraries/ControllerSelectors|libraries/SignatureRule|libraries/GatewayBurnIntent)\.sol$'
 

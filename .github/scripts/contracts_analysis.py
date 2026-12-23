@@ -82,22 +82,24 @@ LEGAL_BODY = ["test/LegalBody*.t.sol", "test/DeployMinimal.t.sol"]
 
 # first: the suites run first for each mutant; the file's other suites run only when these
 # pass. sec: expected wall seconds per mutant for one forge slot; slots: forge runs expected at
-# once in one job (the runner caps them by measured memory). Both only size the shards.
+# once in one job (the runner caps them by measured memory). Both only size the shards. The
+# values come from the 8-mutant samples of run 51404443432 (step-2 share taken as at least a
+# quarter where the sample had none), with a margin of about a quarter.
 PLAN = {
-    "src/AgentReceiverFactory.sol": {"tests": RECEIVER, "first": ["test/AgentReceiverFactory.t.sol"], "sec": 200, "slots": 3},
-    "src/AgentReceiver.sol": {"tests": RECEIVER, "first": ["test/AgentReceiver.t.sol"], "sec": 200, "slots": 3},
-    "src/libraries/GatewayBurnIntent.sol": {"tests": RECEIVER, "first": ["test/AgentReceiver.t.sol"], "sec": 200, "slots": 3},
+    "src/AgentReceiverFactory.sol": {"tests": RECEIVER, "first": ["test/AgentReceiverFactory.t.sol"], "sec": 100, "slots": 3},
+    "src/AgentReceiver.sol": {"tests": RECEIVER, "first": ["test/AgentReceiver.t.sol"], "sec": 240, "slots": 3},
+    "src/libraries/GatewayBurnIntent.sol": {"tests": RECEIVER, "first": ["test/AgentReceiver.t.sol"], "sec": 240, "slots": 3},
     "src/CompanyRecord.sol": {"tests": ["test/CompanyRecord.t.sol", "test/DeployTreasury.t.sol",
                                         "test/TreasurySurface.t.sol"],
-                              "first": ["test/CompanyRecord.t.sol"], "sec": 200, "slots": 3},
-    "src/TreasuryRecord.sol": {"tests": TREASURY, "first": ["test/TreasuryRecord*.t.sol"], "sec": 400, "slots": 2},
-    "src/libraries/SignatureRule.sol": {"tests": TREASURY, "first": ["test/TreasuryRecordAct.t.sol"], "sec": 400, "slots": 2},
-    "src/TextStore.sol": {"tests": ["test/TextStore.t.sol"] + TREASURY, "first": ["test/TextStore.t.sol"], "sec": 300, "slots": 2},
-    "src/NoviController.sol": {"tests": CONTROLLER, "first": ["test/NoviController.t.sol"], "sec": 180, "slots": 3},
-    "src/libraries/ControllerSelectors.sol": {"tests": CONTROLLER, "first": ["test/NoviController.t.sol"], "sec": 180, "slots": 3},
-    "src/BreakGlassOneShot.sol": {"tests": CONTROLLER, "first": ["test/NoviController.t.sol"], "sec": 180, "slots": 3},
-    "src/LegalBody.sol": {"tests": LEGAL_BODY, "first": ["test/LegalBody.t.sol"], "sec": 500, "slots": 1},
-    "src/LegalBodyFactory.sol": {"tests": LEGAL_BODY, "first": ["test/LegalBodyFactory.t.sol"], "sec": 500, "slots": 1},
+                              "first": ["test/CompanyRecord.t.sol"], "sec": 120, "slots": 3},
+    "src/TreasuryRecord.sol": {"tests": TREASURY, "first": ["test/TreasuryRecord*.t.sol"], "sec": 300, "slots": 3},
+    "src/libraries/SignatureRule.sol": {"tests": TREASURY, "first": ["test/TreasuryRecordAct.t.sol"], "sec": 180, "slots": 2},
+    "src/TextStore.sol": {"tests": ["test/TextStore.t.sol"] + TREASURY, "first": ["test/TextStore.t.sol"], "sec": 150, "slots": 2},
+    "src/NoviController.sol": {"tests": CONTROLLER, "first": ["test/NoviController.t.sol"], "sec": 150, "slots": 3},
+    "src/libraries/ControllerSelectors.sol": {"tests": CONTROLLER, "first": ["test/NoviController.t.sol"], "sec": 400, "slots": 3},
+    "src/BreakGlassOneShot.sol": {"tests": CONTROLLER, "first": ["test/NoviController.t.sol"], "sec": 150, "slots": 3},
+    "src/LegalBody.sol": {"tests": LEGAL_BODY, "first": ["test/LegalBody.t.sol"], "sec": 130, "slots": 1},
+    "src/LegalBodyFactory.sol": {"tests": LEGAL_BODY, "first": ["test/LegalBodyFactory.t.sol"], "sec": 250, "slots": 1},
 }
 
 # Test settings of every mutant run, and of the unmutated runs before them.
@@ -326,7 +328,9 @@ def cmd_plan(a: argparse.Namespace) -> None:
                     f"{'all' if max_mutants < 0 else max_mutants} | {workers} | {' '.join(p['first'])} | "
                     f"{' '.join(p['tests'])} |")
 
-    for f in SCOPE:
+    # The longest files first, so their shards start in the first wave.
+    order = sorted(SCOPE, key=lambda f: -len(data["files"][f]["mutants"]) * PLAN[f]["sec"] / PLAN[f]["slots"])
+    for f in order:
         p = PLAN[f]
         n = len(data["files"][f]["mutants"])
         if a.mode == "full" or f in a.mutate:
