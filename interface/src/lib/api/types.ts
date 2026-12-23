@@ -322,7 +322,8 @@ export type TransparencyEntity = {
   treasury: string | null;
   walletProvider: "turnkey" | "circle";
   humanVerified: boolean;
-  /** World ID credential tier backing the guardian (e.g. "orb"), null when unverified. */
+  /** The kind of the guardian's record: a World ID credential tier (e.g. "orb"), or
+   *  "novi_exception". Null when unverified. */
   credential: string | null;
   createdAt: string | null;
   jobsSettled: number;

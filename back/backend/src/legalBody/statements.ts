@@ -17,7 +17,13 @@ import {
   type StatementChainPort,
   type StatementSnapshot,
 } from "../adapters/arc/legalBodyChain";
-import { type WorldIdDeps, realHumanState } from "../api/routes/worldId";
+import {
+  type WorldIdDeps,
+  exceptionCountsInPublic,
+  humanBasisOf,
+  publicHumanVerified,
+  realHumanState,
+} from "../api/routes/worldId";
 import { redactPii } from "../formation/pii";
 import { companyFiled, einIssued } from "../formation/status";
 import { type IdentityDeps, agreesWithWorld, currentRecord } from "../identity/state";
@@ -766,13 +772,15 @@ interface RecordedFacts {
  *    date the State filed it (`filed_at`, the day doola reported, stored at its UTC midnight) once
  *    the filing is confirmed, with no report recorded (`formedOn`: a filed company whose `filed_at`
  *    is missing or not such a date reads `unverified`, and writes an ops line);
- *  - whether the guardian is a verified human. A failed read of it throws: it says nothing about
- *    the guardian;
  *  - on production, whether the guardian's identity record is verified at the issue
  *    (`currentRecord`) and is the person of the account's current World row (`agreesWithWorld`):
  *    false when the tenant has no record, the record is another person's, or the record is not
  *    wired on this deployment. A sandbox never reads it, and states false. Not signed: the lookup by agent
- *    states it beside the statement.
+ *    states it beside the statement;
+ *  - whether the guardian is a verified human (`publicHumanVerified`), where an account Novi
+ *    Corpus admits without World ID counts on production only while that identity record stands
+ *    and a provider's adapter wrote it. A failed read of it throws: it says nothing about the
+ *    guardian.
  * A database read that fails throws.
  */
 function recordedFacts(deps: LegalBodyStatementDeps, row: PublicRow): RecordedFacts {
@@ -814,7 +822,6 @@ function recordedFacts(deps: LegalBodyStatementDeps, row: PublicRow): RecordedFa
     lastReport,
     today: wyomingDate(issuedAt),
   });
-  const guardianHumanVerified = realHumanState(deps.world, row.tenantId, deps.environment).ok;
   // On the statement's own clock, so the fact is of the instant the statement is issued at. The
   // record is keyed by the checksummed tenant id, and the repository refuses any other spelling:
   // a row an older version stored unchecksummed must not make the answer throw. A record of
@@ -827,6 +834,18 @@ function recordedFacts(deps: LegalBodyStatementDeps, row: PublicRow): RecordedFa
       : undefined;
   const guardianIdentityVerified =
     record !== undefined && agreesWithWorld(record, deps.world, identityTenant);
+  // The one rule of every public "verified human" (`publicHumanVerified`): the record of an account
+  // Novi Corpus admits without World ID counts on production only while the record above stands
+  // and a provider's adapter wrote it (`exceptionCountsInPublic`).
+  const human = realHumanState(deps.world, row.tenantId, deps.environment);
+  const guardianHumanVerified =
+    human.ok &&
+    publicHumanVerified(human.verification, () =>
+      exceptionCountsInPublic(
+        deps.environment,
+        guardianIdentityVerified && record?.operator === null,
+      ),
+    );
   return {
     provider: company.provider,
     attestation,
@@ -842,6 +861,7 @@ function recordedFacts(deps: LegalBodyStatementDeps, row: PublicRow): RecordedFa
       companyStatus: company.status,
       humanVerified: guardianHumanVerified,
       identityVerified: guardianIdentityVerified,
+      humanBasis: humanBasisOf(human.ok ? human.verification : undefined, guardianHumanVerified),
     },
   };
 }

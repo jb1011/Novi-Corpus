@@ -31,6 +31,7 @@ import {
 } from "../../src/cli/identity";
 import { exceptResidence } from "../../src/cli/identityResidence";
 import { buildCli } from "../../src/cli/index";
+import { addWorldException } from "../../src/cli/worldException";
 import { type Config, loadConfig } from "../../src/config/env";
 import { ApiError } from "../../src/errors";
 import { encryptText, nameHmac, parsePiiKey } from "../../src/formation/pii";
@@ -45,6 +46,7 @@ import { guardianScopeMode } from "../../src/legalBody/guardianScope";
 import { GUARDIAN_PRIVACY_NOTICE } from "../../src/legalBody/texts/guardianNotice";
 import { GUARDIAN_RESIDENCE_DECLARATION } from "../../src/legalBody/texts/residenceDeclaration";
 import { CHARTER_LEGAL_TEXTS } from "../../src/legalBody/texts/sets";
+import { SqliteAccessListRepository } from "../../src/persistence/accessListRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteFormationPartyRepository } from "../../src/persistence/formationPartyRepository";
 import {
@@ -66,6 +68,7 @@ import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
   ANVIL_ACCOUNT_4,
+  passedIdentityRow,
   recordHuman,
 } from "../helpers/customerCompanyFixtures";
 import { recordException } from "../helpers/residenceFixtures";
@@ -2132,6 +2135,130 @@ describe("on production a passed row needs the face match, the sanctions search 
     await run(decisionLine("identity:accept", guardian, review.checkId, "provider_flag_cleared"));
 
     expect(latestOf(guardian)).toMatchObject({ status: "passed", environment: "sandbox" });
+  });
+});
+
+// ── a decision by hand on an account Novi Corpus admits without World ID ───────────────────────
+
+describe("identity:accept and identity:correct-name on an account Novi Corpus admits without World ID", () => {
+  const WARNING =
+    "This account is admitted without World ID. After this decision its legal bodies read guardianHumanVerified false: on production that flag counts an identity record only when the provider wrote it.";
+
+  /** The account admitted as the operator admits it, on production put on the access list first.
+   *  Answers the entry's reference, the nullifier of its human record. */
+  function admitted(tenantId: `0x${string}`, cfg: Config): string {
+    if (cfg.arcNetwork === "mainnet")
+      new SqliteAccessListRepository(db).add({
+        address: tenantId,
+        label: "entry-a",
+        at: Date.now() - DAY,
+        operator: OPERATOR,
+        osUser: "ops",
+      });
+    addWorldException(db, cfg, tenantId, {
+      label: "entry-a",
+      reason: "admitted by hand",
+      operator: OPERATOR,
+      yes: true,
+    });
+    const reference = store.findByTenant(tenantId, cfg.world?.action ?? "")?.nullifier;
+    if (reference === undefined) throw new Error("the account's human record is not served");
+    return reference;
+  }
+
+  /** The identity row the automatic check's adapter writes (no operator), on `environment`: a
+   *  pass, or a review the provider flagged. Its names are the fixture's, sealed under the PII key
+   *  this deployment holds. */
+  function automaticRow(
+    tenantId: `0x${string}`,
+    nullifier: string,
+    status: "passed" | "needs_review",
+    environment: "sandbox" | "production",
+  ): GuardianIdentityCheck {
+    const at = Date.now() - 30 * DAY;
+    return repo.append(
+      {
+        ...passedIdentityRow(tenantId, { at, expiresAt: Date.now() + 365 * DAY, nullifier }),
+        status,
+        reviewReasons: status === "needs_review" ? ["provider_flag"] : [],
+        environment,
+        operator: null,
+        operatorOsUser: null,
+      },
+      { kind: "recorded", at, actor: "system", actorOsUser: null, reasonCode: null, reason: null },
+    );
+  }
+
+  /** `identity:accept` and `identity:correct-name` over the two rows, each as a dry run then as
+   *  the write: the four outputs. */
+  function decided(
+    cfg: Config,
+    review: GuardianIdentityCheck,
+    pass: GuardianIdentityCheck,
+  ): Record<string, unknown>[] {
+    const opts = (row: GuardianIdentityCheck, reasonCode: string, yes: boolean) => ({
+      operator: OPERATOR,
+      expectLatest: String(row.checkId),
+      reasonCode,
+      reason: REASON,
+      yes,
+    });
+    return [false, true].flatMap((yes) => [
+      reviewIdentity(
+        db,
+        cfg,
+        "accept",
+        review.tenantId,
+        opts(review, "provider_flag_cleared", yes),
+      ),
+      correctIdentityName(db, cfg, pass.tenantId, {
+        ...opts(pass, "transliteration", yes),
+        nameFirst: FIRST,
+        nameLast: LAST_PRINTED,
+        watchlist: "clear",
+      }),
+    ]);
+  }
+
+  test("on production, both commands warn that the account's legal bodies will read guardianHumanVerified false, in the dry run and in the write", () => {
+    const cfg = config({ arcNetwork: "mainnet" });
+    const review = automaticRow(guardian, admitted(guardian, cfg), "needs_review", "production");
+    const pass = automaticRow(second, admitted(second, cfg), "passed", "production");
+
+    const outputs = decided(cfg, review, pass);
+
+    expect(outputs.map((o) => [o.recorded, o.warning])).toEqual([
+      [false, WARNING],
+      [false, WARNING],
+      [true, WARNING],
+      [true, WARNING],
+    ]);
+    expect(latestOf(guardian)).toMatchObject({ status: "passed", operator: OPERATOR });
+    expect(latestOf(second)).toMatchObject({ status: "passed", operator: OPERATOR });
+  });
+
+  test("on a sandbox, neither command warns", () => {
+    const cfg = config();
+    const review = automaticRow(guardian, admitted(guardian, cfg), "needs_review", "sandbox");
+    const pass = automaticRow(second, admitted(second, cfg), "passed", "sandbox");
+
+    const outputs = decided(cfg, review, pass);
+
+    expect(outputs.map((o) => o.recorded)).toEqual([false, false, true, true]);
+    for (const output of outputs) expect(output).not.toHaveProperty("warning");
+  });
+
+  test("on production, for an account that passed World ID, neither command warns", () => {
+    const cfg = config({ arcNetwork: "mainnet" });
+    human(guardian, "1001");
+    human(second, "1002");
+    const review = automaticRow(guardian, "1001", "needs_review", "production");
+    const pass = automaticRow(second, "1002", "passed", "production");
+
+    const outputs = decided(cfg, review, pass);
+
+    expect(outputs.map((o) => o.recorded)).toEqual([false, false, true, true]);
+    for (const output of outputs) expect(output).not.toHaveProperty("warning");
   });
 });
 
