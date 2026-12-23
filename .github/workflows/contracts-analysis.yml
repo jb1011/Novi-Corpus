@@ -1,0 +1,346 @@
+name: Contracts analysis
+
+# Open security tools on the in-scope contracts: Slither, mutation testing of the test suite,
+# and the known compiler bugs of the pinned solc version. Reports only: no job fails on a
+# finding. Runs on pushes to its own branch or by hand, never on pull requests or main.
+# The in-scope files, the suites each file's mutants run and the helper code are in
+# .github/scripts/contracts_analysis.py.
+
+on:
+  push:
+    branches: [ci/contracts-analysis]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: contracts-analysis-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Same pins as ci.yml (lib/ is gitignored and installed pinned).
+  FORGE_STD_VERSION: v1.16.1
+  OZ_VERSION: v5.1.0
+  FOUNDRY_VERSION: v1.5.1
+  SOLC_VERSION: 0.8.24
+  # first: every file's suites are timed, and one file's mutants run. full: every mutant runs.
+  MUTATION_MODE: first
+  # Slither results are kept when one of their elements is in one of these files.
+  SCOPE_REGEX: 'src/(NoviController|LegalBodyFactory|LegalBody|BreakGlassOneShot|TextStore|TreasuryRecord|CompanyRecord|AgentReceiver|AgentReceiverFactory|libraries/ControllerSelectors|libraries/SignatureRule|libraries/GatewayBurnIntent)\.sol$'
+
+jobs:
+  slither:
+    name: Slither
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - name: Restore foundry deps (read only)
+        uses: actions/cache/restore@v4
+        with:
+          path: back/lib
+          key: foundry-lib-${{ env.FORGE_STD_VERSION }}-${{ env.OZ_VERSION }}
+
+      - name: Install pinned deps
+        working-directory: back
+        run: |
+          [ -d lib/forge-std ] || forge install foundry-rs/forge-std@${{ env.FORGE_STD_VERSION }} --no-git
+          [ -d lib/openzeppelin-contracts ] || forge install OpenZeppelin/openzeppelin-contracts@${{ env.OZ_VERSION }} --no-git
+          [ -d lib/openzeppelin-contracts-upgradeable ] || forge install OpenZeppelin/openzeppelin-contracts-upgradeable@${{ env.OZ_VERSION }} --no-git
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Slither (latest release)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install slither-analyzer
+          python -m pip show slither-analyzer crytic-compile | grep -E '^(Name|Version)'
+          echo "SLITHER_VERSION=$(slither --version)" >> "$GITHUB_ENV"
+          forge --version
+
+      - name: Slither help
+        run: slither --help
+
+      - name: Run Slither (it compiles the project itself)
+        id: first
+        working-directory: back
+        env:
+          OUT: ${{ runner.temp }}/slither
+          ROOT_URL: https://github.com/${{ github.repository }}/blob/${{ github.sha }}/back/
+        run: |
+          mkdir -p "$OUT"
+          set +e
+          start=$(date +%s)
+          timeout 75m slither . --include-paths "$SCOPE_REGEX" --json "$OUT/slither.json" \
+            --checklist --markdown-root "$ROOT_URL" --fail-none --disable-color \
+            > "$OUT/slither-checklist.md" 2> "$OUT/slither.log"
+          rc=$?
+          set -e
+          echo "exit code $rc after $(( $(date +%s) - start ))s" | tee "$OUT/how-it-ran.txt"
+          tail -n 40 "$OUT/slither.log"
+          if [ "$rc" = 0 ] && python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("success") else 1)' "$OUT/slither.json"; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+            echo "Slither compiled the project itself (forge build --build-info, src only, via crytic-compile)." >> "$OUT/how-it-ran.txt"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "First attempt failed (exit $rc; 124 means the 75 minute limit). Log tail:" >> "$OUT/how-it-ran.txt"
+            tail -n 40 "$OUT/slither.log" >> "$OUT/how-it-ran.txt"
+          fi
+
+      - name: Run Slither on forge's own build (only if the first attempt failed)
+        if: steps.first.outputs.ok != 'true'
+        working-directory: back
+        env:
+          OUT: ${{ runner.temp }}/slither
+          ROOT_URL: https://github.com/${{ github.repository }}/blob/${{ github.sha }}/back/
+        run: |
+          mv "$OUT/slither.log" "$OUT/slither-first-attempt.log"
+          rm -f "$OUT/slither.json" "$OUT/slither-checklist.md"
+          time forge build --build-info --skip test --skip script
+          set +e
+          slither . --foundry-ignore-compile --include-paths "$SCOPE_REGEX" --json "$OUT/slither.json" \
+            --checklist --markdown-root "$ROOT_URL" --fail-none --disable-color \
+            > "$OUT/slither-checklist.md" 2> "$OUT/slither.log"
+          rc=$?
+          set -e
+          tail -n 40 "$OUT/slither.log"
+          echo "Second attempt: forge build --build-info --skip test --skip script, then slither --foundry-ignore-compile: exit $rc" >> "$OUT/how-it-ran.txt"
+          exit $rc
+
+      - name: Group the findings by impact
+        env:
+          OUT: ${{ runner.temp }}/slither
+        run: |
+          python3 .github/scripts/contracts_analysis.py slither --json "$OUT/slither.json" \
+            --out "$OUT/slither-findings.md" --version "$SLITHER_VERSION"
+          cat "$OUT/slither-findings.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: slither
+          path: ${{ runner.temp }}/slither/
+          retention-days: 30
+
+  compiler-bugs:
+    name: Compiler known bugs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the settings the list is read against
+        run: |
+          grep -E '^solc = "'"$SOLC_VERSION"'"$' back/foundry.toml
+          grep -E '^via_ir = true$' back/foundry.toml
+          grep -E '^optimizer = true$' back/foundry.toml
+          grep -E '^optimizer_runs = 200$' back/foundry.toml
+          grep -E '^evm_version = "paris"$' back/foundry.toml
+
+      - name: Fetch the bug lists and match them to the settings
+        env:
+          OUT: ${{ runner.temp }}/compiler-bugs
+        run: |
+          mkdir -p "$OUT"
+          sha=$(git ls-remote https://github.com/ethereum/solidity refs/heads/develop | cut -f1)
+          echo "solidity develop at $sha"
+          for f in bugs_by_version.json bugs.json; do
+            curl -fsSL --retry 3 -o "$OUT/$f" "https://raw.githubusercontent.com/ethereum/solidity/$sha/docs/$f"
+          done
+          python3 .github/scripts/contracts_analysis.py bugs --version "$SOLC_VERSION" \
+            --bugs "$OUT/bugs.json" --by-version "$OUT/bugs_by_version.json" \
+            --evm paris --runs 200 --source-commit "$sha" --out "$OUT/compiler-bugs-$SOLC_VERSION.md"
+          cat "$OUT/compiler-bugs-$SOLC_VERSION.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compiler-bugs
+          path: ${{ runner.temp }}/compiler-bugs/
+          retention-days: 30
+
+  mutation-prepare:
+    name: Mutation (build, mutants, plan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - name: Restore foundry deps (read only)
+        uses: actions/cache/restore@v4
+        with:
+          path: back/lib
+          key: foundry-lib-${{ env.FORGE_STD_VERSION }}-${{ env.OZ_VERSION }}
+
+      - name: Install pinned deps
+        working-directory: back
+        run: |
+          [ -d lib/forge-std ] || forge install foundry-rs/forge-std@${{ env.FORGE_STD_VERSION }} --no-git
+          [ -d lib/openzeppelin-contracts ] || forge install OpenZeppelin/openzeppelin-contracts@${{ env.OZ_VERSION }} --no-git
+          [ -d lib/openzeppelin-contracts-upgradeable ] || forge install OpenZeppelin/openzeppelin-contracts-upgradeable@${{ env.OZ_VERSION }} --no-git
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Slither (its mutators make the mutants)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install slither-analyzer
+          python -m pip show slither-analyzer crytic-compile | grep -E '^(Name|Version)'
+          forge --version
+
+      - name: slither-mutate help and mutators
+        run: |
+          slither-mutate --help
+          slither-mutate --list-mutators || true
+
+      - name: Build the contracts with build-info (src only)
+        working-directory: back
+        run: time forge build --build-info --skip test --skip script
+
+      - name: Generate the mutants
+        run: |
+          mkdir -p "$RUNNER_TEMP/mutants"
+          python .github/scripts/contracts_analysis.py gen --root back --out "$RUNNER_TEMP/mutants/mutants.json"
+
+      - name: Suites per file
+        run: |
+          python .github/scripts/contracts_analysis.py suites --root back --out "$RUNNER_TEMP/mutants/suites.md"
+          { echo "### Suites per file"; echo; cat "$RUNNER_TEMP/mutants/suites.md"; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build everything (the mutation jobs start from this build)
+        working-directory: back
+        run: |
+          if [ -x /usr/bin/time ]; then /usr/bin/time -v forge build; else time forge build; fi
+
+      - name: Pack the build
+        run: |
+          mkdir -p "$RUNNER_TEMP/forge-build"
+          tar --exclude=.git -C back -cf - out cache lib | zstd -T0 -3 -q -o "$RUNNER_TEMP/forge-build/back.tar.zst"
+          tar -C "$HOME" -cf - .svm | zstd -T0 -3 -q -o "$RUNNER_TEMP/forge-build/svm.tar.zst"
+          ls -la "$RUNNER_TEMP/forge-build"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forge-build
+          path: ${{ runner.temp }}/forge-build/
+          retention-days: 3
+          compression-level: 0
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mutants
+          path: ${{ runner.temp }}/mutants/
+          retention-days: 30
+
+      - name: Plan the matrix
+        id: plan
+        run: |
+          python .github/scripts/contracts_analysis.py plan --mutants "$RUNNER_TEMP/mutants/mutants.json" \
+            --mode "$MUTATION_MODE" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+
+  mutation:
+    name: Mutation ${{ matrix.name }}
+    needs: mutation-prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      # Leaves room under the account's concurrent-job limit for the other workflows.
+      max-parallel: 14
+      matrix: ${{ fromJson(needs.mutation-prepare.outputs.matrix) }}
+    steps:
+      - name: Note the start time
+        run: echo "JOB_T0=$(date +%s)" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: forge-build
+          path: ${{ runner.temp }}/forge-build
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: mutants
+          path: ${{ runner.temp }}/mutants
+
+      - name: Unpack the build
+        run: |
+          zstd -dc "$RUNNER_TEMP/forge-build/back.tar.zst" | tar -xf - -C back
+          zstd -dc "$RUNNER_TEMP/forge-build/svm.tar.zst" | tar -xf - -C "$HOME"
+          rm -rf "$RUNNER_TEMP/forge-build"
+          forge --version
+          nproc; free -m; df -h "$RUNNER_TEMP" | tail -1
+
+      - name: Run the mutants
+        timeout-minutes: 342
+        env:
+          M_FILE: ${{ matrix.file }}
+          M_TESTS: ${{ matrix.tests }}
+          M_SHARD: ${{ matrix.shard }}
+          M_SHARDS: ${{ matrix.shards }}
+          M_WORKERS: ${{ matrix.workers }}
+          M_MAX: ${{ matrix.max_mutants }}
+          M_NAME: ${{ matrix.name }}
+        run: |
+          python3 .github/scripts/contracts_analysis.py run --root back \
+            --mutants "$RUNNER_TEMP/mutants/mutants.json" --file "$M_FILE" --tests "$M_TESTS" \
+            --shard "$M_SHARD" --shards "$M_SHARDS" --workers "$M_WORKERS" --max-mutants "$M_MAX" \
+            --work "$RUNNER_TEMP/work" --out "$RUNNER_TEMP/result/$M_NAME" \
+            --deadline-epoch $(( JOB_T0 + 335 * 60 )) --summary "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutation-${{ matrix.name }}
+          path: ${{ runner.temp }}/result/
+          retention-days: 30
+
+  mutation-summary:
+    name: Mutation summary
+    needs: [mutation-prepare, mutation]
+    if: always() && needs.mutation-prepare.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mutation-*
+          path: ${{ runner.temp }}/results
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: mutants
+          path: ${{ runner.temp }}/mutants
+
+      - name: Merge the shards
+        run: |
+          python3 .github/scripts/contracts_analysis.py summarize --mutants "$RUNNER_TEMP/mutants/mutants.json" \
+            --in "$RUNNER_TEMP/results" --out "$RUNNER_TEMP/summary" --summary "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mutation-summary
+          path: ${{ runner.temp }}/summary/
+          retention-days: 30
