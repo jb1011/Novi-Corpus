@@ -34,6 +34,7 @@ import {
   assertContractFactsProvable,
   assertProductionNeedsBuilt,
   assertSetUsable,
+  assertStartVersionAllowed,
   declarationAccepted,
   legalTextsOf,
   octoberLegalTexts,
@@ -100,6 +101,7 @@ test("no order is placed on a Charter version that has no Schedule A wording", (
         declaration: STATEMENT_OF_AUTHORITY,
         contractFacts: null,
         productionNeeds: [],
+        onlyStartVersion: null,
       }),
     ).toThrow(
       new Error(
@@ -188,6 +190,20 @@ test("with what this build has built, a production deployment refuses the Charte
   expect(() =>
     assertProductionNeedsBuilt(CHARTER_LEGAL_TEXTS_2026_12, "sandbox", PRODUCTION_NEEDS_BUILT),
   ).not.toThrow();
+});
+
+test("the Charter of the later contract is served for a start on version 1 only; a pair that names no start version is not refused by this check", () => {
+  expect(CHARTER_LEGAL_TEXTS_2026_12.onlyStartVersion).toBe(1);
+  expect(CHARTER_LEGAL_TEXTS.onlyStartVersion).toBeNull();
+  expect(octoberLegalTexts().onlyStartVersion).toBeNull();
+  // LEGAL_BODY_START_VERSION unset is 1: the pair starts.
+  expect(() => assertStartVersionAllowed(CHARTER_LEGAL_TEXTS_2026_12, 1)).not.toThrow();
+  expect(() => assertStartVersionAllowed(CHARTER_LEGAL_TEXTS_2026_12, 2)).toThrow(
+    new Error(
+      "boot: LEGAL_BODY_AGREEMENT_VERSION 2026-12-draft-8 cannot be served with LEGAL_BODY_START_VERSION 2: this text describes a legal body created and started on version 1 of its code, and no other start",
+    ),
+  );
+  expect(() => assertStartVersionAllowed(octoberLegalTexts(), 2)).not.toThrow();
 });
 
 test("a deployment that names no version serves the October pair", () => {
@@ -536,6 +552,31 @@ test("the start checks the pair's words of adoption right after its contract fac
   expect(main.match(/\bassertAdoptionWordsServed\(/g)).toHaveLength(1);
   expect(main).toMatch(
     /\n {2}assertContractFactsProvable\(legalTexts, cfg\.legalBodyFactory\);\n {2}assertAdoptionWordsServed\(legalTexts, cfg\.legalBodyFactory\);\n/,
+  );
+});
+
+test("the start checks the pair's start version right after the pair is usable, before its needs", () => {
+  // Before the database is opened: a pair that describes a start on one version of the code never
+  // starts on another.
+  const calling = sourcesUnder(SRC).filter((f) =>
+    /\bassertStartVersionAllowed\b/.test(readFileSync(join(SRC, f), "utf8")),
+  );
+  expect(calling.sort()).toEqual(["api/main.ts", "legalBody/texts/sets.ts"]);
+  const main = readFileSync(join(SRC, "api/main.ts"), "utf8");
+  expect(main.match(/\bassertStartVersionAllowed\(/g)).toHaveLength(1);
+  const lines = main.split("\n");
+  const lineOf = (call: string) =>
+    lines.findIndex((line) => new RegExp(`^ {2}${call}\\(`).test(line));
+  const usable = lineOf("assertSetUsable");
+  const startVersion = lineOf("assertStartVersionAllowed");
+  const needs = lineOf("assertProductionNeedsBuilt");
+  expect(usable).toBeGreaterThanOrEqual(0);
+  expect(startVersion).toBe(usable + 1);
+  expect(needs).toBeGreaterThan(startVersion);
+  // Nothing but the call itself stands between it and the needs check, and it reads the start
+  // version the legal-body chain is offered later in the start.
+  expect(lines.slice(startVersion, needs).join("\n")).toMatch(
+    /^ {2}assertStartVersionAllowed\(\s*legalTexts,\s*cfg\.legalBodyFlow\?\.startVersion \?\? LEGAL_BODY_FLOW_DEFAULTS\.startVersion,?\s*\);$/,
   );
 });
 

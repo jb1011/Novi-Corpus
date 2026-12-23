@@ -245,6 +245,8 @@ export interface LegalTextSet {
   readonly contractFacts: LegalBodyContractFacts | null;
   /** What a production deployment must have built before it serves this pair. */
   readonly productionNeeds: readonly ProductionNeed[];
+  /** The one code version this text describes a start on, or null: any. */
+  readonly onlyStartVersion: number | null;
 }
 
 /** Whether the pair `set` takes an order on a declaration made under `wordingVersion`: the version
@@ -262,6 +264,7 @@ export function octoberLegalTexts(): LegalTextSet {
     declaration: STATEMENT_OF_AUTHORITY,
     contractFacts: null,
     productionNeeds: Object.freeze([]),
+    onlyStartVersion: null,
   });
 }
 
@@ -280,19 +283,22 @@ export const CHARTER_LEGAL_TEXTS: LegalTextSet = Object.freeze({
   declaration: DECLARATION_OF_AUTHORITY_2026_11_DRAFT_3,
   contractFacts: "guardian_signed_upgrades_cancellable_dissolution",
   productionNeeds: Object.freeze([...PRODUCTION_NEEDS]),
+  onlyStartVersion: null,
 });
 
 /**
  * Charter draft 8 with declaration draft 4: the Charter of the later contract, a legal body whose
  * Guardian Wallet can be changed and whose adoption is written on chain, and the declaration that
  * authorises that wallet for it. Selected only by its agreement's version, at start. It is the
- * Charter this build serves.
+ * Charter this build serves. It describes a legal body created and started on version 1 of its
+ * code, so it is served only where new legal bodies start on that version.
  */
 export const CHARTER_LEGAL_TEXTS_2026_12: LegalTextSet = Object.freeze({
   agreement: tagged(LEGAL_BODY_CHARTER_2026_12_DRAFT_8),
   declaration: DECLARATION_OF_AUTHORITY_2026_12_DRAFT_4,
   contractFacts: "guardian_signed_changes_adoption_on_chain",
   productionNeeds: Object.freeze([...PRODUCTION_NEEDS]),
+  onlyStartVersion: 1,
 });
 
 /**
@@ -399,4 +405,15 @@ export function assertSetUsable(set: LegalTextSet): void {
     throw new Error(
       `legal texts: version "${agreement.text.version}" of the agreement has no words of adoption`,
     );
+}
+
+/** Throws when `set` describes a start on one version of the legal body's code and the deployment
+ *  starts new legal bodies on another (LEGAL_BODY_START_VERSION): the text would not describe the
+ *  legal bodies it is served for. A pair that names no start version is not refused here. */
+export function assertStartVersionAllowed(set: LegalTextSet, startVersion: number): void {
+  const { onlyStartVersion } = set;
+  if (onlyStartVersion === null || startVersion === onlyStartVersion) return;
+  throw new Error(
+    `boot: LEGAL_BODY_AGREEMENT_VERSION ${set.agreement.text.version} cannot be served with LEGAL_BODY_START_VERSION ${startVersion}: this text describes a legal body created and started on version ${onlyStartVersion} of its code, and no other start`,
+  );
 }

@@ -92,6 +92,7 @@ import {
   assertContractFactsProvable,
   assertProductionNeedsBuilt,
   assertSetUsable,
+  assertStartVersionAllowed,
   declarationAccepted,
   legalTextsOf,
 } from "../legalBody/texts/sets";
@@ -201,14 +202,20 @@ async function main() {
    * The pair of legal texts this deployment serves, chosen once here by the setting
    * LEGAL_BODY_AGREEMENT_VERSION: the order doors and the formed door read its agreement, the
    * customer company doors its declaration, and the config answer the status of both. A name that
-   * is not a selectable version, a pair no order can be placed on, a pair a production deployment
-   * cannot serve yet, a pair whose steps before a grant is served for signature this production
-   * deployment cannot take (World ID set for production, the email provider's sender), a pair
-   * whose contract facts have no legal-body factory to be proved against, or a pair with no words
-   * of adoption the named legal-body factory takes stops the boot before the database is opened.
+   * is not a selectable version, a pair no order can be placed on, a pair that describes a start on
+   * another version of the legal body's code than LEGAL_BODY_START_VERSION, a pair a production
+   * deployment cannot serve yet, a pair whose steps before a grant is served for signature this
+   * production deployment cannot take (World ID set for production, the email provider's sender), a
+   * pair whose contract facts have no legal-body factory to be proved against, or a pair with no
+   * words of adoption the named legal-body factory takes stops the boot before the database is
+   * opened.
    */
   const legalTexts = legalTextsOf(cfg.legalBodyAgreementVersion);
   assertSetUsable(legalTexts);
+  assertStartVersionAllowed(
+    legalTexts,
+    cfg.legalBodyFlow?.startVersion ?? LEGAL_BODY_FLOW_DEFAULTS.startVersion,
+  );
   assertProductionNeedsBuilt(legalTexts, legalBodyEnvironment(cfg), PRODUCTION_NEEDS_BUILT);
   assertGrantSafetyWiring(legalTexts, legalBodyEnvironment(cfg), cfg);
   assertContractFactsProvable(legalTexts, cfg.legalBodyFactory);
