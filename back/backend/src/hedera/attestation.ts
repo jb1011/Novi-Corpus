@@ -37,8 +37,9 @@ export interface AttestationBody {
   standing: "active" | "inactive" | "unknown";
   formation: FormationFacts | null;
   controller: {
-    /** The guardian — the legally required natural person — is a cryptographically verified
-     *  unique human. A WAIVER is admin-granted access, never proof of personhood. */
+    /** A real person stands behind the Guardian, the legally required natural person: verified
+     *  with World ID at an accepted level, or admitted by Novi Corpus without World ID and, on
+     *  mainnet, identity-checked. A WAIVER is admin-granted access, never proof of personhood. */
     humanVerified: boolean;
     credential: string | null;
   };

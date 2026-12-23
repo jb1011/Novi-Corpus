@@ -51,8 +51,9 @@ export interface StatementEvidence {
    *  (`LoggedStatementEvidence`). */
   identityVerified: boolean;
   /** What `humanVerified` rested on: `world_id` for a World ID verification, `exception` for the
-   *  record of an account Novi Corpus admits without World ID, `none` when it is false. Every row
-   *  written holds it; rows logged before it was added do not, so a read may lack it
+   *  record of an account Novi Corpus admits without World ID, `none` when it is false. Not
+   *  signed, so not in the claims hash: a change of it alone adds no row. Every row written holds
+   *  it; rows logged before it was added do not, so a read may lack it
    *  (`LoggedStatementEvidence`). */
   humanBasis: "world_id" | "exception" | "none";
 }

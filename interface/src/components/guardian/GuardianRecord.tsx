@@ -102,7 +102,8 @@ export function GuardianRecord({
               </dl>
             </div>
 
-            {/* Who performs the check — theirs, not ours, and worth saying plainly. */}
+            {/* Who stands behind the record, said plainly: World ID, with a link to it, or for an
+                account admitted without World ID, Novi Corpus, in plain text with no link. */}
             {admitted ? (
               <p className="mt-1 self-center text-[11.5px] text-muted-2 sm:self-start">
                 {ADMITTED_KIND.charAt(0).toUpperCase() + ADMITTED_KIND.slice(1)}
@@ -150,7 +151,7 @@ export function GuardianRecord({
             </span>
           </LedgerCell>
 
-          <LedgerCell label="Credential" hint="Orb or document grade">
+          <LedgerCell label="Credential" hint={admitted ? undefined : "Orb or document grade"}>
             <span className="text-[14px] text-ink">
               {verified ? credentialKindLabel(me?.credential, "verified") : "—"}
             </span>

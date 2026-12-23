@@ -54,6 +54,7 @@ export interface WorldStore {
   /** Insert a verification. Returns false if this nullifier already verified for this action
    *  under a DIFFERENT tenant (the sybil gate); true on insert or same-tenant re-verify. */
   recordVerification(v: GuardianVerification): boolean;
+  /** An exception record is served only while its entry on the exception list is active. */
   findByTenant(tenantId: string, action: string): GuardianVerification | undefined;
   findByNullifier(nullifier: string, action: string): GuardianVerification | undefined;
   /** How many entities this human's tenant already owns (for the N-per-human cap). */

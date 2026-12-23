@@ -61,7 +61,12 @@ import {
 const VOUCH =
   "Adding this address says: Novi Corpus knows the person behind this wallet, that person is one person, and no other account on this list or with a World ID is theirs.";
 const REMOVED_NOTE =
-  "From this account's next request the legal body doors refuse it: it cannot start, sign, narrow or revoke anything there, and its legal bodies' statements read guardianHumanVerified false. Its grants stay in force until an operator stops them: run legal-body:revoke for each legal body listed here. Sessions, API keys and agent connections of the account are not ended by this command. Nothing on chain changed.";
+  "From this account's next request the legal body doors refuse it: it cannot start, sign, narrow or revoke anything there, and its legal bodies' statements read guardianHumanVerified false. Sessions, API keys and agent connections of the account are not ended by this command. Nothing on chain changed.";
+/** Added to `REMOVED_NOTE` only while a legal body listed is not revoked. */
+const REVOKE_ADVICE =
+  "Its grants stay in force until an operator stops them: run legal-body:revoke for each legal body listed here with revoked false.";
+const NO_WORLD_NOTE =
+  "World ID is not configured on this server, so what else is on record for this account was not read.";
 const WAIVER_NOTE =
   "A waiver code is still on record for this account: a door that accepts a waiver still accepts it.";
 const WORLD_ID_STANDS_NOTE =
@@ -74,12 +79,12 @@ const REASON_HELP = "why, at most 300 characters; kept, so no personal data";
 const LABEL_HELP = `a reference of your own, never the person's name: ${ACCESS_LABEL.source}`;
 
 /**
- * The credential of the row the store would serve the account once its entry is removed. An
- * account has one entry, so after its removal none of its exception records is served
- * (`FIND_BY_TENANT_SQL` in `worldStore.ts`): the row is its latest other record. Read by the dry
- * run of a removal; the removal itself asks the store.
+ * The credential and the environment of the row the store would serve the account once its entry
+ * is removed. An account has one entry, so after its removal none of its exception records is
+ * served (`FIND_BY_TENANT_SQL` in `worldStore.ts`): the row is its latest other record. Read by
+ * the dry run of a removal; the removal itself asks the store.
  */
-const SERVED_AFTER_REMOVAL_SQL = `SELECT credential FROM guardian_verifications
+const SERVED_AFTER_REMOVAL_SQL = `SELECT credential, environment FROM guardian_verifications
  WHERE tenant_id = ? AND action = ? AND credential IS NOT '${EXCEPTION_CREDENTIAL}'
  ORDER BY verified_at DESC LIMIT 1`;
 
@@ -137,11 +142,34 @@ function previousOf(entry: WorldIdException | null | undefined): Record<string, 
 const isAccepted = (credential: string | null | undefined): boolean =>
   typeof credential === "string" && ACCEPTED_CREDENTIALS.has(credential);
 
-/** The note of a removal, from the credential of the row the store serves the account after it. */
-function removalNote(credential: string | null | undefined): string {
-  if (isAccepted(credential)) return WORLD_ID_STANDS_NOTE;
-  if (credential === "waiver") return `${REMOVED_NOTE} ${WAIVER_NOTE}`;
-  return REMOVED_NOTE;
+/** The two fields of a served row the rules below read. */
+type ServedRow = { credential: string | null; environment: string | null } | undefined;
+
+/**
+ * Whether the row is a World ID verification that stands on a deployment of `environment`: an
+ * accepted credential, and on any deployment but a sandbox a row recorded under World's production
+ * environment. The row's environment is held as `realHumanState` (`api/routes/worldId.ts`) holds
+ * it, its `row_not_production` check: the same condition, written the same way.
+ */
+function worldIdStands(row: ServedRow, environment: "sandbox" | "production"): boolean {
+  if (row === undefined || !isAccepted(row.credential)) return false;
+  return !(environment !== "sandbox" && row.environment !== "production");
+}
+
+/**
+ * The note of a removal, from the row the store serves the account after it, on a deployment of
+ * `environment`; the advice to revoke only while `notRevoked`, the legal bodies listed and not
+ * revoked, is not 0.
+ */
+function removalNote(
+  row: ServedRow,
+  environment: "sandbox" | "production",
+  notRevoked: number,
+): string {
+  if (worldIdStands(row, environment)) return WORLD_ID_STANDS_NOTE;
+  const note = notRevoked > 0 ? `${REMOVED_NOTE} ${REVOKE_ADVICE}` : REMOVED_NOTE;
+  if (row?.credential === "waiver") return `${note} ${WAIVER_NOTE}`;
+  return note;
 }
 
 // ── world-exception:add ──────────────────────────────────────────────────────────────────────
@@ -169,7 +197,7 @@ export function addWorldException(
     const current = repo.find(account);
     if (current !== undefined && current.removed === null) alreadyListed(current);
     const served = store.findByTenant(account, world.action);
-    if (isAccepted(served?.credential))
+    if (worldIdStands(served, environment))
       refuse(
         `${account} already has a World ID verification on record (${served?.credential}): there is nothing to except`,
       );
@@ -268,25 +296,31 @@ export function removeWorldException(
   const repo = new SqliteWorldIdExceptionRepository(db);
   const current = repo.find(account);
   if (current === undefined || current.removed !== null) notListed(account, current?.removed);
+  const environment = legalBodyEnvironment(cfg);
   // The operator revokes these first: once removed, the Guardian can no longer narrow or revoke.
-  const legalBodies = new SqliteLegalBodyRepository(db)
-    .listByTenant(account)
-    .map((b) => ({ legalBodyId: b.legalBodyId, status: b.bindingState }));
+  // Every row is listed, drafts included: an order in flight is still finished after a removal.
+  // `revoked` is found as `legal-body:revoke` finds it (`cli/companyChecks.ts`).
+  const bodies = new SqliteLegalBodyRepository(db);
+  const legalBodies = bodies.listByTenant(account).map((b) => ({
+    legalBodyId: b.legalBodyId,
+    status: b.bindingState,
+    revoked: bodies.listEvents(b.legalBodyId).find((e) => e.kind === "revoked") !== undefined,
+  }));
+  const notRevoked = legalBodies.filter((b) => !b.revoked).length;
 
   if (opts.yes !== true) {
     // With no World ID configured there is no guardian action to read the rows under: the note
-    // is the fixed one, in the dry run as in the removal.
+    // says so, in the dry run as in the removal.
     const after =
       cfg.world === undefined
         ? undefined
-        : (db.prepare(SERVED_AFTER_REMOVAL_SQL).get(account, cfg.world.action) as
-            | { credential: string | null }
-            | undefined);
+        : (db.prepare(SERVED_AFTER_REMOVAL_SQL).get(account, cfg.world.action) as ServedRow);
     return {
       written: false,
       wouldRemove: { address: account, label: current.label, reason },
       legalBodies,
-      note: removalNote(after?.credential),
+      notRevoked,
+      note: cfg.world === undefined ? NO_WORLD_NOTE : removalNote(after, environment, notRevoked),
       next: NOTHING_REMOVED,
     };
   }
@@ -312,7 +346,8 @@ export function removeWorldException(
     removedAt: isoOf(at),
     operator,
     legalBodies,
-    note: removalNote(after?.credential),
+    notRevoked,
+    note: cfg.world === undefined ? NO_WORLD_NOTE : removalNote(after, environment, notRevoked),
   };
 }
 
@@ -404,7 +439,7 @@ export function registerWorldExceptionCommands(program: Command): void {
     .command("world-exception:remove")
     .argument("<address>", "the wallet on the list, as world-exception:list prints it")
     .description(
-      "take a sign-in wallet off the World ID exception list: from its next request the legal body doors refuse the account, its own narrowing and revoking of a grant among them, so run legal-body:revoke first for each legal body its dry run prints. The row is kept with when, who and why. Without --yes, prints what it would write and writes nothing. With it, writes one world_id_exception_changed ops line",
+      "take a sign-in wallet off the World ID exception list: from its next request the legal body doors refuse the account, its own narrowing and revoking of a grant among them, so run legal-body:revoke first for each legal body its dry run prints with revoked false. The row is kept with when, who and why. Without --yes, prints what it would write and writes nothing. With it, writes one world_id_exception_changed ops line",
     )
     .requiredOption("--reason <text>", REASON_HELP)
     .requiredOption("--operator <name>", `who removes: ${OPERATOR_NAME.source}`)

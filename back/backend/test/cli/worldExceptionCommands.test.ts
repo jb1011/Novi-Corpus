@@ -67,7 +67,11 @@ const NO_WORLD: Cfg = { ...TESTNET, world: undefined };
 const VOUCH =
   "Adding this address says: Novi Corpus knows the person behind this wallet, that person is one person, and no other account on this list or with a World ID is theirs.";
 const REMOVED_NOTE =
-  "From this account's next request the legal body doors refuse it: it cannot start, sign, narrow or revoke anything there, and its legal bodies' statements read guardianHumanVerified false. Its grants stay in force until an operator stops them: run legal-body:revoke for each legal body listed here. Sessions, API keys and agent connections of the account are not ended by this command. Nothing on chain changed.";
+  "From this account's next request the legal body doors refuse it: it cannot start, sign, narrow or revoke anything there, and its legal bodies' statements read guardianHumanVerified false. Sessions, API keys and agent connections of the account are not ended by this command. Nothing on chain changed.";
+const REVOKE_ADVICE =
+  "Its grants stay in force until an operator stops them: run legal-body:revoke for each legal body listed here with revoked false.";
+const NO_WORLD_NOTE =
+  "World ID is not configured on this server, so what else is on record for this account was not read.";
 const WAIVER_NOTE =
   "A waiver code is still on record for this account: a door that accepts a waiver still accepts it.";
 const WORLD_ID_STANDS_NOTE =
@@ -186,15 +190,22 @@ function removed(
 const served = (address: string) =>
   new SqliteWorldStore(db).findByTenant(getAddress(address), ACTION);
 
-/** A World row of the account, as the World ID routes or the waiver route record one. */
-function worldRow(address: string, credential: string, nullifier: string, at: number): void {
+/** A World row of the account, as the World ID routes or the waiver route record one, under
+ *  World's production environment unless the case names another. */
+function worldRow(
+  address: string,
+  credential: string,
+  nullifier: string,
+  at: number,
+  environment = "production",
+): void {
   const recorded = new SqliteWorldStore(db).recordVerification({
     nullifier,
     action: ACTION,
     tenantId: getAddress(address),
     issuerSchemaId: 1,
     credential,
-    environment: "production",
+    environment,
     verifiedAt: at,
     expiresAtMin: null,
   });
@@ -230,11 +241,23 @@ function twoLegalBodies(address: string): void {
     });
 }
 
-/** The account's legal bodies as the removal prints them: each row of `listByTenant`. */
-const legalBodiesOf = (address: string) =>
-  new SqliteLegalBodyRepository(db)
-    .listByTenant(getAddress(address))
-    .map((b) => ({ legalBodyId: b.legalBodyId, status: b.bindingState }));
+/** The account's legal bodies as the removal prints them: each row of `listByTenant`, and whether
+ *  it has a revoked event. */
+const legalBodiesOf = (address: string) => {
+  const bodies = new SqliteLegalBodyRepository(db);
+  return bodies.listByTenant(getAddress(address)).map((b) => ({
+    legalBodyId: b.legalBodyId,
+    status: b.bindingState,
+    revoked: bodies.listEvents(b.legalBodyId).some((e) => e.kind === "revoked"),
+  }));
+};
+
+/** Revokes the legal body as `legal-body:revoke` does: one revoked event, through the repository. */
+function revokedBody(legalBodyId: string): void {
+  new SqliteLegalBodyRepository(db).recordEvent(legalBodyId, "revoked", "operator:op-a", null, {
+    reason: "revoked first",
+  });
+}
 
 // ── world-exception:add ───────────────────────────────────────────────────────────────────────
 
@@ -361,7 +384,7 @@ describe("world-exception:add", () => {
   });
 });
 
-// ── D10: the access list first, on mainnet ───────────────────────────────────────────────────
+// ── On mainnet an account is on the access list before it is added ───────────────────────────
 
 describe("the access list, on mainnet and on testnet", () => {
   test("on mainnet a wallet not on the access list is refused, with or without --yes, and nothing is written", () => {
@@ -490,6 +513,38 @@ describe("what an add refuses", () => {
     expect(list.list({ includeRemoved: true })).toEqual([]);
   });
 
+  test("on production, an accepted-grade row recorded under World's test environment does not count: the add is not refused, and the exception record is served after it; on a sandbox the same row refuses the add", () => {
+    worldRow(A, "orb", `0x${"4".repeat(64)}`, T0 - HOUR, "staging");
+    onAccessList(A);
+
+    expect(
+      addWorldException(
+        db,
+        MAINNET,
+        A,
+        { label: "entry-a", reason: REASON, operator: "op-a" },
+        clock(T0),
+      ),
+    ).toMatchObject({ written: false, wouldAdd: { environment: "production" } });
+    expect(
+      refusalOf(() =>
+        addWorldException(
+          db,
+          TESTNET,
+          A,
+          { label: "entry-a", reason: REASON, operator: "op-a", yes: true },
+          clock(T0),
+        ),
+      ),
+    ).toBe(
+      `refusing: ${getAddress(A)} already has a World ID verification on record (orb): there is nothing to except`,
+    );
+    expect(list.find(A)).toBeUndefined();
+
+    expect(added(A, T0, MAINNET)).toMatchObject({ written: true, environment: "production" });
+    expect(served(A)).toMatchObject({ credential: "novi_exception", environment: "production" });
+  });
+
   test("an account with a waiver on record is added, and its exception record is the one served", () => {
     worldRow(A, "waiver", "waiver:0001", T0 - HOUR);
 
@@ -561,7 +616,10 @@ describe("world-exception:remove", () => {
     const changes = totalChanges();
     const bodies = legalBodiesOf(A);
     expect(bodies).toHaveLength(2);
-    expect(bodies.map((b) => b.status)).toEqual(["draft", "draft"]);
+    expect(bodies.map((b) => [b.status, b.revoked])).toEqual([
+      ["draft", false],
+      ["draft", false],
+    ]);
 
     expect(
       removeWorldException(
@@ -575,7 +633,8 @@ describe("world-exception:remove", () => {
       written: false,
       wouldRemove: { address: getAddress(A), label: "entry-a", reason: "entry ended" },
       legalBodies: bodies,
-      note: REMOVED_NOTE,
+      notRevoked: 2,
+      note: `${REMOVED_NOTE} ${REVOKE_ADVICE}`,
       next: NOTHING_REMOVED,
     });
     expect(rowsOf()).toEqual(before);
@@ -595,8 +654,13 @@ describe("world-exception:remove", () => {
         { reason: "entry ended", operator: "op-b" },
         clock(T0 + HOUR),
       ),
-    ).toMatchObject({ written: false, legalBodies: [] });
-    expect(removed(A, T0 + HOUR)).toMatchObject({ written: true, legalBodies: [] });
+    ).toMatchObject({ written: false, legalBodies: [], notRevoked: 0, note: REMOVED_NOTE });
+    expect(removed(A, T0 + HOUR)).toMatchObject({
+      written: true,
+      legalBodies: [],
+      notRevoked: 0,
+      note: REMOVED_NOTE,
+    });
   });
 
   test("with --yes the entry is removed and the fixed note printed; the record is no longer served, and its row is kept", () => {
@@ -610,7 +674,8 @@ describe("world-exception:remove", () => {
       removedAt: iso(T0 + HOUR),
       operator: "op-b",
       legalBodies: legalBodiesOf(A),
-      note: REMOVED_NOTE,
+      notRevoked: 2,
+      note: `${REMOVED_NOTE} ${REVOKE_ADVICE}`,
     });
     expect(list.find(A)?.removed).toEqual({
       at: T0 + HOUR,
@@ -624,6 +689,60 @@ describe("world-exception:remove", () => {
         .prepare("SELECT nullifier, credential FROM guardian_verifications WHERE tenant_id = ?")
         .all(getAddress(A)),
     ).toEqual([{ nullifier: reference, credential: "novi_exception" }]);
+  });
+
+  test("a legal body revoked first reads revoked true; the note tells the operator to revoke only while one listed is not, in the dry run and in the write", () => {
+    added(A, T0);
+    twoLegalBodies(A);
+    const [first, second] = legalBodiesOf(A);
+    revokedBody(first?.legalBodyId as string);
+    const oneLeft = [
+      { legalBodyId: first?.legalBodyId, status: "draft", revoked: true },
+      { legalBodyId: second?.legalBodyId, status: "draft", revoked: false },
+    ];
+    expect(legalBodiesOf(A)).toEqual(oneLeft);
+
+    for (const yes of [false, true])
+      expect(
+        removeWorldException(
+          db,
+          TESTNET,
+          A,
+          { reason: "entry ended", operator: "op-b", yes },
+          clock(T0 + HOUR),
+        ),
+        `yes: ${yes}`,
+      ).toMatchObject({
+        written: yes,
+        legalBodies: oneLeft,
+        notRevoked: 1,
+        note: `${REMOVED_NOTE} ${REVOKE_ADVICE}`,
+      });
+  });
+
+  test("every listed legal body revoked: notRevoked 0, and no advice to revoke, in the dry run and in the write", () => {
+    added(A, T0);
+    twoLegalBodies(A);
+    for (const body of legalBodiesOf(A)) revokedBody(body.legalBodyId);
+    const bodies = legalBodiesOf(A);
+    expect(bodies.map((b) => b.revoked)).toEqual([true, true]);
+
+    for (const yes of [false, true]) {
+      const out = removeWorldException(
+        db,
+        TESTNET,
+        A,
+        { reason: "entry ended", operator: "op-b", yes },
+        clock(T0 + HOUR),
+      );
+      expect(out, `yes: ${yes}`).toMatchObject({
+        written: yes,
+        legalBodies: bodies,
+        notRevoked: 0,
+        note: REMOVED_NOTE,
+      });
+      expect(out.note).not.toContain("legal-body:revoke");
+    }
   });
 
   test("an account that also holds a waiver: the note adds that the waiver is still on record, in the dry run and in the write", () => {
@@ -681,7 +800,7 @@ describe("world-exception:remove", () => {
     expect(opsLines()).toHaveLength(2);
   });
 
-  test("on a server whose World ID is not configured, a removal still writes, with the fixed note", () => {
+  test("on a server whose World ID is not configured, a removal still writes, with the note that says what else is on record was not read", () => {
     added(A, T0);
 
     expect(
@@ -692,13 +811,31 @@ describe("world-exception:remove", () => {
         { reason: "entry ended", operator: "op-b" },
         clock(T0 + HOUR),
       ),
-    ).toMatchObject({ written: false, note: REMOVED_NOTE });
-    expect(removed(A, T0 + HOUR, NO_WORLD)).toMatchObject({ written: true, note: REMOVED_NOTE });
+    ).toMatchObject({ written: false, note: NO_WORLD_NOTE });
+    expect(removed(A, T0 + HOUR, NO_WORLD)).toMatchObject({ written: true, note: NO_WORLD_NOTE });
     expect(list.isActive(A)).toBe(false);
+  });
+
+  test("on production, a removal over an accepted-grade row recorded under World's test environment prints the note of a removal, not the one of a World ID that stands, the same in the dry run and the write", () => {
+    worldRow(A, "orb", `0x${"4".repeat(64)}`, T0 - HOUR, "staging");
+    onAccessList(A);
+    added(A, T0, MAINNET);
+
+    expect(
+      removeWorldException(
+        db,
+        MAINNET,
+        A,
+        { reason: "entry ended", operator: "op-b" },
+        clock(T0 + HOUR),
+      ),
+    ).toMatchObject({ written: false, note: REMOVED_NOTE });
+    expect(removed(A, T0 + HOUR, MAINNET)).toMatchObject({ written: true, note: REMOVED_NOTE });
+    expect(served(A)).toMatchObject({ credential: "orb", environment: "staging" });
   });
 });
 
-// ── Review Focus 2 and 3 ─────────────────────────────────────────────────────────────────────
+// ── Added again after a removal, and a World ID verification recorded after the add ──────────
 
 describe("added again, and a World ID that arrives later", () => {
   test("added again after a removal: previous holds both dates, the same reference is served again, and the history holds the three changes", () => {
@@ -948,8 +1085,8 @@ describe("identity:record for an account on the list", () => {
     provider: "stripe",
     providerRef: "vs_test_0001",
     result: "passed",
-    nameFirst: "Alex",
-    nameLast: "EXAMPLE",
+    nameFirst: "Jean",
+    nameLast: "DUPONT",
     country: "USA",
     documentType: "passport",
     liveness: "passed",
@@ -968,7 +1105,7 @@ describe("identity:record for an account on the list", () => {
 
     for (const yes of [false, true])
       expect(refusalOf(() => recordIdentity(db, cfg, A, recordOpts(yes)))).toBe(
-        "refusing: this account is admitted without World ID: its identity check must be the automatic one, so a pass cannot be recorded by hand",
+        "refusing: this account is admitted without World ID: its identity check must be the automatic one, so no check is recorded by hand for it",
       );
     expect(new SqliteIdentityRepository(db).list(getAddress(A))).toEqual([]);
   });

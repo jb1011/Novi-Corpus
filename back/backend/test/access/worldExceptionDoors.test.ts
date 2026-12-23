@@ -22,7 +22,11 @@ import { addAccess } from "../../src/cli/access";
 import { addWorldException, removeWorldException } from "../../src/cli/worldException";
 import type { Config } from "../../src/config/env";
 import { ApiError } from "../../src/errors";
-import { IDENTITY_NOT_VERIFIED_MESSAGE, type IdentityDeps } from "../../src/identity/state";
+import {
+  IDENTITY_NOT_VERIFIED_MESSAGE,
+  type IdentityDeps,
+  currentRecord,
+} from "../../src/identity/state";
 import type {
   CustomerCompanyDeps,
   CustomerCompanyInput,
@@ -512,7 +516,13 @@ describe.each(ENVIRONMENTS)("after world-exception:remove, on %s", (environment)
     ).toMatchObject({ written: true });
     // On production the account is still on the access list, and its identity record stands: what
     // the doors refuse is the human record.
-    if (environment === "production") expect(accessList().isListed(ADMITTED)).toBe(true);
+    if (environment === "production") {
+      expect(accessList().isListed(ADMITTED)).toBe(true);
+      expect(currentRecord(identityRepo, ADMITTED, clock.now, "production")).toMatchObject({
+        status: "passed",
+        nullifier: reference,
+      });
+    }
     const before = written();
 
     expect(

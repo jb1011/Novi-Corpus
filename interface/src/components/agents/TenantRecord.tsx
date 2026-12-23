@@ -120,7 +120,15 @@ export function TenantRecord({
 
           <Cell
             label="Credential"
-            hint={verified ? (waived ? "access granted, not verified" : "proof of personhood") : "none yet"}
+            hint={
+              verified
+                ? waived
+                  ? "access granted, not verified"
+                  : isNoviException(me?.credential)
+                    ? undefined
+                    : "proof of personhood"
+                : "none yet"
+            }
           >
             <span className="text-[14px] text-ink">
               {verified ? credentialKindLabel(me?.credential, "verified") : "—"}
