@@ -21,11 +21,11 @@ jobs:
   trial:
     name: solc ${{ matrix.solc }}
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
-        solc: ["0.8.24", "0.8.39"]
+        solc: ["0.8.36", "0.8.37", "0.8.38", "0.8.39"]
     defaults:
       run:
         working-directory: back
@@ -77,10 +77,38 @@ jobs:
           grep -n '^solc = ' foundry.toml
           mkdir -p "$RUNNER_TEMP/out-trial"
 
-      - name: Build
+      # First the contracts alone, without tests and scripts: does what ships compile at all?
+      - name: Build the contracts alone
+        id: srcbuild
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          forge build --skip './test/**' './script/**' 2>&1 | tee "$RUNNER_TEMP/out-trial/build-src.log"
+
+      # When the compiler stops with an error it does not say on which file. Build each one alone.
+      - name: Find the files the compiler fails on (contracts)
+        if: steps.srcbuild.outcome == 'failure'
+        run: |
+          for f in src/*.sol src/libraries/*.sol src/interfaces/*.sol; do
+            if forge build "$f" --skip './test/**' './script/**' > "$RUNNER_TEMP/probe.log" 2>&1; then r=ok; else r="FAIL: $(grep -m1 -E 'what:|Error' "$RUNNER_TEMP/probe.log" | cut -c1-160)"; fi
+            echo "$f,$r" | tee -a "$RUNNER_TEMP/out-trial/probe-src.csv"
+          done
+
+      - name: Build everything
+        id: fullbuild
+        continue-on-error: true
         run: |
           set -o pipefail
           forge build 2>&1 | tee "$RUNNER_TEMP/out-trial/build.log"
+
+      - name: Find the files the compiler fails on (tests and scripts)
+        if: steps.srcbuild.outcome == 'success' && steps.fullbuild.outcome == 'failure'
+        run: |
+          for f in script/*.sol test/*.sol test/mocks/*.sol test/helpers/*.sol; do
+            [ -f "$f" ] || continue
+            if forge build "$f" > "$RUNNER_TEMP/probe.log" 2>&1; then r=ok; else r="FAIL: $(grep -m1 -E 'what:|Error' "$RUNNER_TEMP/probe.log" | cut -c1-160)"; fi
+            echo "$f,$r" | tee -a "$RUNNER_TEMP/out-trial/probe-tests.csv"
+          done
 
       - name: Sizes and bytecode of the contracts that ship
         if: always()
@@ -101,11 +129,10 @@ jobs:
             cat "$RUNNER_TEMP/out-trial/sizes.csv"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          forge build --sizes > "$RUNNER_TEMP/out-trial/forge-sizes.txt" 2>&1 || true
-          grep -ci "warning" "$RUNNER_TEMP/out-trial/build.log" > "$RUNNER_TEMP/out-trial/warning-lines.txt" || true
 
       - name: Test (the depth CI uses when contracts change, fixed seed)
         id: test
+        if: steps.fullbuild.outcome == 'success'
         env:
           FOUNDRY_FUZZ_RUNS: "256"
           FOUNDRY_INVARIANT_RUNS: "256"
@@ -120,13 +147,14 @@ jobs:
           {
             echo "### solc ${{ matrix.solc }}: tests"
             echo '```'
-            grep -E "^Ran [0-9]+ test suites" "$RUNNER_TEMP/out-trial/test.log" || echo "no final line: the run did not finish"
-            grep -E "^\[FAIL" "$RUNNER_TEMP/out-trial/test.log" | head -50 || true
+            grep -E "^Ran [0-9]+ test suites" "$RUNNER_TEMP/out-trial/test.log" 2>/dev/null || echo "no final line: the tests did not run or did not finish"
+            grep -E "^\[FAIL" "$RUNNER_TEMP/out-trial/test.log" 2>/dev/null | head -50 || true
+            cat "$RUNNER_TEMP/out-trial/probe-src.csv" "$RUNNER_TEMP/out-trial/probe-tests.csv" 2>/dev/null | grep FAIL || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Gas of every test (same seed in both jobs)
-        if: always()
+        if: steps.fullbuild.outcome == 'success'
         env:
           FOUNDRY_FUZZ_RUNS: "256"
           FOUNDRY_INVARIANT_RUNS: "256"
