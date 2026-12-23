@@ -83,8 +83,9 @@ import { type LegalText, LegalTextNotApprovedError, assertTextsServable } from "
  *    identity returns to its first owner before the deadline. The body is then an orphan: no
  *    intent is served for it and a lapsed row is never revived;
  *  - `checkLink` reads the owner at one block and simulates at the latest: a transfer between the
- *    two stores the previous owner, and the body later reads `foreign`. Rare; the resolver lapses
- *    such a row.
+ *    two stores the previous owner, which may not be the owner the factory records for the body.
+ *    Rare; the resolver adopts the body all the same, since it compares no owner
+ *    (`createdState`).
  */
 
 /** The longest link signature read, in bytes: room for a smart account's own encoding. */

@@ -422,9 +422,7 @@ async function createAccepted(
     linkDigest: check.linkDigest,
     txHash: sent.txHash,
   });
-  await expect(
-    lb.createdState({ bodyAddress: check.bodyAddress, identityOwner: check.identityOwner }),
-  ).resolves.toBe("created");
+  await expect(lb.createdState({ bodyAddress: check.bodyAddress })).resolves.toBe("created");
   return { txHash: sent.txHash, created };
 }
 
@@ -670,9 +668,7 @@ describe("the create, relayed through the real controller to the real factory", 
       signature,
     });
     expect(check.gasLimit).toBeLessThanOrEqual(CREATE_GAS_CEILING);
-    await expect(
-      lb.createdState({ bodyAddress: check.bodyAddress, identityOwner: owner.address }),
-    ).resolves.toBe("absent");
+    await expect(lb.createdState({ bodyAddress: check.bodyAddress })).resolves.toBe("absent");
 
     const before = await executorCounts();
     const order: string[] = [];
@@ -717,9 +713,7 @@ describe("the create, relayed through the real controller to the real factory", 
     const tx = await pub.getTransaction({ hash: sent.txHash });
     expect(tx.gas).toBeLessThanOrEqual(CREATE_GAS_CEILING);
     expect(receipt.gasUsed).toBeLessThan(tx.gas);
-    await expect(
-      lb.createdState({ bodyAddress: check.bodyAddress, identityOwner: owner.address }),
-    ).resolves.toBe("created");
+    await expect(lb.createdState({ bodyAddress: check.bodyAddress })).resolves.toBe("created");
 
     // The body's registrar is the factory, read from the body itself.
     await expect(
@@ -1109,9 +1103,7 @@ describe("faults, races and recovery of the create, on the same chain", () => {
     expect((refusal as ContractRevertError).errorName).toBe("BadSignature");
     expect(recorded).toEqual([]);
     expect(await executorCounts()).toEqual(before);
-    await expect(
-      lb.createdState({ bodyAddress: check.bodyAddress, identityOwner: owner.address }),
-    ).resolves.toBe("absent");
+    await expect(lb.createdState({ bodyAddress: check.bodyAddress })).resolves.toBe("absent");
   });
 
   test("a create that reverts when it is mined costs a bounded amount and leaves no body", async () => {
@@ -1151,9 +1143,7 @@ describe("faults, races and recovery of the create, on the same chain", () => {
     await expect(
       lb.createOutcome(sent.txHash, { bodyAddress: check.bodyAddress }),
     ).resolves.toEqual({ status: "reverted" });
-    await expect(
-      lb.createdState({ bodyAddress: check.bodyAddress, identityOwner: wallet }),
-    ).resolves.toBe("absent");
+    await expect(lb.createdState({ bodyAddress: check.bodyAddress })).resolves.toBe("absent");
 
     // One transaction, bounded by its gas limit and its fee cap.
     const receipt = await pub.getTransactionReceipt({ hash: sent.txHash });
@@ -1185,9 +1175,47 @@ describe("faults, races and recovery of the create, on the same chain", () => {
     expect((second as ContractRevertError).errorName).toBe("LegalBodyExists");
     expect(recorded).toEqual([]);
     expect(await executorCounts()).toEqual(before);
-    await expect(
-      lb.createdState({ bodyAddress: check.bodyAddress, identityOwner: owner.address }),
-    ).resolves.toBe("created");
+    await expect(lb.createdState({ bodyAddress: check.bodyAddress })).resolves.toBe("created");
+  });
+
+  test("a body whose record the factory moved to another owner, by a re-link after a transfer of the identity, still reads created at its address: the factory records the new owner, and no owner is compared", async () => {
+    const { link, check, adoption } = await acceptedKeyLink();
+    const { created } = await createAccepted(link, check, adoption);
+    const body = created.legalBody;
+    const factory = { address: stack.factory, abi: legalBodyFactoryAbi } as const;
+
+    // The identity moves to another wallet, which re-links the body with the guardian's approval.
+    await mined(
+      await walletOf(owner).writeContract({
+        address: stack.registry,
+        abi: iIdentityRegistryAbi,
+        functionName: "transferFrom",
+        args: [owner.address, stranger.address, link.agentId],
+        account: owner,
+        chain: anvilChain,
+      }),
+    );
+    const { timestamp } = await pub.getBlock({ blockTag: "latest" });
+    const deadline = timestamp + 600n;
+    const nonce = await pub.readContract({ ...factory, functionName: "relinkNonce", args: [body] });
+    const digest = await pub.readContract({
+      ...factory,
+      functionName: "relinkDigest",
+      args: [body, link.agentId, stranger.address, nonce, deadline],
+    });
+    await mined(
+      await walletOf(stranger).writeContract({
+        ...factory,
+        functionName: "relink",
+        args: [body, deadline, "0x", await guardianAccount.sign({ hash: digest })],
+        account: stranger,
+        chain: anvilChain,
+      }),
+    );
+
+    await expect(lb.bodyCreator(body)).resolves.toBe(stranger.address);
+    expect(check.identityOwner).toBe(owner.address);
+    await expect(lb.createdState({ bodyAddress: body })).resolves.toBe("created");
   });
 
   test("two creates for one link at the same time: both pass their simulation and are sent with consecutive nonces, and once mined one created the body and the other reverted", async () => {
@@ -1227,9 +1255,7 @@ describe("faults, races and recovery of the create, on the same chain", () => {
     expect(winner).toMatchObject({
       created: { legalBody: check.bodyAddress, agentId: link.agentId },
     });
-    await expect(
-      lb.createdState({ bodyAddress: check.bodyAddress, identityOwner: owner.address }),
-    ).resolves.toBe("created");
+    await expect(lb.createdState({ bodyAddress: check.bodyAddress })).resolves.toBe("created");
     expect(await lb.executorNonce()).toBe(before.mined + 2);
   });
 
@@ -1277,9 +1303,7 @@ describe("faults, races and recovery of the create, on the same chain", () => {
     expect(handed).toHaveLength(1);
     expect(handed[0]?.nonce).toBe(before.pending);
     expect(await executorCounts()).toEqual(before);
-    await expect(
-      lb.createdState({ bodyAddress: check.bodyAddress, identityOwner: owner.address }),
-    ).resolves.toBe("absent");
+    await expect(lb.createdState({ bodyAddress: check.bodyAddress })).resolves.toBe("absent");
 
     // The nonce was not skipped: the next create from the executor takes it.
     const next = sentOf(

@@ -739,21 +739,21 @@ export class LegalBodyChain {
   }
 
   /**
-   * What the chain says about a body meant to be created at `bodyAddress` for `identityOwner`,
-   * whatever became of the transaction: `absent` when the factory recorded no creator, `created`
-   * when the creator is `identityOwner`, `foreign` when it is someone else.
+   * What the chain says about a body meant to be created at `bodyAddress`, whatever became of the
+   * transaction: `absent` when the factory records no owner for it, `created` when it records
+   * one, whoever it is. No owner is compared: the one recorded is the owner whose signature
+   * created the body until a re-link moves the record to the identity's new owner.
    *
    * One read is the whole fact. Only the factory can put code at a predicted address, and it
-   * records the creator in the same transaction.
+   * records the owner in the same transaction, so a body it records there is the one the order's
+   * link predicted.
    */
   async createdState(p: {
     bodyAddress: Address;
-    identityOwner: Address;
     blockNumber?: bigint;
-  }): Promise<"created" | "absent" | "foreign"> {
+  }): Promise<"created" | "absent"> {
     const creator = await this.bodyCreator(p.bodyAddress, p.blockNumber);
-    if (creator === undefined) return "absent";
-    return isAddressEqual(creator, p.identityOwner) ? "created" : "foreign";
+    return creator === undefined ? "absent" : "created";
   }
 
   /** The body this agent is linked to, by the factory's own predicate, or `undefined`. */
