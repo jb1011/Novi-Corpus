@@ -1,3 +1,4 @@
+import { getAddress, isAddress } from "viem";
 import type { WorldIdDeps } from "../api/routes/worldId";
 import { ApiError } from "../errors";
 import { type EncryptedText, type PiiKeyring, decryptText } from "../formation/pii";
@@ -213,6 +214,27 @@ export function currentRecord(
   environment?: "sandbox" | "production",
 ): GuardianIdentityCheck | undefined {
   return standing(repo, tenantId, nowMs, environment).record;
+}
+
+/**
+ * Whether the guardian's automatic identity check stands at `nowMs`: the record its `verified`
+ * rests on, read as production (`currentRecord`), is the person of the account's current World row
+ * (`agreesWithWorld`) and was written by a provider's adapter (`operator` null), not recorded by an
+ * operator by hand. False without the record wired, and for a tenant id that is not an address
+ * (the record is keyed by the checksummed one). On production, the record of an account Novi
+ * Corpus admits without World ID is called a verified human in public only while this holds
+ * (`exceptionCountsInPublic`).
+ */
+export function automaticIdentityStands(
+  identity: IdentityDeps | undefined,
+  world: WorldIdDeps | undefined,
+  tenantId: string,
+  nowMs: number,
+): boolean {
+  if (identity === undefined || !isAddress(tenantId, { strict: false })) return false;
+  const tenant = getAddress(tenantId);
+  const record = currentRecord(identity.repo, tenant, nowMs, "production");
+  return record !== undefined && record.operator === null && agreesWithWorld(record, world, tenant);
 }
 
 /**

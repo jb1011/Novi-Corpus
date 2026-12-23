@@ -50,12 +50,18 @@ export interface StatementEvidence {
    *  written holds it; rows logged before it was added do not, so a read may lack it
    *  (`LoggedStatementEvidence`). */
   identityVerified: boolean;
+  /** What `humanVerified` rested on: `world_id` for a World ID verification, `exception` for the
+   *  record of an account Novi Corpus admits without World ID, `none` when it is false. Every row
+   *  written holds it; rows logged before it was added do not, so a read may lack it
+   *  (`LoggedStatementEvidence`). */
+  humanBasis: "world_id" | "exception" | "none";
 }
 
-/** The evidence as a logged row holds it: `identityVerified` is absent from the rows logged before
- *  it was added, and is read as it is, absent, never filled in. */
-export type LoggedStatementEvidence = Omit<StatementEvidence, "identityVerified"> & {
+/** The evidence as a logged row holds it: `identityVerified` and `humanBasis` are absent from the
+ *  rows logged before each was added, and are read as they are, absent, never filled in. */
+export type LoggedStatementEvidence = Omit<StatementEvidence, "identityVerified" | "humanBasis"> & {
   identityVerified?: boolean;
+  humanBasis?: StatementEvidence["humanBasis"];
 };
 
 export interface NewStatementRecord {
@@ -91,7 +97,7 @@ export interface LegalBodyStatementRepository {
   /**
    * One immediate transaction: insert only when the body's latest row differs in claims hash or
    * attestor. Answers whether a row was inserted. Addresses are stored checksummed and the hash
-   * lower-case, so both compare in any letter case; the evidence is stored as exactly its five
+   * lower-case, so both compare in any letter case; the evidence is stored as exactly its six
    * fields. A statement no row may hold throws a `LegalBodyInputError` before anything is written;
    * a body that does not exist is refused by the database's foreign key.
    */
@@ -150,6 +156,8 @@ const COMPANY_STATUSES: readonly StatementEvidence["companyStatus"][] = [
   "abandoned",
 ];
 
+const HUMAN_BASES: readonly StatementEvidence["humanBasis"][] = ["world_id", "exception", "none"];
+
 /**
  * The agent id in the one spelling `legal_bodies` stores it (`canonicalAgentId`), so the agents a
  * wallet lookup returns are found there. A string only: a JavaScript number cannot hold every
@@ -171,7 +179,7 @@ function requireIdOrNull(field: string, value: unknown): number | null {
 }
 
 /**
- * The evidence exactly as it is stored: its five fields, in one order, and nothing a caller's
+ * The evidence exactly as it is stored: its six fields, in one order, and nothing a caller's
  * object carried besides them.
  */
 function requireEvidence(value: unknown): StatementEvidence {
@@ -187,12 +195,16 @@ function requireEvidence(value: unknown): StatementEvidence {
     throw new LegalBodyInputError("evidence.humanVerified must be a boolean");
   if (typeof e.identityVerified !== "boolean")
     throw new LegalBodyInputError("evidence.identityVerified must be a boolean");
+  const humanBasis = e.humanBasis as StatementEvidence["humanBasis"];
+  if (!HUMAN_BASES.includes(humanBasis))
+    throw new LegalBodyInputError(`evidence.humanBasis must be one of ${HUMAN_BASES.join(", ")}`);
   return {
     checkId,
     revocationEventId,
     companyStatus,
     humanVerified: e.humanVerified,
     identityVerified: e.identityVerified,
+    humanBasis,
   };
 }
 

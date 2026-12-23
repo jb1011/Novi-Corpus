@@ -342,7 +342,7 @@ test("the composition root builds the wiring once and hands it to the app, the s
   );
   // After the World deps and the access list it hands on, before the first door that reads the
   // record.
-  expect(main.indexOf("const worldId = ")).toBeLessThan(builtAt);
+  expect(main.indexOf("const worldId: WorldIdDeps | undefined = ")).toBeLessThan(builtAt);
   expect(main.indexOf("const access = accessDepsOf(")).toBeGreaterThan(0);
   expect(main.indexOf("const access = accessDepsOf(")).toBeLessThan(builtAt);
   expect(builtAt).toBeLessThan(main.indexOf("const legalBodyOrders ="));

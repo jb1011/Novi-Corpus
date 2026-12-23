@@ -3,6 +3,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import type { ApiDeps } from "../api/app";
 import { type FormationFacts, formationOf } from "../api/routes/legalBodies";
 import type { LegalBodyLookupDeps } from "../api/routes/legalBodies";
+import { publicHumanVerified } from "../api/routes/worldId";
 import { readStanding } from "../payments/legalBody";
 import type { Address, EntityRecord, Hex } from "../types";
 
@@ -101,8 +102,8 @@ export async function buildAttestation(
     : "unknown";
 
   // The guardian's proof-of-personhood, read exactly as the metadata route reads it — the same
-  // store, the same action, the same waiver rule. NOT here, and never: the nullifier (disclosed
-  // to us alone), its hash, and the tenant the verification is keyed on.
+  // store, the same action, the same rule (`publicHumanVerified`). NOT here, and never: the
+  // nullifier (disclosed to us alone), its hash, and the tenant the verification is keyed on.
   const gv =
     deps.worldId && entity.ownerTenantId
       ? deps.worldId.store.findByTenant(entity.ownerTenantId, deps.worldId.cfg.action)
@@ -123,7 +124,12 @@ export async function buildAttestation(
     standing,
     formation: formationOf(deps.lookup, entity),
     controller: {
-      humanVerified: gv ? gv.credential !== "waiver" : false,
+      humanVerified: publicHumanVerified(
+        gv,
+        () =>
+          entity.ownerTenantId !== undefined &&
+          deps.worldId?.exceptionBacked?.(entity.ownerTenantId) === true,
+      ),
       credential: gv?.credential ?? null,
     },
     legalBody: {

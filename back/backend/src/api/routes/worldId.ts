@@ -39,6 +39,13 @@ export interface WorldIdDeps {
    */
   maxCompaniesPerHuman?: number;
   requireGuardian: boolean;
+  /**
+   * Whether the human record of an account Novi Corpus admits without World ID may be called a
+   * verified human on the public surfaces that read these deps (`publicHumanVerified`): the
+   * metadata, the transparency list and the paid attestation. Absent reads false: such a record is
+   * then never called verified there.
+   */
+  exceptionBacked?: (tenantId: string) => boolean;
 }
 
 /**
@@ -51,7 +58,7 @@ export interface WorldIdDeps {
  * verified human could buy unlimited Wyoming LLCs on a box that believed it was bounded.
  *
  * A hand-written literal is exactly how that happens. This is the only builder, and it is
- * testable without booting a server.
+ * testable without booting a server. `exceptionBacked` is carried as given (see `WorldIdDeps`).
  */
 export function buildWorldIdDeps(
   world: {
@@ -67,6 +74,7 @@ export function buildWorldIdDeps(
     requireGuardian: boolean;
   },
   store: WorldStore,
+  exceptionBacked?: (tenantId: string) => boolean,
 ): WorldIdDeps {
   return {
     cfg: {
@@ -83,6 +91,7 @@ export function buildWorldIdDeps(
     maxCompaniesPerHuman: world.maxCompaniesPerHuman,
     attestMinAge: world.attestMinAge,
     requireGuardian: world.requireGuardian,
+    exceptionBacked,
   };
 }
 
@@ -683,4 +692,42 @@ export function realHumanState(
   if (environment !== "sandbox" && v.environment !== "production")
     return { ok: false, reason: "row_not_production" };
   return { ok: true, verification: v };
+}
+
+/**
+ * Whether the record of an account Novi Corpus admits without World ID counts as a verified human
+ * on a public surface of a deployment of `environment`: always on a sandbox, and on any other only
+ * while the account's automatic identity check stands (`automaticIdentityStands`).
+ */
+export function exceptionCountsInPublic(
+  environment: "sandbox" | "production",
+  automaticIdentityStands: boolean,
+): boolean {
+  return environment === "sandbox" ? true : automaticIdentityStands;
+}
+
+/**
+ * Whether a public surface may say "verified human" of this record: the one rule they all read. No
+ * record and a waiver: never. The record of an account Novi Corpus admits without World ID
+ * (`EXCEPTION_CREDENTIAL`): what `backed` answers, and `backed` is called for no other record. Any
+ * other credential: yes.
+ */
+export function publicHumanVerified(
+  v: GuardianVerification | undefined,
+  backed: () => boolean,
+): boolean {
+  if (v === undefined || v.credential === "waiver") return false;
+  if (v.credential === EXCEPTION_CREDENTIAL) return backed();
+  return true;
+}
+
+/** What a "verified" rested on, for the statement log's evidence: `none` when it is false, else
+ *  `exception` for the record of an account Novi Corpus admits without World ID, `world_id` for
+ *  any other. */
+export function humanBasisOf(
+  v: GuardianVerification | undefined,
+  verified: boolean,
+): "world_id" | "exception" | "none" {
+  if (!verified) return "none";
+  return v?.credential === EXCEPTION_CREDENTIAL ? "exception" : "world_id";
 }

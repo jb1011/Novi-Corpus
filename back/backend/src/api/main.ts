@@ -68,6 +68,7 @@ import { foundingFromEnv, foundingLimiter } from "../founding/config";
 import { HederaMirror } from "../hedera/mirror";
 import type { GuardianResidenceDoorDeps } from "../identity/residenceDoors";
 import type { IdentityGuardianScopeDeps } from "../identity/sessions";
+import { automaticIdentityStands } from "../identity/state";
 import { identityCheckBootLine, identityWiringOf } from "../identity/wiring";
 import { buildJobDeps } from "../jobs/composition";
 import type { CharterRecordDeps } from "../legalBody/charterRecord";
@@ -174,7 +175,7 @@ import type { GrantNoticeDoorDeps } from "./routes/legalBodyNotices";
 import { bucketsByKey } from "./routes/legalBodyOrders";
 import { StatementReadLines } from "./routes/legalBodyStatements";
 import type { PilotCaseDeps } from "./routes/pilotCases";
-import { buildWorldIdDeps } from "./routes/worldId";
+import { type WorldIdDeps, buildWorldIdDeps, exceptionCountsInPublic } from "./routes/worldId";
 import { buildX402DemoDeps } from "./routes/x402Demo";
 import { installShutdownHandlers, shouldInstallSignalHandlers } from "./shutdown";
 
@@ -562,7 +563,18 @@ async function main() {
   // ONE builder (§6.7). Spelled out inline here, this object silently dropped
   // `maxCompaniesPerHuman` — so the company ceiling the boot invariant demands for production
   // formation had no production caller at all.
-  const worldId = cfg.world ? buildWorldIdDeps(cfg.world, worldStore) : undefined;
+  // The public surfaces that read these deps (the metadata, the transparency list, the paid
+  // attestation) call an account Novi Corpus admits without World ID a verified human only where
+  // `exceptionBacked` says so: on production, while its automatic identity check stands. It runs
+  // at request time, so it may name the identity record built below.
+  const worldId: WorldIdDeps | undefined = cfg.world
+    ? buildWorldIdDeps(cfg.world, worldStore, (tenantId) =>
+        exceptionCountsInPublic(
+          legalBodyEnvironment(cfg),
+          automaticIdentityStands(identity, worldId, tenantId, Date.now()),
+        ),
+      )
+    : undefined;
   if (worldId)
     console.warn(
       `⚠ World ID guardian gate ENABLED (action ${worldId.cfg.action}, env ${worldId.cfg.environment}, enforce=${worldId.requireGuardian})`,
