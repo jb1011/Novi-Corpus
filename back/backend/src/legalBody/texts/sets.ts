@@ -9,9 +9,14 @@ import { SCHEDULE_A_WORDING } from "../grant";
 import {
   CHARTER_ADOPTION_RULE_2026_11_DRAFT_1,
   CHARTER_ADOPTION_STATEMENT_2026_11_DRAFT_1,
+  CHARTER_ADOPTION_STATEMENT_2026_12_DRAFT_2,
 } from "./adoptionStatement";
 import type { LegalText } from "./index";
-import { type CharterFields, LEGAL_BODY_CHARTER_2026_11_DRAFT_6 } from "./legalBodyCharter";
+import {
+  type CharterFields,
+  LEGAL_BODY_CHARTER_2026_11_DRAFT_6,
+  LEGAL_BODY_CHARTER_2026_12_DRAFT_8,
+} from "./legalBodyCharter";
 import {
   type AgreementFields,
   LEGAL_BODY_OPERATING_AGREEMENT,
@@ -19,6 +24,7 @@ import {
 } from "./operatingAgreement";
 import {
   DECLARATION_OF_AUTHORITY_2026_11_DRAFT_3,
+  DECLARATION_OF_AUTHORITY_2026_12_DRAFT_4,
   STATEMENT_OF_AUTHORITY,
   type StatementFields,
 } from "./statementOfAuthority";
@@ -82,6 +88,14 @@ const TAG_OF_VERSION: ReadonlyMap<string, Tag> = new Map<string, Tag>([
       adoptionStatement: CHARTER_ADOPTION_STATEMENT_2026_11_DRAFT_1,
     },
   ],
+  [
+    "2026-12-draft-8",
+    {
+      kind: "charter",
+      scheduleAWording: SCHEDULE_A_WORDING,
+      adoptionStatement: CHARTER_ADOPTION_STATEMENT_2026_12_DRAFT_2,
+    },
+  ],
 ]);
 
 /** A version whose template has no `{scheduleA}` renders from the agreement's fields alone. The
@@ -132,11 +146,19 @@ export function adoptionStatementOfVersion(version: string): string | null {
   return entry?.kind === "charter" ? entry.adoptionStatement : null;
 }
 
+/** The words of adoption that ask what CHARTER_ADOPTION_RULE_2026_11_DRAFT_1 says: both sentences
+ *  ask the same of the company. */
+const WORDS_OF_THE_ADOPTION_RULE: ReadonlySet<string> = new Set([
+  CHARTER_ADOPTION_STATEMENT_2026_11_DRAFT_1,
+  CHARTER_ADOPTION_STATEMENT_2026_12_DRAFT_2,
+]);
+
 /** What the adoption of a text of this version asks of the company, or null: its adoption asks
  *  nothing in words, or this build does not know the version. */
 export function adoptionRuleOfVersion(version: string): string | null {
   // The rule belongs to the words of adoption: other words bring their own rule, or none.
-  return adoptionStatementOfVersion(version) === CHARTER_ADOPTION_STATEMENT_2026_11_DRAFT_1
+  const words = adoptionStatementOfVersion(version);
+  return words !== null && WORDS_OF_THE_ADOPTION_RULE.has(words)
     ? CHARTER_ADOPTION_RULE_2026_11_DRAFT_1
     : null;
 }
@@ -150,15 +172,15 @@ export function adoptionRuleOfVersion(version: string): string | null {
  *   contract, before the change of guardian wallet, the recovery wallet and the adoption on
  *   chain: each legal body keeps one address, is created on the first version of a list its
  *   factory keeps, and moves to a later one only with its Guardian Wallet's signature. Charter
- *   draft 6 says so. This build serves the factory of the later contract and refuses this name at
- *   start, whatever the factory answers.
+ *   draft 6, the Charter of that earlier contract, says so. This build serves the factory of the
+ *   later contract and refuses this name at start, whatever the factory answers.
  * - `guardian_signed_changes_adoption_on_chain`: the facts of the later contract. Each legal body
  *   keeps one address, is created from the code of the first version of its factory's list and
  *   starts on the version its Guardian Wallet adopted, and moves to a later one only with that
  *   wallet's signature. The factory creates it only from that adoption, with its words, and
  *   checks it. The Guardian Wallet can be changed after a wait it can cancel, and a recovery
  *   wallet it names can take its place after thirty days, which it can cancel too. The factory's
- *   owner can take a legal body back only in its first fourteen days. No pair names it yet.
+ *   owner can take a legal body back only in its first fourteen days. Charter draft 8 says so.
  *
  * Each says the amendment delay's bounds, and that the wallet that started a dissolution can
  * cancel it. An agreement states one of them: a factory satisfies at most one.
@@ -248,13 +270,28 @@ export function octoberLegalTexts(): LegalTextSet {
  * Wallet can move to a later version, and the declaration that authorises that wallet to do so.
  * Selected only by its agreement's version, at start.
  *
- * It is the only Charter a deployment can name. Draft 5, written for legal bodies that are fixed
- * copies, stays in the list of versions and is paired with nothing.
+ * It is the Charter of the earlier contract: a deployment can name it, and with a legal-body
+ * factory this build refuses it at start, as it serves the factory of the later contract. Draft 5,
+ * written for legal bodies that are fixed copies, stays in the list of versions and is paired with
+ * nothing.
  */
 export const CHARTER_LEGAL_TEXTS: LegalTextSet = Object.freeze({
   agreement: tagged(LEGAL_BODY_CHARTER_2026_11_DRAFT_6),
   declaration: DECLARATION_OF_AUTHORITY_2026_11_DRAFT_3,
   contractFacts: "guardian_signed_upgrades_cancellable_dissolution",
+  productionNeeds: Object.freeze([...PRODUCTION_NEEDS]),
+});
+
+/**
+ * Charter draft 8 with declaration draft 4: the Charter of the later contract, a legal body whose
+ * Guardian Wallet can be changed and whose adoption is written on chain, and the declaration that
+ * authorises that wallet for it. Selected only by its agreement's version, at start. It is the
+ * Charter this build serves.
+ */
+export const CHARTER_LEGAL_TEXTS_2026_12: LegalTextSet = Object.freeze({
+  agreement: tagged(LEGAL_BODY_CHARTER_2026_12_DRAFT_8),
+  declaration: DECLARATION_OF_AUTHORITY_2026_12_DRAFT_4,
+  contractFacts: "guardian_signed_changes_adoption_on_chain",
   productionNeeds: Object.freeze([...PRODUCTION_NEEDS]),
 });
 
@@ -268,6 +305,7 @@ const PAIR_OF_VERSION: ReadonlyMap<string, () => LegalTextSet> = new Map<
 >([
   ["2026-10-draft-1", octoberLegalTexts],
   ["2026-11-draft-6", () => CHARTER_LEGAL_TEXTS],
+  ["2026-12-draft-8", () => CHARTER_LEGAL_TEXTS_2026_12],
 ]);
 
 /** The agreement versions a deployment can name, in the list's order. */

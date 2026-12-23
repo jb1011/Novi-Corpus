@@ -96,6 +96,7 @@ import {
   linkTypedDataWire,
   offChainLinkDigest,
 } from "../../../src/legalBody/link";
+import { legalTextsOf } from "../../../src/legalBody/texts/sets";
 import { publicBodyCodeReader } from "../../../src/monitor/bodyCode";
 import { type AnvilHandle, startAnvil } from "../../helpers/anvil";
 import {
@@ -493,14 +494,20 @@ describe("the create, relayed through the real controller to the real factory", 
   });
 
   test("an agreement written for legal bodies with a changeable guardian and an adoption on chain is proved at start against the real factory: its versions and code, every wait and limit, the adoption's form and the form of every other signature it takes, each type hash equal to the hash of the type string this build states", async () => {
-    await expect(
-      assertLegalBodyContractFacts(pub, {
-        factory: stack.factory,
-        facts: "guardian_signed_changes_adoption_on_chain",
-        agreementVersion: "an-agreement-for-the-later-contract",
-        start: { version: 1n, implementation: stack.implementation },
-      }),
-    ).resolves.toBeUndefined();
+    // The Charter served with this factory states these facts.
+    expect(legalTextsOf("2026-12-draft-8").contractFacts).toBe(
+      "guardian_signed_changes_adoption_on_chain",
+    );
+    for (const agreementVersion of ["an-agreement-for-the-later-contract", "2026-12-draft-8"])
+      await expect(
+        assertLegalBodyContractFacts(pub, {
+          factory: stack.factory,
+          facts: "guardian_signed_changes_adoption_on_chain",
+          agreementVersion,
+          start: { version: 1n, implementation: stack.implementation },
+        }),
+        agreementVersion,
+      ).resolves.toBeUndefined();
   });
 
   test("the off-chain digest, the digest a wallet signs from the wire form, and the digest of the link parsed back from the wire all equal the factory's linkDigest", async () => {

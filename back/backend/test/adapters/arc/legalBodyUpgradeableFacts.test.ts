@@ -92,7 +92,7 @@ type VersionInfo = {
 };
 type Answer = Address | Hex | bigint | VersionInfo | typeof REVERTS | Error;
 
-/** What the twenty-nine reads answer, twenty-five at the factory and four at the code, and the four
+/** What the thirty reads answer, twenty-six at the factory and four at the code, and the four
  *  reads at the start version's code, made when the start version is not the first. */
 interface Answers {
   implementation: Answer;
@@ -124,6 +124,7 @@ interface Answers {
   recoveryWalletTypehash: Answer;
   relinkTypehash: Answer;
   disavowalWindow: Answer;
+  signatureWindow: Answer;
   startProxiableUUID: Answer;
   startInitializedVersion: Answer;
   startRegistrar: Answer;
@@ -239,6 +240,7 @@ const STATED: Answers = {
   recoveryWalletTypehash: hashOf(RECOVERY_WALLET_TYPE),
   relinkTypehash: hashOf(RELINK_TYPE),
   disavowalWindow: 1_209_600n,
+  signatureWindow: 86_400n,
   startProxiableUUID: SLOT,
   startInitializedVersion: LOCKED,
   startRegistrar: zeroAddress,
@@ -283,6 +285,7 @@ function chain(over: Partial<Answers> = {}, calls?: string[]): PublicClient {
     [at(FACTORY, "ADOPTION_TYPEHASH"), a.adoptionTypehash],
     ...SIGNATURES.map((s) => [at(FACTORY, s.getter), a[s.key]] as const),
     [at(FACTORY, "DISAVOWAL_WINDOW"), a.disavowalWindow],
+    [at(FACTORY, "MAX_SIGNATURE_WINDOW"), a.signatureWindow],
     [at(CODE, "proxiableUUID"), a.proxiableUUID],
     [at(CODE, "initializedVersion"), a.initializedVersion],
     [at(CODE, "registrar"), a.registrar],
@@ -359,6 +362,7 @@ const GUARDIAN_WAITS = (change: bigint, recovery: bigint) =>
 const NO_ADOPTION_RULES = `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} does not answer the rules by which it takes the Guardian Wallet's adoption, and this version says a legal body is created only from that adoption, checked by the factory`;
 const OTHER_FORMS = `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} does not answer the form of the signatures it takes for an amendment and its cancel, a change of guardian and its cancel, a recovery, a recovery wallet and a re-link, and this version says what each names`;
 const NO_TAKE_BACK_WINDOW = `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} does not answer how long after its creation a legal body can be taken back, and this version states 1209600 seconds`;
+const NO_SIGNATURE_WINDOW = `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} does not answer how long before its time limit it accepts a signed approval other than the adoption, and this version states 86400 seconds`;
 
 test("the facts hold on a factory that lists versions, creates each legal body as a proxy from the first, and answers every wait, limit and form as stated", async () => {
   await expect(assertLegalBodyContractFacts(chain(), facts)).resolves.toBeUndefined();
@@ -571,6 +575,12 @@ test.each<[string, Partial<Answers>, string]>([
     { disavowalWindow: 2_592_000n },
     `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} lets a legal body be taken back up to 2592000 seconds after its creation, and this version states 1209600`,
   ],
+  ["16a, MAX_SIGNATURE_WINDOW() reverts", { signatureWindow: REVERTS }, NO_SIGNATURE_WINDOW],
+  [
+    "16b, MAX_SIGNATURE_WINDOW() answers 7 days",
+    { signatureWindow: 604_800n },
+    `${REFUSED}LEGAL_BODY_FACTORY_ADDRESS ${FACTORY} accepts a signed approval other than the adoption up to 604800 seconds before its time limit, and this version states 86400`,
+  ],
 ])(
   "a fact that does not hold refuses the start, read %s; a refusal of reads 6, 7 and 11 names the first version's code",
   async (_, over, message) => {
@@ -630,6 +640,7 @@ test.each<[string, Partial<Answers>]>([
   ["13", { adoptionTypehash: transportFault("ADOPTION_TYPEHASH", FACTORY) }],
   ["14", { relinkTypehash: transportFault("RELINK_TYPEHASH", FACTORY) }],
   ["15", { disavowalWindow: transportFault("DISAVOWAL_WINDOW", FACTORY) }],
+  ["16", { signatureWindow: transportFault("MAX_SIGNATURE_WINDOW", FACTORY) }],
   ["2, a bare error", { versionCount: new Error("socket hang up") }],
 ])("a node that cannot answer read %s is a fault, not a refusal", async (_, over) => {
   const down = Object.values(over)[0];
@@ -640,7 +651,7 @@ test.each<[string, Partial<Answers>]>([
   expect(failed.cause).toBe(down);
 });
 
-/** The twenty-nine reads, step by step: how many reads each step makes, and which. Reads made
+/** The thirty reads, step by step: how many reads each step makes, and which. Reads made
  *  together have no fixed order between them: each step is compared as a set. */
 const STEPS: [number, string[]][] = [
   [1, [at(FACTORY, "implementation")]],
@@ -666,6 +677,7 @@ const STEPS: [number, string[]][] = [
   ],
   [7, SIGNATURES.map((s) => at(FACTORY, s.getter))],
   [1, [at(FACTORY, "DISAVOWAL_WINDOW")]],
+  [1, [at(FACTORY, "MAX_SIGNATURE_WINDOW")]],
 ];
 
 /** The calls made, compared step by step with `steps`. */
@@ -680,7 +692,7 @@ function expectSteps(calls: readonly string[], steps: readonly [number, string[]
 test("the reads are made in order, and a refusal stops them", async () => {
   const calls: string[] = [];
   await assertLegalBodyContractFacts(chain({}, calls), facts);
-  expect(calls).toHaveLength(29);
+  expect(calls).toHaveLength(30);
   expectSteps(calls, STEPS);
 
   const stopped: string[] = [];
@@ -691,19 +703,19 @@ test("the reads are made in order, and a refusal stops them", async () => {
 });
 
 describe("a start version other than the first: reads 6, 7 and 11 are made on its code too", () => {
-  /** The four reads at the start version's code, after read 15. */
+  /** The four reads at the start version's code, after read 16. */
   const START_STEPS: [number, string[]][] = [
     [1, [at(START_CODE, "proxiableUUID")]],
     [2, [at(START_CODE, "initializedVersion"), at(START_CODE, "registrar")]],
     [1, [at(START_CODE, "MAX_AMENDMENT_DELAY")]],
   ];
 
-  test("the facts hold when both codes answer as stated, in thirty-three reads: the twenty-nine, then the four at the start version's code", async () => {
+  test("the facts hold when both codes answer as stated, in thirty-four reads: the thirty, then the four at the start version's code", async () => {
     const calls: string[] = [];
     await expect(
       assertLegalBodyContractFacts(chain({ versionCount: 2n }, calls), onStartVersion2),
     ).resolves.toBeUndefined();
-    expect(calls).toHaveLength(33);
+    expect(calls).toHaveLength(34);
     expectSteps(calls, [...STEPS, ...START_STEPS]);
   });
 
@@ -723,7 +735,7 @@ describe("a start version other than the first: reads 6, 7 and 11 are made on it
         facts,
       ),
     ).resolves.toBeUndefined();
-    expect(calls).toHaveLength(29);
+    expect(calls).toHaveLength(30);
     expect(calls.filter((call) => call.startsWith(START_CODE.toLowerCase()))).toEqual([]);
   });
 

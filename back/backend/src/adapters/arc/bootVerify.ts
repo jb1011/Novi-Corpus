@@ -765,6 +765,11 @@ const STATED_GUARDIAN_RECOVERY_DELAY = 2_592_000n;
  *  the version states the factory's `DISAVOWAL_WINDOW()`: fourteen days. */
 const STATED_DISAVOWAL_WINDOW = 1_209_600n;
 
+/** How long, in seconds, before its time limit the factory accepts a signed approval other than
+ *  the adoption, as the version states the factory's `MAX_SIGNATURE_WINDOW()`: twenty-four
+ *  hours. */
+const STATED_SIGNATURE_WINDOW = 86_400n;
+
 /** What a factory's `UPGRADE_TYPEHASH()` and `UPGRADE_CANCEL_TYPEHASH()` are the hashes of: what
  *  the Guardian Wallet signs for an upgrade, and for its cancel, as the version states them. */
 const STATED_UPGRADE_TYPE =
@@ -1027,7 +1032,7 @@ async function factRead<T>(
 }
 
 /**
- * `guardian_signed_changes_adoption_on_chain`, in twenty-nine reads and one local computation, and
+ * `guardian_signed_changes_adoption_on_chain`, in thirty reads and one local computation, and
  * four reads more when the start version is not the first, in this order:
  * 1. `implementation()` on the factory: the address of the code every legal body is created from.
  * 2. `versionCount()` on the factory: it keeps a list of versions of that code. A factory that
@@ -1037,7 +1042,7 @@ async function factRead<T>(
  *    moved to the version its Guardian Wallet adopted when that is a later one. The version this
  *    deployment offers new legal bodies is the configured start version
  *    (LEGAL_BODY_START_VERSION), which {assertStartVersionOffered} checks; this proof reads its
- *    code at step 16.
+ *    code at step 17.
  * 4. `versionOfImplementation` on the factory, for that code: the list files it under version 1
  *    and under no other number.
  * 5. `proxyInitCodeHash()` and `predictLegalBody` on the factory, with a salt of 32 zero bytes,
@@ -1066,7 +1071,9 @@ async function factRead<T>(
  *    it takes names.
  * 15. `DISAVOWAL_WINDOW()` on the factory: its owner can take a legal body back only in the
  *    body's first fourteen days.
- * 16. When the start version is not the first: reads 6, 7 and 11 again, on the start version's
+ * 16. `MAX_SIGNATURE_WINDOW()` on the factory: it accepts a signed approval other than the
+ *    adoption only in the twenty-four hours before its time limit.
+ * 17. When the start version is not the first: reads 6, 7 and 11 again, on the start version's
  *    code ({assertStartVersionOffered}'s answer), which a legal body created now runs from its
  *    creation, with the same rules. Each refusal of reads 6, 7 and 11 names the code it read: the
  *    first version's, or the start version's.
@@ -1287,7 +1294,18 @@ async function proveGuardianSignedChanges(publicClient: PublicClient, s: Contrac
       `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} lets a legal body be taken back up to ${takeBackWindow} seconds after its creation, and this version states ${STATED_DISAVOWAL_WINDOW}`,
     );
 
-  // 16. A start version other than the first: reads 6, 7 and 11 on its code, which a legal body
+  // 16. How long before its time limit a signed approval other than the adoption is accepted.
+  const signatureWindow = await factRead(
+    s,
+    `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} does not answer how long before its time limit it accepts a signed approval other than the adoption, and this version states ${STATED_SIGNATURE_WINDOW} seconds`,
+    () => publicClient.readContract({ ...factory, functionName: "MAX_SIGNATURE_WINDOW" }),
+  );
+  if (signatureWindow !== STATED_SIGNATURE_WINDOW)
+    throw s.notServable(
+      `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} accepts a signed approval other than the adoption up to ${signatureWindow} seconds before its time limit, and this version states ${STATED_SIGNATURE_WINDOW}`,
+    );
+
+  // 17. A start version other than the first: reads 6, 7 and 11 on its code, which a legal body
   //     created now runs from its creation.
   if (s.start.version > 1n) {
     const startCode = s.start.implementation;
