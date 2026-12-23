@@ -6,6 +6,7 @@ import { PersonhoodSeal } from "@/components/guardian/PersonhoodSeal";
 import { cx } from "@/components/onboarding/primitives";
 import { shortAddress } from "@/components/onboarding/types";
 import type { WorldIdMe } from "@/lib/api/types";
+import { ADMITTED_SHORT, credentialKindLabel, isNoviException } from "@/lib/worldIdCredential";
 
 /**
  * The tenant of record — one instrument, same grammar as the guardian page: the account's
@@ -65,7 +66,9 @@ export function TenantRecord({
                     naming the Orb here would be false for a guardian who used a passport. The
                     ledger strip below names the actual credential. */}
                 {verified && !waived
-                  ? "World ID verified"
+                  ? isNoviException(me?.credential)
+                    ? ADMITTED_SHORT
+                    : "World ID verified"
                   : waived
                     ? "Admin waiver"
                     : "No human on record"}
@@ -119,7 +122,9 @@ export function TenantRecord({
             label="Credential"
             hint={verified ? (waived ? "access granted, not verified" : "proof of personhood") : "none yet"}
           >
-            <span className="text-[14px] text-ink">{verified ? (me?.credential ?? "verified") : "—"}</span>
+            <span className="text-[14px] text-ink">
+              {verified ? credentialKindLabel(me?.credential, "verified") : "—"}
+            </span>
           </Cell>
 
           <Cell label="Legal entities" hint="agents under this account">

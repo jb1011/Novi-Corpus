@@ -8,6 +8,7 @@ import { WorldErrorNote } from "@/components/guardian/WorldErrorNote";
 import { formatDate } from "@/lib/format";
 import { Button, CheckIcon, cx } from "@/components/onboarding/primitives";
 import { shortAddress } from "@/components/onboarding/types";
+import { ADMITTED_KIND, credentialKindLabel, isNoviException } from "@/lib/worldIdCredential";
 
 /**
  * The guardian record, presentation only — the page owns session state and World's widget.
@@ -37,6 +38,7 @@ export function GuardianRecord({
 }) {
   const verified = me?.verified ?? false;
   const waived = me?.credential === "waiver";
+  const admitted = isNoviException(me?.credential);
   const formationReady = me?.formationReady ?? false;
   const seed = me?.nullifier ?? address ?? "novi-corpus";
 
@@ -101,18 +103,24 @@ export function GuardianRecord({
             </div>
 
             {/* Who performs the check — theirs, not ours, and worth saying plainly. */}
-            <a
-              href="https://world.org/world-id"
-              target="_blank"
-              rel="noreferrer"
-              className="group mt-1 flex items-center justify-center gap-2 self-center text-[11.5px] text-muted-2 transition-colors hover:text-ink sm:justify-start sm:self-start"
-            >
-              <WorldMark className="h-[15px] w-[15px] opacity-80 transition-opacity group-hover:opacity-100" />
-              <span>
-                Personhood verified by <span className="text-muted group-hover:text-ink">World ID</span>
-              </span>
-              <span aria-hidden className="text-[10px]">↗</span>
-            </a>
+            {admitted ? (
+              <p className="mt-1 self-center text-[11.5px] text-muted-2 sm:self-start">
+                {ADMITTED_KIND.charAt(0).toUpperCase() + ADMITTED_KIND.slice(1)}
+              </p>
+            ) : (
+              <a
+                href="https://world.org/world-id"
+                target="_blank"
+                rel="noreferrer"
+                className="group mt-1 flex items-center justify-center gap-2 self-center text-[11.5px] text-muted-2 transition-colors hover:text-ink sm:justify-start sm:self-start"
+              >
+                <WorldMark className="h-[15px] w-[15px] opacity-80 transition-opacity group-hover:opacity-100" />
+                <span>
+                  Personhood verified by <span className="text-muted group-hover:text-ink">World ID</span>
+                </span>
+                <span aria-hidden className="text-[10px]">↗</span>
+              </a>
+            )}
           </div>
         </div>
 
@@ -144,7 +152,7 @@ export function GuardianRecord({
 
           <LedgerCell label="Credential" hint="Orb or document grade">
             <span className="text-[14px] text-ink">
-              {verified ? (me?.credential ?? "verified") : "—"}
+              {verified ? credentialKindLabel(me?.credential, "verified") : "—"}
             </span>
           </LedgerCell>
 

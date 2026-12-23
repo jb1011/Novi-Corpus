@@ -143,6 +143,9 @@ export const LEGAL_BODY_COPY = {
     titleAsk: "Who answers for this agent?",
     titleAccepted: "A person is on record.",
     introAccepted: PERSON_ON_RECORD,
+    /** The intro for an account Novi Corpus admits without World ID. */
+    introAdmitted:
+      "Novi Corpus admitted this account without World ID; every legal body on it relies on that record.",
     product:
       "A legal body for your agent needs a real person on record; a waiver is not accepted for this product.",
     points: [
@@ -190,6 +193,8 @@ export const LEGAL_BODY_COPY = {
        *  named here; the guardian's privacy notice names them. */
       automatic: {
         why: "World ID proves one real person. The identity check says who.",
+        /** `why`, for an account Novi Corpus admits without World ID. */
+        whyAdmitted: "Novi Corpus admitted this account without World ID. The identity check says who.",
         required: "Required before a legal body is created.",
         optional:
           "Optional on the testnet. On Arc mainnet this check is required before a legal body is created.",
