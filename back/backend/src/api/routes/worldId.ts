@@ -12,7 +12,11 @@ import {
 } from "../../adapters/worldid/guardianGate";
 import { type AuthVars, requireAuth } from "../../auth/middleware";
 import { identityView } from "../../identity/state";
-import type { GuardianVerification, WorldStore } from "../../persistence/worldStore";
+import {
+  EXCEPTION_CREDENTIAL,
+  type GuardianVerification,
+  type WorldStore,
+} from "../../persistence/worldStore";
 import { tenantHoldOf } from "../../screening/screen";
 import type { ApiDeps } from "../app";
 import { ApiError } from "../errors";
@@ -295,11 +299,10 @@ export function mountWorldIdRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
   });
 
   // ── Guardian waiver ──────────────────────────────────────────────────────────────────────────
-  // The escape hatch for humans with NO World ID path: no Orb in their country AND a passport
-  // outside World's ~12-country credential list (France is the canonical case — Orb operations
-  // ended there in 2023). Codes are admin-issued via the CLI, single-use, and recorded as
-  // credential "waiver" so nothing downstream can mistake access for verification: the metadata
-  // block publishes humanVerified: false for waived guardians.
+  // The escape hatch for a person with no World ID path where they live. Codes are admin-issued
+  // via the CLI, single-use, and recorded as credential "waiver" so nothing downstream can mistake
+  // access for verification: the metadata block publishes humanVerified: false for waived
+  // guardians.
   app.post("/world-id/waiver", requireAuth(deps.jwtSecret), listed, async (c) => {
     const tenantId = c.get("tenantId");
     let body: { code?: unknown };
@@ -348,8 +351,8 @@ export function mountWorldIdRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
   });
 
   // ── Identity Check step-up ───────────────────────────────────────────────────────────────────
-  // Optional, and deliberately not a gate: World's document credentials cover ~12 countries, so
-  // requiring one would lock out most of Europe (including this project's own founder).
+  // Optional, and deliberately not a gate: World's document credentials are not offered
+  // everywhere, so requiring one would lock out a person with no World ID path where they live.
 
   /** Guard shared by both step-up routes: unmounted without config, and never an entry point.
    *  Not gated by the access list, on purpose: an attestation adds to a World ID already on
@@ -563,17 +566,22 @@ export function assertHumanCompanyCap(
  *
  * Stricter than `assertGuardianAllowed`, for an act that rests on a person's word, such as the
  * declaration of a company: it applies whatever the enforcement switch says, and only a credential
- * the verification path accepts counts. A waiver row (`credential = "waiver"`) and a row with no
+ * the verification path accepts counts, or the record of an account Novi Corpus admits without
+ * World ID (`EXCEPTION_CREDENTIAL`). A waiver row (`credential = "waiver"`) and a row with no
  * credential are refused.
  *
  * The checks, in order: World ID is wired (else 503 `unavailable`); on a production deployment,
  * World's own configuration is production too (else 503 `unavailable`: a staging verification is
  * not a real human's); the tenant has a verification row for the guardian action (else 403
- * `guardian_not_verified`); its credential is an accepted one (else 403 `waiver_not_accepted`);
- * on a production deployment, the row itself was recorded under World's production environment
- * (else 403 `guardian_not_verified`: a row recorded under staging, or under no environment, is
- * not a real human's either, whatever the configuration says today). A sandbox deployment skips
- * both environment checks. It applies no cap: the callers do.
+ * `guardian_not_verified`); its credential is an accepted one or the exception one (else 403
+ * `waiver_not_accepted`); on a production deployment, the row itself was recorded under World's
+ * production environment (else 403 `guardian_not_verified`: a row recorded under staging, or under
+ * no environment, is not a real human's either, whatever the configuration says today). A sandbox
+ * deployment skips both environment checks. It applies no cap: the callers do.
+ *
+ * The store serves an exception record only while the account's entry on the exception list is
+ * active, so a removed entry reads as no row. Its environment is that of the deployment it was
+ * added on, and the environment checks hold it as they hold any other row.
  *
  * The checks themselves are made by `realHumanState`, below; this turns the first one that failed
  * into its refusal.
@@ -644,11 +652,14 @@ export type RealHumanState =
  *  - `unavailable`: World ID is not wired;
  *  - `not_production`: on a production deployment, World's configuration is not production;
  *  - `not_verified`: the tenant has no verification row for the guardian action;
- *  - `waiver`: the row's credential is not an accepted one (a waiver, none, or a lower tier);
+ *  - `waiver`: the row's credential is neither an accepted one nor the exception one
+ *    (`EXCEPTION_CREDENTIAL`): a waiver, none, or a lower tier;
  *  - `row_not_production`: on a production deployment, the row was not recorded under production.
- * A sandbox deployment skips both environment checks. Like `assertRealHuman`, it ignores
- * `requireGuardian` and applies no cap. It reads the store at most once and writes nothing; a
- * failed read still throws, since that says nothing about the guardian.
+ * A sandbox deployment skips both environment checks. The store serves an exception record only
+ * while the account's entry on the exception list is active; its environment is that of the
+ * deployment it was added on. Like `assertRealHuman`, it ignores `requireGuardian` and applies no
+ * cap. It reads the store at most once and writes nothing; a failed read still throws, since that
+ * says nothing about the guardian.
  */
 export function realHumanState(
   world: WorldIdDeps | undefined,
@@ -662,7 +673,10 @@ export function realHumanState(
     return { ok: false, reason: "not_production" };
   const v = world.store.findByTenant(tenantId, world.cfg.action);
   if (!v) return { ok: false, reason: "not_verified" };
-  if (v.credential === null || !ACCEPTED_CREDENTIALS.has(v.credential))
+  if (
+    v.credential === null ||
+    (v.credential !== EXCEPTION_CREDENTIAL && !ACCEPTED_CREDENTIALS.has(v.credential))
+  )
     return { ok: false, reason: "waiver" };
   // The row's own environment, beside the configuration's: a verification made while World was
   // configured for staging stays a staging verification after the configuration moves on.
