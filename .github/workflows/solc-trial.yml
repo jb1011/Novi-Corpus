@@ -1,7 +1,8 @@
 name: Compiler trial
 
 # A throwaway trial: build and test the contracts with two compiler versions, side by side,
-# and record what changes (sizes, bytecode, gas, test results). It changes no source file.
+# and record what changes (sizes, bytecode, gas, test results). It changes no contract. On this
+# branch only, three tests read the time through the cheatcode and one large test file is split.
 # Runs on pushes to its own branch or by hand, never on pull requests or main.
 
 on:
@@ -25,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        solc: ["0.8.38", "0.8.39"]
+        solc: ["0.8.24", "0.8.38", "0.8.39"]
     defaults:
       run:
         working-directory: back
@@ -99,7 +100,7 @@ jobs:
         continue-on-error: true
         run: |
           set -o pipefail
-          forge build --skip './test/CompanyRecord.t.sol' 2>&1 | tee "$RUNNER_TEMP/out-trial/build.log"
+          forge build 2>&1 | tee "$RUNNER_TEMP/out-trial/build.log"
 
       - name: Find the files the compiler fails on (tests and scripts)
         if: steps.srcbuild.outcome == 'success' && steps.fullbuild.outcome == 'failure'
@@ -139,7 +140,7 @@ jobs:
           FOUNDRY_FUZZ_SEED: "0x2a"
         run: |
           set -o pipefail
-          forge test -vv --skip './test/CompanyRecord.t.sol' 2>&1 | tee "$RUNNER_TEMP/out-trial/test.log"
+          forge test -vv 2>&1 | tee "$RUNNER_TEMP/out-trial/test.log"
 
       - name: Test summary
         if: always()
@@ -160,7 +161,7 @@ jobs:
           FOUNDRY_INVARIANT_RUNS: "256"
           FOUNDRY_FUZZ_SEED: "0x2a"
         run: |
-          forge snapshot --skip './test/CompanyRecord.t.sol' --snap "$RUNNER_TEMP/out-trial/gas-snapshot.txt" > "$RUNNER_TEMP/out-trial/snapshot.log" 2>&1 || echo "::warning::forge snapshot did not finish cleanly"
+          forge snapshot --snap "$RUNNER_TEMP/out-trial/gas-snapshot.txt" > "$RUNNER_TEMP/out-trial/snapshot.log" 2>&1 || echo "::warning::forge snapshot did not finish cleanly"
           wc -l "$RUNNER_TEMP/out-trial/gas-snapshot.txt" || true
 
       - uses: actions/upload-artifact@v4

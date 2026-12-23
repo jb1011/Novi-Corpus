@@ -327,13 +327,13 @@ contract LegalBodyTest is Test {
             body.scheduleOperatingAgreementUpdate(next);
         }
         vm.expectEmit(true, false, false, true, address(body));
-        emit LegalBody.AmendmentScheduled(next, block.timestamp + DELAY);
+        emit LegalBody.AmendmentScheduled(next, vm.getBlockTimestamp() + DELAY);
         vm.prank(registrar);
         body.scheduleOperatingAgreementUpdate(next);
-        assertEq(body.scheduledAt(next), block.timestamp + DELAY);
+        assertEq(body.scheduledAt(next), vm.getBlockTimestamp() + DELAY);
 
         // Not before the delay.
-        vm.warp(block.timestamp + DELAY - 1);
+        vm.warp(vm.getBlockTimestamp() + DELAY - 1);
         vm.prank(registrar);
         vm.expectRevert(LegalBody.TooEarly.selector);
         body.executeOperatingAgreementUpdate(next);
@@ -348,7 +348,7 @@ contract LegalBodyTest is Test {
         body.cancelOperatingAgreementUpdate(next);
         assertEq(body.scheduledAt(next), 0);
         assertTrue(body.vetoed(next));
-        vm.warp(block.timestamp + 1);
+        vm.warp(vm.getBlockTimestamp() + 1);
         vm.startPrank(registrar);
         vm.expectRevert(LegalBody.NotScheduled.selector);
         body.executeOperatingAgreementUpdate(next);
@@ -371,7 +371,7 @@ contract LegalBodyTest is Test {
         // Scheduled again, it executes after the full delay, by the registrar only.
         vm.prank(registrar);
         body.scheduleOperatingAgreementUpdate(next);
-        vm.warp(block.timestamp + DELAY);
+        vm.warp(vm.getBlockTimestamp() + DELAY);
         for (uint256 i; i < notRegistrar.length; i++) {
             vm.prank(notRegistrar[i]);
             vm.expectRevert(LegalBody.NotRegistrar.selector);
@@ -388,7 +388,7 @@ contract LegalBodyTest is Test {
         bytes32 third = keccak256("oa-3");
         vm.prank(registrar);
         body.scheduleOperatingAgreementUpdate(third);
-        vm.warp(block.timestamp + DELAY);
+        vm.warp(vm.getBlockTimestamp() + DELAY);
         vm.prank(guardian);
         body.initiateDissolution();
         vm.startPrank(registrar);

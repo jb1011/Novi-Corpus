@@ -816,14 +816,14 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
         _schedule(NEW);
         vm.prank(guardian);
         LegalBody(body).cancelOperatingAgreementUpdate(NEW);
-        vm.warp(block.timestamp + DELAY);
+        vm.warp(vm.getBlockTimestamp() + DELAY);
         vm.expectRevert(LegalBody.NotScheduled.selector);
         factory.executeOperatingAgreementUpdate(body, NEW);
 
         bytes32 other = keccak256("oa-manifest-v3");
         _schedule(other);
         assertEq(_pending(body), other);
-        vm.warp(block.timestamp + DELAY);
+        vm.warp(vm.getBlockTimestamp() + DELAY);
         factory.executeOperatingAgreementUpdate(body, other);
         assertEq(_oa(), other);
     }
