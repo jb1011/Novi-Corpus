@@ -1,0 +1,143 @@
+name: Compiler trial
+
+# A throwaway trial: build and test the contracts with two compiler versions, side by side,
+# and record what changes (sizes, bytecode, gas, test results). It changes no source file.
+# Runs on pushes to its own branch or by hand, never on pull requests or main.
+
+on:
+  push:
+    branches: [ci/solc-trial]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FORGE_STD_VERSION: v1.16.1
+  OZ_VERSION: v5.1.0
+  FOUNDRY_VERSION: v1.5.1
+
+jobs:
+  trial:
+    name: solc ${{ matrix.solc }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        solc: ["0.8.24", "0.8.39"]
+    defaults:
+      run:
+        working-directory: back
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - name: Cache foundry deps
+        uses: actions/cache@v4
+        with:
+          path: back/lib
+          key: foundry-lib-${{ env.FORGE_STD_VERSION }}-${{ env.OZ_VERSION }}
+
+      - name: Install pinned deps (as the CI job does)
+        run: |
+          [ -d lib/forge-std ] || forge install foundry-rs/forge-std@${{ env.FORGE_STD_VERSION }} --no-git
+          [ -d lib/openzeppelin-contracts ] || forge install OpenZeppelin/openzeppelin-contracts@${{ env.OZ_VERSION }} --no-git
+          [ -d lib/openzeppelin-contracts-upgradeable ] || forge install OpenZeppelin/openzeppelin-contracts-upgradeable@${{ env.OZ_VERSION }} --no-git
+
+      - name: Add swap
+        run: |
+          if sudo fallocate -l 8G /trial.swap && sudo chmod 600 /trial.swap && sudo mkswap /trial.swap > /dev/null && sudo swapon /trial.swap; then
+            echo "added 8G of swap"
+          else
+            echo "::warning::could not add swap"
+          fi
+          free -g
+
+      # The official static build of the compiler, from the Solidity project's own release page.
+      # Both versions are fetched the same way, so the comparison is like for like.
+      - name: Fetch the compiler
+        run: |
+          mkdir -p "$RUNNER_TEMP/solc"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/solc/solc" \
+            "https://github.com/ethereum/solidity/releases/download/v${{ matrix.solc }}/solc-static-linux"
+          chmod +x "$RUNNER_TEMP/solc/solc"
+          sha256sum "$RUNNER_TEMP/solc/solc"
+          "$RUNNER_TEMP/solc/solc" --version
+          "$RUNNER_TEMP/solc/solc" --version | grep -q "Version: ${{ matrix.solc }}+"
+
+      # The only change to the project: which compiler foundry.toml names. On the runner only.
+      - name: Point foundry.toml at this compiler
+        run: |
+          grep -n '^solc = "0.8.24"$' foundry.toml
+          sed -i "s|^solc = \"0.8.24\"$|solc = \"$RUNNER_TEMP/solc/solc\"|" foundry.toml
+          grep -n '^solc = ' foundry.toml
+          mkdir -p "$RUNNER_TEMP/out-trial"
+
+      - name: Build
+        run: |
+          set -o pipefail
+          forge build 2>&1 | tee "$RUNNER_TEMP/out-trial/build.log"
+
+      - name: Sizes and bytecode of the contracts that ship
+        if: always()
+        run: |
+          {
+            echo "contract,runtime_bytes,room_under_24576,runtime_keccak,creation_bytes"
+            for c in NoviController LegalBodyFactory LegalBody BreakGlassOneShot TreasuryRecord CompanyRecord AgentReceiver AgentReceiverFactory; do
+              f="out/$c.sol/$c.json"
+              if [ ! -f "$f" ]; then echo "$c,missing,,,"; continue; fi
+              rt=$(jq -r '.deployedBytecode.object' "$f"); cr=$(jq -r '.bytecode.object' "$f")
+              rb=$(( (${#rt} - 2) / 2 )); cb=$(( (${#cr} - 2) / 2 ))
+              echo "$c,$rb,$(( 24576 - rb )),$(cast keccak "$rt"),$cb"
+            done
+          } | tee "$RUNNER_TEMP/out-trial/sizes.csv"
+          {
+            echo "### solc ${{ matrix.solc }}: sizes"
+            echo '```'
+            cat "$RUNNER_TEMP/out-trial/sizes.csv"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          forge build --sizes > "$RUNNER_TEMP/out-trial/forge-sizes.txt" 2>&1 || true
+          grep -ci "warning" "$RUNNER_TEMP/out-trial/build.log" > "$RUNNER_TEMP/out-trial/warning-lines.txt" || true
+
+      - name: Test (the depth CI uses when contracts change, fixed seed)
+        id: test
+        env:
+          FOUNDRY_FUZZ_RUNS: "256"
+          FOUNDRY_INVARIANT_RUNS: "256"
+          FOUNDRY_FUZZ_SEED: "0x2a"
+        run: |
+          set -o pipefail
+          forge test -vv 2>&1 | tee "$RUNNER_TEMP/out-trial/test.log"
+
+      - name: Test summary
+        if: always()
+        run: |
+          {
+            echo "### solc ${{ matrix.solc }}: tests"
+            echo '```'
+            grep -E "^Ran [0-9]+ test suites" "$RUNNER_TEMP/out-trial/test.log" || echo "no final line: the run did not finish"
+            grep -E "^\[FAIL" "$RUNNER_TEMP/out-trial/test.log" | head -50 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Gas of every test (same seed in both jobs)
+        if: always()
+        env:
+          FOUNDRY_FUZZ_RUNS: "256"
+          FOUNDRY_INVARIANT_RUNS: "256"
+          FOUNDRY_FUZZ_SEED: "0x2a"
+        run: |
+          forge snapshot --snap "$RUNNER_TEMP/out-trial/gas-snapshot.txt" > "$RUNNER_TEMP/out-trial/snapshot.log" 2>&1 || echo "::warning::forge snapshot did not finish cleanly"
+          wc -l "$RUNNER_TEMP/out-trial/gas-snapshot.txt" || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: solc-trial-${{ matrix.solc }}
+          path: ${{ runner.temp }}/out-trial
+          retention-days: 14
