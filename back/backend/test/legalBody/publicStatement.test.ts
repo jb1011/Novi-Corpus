@@ -78,8 +78,10 @@ const WALLET: Address = "0x00000000000000000000000000000000000A11e7";
 const OWNER: Address = "0x00000000000000000000000000000000000a0001";
 const OTHER_BODY = getAddress("0x00000000000000000000000000000000000b0d1f");
 const OTHER_OWNER = getAddress("0x00000000000000000000000000000000000a0002");
-/** The guardian the factory records for the body: the statement does not state it. */
+/** The guardian the factory records for the body, and the row's: the statement does not state it. */
 const GUARDIAN = getAddress("0x00000000000000000000000000000000000a0003");
+/** Another wallet: the one a completed change of guardian hands the body to. */
+const NEW_GUARDIAN = getAddress("0x00000000000000000000000000000000000a0004");
 
 /** A 32-byte value: one byte, written as two hex digits, repeated. */
 const H = (byte: string) => `0x${byte.repeat(32)}` as Hex;
@@ -191,6 +193,7 @@ function inputs(over: Over = {}): StatementInputs {
       identityOwner: OWNER,
       oaManifestHash: FROZEN,
       oaManifestVersion: 1,
+      guardian: GUARDIAN,
       ...row,
     },
     agent: AGENT,
@@ -204,6 +207,7 @@ function inputs(over: Over = {}): StatementInputs {
     filing: NOT_YET_DUE,
     einIssued: false,
     guardianHumanVerified: true,
+    guardianChangeNoted: false,
     environment: "sandbox",
     issuedAt: ISSUED_AT,
     ...rest,
@@ -737,6 +741,50 @@ describe("assembleStatement", () => {
     const out = assembleStatement(inputs(over));
     expect([out.statement.standing, out.reasons]).toEqual([standing, reasons]);
     expect(out.statement.attestationState).toBe((over.attestation ?? ACTIVE).state);
+  });
+
+  describe("the Guardian Wallet", () => {
+    test("the factory records the row's guardian, in any letter case, and no change is noted: the standing as before", () => {
+      for (const guardian of [GUARDIAN, lower(GUARDIAN), upper(GUARDIAN) as Address])
+        expect(assembleStatement(inputs({ row: { guardian } })), guardian).toStrictEqual({
+          statement: GOLDEN,
+          reasons: [],
+        });
+    });
+
+    test("the factory records another guardian than the row's: inactive, for a guardian changed, and nothing else moves", () => {
+      const { statement, reasons } = assembleStatement(
+        inputs({ body: { ...BODY_SNAPSHOT, guardian: NEW_GUARDIAN } }),
+      );
+      expect([statement.standing, reasons]).toEqual(["inactive", ["guardian_changed"]]);
+      expect(statement).toStrictEqual({ ...GOLDEN, standing: "inactive" });
+    });
+
+    test("a completed change noted, the row's guardian back on the factory's record: still inactive, for a guardian changed", () => {
+      const { statement, reasons } = assembleStatement(inputs({ guardianChangeNoted: true }));
+      expect([statement.standing, reasons]).toEqual(["inactive", ["guardian_changed"]]);
+      expect(statement).toStrictEqual({ ...GOLDEN, standing: "inactive" });
+    });
+
+    test("a completed change noted and another guardian on record: one reason, not two", () => {
+      const { reasons } = assembleStatement(
+        inputs({ guardianChangeNoted: true, body: { ...BODY_SNAPSHOT, guardian: NEW_GUARDIAN } }),
+      );
+      expect(reasons).toEqual(["guardian_changed"]);
+    });
+
+    test("with a broken binding too: both reasons, the binding first", () => {
+      const { statement, reasons } = assembleStatement(
+        inputs({
+          agent: { ...AGENT, linked: undefined },
+          body: { ...BODY_SNAPSHOT, guardian: NEW_GUARDIAN },
+        }),
+      );
+      expect([statement.standing, reasons]).toEqual([
+        "inactive",
+        ["binding_broken", "guardian_changed"],
+      ]);
+    });
   });
 
   test("the agreement stated is the frozen one, not the chain's", () => {

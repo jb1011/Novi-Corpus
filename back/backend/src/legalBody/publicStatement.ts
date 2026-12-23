@@ -219,6 +219,9 @@ export interface StatementInputs {
     identityOwner: Address;
     oaManifestHash: Hex;
     oaManifestVersion: number;
+    /** The Guardian Wallet the order was made by: compared with the guardian the factory records
+     *  for the body (`body.guardian`), in any letter case. */
+    guardian: Address;
   };
   /** The agent and the body as the chain stood at `observedAtBlock`. */
   agent: AgentSnapshot;
@@ -239,6 +242,9 @@ export interface StatementInputs {
    *  stated for a customer's own company. */
   einIssued: boolean;
   guardianHumanVerified: boolean;
+  /** A completed change of the Guardian Wallet is noted on the order
+   *  (`LegalBodyRepository.guardianChangeNoted`). */
+  guardianChangeNoted: boolean;
   environment: "sandbox" | "production";
   /** Unix seconds. */
   issuedAt: number;
@@ -260,6 +266,11 @@ export interface StatementInputs {
  * `statementForAddress`) reads the owner the row stores, so after a re-link it still lists the
  * legal body under its first owner, never under the new one. The new owner's address proposes the
  * agent there only once a logged statement records that address as the agent's wallet.
+ *
+ * THE GUARDIAN WALLET, once changed, is changed for good: the standing reads `inactive`, for
+ * `guardian_changed`, when the order notes a completed change of guardian, or when the guardian the
+ * factory records for the body is not the order's. A wallet changed away and back again restores
+ * nothing: the note decides beside the comparison. The statement does not state the guardian.
  *
  * THE SOURCE is the provider's (`companySourceOf`): `customer` for a customer's own company, `novi`
  * for one Novi formed. The EIN is stated only for a company Novi formed.
@@ -294,8 +305,9 @@ export function assembleStatement(p: StatementInputs): {
     agent.linked !== undefined && isAddressEqual(agent.linked, row.bodyAddress)
       ? "linked"
       : "broken";
+  const guardianChanged = p.guardianChangeNoted || !isAddressEqual(body.guardian, row.guardian);
   const { standing, reasons } = computeStanding(
-    { bindingState, status: body.status, oaHashOnChain: body.oaHash },
+    { bindingState, status: body.status, guardianChanged, oaHashOnChain: body.oaHash },
     { frozenOaHash: row.oaManifestHash, attestation: p.attestation.state, filing: p.filing },
   );
   const names = bindingState === "linked" && p.attestation.state !== "revoked" ? p.names : null;

@@ -2,14 +2,25 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
+import { type Address, getAddress, keccak256, toHex } from "viem";
 import { beforeEach, expect, test, vi } from "vitest";
+import type { ChangeNoticeChainPort, FactoryChange } from "../../src/adapters/arc/legalBodyChain";
+import { readChangeNotices } from "../../src/legalBody/changeNotices";
 import { migrate, openDatabase } from "../../src/persistence/db";
+import { SqliteLegalBodyNoticeCursorRepository } from "../../src/persistence/legalBodyNoticeCursorRepository";
 import {
   type Deployment,
   IN_FLIGHT_BINDING_STATES,
   LegalBodyInputError,
   SqliteLegalBodyRepository,
 } from "../../src/persistence/legalBodyRepository";
+import {
+  CHAIN_ID as ORDER_CHAIN_ID,
+  FACTORY as ORDER_FACTORY,
+} from "../helpers/customerCompanyFixtures";
+import { A } from "../helpers/grantFixtures";
+import { openLegalBodyStores } from "../helpers/legalBodyFixtures";
+import { potBody } from "../helpers/potFixtures";
 
 const TENANT = "0x00000000000000000000000000000000000000A1";
 const OTHER_TENANT = "0x00000000000000000000000000000000000000A2";
@@ -1156,4 +1167,163 @@ test("every lookup the repository runs on a hot path is answered through an inde
   expect(planOf("FROM legal_body_events WHERE legal_body_id = ?", ["lb_x"])).toContain(
     "USING INDEX idx_legal_body_events_body",
   );
+});
+
+// ── A completed change of guardian, as the reader of the factory's changes notes it ──
+
+/** The note the reader of the factory's changes writes on an order for a change it found. */
+const chainChangeNote = (legalBodyId: string, kind: string) =>
+  repo.recordEvent(legalBodyId, "note", "system", null, {
+    act: "chain_change",
+    kind,
+    txHash: H("e"),
+  });
+
+test("guardianChangeNoted: true only once a completed change of guardian is noted on the order itself, and for good", () => {
+  const r = newBody();
+  const other = newBody();
+  expect(repo.guardianChangeNoted(r.legalBodyId)).toBe(false);
+  // Each other change the reader notes.
+  for (const kind of [
+    "amendment_scheduled",
+    "guardian_change_scheduled",
+    "guardian_recovery_scheduled",
+    "recovery_wallet_set",
+    "relinked",
+  ])
+    chainChangeNote(r.legalBodyId, kind);
+  expect(repo.guardianChangeNoted(r.legalBodyId)).toBe(false);
+  // Another body's completed change is that body's alone.
+  chainChangeNote(other.legalBodyId, "guardian_changed");
+  expect(repo.guardianChangeNoted(other.legalBodyId)).toBe(true);
+  expect(repo.guardianChangeNoted(r.legalBodyId)).toBe(false);
+
+  chainChangeNote(r.legalBodyId, "guardian_changed");
+  expect(repo.guardianChangeNoted(r.legalBodyId)).toBe(true);
+  // A later note takes nothing back.
+  chainChangeNote(r.legalBodyId, "guardian_change_scheduled");
+  repo.recordEvent(r.legalBodyId, "note", "tenant", null, { act: "ordered" });
+  expect(repo.guardianChangeNoted(r.legalBodyId)).toBe(true);
+  expect(repo.guardianChangeNoted("lb_none")).toBe(false);
+});
+
+test("guardianChangeNoted: only a note of the chain's change of that kind counts; a detail that is not a JSON object is passed over, never thrown", () => {
+  const r = newBody();
+  repo.recordEvent(r.legalBodyId, "note", "system", null, {
+    act: "ordered",
+    kind: "guardian_changed",
+  });
+  repo.recordEvent(r.legalBodyId, "broken", "system", null, {
+    act: "chain_change",
+    kind: "guardian_changed",
+  });
+  repo.recordEvent(r.legalBodyId, "note", "system", null, { act: "chain_change" });
+  repo.recordEvent(r.legalBodyId, "note", "system", null, {
+    change: { act: "chain_change", kind: "guardian_changed" },
+  });
+  repo.recordEvent(r.legalBodyId, "note", "system", null, null);
+  // Written around the repository: not JSON, and JSON that is no object.
+  const raw = db.prepare(
+    "INSERT INTO legal_body_events (legal_body_id, kind, actor, detail) VALUES (?, 'note', 'system', ?)",
+  );
+  raw.run(r.legalBodyId, '{"act":"chain_change","kind":"guardian_changed"');
+  raw.run(r.legalBodyId, '["chain_change","guardian_changed"]');
+  expect(repo.guardianChangeNoted(r.legalBodyId)).toBe(false);
+});
+
+test("guardianChangeNoted is answered through the index of a body's events", () => {
+  const sources: string[] = [];
+  const prepare = db.prepare.bind(db);
+  const spy = vi.spyOn(db, "prepare").mockImplementation((sql: string) => {
+    sources.push(sql);
+    return prepare(sql);
+  });
+  new SqliteLegalBodyRepository(db);
+  spy.mockRestore();
+  const sql = sources.find((s) => s.startsWith("SELECT") && s.includes("'$.kind'"));
+  expect(sql).toBeDefined();
+  const plan = (
+    db
+      .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+      .all({ legal_body_id: "lb_x", act: "chain_change", kind: "guardian_changed" }) as {
+      detail: string;
+    }[]
+  )
+    .map((row) => row.detail)
+    .join(" | ");
+  expect(plan).toContain("USING INDEX idx_legal_body_events_body");
+});
+
+test("the note the reader of the factory's changes writes for a completed change of guardian is the one guardianChangeNoted sees; its note of a scheduled change is not", async () => {
+  // The reader's own run, over the stores it is wired to: the two names the note is matched by
+  // are spelled in both modules, and this ties them.
+  const lbDb = openDatabase(":memory:");
+  migrate(lbDb);
+  const s = openLegalBodyStores(lbDb);
+  const quiet = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    const changed = potBody(s, { grant: structuredClone(A), nowMs: T });
+    const scheduled = potBody(s, { grant: structuredClone(A), nowMs: T });
+    const next = getAddress("0x00000000000000000000000000000000000a0b02");
+    const cursor = new SqliteLegalBodyNoticeCursorRepository(lbDb);
+    cursor.start(ORDER_CHAIN_ID, ORDER_FACTORY, 1_000n);
+    const found = (
+      row: { bodyAddress: string | null },
+      change: FactoryChange["change"],
+      n: number,
+    ): FactoryChange => ({
+      body: row.bodyAddress as Address,
+      change,
+      txHash: keccak256(toHex(`reader-tie-${n}`)),
+      logIndex: 0,
+      blockNumber: 1_000n + BigInt(n),
+      blockTime: 1_800_000_100 + n,
+    });
+    const changes = [
+      found(
+        changed,
+        {
+          kind: "guardian_changed",
+          previousGuardian: changed.guardian,
+          newGuardian: next,
+          byRecovery: false,
+        },
+        1,
+      ),
+      found(
+        scheduled,
+        {
+          kind: "guardian_change_scheduled",
+          currentGuardian: scheduled.guardian,
+          newGuardian: next,
+          executableAt: 1_801_209_700,
+        },
+        2,
+      ),
+    ];
+    const chain = {
+      chainId: ORDER_CHAIN_ID,
+      factory: ORDER_FACTORY,
+      head: async () => ({ number: 1_200n, timestamp: 1_800_003_600n }),
+      factoryChanges: async () => changes,
+    } satisfies ChangeNoticeChainPort;
+
+    await expect(
+      readChangeNotices({
+        repo: s.repo,
+        chain,
+        docStore: s.docStore,
+        cursor,
+        // No email system: each change is still noted.
+        notice: undefined,
+        transaction: (fn) => s.repo.transaction(fn),
+        environment: "sandbox",
+      }),
+    ).resolves.toEqual({ windows: 1, queued: 0 });
+    expect(s.repo.guardianChangeNoted(changed.legalBodyId)).toBe(true);
+    expect(s.repo.guardianChangeNoted(scheduled.legalBodyId)).toBe(false);
+  } finally {
+    quiet.mockRestore();
+    lbDb.close();
+  }
 });

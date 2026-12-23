@@ -74,9 +74,10 @@ import type { Standing } from "./standing";
  * THE GUARDIAN IS THE FACTORY'S: the "guardian verified" flags speak of the guardian the row
  * records, the wallet the World row and the identity record are about. Each statement reads the
  * guardian the factory records for the body in its own snapshot; once a change of guardian has
- * completed, the two differ, and both flags are false while the chain's guardian is not the one
- * the row records. If the guardian goes back to that wallet, both are read as before again, and
- * can be true again.
+ * completed, the two differ, the standing reads `inactive` and both flags are false. ONCE CHANGED,
+ * CHANGED FOR GOOD: once the reader of the factory's changes has noted the completed change on the
+ * order (`guardianChangeNoted`), the standing stays `inactive` and both flags stay false, even if
+ * the guardian goes back to the row's wallet.
  *
  * BY ADDRESS, THE DATABASE IS NEVER BELIEVED ALONE: an address is answered for an agent only when
  * the agent's wallet, read fresh, is that address, and again at the statement's own block. A legal
@@ -102,7 +103,8 @@ export interface LegalBodyStatementDeps {
   world: WorldIdDeps | undefined;
   /** The guardian identity record, read on production only, for the unsigned
    *  `guardianIdentityVerified` fact; a sandbox never reads it, nor a statement whose body the
-   *  factory records another guardian for than the row does. */
+   *  factory records another guardian for than the row does, or whose order notes a completed
+   *  change of guardian. */
   identity: IdentityDeps | undefined;
   chain: StatementChainPort;
   deployment: Deployment;
@@ -633,7 +635,8 @@ async function snapshotOf(
  *     the code the body runs and the upgrade waiting for it, at the same block. A body the factory
  *     records no owner for is refused (`not_ours`) before anything more is read.
  *  6. The recorded facts, each row read once, with the guardian the factory records for the body
- *     in the same snapshot (`recordedFacts`).
+ *     in the same snapshot and whether the order notes a completed change of guardian
+ *     (`recordedFacts`).
  *  7. The statement, assembled and signed. A row the chain disagrees with, or a company this
  *     deployment does not state, is refused, unsigned: `none` and an ops line.
  *  8. The log: one row per distinct set of claims. A failed write is an ops line, and the
@@ -786,6 +789,8 @@ interface RecordedFacts {
   /** Not signed (statement v3 will sign it): on production, whether the guardian's identity record
    *  is verified at the issue. */
   guardianIdentityVerified: boolean;
+  /** The order notes a completed change of guardian: the standing reads `inactive`, for good. */
+  guardianChangeNoted: boolean;
   /** Unix seconds: the statement's issue, the day the filing facts are counted on. */
   issuedAt: number;
   /** The ids and values the claims rest on, for the log. */
@@ -814,12 +819,14 @@ interface RecordedFacts {
  *    date the State filed it (`filed_at`, the day doola reported, stored at its UTC midnight) once
  *    the filing is confirmed, with no report recorded (`formedOn`: a filed company whose `filed_at`
  *    is missing or not such a date reads `unverified`, and writes an ops line);
- *  - whether `chainGuardian`, the guardian the factory records for the body in the statement's
- *    own snapshot (`bodyRecord`), is the guardian the row records, in any letter case. When it is
- *    not, a change of guardian has completed and the wallet now guarding the body is not the one
- *    the records below are about: both flags are false, neither the World row nor the identity
- *    record is read, and one limited line names the legal body (`guardianDiffersLine`). When it
- *    is, both are read as below;
+ *  - whether the order notes a completed change of guardian (`guardianChangeNoted`), and whether
+ *    `chainGuardian`, the guardian the factory records for the body in the statement's own
+ *    snapshot (`bodyRecord`), is the guardian the row records, in any letter case. When it is
+ *    not, a change of guardian has completed, and one limited line names the legal body
+ *    (`guardianDiffersLine`). When it is not, or the change is noted (a wallet changed away and
+ *    back), the records below are not known to be about the wallet that guards the body: both
+ *    flags are false, and neither the World row nor the identity record is read. Otherwise both
+ *    are read as below;
  *  - whether the guardian is a verified human. A failed read of it throws: it says nothing about
  *    the guardian;
  *  - on production, whether the guardian's identity record is verified at the issue
@@ -873,9 +880,11 @@ function recordedFacts(
     today: wyomingDate(issuedAt),
   });
   // "The guardian is a verified human" is false while we do not know who holds the wallet that now
-  // guards the body.
-  const guardianKnown = isAddressEqual(chainGuardian, row.guardian);
-  if (!guardianKnown) guardianDiffersLine(row.legalBodyId, nowMs);
+  // guards the body, and for good once a completed change is noted: the wallet changed hands once.
+  const guardianChangeNoted = deps.repo.guardianChangeNoted(row.legalBodyId);
+  const guardianDiffers = !isAddressEqual(chainGuardian, row.guardian);
+  if (guardianDiffers) guardianDiffersLine(row.legalBodyId, nowMs);
+  const guardianKnown = !guardianDiffers && !guardianChangeNoted;
   const guardianHumanVerified =
     guardianKnown && realHumanState(deps.world, row.tenantId, deps.environment).ok;
   // On the statement's own clock, so the fact is of the instant the statement is issued at. The
@@ -898,6 +907,7 @@ function recordedFacts(
     einIssued: !customer && einIssued(steps),
     guardianHumanVerified,
     guardianIdentityVerified,
+    guardianChangeNoted,
     issuedAt,
     evidence: {
       checkId: passed?.checkId ?? null,
@@ -964,6 +974,7 @@ function assembled(
       filing: facts.filing,
       einIssued: facts.einIssued,
       guardianHumanVerified: facts.guardianHumanVerified,
+      guardianChangeNoted: facts.guardianChangeNoted,
       environment: deps.environment,
       issuedAt: facts.issuedAt,
     }).statement;
@@ -1110,11 +1121,11 @@ function linkedRow(r: LegalBodyRecord): LinkedRow {
  *     missing a field its state requires is skipped (`row_incomplete`).
  *  2. ONE snapshot: every row's agent and body, at one block.
  *  3. For each row, its recorded facts (`recordedFacts`, with the guardian the snapshot holds for
- *     its body) and its statement, assembled unsigned (`assembled`) with no code read: the two
- *     flags the codes set do not move the standing, and are not listed. A row is listed exactly
- *     when that statement reads `active`, with the body and the names it states, so the
- *     statement's integrity refusals and its names rule decide here too. A refused row is
- *     skipped, with the statement's ops line.
+ *     its body, and the order's note of a completed change of guardian) and its statement,
+ *     assembled unsigned (`assembled`) with no code read: the two flags the codes set do not move
+ *     the standing, and are not listed. A row is listed exactly when that statement reads
+ *     `active`, with the body and the names it states, so the statement's integrity refusals and
+ *     its names rule decide here too. A refused row is skipped, with the statement's ops line.
  *  4. ONE check of the listed bodies' own code (`bodyCodeFaults`), at the snapshot's block: a body
  *     that is not the standard proxy, or whose slot names other code than its recorded version,
  *     has no statement, so it is not listed either, with the limited `legal_body_code_mismatch`

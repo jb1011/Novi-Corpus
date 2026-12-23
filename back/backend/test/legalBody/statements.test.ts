@@ -647,12 +647,14 @@ describe("the guardian the factory records", () => {
     expect(opsLines("legal_body_guardian_differs")).toEqual([]);
   });
 
-  test("the factory records another guardian: both flags false though the tenant is a verified human with a verified identity, neither record is read, and one warn line holds the legal body's id only", async () => {
+  test("the factory records another guardian: the standing reads inactive, both flags false though the tenant is a verified human with a verified identity, neither record is read, and one warn line holds the legal body's id only", async () => {
     const row = linkedBody();
     chain.addBody(row, { guardian: NEW_GUARDIAN });
     const { deps, reads } = verifiedOnProduction();
 
     const out = expectStatement(await agent42(deps));
+    expect(out.standing).toBe("inactive");
+    expect(out.statement.message.standing).toBe("inactive");
     expect(out.statement.message.guardianHumanVerified).toBe(false);
     expect(out.guardianIdentityVerified).toBe(false);
     expect(reads()).toEqual({
@@ -680,16 +682,17 @@ describe("the guardian the factory records", () => {
     for (const wallet of [NEW_GUARDIAN, TENANT])
       expect(all).not.toContain(wallet.slice(2).toLowerCase());
 
-    // The same chain once the factory's guardian is the row's again: the tenant is that verified
-    // human, and only the flags moved.
+    // The same chain once the factory's guardian is the row's again, with no completed change
+    // noted on the order: the tenant is that verified human, and only the flags and the standing
+    // moved.
     chain.addBody(row);
     const same = expectStatement(await agent42(deps));
     expect(same.statement.message.guardianHumanVerified).toBe(true);
     expect(same.guardianIdentityVerified).toBe(true);
-    expect({ ...out.statement.message, guardianHumanVerified: true }).toEqual(
+    expect({ ...out.statement.message, guardianHumanVerified: true, standing: "active" }).toEqual(
       same.statement.message,
     );
-    expect(same.standing).toBe(out.standing);
+    expect(same.standing).toBe("active");
     expect(same.bodyCode).toEqual(out.bodyCode);
     expect(opsLines("legal_body_guardian_differs")).toHaveLength(1);
   });
@@ -747,7 +750,7 @@ describe("the guardian the factory records", () => {
     ]);
   });
 
-  test("/transparency: each row is read with the guardian of its own body in the one snapshot; another guardian moves no standing, writes its line, and reads no World row", async () => {
+  test("/transparency: each row is read with the guardian of its own body in the one snapshot; another guardian makes the standing inactive, so the body is left out of the active list, writes its line, and reads no World row", async () => {
     linkedBody();
     const changed = linkedBody({ agentId: "7" });
     chain.addBody(changed, { guardian: NEW_GUARDIAN });
@@ -755,13 +758,69 @@ describe("the guardian the factory records", () => {
 
     const listed = await activeLegalBodies(statementDeps(s, chain), 10);
     if (listed === "unavailable") throw new Error("the listing was unavailable");
-    expect(listed.map((entry) => entry.agentId).sort()).toEqual(["42", "7"]);
+    expect(listed.map((entry) => entry.agentId)).toEqual(["42"]);
     expect(chain.snapshots).toHaveLength(1);
     expect(opsLines("legal_body_guardian_differs")).toEqual([
       { level: "warn", legalBodyId: changed.legalBodyId },
     ]);
     // Only the row whose guardian is the factory's had its World row read.
     expect(world).toHaveBeenCalledTimes(1);
+  });
+
+  /** The note the reader of the factory's changes writes on an order for a change it found. */
+  function noteChainChange(row: LegalBodyRecord, kind: string): void {
+    s.repo.recordEvent(row.legalBodyId, "note", "system", null, {
+      act: "chain_change",
+      kind,
+      txHash: H("7"),
+    });
+  }
+
+  test("a completed change noted, the row's guardian back on the factory's record: the standing reads inactive and both flags false, for good; the note is read once, neither record is read, and no line says the guardian differs", async () => {
+    const row = linkedBody();
+    // Changed away and back: the factory records the row's guardian again.
+    chain.addBody(row, { guardian: row.guardian });
+    noteChainChange(row, "guardian_changed");
+    const { deps, reads } = verifiedOnProduction();
+    const noted = vi.spyOn(s.repo, "guardianChangeNoted");
+
+    const out = expectStatement(await agent42(deps));
+    expect(out.standing).toBe("inactive");
+    expect(out.statement.message).toMatchObject({
+      bindingState: "linked",
+      standing: "inactive",
+      guardianHumanVerified: false,
+    });
+    expect(out.guardianIdentityVerified).toBe(false);
+    expect(s.statements.latest(row.legalBodyId)?.evidence).toMatchObject({
+      humanVerified: false,
+      identityVerified: false,
+    });
+    expect(noted.mock.calls).toEqual([[row.legalBodyId]]);
+    expect(reads()).toEqual({
+      world: 0,
+      identityLatest: 0,
+      identityLatestPassed: 0,
+      identityList: 0,
+    });
+    expect(opsLines("legal_body_guardian_differs")).toEqual([]);
+
+    // /transparency reads the same note: the body is left out of the active list.
+    await expect(activeLegalBodies(deps, 10)).resolves.toEqual([]);
+    expect(noted).toHaveBeenCalledTimes(2);
+  });
+
+  test("a note of another change on chain, a scheduled change of guardian: the standing and both flags as before", async () => {
+    const row = linkedBody();
+    noteChainChange(row, "guardian_change_scheduled");
+    const { deps } = verifiedOnProduction();
+
+    const out = expectStatement(await agent42(deps));
+    expect(out.statement.message).toMatchObject({
+      standing: "active",
+      guardianHumanVerified: true,
+    });
+    expect(out.guardianIdentityVerified).toBe(true);
   });
 });
 

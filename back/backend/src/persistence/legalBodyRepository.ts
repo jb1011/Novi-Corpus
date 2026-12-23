@@ -378,6 +378,13 @@ export interface LegalBodyRepository {
   /** Whether a `revoked` event was ever recorded for this body. */
   isRevoked(legalBodyId: string): boolean;
   /**
+   * Whether a completed change of the body's Guardian Wallet was ever noted on this order: a
+   * `note` event whose detail is the one the reader of the factory's changes writes for it,
+   * `{ act: "chain_change", kind: "guardian_changed" }` (`changeNotices.ts`). Once noted, true for
+   * good: a later note takes nothing back. A detail that is not a JSON object never counts.
+   */
+  guardianChangeNoted(legalBodyId: string): boolean;
+  /**
    * Whether the company has a body or an order for one: a draft under 24 hours old, or a
    * `reserved`, `deployed` or `linked` row. A linked body counts here, and not in
    * `countOpenByTenant`, on purpose: a company "has a body" while one is linked, and the cap on
@@ -646,6 +653,12 @@ const DRAFT_LIFETIME_MS = 24 * 60 * 60 * 1000;
 
 /** A deployed body counts as an open order for this long after its block, and no longer. */
 const DEPLOYED_OPEN_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** The `act` of the note the reader of the factory's changes writes for each change it finds on
+ *  chain, and the `kind` of a completed change of guardian (`changeNotices.ts`). Spelled here too,
+ *  so this module imports nothing of the reader's; a test ties the two spellings. */
+const CHAIN_CHANGE_NOTE = "chain_change";
+const GUARDIAN_CHANGED = "guardian_changed";
 
 /** A time in unix MILLISECONDS read by a listing or a counter: zero or more, within a `Date`. */
 function requireMillis(field: string, value: unknown): number {
@@ -975,6 +988,15 @@ export class SqliteLegalBodyRepository
           WHERE b.chain_id = @chain_id AND b.factory = @factory AND e.kind = 'deploy_submitted'
             AND CASE WHEN json_valid(e.detail) THEN json_extract(e.detail, '$.nonce') END = @nonce
           ORDER BY e.id DESC`,
+      ),
+      // The same CASE: a detail that is not valid JSON is passed over, never read.
+      chainChangeNoted: db.prepare(
+        `SELECT 1 FROM legal_body_events
+          WHERE legal_body_id = @legal_body_id AND kind = 'note'
+            AND CASE WHEN json_valid(detail)
+                     THEN json_extract(detail, '$.act') = @act
+                      AND json_extract(detail, '$.kind') = @kind END
+          LIMIT 1`,
       ),
     };
   }
@@ -1433,6 +1455,16 @@ export class SqliteLegalBodyRepository
   isRevoked(legalBodyId: string): boolean {
     return (
       this.stmts.eventsOfKind.get({ legal_body_id: legalBodyId, kind: "revoked" }) !== undefined
+    );
+  }
+
+  guardianChangeNoted(legalBodyId: string): boolean {
+    return (
+      this.stmts.chainChangeNoted.get({
+        legal_body_id: legalBodyId,
+        act: CHAIN_CHANGE_NOTE,
+        kind: GUARDIAN_CHANGED,
+      }) !== undefined
     );
   }
 
