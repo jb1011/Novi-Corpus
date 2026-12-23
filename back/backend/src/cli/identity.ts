@@ -41,7 +41,7 @@ import {
   validateIdentityCheck,
 } from "../persistence/identityRepository";
 import { SqliteIdentitySessionRepository } from "../persistence/identitySessionRepository";
-import { SqliteWorldStore } from "../persistence/worldStore";
+import { EXCEPTION_CREDENTIAL, SqliteWorldStore } from "../persistence/worldStore";
 import {
   assertResidenceRecordable,
   guardianScopeModeOf,
@@ -299,7 +299,9 @@ function writtenOf(row: GuardianIdentityCheck): Record<string, unknown> {
 /**
  * The guardian's World row for the guardian action, whose nullifier the record copies. On
  * production it must be a real human's (`realHumanState`: an accepted credential, recorded under
- * World's production environment); a sandbox deployment takes any row, a waiver among them.
+ * World's production environment); a sandbox deployment takes any row, a waiver among them. On
+ * production an account Novi Corpus admits without World ID (`EXCEPTION_CREDENTIAL`) is refused:
+ * its identity check must be the automatic one, so none of its checks is typed in by hand.
  */
 function guardianNullifier(
   world: WorldIdDeps | undefined,
@@ -309,6 +311,10 @@ function guardianNullifier(
   if (environment === "production") {
     const state = realHumanState(world, tenantId, environment);
     if (!state.ok) refuse("the account has no production World ID verification");
+    if (state.verification.credential === EXCEPTION_CREDENTIAL)
+      refuse(
+        "this account is admitted without World ID: its identity check must be the automatic one, so a pass cannot be recorded by hand",
+      );
     return state.verification.nullifier;
   }
   if (world === undefined)

@@ -44,6 +44,7 @@ import { arcBatchingConfig } from "../adapters/x402/pocket";
 import { derivePocketKey } from "../adapters/x402/pocketDerivation";
 import { SqliteNonceStore } from "../auth/nonceStore";
 import { MULTICALL3_BY_CHAIN } from "../chains";
+import { worldExceptionBootLine } from "../cli/worldException";
 import {
   DEFAULT_BYO_MAX_OPEN_PER_TENANT,
   DEFAULT_LEGAL_BODY_SWEEP_INTERVAL_MS,
@@ -147,6 +148,7 @@ import {
   assertTurnkeyCoverage,
   backfillPocketAddresses,
 } from "../persistence/tier0";
+import { SqliteWorldIdExceptionRepository } from "../persistence/worldIdExceptionRepository";
 import { SqliteWorldStore } from "../persistence/worldStore";
 import { SqlitePilotCaseRepository } from "../pilot/casesRepository";
 import { pilotExplorerBase, pilotLookupBase } from "../pilot/views";
@@ -577,6 +579,12 @@ async function main() {
   opsLog("access_list_configured", { required: access.required });
   const accessWarning = accessListBootWarning(legalBodyEnvironment(cfg), access.required);
   if (accessWarning) console.warn(accessWarning);
+  // The accounts Novi Corpus admits without World ID, counted on production (world-exception:list).
+  const exceptionLine = worldExceptionBootLine(
+    legalBodyEnvironment(cfg),
+    new SqliteWorldIdExceptionRepository(db).countActive(),
+  );
+  if (exceptionLine) console.warn(exceptionLine);
   // The guardian identity record: World ID proves one real person; the identity check says who.
   // Built wherever the PII key is set, since the names of record are encrypted under it. A box
   // whose doola block is in sandbox may hold the key only with the Stripe Identity block
