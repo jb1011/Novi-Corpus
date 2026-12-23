@@ -73,7 +73,9 @@ import type { Standing } from "./standing";
  * THE GUARDIAN IS THE FACTORY'S: the "guardian verified" flags speak of the guardian the row
  * records, the wallet the World row and the identity record are about. Each statement reads the
  * guardian the factory records for the body in its own snapshot; once a change of guardian has
- * completed, the two differ and both flags are false until the new wallet's holder is checked.
+ * completed, the two differ, and both flags are false while the chain's guardian is not the one
+ * the row records. If the guardian goes back to that wallet, both are read as before again, and
+ * can be true again.
  *
  * BY ADDRESS, THE DATABASE IS NEVER BELIEVED ALONE: an address is answered for an agent only when
  * the agent's wallet, read fresh, is that address, and again at the statement's own block. A legal
