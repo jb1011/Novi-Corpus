@@ -1,0 +1,134 @@
+name: Compiler trial, same bytecode every time
+
+# A throwaway check: does one compiler give the same bytecode for the contracts that ship, build
+# after build, and whatever test files are compiled beside them? It runs no test.
+
+on:
+  push:
+    branches: [ci/solc-trial]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FORGE_STD_VERSION: v1.16.1
+  OZ_VERSION: v5.1.0
+  FOUNDRY_VERSION: v1.5.1
+  SHIPPED: NoviController LegalBodyFactory LegalBody BreakGlassOneShot TreasuryRecord CompanyRecord AgentReceiver AgentReceiverFactory
+
+jobs:
+  repro:
+    name: same bytecode, solc ${{ matrix.solc }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        solc: ["0.8.38", "0.8.39"]
+    defaults:
+      run:
+        working-directory: back
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: ${{ env.FOUNDRY_VERSION }}
+
+      - name: Cache foundry deps
+        uses: actions/cache@v4
+        with:
+          path: back/lib
+          key: foundry-lib-${{ env.FORGE_STD_VERSION }}-${{ env.OZ_VERSION }}
+
+      - name: Install pinned deps (as the CI job does)
+        run: |
+          [ -d lib/forge-std ] || forge install foundry-rs/forge-std@${{ env.FORGE_STD_VERSION }} --no-git
+          [ -d lib/openzeppelin-contracts ] || forge install OpenZeppelin/openzeppelin-contracts@${{ env.OZ_VERSION }} --no-git
+          [ -d lib/openzeppelin-contracts-upgradeable ] || forge install OpenZeppelin/openzeppelin-contracts-upgradeable@${{ env.OZ_VERSION }} --no-git
+
+      - name: Add swap
+        run: |
+          sudo fallocate -l 8G /trial.swap && sudo chmod 600 /trial.swap && sudo mkswap /trial.swap > /dev/null && sudo swapon /trial.swap || echo "::warning::could not add swap"
+
+      - name: Fetch the compiler
+        run: |
+          mkdir -p "$RUNNER_TEMP/solc" "$RUNNER_TEMP/repro"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/solc/solc" \
+            "https://github.com/ethereum/solidity/releases/download/v${{ matrix.solc }}/solc-static-linux"
+          chmod +x "$RUNNER_TEMP/solc/solc"
+          sha256sum "$RUNNER_TEMP/solc/solc"
+          "$RUNNER_TEMP/solc/solc" --version | grep "Version: ${{ matrix.solc }}+"
+          sed -i "s|^solc = \"0.8.24\"$|solc = \"$RUNNER_TEMP/solc/solc\"|" foundry.toml
+          grep -n '^solc = ' foundry.toml
+          cat > "$RUNNER_TEMP/dump.sh" <<'DUMP'
+          #!/usr/bin/env bash
+          # dump.sh <label>: the runtime and creation bytecode of each shipped contract, and a line of hashes
+          set -euo pipefail
+          d="$RUNNER_TEMP/repro/$1"; mkdir -p "$d"
+          for c in $SHIPPED; do
+            f="out/$c.sol/$c.json"
+            jq -r '.deployedBytecode.object' "$f" > "$d/$c.runtime.hex"
+            jq -r '.bytecode.object' "$f" > "$d/$c.creation.hex"
+            jq -r '.rawMetadata // (.metadata|tostring)' "$f" > "$d/$c.metadata.json"
+            echo "$1,$c,$(cast keccak "$(cat "$d/$c.runtime.hex")"),$(sha256sum < "$d/$c.metadata.json" | cut -c1-16)"
+          done | tee -a "$RUNNER_TEMP/repro/hashes.csv"
+          DUMP
+          chmod +x "$RUNNER_TEMP/dump.sh"
+
+      # 1. The contracts alone, four times from nothing.
+      - name: The contracts alone, four builds from nothing
+        run: |
+          for i in 1 2 3 4; do
+            forge clean
+            forge build --skip './test/**' './script/**' > "$RUNNER_TEMP/repro/build-src-$i.log" 2>&1
+            "$RUNNER_TEMP/dump.sh" "src-only-$i"
+          done
+
+      # 2. As the fourth trial run did: the contracts alone, then everything.
+      - name: Then everything, on top of the last build
+        run: |
+          forge build > "$RUNNER_TEMP/repro/build-full.log" 2>&1
+          head -2 "$RUNNER_TEMP/repro/build-full.log"
+          "$RUNNER_TEMP/dump.sh" "full-on-top"
+
+      # 3. Everything, from nothing, in one go.
+      - name: Everything from nothing
+        run: |
+          forge clean
+          forge build > "$RUNNER_TEMP/repro/build-full-clean.log" 2>&1
+          head -2 "$RUNNER_TEMP/repro/build-full-clean.log"
+          "$RUNNER_TEMP/dump.sh" "full-from-nothing"
+
+      # 4. As the third trial run did: the test files of that commit, one of them left out.
+      - name: The third run's set of files
+        run: |
+          git checkout 05e20a9f -- test
+          git status --short | head
+          forge clean
+          forge build --skip './test/**' './script/**' > "$RUNNER_TEMP/repro/build-run3-src.log" 2>&1
+          "$RUNNER_TEMP/dump.sh" "run3-src-only"
+          forge build --skip './test/CompanyRecord.t.sol' > "$RUNNER_TEMP/repro/build-run3-full.log" 2>&1
+          head -2 "$RUNNER_TEMP/repro/build-run3-full.log"
+          "$RUNNER_TEMP/dump.sh" "run3-full-on-top"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### solc ${{ matrix.solc }}: distinct runtime hashes per contract"
+            echo '```'
+            for c in $SHIPPED; do echo "$c: $(grep ",$c," "$RUNNER_TEMP/repro/hashes.csv" | cut -d, -f3 | sort -u | wc -l) distinct"; done
+            cat "$RUNNER_TEMP/repro/hashes.csv"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: solc-repro-${{ matrix.solc }}
+          path: ${{ runner.temp }}/repro
+          retention-days: 14

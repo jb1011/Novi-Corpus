@@ -6,8 +6,6 @@ name: Compiler trial
 # Runs on pushes to its own branch or by hand, never on pull requests or main.
 
 on:
-  push:
-    branches: [ci/solc-trial]
   workflow_dispatch:
 
 permissions:
