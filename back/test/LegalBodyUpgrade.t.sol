@@ -85,6 +85,42 @@ contract SelectorAndMoreBytesLogic {
     }
 }
 
+/// @dev A look-alike of a locked logic contract whose answer to each of the three checks
+///      `publishVersion` makes is set at deployment: the address `registrar()` answers, the bytes
+///      `initialize` reverts with, whether `proxiableUUID()` answers at all, and the slot it
+///      answers. With no `proxiableUUID()` it reverts with no data, as a contract without the
+///      function does. The honest setting (an empty registrar, `InvalidInitialization`, the
+///      ERC-1967 slot) passes all three, so a target can be made wrong on one check alone.
+contract ProbeLookAlike {
+    address private immutable REGISTRAR;
+    bool private immutable HAS_PROXIABLE_UUID;
+    bytes32 private immutable SLOT;
+    bytes private initializeReason;
+
+    constructor(address registrar_, bytes memory initializeReason_, bool hasProxiableUUID_, bytes32 slot_) {
+        REGISTRAR = registrar_;
+        initializeReason = initializeReason_;
+        HAS_PROXIABLE_UUID = hasProxiableUUID_;
+        SLOT = slot_;
+    }
+
+    function registrar() external view returns (address) {
+        return REGISTRAR;
+    }
+
+    function initialize(address, address, uint256, uint256, bytes32) external view {
+        bytes memory reason = initializeReason;
+        assembly {
+            revert(add(reason, 0x20), mload(reason))
+        }
+    }
+
+    function proxiableUUID() external view returns (bytes32) {
+        if (!HAS_PROXIABLE_UUID) revert();
+        return SLOT;
+    }
+}
+
 abstract contract LegalBodyUpgradeUnitBase is LegalBodyUpgradeTestBase {
     address internal body;
 
@@ -286,6 +322,79 @@ contract LegalBodyUpgradePublishTest is LegalBodyUpgradeUnitBase {
         assertEq(factory.versionCount(), 2);
         assertEq(factory.versionInfo(2).implementation, address(extra));
         assertEq(factory.versionOfImplementation(address(extra)), 2);
+    }
+
+    /// @dev A probe look-alike that passes all three checks.
+    function _honestLookAlike() internal returns (ProbeLookAlike) {
+        return new ProbeLookAlike(
+            address(0),
+            abi.encodeWithSelector(Initializable.InvalidInitialization.selector),
+            true,
+            ERC1967Utils.IMPLEMENTATION_SLOT
+        );
+    }
+
+    /// @dev Expects the publication of `target` to be refused with `NotImplementation`, and the
+    ///      list to stay as it was.
+    function _expectLookAlikeRefused(ProbeLookAlike target) internal {
+        _expectPublishRevert(address(target), _notImplementation(address(target)));
+        assertEq(factory.versionCount(), 1);
+    }
+
+    /// The honest look-alike is published, so each refusal below comes from the one setting it
+    /// changes.
+    function test_publish_acceptsTheHonestProbeLookAlike() public {
+        ProbeLookAlike honest = _honestLookAlike();
+        assertEq(_publish(address(honest)), 2);
+        assertEq(factory.versionInfo(2).implementation, address(honest));
+    }
+
+    /// The first check alone: a target with a registrar, honest on the other two.
+    function test_publish_refusesRegistrarSetAlone() public {
+        _expectLookAlikeRefused(
+            new ProbeLookAlike(
+                makeAddr("someRegistrar"),
+                abi.encodeWithSelector(Initializable.InvalidInitialization.selector),
+                true,
+                ERC1967Utils.IMPLEMENTATION_SLOT
+            )
+        );
+    }
+
+    /// The second check alone: `initialize` reverts with a 4-byte error one below the
+    /// `InvalidInitialization` selector, then one above it, the other two checks honest.
+    function test_publish_refusesWrongInitializeErrorAlone() public {
+        uint32 right = uint32(Initializable.InvalidInitialization.selector);
+        bytes4[2] memory wrong = [bytes4(right - 1), bytes4(right + 1)];
+        for (uint256 i = 0; i < wrong.length; i++) {
+            _expectLookAlikeRefused(
+                new ProbeLookAlike(address(0), abi.encodePacked(wrong[i]), true, ERC1967Utils.IMPLEMENTATION_SLOT)
+            );
+        }
+    }
+
+    /// The third check alone: `proxiableUUID()` answers a slot one below the ERC-1967 slot, then
+    /// one above it, the other two checks honest.
+    function test_publish_refusesWrongSlotOnEitherSideAlone() public {
+        uint256 right = uint256(ERC1967Utils.IMPLEMENTATION_SLOT);
+        bytes32[2] memory wrong = [bytes32(right - 1), bytes32(right + 1)];
+        for (uint256 i = 0; i < wrong.length; i++) {
+            _expectLookAlikeRefused(
+                new ProbeLookAlike(
+                    address(0), abi.encodeWithSelector(Initializable.InvalidInitialization.selector), true, wrong[i]
+                )
+            );
+        }
+    }
+
+    /// The third check alone: a target with no `proxiableUUID()`, honest on the other two, which
+    /// a body moved to it could never leave.
+    function test_publish_refusesNoProxiableUUIDAlone() public {
+        _expectLookAlikeRefused(
+            new ProbeLookAlike(
+                address(0), abi.encodeWithSelector(Initializable.InvalidInitialization.selector), false, bytes32(0)
+            )
+        );
     }
 
     /// The registry has no `registrar()`: the probe's call itself reverts, with no factory error.
@@ -762,6 +871,30 @@ contract LegalBodyUpgradeCancelTest is LegalBodyUpgradeUnitBase {
         assertEq(factory.versionOf(body), 2);
         assertEq(factory.upgradeNonce(body), 3);
     }
+
+    /// Each cancel adds exactly one to the nonce, from any value it starts at, not only after a
+    /// first schedule: a second direct cancel starts at 3, a cancel by signature after it at 5.
+    function test_cancel_countsTheNonceByOneFromAnyValue() public {
+        _schedule(body, 2);
+        vm.prank(guardian);
+        factory.cancelLegalBodyUpgrade(body);
+        assertEq(factory.upgradeNonce(body), 2);
+
+        _schedule(body, 2);
+        uint256 before = factory.upgradeNonce(body);
+        assertGe(before, 2, "from 2 on, doubling the nonce is not adding one");
+        vm.prank(guardian);
+        factory.cancelLegalBodyUpgrade(body);
+        assertEq(factory.upgradeNonce(body), before + 1, "a direct cancel adds one");
+
+        _schedule(body, 2);
+        before = factory.upgradeNonce(body);
+        uint256 deadline = block.timestamp + 1 hours;
+        bytes memory sig = _signCancel(guardianPk, body, deadline);
+        vm.prank(stranger);
+        factory.cancelLegalBodyUpgradeBySig(body, deadline, sig);
+        assertEq(factory.upgradeNonce(body), before + 1, "a cancel by signature adds one");
+    }
 }
 
 contract LegalBodyUpgradeCancelBySigTest is LegalBodyUpgradeUnitBase {
@@ -944,6 +1077,39 @@ contract LegalBodyUpgradeExecuteTest is LegalBodyUpgradeUnitBase {
         vm.warp(executableAt);
         _expectExecuteRevert(abi.encodeWithSelector(LegalBodyFactory.VersionCodeChanged.selector, 2));
         _assertOnVersionOne();
+    }
+
+    /// A changed code is refused whichever side of the published hash its own hash falls on.
+    /// The mocks' code hashes change with every build, so the test does not name two codes: it
+    /// adds one byte to the published code, tries each byte value, and keeps the first code
+    /// whose hash is below the published one and the first whose hash is above.
+    function test_execute_refusesChangedCodeWithAHashBelowOrAbove() public {
+        uint256 executableAt = _schedule(body, 2);
+        bytes memory published = address(v2).code;
+        bytes32 publishedHash = factory.versionInfo(2).codehash;
+        assertEq(keccak256(published), publishedHash);
+        bytes memory below;
+        bytes memory above;
+        for (uint256 i = 0; i < 256 && (below.length == 0 || above.length == 0); i++) {
+            bytes memory candidate = abi.encodePacked(published, uint8(i));
+            if (keccak256(candidate) < publishedHash) {
+                if (below.length == 0) below = candidate;
+            } else if (above.length == 0) {
+                above = candidate;
+            }
+        }
+        assertEq(below.length, published.length + 1, "a code was found below");
+        assertEq(above.length, published.length + 1, "a code was found above");
+        assertLt(uint256(keccak256(below)), uint256(publishedHash), "a code whose hash is below");
+        assertGt(uint256(keccak256(above)), uint256(publishedHash), "a code whose hash is above");
+
+        vm.warp(executableAt);
+        bytes[2] memory changed = [below, above];
+        for (uint256 i = 0; i < changed.length; i++) {
+            vm.etch(address(v2), changed[i]);
+            _expectExecuteRevert(abi.encodeWithSelector(LegalBodyFactory.VersionCodeChanged.selector, 2));
+            _assertOnVersionOne();
+        }
     }
 
     function test_execute_revertingMigrationLeavesBodyAndPending() public {
