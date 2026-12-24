@@ -522,6 +522,96 @@ contract AgentReceiverTest is AgentReceiverTestBase {
         assertEq(_reasonOf(receiver, intent, agentKeyPk), OK, "and with the agent's approval, yes");
     }
 
+    /// @dev The default collection from `receiver` with one of its seven address fields set to
+    ///      `word`: 0 the source contract, 1 the destination contract, 2 the source token, 3 the
+    ///      destination token, 4 the balance drawn on, 5 the recipient, 6 the signer.
+    function _withAddressField(AgentReceiver receiver, uint256 field, bytes32 word)
+        internal
+        view
+        returns (GatewayBurnIntent.BurnIntent memory intent)
+    {
+        intent = _good(receiver);
+        if (field == 0) intent.spec.sourceContract = word;
+        else if (field == 1) intent.spec.destinationContract = word;
+        else if (field == 2) intent.spec.sourceToken = word;
+        else if (field == 3) intent.spec.destinationToken = word;
+        else if (field == 4) intent.spec.sourceDepositor = word;
+        else if (field == 5) intent.spec.destinationRecipient = word;
+        else intent.spec.sourceSigner = word;
+    }
+
+    /// Each field that must hold one right value is refused one below it and one above it, and
+    /// each wrong value is built from the right one. A check that refused on one side only would
+    /// let the other side through, and one fixed wrong value does not say which side it tried:
+    /// the receiving contract's own address, the right balance and signer, is a CREATE2 address
+    /// over its code, so it moves with every build.
+    function test_check_eachFieldOneBelowAndOneAbove() public {
+        (, AgentReceiver receiver) = _collecting();
+        GatewayBurnIntent.BurnIntent memory intent = _good(receiver);
+        assertEq(_reasonOf(receiver, intent, agentKeyPk), OK, "the good request");
+
+        // The version, 1: 0 and 2.
+        intent.spec.version = 0;
+        assertEq(_reasonOf(receiver, intent, agentKeyPk), BAD_VERSION, "version 0");
+        intent.spec.version = 2;
+        assertEq(_reasonOf(receiver, intent, agentKeyPk), BAD_VERSION, "version 2");
+
+        // The two domains, this chain's: one below and one above.
+        intent = _good(receiver);
+        intent.spec.sourceDomain = DOMAIN - 1;
+        assertEq(_reasonOf(receiver, intent, agentKeyPk), BAD_SOURCE_DOMAIN, "source domain: one below");
+        intent.spec.sourceDomain = DOMAIN + 1;
+        assertEq(_reasonOf(receiver, intent, agentKeyPk), BAD_SOURCE_DOMAIN, "source domain: one above");
+        intent = _good(receiver);
+        intent.spec.destinationDomain = DOMAIN - 1;
+        assertEq(_reasonOf(receiver, intent, agentKeyPk), BAD_DESTINATION_DOMAIN, "destination domain: one below");
+        intent.spec.destinationDomain = DOMAIN + 1;
+        assertEq(_reasonOf(receiver, intent, agentKeyPk), BAD_DESTINATION_DOMAIN, "destination domain: one above");
+
+        // The seven address fields, as words: the right address minus 1 and plus 1.
+        bytes32[7] memory right = [
+            _b32(address(gatewayWallet)),
+            _b32(gatewayMinter),
+            _b32(address(usdc)),
+            _b32(address(usdc)),
+            _b32(address(receiver)),
+            _b32(treasury),
+            _b32(address(receiver))
+        ];
+        uint8[7] memory reasons = [
+            BAD_SOURCE_CONTRACT,
+            BAD_DESTINATION_CONTRACT,
+            BAD_SOURCE_TOKEN,
+            BAD_DESTINATION_TOKEN,
+            BAD_DEPOSITOR,
+            BAD_RECIPIENT,
+            BAD_SIGNER
+        ];
+        string[7] memory names = [
+            string("source contract"),
+            "destination contract",
+            "source token",
+            "destination token",
+            "balance drawn on",
+            "recipient",
+            "signer"
+        ];
+        for (uint256 field; field < 7; ++field) {
+            // The right word in the field passes, so the helper sets the field it names.
+            intent = _withAddressField(receiver, field, right[field]);
+            assertEq(_reasonOf(receiver, intent, agentKeyPk), OK, string.concat(names[field], ": right"));
+
+            intent = _withAddressField(receiver, field, bytes32(uint256(right[field]) - 1));
+            assertEq(
+                _reasonOf(receiver, intent, agentKeyPk), reasons[field], string.concat(names[field], ": one below")
+            );
+            intent = _withAddressField(receiver, field, bytes32(uint256(right[field]) + 1));
+            assertEq(
+                _reasonOf(receiver, intent, agentKeyPk), reasons[field], string.concat(names[field], ": one above")
+            );
+        }
+    }
+
     function test_check_recipientIsNotTheTreasury() public {
         (address body, AgentReceiver receiver) = _collecting();
         address[5] memory others = [stranger, address(receiver), body, agentKey, address(record)];
