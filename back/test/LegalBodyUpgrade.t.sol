@@ -1081,25 +1081,30 @@ contract LegalBodyUpgradeExecuteTest is LegalBodyUpgradeUnitBase {
 
     /// A changed code is refused whichever side of the published hash its own hash falls on.
     /// The mocks' code hashes change with every build, so the test does not name two codes: it
-    /// adds one byte to the published code, tries each byte value, and keeps the first code
-    /// whose hash is below the published one and the first whose hash is above.
+    /// adds two bytes to the published code, tries each of their 65,536 values in one buffer,
+    /// and keeps the first code whose hash is below the published one and the first whose hash
+    /// is above. Two bytes, not one: with 256 tries, about one build in 130 would have a
+    /// published hash so near one end that no code is found on the narrow side.
     function test_execute_refusesChangedCodeWithAHashBelowOrAbove() public {
         uint256 executableAt = _schedule(body, 2);
         bytes memory published = address(v2).code;
         bytes32 publishedHash = factory.versionInfo(2).codehash;
         assertEq(keccak256(published), publishedHash);
+        bytes memory candidate = abi.encodePacked(published, uint16(0));
+        uint256 last = candidate.length - 1;
         bytes memory below;
         bytes memory above;
-        for (uint256 i = 0; i < 256 && (below.length == 0 || above.length == 0); i++) {
-            bytes memory candidate = abi.encodePacked(published, uint8(i));
+        for (uint256 i = 0; i < 65536 && (below.length == 0 || above.length == 0); i++) {
+            candidate[last - 1] = bytes1(uint8(i >> 8));
+            candidate[last] = bytes1(uint8(i));
             if (keccak256(candidate) < publishedHash) {
-                if (below.length == 0) below = candidate;
+                if (below.length == 0) below = bytes.concat(candidate);
             } else if (above.length == 0) {
-                above = candidate;
+                above = bytes.concat(candidate);
             }
         }
-        assertEq(below.length, published.length + 1, "a code was found below");
-        assertEq(above.length, published.length + 1, "a code was found above");
+        assertEq(below.length, published.length + 2, "a code was found below");
+        assertEq(above.length, published.length + 2, "a code was found above");
         assertLt(uint256(keccak256(below)), uint256(publishedHash), "a code whose hash is below");
         assertGt(uint256(keccak256(above)), uint256(publishedHash), "a code whose hash is above");
 
