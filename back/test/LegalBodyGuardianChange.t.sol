@@ -1058,6 +1058,57 @@ contract LegalBodyGuardianChangeTest is LegalBodyUpgradeTestBase {
         assertEq(LegalBody(body).guardian(), newGuardian);
     }
 
+    /// The fingerprint is compared both ways: the change is refused when the body was amended to
+    /// a fingerprint one below the one the new guardian accepted, and again when it was amended
+    /// to one above it.
+    function test_change_refusedWhenTheAgreementChangedToALowerOrAHigherFingerprint() public {
+        address body = _create();
+        uint256 at = _scheduleChange(body, guardianPk, newGuardianPk);
+        assertEq(_pendingChange(body).operatingAgreementHash, OA);
+        bytes32[2] memory moved = [bytes32(uint256(OA) - 1), bytes32(uint256(OA) + 1)];
+        for (uint256 i = 0; i < moved.length; i++) {
+            vm.warp(_amend(body, guardianPk, moved[i]));
+            factory.executeOperatingAgreementUpdate(body, moved[i]);
+            assertEq(LegalBody(body).operatingAgreementHash(), moved[i]);
+            if (_now() < at) vm.warp(at);
+
+            vm.prank(stranger);
+            vm.expectRevert(LegalBodyFactory.AgreementChanged.selector);
+            factory.executeGuardianChange(body);
+            assertEq(_recordedGuardian(body), guardian);
+            assertEq(LegalBody(body).guardian(), guardian);
+        }
+    }
+
+    /// Each completed change adds exactly one to each of the four nonces, from any value they
+    /// start at: the second change of a body starts at a guardian nonce of 3 and a re-link nonce
+    /// of 1, where doubling or setting to 1 would give the same as adding one no longer.
+    function test_change_twiceCountsEveryNonceByOne() public {
+        address body = _create();
+        uint256 thirdPk = 0xC0FFEE3;
+
+        _scheduleChange(body, guardianPk, newGuardianPk);
+        uint256[4] memory before = _nonces(body);
+        _completeChange(body);
+        _assertEachNonceOneMore(before, _nonces(body));
+        assertEq(_recordedGuardian(body), newGuardian);
+
+        _scheduleChange(body, newGuardianPk, thirdPk);
+        before = _nonces(body);
+        assertGe(before[2], 2, "a guardian nonce from which doubling is not adding one");
+        assertGe(before[3], 1, "a re-link nonce from which setting to 1 is not adding one");
+        _completeChange(body);
+        _assertEachNonceOneMore(before, _nonces(body));
+        assertEq(_recordedGuardian(body), vm.addr(thirdPk));
+    }
+
+    function _assertEachNonceOneMore(uint256[4] memory before, uint256[4] memory afterwards) internal pure {
+        assertEq(afterwards[0], before[0] + 1, "amendment nonce");
+        assertEq(afterwards[1], before[1] + 1, "upgrade nonce");
+        assertEq(afterwards[2], before[2] + 1, "guardian nonce");
+        assertEq(afterwards[3], before[3] + 1, "re-link nonce");
+    }
+
     // ------------------------------------------------------------------
     // Contract wallets
     // ------------------------------------------------------------------
