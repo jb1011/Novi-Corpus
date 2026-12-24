@@ -127,6 +127,14 @@ contract LegalBodyChangesFingerprintMock is LegalBody, ILegalBodyVersion {
     }
 }
 
+/// @dev A faulty version 2: its migration puts the body in another status, WindingDown, as if
+///      a dissolution had started that the guardian never asked for.
+contract LegalBodyChangesStatusMock is LegalBody, ILegalBodyVersion {
+    function migrate(uint256) external override onlyRegistrar reinitializer(2) {
+        status = Status.WindingDown;
+    }
+}
+
 /// @dev A version with no `migrate`: it can be published and can never be applied.
 contract LegalBodyNoMigrateMock is LegalBody {
     function hello() external pure returns (uint256) {

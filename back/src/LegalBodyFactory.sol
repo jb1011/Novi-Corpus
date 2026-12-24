@@ -1348,19 +1348,24 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     ///      one call, telling it which version the body leaves. Used by an upgrade, and by a
     ///      creation on a later version. The version's code must be the code that was
     ///      published. The record is written before any call to the body. Just before the move,
-    ///      the body's `agentId()` and `operatingAgreementHash()` are read, each by a guarded
-    ///      read (`_readWord`). Afterwards, in this order:
+    ///      the body's `agentId()`, `operatingAgreementHash()` and `status()` are read, each by a
+    ///      guarded read (`_readWord`). Afterwards, in this order:
     ///      1. the body's initialisation counter must equal the version's number, which holds
     ///         only if the step ran as `reinitializer(version)`, else `MigrationNumberMismatch`;
     ///      2. each by a guarded read, `guardian()` must answer the guardian this factory
-    ///         records, and `agentId()` and `operatingAgreementHash()` the same word as before
-    ///         the move, else `VersionBrokeBody`. A read that already failed before the move is
-    ///         not compared, so this check never refuses a version that repairs it.
+    ///         records, and `agentId()`, `operatingAgreementHash()` and `status()` the same word
+    ///         as before the move, else `VersionBrokeBody`. A read that already failed before the
+    ///         move is not compared, so this check never refuses a version that repairs it.
     ///         The guardian is compared even when it was unreadable before the move: its answer
     ///         must be this factory's record, not an earlier answer of the body.
-    ///      The registrar, the status and the delay are not read here: a later version may hand
-    ///      a body to another registrar, a body moves in any status, and this factory never
-    ///      reads the body's delay. A creation checks the status and the registrar itself.
+    ///      The status is compared with the word it had before, not with Active: a body moves in
+    ///      any status, and a move must leave it as it was. So a later version may add statuses,
+    ///      but must never renumber the existing ones or change a body's status in its one-time
+    ///      step: `linkedLegalBody`, and any contract that reads a body's status as one word,
+    ///      rely on Active being a fixed word.
+    ///      The registrar and the delay are not read here: a later version may hand a body to
+    ///      another registrar, and this factory never reads the body's delay. A creation checks
+    ///      itself that the body is Active and names this factory as its registrar.
     function _applyVersion(address legalBody, uint256 version) private {
         Version storage v = _versions[version - 1];
         address implementation_ = v.implementation;
@@ -1374,6 +1379,7 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
 
         (bool agentRead, uint256 agent) = _readWord(legalBody, ILegalBody.agentId.selector);
         (bool hashRead, uint256 hash) = _readWord(legalBody, ILegalBody.operatingAgreementHash.selector);
+        (bool statusRead, uint256 status) = _readWord(legalBody, ILegalBody.status.selector);
         ILegalBody(legalBody)
             .upgradeToAndCall(implementation_, abi.encodeCall(ILegalBodyVersion.migrate, (fromVersion)));
         // The version's one-time step must have run, under the version's own number. A step
@@ -1381,12 +1387,13 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         // of step with the list: unable to take a later version, or able to repeat a step.
         uint256 initialized = ILegalBody(legalBody).initializedVersion();
         if (initialized != version) revert MigrationNumberMismatch(version, initialized);
-        // The body must still name the guardian this factory records, the agent and the
-        // fingerprint it answered before the move.
+        // The body must still name the guardian this factory records, and the agent, the
+        // fingerprint and the status it answered before the move.
         if (
             !_stillReads(legalBody, ILegalBody.guardian.selector, true, uint256(uint160(record.guardian)))
                 || !_stillReads(legalBody, ILegalBody.agentId.selector, agentRead, agent)
                 || !_stillReads(legalBody, ILegalBody.operatingAgreementHash.selector, hashRead, hash)
+                || !_stillReads(legalBody, ILegalBody.status.selector, statusRead, status)
         ) revert VersionBrokeBody(version);
         emit LegalBodyUpgraded(legalBody, version, implementation_);
     }
