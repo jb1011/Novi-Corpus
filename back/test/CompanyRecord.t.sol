@@ -478,4 +478,24 @@ contract CompanyRecordTest is CompanyRecordTestBase {
         assertFalse(companies.isConfirmed(companyA));
     }
 
+    /// The same, whichever of the two fingerprints is the higher. A is confirmed for `details`
+    /// and moves to `otherDetails`; B is confirmed for `otherDetails` and moves to `details`. So
+    /// one of them moves to a higher fingerprint and the other to a lower one, and neither
+    /// confirmation counts after the move.
+    function test_isConfirmed_detailsChangedAfter_bothWays() public {
+        assertTrue(details != otherDetails, "two different fingerprints");
+        uint256 until = _aYear();
+        _setCompany(companyA, details);
+        _confirm(hot, companyA, details, until);
+        _setCompany(companyB, otherDetails);
+        _confirm(hot, companyB, otherDetails, until);
+        assertTrue(companies.isConfirmed(companyA), "A: confirmed for its details");
+        assertTrue(companies.isConfirmed(companyB), "B: confirmed for its details");
+
+        _setCompany(companyA, otherDetails);
+        _setCompany(companyB, details);
+        assertFalse(companies.isConfirmed(companyA), "A: moved from details to otherDetails");
+        assertFalse(companies.isConfirmed(companyB), "B: moved from otherDetails to details");
+    }
+
 }
