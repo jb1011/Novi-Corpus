@@ -1410,7 +1410,8 @@ function publishedV2(): Promise<Address> {
 
 describe("the code a body runs, read from the real factory", () => {
   test("the pinned proxy code is the factory's own: the build's ERC1967Proxy and a body the real factory created both match it, and the body's slot names version 1", async () => {
-    // The build the factory was deployed from: its ERC1967Proxy runtime, trailer cut, is the pin.
+    // The build the factory was deployed from: its ERC1967Proxy runtime, trailer cut, is the pin
+    // of the compiler `back/foundry.toml` names, solc 0.8.38: the second entry.
     const proxyArtifact = JSON.parse(
       readFileSync(
         resolve(process.cwd(), "..", "out", "ERC1967Proxy.sol", "ERC1967Proxy.json"),
@@ -1418,7 +1419,7 @@ describe("the code a body runs, read from the real factory", () => {
       ),
     ) as { deployedBytecode: { object: Hex } };
     expect(withoutMetadataTrailer(proxyArtifact.deployedBytecode.object)).toBe(
-      STANDARD_PROXY_RUNTIMES[0],
+      STANDARD_PROXY_RUNTIMES[1],
     );
 
     // A body the real factory created, read as any reader would read it.
