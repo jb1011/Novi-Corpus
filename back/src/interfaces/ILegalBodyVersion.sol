@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity 0.8.38;
 
 /// @title ILegalBodyVersion
 /// @notice What every version of the legal body's code after the first implements besides

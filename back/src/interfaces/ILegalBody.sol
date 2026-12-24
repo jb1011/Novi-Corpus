@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity 0.8.38;
 
 /// @title ILegalBody
 /// @notice What the factory calls on a legal body, for the life of the factory. Every version
