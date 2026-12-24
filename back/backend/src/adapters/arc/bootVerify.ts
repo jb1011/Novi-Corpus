@@ -368,6 +368,9 @@ export const LEGAL_BODY_FACTORY_DOMAIN = { name: "Novi LegalBodyFactory", versio
  * versions listed, or `null` for a factory proved to create fixed copies. The backend states each
  * legal body's code from that result for as long as it runs.
  *
+ * An executor that holds the controller's WILDCARD_ROLE, so that no pinned selector is kept from
+ * it, is refused before this check, by `assertNoWildcardHolder` (`wildcardLedger.ts`).
+ *
  * Why the domain and the chain id: every legal-body record stores its chain id, write-once, and
  * every link signature is bound to this domain (name, version, chain id, the factory's address).
  * The factory reports the chain it actually runs on, so a chain id in the config that is not the
@@ -648,6 +651,9 @@ export const STATED_MIN_VERSION_AGE = 604_800n;
  *    latest block's time: the factory refuses a creation on a younger one. The refusal says from
  *    when the factory accepts one.
  * 5. The code at the version's implementation: there is some.
+ * 6. That code is the code the factory recorded for the version: its hash is `versionInfo`'s
+ *    `codehash`. The factory moves no legal body to a version whose code has changed since it was
+ *    published (`VersionCodeChanged`), at a creation or at an upgrade.
  *
  * Each refusal starts `boot: LEGAL_BODY_START_VERSION <n> cannot be offered: `. A read the node
  * could not answer is `unreadable`: an outage, not a refusal. A later version on the list does
@@ -680,7 +686,7 @@ export async function assertStartVersionOffered(
   if (n > count) throw notOffered(`the factory lists ${count} version(s)`);
 
   // 3. It is not withdrawn.
-  let info: { implementation: Address; publishedAt: bigint; withdrawn: boolean };
+  let info: { implementation: Address; publishedAt: bigint; withdrawn: boolean; codehash: Hex };
   try {
     info = await publicClient.readContract({
       address: p.factory,
@@ -720,6 +726,13 @@ export async function assertStartVersionOffered(
   }
   if (code === undefined || code === "0x")
     throw notOffered(`the factory lists it at ${info.implementation}, where there is no code`);
+
+  // 6. That code is the code the factory recorded for it.
+  const codeHash = keccak256(code);
+  if (codeHash !== info.codehash.toLowerCase())
+    throw notOffered(
+      `the code at its implementation, ${info.implementation}, is no longer the code the factory recorded for it (the code there hashes to ${codeHash}, and the factory recorded ${info.codehash})`,
+    );
 
   if (count > n)
     console.log(
@@ -866,6 +879,9 @@ export const LEGAL_BODY_CONTRACT_FACTS_PROVED: Readonly<Record<LegalBodyContract
 /** One proof's subject, and how it words a refusal and a read the node could not answer. */
 interface ContractFactsSubject {
   readonly factory: Address;
+  /** The version a legal body is created on, and its code, as {assertStartVersionOffered} offered
+   *  them. */
+  readonly start: { readonly version: bigint; readonly implementation: Address };
   /** Names the facts being read, for a verification outage. */
   readonly what: string;
   /** A refusal: the version cannot be served, and `fact` is why. */
@@ -927,8 +943,8 @@ async function assertCancellableDissolution(
   publicClient: PublicClient,
   s: ContractFactsSubject,
   code: Address,
+  notCancellable: string,
 ) {
-  const notCancellable = `the legal bodies of LEGAL_BODY_FACTORY_ADDRESS ${s.factory} run code under which the wallet that started a dissolution cannot cancel it, and this version says the Guardian Wallet can`;
   let codeMaxDelay: bigint;
   try {
     codeMaxDelay = (await publicClient.readContract({
@@ -987,7 +1003,12 @@ async function proveFixedCopies(publicClient: PublicClient, s: ContractFactsSubj
   await assertStatedDelayBounds(publicClient, s);
 
   // 4. The code lets the wallet that started a dissolution cancel it.
-  await assertCancellableDissolution(publicClient, s, code);
+  await assertCancellableDissolution(
+    publicClient,
+    s,
+    code,
+    `the legal bodies of LEGAL_BODY_FACTORY_ADDRESS ${s.factory} run code under which the wallet that started a dissolution cannot cancel it, and this version says the Guardian Wallet can`,
+  );
 }
 
 /** One read of a proof: the contract's answer. A read the contract refuses is a refusal worded
@@ -1006,8 +1027,8 @@ async function factRead<T>(
 }
 
 /**
- * `guardian_signed_changes_adoption_on_chain`, in twenty-nine reads and one local computation, in
- * this order:
+ * `guardian_signed_changes_adoption_on_chain`, in twenty-nine reads and one local computation, and
+ * four reads more when the start version is not the first, in this order:
  * 1. `implementation()` on the factory: the address of the code every legal body is created from.
  * 2. `versionCount()` on the factory: it keeps a list of versions of that code. A factory that
  *    does not answer creates each legal body as a fixed copy, and is refused.
@@ -1015,7 +1036,8 @@ async function factRead<T>(
  *    not withdrawn. Every legal body is created from that code and, in the same transaction,
  *    moved to the version its Guardian Wallet adopted when that is a later one. The version this
  *    deployment offers new legal bodies is the configured start version
- *    (LEGAL_BODY_START_VERSION), which {assertStartVersionOffered} checks, not this proof.
+ *    (LEGAL_BODY_START_VERSION), which {assertStartVersionOffered} checks; this proof reads its
+ *    code at step 16.
  * 4. `versionOfImplementation` on the factory, for that code: the list files it under version 1
  *    and under no other number.
  * 5. `proxyInitCodeHash()` and `predictLegalBody` on the factory, with a salt of 32 zero bytes,
@@ -1044,20 +1066,24 @@ async function factRead<T>(
  *    it takes names.
  * 15. `DISAVOWAL_WINDOW()` on the factory: its owner can take a legal body back only in the
  *    body's first fourteen days.
+ * 16. When the start version is not the first: reads 6, 7 and 11 again, on the start version's
+ *    code ({assertStartVersionOffered}'s answer), which a legal body created now runs from its
+ *    creation, with the same rules. Each refusal of reads 6, 7 and 11 names the code it read: the
+ *    first version's, or the start version's.
  *
- * Four limits. What a later version does is not proved: reads 6, 7 and 11 are of the first
- * version's code, which every legal body is created from, and a legal body that starts on a
- * later version runs code this proof does not read. The first version's code is not compared
- * with a hash: a logic contract of this kind holds its own address, so its code differs at each
- * deployment, and reads 6, 7 and 11 are the proof of what it is. The creation code of read 5 is
- * not compared with the ERC-1967 proxy's either: compiled code ends with a hash of its build's
- * settings, which differs between two builds of the same source, so that comparison holds only
- * in the build that deployed the factory, where the deploy script makes it
- * (`DeployMinimal.s.sol`). What the factory created is checked on each body instead, when the
- * statement states its code (`LegalBodyChain.bodyCode`): the runtime, its trailer cut, is the
- * pinned standard proxy, and the implementation slot names the version the factory records. And
- * that the factory's own code cannot be changed rests on which contract stands at the address, as
- * {assertLegalBodyContractFacts} says.
+ * Four limits. What a version other than the first and the start version does is not proved: a
+ * legal body upgraded to it runs code this proof does not read. Neither code read here is compared
+ * with a hash this build holds: a logic contract of this kind holds its own address, so its code
+ * differs at each deployment, and reads 6, 7 and 11 are the proof of what it is (the start
+ * version's code is compared with the hash the factory recorded when it was published, by
+ * {assertStartVersionOffered}). The creation code of read 5 is not compared with the ERC-1967
+ * proxy's either: compiled code ends with a hash of its build's settings, which differs between
+ * two builds of the same source, so that comparison holds only in the build that deployed the
+ * factory, where the deploy script makes it (`DeployMinimal.s.sol`). What the factory created is
+ * checked on each body instead, when the statement states its code (`LegalBodyChain.bodyCode`):
+ * the runtime, its trailer cut, is the pinned standard proxy, and the implementation slot names
+ * the version the factory records. And that the factory's own code cannot be changed rests on
+ * which contract stands at the address, as {assertLegalBodyContractFacts} says.
  *
  * That only the controller's admin can add a version to the list, withdraw one or take a legal
  * body back, through selectors pinned to the factory and granted to no one, is proved with the
@@ -1068,7 +1094,6 @@ async function proveGuardianSignedChanges(publicClient: PublicClient, s: Contrac
 
   // 1. The code every legal body is created from.
   const code = await legalBodyCodeOf(publicClient, s);
-  const logic = { address: code, abi: legalBodyAbi } as const;
 
   // 2. The factory keeps a list of versions.
   let versionCount: bigint | null;
@@ -1139,30 +1164,11 @@ async function proveGuardianSignedChanges(publicClient: PublicClient, s: Contrac
     );
 
   // 6. The code is the logic of a proxy: a legal body can leave it by an upgrade.
-  const notProxyLogic = `the legal bodies of LEGAL_BODY_FACTORY_ADDRESS ${s.factory} run the code at ${code}, which does not answer proxiableUUID() with the ERC-1967 implementation slot, and this version says a legal body keeps one address while its code moves to a later version`;
-  const slot = await factRead(s, notProxyLogic, () =>
-    publicClient.readContract({ ...logic, functionName: "proxiableUUID" }),
-  );
-  if (slot.toLowerCase() !== ERC1967_IMPLEMENTATION_SLOT) throw s.notServable(notProxyLogic);
+  const firstCode = `every legal body of LEGAL_BODY_FACTORY_ADDRESS ${s.factory} is created from the code of its first version, at ${code}`;
+  await assertProxyLogic(publicClient, s, code, firstCode);
 
   // 7. The code itself is locked, and answers the count of setup steps.
-  const notLocked = (answers: string) =>
-    `the legal bodies of LEGAL_BODY_FACTORY_ADDRESS ${s.factory} run the code at ${code}, which ${answers}, while locked legal-body code answers initializedVersion() with ${LOCKED_CODE_INITIALIZED_VERSION} and registrar() with the zero address, and this version says an upgrade is carried out only if the version's one-time setup step is counted under its number`;
-  const [initialized, registrar] = await factRead(
-    s,
-    notLocked("does not answer initializedVersion() and registrar()"),
-    () =>
-      Promise.all([
-        publicClient.readContract({ ...logic, functionName: "initializedVersion" }),
-        publicClient.readContract({ ...logic, functionName: "registrar" }),
-      ]),
-  );
-  if (initialized !== LOCKED_CODE_INITIALIZED_VERSION || !isAddressEqual(registrar, zeroAddress))
-    throw s.notServable(
-      notLocked(
-        `answers initializedVersion() with ${initialized} and registrar() with ${registrar}`,
-      ),
-    );
+  await assertLockedCode(publicClient, s, code, firstCode);
 
   // 8. How long a scheduled amendment, upgrade or change of guardian can be carried out once its
   //    wait has passed.
@@ -1203,7 +1209,7 @@ async function proveGuardianSignedChanges(publicClient: PublicClient, s: Contrac
   await assertStatedDelayBounds(publicClient, s);
 
   // 11. The code lets the wallet that started a dissolution cancel it.
-  await assertCancellableDissolution(publicClient, s, code);
+  await assertCancellableDissolution(publicClient, s, code, notCancellable(firstCode));
 
   // 12. The waits of a change of guardian and of a recovery.
   const [changeMinDelay, recoveryDelay] = await factRead(
@@ -1280,6 +1286,71 @@ async function proveGuardianSignedChanges(publicClient: PublicClient, s: Contrac
     throw s.notServable(
       `LEGAL_BODY_FACTORY_ADDRESS ${s.factory} lets a legal body be taken back up to ${takeBackWindow} seconds after its creation, and this version states ${STATED_DISAVOWAL_WINDOW}`,
     );
+
+  // 16. A start version other than the first: reads 6, 7 and 11 on its code, which a legal body
+  //     created now runs from its creation.
+  if (s.start.version > 1n) {
+    const startCode = s.start.implementation;
+    const named = `a legal body of LEGAL_BODY_FACTORY_ADDRESS ${s.factory} created now runs the code of the start version, LEGAL_BODY_START_VERSION ${s.start.version}, at ${startCode}`;
+    await assertProxyLogic(publicClient, s, startCode, named);
+    await assertLockedCode(publicClient, s, startCode, named);
+    await assertCancellableDissolution(publicClient, s, startCode, notCancellable(named));
+  }
+}
+
+/** The refusal of read 11, for the legal-body code `named` names: what it is and where it is. */
+const notCancellable = (named: string) =>
+  `${named}, under which the wallet that started a dissolution cannot cancel it, and this version says the Guardian Wallet can`;
+
+/**
+ * Read 6 of {proveGuardianSignedChanges}: `proxiableUUID()` on `code` names the ERC-1967 slot, so
+ * it is code a legal body can leave by an upgrade. A refusal starts with `named`, which says
+ * which code it is.
+ */
+async function assertProxyLogic(
+  publicClient: PublicClient,
+  s: ContractFactsSubject,
+  code: Address,
+  named: string,
+) {
+  const notProxyLogic = `${named}, which does not answer proxiableUUID() with the ERC-1967 implementation slot, and this version says a legal body keeps one address while its code moves to a later version`;
+  const slot = await factRead(s, notProxyLogic, () =>
+    publicClient.readContract({ address: code, abi: legalBodyAbi, functionName: "proxiableUUID" }),
+  );
+  if (slot.toLowerCase() !== ERC1967_IMPLEMENTATION_SLOT) throw s.notServable(notProxyLogic);
+}
+
+/**
+ * Read 7 of {proveGuardianSignedChanges}: `initializedVersion()` and `registrar()` on `code`: the
+ * code itself is locked, set up by no one, and it answers the count of setup steps an upgrade is
+ * checked against. Code whose constructor locks it answers the same count whatever its version
+ * ({LOCKED_CODE_INITIALIZED_VERSION}). A refusal starts with `named`, which says which code it
+ * is.
+ */
+async function assertLockedCode(
+  publicClient: PublicClient,
+  s: ContractFactsSubject,
+  code: Address,
+  named: string,
+) {
+  const logic = { address: code, abi: legalBodyAbi } as const;
+  const notLocked = (answers: string) =>
+    `${named}, which ${answers}, while locked legal-body code answers initializedVersion() with ${LOCKED_CODE_INITIALIZED_VERSION} and registrar() with the zero address, and this version says an upgrade is carried out only if the version's one-time setup step is counted under its number`;
+  const [initialized, registrar] = await factRead(
+    s,
+    notLocked("does not answer initializedVersion() and registrar()"),
+    () =>
+      Promise.all([
+        publicClient.readContract({ ...logic, functionName: "initializedVersion" }),
+        publicClient.readContract({ ...logic, functionName: "registrar" }),
+      ]),
+  );
+  if (initialized !== LOCKED_CODE_INITIALIZED_VERSION || !isAddressEqual(registrar, zeroAddress))
+    throw s.notServable(
+      notLocked(
+        `answers initializedVersion() with ${initialized} and registrar() with ${registrar}`,
+      ),
+    );
 }
 
 /**
@@ -1314,11 +1385,11 @@ const CONTRACT_FACTS_PROOFS: Readonly<
  * from this one, and it does not test a contract written to answer falsely: which contract stands
  * at LEGAL_BODY_FACTORY_ADDRESS is the operator's to know.
  *
- * Run at start, after the factory's wiring, for a pair whose agreement states such facts. Each
- * refusal names the version, the factory and the fact that does not hold. A read the contract
- * refused, at any of the reads (no code at the address, or no such function), is a refusal with
- * that read's message. Only a read the node could not answer is a fault: `unreadable`, a
- * verification outage.
+ * Run at start, after the factory's wiring and the start version's check, whose answer it takes
+ * (`p.start`), for a pair whose agreement states such facts. Each refusal names the version, the
+ * factory and the fact that does not hold. A read the contract refused, at any of the reads (no
+ * code at the address, or no such function), is a refusal with that read's message. Only a read
+ * the node could not answer is a fault: `unreadable`, a verification outage.
  *
  * Each named set of facts has its own proof, and a name with none does not compile. The facts of
  * fixed copies ({proveFixedCopies}) and those of the later upgradeable contract
@@ -1328,13 +1399,20 @@ const CONTRACT_FACTS_PROOFS: Readonly<
  */
 export async function assertLegalBodyContractFacts(
   publicClient: PublicClient,
-  p: { factory: Address; facts: LegalBodyContractFacts; agreementVersion: string },
+  p: {
+    factory: Address;
+    facts: LegalBodyContractFacts;
+    agreementVersion: string;
+    /** The start version and its code, as {assertStartVersionOffered} returned them. */
+    start: { version: bigint; implementation: Address };
+  },
 ): Promise<void> {
   const prove = CONTRACT_FACTS_PROOFS[p.facts];
   if (prove === undefined)
     throw new Error(`boot: no proof is written for the contract facts ${String(p.facts)}`);
   await prove(publicClient, {
     factory: p.factory,
+    start: p.start,
     what: `the legal-body contract facts of agreement ${p.agreementVersion} (factory ${p.factory})`,
     notServable: (fact, cause) =>
       new Error(

@@ -14,6 +14,7 @@ import {
     LegalBodyRestoresRecordMock,
     LegalBodyChangesAgentMock,
     LegalBodyChangesFingerprintMock,
+    LegalBodyChangesStatusMock,
     LegalBodyUnreadableMock,
     LegalBodySwitchedUnreadableMock,
     LegalBodyNoMigrateMock,
@@ -62,6 +63,25 @@ contract WrongSlotLogic {
 
     function proxiableUUID() external pure returns (bytes32) {
         return bytes32(uint256(1));
+    }
+}
+
+/// @dev Looks like a locked logic contract on every check, but its `initialize` reverts with the
+///      `InvalidInitialization` selector followed by one more word.
+contract SelectorAndMoreBytesLogic {
+    function registrar() external pure returns (address) {
+        return address(0);
+    }
+
+    function initialize(address, address, uint256, uint256, bytes32) external pure {
+        bytes memory reason = abi.encodePacked(Initializable.InvalidInitialization.selector, uint256(1));
+        assembly {
+            revert(add(reason, 0x20), mload(reason))
+        }
+    }
+
+    function proxiableUUID() external pure returns (bytes32) {
+        return ERC1967Utils.IMPLEMENTATION_SLOT;
     }
 }
 
@@ -247,6 +267,25 @@ contract LegalBodyUpgradePublishTest is LegalBodyUpgradeUnitBase {
     function test_publish_refusesWrongProxiableSlot() public {
         WrongSlotLogic wrong = new WrongSlotLogic();
         _expectPublishRevert(address(wrong), _notImplementation(address(wrong)));
+    }
+
+    /// The probe of `initialize` reads the error's selector, the first 4 bytes of the reason,
+    /// and nothing after them: a target that reverts with `InvalidInitialization` followed by
+    /// more bytes passes it, and is published like any other locked logic contract.
+    function test_publish_acceptsInitializeRevertingWithTheSelectorAndMoreBytes() public {
+        SelectorAndMoreBytesLogic extra = new SelectorAndMoreBytesLogic();
+        (bool ok, bytes memory reason) =
+            address(extra).call(abi.encodeCall(LegalBody.initialize, (address(1), address(2), 1 hours, 0, bytes32(0))));
+        assertFalse(ok);
+        assertEq(reason, abi.encodePacked(Initializable.InvalidInitialization.selector, uint256(1)));
+        assertEq(reason.length, 36);
+
+        vm.prank(novi);
+        uint256 version = factory.publishVersion(address(extra));
+        assertEq(version, 2);
+        assertEq(factory.versionCount(), 2);
+        assertEq(factory.versionInfo(2).implementation, address(extra));
+        assertEq(factory.versionOfImplementation(address(extra)), 2);
     }
 
     /// The registry has no `registrar()`: the probe's call itself reverts, with no factory error.
@@ -1075,11 +1114,13 @@ contract LegalBodyUpgradeMigrationTest is LegalBodyUpgradeUnitBase {
 }
 
 /// @dev The check after every move: the body must still name the guardian the factory records,
-///      the same agent and the same fingerprint, or the upgrade reverts `VersionBrokeBody`.
+///      the same agent, the same fingerprint and the same status, or the upgrade reverts
+///      `VersionBrokeBody`.
 contract LegalBodyUpgradeCheckTest is LegalBodyUpgradeUnitBase {
     /// @dev Schedules `version`, waits, and expects the execute to revert `VersionBrokeBody`.
     ///      Nothing moved: the upgrade is still pending, the record still says version 1, and the
-    ///      body still runs version 1's code with its guardian, agent and fingerprint.
+    ///      body still runs version 1's code with its guardian, agent, fingerprint and the Active
+    ///      status.
     function _expectBroke(uint256 version) internal {
         uint256 executableAt = _schedule(body, version);
         vm.warp(executableAt);
@@ -1097,6 +1138,7 @@ contract LegalBodyUpgradeCheckTest is LegalBodyUpgradeUnitBase {
         assertEq(lb.guardian(), guardian, "the body's guardian");
         assertEq(lb.agentId(), agentId, "the body's agent");
         assertEq(lb.operatingAgreementHash(), OA, "the body's fingerprint");
+        assertEq(uint8(lb.status()), uint8(ILegalBody.Status.Active), "the body's status");
         assertEq(lb.initializedVersion(), 1);
     }
 
@@ -1110,6 +1152,15 @@ contract LegalBodyUpgradeCheckTest is LegalBodyUpgradeUnitBase {
 
     function test_upgrade_versionThatChangesTheFingerprintIsRefused() public {
         _expectBroke(_publish(address(new LegalBodyChangesFingerprintMock())));
+    }
+
+    /// The body's status reads well before the move and reverts after it.
+    function test_upgrade_versionThatMakesTheStatusUnreadableIsRefused() public {
+        _expectBroke(_publish(address(new LegalBodyExtraStatusMock())));
+    }
+
+    function test_upgrade_versionThatChangesTheStatusIsRefused() public {
+        _expectBroke(_publish(address(new LegalBodyChangesStatusMock())));
     }
 
     /// The body's agent reads well before the move and reverts after it.
@@ -1137,6 +1188,25 @@ contract LegalBodyUpgradeCheckTest is LegalBodyUpgradeUnitBase {
         assertEq(LegalBody(body).agentId(), agentId, "the agent the body had at creation");
         assertEq(LegalBody(body).operatingAgreementHash(), OA, "the fingerprint the body had at creation");
         assertEq(LegalBody(body).guardian(), guardian);
+    }
+
+    /// A body whose status read already fails can still move: a read that failed before the move
+    /// is not compared after it. The mocked revert stands for the whole execute, so the status
+    /// fails to read on both sides of the move; once it is cleared, the body answers the status
+    /// it had.
+    function test_upgrade_repairsABodyWhoseStatusReadAlreadyFails() public {
+        LegalBodyV2Mock v2 = _publishV2();
+        vm.warp(_schedule(body, 2));
+        vm.mockCallRevert(body, abi.encodeWithSignature("status()"), "");
+        (bool ok,) = body.staticcall(abi.encodeWithSignature("status()"));
+        assertFalse(ok, "the status read fails before the move");
+
+        vm.prank(stranger);
+        factory.executeLegalBodyUpgrade(body);
+        vm.clearMockedCalls();
+        assertEq(factory.versionOf(body), 2);
+        assertEq(_implementationOf(body), address(v2));
+        assertEq(uint8(LegalBody(body).status()), uint8(ILegalBody.Status.Active), "the status the body had");
     }
 
     /// A version that both leaves the counter short of its number and overwrites the guardian is
@@ -1471,11 +1541,12 @@ contract LegalBodyUpgradeLinkTest is LegalBodyUpgradeUnitBase {
         assertEq(factory.linkedLegalBody(agentId), address(0));
     }
 
-    /// A body whose status cannot be read at all is not linked either.
+    /// A body whose status cannot be read at all is not linked either. The factory refuses a move
+    /// to a version that leaves the status unreadable, so the revert is mocked.
     function test_linked_zeroWhenTheStatusReadReverts() public {
         _point(body);
-        _publish(address(new LegalBodyExtraStatusMock()));
-        _upgrade(body, 2);
+        assertEq(factory.linkedLegalBody(agentId), body);
+        vm.mockCallRevert(body, abi.encodeWithSignature("status()"), "");
         (bool ok,) = body.staticcall(abi.encodeWithSignature("status()"));
         assertFalse(ok, "the body's own status read reverts");
         assertEq(factory.linkedLegalBody(agentId), address(0));

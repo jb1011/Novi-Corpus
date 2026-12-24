@@ -17,6 +17,7 @@ import type Database from "better-sqlite3";
 import { type Hex, getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
+import { CHAIN_UNAVAILABLE_RETRY_AFTER_SECONDS } from "../../src/api/routes/legalBodyOrders";
 import { SqliteEmailOutbox } from "../../src/email/outbox";
 import { ConsoleEmailSender, EmailSendError } from "../../src/email/sender";
 import { grantSignatureNoticeIdempotencyKey } from "../../src/email/templates/grantSignatureNotice";
@@ -74,6 +75,7 @@ import {
   OTHER_FACTORY,
   REGISTRY,
   START_VERSION,
+  TransportFailure,
   adoptFor,
   answerOf,
   appendCheck,
@@ -337,7 +339,7 @@ describe("POST /legal-body-orders/:id/adoption-message", () => {
     expect(snapshot()).toEqual(before);
   });
 
-  test("the chain's answers reach the screen as refusals with their codes and sentences, at both doors: an identity the registry does not know, an agent with no wallet of its own, a start version the factory does not offer, and another agent than the one adopted for", async () => {
+  test("the chain's answers reach the screen as refusals with their codes and sentences, at both doors: an identity the registry does not know (422, as the link message door answers it), an agent with no wallet of its own, a start version the factory does not offer, and another agent than the one adopted for", async () => {
     const app = makeApp();
     const id = (await ordered(app)).legalBodyId;
     const token = await sessionOf(guardian);
@@ -353,7 +355,7 @@ describe("POST /legal-body-orders/:id/adoption-message", () => {
       );
       expectRefusal(await adopt(app, id, signed), code, status);
     };
-    await both("identity_not_found", 404, () => {
+    await both("identity_not_found", 422, () => {
       chain.identityOwner.mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined);
     });
     await both("agent_wallet_required", 409, () => {
@@ -373,6 +375,46 @@ describe("POST /legal-body-orders/:id/adoption-message", () => {
       "agent_differs_from_adoption",
       409,
     );
+  });
+  test("every 503 chain_unavailable of both doors carries Retry-After: 2, whatever its cause: the message door's head before the second the order was placed (the stage head_time), or a chain read that throws at either door; a refusal with another code carries none", async () => {
+    expect(CHAIN_UNAVAILABLE_RETRY_AFTER_SECONDS).toBe(2);
+    const app = makeApp();
+    const row = await ordered(app);
+    const id = row.legalBodyId;
+    const token = await sessionOf(guardian);
+    const signed = await servedAndSigned(app, id);
+    const post = async (path: string, body: object) => {
+      const res = await call(app, "POST", path, token, body);
+      return { retryAfter: res.headers.get("retry-after"), ...(await answerOf(res)) };
+    };
+
+    // The message door's stage head_time: the head is still before the order's second.
+    const placedAt = Math.floor(parseSqliteUtc(row.createdAt) / 1000);
+    chain.head.mockResolvedValueOnce({ number: LINK_HEAD.number, timestamp: BigInt(placedAt - 1) });
+    const early = await post(messagePath(id), { agentId: AGENT_ID });
+    expectRefusal(early, "chain_unavailable", 503);
+    expect(early.retryAfter).toBe("2");
+
+    // A read the node could not answer, at either door.
+    for (const [path, body] of [
+      [messagePath(id), { agentId: AGENT_ID }],
+      [adoptionPath(id), signed],
+    ] as const) {
+      chain.identityOwner.mockRejectedValueOnce(new TransportFailure());
+      const res = await post(path, body);
+      expectRefusal(res, "chain_unavailable", 503);
+      expect(res.retryAfter, path).toBe("2");
+    }
+
+    // Another code: no hint, from the chain's answer or before the chain is read.
+    chain.identityOwner.mockResolvedValueOnce(undefined);
+    const unknown = await post(messagePath(id), { agentId: AGENT_ID });
+    expectRefusal(unknown, "identity_not_found", 422);
+    expect(unknown.retryAfter).toBeNull();
+    const malformed = await post(messagePath(id), { agentId: "042" });
+    expectRefusal(malformed, "invalid_agent_id", 400);
+    expect(malformed.retryAfter).toBeNull();
+    expect(s.adoptions.find(id)).toBeUndefined();
   });
 });
 

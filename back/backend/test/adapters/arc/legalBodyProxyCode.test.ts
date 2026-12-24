@@ -9,13 +9,21 @@ import {
   withoutMetadataTrailer,
 } from "../../../src/adapters/arc/legalBodyProxyCode";
 
-/** The pinned 80 bytes, without `0x`. */
+/** The pinned 80 bytes of the solc 0.8.24 build, without `0x`. */
 const PIN = STANDARD_PROXY_RUNTIMES[0]!.slice(2);
 /**
- * The full runtime of OpenZeppelin's ERC1967Proxy v5.1.0 from a clean build of the repo (solc
- * 0.8.24, paris, optimizer 200, via IR): the pinned 80 bytes and a 53-byte metadata trailer.
+ * The full runtime of OpenZeppelin's ERC1967Proxy v5.1.0 from a clean build of the repo with solc
+ * 0.8.24 (paris, optimizer 200, via IR), the build of the factory on Arc testnet: the pinned 80
+ * bytes and a 53-byte metadata trailer.
  */
 const REAL_RUNTIME: Hex = `0x${PIN}a2646970667358221220298b2f014fa60a20c28887c2d118d7e0514fa1ff4b6c9304e072e013a54cc73764736f6c63430008180033`;
+/** The pinned 81 bytes of the solc 0.8.38 build, without `0x`. */
+const PIN_0838 = STANDARD_PROXY_RUNTIMES[1]!.slice(2);
+/**
+ * The same proxy from a build of the repo with solc 0.8.38 (paris, optimizer 200, via IR), from
+ * `back/out/ERC1967Proxy.sol/ERC1967Proxy.json`: the pinned 81 bytes and a 53-byte trailer.
+ */
+const REAL_RUNTIME_0838: Hex = `0x${PIN_0838}a2646970667358221220f487a877d8ac7b85c2e11795ae497b0e41ecf111b7188a6648991a72c3f4946064736f6c63430008260033`;
 /** The same code with the trailer of another build: another hash of the settings. */
 const OTHER_BUILD: Hex = `0x${PIN}a2646970667358221220${"ab".repeat(32)}64736f6c63430008180033`;
 /** An EIP-1167 minimal proxy to 0x…c2e8, the code of a body of a factory of fixed copies. */
@@ -34,8 +42,26 @@ describe("the pinned proxy code", () => {
     expect(isStandardProxyRuntime(REAL_RUNTIME)).toBe(true);
   });
 
+  test("two entries: the 0.8.24 build first, kept, and the 0.8.38 build, 81 bytes, reading the same slot", () => {
+    expect(STANDARD_PROXY_RUNTIMES).toHaveLength(2);
+    expect(PIN_0838.length).toBe(162);
+    expect(PIN_0838).toContain(ERC1967_IMPLEMENTATION_SLOT.slice(2));
+    expect(PIN_0838).not.toBe(PIN);
+  });
+
+  test("the 0.8.38 runtime, its 53-byte trailer cut, is the second entry", () => {
+    expect((REAL_RUNTIME_0838.length - 2) / 2).toBe(134);
+    expect(withoutMetadataTrailer(REAL_RUNTIME_0838)).toBe(`0x${PIN_0838}`);
+    expect(isStandardProxyRuntime(REAL_RUNTIME_0838)).toBe(true);
+  });
+
   test("another build's trailer passes: only the hash of the settings differs", () => {
     expect(isStandardProxyRuntime(OTHER_BUILD)).toBe(true);
+    expect(
+      isStandardProxyRuntime(
+        `0x${PIN_0838}a2646970667358221220${"ab".repeat(32)}64736f6c63430008260033`,
+      ),
+    ).toBe(true);
   });
 
   test("the comparison ignores the case of the hex", () => {
@@ -49,6 +75,9 @@ describe("the pinned proxy code", () => {
     const changed = REAL_RUNTIME.replace("fdfea264", "fd00a264") as Hex;
     expect(changed).not.toBe(REAL_RUNTIME);
     expect(isStandardProxyRuntime(changed)).toBe(false);
+    const changed0838 = REAL_RUNTIME_0838.replace("fdfea264", "fd00a264") as Hex;
+    expect(changed0838).not.toBe(REAL_RUNTIME_0838);
+    expect(isStandardProxyRuntime(changed0838)).toBe(false);
   });
 
   test("an EIP-1167 copy, the code of a fixed-copy body, fails", () => {
@@ -73,6 +102,7 @@ describe("the pinned proxy code", () => {
 
   test("the pin with no trailer at all fails: its last two bytes are code, not a length", () => {
     expect(isStandardProxyRuntime(`0x${PIN}`)).toBe(false);
+    expect(isStandardProxyRuntime(`0x${PIN_0838}`)).toBe(false);
   });
 });
 
@@ -107,6 +137,7 @@ describe("bodyCodeFault, the rule the statement and the monitor share", () => {
   test("the standard proxy whose slot names the recorded code: no fault", () => {
     expect(bodyCodeFault(REAL_RUNTIME, slotOf(IMPL), IMPL)).toBeUndefined();
     expect(bodyCodeFault(OTHER_BUILD, slotOf(IMPL), IMPL)).toBeUndefined();
+    expect(bodyCodeFault(REAL_RUNTIME_0838, slotOf(IMPL), IMPL)).toBeUndefined();
   });
 
   test("other runtime: a runtime fault, seen as the hash of the code read; checked before the slot", () => {

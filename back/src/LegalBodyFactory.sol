@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity 0.8.38;
 
 import {IERC1822Proxiable} from "@openzeppelin/contracts/interfaces/draft-IERC1822.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
@@ -484,9 +484,10 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     ///         line, so the address never depends on the version. The records are written next.
     ///         When the adoption names a later version, the body then moves to it through the
     ///         same step an upgrade uses, with no wait. That step checks that the body still
-    ///         names its guardian, its agent and its fingerprint (see `_applyVersion`). The
-    ///         creation then checks what an upgrade does not: the body is Active and names this
-    ///         factory as its registrar. Otherwise the whole creation reverts.
+    ///         names its guardian, its agent, its fingerprint and its status (see
+    ///         `_applyVersion`). The creation then checks what an upgrade does not: the body is
+    ///         Active and names this factory as its registrar. Otherwise the whole creation
+    ///         reverts.
     function createLegalBody(Link calldata link, bytes calldata linkSignature, Adoption calldata adoption)
         external
         onlyOwner
@@ -705,10 +706,10 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     ///         particular nothing on chain can prove a version keeps the upgrade lock. What this
     ///         factory can check about a version, it checks at each move of a body to it, not
     ///         here: the body's initialisation counter, and that the body still names the
-    ///         guardian it records, its agent and its fingerprint (see `_applyVersion`). Nothing
-    ///         checks the rest of what a version does, its writes to the delay, the status or
-    ///         the registrar included. A version must inherit LegalBody, be reviewed and have
-    ///         its source verified before it is published.
+    ///         guardian it records, its agent, its fingerprint and its status (see
+    ///         `_applyVersion`). Nothing checks the rest of what a version does, its writes to
+    ///         the delay or the registrar included. A version must inherit LegalBody, be
+    ///         reviewed and have its source verified before it is published.
     function publishVersion(address implementation_) external onlyOwner returns (uint256 version) {
         if (implementation_.code.length == 0) revert NotContract(implementation_);
         if (versionOfImplementation[implementation_] != 0) revert VersionExists(implementation_);
@@ -804,10 +805,10 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     ///         code that was published. The body then moves to it and runs its one-time step, as
     ///         `_applyVersion` describes. Afterwards the body's initialisation counter must
     ///         equal the version's number, and the body must still name the guardian this
-    ///         factory records, the same agent and the same fingerprint. A read that already
-    ///         failed before the move is not compared, so this check never refuses a version
-    ///         that repairs it. The registrar, the status and the delay are not checked. If any
-    ///         of this fails, everything reverts and the upgrade stays pending. State is written
+    ///         factory records, the same agent, the same fingerprint and the same status. A read
+    ///         that already failed before the move is not compared, so this check never refuses
+    ///         a version that repairs it. The registrar and the delay are not checked. If any of
+    ///         this fails, everything reverts and the upgrade stays pending. State is written
     ///         before the call.
     function executeLegalBodyUpgrade(address legalBody) external {
         PendingUpgrade memory pending = pendingUpgrade[legalBody];
@@ -1348,19 +1349,24 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     ///      one call, telling it which version the body leaves. Used by an upgrade, and by a
     ///      creation on a later version. The version's code must be the code that was
     ///      published. The record is written before any call to the body. Just before the move,
-    ///      the body's `agentId()` and `operatingAgreementHash()` are read, each by a guarded
-    ///      read (`_readWord`). Afterwards, in this order:
+    ///      the body's `agentId()`, `operatingAgreementHash()` and `status()` are read, each by a
+    ///      guarded read (`_readWord`). Afterwards, in this order:
     ///      1. the body's initialisation counter must equal the version's number, which holds
     ///         only if the step ran as `reinitializer(version)`, else `MigrationNumberMismatch`;
     ///      2. each by a guarded read, `guardian()` must answer the guardian this factory
-    ///         records, and `agentId()` and `operatingAgreementHash()` the same word as before
-    ///         the move, else `VersionBrokeBody`. A read that already failed before the move is
-    ///         not compared, so this check never refuses a version that repairs it.
+    ///         records, and `agentId()`, `operatingAgreementHash()` and `status()` the same word
+    ///         as before the move, else `VersionBrokeBody`. A read that already failed before the
+    ///         move is not compared, so this check never refuses a version that repairs it.
     ///         The guardian is compared even when it was unreadable before the move: its answer
     ///         must be this factory's record, not an earlier answer of the body.
-    ///      The registrar, the status and the delay are not read here: a later version may hand
-    ///      a body to another registrar, a body moves in any status, and this factory never
-    ///      reads the body's delay. A creation checks the status and the registrar itself.
+    ///      The status is compared with the word it had before, not with Active: a body moves in
+    ///      any status, and a move must leave it as it was. So a later version may add statuses,
+    ///      but must never renumber the existing ones or change a body's status in its one-time
+    ///      step: `linkedLegalBody`, and any contract that reads a body's status as one word,
+    ///      rely on Active being a fixed word.
+    ///      The registrar and the delay are not read here: a later version may hand a body to
+    ///      another registrar, and this factory never reads the body's delay. A creation checks
+    ///      itself that the body is Active and names this factory as its registrar.
     function _applyVersion(address legalBody, uint256 version) private {
         Version storage v = _versions[version - 1];
         address implementation_ = v.implementation;
@@ -1374,6 +1380,7 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
 
         (bool agentRead, uint256 agent) = _readWord(legalBody, ILegalBody.agentId.selector);
         (bool hashRead, uint256 hash) = _readWord(legalBody, ILegalBody.operatingAgreementHash.selector);
+        (bool statusRead, uint256 status) = _readWord(legalBody, ILegalBody.status.selector);
         ILegalBody(legalBody)
             .upgradeToAndCall(implementation_, abi.encodeCall(ILegalBodyVersion.migrate, (fromVersion)));
         // The version's one-time step must have run, under the version's own number. A step
@@ -1381,12 +1388,13 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
         // of step with the list: unable to take a later version, or able to repeat a step.
         uint256 initialized = ILegalBody(legalBody).initializedVersion();
         if (initialized != version) revert MigrationNumberMismatch(version, initialized);
-        // The body must still name the guardian this factory records, the agent and the
-        // fingerprint it answered before the move.
+        // The body must still name the guardian this factory records, and the agent, the
+        // fingerprint and the status it answered before the move.
         if (
             !_stillReads(legalBody, ILegalBody.guardian.selector, true, uint256(uint160(record.guardian)))
                 || !_stillReads(legalBody, ILegalBody.agentId.selector, agentRead, agent)
                 || !_stillReads(legalBody, ILegalBody.operatingAgreementHash.selector, hashRead, hash)
+                || !_stillReads(legalBody, ILegalBody.status.selector, statusRead, status)
         ) revert VersionBrokeBody(version);
         emit LegalBodyUpgraded(legalBody, version, implementation_);
     }
@@ -1563,7 +1571,8 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     ///      controller chose, without its guardian. Three checks, all needed:
     ///      1. `registrar()` is empty. A proxy of a live body has a registrar; a contract that
     ///         has no `registrar()` at all reverts here, which also refuses it.
-    ///      2. `initialize` reverts with exactly `InvalidInitialization`, which proves the
+    ///      2. `initialize` reverts with the `InvalidInitialization` error, read as the first
+    ///         four bytes of the revert data and nothing after them, which proves the
     ///         target's initialisers were disabled at construction. An uninitialised proxy
     ///         would accept the call instead; the revert below then undoes that
     ///         initialisation along with the whole transaction, so the probe leaves no trace.
