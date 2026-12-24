@@ -4,6 +4,7 @@ This page is for the engineer who configures and triages an automated scan of th
 It says what is in scope, who can do what, what we assume about other people's contracts, what the code is meant to guarantee, and what it does on purpose that can look like a fault.
 
 All paths are relative to `back/`, the Foundry project. Line numbers are those of the commit named below.
+Line numbers in `src/` and `script/` are final. Line numbers in `test/` may still move (to confirm after the last test round).
 
 ## 1. What this is
 
@@ -11,7 +12,7 @@ All paths are relative to `back/`, the Foundry project. Line numbers are those o
 - The legal body half is `LegalBody`, `LegalBodyFactory`, `NoviController` and `BreakGlassOneShot`. The treasury half is `TreasuryRecord` (with `TextStore`), `CompanyRecord`, `AgentReceiver` and `AgentReceiverFactory`.
 - Our contracts hold no customer money at rest. A company's money sits in a Safe that the company owns. The one contract of ours that money passes through is `AgentReceiver`, which can send it only to that Safe.
 - The target chain is Arc (mainnet chain id 5042, testnet 5042002). On Arc, USDC is also the gas coin, and one transaction is capped at 16,777,216 gas.
-- Commit: `f722795993751b3c9ee098b7b6d4865fe73df51b` (short `f7227959`), branch `novi-2`. Solidity 0.8.24, OpenZeppelin 5.1.0, Foundry.
+- Commit: (to confirm: the commit of the frozen sources on branch `novi-2`). This page was checked against `158350e2a3816f8ef5b156775cfef7236c9c85c5` (short `158350e2`), branch `feat/freeze-prep-treasury`. The contracts and the deploy scripts are final there; later commits add tests only. Solidity 0.8.38, OpenZeppelin 5.1.0, Foundry.
 
 ## 2. Scope
 
@@ -20,8 +21,8 @@ All paths are relative to `back/`, the Foundry project. Line numbers are those o
 | File | Lines | Its job |
 |---|---|---|
 | `src/LegalBody.sol` | 351 | The legal body of one agent. Holds the fingerprint of its operating agreement, its guardian, its status (Active, WindingDown, Dissolved). Runs behind an ERC-1967 proxy (UUPS). |
-| `src/LegalBodyFactory.sol` | 1626 | Creates every legal body and is its `registrar`. Carries out amendments, version moves and guardian changes that the guardian approved. Lists the published versions of the body's code. Answers `isLegalBody` and `linkedLegalBody`. |
-| `src/NoviController.sol` | 199 | Owns the factory. Relays a call to a target when the caller holds the role for that call's selector. |
+| `src/LegalBodyFactory.sol` | 1635 | Creates every legal body and is its `registrar`. Carries out amendments, version moves and guardian changes that the guardian approved. Lists the published versions of the body's code. Answers `isLegalBody` and `linkedLegalBody`. |
+| `src/NoviController.sol` | 211 | Owns the factory. Relays a call to a target when the caller holds the role for that call's selector. |
 | `src/BreakGlassOneShot.sol` | 99 | A helper that relays one fixed call through the controller once, then gives its role back. |
 | `src/TreasuryRecord.sol` | 941 | For each legal body: the treasury its guardian named, the agent's key, and its grants (what the agent may do, as a published text with dates). Answers `check` to a Safe's rule layer before a payment, and `checkAct` to anyone who holds an agent's signature. No owner. |
 | `src/TextStore.sol` | 148 | Abstract. A store of texts by fingerprint, open to anyone. Inherited by `TreasuryRecord`. |
@@ -48,7 +49,7 @@ All paths are relative to `back/`, the Foundry project. Line numbers are those o
 | File | What it deploys |
 |---|---|
 | `script/DeployMinimal.s.sol` | `LegalBody` (the logic contract, version 1), `LegalBodyFactory`, `NoviController`. |
-| `script/DeployTreasury.s.sol` | `TreasuryRecord`, `CompanyRecord`, `AgentReceiverFactory`. |
+| `script/DeployTreasury.s.sol` | `TreasuryRecord`, `CompanyRecord`, `AgentReceiverFactory`. On Arc mainnet and Arc testnet only. |
 
 ### 2.4 What is deployed, and by what
 
@@ -57,18 +58,25 @@ All paths are relative to `back/`, the Foundry project. Line numbers are those o
 | `LegalBody` logic contract | `DeployMinimal.deploy()` (lines 111-134) | Once. Its constructor disables initializers. |
 | `LegalBodyFactory` | `DeployMinimal.deploy()` | Once. Its owner is the controller from the first block: the controller's address is predicted from the deployer's nonce and given to the factory's constructor. |
 | `NoviController` | `DeployMinimal.deploy()` | Once, with its grants and pins set in the constructor. |
-| One ERC-1967 proxy per legal body | `LegalBodyFactory.createLegalBody` (line 490), by CREATE2 | Per agent. The salt is the digest of the identity owner's link message. |
-| `TreasuryRecord`, `CompanyRecord`, `AgentReceiverFactory` | `DeployTreasury.deploy()` | Once, after the factory exists. |
+| One ERC-1967 proxy per legal body | `LegalBodyFactory.createLegalBody` (line 491), by CREATE2 | Per agent. The salt is the digest of the identity owner's link message. |
+| `TreasuryRecord`, `CompanyRecord`, `AgentReceiverFactory` | `DeployTreasury.deploy()` (lines 212-267) | Once, after the factory exists, in this order. |
 | One `AgentReceiver` per legal body | `AgentReceiverFactory.create` (line 80), by CREATE2 | Per legal body, on its guardian's call. The salt is the body's address. |
 | `BreakGlassOneShot` | By hand, by the operator of an emergency step | Only when needed. Not deployed by any script in scope. |
 | The three libraries | Never | All their functions are `internal`. |
 
 `DeployMinimal.s.sol` checks before it deploys (lines 143-159): the chain id, that the registry is the one pinned for that chain and has code, that admin and executor are set and differ, that the deployer is neither of them.
-It checks after (lines 161-243): the factory's owner is the controller with no pending owner; the executor holds exactly `createLegalBody` and `scheduleOperatingAgreementUpdate`; `publishVersion`, `withdrawVersion` and `disavowLegalBody` are pinned to the factory and granted to no one; the seven selectors of the earlier product are neither granted nor pinned; one version is listed; nobody holds `WILDCARD_ROLE`.
+It checks after (lines 161-243): the factory's owner is the controller with no pending owner; the executor holds `createLegalBody` and `scheduleOperatingAgreementUpdate`, both pinned to the factory, and the admin and the deployer hold neither; `publishVersion`, `withdrawVersion` and `disavowLegalBody` are pinned to the factory and held by none of the admin, the executor and the deployer; the executor holds none of the seven selectors of the earlier product and none of them is pinned; one version is listed, and it is the logic contract; none of those three addresses holds `WILDCARD_ROLE`; the default admin is the admin given, with the delay given and no handover pending.
 `verify(implementation, factory, controller)` (lines 78-98) runs the same checks against a live chain.
 
-`DeployTreasury.s.sol` takes every address from the environment and pins none in code. See 6.7 for what that means.
-It creates no Safe, no rule layer and no receiving contract, and it grants nothing on the controller.
+`DeployTreasury.s.sol` runs on Arc mainnet and Arc testnet only.
+`run()` (lines 145-177) reads nine values from the environment. It refuses a connected chain other than `EXPECTED_CHAIN_ID` and a `GATEWAY_DOMAIN` that does not fit in 32 bits, then prints the inputs, before the checks that follow.
+`_requirePinned` (lines 301-309) then refuses a chain with no pins, and a `USDC`, `GATEWAY_WALLET`, `GATEWAY_MINTER` or `GATEWAY_DOMAIN` other than the value pinned in the script for that chain (lines 101-108).
+`_requireDeployMinimalShape` (lines 318-330) refuses a factory that is not shaped as `DeployMinimal` leaves it: its identity registry must be the one pinned for the chain (lines 111-112, the same two values as in `DeployMinimal`), and its owner must be a contract whose `boundTarget` for `createLegalBody` is that factory.
+The three creations are sent from `DEPLOYER`, the ninth value (line 165).
+`deploy(...)` (lines 212-267) makes the checks that need no pin before any creation (lines 238-257), and reads every contract back before it returns (`_requirePostConditions`, lines 337-376). It makes no check of the pins, so that a test can drive it with stand-ins.
+`verify(treasuryRecord, companyRecord, receiverFactory)` (lines 186-205) is the read-back after the broadcast: the checks of `run` on the factory, then the same post-conditions, on the contracts on the connected chain.
+See 6.7 for what these checks cannot prove.
+The script creates no Safe, no rule layer and no receiving contract, and it grants nothing on the controller.
 
 ### 2.5 Out of scope, but they must stay in the build
 
@@ -84,30 +92,31 @@ Do not delete them from the tree before the run. The in-scope code and its tests
 - `src/libraries/ControllerSelectors.sol` lines 4-6 import `AgentTreasury`, `LegalManager` and `LegalManagerFactory`. Its function `granted()` (line 17) lists seven selectors of the earlier product.
 - `script/DeployMinimal.s.sol` line 181 and `test/DeployMinimal.t.sol` line 85 call `granted()`, to prove those seven selectors are not granted.
 - `test/NoviController.t.sol` imports the three old contracts. That same file holds `BreakGlassOneShotTest` (line 980) and `NoviControllerConstructorTest` (line 1375). Without it, `BreakGlassOneShot` and the controller's constructor have no tests.
-- `test/LegalBodyFactory.t.sol`, `test/LegalBodyFactoryRelay.t.sol`, `test/LegalBodyUpgrade.t.sol` and `test/DeployMinimal.t.sol` import them too.
+- `test/LegalBodyFactory.t.sol`, `test/LegalBodyFactoryRelay.t.sol`, `test/LegalBodyUpgrade.t.sol` and `test/DeployMinimal.t.sol` each import one of them.
 - `test/LegalBody.t.sol` imports `test/mocks/ReentrantLegalManagerActor.sol`.
 
-Two things in the in-scope sources still speak of the earlier product. Read the code, not these comments:
+The header of `src/NoviController.sol` (lines 9-38), the comment of `boundTarget` (lines 48-57) and the `via_ir` comment in `foundry.toml` now describe this release. Three places in the in-scope sources still carry the earlier product. Read the code:
 
-- The header comment of `src/NoviController.sol` (lines 9-27 and 37-46) and the comment on `onERC721Received` (line 177) speak of vaults and of identity tokens handed to the controller. Today's factory never holds, moves or is approved for an identity (`src/LegalBodyFactory.sol` lines 24-25).
-- `foundry.toml` explains `via_ir` by an out-of-scope contract.
+- `src/NoviController.sol` keeps the function `onERC721Received` (line 189). Its comment (lines 185-188) says that it is kept from the earlier product and that nothing sends the controller a token in this release. Today's factory never holds, moves or is approved for an identity (`src/LegalBodyFactory.sol` lines 24-25).
+- The note on the controller's constructor (`src/NoviController.sol` lines 101-104) still speaks of "an unpinned registry selector" and of "a registry migration". In this release no selector of the registry is granted or pinned: every pin names the factory (`ControllerSelectors.minimalPins`, line 69).
+- `ControllerSelectors.granted()` (line 17) is the grant set of the earlier product, as the comment on `minimalGrants()` says (lines 28-33). This release grants `minimalGrants()` (line 34) and nothing else.
 
 ## 3. Roles and trust model
 
 A wallet "approves" in one of two ways, everywhere: by an EIP-712 signature that anyone may send, or by its own call with an empty signature.
-A signature is checked under one rule (`SignatureRule`, copied in `LegalBodyFactory._isValidSignature`, line 1611): ECDSA first, then ERC-1271 if the signer has code.
+A signature is checked under one rule (`SignatureRule`, copied in `LegalBodyFactory._isValidSignature`, line 1620): ECDSA first, then ERC-1271 if the signer has code.
 The guardian is always read from the factory's record, `LegalBodyFactory.bodyRecord(legalBody).guardian`, never from the body and never from a stored copy.
 
 ### 3.1 Keys we hold (the platform)
 
 | Role | Can | Cannot |
 |---|---|---|
-| Controller admin (`DEFAULT_ADMIN_ROLE` on `NoviController`) | Grant or revoke any selector role or `WILDCARD_ROLE`, at once. Set or clear a pin with `setBoundTarget` (line 130), at once. So, by granting itself selectors, reach every owner function of the factory, and `transferOwnership` of the factory. Hand the admin role over, after the delay set at deploy. | Act on a body without its guardian. Every factory function that changes a body asks the guardian's approval, whoever calls. |
+| Controller admin (`DEFAULT_ADMIN_ROLE` on `NoviController`) | Grant or revoke any selector role or `WILDCARD_ROLE`, at once. Set or clear a pin with `setBoundTarget` (line 141), at once. So, by granting itself selectors, reach every owner function of the factory, and `transferOwnership` of the factory. Hand the admin role over, after the delay set at deploy. | Act on a body without its guardian. Every factory function that changes a body asks the guardian's approval, whoever calls. |
 | Executor (a hot key) | Relay `createLegalBody` and `scheduleOperatingAgreementUpdate` to the factory through the controller. | Create a body without the identity owner's link signature and the guardian's adoption signature. Schedule an amendment the guardian did not approve. Relay any other selector. |
-| Factory owner (the controller) | Four functions only: `createLegalBody` (line 490), `publishVersion` (712), `withdrawVersion` (724), `disavowLegalBody` (1169). Plus the two-step ownership transfer of `Ownable2Step`. | Amend, upgrade, dissolve, sweep or re-link a body, or change its guardian. Withdraw version 1. Take a body back after its first 14 days. Renounce ownership (`renounceOwnership` reverts, line 1623). |
+| Factory owner (the controller) | Four functions only: `createLegalBody` (line 491), `publishVersion` (713), `withdrawVersion` (725), `disavowLegalBody` (1170). Plus the two-step ownership transfer of `Ownable2Step`. | Amend, upgrade, dissolve, sweep or re-link a body, or change its guardian. Withdraw version 1. Take a body back after its first 14 days. Renounce ownership (`renounceOwnership` reverts, line 1632). |
 | `CompanyRecord` owner | `setConfirmer`, `voidConfirmer`, `setConfirmation`, two-step ownership transfer. | Write a company's own line. Move money (the contract has none). Renounce ownership. |
 | `CompanyRecord` confirmer | `setConfirmation`: confirm a company's details until a date at most 400 days ahead. | Confirm details other than the ones the company wrote. Confirm once voided. |
-| Deployer keys | Deploy. `DeployMinimal` requires that the deployer is neither the admin nor the executor. | Anything after the deploy, on Arc. See 6.7 for other chains. |
+| Deployer keys | Deploy. `DeployMinimal` requires that the deployer is neither the admin nor the executor. `DeployTreasury` sends from the account given as `DEPLOYER`. | Anything after the deploy, on Arc, unless the operator gave the deployer itself as `COMPANY_RECORD_OWNER` or `COMPANY_RECORD_CONFIRMER`. See 6.7 for other chains. |
 | `BreakGlassOneShot.admin` (whoever deployed that helper) | Call `execute()` once, if the controller admin granted the helper its selector. | Run it twice. Change the call or the target, which are fixed at construction. |
 
 `TreasuryRecord`, `AgentReceiverFactory` and every `AgentReceiver` have no owner, no admin, no pause and no upgrade.
@@ -118,7 +127,7 @@ The guardian is always read from the factory's record, `LegalBodyFactory.bodyRec
 |---|---|---|
 | Guardian (the wallet that answers for the body; in practice a Safe) | On the body, directly: veto an amendment and lift the veto, start, cancel and finish a dissolution, sweep every token and coin the body holds to any address, in any status (`LegalBody.sweep` 246, `sweepNative` 259). Through the factory: approve an amendment, a version move, a guardian change, a recovery wallet, a re-link. In the treasury record: `setTreasury`, `setAgentKey`, `setGrant`, `removeGrant`. Create the body's receiving contract. Start the slow Gateway exit. Approve a Gateway exit request. | Move the body to code the factory's owner did not publish. Leave `Dissolved`. Become the body's treasury or its agent key (refused at naming, and again in `check`). Make the receiving contract pay anyone but the treasury. |
 | New guardian (the wallet taking over) | Approve its own taking over. No wallet becomes guardian without its own approval. | Take over before the wait (the body's delay or 14 days, whichever is longer). |
-| Recovery wallet (named by the guardian, optional) | One thing: `scheduleGuardianRecovery` (line 1022), a change of guardian to itself that waits 30 days and that the guardian can cancel. | Anything else. Start a recovery while another change is pending and can still complete. |
+| Recovery wallet (named by the guardian, optional) | One thing: `scheduleGuardianRecovery` (line 1023), a change of guardian to itself that waits 30 days and that the guardian can cancel. | Anything else. Start a recovery while another change is pending and can still complete. |
 | Identity owner (owner of the ERC-8004 identity, per the registry) | Sign the link that creates a body. Write the pointer to the body in its identity's metadata. Approve a re-link with the guardian. | Reach the body's assets or change its guardian. Make `linkedLegalBody` revert by what it writes in the metadata. |
 | Agent key (named by the guardian in `TreasuryRecord.agentKeyOf`) | Sign acts that `checkAct` verifies. Approve a Gateway exit request whose recipient is the treasury. Call `AgentReceiver.startExit`. | Write anything in the record. Name or accept a treasury. Be the guardian. Send the receiving contract's money anywhere but the treasury. |
 | Treasury (a Safe the company owns) | `acceptLegalBody` and `withdrawAcceptance` in the record, by its own call. Receives everything the receiving contract sends. | Become a body's treasury without the guardian naming it. |
@@ -134,11 +143,11 @@ Three points an attacker model should hold:
 
 | Contract | Where its address comes from | What we call | What we assume |
 |---|---|---|---|
-| ERC-8004 identity registry | Pinned in `script/DeployMinimal.s.sol` lines 37-38: Arc mainnet `0x8004A169FB4a3325136EB29fA0ceB6D2e539a432`, Arc testnet `0x8004A818BFB912233c491871b3d84c89A494BD9e`. Fixed in the factory for life. | `ownerOf` (factory lines 503, 1129, 1283), `getMetadata` (line 1254). | It is an upgradeable ERC-721 that others control (`src/interfaces/IIdentityRegistry.sol` lines 5-7). `ownerOf` names the identity's real owner. It returns well-formed data. If it reverts, `createLegalBody` and `relink` stop and `linkedLegalBody` answers zero. No payment path reads it. |
-| USDC | Environment variable `USDC` of `DeployTreasury.s.sol`. A comment there gives `0x3600000000000000000000000000000000000000` as the value known when the script was written, to be checked again at deploy. | `balanceOf`, `transfer`, `decimals` (deploy only). | Six decimals. `transfer` returns a bool. On Arc the coin and USDC are one balance. USDC can refuse a transfer to or from a blocked address; a sweep then reverts and the money waits. |
-| Circle Gateway wallet | Environment variable `GATEWAY_WALLET`. The script's comment gives testnet `0x0077777d7EBA4688BDeF3E311b846F25870A19B9` and mainnet `0x77777777Dcc4d5A8B6E418Fd04D8997ef11000eE`, to be checked again at deploy. | `availableBalance`, `initiateWithdrawal`, `withdraw` (`src/interfaces/IGatewayWallet.sol`), `domain()` (deploy only). | `withdraw(usdc)` pays the caller its withdrawing balance once the Gateway's wait is over. Circle can change this contract's code; each receiving contract keeps its address for life. |
-| Circle Gateway minter | Environment variable `GATEWAY_MINTER`. Comment: testnet `0x0022222ABE238Cc2C7Bb1f21003F0a260052475B`, mainnet `0x2222222d7164433c4C09B0b0D809a9b52C04C205`. | Never called. Its address is compared in `AgentReceiver.check`. | It pays an approved request to the request's recipient. |
-| Circle's Gateway service (off chain) | None. | It calls `AgentReceiver.isValidSignature`. | It asks once, on a recent block, and uses a request once. Its signing domain is `{name: "GatewayWallet", version: "1"}` with no chain id and no verifying contract (`src/libraries/GatewayBurnIntent.sol`); the chain is bound inside the message, by the two domain fields and the two contract fields. The Gateway domain number comes from `GATEWAY_DOMAIN` (comment: 26) and the script checks it against the wallet's `domain()`. |
+| ERC-8004 identity registry | Pinned in `script/DeployMinimal.s.sol` lines 37-38: Arc mainnet `0x8004A169FB4a3325136EB29fA0ceB6D2e539a432`, Arc testnet `0x8004A818BFB912233c491871b3d84c89A494BD9e`. `script/DeployTreasury.s.sol` lines 111-112 pin the same two values. Fixed in the factory for life. | `ownerOf` (factory lines 504, 1130, 1284), `getMetadata` (line 1255). | It is an upgradeable ERC-721 that others control (`src/interfaces/IIdentityRegistry.sol` lines 5-7). `ownerOf` names the identity's real owner. It returns well-formed data. If it reverts, `createLegalBody` and `relink` stop and `linkedLegalBody` answers zero. No payment path reads it. |
+| USDC | Pinned in `script/DeployTreasury.s.sol` (lines 101 and 105): `0x3600000000000000000000000000000000000000` on Arc mainnet and on Arc testnet. The environment variable `USDC` must equal the pin. Fixed in the receiver factory for life. | `balanceOf`, `transfer`, `decimals` (deploy only). | Six decimals. `transfer` returns a bool. On Arc the coin and USDC are one balance. USDC can refuse a transfer to or from a blocked address; a sweep then reverts and the money waits. |
+| Circle Gateway wallet | Pinned in the same script (lines 102 and 106): mainnet `0x77777777Dcc4d5A8B6E418Fd04D8997ef11000eE`, testnet `0x0077777d7EBA4688BDeF3E311b846F25870A19B9`. `GATEWAY_WALLET` must equal the pin. | `availableBalance`, `initiateWithdrawal`, `withdraw` (`src/interfaces/IGatewayWallet.sol`), `domain()` (deploy only). | `withdraw(usdc)` pays the caller its withdrawing balance once the Gateway's wait is over. Circle can change this contract's code; each receiving contract keeps its address for life. |
+| Circle Gateway minter | Pinned in the same script (lines 103 and 107): mainnet `0x2222222d7164433c4C09B0b0D809a9b52C04C205`, testnet `0x0022222ABE238Cc2C7Bb1f21003F0a260052475B`. `GATEWAY_MINTER` must equal the pin. | Never called. Its address is compared in `AgentReceiver.check`. | It pays an approved request to the request's recipient. |
+| Circle's Gateway service (off chain) | None. | It calls `AgentReceiver.isValidSignature`. | It asks once, on a recent block, and uses a request once. Its signing domain is `{name: "GatewayWallet", version: "1"}` with no chain id and no verifying contract (`src/libraries/GatewayBurnIntent.sol`); the chain is bound inside the message, by the two domain fields and the two contract fields. The Gateway domain number is pinned as 26 for both chains (`script/DeployTreasury.s.sol` lines 104 and 108). `GATEWAY_DOMAIN` must equal the pin, and the script also checks it against the wallet's `domain()` (lines 252-255). |
 | The company's Safe and its rule layer (Zodiac Roles v2.1.1) | No address in this repository. Set up per company, outside these contracts. | The record calls `avatar()` on its caller (selector `0x5aef7de6`). The rule layer calls `TreasuryRecord.check` (selector `0xb0acb980`). Both selectors are pinned in `test/TreasurySurface.t.sol` lines 239-248. | The rule layer enforces amount, payee, token and who pays. Its avatar and its target are both the treasury Safe. It treats a `false` from `check` as a refusal. |
 | OpenZeppelin Contracts and Contracts Upgradeable v5.1.0 | Installed by tag into `lib/`. | `Ownable2Step`, `AccessControlDefaultAdminRules`, `EIP712`, `ECDSA`, `SignatureChecker`, `ERC1967Proxy`, `ERC1967Utils`, `UUPSUpgradeable`, `Initializable`, `ReentrancyGuardUpgradeable`, `SafeERC20`, `Create2`. | They behave as documented for 5.1.0. `DeployMinimal` checks that the factory's `proxyInitCodeHash` matches this repository's `ERC1967Proxy`. |
 | Arc | None. | The chain itself. | Osaka rules. One transaction is capped at 2^24 gas. A call passes on all but a 64th of the gas left. Contracts are compiled for `paris` (no PUSH0). |
@@ -151,31 +160,31 @@ Each line is one statement a test can check, then the functions that carry it.
 
 ### 5.1 Legal body and factory
 
-1. A body is created only by the factory's owner, and only with the identity owner's link signature and the guardian's adoption signature. `LegalBodyFactory.createLegalBody` (490), `_useAdoption` (1323).
+1. A body is created only by the factory's owner, and only with the identity owner's link signature and the guardian's adoption signature. `LegalBodyFactory.createLegalBody` (491), `_useAdoption` (1324).
 2. One link signature creates at most one body, and one adoption is used at most once. CREATE2 salt in `createLegalBody`; `adoptionUsed` in `_useAdoption`.
-3. An adoption is refused when it is older than 7 days, dated in the future, names a withdrawn version, names a version other than 1 published less than 7 days ago, or names an agent key that is zero or the guardian. `_useAdoption` (1323-1345).
-4. An amendment executes only if the guardian approved that exact hash, it is the one scheduled last, it was not cancelled, and the time is within `[executableAt, executableAt + 30 days]`; it executes at most once. `scheduleOperatingAgreementUpdate` (607), `cancelOperatingAgreementUpdate` (637), `executeOperatingAgreementUpdate` (667).
-5. A body's code changes only through `LegalBodyFactory._applyVersion` (1364): at creation, to the version the guardian adopted, or later, to a strictly newer, not withdrawn version the guardian approved, after the body's delay. `scheduleLegalBodyUpgrade` (745), `executeLegalBodyUpgrade` (812), `LegalBody.upgradeToAndCall` (278), `_authorizeUpgrade` (318).
-6. After every version move, the body's `guardian()` equals the factory's record, its `agentId()` and `operatingAgreementHash()` read what they read before, and `initializedVersion()` equals the version's number; otherwise the move reverts. `_applyVersion` (1364-1392), `_stillReads` (1546).
-7. The implementation at a version's address must be the code that was published: a changed codehash is refused. `_applyVersion` (`VersionCodeChanged`), `_requireLockedImplementation` (1574).
-8. The guardian in the factory's record changes only in `_completeGuardianChange` (1402), and after it the body names the same guardian, or the whole step reverts. `executeGuardianChange` (920), `LegalBody.setGuardian` (196).
-9. A change of guardian completes only after its wait: at least 14 days, or the body's delay if longer, for a change both wallets approved; 30 days for a recovery. `_recordGuardianChange` (1460), `scheduleGuardianRecovery` (1022).
-10. A new guardian is never the zero address, the current guardian, the factory, the factory's owner or the body. Checked when scheduled and again when executed. `_checkNewGuardian` (1506).
-11. A completed change of guardian voids what the old wallet approved through the factory and did not finish: all four nonces move on, and the pending amendment, the pending upgrade and the recovery wallet are cleared. `_completeGuardianChange` (1402-1432).
-12. A change of guardian does not complete if the body's operating agreement fingerprint moved since it was scheduled. `executeGuardianChange` (`AgreementChanged`).
+3. An adoption is refused when it is older than 7 days, dated in the future, names a withdrawn version, names a version other than 1 published less than 7 days ago, or names an agent key that is zero or the guardian. `_useAdoption` (1324-1346).
+4. An amendment executes only if the guardian approved that exact hash, it is the one scheduled last, it was not cancelled, and the time is within `[executableAt, executableAt + 30 days]`; it executes at most once. `scheduleOperatingAgreementUpdate` (608), `cancelOperatingAgreementUpdate` (638), `executeOperatingAgreementUpdate` (668).
+5. A body's code changes only through `LegalBodyFactory._applyVersion` (1370): at creation, to the version the guardian adopted, or later, to a strictly newer, not withdrawn version the guardian approved, after the body's delay. `scheduleLegalBodyUpgrade` (746), `executeLegalBodyUpgrade` (813), `LegalBody.upgradeToAndCall` (278), `_authorizeUpgrade` (318).
+6. After every version move, the body's `initializedVersion()` equals the version's number, its `guardian()` equals the factory's record, and its `agentId()`, `operatingAgreementHash()` and `status()` read the same word as before the move; otherwise the move reverts, with `MigrationNumberMismatch` for the number and `VersionBrokeBody` for the rest. So a version's one-time step cannot change a body's status. The status is compared with the word it had before, not with Active: a body moves in any status. A read that already failed before the move is not compared; the guardian always is. `_applyVersion` (1370-1400), `_stillReads` (1554).
+7. The implementation at a version's address must be the code that was published: a changed codehash is refused. `_applyVersion` (`VersionCodeChanged`, line 1373), `_requireLockedImplementation` (1583).
+8. The guardian in the factory's record changes only in `_completeGuardianChange` (1410), and after it the body names the same guardian, or the whole step reverts. `executeGuardianChange` (921), `LegalBody.setGuardian` (196).
+9. A change of guardian completes only after its wait: at least 14 days, or the body's delay if longer, for a change both wallets approved; 30 days for a recovery. `_recordGuardianChange` (1468), `scheduleGuardianRecovery` (1023).
+10. A new guardian is never the zero address, the current guardian, the factory, the factory's owner or the body. Checked when scheduled and again when executed. `_checkNewGuardian` (1514).
+11. A completed change of guardian voids what the old wallet approved through the factory and did not finish: all four nonces move on, and the pending amendment, the pending upgrade and the recovery wallet are cleared. `_completeGuardianChange` (1410-1440).
+12. A change of guardian does not complete if the body's operating agreement fingerprint moved since it was scheduled. `executeGuardianChange` (`AgreementChanged`, line 929).
 13. Only the guardian dissolves or sweeps a body; the registrar cannot. `LegalBody.initiateDissolution` (211), `finalizeDissolution` (232), `sweep` (246), `sweepNative` (259).
 14. `Dissolved` is final: no function changes a body's status once it is `Dissolved`. `LegalBody.cancelDissolution` (222) and `finalizeDissolution` (232) both require `WindingDown`.
 15. On a body, registrar and guardian are never the same address. `LegalBody.initialize` (`RolesMustDiffer`), `_checkNewGuardian`.
 16. A body cannot be initialized twice, and the logic contract cannot be initialized at all. `LegalBody.initialize` (123), the constructor's `_disableInitializers`.
-17. The factory's owner can change what the factory says about an existing body only by `disavowLegalBody`, only within 14 days of the body's creation, and that changes only the answers of `isLegalBody` and `linkedLegalBody`. `disavowLegalBody` (1169).
-18. `linkedLegalBody(agentId)` answers a body only when the identity's pointer is the exact 96-byte encoding for this chain, the body was created here and not taken back, its `agentId()` matches, it is Active, its `registrar()` is this factory, and the identity's current owner is the recorded one. It does not revert on anything the identity owner can write. `linkedLegalBody` (1252-1289).
-19. A re-link changes the recorded identity owner only, and needs the approval of both the identity's current owner and the guardian. `relink` (1119).
+17. The factory's owner can change what the factory says about an existing body only by `disavowLegalBody`, only within 14 days of the body's creation, and that changes only the answers of `isLegalBody` and `linkedLegalBody`. `disavowLegalBody` (1170).
+18. `linkedLegalBody(agentId)` answers a body only when the identity's pointer is the exact 96-byte encoding for this chain, the body was created here and not taken back, its `agentId()` matches, it is Active, its `registrar()` is this factory, and the identity's current owner is the recorded one. It does not revert on anything the identity owner can write. `linkedLegalBody` (1253-1290).
+19. A re-link changes the recorded identity owner only, and needs the approval of both the identity's current owner and the guardian. `relink` (1120).
 20. `renounceOwnership` reverts on the factory and on `CompanyRecord`.
 
 ### 5.2 Controller
 
-21. The controller relays a call only when the caller holds the role of that selector or `WILDCARD_ROLE`, the selector is not zero, a pinned selector goes to its pinned target, and the target has code. `NoviController.fallback` (142-172), `_requireRelayableSelector` (187).
-22. The controller never holds a role on itself. `_grantRole` (195, `SelfRoleForbidden`).
+21. The controller relays a call only when the caller holds the role of that selector or `WILDCARD_ROLE`, the selector is not zero, a pinned selector goes to its pinned target, and the target has code. `NoviController.fallback` (153-183), `_requireRelayableSelector` (199).
+22. The controller never holds a role on itself. `_grantRole` (207, `SelfRoleForbidden`).
 23. The controller never takes or forwards the chain's coin: its `fallback` is not payable and it has no `receive`.
 24. A `BreakGlassOneShot` relays at most once, and when `execute()` returns it holds neither its selector role nor the wildcard. `BreakGlassOneShot.execute` (80-98).
 
@@ -210,6 +219,13 @@ Each line is one statement a test can check, then the functions that carry it.
 45. A confirmation is written only by the confirmer or the owner, only for the details the company wrote, never more than 400 days ahead, and never by a confirmer from its voided time on. `setConfirmation`.
 46. `isConfirmed` is false once the company changes its details, once the date passes, or when the confirmation was made at or after the confirmer's voided time. `isConfirmed`.
 
+### 5.6 Treasury deploy script
+
+The first version of this page listed these two as limitations (items 58 and 59). The script now enforces them. What remains is in 6.7.
+
+47. `DeployTreasury.run` sends nothing unless all of these hold: the connected chain is Arc mainnet or Arc testnet; `USDC`, `GATEWAY_WALLET`, `GATEWAY_MINTER` and `GATEWAY_DOMAIN` are the values pinned in the script for that chain; the factory's identity registry is the one pinned for that chain; and the factory's owner is a contract that pins `createLegalBody` to that factory. `run` (145-177), `_requirePinned` (301-309), `_requireDeployMinimalShape` (318-330), tested in `test/DeployTreasury.t.sol`.
+48. Each of the three contracts holds the inputs it was given, or the script reverts: in the local simulation, before anything is sent (`deploy`, 212-267), and again on chain when `verify` is called (186-205). `_requirePostConditions` (337-376).
+
 Two statements we do not claim, so that no test is written for them:
 
 - "A guardian can be replaced and no address changes." This holds only for a swap of owners inside the guardian's Safe. A change of guardian through the factory changes the address every contract reads. See 6.2.
@@ -225,7 +241,7 @@ Each item is what the code does, and why that is intended. A finding that restat
 2. The admin can therefore grant the factory's `transferOwnership` selector and move the factory's ownership for good. What the new owner gains is the four owner functions of 3.1, no more.
 3. A selector can be granted at run time without a pin. `setBoundTarget` makes no code check on the target, and zero unpins. Pins are a tightening tool, and the deploy sets the ones that matter in the constructor.
 4. The factory's owner creates bodies, and publishes and withdraws versions. A body moves to a version only with its guardian's approval and a wait, or at creation on a version the adoption names and that is at least 7 days old. `_requireLockedImplementation` guards against publishing a version by mistake. It does not guard against the publishing key.
-5. In a body's first 14 days the owner can take it back, with a public reason of 1 to 512 bytes. The body and every right of its guardian stay. A body taken back still passes `_requireCreatedHere` (1515), keeps every write in the treasury record, and still pays from its own treasury.
+5. In a body's first 14 days the owner can take it back, with a public reason of 1 to 512 bytes. The body and every right of its guardian stay. A body taken back still passes `_requireCreatedHere` (1523), keeps every write in the treasury record, and still pays from its own treasury.
 6. The confirmer key writes company confirmations. No money rule reads them. `TreasuryRecord` does not read `CompanyRecord`.
 7. `BreakGlassOneShot.execute` does not revert when the relayed call fails: it reports `ok` and the revert data in its event, so that the roles are given back either way. If the whole transaction runs out of gas, nothing is given back and the grant stands, like any reverted transaction. The helper's `admin` is whoever deployed it, not the controller's admin. Its constructor reads the selector with `mload` into a `bytes4` (line 55), which keeps the first four bytes.
 
@@ -256,7 +272,7 @@ Each item is what the code does, and why that is intended. A finding that restat
 24. A yes from `check` speaks only of the Safe its caller names as `avatar()`. Any contract can name any Safe. This is harmless: `check` can only refuse, and only the rule layer turned on on a Safe can move that Safe's money.
 25. `check` does not look at who pays. The agent key lives in three places: the adoption event at creation, `agentKeyOf` in the record, and the member of the agent's role on the Safe. `setAgentKey` alone does not stop the old key from paying: the Safe's role must be changed too.
 26. `check` does not read `isLegalBody` or the identity link. A body taken back, or whose identity moved, still pays from its own treasury.
-27. `check` runs out of gas when given very little, below about 17,500 gas (to confirm). The rule layer then sees a failed call.
+27. `check` runs out of gas when given very little. The rule layer then sees a failed call. Our test asks it through a caller whose `avatar()` burns all the gas it is given: from 20,000 gas up `check` answers no, and below that it answers no or fails with no data (`test_check_burningAvatarAtEveryGasAmount` in `test/TreasuryRecordCheck.t.sol`). The edge was measured once at 17,511 gas, with warm slots, before the move to solc 0.8.38 (to confirm with 0.8.38).
 28. The chain does not judge whether a grant's new text is wider or narrower than the one before.
 29. An adoption proves a wallet, not a person.
 30. `CompanyRecord.confirmationOf` does not read the body's status. It can answer valid for a body that is winding down or dissolved, while the factory still counts it.
@@ -272,7 +288,7 @@ Each item is what the code does, and why that is intended. A finding that restat
 37. On Arc the coin and USDC are one balance, so the coin step of `sweep` moves at most dust.
 38. `Swept` for a token other than USDC shows only what that token's contract answered. Anyone can name any contract as `token`.
 39. A Gateway balance in a token other than USDC, and NFTs sent to a receiving contract, have no way out.
-40. The code is a body's receiving contract only at `AgentReceiverFactory.receiverOf(legalBody)`. A copy created by another account reads whatever that account names.
+40. The code is a body's receiving contract only at `AgentReceiverFactory.receiverOf(legalBody)`. A copy created by another account reads whatever that account names. The address is computed with CREATE2 from the factory's address, the body's address and `AgentReceiver`'s creation code (`src/AgentReceiverFactory.sol` line 95). That code ends with the compiler's metadata, which changes with the source text. So a factory built from another text of `AgentReceiver.sol`, or of a file it imports (`AgentReceiverFactory.sol` is one of them), a comment included, or with another compiler setting, computes other receiving addresses for every body. A deployed factory keeps the code it was built with. After the freeze these files do not change, and an address published from one build holds only for a factory of that build.
 41. A Gateway credit on another chain is out of reach of a receiving contract on Arc.
 42. `finishExit` assumes that the Gateway wallet's `withdraw(usdc)` pays the caller. The repository's tests use a mock wallet (`test/mocks/MockGatewayWallet.sol`).
 43. A USDC transfer that USDC itself refuses makes the sweep revert. The money waits in the receiving contract.
@@ -281,39 +297,49 @@ Each item is what the code does, and why that is intended. A finding that restat
 
 44. The factory depends on an ERC-8004 registry that others can upgrade. See section 4 for what fails if it does.
 45. The identity's owner can replace the agent wallet in the registry. That is why the record keeps its own agent key, named by the guardian.
-46. A hostile later version of the body's code could make `linkedLegalBody` costly, by burning gas or by a long answer that is copied (`_readWord`, 1538). A contract that calls it passes a gas limit of its own.
+46. A hostile later version of the body's code could make `linkedLegalBody` costly, by burning gas or by a long answer that is copied (`_readWord`, 1546). A contract that calls it passes a gas limit of its own.
 47. The factory, the record, the company record, the receiver factory and every receiving contract cannot be upgraded. Only a legal body can, by the rules of 5.1.
-48. After a version move the factory checks guardian, agent, fingerprint and the initialisation number. It does not read `status()`, `registrar()` or the delay (`src/LegalBodyFactory.sol` lines 1361-1363). A faulty published version could leave a body not Active, which stops every payment (`check` fails closed) and unlinks it, or hand it to another registrar, which would strand it. At creation on a later version, `createLegalBody` does check Active and registrar (`VersionBrokeBody`). See section 9 for the planned check.
-49. A later version must be built on `LegalBody`. Its one-time step must never change the agent number or the fingerprint (`src/interfaces/ILegalBodyVersion.sol`). `LegalBody` has no `virtual` function, so a version that inherits it cannot replace the upgrade lock.
-50. Constructor inputs are checked for zero in the contracts. Code and shape are checked in the deploy scripts. USDC is asked for its decimals and not for code, since Arc's USDC may be a system address.
+48. After a version move the factory checks the initialisation number, the guardian, the agent, the fingerprint and, since this round, the status (invariant 6: the status half of this item moved there). It still does not read `registrar()` or the delay (`src/LegalBodyFactory.sol` lines 1367-1369). A faulty published version could hand a body to another registrar, which would strand it, or change its delay. The status check compares one word before the move with one word after it, no more. It does not stop a version whose other functions change the status later, which would stop every payment (`check` fails closed) and unlink the body. It cannot see a version that renumbers the statuses (item 49). A status read that already failed before the move is not compared. At creation on a later version, `createLegalBody` also checks Active and registrar (`VersionBrokeBody`, line 532).
+49. A later version must be built on `LegalBody`. Its one-time step must never change the agent number, the fingerprint or the body's status (`src/interfaces/ILegalBodyVersion.sol` lines 19-21); the factory refuses a move that does (invariant 6). A later version may add a status after the three that exist. It must never renumber them: `linkedLegalBody`, the creation check and `TreasuryRecord.check` read the status as one word and take Active as a fixed word (`src/LegalBodyFactory.sol` lines 1362-1366, `src/interfaces/ILegalBodyVersion.sol` lines 10-12). No code checks the numbering: a renumbered status reads the same word before and after the move. `LegalBody` has no `virtual` function, so a version that inherits it cannot replace the upgrade lock.
+50. Constructor inputs are checked for zero in the contracts. Code and shape are checked in the deploy scripts. USDC is asked for its decimals and not for code, since Arc's USDC may be a system address; `DeployTreasury.run` also requires the address pinned for the chain.
 
 ### 6.6 Size, time, history
 
-51. A text holds at most 16 parts of 8,192 bytes, 131,072 bytes. The comment in `src/TextStore.sol` (lines 29-34) gives about 13.5 million gas to seal the longest text and 14.9 million to read it back, under the cap of 16,777,216. The exact figures are 13,522,672 and 14,885,115 (to confirm). No in-scope contract reads a text on chain.
+51. A text holds at most 16 parts of 8,192 bytes, 131,072 bytes. The comment in `src/TextStore.sol` (lines 29-34) gives about 13.5 million gas to seal the longest text and 14.9 million to read it back, under the cap of 16,777,216. Measured with solc 0.8.38, the figures are 13,509,860 and 14,872,316 (`test_gas_sealOfSixteenFullParts` in `test/TextStore.t.sol` logs both). They were measured before the status check landed in the factory, which does not touch the store. No in-scope contract reads a text on chain.
 52. The store is open to anyone and keeps every text for good. Texts are public.
 53. A grant's history is by second, not by block. Two texts recorded in one second both stay in the list, and the later one is the text of that second. A text replaced while it still waited is kept only in its event.
 54. A grant's id is 12 bytes of a hash. Another body's grant lands on a taken id only after about 2^96 tries, and `GrantIdTaken` then refuses it.
 55. Every wait reads the block's time. Signature deadlines are at most 24 hours ahead. The factory accepts a body delay of 48 hours to 30 days.
 56. Tokens sent by mistake to the record, the company record, the factory or the controller are lost. None has a function that moves a token.
-57. Events not to take at face value: `Swept` for any token (item 38); `LegalBodyAccepted` and `AcceptanceWithdrawn`, which any caller can emit for any body; for a body created on a later version, `LegalBodyUpgraded` (line 1391) comes before `LegalBodyCreated` (line 535) in the same transaction. Signature bytes in events are not identifiers.
+57. Events not to take at face value: `Swept` for any token (item 38); `LegalBodyAccepted` and `AcceptanceWithdrawn`, which any caller can emit for any body; for a body created on a later version, `LegalBodyUpgraded` (line 1399) comes before `LegalBodyCreated` (line 536) in the same transaction. Signature bytes in events are not identifiers.
 
 ### 6.7 Deploy scripts
 
-58. `DeployTreasury.s.sol` pins no address in code. All eight inputs come from the environment. It checks shape: the factory has code and answers `bodyRecord(address(0))` and `isLegalBody(address(0))` as ours does; the Gateway contracts have code; USDC, wallet and minter differ; `decimals()` is 6; the wallet's `domain()` equals `GATEWAY_DOMAIN`. It does not prove the factory is ours, and any 6-decimal token passes as USDC. The operator checks the addresses.
-59. `DeployTreasury.run()` calls `vm.startBroadcast()` with no key named, and the script has no read-back `verify` function, unlike `DeployMinimal`. Its post-conditions run in the same simulation as the deploy.
-60. On another EVM chain, the key that broadcast `DeployTreasury` could put code of its own at the same `AgentReceiverFactory` address (same deployer, same nonce), and so at each receiving address there. On Arc this changes nothing. Money sent to a receiving address on another chain is not covered by these contracts.
+58. `DeployTreasury.run` now pins USDC, the Gateway wallet, the Gateway minter and the Gateway domain for Arc mainnet and Arc testnet, and refuses every other chain (invariant 47). Four things stay with the operator:
+    - The factory. The shape check proves a factory on the pinned registry whose owner is a contract that pins `createLegalBody` to it. It does not tell our factory from another one `DeployMinimal` created, by us or by anyone, nor from a contract written to answer these reads (`script/DeployTreasury.s.sol` lines 311-317). The operator compares `LEGAL_BODY_FACTORY` with the addresses file.
+    - `COMPANY_RECORD_OWNER` and `COMPANY_RECORD_CONFIRMER`. They come from the environment and are not pinned. The script refuses a zero owner and a confirmer that is the owner, no more.
+    - The pins themselves. The script's comment says they come from Circle's published pages and were read on both chains on 24 December 2026 (lines 46-55). The contracts keep them for life.
+    - `deploy(...)` called on its own. It makes no check of the pins, so that a test can drive it with stand-ins on a local chain. There it checks shape only: the factory has code and answers `bodyRecord(address(0))` and `isLegalBody(address(0))` as ours does; the Gateway contracts have code; USDC, wallet and minter differ; `decimals()` is 6; the wallet's `domain()` equals the domain given. Any 6-decimal token passes as USDC there.
+59. `DeployTreasury.run` now broadcasts from `DEPLOYER` (line 165), and the script has a read-back `verify` function, like `DeployMinimal` (invariant 48). What stays: the script names the account, not the key, and forge must hold that key (for example with `--account` or `--ledger`). The post-conditions of `run` hold in the local simulation, before anything is sent. The check of what is on chain is `verify` (lines 186-205), a second call the operator makes after the broadcast, with the three addresses and the same environment values. Nothing forces that call. `verify` reads the three contracts through their getters. It does not compare the code at those addresses with this build.
+60. On another EVM chain, the key that broadcast `DeployTreasury` could put code of its own at the same `AgentReceiverFactory` address (same deployer, same nonce), and so at each receiving address there. `run` refuses every chain but Arc, which does not bind the key. On Arc this changes nothing. Money sent to a receiving address on another chain is not covered by these contracts.
 
 ### 6.8 For the mutation report
 
-61. Two mutants in `src/LegalBody.sol` are equivalent: removing `onlyRegistrar` at line 283 (`upgradeToAndCall`) or at line 318 (`_authorizeUpgrade`). Each check alone still refuses every caller but the registrar.
-62. The constant 63 in `TreasuryRecord.checkAct` (lines 747 and 757) is near-equivalent under small changes. It separates "the callee ran out of gas" from "the callee refused", and a neighbouring number gives the same answer in almost every run.
+Our own mutation run was made on `f7227959`, with solc 0.8.24, and has not been made again on this build. The four items below come from that run and from reading the code (to confirm after the mutation rerun).
+
+61. Two mutants in `src/LegalBody.sol` are equivalent: removing `onlyRegistrar` at line 283 (`upgradeToAndCall`) or at line 318 (`_authorizeUpgrade`). Each check alone still refuses every caller but the registrar. In our run the first survived, as expected. The second did not compile in our tool, so it was not run.
+62. The constant 63 in `TreasuryRecord.checkAct` (lines 747 and 757) is near-equivalent under small changes. It separates "the callee ran out of gas" from "the callee refused", and a neighbouring number gives the same answer in almost every run. Our tool makes no mutant that moves a number by one, so our run did not test this.
+63. One mutant in `src/LegalBody.sol` is harmless: removing `__ReentrancyGuard_init()` at line 134 (`initialize`). The guard of OpenZeppelin 5.1.0 refuses only when its slot holds the value for "entered", so an unset slot passes like a set one, and the first sweep sets it. Only the raw slot before that sweep, and that sweep's gas, differ. It survived in our run.
+64. Some results can turn on chance. Every mutant of `AgentReceiver.sol` moves the receiving addresses (item 40). Every mutant of `LegalBodyFactory.sol` changes the code hash of the version mocks in `test/mocks/LegalBodyVersions.sol`, which import it. A mutant that turns `!=` into `<` or `>` on an address or on a hash (`src/AgentReceiver.sol` lines 202 and 206, `src/LegalBodyFactory.sol` line 1373) is then caught or missed by the order of two values that change with every build. Tests that try a wrong value on both sides of the right one are being added (to confirm after the mutation rerun).
 
 ## 7. Build and test from a clean clone
 
 ### 7.1 Tools and settings
 
 - Foundry `v1.5.1`, the version `.github/workflows/ci.yml` pins. The tests use `vm.cool`, `vm.snapshotState`, `vm.setEvmVersion`, `vm.getEvmVersion` and the EVM name `osaka`, so an older Foundry may not run them.
-- Settings, all in `foundry.toml`: `solc = "0.8.24"`, `evm_version = "paris"`, optimizer on with 200 runs, `via_ir = true`, `extra_output = ["storageLayout"]`. Keep them. The sources say `pragma solidity ^0.8.24`; the compiler is fixed by `foundry.toml`.
+- Settings, all in `foundry.toml`: `solc = "0.8.38"`, `evm_version = "paris"`, optimizer on with 200 runs, `via_ir = true`, `extra_output = ["storageLayout"]`. Keep them.
+- The in-scope sources, their interfaces and the two in-scope deploy scripts say `pragma solidity 0.8.38;`, so no other compiler version builds them. The out-of-scope files and the tests keep `^0.8.24` (`^0.8.4` under `src/ens/`).
+- solc 0.8.38 warns that `error` and `at` will become keywords in a later version. The warnings come from OpenZeppelin's `ECDSA.sol` (a variable named `error`), from `src/CompanyRecord.sol` (an event field and a variable named `at`, lines 62 and 135) and from test files. They are expected and change nothing in the build.
 - `via_ir` makes a full build slow and heavy on memory.
 - `lib/` is not in git and there are no submodules. Install by tag:
 
@@ -327,7 +353,7 @@ forge test
 ```
 
 - CI runs `forge build`, then `forge test -vv`, with 256 fuzz runs and 256 invariant runs when contract files changed, and 64 and 32 otherwise.
-- Contract sizes, from our own build reports: `LegalBodyFactory` 23,679 bytes, 897 under the 24,576 limit (to confirm); `TreasuryRecord` 12,733 (to confirm); `AgentReceiverFactory` 8,964 (to confirm); `AgentReceiver` 6,634 (to confirm); `LegalBody` 4,947 (to confirm); `CompanyRecord` 3,059 (to confirm). The factory is close to the limit: a tool that adds code to it may push it over.
+- Contract sizes, in runtime bytes, measured on our own builds with solc 0.8.38: `LegalBodyFactory` 22,156, which is 2,420 under the 24,576 limit; `TreasuryRecord` 12,714; `AgentReceiverFactory` 8,911; `AgentReceiver` 6,634; `LegalBody` 4,913; `NoviController` 4,682; `CompanyRecord` 3,074; `BreakGlassOneShot` 2,132. The factory is the one near the limit: a tool that adds much code to it may push it over.
 
 ### 7.2 Tests that need a network
 
@@ -367,13 +393,13 @@ A mutant in a constructor that only makes a test's `setUp()` revert may be repor
 | `NoviControllerConstructorTest` in `test/NoviController.t.sol` (line 1375) | `NoviController` |
 | `NoviControllerConstructorPinsTest` in `test/NoviControllerPins.t.sol` (line 10) | `NoviController`, the pins |
 
-In-scope suites, by contract:
+In-scope suites, by contract (to confirm after the last test round):
 
 - `LegalBody`, `LegalBodyFactory`: `test/LegalBody.t.sol`, `test/LegalBodyAdoption.t.sol`, `test/LegalBodyAmendment.t.sol`, `test/LegalBodyDisavow.t.sol`, `test/LegalBodyFactory.t.sol`, `test/LegalBodyFactoryRelay.t.sol`, `test/LegalBodyGuardianChange.t.sol`, `test/LegalBodyRecovery.t.sol`, `test/LegalBodyRelink.t.sol`, `test/LegalBodyUpgrade.t.sol`, `test/LegalBodyUpgradeFuzz.t.sol`, `test/LegalBodyUpgradeInvariant.t.sol`, `test/LegalBodyUpgradeStorage.t.sol`, `test/LegalBodyReleaseRehearsal.t.sol`
 - `NoviController`, `BreakGlassOneShot`, `ControllerSelectors`: `test/NoviController.t.sol`, `test/NoviControllerPins.t.sol`, `test/DeployMinimal.t.sol`
 - `TreasuryRecord`, `TextStore`: `test/TreasuryRecordNaming.t.sol`, `test/TreasuryRecordGrants.t.sol`, `test/TreasuryRecordCheck.t.sol`, `test/TreasuryRecordAct.t.sol`, `test/TextStore.t.sol`, `test/TreasuryFuzz.t.sol`, `test/TreasuryInvariant.t.sol`, `test/TreasurySurface.t.sol`
 - `AgentReceiver`, `AgentReceiverFactory`, `GatewayBurnIntent`, `SignatureRule`: `test/AgentReceiver.t.sol`, `test/AgentReceiverFactory.t.sol`, `test/TreasurySurface.t.sol`
-- `CompanyRecord`: `test/CompanyRecord.t.sol`, `test/TreasurySurface.t.sol`
+- `CompanyRecord`: `test/CompanyRecord.t.sol`, `test/CompanyRecordConfirmer.t.sol` (both built on `test/helpers/CompanyRecordTestBase.sol`), `test/TreasurySurface.t.sol`
 - Deploy scripts: `test/DeployMinimal.t.sol`, `test/DeployTreasury.t.sol`
 
 Some tests measure gas (`gasleft`, `vm.cool`) in `test/TextStore.t.sol`, `test/TreasuryRecordCheck.t.sol`, `test/TreasuryRecordAct.t.sol`, `test/TreasuryRecordGrants.t.sol`, `test/AgentReceiverFactory.t.sol`, `test/NoviController.t.sol` and `test/LegalBodyFactory.t.sol`. They depend on the compiler settings above. With another optimizer setting or without `via_ir` they can fail on an unchanged source.
@@ -382,15 +408,18 @@ Some tests measure gas (`gasleft`, `vm.cool`) in `test/TextStore.t.sol`, `test/T
 
 1. **`AgentReceiver.check` and `isValidSignature`** (`src/AgentReceiver.sol` lines 166-214), with `GatewayBurnIntent.digest`. This is the one place where a signature of ours releases money held by a third party. Any request shape that gets a yes and does not pay the treasury is a critical finding.
 2. **`AgentReceiver.sweep`, `sweepToken`, `finishExit`** (lines 233-290). Open to anyone, they make external calls, and `sweepToken` calls an address the caller gives. The claim to break is invariant 38.
-3. **`LegalBodyFactory.createLegalBody` with `_useAdoption`** (lines 490-550 and 1323-1345). Two signatures, a CREATE2 proxy, and an optional version move in one transaction. Look for replay across bodies, chains or factories, and for a body created without one of the two approvals.
-4. **The version path**: `publishVersion`, `scheduleLegalBodyUpgrade`, `executeLegalBodyUpgrade`, `_applyVersion`, `_requireLockedImplementation` in the factory, with `LegalBody.upgradeToAndCall` and `_authorizeUpgrade`. The claims to break are invariants 5, 6 and 7.
+3. **`LegalBodyFactory.createLegalBody` with `_useAdoption`** (lines 491-560 and 1324-1346). Two signatures, a CREATE2 proxy, and an optional version move in one transaction. Look for replay across bodies, chains or factories, and for a body created without one of the two approvals.
+4. **The version path**: `publishVersion`, `scheduleLegalBodyUpgrade`, `executeLegalBodyUpgrade`, `_applyVersion`, `_requireLockedImplementation` in the factory, with `LegalBody.upgradeToAndCall` and `_authorizeUpgrade`. The claims to break are invariants 5, 6 and 7. The status check of invariant 6 is new in this round (`_applyVersion`, lines 1383 and 1397).
 5. **Guardian change and recovery**: `scheduleGuardianChange`, `scheduleGuardianRecovery`, `cancelGuardianChange`, `executeGuardianChange`, `_completeGuardianChange`, `setRecoveryWallet`. Look for a way to become guardian without the wait, without the new wallet's approval, or past a cancel; and for a nonce that lets an old signature be used again.
 6. **`TreasuryRecord.check` and `checkAct`** (lines 609-656 and 732-785), with `_readWord` (888) and the gas rule. Look for a yes that should be a no, and for a revert where `check` promises an answer.
-7. **`NoviController.fallback`** (lines 142-172). Look for a call relayed without the selector's role, a pinned selector reaching another target, or a way for the controller to hold a role.
+7. **`NoviController.fallback`** (lines 153-183). Look for a call relayed without the selector's role, a pinned selector reaching another target, or a way for the controller to hold a role.
 
-## 9. Planned before the freeze (not in this commit)
+## 9. What changed since `f7227959`
 
-These two changes are planned and are not in `f7227959`. This page will be updated when they land.
+The first version of this page described commit `f7227959` and listed two changes as planned. Both are in the code now, with three more. This page describes the code after them.
 
-1. **Pragma pinned.** The in-scope sources say `pragma solidity ^0.8.24`. They will say `pragma solidity 0.8.24`. The compiler is already fixed to 0.8.24 by `foundry.toml`, so the bytecode does not change.
-2. **A status check after a version move.** `LegalBodyFactory._applyVersion` will also check that the body's `status()` reads the same word after the move as before it, under the same `_stillReads` rule as guardian, agent and fingerprint. A version that changes a body's status will then be refused with `VersionBrokeBody`. This closes the first half of item 48 in section 6.
+1. **Compiler, and pragma pinned.** `foundry.toml` names solc 0.8.38, where it named 0.8.24. The in-scope sources, their interfaces and the two in-scope deploy scripts say `pragma solidity 0.8.38;`, where they said `^0.8.24`. The bytecode of every contract changed with the compiler.
+2. **A status check after a version move.** `LegalBodyFactory._applyVersion` reads the body's `status()` before the move (line 1383) and requires the same word after it (line 1397), under the same `_stillReads` rule as agent and fingerprint. A version that changes a body's status in its one-time step is refused with `VersionBrokeBody`. This closed the first half of item 48 in section 6: see invariant 6, and items 48 and 49 for what remains.
+3. **Comments.** The header of `src/NoviController.sol`, the comments of `boundTarget`, of the `Relayed` event, of the fallback and of `onERC721Received`, and the `via_ir` comment in `foundry.toml` describe this release. The comments that list the checks after a version move name the status. No code changed with them.
+4. **The treasury deploy script.** `script/DeployTreasury.s.sol` pins USDC and Circle Gateway for Arc mainnet and Arc testnet, refuses every other chain, checks the factory's shape, sends from `DEPLOYER` and has a `verify` read-back. See 2.4, invariants 47 and 48, and 6.7.
+5. **Tests.** `test/CompanyRecord.t.sol` was split into `test/helpers/CompanyRecordTestBase.sol`, `test/CompanyRecord.t.sol` and `test/CompanyRecordConfirmer.t.sol`. Tests were added in `test/LegalBody.t.sol`, `test/LegalBodyUpgrade.t.sol` and `test/DeployTreasury.t.sol`. More tests are being added (to confirm after the last test round).
