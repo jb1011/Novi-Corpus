@@ -99,9 +99,9 @@ contract NoviController is AccessControlDefaultAdminRules, IERC721Receiver {
     /// @param pinSelectors      M5 target pins applied at construction (parallel to `pinTargets`).
     /// @param pinTargets        the sole target each `pinSelectors` entry may be relayed to.
     /// @dev    The pins exist from block 0 rather than from a follow-up admin ceremony: an
-    ///         unpinned registry selector between deploy and ceremony is exactly the window M5
-    ///         exists to close, and a ceremony step that can be forgotten is not a control.
-    ///         {setBoundTarget} remains for LATER changes (a registry migration, an unpin).
+    ///         unpinned selector between deploy and ceremony is exactly the window M5 exists to
+    ///         close, and a ceremony step that can be forgotten is not a control.
+    ///         {setBoundTarget} remains for LATER changes (a new factory, an unpin).
     constructor(
         uint48 initialDelay,
         address admin_,
