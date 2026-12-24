@@ -484,9 +484,10 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     ///         line, so the address never depends on the version. The records are written next.
     ///         When the adoption names a later version, the body then moves to it through the
     ///         same step an upgrade uses, with no wait. That step checks that the body still
-    ///         names its guardian, its agent and its fingerprint (see `_applyVersion`). The
-    ///         creation then checks what an upgrade does not: the body is Active and names this
-    ///         factory as its registrar. Otherwise the whole creation reverts.
+    ///         names its guardian, its agent, its fingerprint and its status (see
+    ///         `_applyVersion`). The creation then checks what an upgrade does not: the body is
+    ///         Active and names this factory as its registrar. Otherwise the whole creation
+    ///         reverts.
     function createLegalBody(Link calldata link, bytes calldata linkSignature, Adoption calldata adoption)
         external
         onlyOwner
@@ -705,10 +706,10 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     ///         particular nothing on chain can prove a version keeps the upgrade lock. What this
     ///         factory can check about a version, it checks at each move of a body to it, not
     ///         here: the body's initialisation counter, and that the body still names the
-    ///         guardian it records, its agent and its fingerprint (see `_applyVersion`). Nothing
-    ///         checks the rest of what a version does, its writes to the delay, the status or
-    ///         the registrar included. A version must inherit LegalBody, be reviewed and have
-    ///         its source verified before it is published.
+    ///         guardian it records, its agent, its fingerprint and its status (see
+    ///         `_applyVersion`). Nothing checks the rest of what a version does, its writes to
+    ///         the delay or the registrar included. A version must inherit LegalBody, be
+    ///         reviewed and have its source verified before it is published.
     function publishVersion(address implementation_) external onlyOwner returns (uint256 version) {
         if (implementation_.code.length == 0) revert NotContract(implementation_);
         if (versionOfImplementation[implementation_] != 0) revert VersionExists(implementation_);
@@ -804,10 +805,10 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     ///         code that was published. The body then moves to it and runs its one-time step, as
     ///         `_applyVersion` describes. Afterwards the body's initialisation counter must
     ///         equal the version's number, and the body must still name the guardian this
-    ///         factory records, the same agent and the same fingerprint. A read that already
-    ///         failed before the move is not compared, so this check never refuses a version
-    ///         that repairs it. The registrar, the status and the delay are not checked. If any
-    ///         of this fails, everything reverts and the upgrade stays pending. State is written
+    ///         factory records, the same agent, the same fingerprint and the same status. A read
+    ///         that already failed before the move is not compared, so this check never refuses
+    ///         a version that repairs it. The registrar and the delay are not checked. If any of
+    ///         this fails, everything reverts and the upgrade stays pending. State is written
     ///         before the call.
     function executeLegalBodyUpgrade(address legalBody) external {
         PendingUpgrade memory pending = pendingUpgrade[legalBody];

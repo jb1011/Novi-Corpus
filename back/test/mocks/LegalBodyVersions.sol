@@ -24,9 +24,11 @@ import {ILegalBodyVersion} from "../../src/interfaces/ILegalBodyVersion.sol";
 // publishes these in another order than their numbers gets a migration that reverts.
 //
 // The factory refuses a move after which the body no longer names the guardian it records, the
-// same agent or the same fingerprint. A faulty version that breaks one of these from the move on
-// can therefore only be refused: LegalBodyFaultyMock and the two that change the agent or the
-// fingerprint do it in their one-time step; LegalBodyUnreadableMock's step is empty, and its
+// same agent, the same fingerprint or the same status. A faulty version that breaks one of these
+// from the move on can therefore only be refused: LegalBodyFaultyMock and the three that change
+// the agent, the fingerprint or the status do it in their one-time step, and so does
+// LegalBodyExtraStatusMock, whose step leaves a value the body's own `status()` cannot return;
+// LegalBodyUnreadableMock's step is empty, and its
 // fault is in its getters, which revert through a body. The switched forms
 // (LegalBodySwitchedFaultyMock, LegalBodySwitchedUnreadableMock) have a clean one-time step and
 // show the same fault only once a test calls `switchOnFault` on the body after the move: they put
