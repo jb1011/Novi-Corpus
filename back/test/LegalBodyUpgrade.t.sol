@@ -66,6 +66,25 @@ contract WrongSlotLogic {
     }
 }
 
+/// @dev Looks like a locked logic contract on every check, but its `initialize` reverts with the
+///      `InvalidInitialization` selector followed by one more word.
+contract SelectorAndMoreBytesLogic {
+    function registrar() external pure returns (address) {
+        return address(0);
+    }
+
+    function initialize(address, address, uint256, uint256, bytes32) external pure {
+        bytes memory reason = abi.encodePacked(Initializable.InvalidInitialization.selector, uint256(1));
+        assembly {
+            revert(add(reason, 0x20), mload(reason))
+        }
+    }
+
+    function proxiableUUID() external pure returns (bytes32) {
+        return ERC1967Utils.IMPLEMENTATION_SLOT;
+    }
+}
+
 abstract contract LegalBodyUpgradeUnitBase is LegalBodyUpgradeTestBase {
     address internal body;
 
@@ -248,6 +267,25 @@ contract LegalBodyUpgradePublishTest is LegalBodyUpgradeUnitBase {
     function test_publish_refusesWrongProxiableSlot() public {
         WrongSlotLogic wrong = new WrongSlotLogic();
         _expectPublishRevert(address(wrong), _notImplementation(address(wrong)));
+    }
+
+    /// The probe of `initialize` reads the error's selector, the first 4 bytes of the reason,
+    /// and nothing after them: a target that reverts with `InvalidInitialization` followed by
+    /// more bytes passes it, and is published like any other locked logic contract.
+    function test_publish_acceptsInitializeRevertingWithTheSelectorAndMoreBytes() public {
+        SelectorAndMoreBytesLogic extra = new SelectorAndMoreBytesLogic();
+        (bool ok, bytes memory reason) =
+            address(extra).call(abi.encodeCall(LegalBody.initialize, (address(1), address(2), 1 hours, 0, bytes32(0))));
+        assertFalse(ok);
+        assertEq(reason, abi.encodePacked(Initializable.InvalidInitialization.selector, uint256(1)));
+        assertEq(reason.length, 36);
+
+        vm.prank(novi);
+        uint256 version = factory.publishVersion(address(extra));
+        assertEq(version, 2);
+        assertEq(factory.versionCount(), 2);
+        assertEq(factory.versionInfo(2).implementation, address(extra));
+        assertEq(factory.versionOfImplementation(address(extra)), 2);
     }
 
     /// The registry has no `registrar()`: the probe's call itself reverts, with no factory error.
