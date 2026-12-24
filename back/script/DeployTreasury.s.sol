@@ -65,8 +65,9 @@ interface IControllerPins {
 ///         is not a factory, a factory on another registry and a factory owned by a key. It does
 ///         not tell our factory from another one `DeployMinimal` created, by us or by anyone,
 ///         nor from a contract written to answer these reads: compare LEGAL_BODY_FACTORY with the
-///         address in the addresses file before a broadcast. It prints every input, DEPLOYER
-///         among them, before any check, and sends the three creations from DEPLOYER.
+///         address in the addresses file before a broadcast. Once the chain id and the size of
+///         GATEWAY_DOMAIN are checked, it prints every input, DEPLOYER among them, before any
+///         other check, and sends the three creations from DEPLOYER.
 ///
 ///         Before any creation, `deploy` refuses inputs that cannot be the factory, the Gateway
 ///         or USDC: a factory with no code, or one that records a guardian for the zero address
@@ -158,8 +159,8 @@ contract DeployTreasury is Script {
             gatewayDomain: uint32(domain)
         });
         address deployer = vm.envAddress("DEPLOYER");
-        // Printed before the checks and the deploy, so a dry run shows every input before
-        // anything is refused or sent.
+        // Printed before the pins are checked and before the deploy, so a dry run on the right
+        // chain shows every input before one of them is refused or anything is sent.
         _printInputs(c, deployer);
         _requirePinned(c);
         vm.startBroadcast(deployer);
