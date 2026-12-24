@@ -7,6 +7,7 @@
 
 .home2 .p-body{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;padding-bottom:72px}
 .home2 .p-body>*{min-width:0}
+.home2 #pricing.sec.wrap{padding-left:32px;padding-right:32px}
 .home2 .plans{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:stretch}
 .home2 .plan{min-width:0}
 .home2 .plan{position:relative;display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:28px 26px 22px}
@@ -54,4 +55,5 @@
   .home2 .p-hero h1{font-size:38px}
   .home2 .addons{grid-template-columns:1fr}
   .home2 .p-body{padding-bottom:48px}
+  .home2 #pricing.sec.wrap{padding-left:20px;padding-right:20px}
 }

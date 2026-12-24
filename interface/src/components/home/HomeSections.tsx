@@ -8,6 +8,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import { PricingPlans } from "@/components/home/PricingPlans";
 
 const TABS = ["guardian", "company", "body", "money"] as const;
 type TabId = (typeof TABS)[number];
@@ -559,14 +560,32 @@ export function HomeSections() {
         id="pricing"
         style={{ borderTop: "1px solid var(--line)" }}
       >
-        <div className="price-row reveal">
-          <div>
-            <div className="tag">Pricing</div>
-            <div className="sp">
-              From $99 <span>plus the state fee</span>
-            </div>
+        <div className="sec-head center">
+          <div className="eyebrow reveal" style={{ justifyContent: "center" }}>
+            <span className="bar" />
+            <span>Pricing</span>
+            <span className="bar" />
           </div>
-          <Link className="btn primary" href="/pricing">
+          <h2 className="reveal">
+            Pay for the company.
+            <br />
+            Not for the theatre.
+          </h2>
+          <p className="reveal d1">
+            One price to form it, one yearly check to keep it standing, and a
+            platform plan when you run many agents. We do not take a cut of what
+            your agent earns.
+          </p>
+          <div className="sample reveal">
+            <span className="dot" />
+            Sample pricing for layout. Numbers to confirm.
+          </div>
+        </div>
+        <div className="reveal" style={{ marginTop: 48 }}>
+          <PricingPlans />
+        </div>
+        <div className="reveal" style={{ marginTop: 28, textAlign: "center" }}>
+          <Link className="btn" href="/pricing">
             See pricing and packages
           </Link>
         </div>

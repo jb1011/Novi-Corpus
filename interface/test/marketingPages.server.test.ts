@@ -36,6 +36,17 @@ describe("the marketing shell links", () => {
     expect(shell).not.toContain("Custody with us, with you, or with a guardian.");
     expect(shell).not.toContain("Paid per call, final in under a second.");
     expect(shell).not.toContain("Invoices and jobs, settled on Arc.");
+    expect(shell).not.toContain('href="/transparency"');
+    expect(shell).not.toContain('href="/personhood"');
+    expect(shell).not.toContain('href="/proof"');
+  });
+
+  test("retired public routes open the pages that replaced them", () => {
+    expect(src("app/transparency/page.tsx")).toContain('permanentRedirect("/records")');
+    expect(src("app/personhood/page.tsx")).toContain('permanentRedirect("/guardianship")');
+    expect(src("app/proof/page.tsx")).toContain('permanentRedirect("/guardianship")');
+    expect(src("components/legalBody/GuardianIdentityCard.tsx")).toContain('href="/guardianship"');
+    expect(src("components/legalBody/GuardianIdentityCard.tsx")).not.toContain('href="/personhood"');
   });
 
   test("mark links that leave the app with a small external icon", () => {

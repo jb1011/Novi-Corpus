@@ -1,6 +1,6 @@
-import { redirect } from "next/navigation";
+import { permanentRedirect } from "next/navigation";
 
-/** /proof retired — replaced by the customer-facing personhood explainer. */
+/** `/proof` retired. Guardianship is the live explainer. */
 export default function ProofRedirect() {
-  redirect("/personhood");
+  permanentRedirect("/guardianship");
 }

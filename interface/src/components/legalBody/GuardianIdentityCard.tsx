@@ -96,7 +96,7 @@ function OperatorCard({
         <li>{G.kept}</li>
         <li>{G.never}</li>
       </ul>
-      <Link href="/personhood" className="mt-4 inline-block text-[12.5px] text-accent">
+      <Link href="/guardianship" className="mt-4 inline-block text-[12.5px] text-accent">
         {G.policy}
       </Link>
     </Card>
@@ -212,7 +212,7 @@ function AutomaticCard({
           <a href={GUARDIAN_NOTICE_URL} target="_blank" rel="noreferrer" className="text-accent">
             {A.notice}
           </a>
-          <Link href="/personhood" className="text-accent">
+          <Link href="/guardianship" className="text-accent">
             {G.policy}
           </Link>
         </div>
