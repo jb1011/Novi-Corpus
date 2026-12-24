@@ -6,6 +6,7 @@ import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.s
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 import {ReentrancyGuardUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/ReentrancyGuardUpgradeable.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {LegalBody} from "../src/LegalBody.sol";
 import {ILegalBody} from "../src/interfaces/ILegalBody.sol";
 import {ILegalBodyVersion} from "../src/interfaces/ILegalBodyVersion.sol";
@@ -171,6 +172,51 @@ contract LegalBodyTest is Test {
         assertEq(usdc.balanceOf(payout), 5 * round);
         assertEq(payout.balance, 3 * round);
         assertEq(body.recordCount(), records, "a sweep is not a recorded change");
+    }
+
+    /// A token the body holds none of is passed over, as the NatSpec says: no transfer is called
+    /// on it and no `AssetsSwept` names it. So a token that refuses a transfer of 0 does not stop
+    /// the sweep of the others.
+    function test_sweep_passesOverATokenWithNoBalance() public {
+        MockUSDC empty = new MockUSDC();
+        MockUSDC funded = new MockUSDC();
+        funded.mint(address(body), 5);
+        address[] memory tokens = new address[](2);
+        tokens[0] = address(empty);
+        tokens[1] = address(funded);
+        // The empty token stands for one that refuses a transfer of 0.
+        vm.mockCallRevert(address(empty), abi.encodeCall(IERC20.transfer, (payout, 0)), "no transfer of 0");
+        vm.expectCall(address(empty), abi.encodeCall(IERC20.transfer, (payout, 0)), 0);
+
+        vm.recordLogs();
+        vm.prank(guardian);
+        body.sweep(tokens, payout);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        assertEq(funded.balanceOf(payout), 5);
+        assertEq(funded.balanceOf(address(body)), 0);
+        uint256 swept;
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter == address(body) && logs[i].topics[0] == LegalBody.AssetsSwept.selector) {
+                swept++;
+                assertEq(logs[i].topics[1], bytes32(uint256(uint160(address(funded)))), "only the funded token");
+            }
+        }
+        assertEq(swept, 1, "one AssetsSwept");
+    }
+
+    /// With no native balance, `sweepNative` sends nothing: it makes no call to the payee, so a
+    /// payee that refuses every payment does not make it revert, and it emits no `NativeSwept`.
+    function test_sweepNative_withNothingDoesNothing() public {
+        assertEq(address(body).balance, 0);
+        // The payee stands for a wallet that refuses every payment.
+        vm.mockCallRevert(payout, bytes(""), "refused");
+        vm.expectCall(payout, bytes(""), 0);
+
+        vm.recordLogs();
+        vm.prank(guardian);
+        body.sweepNative(payout);
+        assertEq(vm.getRecordedLogs().length, 0, "no event");
     }
 
     /// The re-entrant caller is the guardian itself, so its inner call passes the role check and
