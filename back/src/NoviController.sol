@@ -148,8 +148,8 @@ contract NoviController is AccessControlDefaultAdminRules, IERC721Receiver {
     ///         final 20 bytes, if the caller holds that selector's role (or WILDCARD).
     /// @dev    Non-payable and without a `receive`, so the controller never holds or forwards
     ///         native value (Arc's gas token is USDC — dust sent here is refused, not trapped).
-    ///         Return data and reverts are copied back verbatim so the target's custom errors reach the
-    ///         backend SDK intact.
+    ///         Return data and reverts are copied back verbatim so the target's custom errors
+    ///         reach the backend SDK intact.
     fallback() external {
         if (msg.data.length < 24) revert MsgDataInvalid();
 

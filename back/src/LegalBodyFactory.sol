@@ -1571,7 +1571,8 @@ contract LegalBodyFactory is Ownable2Step, EIP712 {
     ///      controller chose, without its guardian. Three checks, all needed:
     ///      1. `registrar()` is empty. A proxy of a live body has a registrar; a contract that
     ///         has no `registrar()` at all reverts here, which also refuses it.
-    ///      2. `initialize` reverts with exactly `InvalidInitialization`, which proves the
+    ///      2. `initialize` reverts with the `InvalidInitialization` error, read as the first
+    ///         four bytes of the revert data and nothing after them, which proves the
     ///         target's initialisers were disabled at construction. An uninitialised proxy
     ///         would accept the call instead; the revert below then undoes that
     ///         initialisation along with the whole transaction, so the probe leaves no trace.
