@@ -10,7 +10,7 @@ reviewed: 2026-11-06
 
 This page describes the contracts of Novi Managed on Arc testnet. The Minimal Novi contracts (`LegalBodyFactory` and the legal bodies it creates) are described here at the mainnet go-live.
 
-Solidity 0.8.24, Foundry, `evm_version = "paris"`: the deployed bytecode was built with it, so keep it for the live-code checks to match. Sources live in [`back/src/`](https://github.com/jb1011/Novi-Corpus/tree/main/back/src). Tests: unit, fuzz, invariant, security, plus fork tests against live Arc registries.
+Solidity, Foundry, `evm_version = "paris"`. The contracts on Arc testnet today were built with solc 0.8.24: to check their live code, build with 0.8.24. The repository now builds with solc 0.8.38 (`back/foundry.toml`), and the next deployment will be built with it. Sources live in [`back/src/`](https://github.com/jb1011/Novi-Corpus/tree/main/back/src). Tests: unit, fuzz, invariant, security, plus fork tests against live Arc registries.
 
 ## `LegalManagerFactory` (Novi Managed)
 
