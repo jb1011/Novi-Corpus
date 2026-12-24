@@ -8,7 +8,7 @@ import {
   type GrantPresenceCheck,
 } from "../persistence/grantPresenceCheckRepository";
 import type { LegalBodyRecord } from "../persistence/legalBodyRepository";
-import type { GuardianVerification } from "../persistence/worldStore";
+import { EXCEPTION_CREDENTIAL, type GuardianVerification } from "../persistence/worldStore";
 import { assertScreeningClear } from "../screening/screen";
 import { assertGuardianNoticeShown } from "./adoption";
 import type { Grant } from "./grant";
@@ -21,7 +21,13 @@ import {
   newGrantPresenceNonce,
 } from "./grantPresence";
 import { grantNeedsSafety } from "./grantSafety";
-import { adoptedOwnAgreement, noticeMode, queueRequiredNotice } from "./grantSafetyDoors";
+import {
+  adoptedOwnAgreement,
+  noticeMode,
+  passedInTime,
+  queueRequiredNotice,
+  takeablePresenceCheck,
+} from "./grantSafetyDoors";
 import { assertOpenDraft } from "./linkDoor";
 import { assertGrantOutlasts } from "./orderGrant";
 import { type LegalBodyOrderDeps, requireOwnedOrder, takeDoorTokens } from "./orders";
@@ -49,6 +55,17 @@ import { refusal, sentenceFor } from "./sentences";
  * is read, as at the adoption doors. The check is opened on any deployment with World wired and a
  * session, whether or not the adoption doors require it there.
  *
+ * For an account Novi Corpus admits without World ID (its human record's credential is
+ * `EXCEPTION_CREDENTIAL`), the check is skipped and its row says so. Every step up to the account's
+ * hold is the same; then no World ID session is looked for; without the record of the checks, 503
+ * `presence_unavailable`, nothing written; the notice where it is required, as above; then, under
+ * the order's lock, the check the adoption doors would take now (`takeablePresenceCheck`, in time)
+ * is answered again where it is one of this same reference, else a new check is written passed at
+ * once (`openPassedByException`), its signal made as for World, with one `grant_presence_skipped`
+ * line. World is never called, and the door needs none wired. The answer says `admitted`, with no
+ * link. The Guardian Wallet's signature is still required at the adoption doors, which take such
+ * a check as any other only while the account's human record is still that exception.
+ *
  * The status door, in this order: a real human; the tenant's order; the check, of that order (else
  * the uniform 404). A pending check is settled under a lock keyed by its id, its row read again
  * first, so two polls landing together settle it once: one World answered before its end goes to
@@ -67,8 +84,11 @@ import { refusal, sentenceFor } from "./sentences";
  *  seconds). */
 export interface PresenceRequestAnswer {
   checkId: string;
-  connectorURI: string;
+  /** The link World App opens; null where the check passed with no World App. */
+  connectorURI: string | null;
   expiresAt: number;
+  /** True where the account is one Novi Corpus admits without World ID: the check passed at once. */
+  admitted: boolean;
 }
 
 /** What the status door answers. `code` and `message` (the code's sentence) are set when the check
@@ -114,8 +134,10 @@ export async function requestPresenceCheck(
   // notice causes no email, and a held account gets none.
   assertGuardianNoticeShown(deps, input?.guardianNoticeVersion);
   assertScreeningClear(deps.screening, deps.environment, row.tenantId, []);
-  // Without the record of the sessions, none can be read: as none held.
   const presence = deps.grantSafety?.presence;
+  if (verification.credential === EXCEPTION_CREDENTIAL)
+    return passByException(deps, presence, { row, hash, grant, termsDoc }, verification, nowSec);
+  // Without the record of the sessions, none can be read: as none held.
   const session = presence?.sessions.findOf(verification);
   if (presence === undefined || session === undefined) throw refusal("presence_not_enrolled", 409);
   if (noticeMode(deps) === "required") queueRequiredNotice(deps, { row, termsDoc, grant }, nowSec);
@@ -143,6 +165,7 @@ async function openOrAnswer(
         checkId: newest.checkId,
         connectorURI: held.connectorURI,
         expiresAt: newest.expiresAt,
+        admitted: false,
       };
   }
   const world = presence.world;
@@ -155,17 +178,7 @@ async function openOrAnswer(
     throw refusal("presence_unavailable", 503);
   }
   const nonce = newGrantPresenceNonce();
-  const signal = grantPresenceSignal({
-    chainId: deps.deployment.chainId,
-    factory: deps.deployment.factory,
-    publicId: row.publicId,
-    manifestHash: hash,
-    grantNumber: grant.value.number,
-    grantVersion: grant.value.version,
-    grantDigest: grant.digest,
-    guardian: row.tenantId,
-    nonce,
-  });
+  const signal = signalOf(deps, draft, nonce);
   const checkId = randomUUID();
   const expiresAt = at + GRANT_PRESENCE_REQUEST_SECONDS;
   let opened: OpenedPresenceRequest;
@@ -200,7 +213,92 @@ async function openOrAnswer(
     grantNumber: check.grantNumber,
     grantVersion: check.grantVersion,
   });
-  return { checkId: check.checkId, connectorURI: opened.connectorURI, expiresAt: check.expiresAt };
+  return {
+    checkId: check.checkId,
+    connectorURI: opened.connectorURI,
+    expiresAt: check.expiresAt,
+    admitted: false,
+  };
+}
+
+/** The signal of a new check of the draft's grant, with its `nonce`: the same for a check in World
+ *  App and for one passed by Novi Corpus's exception. */
+function signalOf(
+  deps: LegalBodyOrderDeps,
+  draft: { row: LegalBodyRecord; hash: Hex; grant: Grant },
+  nonce: Hex,
+): Hex {
+  const { row, hash, grant } = draft;
+  return grantPresenceSignal({
+    chainId: deps.deployment.chainId,
+    factory: deps.deployment.factory,
+    publicId: row.publicId,
+    manifestHash: hash,
+    grantNumber: grant.value.number,
+    grantVersion: grant.value.version,
+    grantDigest: grant.digest,
+    guardian: row.tenantId,
+    nonce,
+  });
+}
+
+/**
+ * The request door's last steps for an account Novi Corpus admits without World ID, whose human
+ * record is `human`: no session is looked for and World is never called. Without the record of the
+ * checks, 503 `presence_unavailable` and nothing written; the notice where it is required; then,
+ * under the order's lock, the check the adoption doors would take now, answered again where it is
+ * one of this same reference and in time, else a new one written passed at once, of the record's
+ * reference.
+ */
+async function passByException(
+  deps: LegalBodyOrderDeps,
+  presence: GrantPresenceDeps | undefined,
+  draft: { row: LegalBodyRecord; hash: Hex; grant: Grant; termsDoc: string },
+  human: GuardianVerification,
+  nowSec: number,
+): Promise<PresenceRequestAnswer> {
+  const { row, grant, termsDoc } = draft;
+  if (presence === undefined) throw refusal("presence_unavailable", 503);
+  if (noticeMode(deps) === "required") queueRequiredNotice(deps, { row, termsDoc, grant }, nowSec);
+  return withKeyedLock(orderPresenceLockKey(row.legalBodyId), async () => {
+    const at = Math.floor((deps.now ?? Date.now)() / 1000);
+    const taken = takeablePresenceCheck(presence, row, grant, human);
+    if (taken?.exceptionReference === human.nullifier && passedInTime(taken, at))
+      return {
+        checkId: taken.checkId,
+        connectorURI: null,
+        expiresAt: taken.expiresAt,
+        admitted: true,
+      };
+    const nonce = newGrantPresenceNonce();
+    const check = presence.checks.openPassedByException({
+      checkId: randomUUID(),
+      legalBodyId: row.legalBodyId,
+      tenantId: row.tenantId,
+      manifestHash: draft.hash,
+      grantNumber: grant.value.number,
+      grantVersion: grant.value.version,
+      grantDigest: grant.digest,
+      nonce,
+      signal: signalOf(deps, draft, nonce),
+      at,
+      exceptionReference: human.nullifier,
+    });
+    // The order, the check and the grant: never the reference, never the address.
+    opsLog("grant_presence_skipped", {
+      level: "info",
+      orderId: row.legalBodyId,
+      checkId: check.checkId,
+      grantNumber: check.grantNumber,
+      grantVersion: check.grantVersion,
+    });
+    return {
+      checkId: check.checkId,
+      connectorURI: null,
+      expiresAt: check.expiresAt,
+      admitted: true,
+    };
+  });
 }
 
 /**

@@ -2,8 +2,9 @@
  * The presence checks before a grant is served for signature (`grant_presence_checks`): opened
  * pending with an end 300 seconds later, settled once (passed with the session nullifier, written
  * under its UNIQUE in the pass's own transaction, or failed with a code), used once when passed,
- * and every pending one failed as the process starts. Each move, and each refusal of the table's
- * triggers and CHECKs.
+ * and every pending one failed as the process starts; or, for an account Novi Corpus admits without
+ * World ID, written passed at once with the reference of its entry on the list. Each move, and
+ * each refusal of the table's triggers and CHECKs.
  *
  * Over a real in-memory database. Every account is one of anvil's published test accounts; every
  * nullifier is made up.
@@ -20,6 +21,7 @@ import {
 } from "../../src/persistence/grantPresenceCheckRepository";
 import { LegalBodyInputError } from "../../src/persistence/legalBodyInput";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
+import { EXCEPTION_CREDENTIAL } from "../../src/persistence/worldStore";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -41,6 +43,9 @@ const hex32 = (digit: string) => `0x${digit.repeat(64)}` as Hex;
 const NULLIFIER_1 = "4242424242424242424242424242424242424242";
 const NULLIFIER_2 = "5353535353535353535353535353535353535353";
 const PASS = { credential: "proof_of_human", worldEnvironment: "staging" } as const;
+/** Made-up references of entries on the list of accounts Novi Corpus admits without World ID. */
+const REFERENCE_1 = `exception:${"a1".repeat(32)}`;
+const REFERENCE_2 = `exception:${"b2".repeat(32)}`;
 
 let s: LegalBodyStores;
 let checks: SqliteGrantPresenceCheckRepository;
@@ -114,6 +119,7 @@ describe("open, find and newestOf", () => {
       sessionNullifier: null,
       credential: null,
       worldEnvironment: null,
+      exceptionReference: null,
       passedAt: null,
       createdAt: T,
       expiresAt: T + 300,
@@ -387,6 +393,127 @@ describe("the moves", () => {
   });
 });
 
+describe("openPassedByException: a check passed by Novi Corpus's exception, for an account it admits without World ID", () => {
+  test("one row, passed at its opening second, credential novi_exception, the entry's reference, no session nullifier and no World environment; read back as stored", () => {
+    const b = body();
+    const written = checks.openPassedByException({
+      ...newCheck(b, { manifestHash: hex32("A"), grantDigest: hex32("B") }),
+      exceptionReference: REFERENCE_1,
+    });
+    expect(EXCEPTION_CREDENTIAL).toBe("novi_exception");
+    expect(written).toEqual({
+      checkId: written.checkId,
+      legalBodyId: b.legalBodyId,
+      tenantId: guardian,
+      manifestHash: hex32("a"),
+      grantNumber: 1,
+      grantVersion: 1,
+      grantDigest: hex32("b"),
+      nonce: written.nonce,
+      signal: hex32("9"),
+      status: "passed",
+      failureCode: null,
+      sessionNullifier: null,
+      credential: EXCEPTION_CREDENTIAL,
+      worldEnvironment: null,
+      exceptionReference: REFERENCE_1,
+      passedAt: T,
+      createdAt: T,
+      expiresAt: T + 300,
+      usedAt: null,
+    });
+    expect(checks.find(written.checkId)).toEqual(written);
+    expect(rows()).toEqual([
+      expect.objectContaining({
+        status: "passed",
+        credential: "novi_exception",
+        exception_reference: REFERENCE_1,
+        session_nullifier: null,
+        world_environment: null,
+        passed_at: T,
+        created_at: T,
+      }),
+    ]);
+  });
+
+  test("the readers and markUsed take it as any passed check: the doors' check, the screen's, used once; pass and fail leave it as it is", () => {
+    const b = body();
+    const OWN = { manifestHash: hex32("5"), grantDigest: hex32("7") };
+    const written = checks.openPassedByException({
+      ...newCheck(b),
+      exceptionReference: REFERENCE_1,
+    });
+    expect(checks.newestOf(b.legalBodyId)?.checkId).toBe(written.checkId);
+    expect(checks.newestUnusedPassOf(b.legalBodyId, OWN)?.checkId).toBe(written.checkId);
+    expect(checks.newestBoundTo(b.legalBodyId, OWN)?.checkId).toBe(written.checkId);
+    expect(
+      checks.pass(written.checkId, { sessionNullifier: NULLIFIER_1, ...PASS, at: T + 1 }),
+    ).toBe("not_pending");
+    expect(checks.fail(written.checkId, "presence_not_approved")).toBe(false);
+    expect(checks.failPending("presence_request_lost")).toBe(0);
+    expect(checks.find(written.checkId)).toEqual(written);
+    expect(checks.markUsed(written.checkId, T + 60)).toBe(true);
+    expect(checks.markUsed(written.checkId, T + 61)).toBe(false);
+    expect(checks.find(written.checkId)).toEqual({ ...written, usedAt: T + 60 });
+    expect(checks.newestUnusedPassOf(b.legalBodyId, OWN)).toBeUndefined();
+  });
+
+  test("the same refusals as open: a legal body that does not exist, or is another tenant's; and a reference of another shape throws before anything is written", () => {
+    const b = body();
+    const theirs = body(other);
+    expect(() =>
+      checks.openPassedByException({
+        ...newCheck(b, { legalBodyId: randomUUID() }),
+        exceptionReference: REFERENCE_1,
+      }),
+    ).toThrow(LegalBodyInputError);
+    expect(() =>
+      checks.openPassedByException({
+        ...newCheck(theirs, { tenantId: guardian }),
+        exceptionReference: REFERENCE_1,
+      }),
+    ).toThrow(LegalBodyInputError);
+    for (const exceptionReference of [
+      "",
+      "a1".repeat(32),
+      `exception:${"A1".repeat(32)}`,
+      `exception:${"a1".repeat(31)}`,
+      `exception:${"a1".repeat(32)}0`,
+      `Exception:${"a1".repeat(32)}`,
+      "4242424242424242424242424242424242424242",
+      undefined,
+    ])
+      expect(
+        () =>
+          checks.openPassedByException({
+            ...newCheck(b),
+            exceptionReference: exceptionReference as string,
+          }),
+        String(exceptionReference),
+      ).toThrow(LegalBodyInputError);
+    expect(() =>
+      checks.openPassedByException({
+        ...newCheck(b, { checkId: "not a uuid" }),
+        exceptionReference: REFERENCE_1,
+      }),
+    ).toThrow(LegalBodyInputError);
+    expect(rows()).toEqual([]);
+  });
+
+  test("a pass with novi_exception as its credential is refused by the table: the row stays pending", () => {
+    const c = checks.open(newCheck(body()));
+    expect(() =>
+      checks.pass(c.checkId, {
+        sessionNullifier: NULLIFIER_1,
+        credential: EXCEPTION_CREDENTIAL,
+        worldEnvironment: "staging",
+        at: T + 1,
+      }),
+    ).toThrow(/CHECK constraint failed/);
+    expect(checks.find(c.checkId)).toMatchObject({ status: "pending", credential: null });
+  });
+});
+
 describe("the table's own guards", () => {
   let b: LegalBodyRecord;
   beforeEach(() => {
@@ -400,11 +527,11 @@ describe("the table's own guards", () => {
         `${verb} INTO grant_presence_checks
            (check_id, legal_body_id, tenant_id, manifest_hash, grant_number, grant_version,
             grant_digest, nonce, signal, status, failure_code, session_nullifier, credential,
-            world_environment, created_at, expires_at, passed_at, used_at)
+            world_environment, exception_reference, created_at, expires_at, passed_at, used_at)
          VALUES (@check_id, @legal_body_id, @tenant_id, @manifest_hash, @grant_number,
            @grant_version, @grant_digest, @nonce, @signal, @status, @failure_code,
-           @session_nullifier, @credential, @world_environment, @created_at, @expires_at,
-           @passed_at, @used_at)`,
+           @session_nullifier, @credential, @world_environment, @exception_reference,
+           @created_at, @expires_at, @passed_at, @used_at)`,
       )
       .run({
         check_id: CHECK_ID,
@@ -421,6 +548,7 @@ describe("the table's own guards", () => {
         session_nullifier: null,
         credential: null,
         world_environment: null,
+        exception_reference: null,
         created_at: T,
         expires_at: T + 300,
         passed_at: null,
@@ -536,6 +664,155 @@ describe("the table's own guards", () => {
     expect(() => set("status = 'pending', failure_code = NULL")).toThrow(moves);
     expect(() => set(`failure_code = NULL, ${PASS_SQL}`)).toThrow(moves);
     expect(rows()[0]).toMatchObject({ status: "failed", failure_code: "presence_not_approved" });
+  });
+
+  /** A row passed by Novi Corpus's exception, as the repository writes one. */
+  const EXCEPTION_ROW = {
+    status: "passed",
+    credential: "novi_exception",
+    exception_reference: REFERENCE_1,
+    passed_at: T,
+  };
+
+  test("a row passed by the exception is taken at birth: passed at its opening second, novi_exception, its reference, no session nullifier, no World environment", () => {
+    expect(() => insert(EXCEPTION_ROW)).not.toThrow();
+    expect(rows()).toEqual([
+      expect.objectContaining({
+        status: "passed",
+        credential: "novi_exception",
+        exception_reference: REFERENCE_1,
+        session_nullifier: null,
+        world_environment: null,
+        passed_at: T,
+        used_at: null,
+      }),
+    ]);
+  });
+
+  test.each([
+    ["a reference on a pending row", { exception_reference: REFERENCE_1 }],
+    [
+      "a reference on a pending row, with novi_exception",
+      { exception_reference: REFERENCE_1, credential: "novi_exception" },
+    ],
+    [
+      "a passed World row carrying a reference",
+      {
+        ...EXCEPTION_ROW,
+        session_nullifier: NULLIFIER_1,
+        credential: "proof_of_human",
+        world_environment: "staging",
+      },
+    ],
+    ["a reference and a session nullifier", { ...EXCEPTION_ROW, session_nullifier: NULLIFIER_1 }],
+    ["a reference and World's environment", { ...EXCEPTION_ROW, world_environment: "staging" }],
+    ["a reference passed after its opening second", { ...EXCEPTION_ROW, passed_at: T + 1 }],
+    ["a reference with another credential", { ...EXCEPTION_ROW, credential: "proof_of_human" }],
+    ["a reference with no credential", { ...EXCEPTION_ROW, credential: null }],
+    [
+      "a reference in upper case",
+      { ...EXCEPTION_ROW, exception_reference: `exception:${"A1".repeat(32)}` },
+    ],
+    [
+      "a reference of 63 hexadecimal characters",
+      { ...EXCEPTION_ROW, exception_reference: `exception:${"a".repeat(63)}` },
+    ],
+    [
+      "a reference of 65 hexadecimal characters",
+      { ...EXCEPTION_ROW, exception_reference: `exception:${"a".repeat(65)}` },
+    ],
+    [
+      "a reference without its prefix",
+      { ...EXCEPTION_ROW, exception_reference: `exceptions${"a1".repeat(32)}` },
+    ],
+    ["an empty reference", { ...EXCEPTION_ROW, exception_reference: "" }],
+    [
+      "a reference in bytes, not text",
+      { ...EXCEPTION_ROW, exception_reference: Buffer.from(REFERENCE_1) },
+    ],
+    [
+      "a reference with a NUL inside",
+      { ...EXCEPTION_ROW, exception_reference: `exception:${"a".repeat(32)}\0${"a".repeat(31)}` },
+    ],
+  ])("%s is refused", (_what, over) => {
+    expect(() => insert(over)).toThrow(/CHECK constraint failed/);
+    expect(rows()).toEqual([]);
+  });
+
+  test("born with a reference: never failed, never used at birth, never over a stored check", () => {
+    const born = /born pending, once/;
+    expect(() =>
+      insert({
+        status: "failed",
+        failure_code: "presence_not_approved",
+        exception_reference: REFERENCE_1,
+      }),
+    ).toThrow(born);
+    expect(() => insert({ ...EXCEPTION_ROW, used_at: T + 1 })).toThrow(born);
+    insert(EXCEPTION_ROW);
+    expect(() => insert({ ...EXCEPTION_ROW, nonce: hex32("2") }, "INSERT OR REPLACE")).toThrow(
+      born,
+    );
+    expect(rows()).toEqual([expect.objectContaining({ check_id: CHECK_ID, nonce: hex32("1") })]);
+  });
+
+  test("a World check never takes a reference, pending, passed or failed, and never passes with novi_exception", () => {
+    insert();
+    const moves = /nothing else moves/;
+    expect(() => set(`exception_reference = '${REFERENCE_1}'`)).toThrow(moves);
+    expect(() => set(`${PASS_SQL}, exception_reference = '${REFERENCE_1}'`)).toThrow(moves);
+    expect(() =>
+      set(
+        `status = 'passed', credential = 'novi_exception', exception_reference = '${REFERENCE_1}', passed_at = ${T}`,
+      ),
+    ).toThrow(moves);
+    expect(() =>
+      set(
+        `status = 'passed', session_nullifier = '${NULLIFIER_1}', credential = 'novi_exception', world_environment = 'staging', passed_at = ${T + 10}`,
+      ),
+    ).toThrow(/CHECK constraint failed/);
+    set(PASS_SQL);
+    expect(() => set(`exception_reference = '${REFERENCE_1}'`)).toThrow(moves);
+    expect(rows()[0]).toMatchObject({
+      status: "passed",
+      credential: "proof_of_human",
+      exception_reference: null,
+    });
+    // A failed one neither.
+    const failedId = "7f1c2a3b-4d5e-4f60-8a71-9b2c3d4e5f60";
+    insert({ check_id: failedId, nonce: hex32("2") });
+    const update = (sql: string) =>
+      s.db.prepare(`UPDATE grant_presence_checks SET ${sql} WHERE check_id = ?`).run(failedId);
+    expect(() =>
+      update(
+        `status = 'failed', failure_code = 'presence_not_approved', exception_reference = '${REFERENCE_1}'`,
+      ),
+    ).toThrow(moves);
+    update("status = 'failed', failure_code = 'presence_not_approved'");
+    expect(() => update(`exception_reference = '${REFERENCE_1}'`)).toThrow(moves);
+  });
+
+  test("the reference never changes after the insert; the row is used once, and nothing else of it moves", () => {
+    insert(EXCEPTION_ROW);
+    const moves = /nothing else moves/;
+    for (const sql of [
+      `exception_reference = '${REFERENCE_2}'`,
+      "exception_reference = NULL",
+      `exception_reference = NULL, session_nullifier = '${NULLIFIER_1}', credential = 'proof_of_human', world_environment = 'staging'`,
+      "credential = 'proof_of_human'",
+      `passed_at = ${T + 1}`,
+      "status = 'failed', failure_code = 'presence_replayed', credential = NULL, exception_reference = NULL, passed_at = NULL",
+      `used_at = ${T + 20}, exception_reference = '${REFERENCE_2}'`,
+    ])
+      expect(() => set(sql), sql).toThrow(moves);
+    set(`used_at = ${T + 20}`);
+    expect(() => set(`exception_reference = '${REFERENCE_2}'`)).toThrow(moves);
+    expect(() => set(`used_at = ${T + 21}`)).toThrow(moves);
+    expect(rows()[0]).toMatchObject({
+      status: "passed",
+      exception_reference: REFERENCE_1,
+      used_at: T + 20,
+    });
   });
 
   test("no trigger of the table reads legal_bodies, so a migration can rebuild that table with checks stored", () => {

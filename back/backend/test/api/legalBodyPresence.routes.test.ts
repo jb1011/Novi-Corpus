@@ -2,7 +2,8 @@
  * The presence check's two routes, `POST /legal-body-orders/:id/presence` and
  * `GET /legal-body-orders/:id/presence/:checkId`, mounted as a deployment mounts them: behind the
  * session protection of the order doors, their answers and refusals as the app renders them, and
- * the composition root's wiring. The doors' own rules are tested in
+ * the composition root's wiring; an account Novi Corpus admits without World ID is answered with no
+ * link, World not wired. The doors' own rules are tested in
  * test/legalBody/grantPresenceDoors.test.ts. Then the two adoption doors and the grant-safety view
  * where the check is required, as the app renders them; their rules are tested in
  * test/legalBody/grantPresenceAdoption.test.ts.
@@ -36,6 +37,7 @@ import {
   ACTION,
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_4,
+  ANVIL_ACCOUNT_5,
   CHAIN_ID,
   recordHuman,
 } from "../helpers/customerCompanyFixtures";
@@ -44,6 +46,7 @@ import {
   JWT_SECRET,
   type Json,
   type LegalBodyStores,
+  admitWithoutWorldId,
   answerOf,
   call,
   customerCompany,
@@ -186,6 +189,7 @@ describe("the presence routes", () => {
       checkId: expect.stringMatching(/^[0-9a-f-]{36}$/),
       connectorURI: CONNECTOR,
       expiresAt: nowSec + 300,
+      admitted: false,
     });
     // A second press, with a body: the same check.
     const again = await answerOf(await call(app, "POST", presencePath(row.legalBodyId), token, {}));
@@ -219,6 +223,43 @@ describe("the presence routes", () => {
     }
     expect(lines.some((l) => l.includes("grant_presence_opened"))).toBe(true);
     expect(lines.some((l) => l.includes("grant_presence_settled"))).toBe(true);
+  });
+
+  test("an account Novi Corpus admits without World ID, World not wired: 200 with the check, no link, admitted; it reads passed at once", async () => {
+    const admitted = ANVIL_ACCOUNT_5;
+    admitWithoutWorldId(s, admitted.address, nowMs);
+    const app = makeApp(orderDeps());
+    const companyId = customerCompany(s, admitted.address, {
+      filingNumber: "TEST-0002",
+      wordingVersion: "2026-11-draft-3",
+    });
+    const row = createOrder(orderDeps(), admitted.address, {
+      companyId,
+      grant: structuredClone(A),
+    });
+    const token = await sessionOf(admitted);
+
+    const opened = await answerOf(await call(app, "POST", presencePath(row.id), token));
+    expect(opened.status).toBe(200);
+    const nowSec = Math.floor(nowMs / 1000);
+    expect(opened.body).toEqual({
+      checkId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      connectorURI: null,
+      expiresAt: nowSec + 300,
+      admitted: true,
+    });
+    const passed = await answerOf(
+      await call(app, "GET", statusPath(row.id, opened.body.checkId), token),
+    );
+    expect(passed.body).toEqual({
+      status: "passed",
+      code: null,
+      message: null,
+      passedAt: nowSec,
+      validUntil: nowSec + 900,
+    });
+    expect(lines.some((l) => l.includes("grant_presence_skipped"))).toBe(true);
+    expect(lines.some((l) => l.includes("grant_presence_opened"))).toBe(false);
   });
 
   test("refusals are rendered with their code and sentence; no session is 401, a waiver 403, a body over the limit 413", async () => {

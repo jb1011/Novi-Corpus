@@ -1,7 +1,8 @@
 /**
  * The Guardian's World ID session (`guardian_world_sessions`): the session World ID created inside
  * the Guardian's own uniqueness proof, one per verification, never replaced, never a second, never
- * a waiver's; and the session a door reads, the one of the account's current verification row.
+ * a waiver's nor that of an account Novi Corpus admits without World ID; and the session a door
+ * reads, the one of the account's current verification row.
  *
  * Over a real in-memory database. Every account is one of anvil's published test accounts; every
  * session id and nullifier is made up, in World's shapes.
@@ -13,7 +14,7 @@ import {
   SqliteGuardianWorldSessionRepository,
 } from "../../src/persistence/guardianWorldSessionRepository";
 import { LegalBodyInputError } from "../../src/persistence/legalBodyInput";
-import { SqliteWorldStore } from "../../src/persistence/worldStore";
+import { EXCEPTION_CREDENTIAL, SqliteWorldStore } from "../../src/persistence/worldStore";
 import {
   ACTION,
   ANVIL_ACCOUNT_2,
@@ -122,6 +123,15 @@ describe("record", () => {
     expect(() =>
       sessions.record(sessionOf({ nullifier: NULLIFIER_2, tenantId: other, sessionId: SESSION_2 })),
     ).toThrow(/never of a waiver/);
+    expect(rows()).toEqual([]);
+  });
+
+  test("the database refuses a session on the record of an account Novi Corpus admits without World ID: it holds no World proof either", () => {
+    const reference = `exception:${"c3".repeat(32)}`;
+    recordHuman(store, other, reference, T * 1000, EXCEPTION_CREDENTIAL);
+    expect(() =>
+      sessions.record(sessionOf({ nullifier: reference, tenantId: other, sessionId: SESSION_2 })),
+    ).toThrow(/nor of an account admitted without World ID/);
     expect(rows()).toEqual([]);
   });
 

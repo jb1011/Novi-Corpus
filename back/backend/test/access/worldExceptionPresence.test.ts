@@ -1,0 +1,258 @@
+/**
+ * The presence check of an account Novi Corpus admits without World ID, over the real exception
+ * list: the operator's commands put the account on the list (`addAccess`, then
+ * `addWorldException`), the request door passes the check with no World App, under the entry's
+ * reference, and the two adoption doors take it with the Guardian Wallet's signature. Taken off the
+ * list after the request (`removeWorldException`), the account holds no human record the doors
+ * serve: both adoption doors refuse it as an account with no World ID, and the check stays unused.
+ *
+ * The real operator's commands, the real exception list, access list and World store, the approved
+ * Charter pair on production, World not wired, over a real in-memory database. Every key is one of
+ * anvil's published test accounts, never a real wallet, and every name, filing number and address
+ * is made up.
+ */
+import type Database from "better-sqlite3";
+import type { Hex } from "viem";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { addAccess } from "../../src/cli/access";
+import { addWorldException, removeWorldException } from "../../src/cli/worldException";
+import type { Config } from "../../src/config/env";
+import { SqliteEmailOutbox } from "../../src/email/outbox";
+import { ConsoleEmailSender } from "../../src/email/sender";
+import { grantSignatureNoticeIdempotencyKey } from "../../src/email/templates/grantSignatureNotice";
+import { ApiError } from "../../src/errors";
+import {
+  adoptAgreement,
+  adoptionMessage,
+  adoptionTypedDataWire,
+  buildAdoptionMessage,
+} from "../../src/legalBody/adoption";
+import { readVerifiedAgreement } from "../../src/legalBody/agreement";
+import { requestPresenceCheck } from "../../src/legalBody/grantPresenceDoors";
+import type { GrantSafetyDeps } from "../../src/legalBody/grantSafety";
+import { type LegalBodyOrderDeps, createOrder } from "../../src/legalBody/orders";
+import { GUARDIAN_PRIVACY_NOTICE } from "../../src/legalBody/texts/guardianNotice";
+import { CHARTER_LEGAL_TEXTS } from "../../src/legalBody/texts/sets";
+import { migrate, openDatabase } from "../../src/persistence/db";
+import { SqliteGrantPresenceCheckRepository } from "../../src/persistence/grantPresenceCheckRepository";
+import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEmailRepository";
+import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
+import { SqliteWorldIdExceptionRepository } from "../../src/persistence/worldIdExceptionRepository";
+import { EXCEPTION_CREDENTIAL } from "../../src/persistence/worldStore";
+import { ACTION, ANVIL_ACCOUNT_2, type Signer } from "../helpers/customerCompanyFixtures";
+import { A } from "../helpers/grantFixtures";
+import {
+  type LegalBodyStores,
+  approvedCharterTexts,
+  customerCompany,
+  grantSafetyDepsOf,
+  legalBodyOrderDeps,
+  openLegalBodyStores,
+} from "../helpers/legalBodyFixtures";
+
+/** The Guardian's notice, approved: a production deployment serves it once its words are approved,
+ *  so this file's doors serve a copy marked approved, as the adoption doors' tests do. */
+vi.mock("../../src/legalBody/texts/guardianNotice", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../src/legalBody/texts/guardianNotice")>();
+  return {
+    ...real,
+    GUARDIAN_PRIVACY_NOTICE: Object.freeze({
+      ...real.GUARDIAN_PRIVACY_NOTICE,
+      status: "approved" as const,
+    }),
+  };
+});
+
+const DAY = 24 * 60 * 60 * 1000;
+
+/** The account Novi Corpus admits without World ID: anvil's published account #2. */
+const ADMITTED_SIGNER: Signer = ANVIL_ACCOUNT_2;
+const ADMITTED = ADMITTED_SIGNER.address;
+const EMAIL = "guardian.one@example.test";
+/** What a screen posts back of the Guardian's notice on a production deployment. */
+const SHOWN = { guardianNoticeVersion: GUARDIAN_PRIVACY_NOTICE.version };
+
+/** What the operator's commands read of a mainnet's configuration, where the access list is
+ *  required. World ID records under the doors' own action. */
+const CFG: Pick<Config, "world" | "accessList" | "arcNetwork"> = {
+  world: {
+    appId: "app_test",
+    rpId: "rp_test",
+    rpSigningKey: `0x${"1".repeat(64)}`,
+    action: ACTION,
+    requireGuardian: true,
+    environment: "production",
+    attestMinAge: 18,
+  },
+  accessList: { required: true },
+  arcNetwork: "mainnet",
+};
+
+let db: Database.Database;
+let s: LegalBodyStores;
+let outbox: SqliteEmailOutbox;
+let safety: GrantSafetyDeps;
+/** The server's clock, in milliseconds, on a whole second: each test moves it. */
+let clock: number;
+
+beforeEach(() => {
+  clock = Math.floor(Date.now() / 1000) * 1000;
+  db = openDatabase(":memory:");
+  migrate(db);
+  s = openLegalBodyStores(db);
+  outbox = new SqliteEmailOutbox(db, { now: () => clock });
+  // World is not wired: the request door never calls it for this account.
+  safety = grantSafetyDepsOf(db, outbox);
+  // The commands and the skipped check each write an ops line: kept off stdout here.
+  vi.spyOn(console, "log").mockImplementation(() => {});
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  db.close();
+});
+
+const seconds = () => Math.floor(clock / 1000);
+
+/** The account admitted as the operator admits it on production: on the access list first, then
+ *  on the exception list. Answers the entry's reference. */
+function admit(): string {
+  addAccess(
+    db,
+    CFG,
+    ADMITTED,
+    { label: "entry-a", operator: "op-a", yes: true },
+    () => clock - 2 * DAY,
+  );
+  addWorldException(
+    db,
+    CFG,
+    ADMITTED,
+    { label: "entry-a", reason: "admitted by hand", operator: "op-a", yes: true },
+    () => clock - DAY,
+  );
+  const entry = new SqliteWorldIdExceptionRepository(db).find(ADMITTED);
+  if (entry === undefined) throw new Error("the account is not on the exception list");
+  return entry.reference;
+}
+
+/** The order doors of a production deployment on the Charter pair (approved), on this test's
+ *  clock: the presence check and the notice are required. */
+const production = (): LegalBodyOrderDeps =>
+  legalBodyOrderDeps(s, {
+    environment: "production",
+    texts: approvedCharterTexts(),
+    grantSafety: safety,
+    now: () => clock,
+  });
+
+/** A draft of the account on the Charter pair with grant `A`, placed through the order door of a
+ *  test deployment, for its own company. */
+function charterDraft(): LegalBodyRecord {
+  const companyId = customerCompany(s, ADMITTED, {
+    filingNumber: "TEST-0001",
+    wordingVersion: "2026-11-draft-3",
+  });
+  const door = legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS });
+  const id = createOrder(door, ADMITTED, { companyId, grant: structuredClone(A) }).id;
+  return s.repo.findById(id) as LegalBodyRecord;
+}
+
+/** The signature of the order's adoption issued at `issuedAt`, as the Guardian Wallet signs the
+ *  served typed data, with what a production screen posts back of the Guardian's notice. */
+async function signedAt(row: LegalBodyRecord, issuedAt: number) {
+  if (row.oaManifestHash === null) throw new Error("no agreement");
+  const verified = readVerifiedAgreement(s.docStore, row.legalBodyId, row.oaManifestHash);
+  if (verified === undefined) throw new Error("unreadable agreement");
+  const message = buildAdoptionMessage(row, verified.terms, BigInt(issuedAt));
+  const wire = JSON.parse(JSON.stringify(adoptionTypedDataWire(row.chainId, row.factory, message)));
+  return {
+    issuedAt: String(issuedAt),
+    signature: (await ADMITTED_SIGNER.signTypedData(wire)) as Hex,
+    ...SHOWN,
+  };
+}
+
+/** The account's click on the request door, then its notice sent by the delivery job a second
+ *  later. Answers the check's id. */
+async function requested(row: LegalBodyRecord): Promise<string> {
+  new SqliteGuardianEmailRepository(db).record(ADMITTED, EMAIL, seconds());
+  const answer = await requestPresenceCheck(production(), ADMITTED, row.legalBodyId, SHOWN);
+  expect(answer).toMatchObject({ connectorURI: null, admitted: true });
+  clock += 1_000;
+  await outbox.deliverDue(new ConsoleEmailSender(), clock);
+  const sent = outbox.findByKey(grantSignatureNoticeIdempotencyKey(row.publicId, 1));
+  if (sent?.sentAt == null) throw new Error("the notice is not sent");
+  return answer.checkId;
+}
+
+const checkOf = (checkId: string) => {
+  const check = new SqliteGrantPresenceCheckRepository(db).find(checkId);
+  if (check === undefined) throw new Error("no such check");
+  return check;
+};
+
+/** The refusal `run` answers, without its message's wording. */
+async function refusal(run: () => unknown): Promise<{ code: string; status: number }> {
+  try {
+    await run();
+  } catch (err) {
+    expect(err).toBeInstanceOf(ApiError);
+    return { code: (err as ApiError).code, status: (err as ApiError).status };
+  }
+  throw new Error("the door served");
+}
+
+describe("an account Novi Corpus admits without World ID, on the real list: the presence check", () => {
+  test("listed: the request door passes the check with no World App, under the entry's reference, and the adoption doors take it with the Guardian Wallet's signature", async () => {
+    const reference = admit();
+    const row = charterDraft();
+    const checkId = await requested(row);
+    expect(checkOf(checkId)).toMatchObject({
+      status: "passed",
+      credential: EXCEPTION_CREDENTIAL,
+      exceptionReference: reference,
+      sessionNullifier: null,
+      worldEnvironment: null,
+      usedAt: null,
+    });
+
+    clock += 1_000;
+    const served = adoptionMessage(production(), ADMITTED, row.legalBodyId, SHOWN);
+    const { adoptedAt } = await adoptAgreement(
+      production(),
+      ADMITTED,
+      row.legalBodyId,
+      await signedAt(row, Number(served.issuedAt)),
+    );
+    expect(adoptedAt).toBe(seconds());
+    expect(s.adoptions.find(row.legalBodyId)).toBeDefined();
+    expect(checkOf(checkId).usedAt).toBe(adoptedAt);
+  });
+
+  test("removed from the list after the request: both adoption doors refuse the account as one with no World ID, and the check stays unused", async () => {
+    admit();
+    const row = charterDraft();
+    const checkId = await requested(row);
+    clock += 1_000;
+    expect(
+      removeWorldException(
+        db,
+        CFG,
+        ADMITTED,
+        { reason: "entry ended", operator: "op-b", yes: true },
+        () => clock,
+      ),
+    ).toMatchObject({ written: true });
+
+    const notVerified = { code: "guardian_not_verified", status: 403 };
+    expect(
+      await refusal(() => adoptionMessage(production(), ADMITTED, row.legalBodyId, SHOWN)),
+    ).toEqual(notVerified);
+    const posted = await signedAt(row, seconds());
+    expect(
+      await refusal(() => adoptAgreement(production(), ADMITTED, row.legalBodyId, posted)),
+    ).toEqual(notVerified);
+    expect(s.adoptions.find(row.legalBodyId)).toBeUndefined();
+    expect(checkOf(checkId).usedAt).toBeNull();
+  });
+});

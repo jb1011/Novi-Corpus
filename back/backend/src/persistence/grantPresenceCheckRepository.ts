@@ -7,6 +7,7 @@ import {
   requireHash,
   requireSeconds,
 } from "./legalBodyInput";
+import { EXCEPTION_CREDENTIAL } from "./worldStore";
 
 /**
  * THE PRESENCE CHECKS BEFORE A GRANT IS SERVED FOR SIGNATURE: one row per request the Guardian
@@ -25,6 +26,12 @@ import {
  * `presence_replayed` instead (`GRANT_PRESENCE_REPLAYED`).
  * When the process starts, the requests it held open with World are gone, so every pending row is
  * failed then (`failPending`).
+ *
+ * For an account Novi Corpus admits without World ID, the request door skips World and writes a
+ * check that is passed from its insert (`openPassedByException`): credential `novi_exception`
+ * (`EXCEPTION_CREDENTIAL`), the reference of the list entry that let it through
+ * (`exceptionReference`, the account's human record's nullifier), no session nullifier and no
+ * World environment. The readers, `markUsed` and the adoption's use take it as any passed check.
  *
  * The table, and the guards the database itself holds (the shapes, the moves, the columns set
  * exactly when their status says), are `grant_presence_checks` in db.ts.
@@ -62,10 +69,14 @@ export interface GrantPresenceCheck {
   /** Set exactly when failed. */
   failureCode: string | null;
   /** Set exactly when passed: the session nullifier, decimal; the credential; World's environment;
-   *  the second the check passed. */
+   *  the second the check passed. A check passed by Novi Corpus's exception has no session
+   *  nullifier and no World environment, and its credential is `novi_exception`. */
   sessionNullifier: string | null;
   credential: string | null;
   worldEnvironment: string | null;
+  /** Set exactly when the check passed by Novi Corpus's exception: the reference of the list entry
+   *  that let it through (`exception:` and 64 lower-case hex digits). */
+  exceptionReference: string | null;
   passedAt: number | null;
   createdAt: number;
   /** The first second the request no longer lives: `createdAt` plus 300. */
@@ -103,6 +114,13 @@ export interface GrantPresenceCheckRepository {
    *  legal body that does not exist, or is another tenant's, throws a `LegalBodyInputError` and
    *  nothing is written; the database refuses a check id or a nonce already stored. */
   open(input: NewGrantPresenceCheck): GrantPresenceCheck;
+  /** Writes a check passed at `at` by Novi Corpus's exception, for an account it admits without
+   *  World ID: credential `novi_exception`, the entry's reference, no session nullifier, no World
+   *  environment, its end 300 seconds later. Answers the row as stored. The same refusals as
+   *  `open`; a reference of another shape throws a `LegalBodyInputError` too. */
+  openPassedByException(
+    input: NewGrantPresenceCheck & { exceptionReference: string },
+  ): GrantPresenceCheck;
   find(checkId: string): GrantPresenceCheck | undefined;
   /** The newest check of a legal body, whatever its status; undefined before its first. */
   newestOf(legalBodyId: string): GrantPresenceCheck | undefined;
@@ -149,6 +167,7 @@ interface Row {
   session_nullifier: string | null;
   credential: string | null;
   world_environment: string | null;
+  exception_reference: string | null;
   created_at: number;
   expires_at: number;
   passed_at: number | null;
@@ -171,6 +190,7 @@ function toCheck(r: Row): GrantPresenceCheck {
     sessionNullifier: r.session_nullifier,
     credential: r.credential,
     worldEnvironment: r.world_environment,
+    exceptionReference: r.exception_reference,
     passedAt: r.passed_at,
     createdAt: r.created_at,
     expiresAt: r.expires_at,
@@ -180,6 +200,8 @@ function toCheck(r: Row): GrantPresenceCheck {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CODE = /^[a-z_]{1,64}$/;
+/** The reference of an entry on the list of accounts Novi Corpus admits without World ID. */
+const EXCEPTION_REFERENCE = /^exception:[0-9a-f]{64}$/;
 /** A whole number in canonical decimal, of at most 78 digits (a uint256). */
 const CANONICAL_DECIMAL = /^(?:0|[1-9][0-9]{0,77})$/;
 
@@ -206,6 +228,50 @@ function boundParams(legalBodyId: string, binding: GrantPresenceBinding) {
     legal_body_id: legalBodyId,
     manifest_hash: lower(binding.manifestHash),
     grant_digest: lower(binding.grantDigest),
+  };
+}
+
+/** A new check's row, pending, its values checked: a value no row may hold throws a
+ *  `LegalBodyInputError` before anything is written. */
+function newPendingRow(input: NewGrantPresenceCheck): Row {
+  const at = requireSeconds("at", input.at);
+  return {
+    check_id: requireMatch("checkId", input.checkId, UUID, "a UUID in lower case"),
+    legal_body_id: requireMatch("legalBodyId", input.legalBodyId, /./, "a legal body's id"),
+    tenant_id: requireAddress("tenantId", input.tenantId),
+    manifest_hash: requireHash("manifestHash", input.manifestHash),
+    grant_number: requireWholeFromOne("grantNumber", input.grantNumber),
+    grant_version: requireWholeFromOne("grantVersion", input.grantVersion),
+    grant_digest: requireHash("grantDigest", input.grantDigest),
+    nonce: requireHash("nonce", input.nonce),
+    signal: requireHash("signal", input.signal),
+    status: "pending",
+    failure_code: null,
+    session_nullifier: null,
+    credential: null,
+    world_environment: null,
+    exception_reference: null,
+    created_at: at,
+    expires_at: at + GRANT_PRESENCE_REQUEST_SECONDS,
+    passed_at: null,
+    used_at: null,
+  };
+}
+
+/** What an insert binds of a new row: what the check is bound to, and its two times. */
+function boundValues(row: Row) {
+  return {
+    check_id: row.check_id,
+    legal_body_id: row.legal_body_id,
+    tenant_id: row.tenant_id,
+    manifest_hash: row.manifest_hash,
+    grant_number: row.grant_number,
+    grant_version: row.grant_version,
+    grant_digest: row.grant_digest,
+    nonce: row.nonce,
+    signal: row.signal,
+    created_at: row.created_at,
+    expires_at: row.expires_at,
   };
 }
 
@@ -236,6 +302,17 @@ export class SqliteGrantPresenceCheckRepository implements GrantPresenceCheckRep
             grant_digest, nonce, signal, status, created_at, expires_at)
          SELECT @check_id, @legal_body_id, @tenant_id, @manifest_hash, @grant_number,
            @grant_version, @grant_digest, @nonce, @signal, 'pending', @created_at, @expires_at
+           FROM legal_bodies WHERE legal_body_id = @legal_body_id AND tenant_id = @tenant_id`,
+      ),
+      // The same, for a check passed at its opening second by Novi Corpus's exception.
+      insertPassedByException: db.prepare(
+        `INSERT INTO grant_presence_checks
+           (check_id, legal_body_id, tenant_id, manifest_hash, grant_number, grant_version,
+            grant_digest, nonce, signal, status, credential, exception_reference, created_at,
+            expires_at, passed_at)
+         SELECT @check_id, @legal_body_id, @tenant_id, @manifest_hash, @grant_number,
+           @grant_version, @grant_digest, @nonce, @signal, 'passed', @credential,
+           @exception_reference, @created_at, @expires_at, @created_at
            FROM legal_bodies WHERE legal_body_id = @legal_body_id AND tenant_id = @tenant_id`,
       ),
       find: db.prepare("SELECT * FROM grant_presence_checks WHERE check_id = ?"),
@@ -301,43 +378,42 @@ export class SqliteGrantPresenceCheckRepository implements GrantPresenceCheckRep
   }
 
   open(input: NewGrantPresenceCheck): GrantPresenceCheck {
-    const at = requireSeconds("at", input.at);
-    const row: Row = {
-      check_id: requireMatch("checkId", input.checkId, UUID, "a UUID in lower case"),
-      legal_body_id: requireMatch("legalBodyId", input.legalBodyId, /./, "a legal body's id"),
-      tenant_id: requireAddress("tenantId", input.tenantId),
-      manifest_hash: requireHash("manifestHash", input.manifestHash),
-      grant_number: requireWholeFromOne("grantNumber", input.grantNumber),
-      grant_version: requireWholeFromOne("grantVersion", input.grantVersion),
-      grant_digest: requireHash("grantDigest", input.grantDigest),
-      nonce: requireHash("nonce", input.nonce),
-      signal: requireHash("signal", input.signal),
-      status: "pending",
-      failure_code: null,
-      session_nullifier: null,
-      credential: null,
-      world_environment: null,
-      created_at: at,
-      expires_at: at + GRANT_PRESENCE_REQUEST_SECONDS,
-      passed_at: null,
-      used_at: null,
-    };
-    const written = this.stmts.insert.run({
-      check_id: row.check_id,
-      legal_body_id: row.legal_body_id,
-      tenant_id: row.tenant_id,
-      manifest_hash: row.manifest_hash,
-      grant_number: row.grant_number,
-      grant_version: row.grant_version,
-      grant_digest: row.grant_digest,
-      nonce: row.nonce,
-      signal: row.signal,
-      created_at: row.created_at,
-      expires_at: row.expires_at,
-    });
-    if (written.changes !== 1)
-      throw new LegalBodyInputError("legalBodyId must name a legal body of tenantId");
+    const row = newPendingRow(input);
+    this.inserted(this.stmts.insert.run(boundValues(row)).changes);
     return toCheck(row);
+  }
+
+  openPassedByException(
+    input: NewGrantPresenceCheck & { exceptionReference: string },
+  ): GrantPresenceCheck {
+    const pending = newPendingRow(input);
+    const row: Row = {
+      ...pending,
+      status: "passed",
+      credential: EXCEPTION_CREDENTIAL,
+      exception_reference: requireMatch(
+        "exceptionReference",
+        input.exceptionReference,
+        EXCEPTION_REFERENCE,
+        "exception: and 64 lower-case hexadecimal characters",
+      ),
+      passed_at: pending.created_at,
+    };
+    this.inserted(
+      this.stmts.insertPassedByException.run({
+        ...boundValues(row),
+        credential: row.credential,
+        exception_reference: row.exception_reference,
+      }).changes,
+    );
+    return toCheck(row);
+  }
+
+  /** An insert reads the legal body in its own statement: no row written is a legal body that
+   *  does not exist, or is another tenant's. */
+  private inserted(changes: number): void {
+    if (changes !== 1)
+      throw new LegalBodyInputError("legalBodyId must name a legal body of tenantId");
   }
 
   find(checkId: string): GrantPresenceCheck | undefined {

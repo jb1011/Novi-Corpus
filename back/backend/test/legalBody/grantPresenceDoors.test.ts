@@ -4,13 +4,16 @@
  * status door reads a check and settles it once World answered. World sits behind its two seams,
  * an opener and a settler, which these tests replace: nothing here talks to World.
  *
+ * For an account Novi Corpus admits without World ID, the request door skips World: it writes a
+ * check passed at once, of the account's reference, and answers it as admitted, with no link.
+ *
  * The database is real (in memory). Every name, company and filing number is an invention, every
- * key one of anvil's published test accounts, and every session id, nullifier, link and answer of
- * World made up, in World's shapes.
+ * key one of anvil's published test accounts, and every session id, nullifier, reference, link and
+ * answer of World made up, in World's shapes.
  */
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import type { Hex } from "viem";
+import type { Address, Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { SqliteEmailOutbox } from "../../src/email/outbox";
 import { grantSignatureNoticeIdempotencyKey } from "../../src/email/templates/grantSignatureNotice";
@@ -40,11 +43,13 @@ import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEma
 import { SqliteGuardianWorldSessionRepository } from "../../src/persistence/guardianWorldSessionRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqliteScreeningRepository } from "../../src/persistence/screeningRepository";
+import { EXCEPTION_CREDENTIAL } from "../../src/persistence/worldStore";
 import {
   ACTION,
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
   ANVIL_ACCOUNT_4,
+  ANVIL_ACCOUNT_5,
   CHAIN_ID,
   FACTORY,
   recordHuman,
@@ -52,9 +57,11 @@ import {
 import { A } from "../helpers/grantFixtures";
 import {
   type LegalBodyStores,
+  admitWithoutWorldId,
   adoptFor,
   approvedCharterTexts,
   customerCompany,
+  exceptionUnderNewReference,
   grantSafetyDepsOf,
   legalBodyOrderDeps,
   legalTextsWithStatus,
@@ -174,24 +181,25 @@ function fakeWorld() {
   return fake;
 }
 
-/** A draft of the guardian on the Charter pair with grant `A`, placed through the order door of
- *  a test deployment, for its own company. */
-function charterDraft(): LegalBodyRecord {
-  const companyId = customerCompany(s, guardian.address, {
+/** A draft of `owner` (the guardian unless told otherwise) on the Charter pair with grant `A`,
+ *  placed through the order door of a test deployment, for its own company. */
+function charterDraft(owner: Address = guardian.address): LegalBodyRecord {
+  const companyId = customerCompany(s, owner, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
     wordingVersion: "2026-11-draft-3",
   });
   const door = legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS, maxOpenPerTenant: 10 });
-  const id = createOrder(door, guardian.address, { companyId, grant: structuredClone(A) }).id;
+  const id = createOrder(door, owner, { companyId, grant: structuredClone(A) }).id;
   return s.repo.findById(id) as LegalBodyRecord;
 }
 
-/** A draft of the guardian on the October pair, whose agreement takes no grant. */
-function octoberDraft(): LegalBodyRecord {
-  const companyId = customerCompany(s, guardian.address, {
+/** A draft of `owner` (the guardian unless told otherwise) on the October pair, whose agreement
+ *  takes no grant. */
+function octoberDraft(owner: Address = guardian.address): LegalBodyRecord {
+  const companyId = customerCompany(s, owner, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
   });
-  const id = createOrder(legalBodyOrderDeps(s, { maxOpenPerTenant: 10 }), guardian.address, {
+  const id = createOrder(legalBodyOrderDeps(s, { maxOpenPerTenant: 10 }), owner, {
     companyId,
   }).id;
   return s.repo.findById(id) as LegalBodyRecord;
@@ -238,11 +246,11 @@ const outboxRows = () =>
   db.prepare("SELECT idempotency_key, status FROM email_outbox ORDER BY idempotency_key").all();
 
 /** A hit on the Guardian's wallet no operator has decided: the account is held. */
-function holdUnderReview(): number {
+function holdUnderReview(tenant: Address = guardian.address): number {
   return new SqliteScreeningRepository(db).appendScreened({
-    tenantId: guardian.address,
+    tenantId: tenant,
     kind: "wallet",
-    key: guardian.address,
+    key: tenant,
     moment: "recheck",
     provider: "sandbox",
     providerScope: null,
@@ -415,6 +423,7 @@ describe("POST presence: the request door, in its order", () => {
       checkId: expect.stringMatching(/^[0-9a-f-]{36}$/),
       connectorURI: "https://world.org/verify?t=wld&i=made-up-1",
       expiresAt: seconds() + 300,
+      admitted: false,
     });
     expect(outboxRows()).toEqual([{ idempotency_key: key, status: "pending" }]);
     expect(checkRows()).toHaveLength(1);
@@ -482,7 +491,13 @@ describe("POST presence: the check it opens", () => {
     const row = charterDraft();
     const deps = sandbox(grantSafetyDepsOf(db, undefined, false, world.world));
     const answer = await requestPresenceCheck(deps, guardian.address, row.legalBodyId);
-    expect(Object.keys(answer).sort()).toEqual(["checkId", "connectorURI", "expiresAt"]);
+    expect(Object.keys(answer).sort()).toEqual([
+      "admitted",
+      "checkId",
+      "connectorURI",
+      "expiresAt",
+    ]);
+    expect(answer.admitted).toBe(false);
     expect(JSON.stringify(answer)).not.toContain(SESSION_ID);
 
     const stored = new SqliteGrantPresenceCheckRepository(db).find(answer.checkId);
@@ -789,5 +804,330 @@ describe("GET presence/:checkId: the status door", () => {
       doorBudget: { take: () => false },
     });
     expect((await status(noTokens)).status).toBe("pending");
+  });
+});
+
+describe("an account Novi Corpus admits without World ID: the request door passes the check with no World App", () => {
+  /** The admitted account: anvil's published account #5, on the list, with no World ID. */
+  const admitted = ANVIL_ACCOUNT_5;
+  const ADMITTED_ADDRESS = "guardian.two@example.test";
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  let reference: string;
+  let lines: string[];
+
+  beforeEach(() => {
+    reference = admitWithoutWorldId(s, admitted.address, clock);
+    lines = [];
+    vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const recordAdmittedAddress = () =>
+    new SqliteGuardianEmailRepository(db).record(admitted.address, ADMITTED_ADDRESS, seconds());
+  const post = (deps: LegalBodyOrderDeps, row: LegalBodyRecord, body: object = SHOWN) =>
+    requestPresenceCheck(deps, admitted.address, row.legalBodyId, body);
+  /** The record of the World ID sessions, which no step of the door may read for this account. */
+  const noSessionRead = (safety: GrantSafetyDeps): GrantSafetyDeps => ({
+    ...safety,
+    presence: {
+      ...safety.presence,
+      sessions: {
+        findOf: () => {
+          throw new Error("no World ID session is looked for");
+        },
+      },
+    },
+  });
+  const skippedLines = () => lines.filter((l) => l.includes('"opslog":"grant_presence_skipped"'));
+  /** What a test deployment that requires the check posts back of the Guardian's notice. */
+  const shownOn = (deps: LegalBodyOrderDeps) => {
+    const shown = orderGuardianNotice(deps);
+    return shown === null ? {} : { guardianNoticeVersion: shown.version };
+  };
+
+  test("on production with World wired: the opener is never called and no session is looked for; the row is passed at once, of the record's reference; the answer says admitted, with no link; the notice is queued", async () => {
+    const world = fakeWorld();
+    recordAdmittedAddress();
+    const row = charterDraft(admitted.address);
+    const deps = production(noSessionRead(grantSafetyDepsOf(db, outbox, false, world.world)));
+    expect(s.store.findByTenant(admitted.address, ACTION)).toMatchObject({
+      credential: EXCEPTION_CREDENTIAL,
+      nullifier: reference,
+    });
+
+    const answer = await post(deps, row);
+    expect(answer).toEqual({
+      checkId: expect.stringMatching(UUID),
+      connectorURI: null,
+      expiresAt: seconds() + 300,
+      admitted: true,
+    });
+    expect(world.opened).toEqual([]);
+    expect(world.settled).toEqual([]);
+
+    const stored = new SqliteGrantPresenceCheckRepository(db).find(answer.checkId);
+    const grant = s.grants.list(row.legalBodyId)[0];
+    expect(stored).toEqual({
+      checkId: answer.checkId,
+      legalBodyId: row.legalBodyId,
+      tenantId: admitted.address,
+      manifestHash: row.oaManifestHash?.toLowerCase(),
+      grantNumber: 1,
+      grantVersion: 1,
+      grantDigest: grant?.digest,
+      nonce: expect.stringMatching(/^0x[0-9a-f]{64}$/),
+      signal: expect.stringMatching(/^0x[0-9a-f]{64}$/),
+      status: "passed",
+      failureCode: null,
+      sessionNullifier: null,
+      credential: EXCEPTION_CREDENTIAL,
+      worldEnvironment: null,
+      exceptionReference: reference,
+      passedAt: seconds(),
+      createdAt: seconds(),
+      expiresAt: seconds() + 300,
+      usedAt: null,
+    });
+    // The signal is computed exactly as for a check in World App.
+    expect(stored?.signal).toBe(
+      grantPresenceSignal({
+        chainId: CHAIN_ID,
+        factory: FACTORY,
+        publicId: row.publicId,
+        manifestHash: row.oaManifestHash as Hex,
+        grantNumber: 1,
+        grantVersion: 1,
+        grantDigest: grant?.digest as Hex,
+        guardian: admitted.address,
+        nonce: stored?.nonce as Hex,
+      }),
+    );
+    // The notice, queued through the adoption doors' own queue, under its key.
+    expect(outboxRows()).toEqual([
+      { idempotency_key: grantSignatureNoticeIdempotencyKey(row.publicId, 1), status: "pending" },
+    ]);
+    expect(checkRows()).toHaveLength(1);
+  });
+
+  test("with World not wired, on a test deployment where the check is required and on one where it is not: passed at once all the same; the notice queued only where it is required", async () => {
+    recordAdmittedAddress();
+    const required = sandbox(noSessionRead(grantSafetyDepsOf(db, outbox, true)));
+    const switched = charterDraft(admitted.address);
+    expect(await post(required, switched, shownOn(required))).toMatchObject({
+      connectorURI: null,
+      admitted: true,
+    });
+    expect(outboxRows()).toEqual([
+      {
+        idempotency_key: grantSignatureNoticeIdempotencyKey(switched.publicId, 1),
+        status: "pending",
+      },
+    ]);
+    const notRequired = sandbox(noSessionRead(grantSafetyDepsOf(db, outbox, false)));
+    const plain = charterDraft(admitted.address);
+    expect(await post(notRequired, plain, {})).toMatchObject({
+      connectorURI: null,
+      admitted: true,
+    });
+    expect(outboxRows()).toHaveLength(1);
+    expect(checkRows().map((r) => [r.legal_body_id, r.status, r.exception_reference])).toEqual(
+      expect.arrayContaining([
+        [switched.legalBodyId, "passed", reference],
+        [plain.legalBodyId, "passed", reference],
+      ]),
+    );
+    expect(checkRows()).toHaveLength(2);
+  });
+
+  test("a second click answers the same check and writes no row, up to 900 seconds after it; two clicks landing together write one; a click after the 900 seconds writes a new one", async () => {
+    const row = charterDraft(admitted.address);
+    const deps = sandbox(grantSafetyDepsOf(db, undefined));
+    const first = await post(deps, row, {});
+    clock += 900_000;
+    expect(await post(deps, row, {})).toEqual(first);
+    const both = await Promise.all([post(deps, row, {}), post(deps, row, {})]);
+    expect(both).toEqual([first, first]);
+    expect(checkRows()).toHaveLength(1);
+    expect(skippedLines()).toHaveLength(1);
+
+    clock += 1_000;
+    const second = await post(deps, row, {});
+    expect(second).toEqual({
+      checkId: expect.stringMatching(UUID),
+      connectorURI: null,
+      expiresAt: seconds() + 300,
+      admitted: true,
+    });
+    expect(second.checkId).not.toBe(first.checkId);
+    expect(checkRows()).toHaveLength(2);
+    expect(new SqliteGrantPresenceCheckRepository(db).find(second.checkId)).toMatchObject({
+      status: "passed",
+      passedAt: seconds(),
+      exceptionReference: reference,
+    });
+    expect(skippedLines()).toHaveLength(2);
+  });
+
+  test("only a check of the same reference is answered again: under a new reference a new one is written; a check of another order is that order's", async () => {
+    const row = charterDraft(admitted.address);
+    const other = charterDraft(admitted.address);
+    const deps = sandbox(grantSafetyDepsOf(db, undefined));
+    const first = await post(deps, row, {});
+    const ofOther = await post(deps, other, {});
+    expect(ofOther.checkId).not.toBe(first.checkId);
+    clock += 10_000;
+    const next = exceptionUnderNewReference(s, admitted.address, clock);
+    const again = await post(deps, row, {});
+    expect(again.checkId).not.toBe(first.checkId);
+    expect(new SqliteGrantPresenceCheckRepository(db).find(again.checkId)).toMatchObject({
+      status: "passed",
+      exceptionReference: next,
+      passedAt: seconds(),
+    });
+    expect(checkRows()).toHaveLength(3);
+  });
+
+  test("each earlier refusal still holds, and none writes a check, queues a notice or calls World: the tokens, another tenant's order, presence_not_needed, the Guardian's notice not shown, the account's hold, the address", async () => {
+    const world = fakeWorld();
+    const row = charterDraft(admitted.address);
+    const hit = holdUnderReview(admitted.address);
+    const onSandbox = sandbox(grantSafetyDepsOf(db, undefined, false, world.world));
+    await refusedAs(
+      () =>
+        post(
+          sandbox(grantSafetyDepsOf(db, undefined, false, world.world), {
+            tenantBucket: () => ({ take: () => false }),
+          }),
+          row,
+          {},
+        ),
+      "rate_limited",
+      429,
+    );
+    await refusedAs(() => post(onSandbox, charterDraft(), {}), "not_found", 404);
+    const october = legalBodyOrderDeps(s, {
+      grantSafety: grantSafetyDepsOf(db, undefined, false, world.world),
+      now: () => clock,
+    });
+    await refusedAs(
+      () => post(october, octoberDraft(admitted.address), {}),
+      "presence_not_needed",
+      409,
+    );
+    const adopted = charterDraft(admitted.address);
+    adoptFor(s, adopted, clock);
+    await refusedAs(() => post(onSandbox, adopted, {}), "presence_not_needed", 409);
+
+    // On production: the Guardian's notice, the account's hold, then the address.
+    const unwired = production(grantSafetyDepsOf(db, outbox));
+    await refusedAs(() => post(unwired, row, {}), "guardian_notice_required", 409);
+    await refusedAs(
+      () => post(unwired, row, { guardianNoticeVersion: "older" }),
+      "guardian_notice_outdated",
+      409,
+    );
+    await refusedAs(() => post(unwired, row), "request_under_review", 409);
+    clearHold(hit);
+    await refusedAs(() => post(unwired, row), "guardian_email_missing", 409);
+    expect(checkRows()).toEqual([]);
+    expect(outboxRows()).toEqual([]);
+    expect(world.opened).toEqual([]);
+    expect(skippedLines()).toEqual([]);
+
+    // The address recorded: never presence_not_enrolled, and passed with World not wired.
+    recordAdmittedAddress();
+    expect(await post(unwired, row)).toMatchObject({ connectorURI: null, admitted: true });
+    expect(checkRows()).toHaveLength(1);
+  });
+
+  test("the ops line: grant_presence_skipped, info, with the order, the check and the grant; never the reference, never the address; none when the check is answered again", async () => {
+    const row = charterDraft(admitted.address);
+    const deps = sandbox(grantSafetyDepsOf(db, undefined));
+    lines.length = 0;
+    const answer = await post(deps, row, {});
+    await post(deps, row, {});
+    expect(skippedLines().map((l) => JSON.parse(l))).toEqual([
+      {
+        opslog: "grant_presence_skipped",
+        at: expect.any(String),
+        level: "info",
+        orderId: row.legalBodyId,
+        checkId: answer.checkId,
+        grantNumber: 1,
+        grantVersion: 1,
+      },
+    ]);
+    expect(lines.length).toBeGreaterThan(0);
+    for (const line of lines) {
+      expect(line).not.toContain(reference.slice("exception:".length));
+      expect(line.toLowerCase()).not.toContain(admitted.address.toLowerCase());
+      expect(line).not.toContain("grant_presence_opened");
+    }
+  });
+
+  test("with the record of the checks not wired: 503 presence_unavailable, and nothing written, never presence_not_enrolled", async () => {
+    recordAdmittedAddress();
+    const row = charterDraft(admitted.address);
+    for (const deps of [
+      production(grantSafetyDepsOf(db, outbox), { grantSafety: undefined }),
+      sandbox(grantSafetyDepsOf(db, undefined), { grantSafety: undefined }),
+    ])
+      await refusedAs(() => post(deps, row), "presence_unavailable", 503);
+    expect(checkRows()).toEqual([]);
+    expect(outboxRows()).toEqual([]);
+    expect(skippedLines()).toEqual([]);
+  });
+
+  test("the status door reads the check passed, with its times, and settles nothing: past the 900 seconds too", async () => {
+    const world = fakeWorld();
+    const row = charterDraft(admitted.address);
+    const deps = sandbox(grantSafetyDepsOf(db, undefined, false, world.world));
+    const answer = await post(deps, row, {});
+    const passed: PresenceCheckStatus = {
+      status: "passed",
+      code: null,
+      message: null,
+      passedAt: seconds(),
+      validUntil: seconds() + 900,
+    };
+    const read = () => presenceCheckStatus(deps, admitted.address, row.legalBodyId, answer.checkId);
+    expect(await read()).toEqual(passed);
+    clock += 1_000_000;
+    expect(await read()).toEqual(passed);
+    expect(world.settled).toEqual([]);
+    // Another tenant's read of it is the uniform 404.
+    await refusedAs(
+      () => presenceCheckStatus(deps, guardian.address, row.legalBodyId, answer.checkId),
+      "not_found",
+      404,
+    );
+  });
+
+  test("beside it: a World ID Guardian's answer carries admitted: false, World's link and its end, and its check is a World check, as before", async () => {
+    const world = fakeWorld();
+    enrol();
+    const row = charterDraft();
+    const answer = await requestPresenceCheck(
+      sandbox(grantSafetyDepsOf(db, undefined, false, world.world)),
+      guardian.address,
+      row.legalBodyId,
+    );
+    expect(answer).toEqual({
+      checkId: expect.stringMatching(UUID),
+      connectorURI: "https://world.org/verify?t=wld&i=made-up-1",
+      expiresAt: seconds() + 300,
+      admitted: false,
+    });
+    expect(world.opened).toHaveLength(1);
+    expect(new SqliteGrantPresenceCheckRepository(db).find(answer.checkId)).toMatchObject({
+      status: "pending",
+      credential: null,
+      exceptionReference: null,
+    });
+    expect(skippedLines()).toEqual([]);
   });
 });

@@ -5,7 +5,7 @@ import type { DeliveryState, OutboxRow } from "../email/outbox";
 import { grantSignatureNoticeIdempotencyKey } from "../email/templates/grantSignatureNotice";
 import type { GrantPresenceCheck } from "../persistence/grantPresenceCheckRepository";
 import type { LegalBodyRecord } from "../persistence/legalBodyRepository";
-import type { GuardianVerification } from "../persistence/worldStore";
+import { EXCEPTION_CREDENTIAL, type GuardianVerification } from "../persistence/worldStore";
 import { assertScreeningClear } from "../screening/screen";
 import type { Grant } from "./grant";
 import { GRANT_PRESENCE_VALID_SECONDS, type GrantPresenceDeps } from "./grantPresence";
@@ -32,7 +32,11 @@ import { refusal } from "./sentences";
  * doors, in this order: a recorded email address, else 409 `guardian_email_missing`; then the
  * presence check: the newest passed check of the order whose manifest hash and grant are the
  * order's own and that no adoption used, else 409 `presence_required`, and one that passed more
- * than 900 seconds ago is 409 `presence_expired` (900 exactly is served); then the notice, queued
+ * than 900 seconds ago is 409 `presence_expired` (900 exactly is served). A check passed by Novi
+ * Corpus's exception, for an account it admits without World ID, counts only while the account's
+ * human record, as the door's real-human check read it, is still that same exception
+ * (`presenceCheckCounts`); one that does not count is as none. The doors never skip the check
+ * themselves: the presence check's request door writes such a check. Then the notice, queued
  * here if it is not yet: until the provider took the email to the recorded address (its outbox
  * row `sent`), 409 `grant_notice_pending`, which the routes send with `Retry-After: 5`; an email to
  * that address that failed for good, 409 `grant_notice_failed` (the Guardian corrects the address,
@@ -106,36 +110,57 @@ function assertAddressRecorded(deps: LegalBodyOrderDeps, row: LegalBodyRecord): 
     throw refusal("guardian_email_missing", 409);
 }
 
-/** The check the adoption doors take for the draft's grant: the newest passed check of the order
- *  whose manifest hash and grant digest are the order's own and that no adoption used; undefined
- *  when there is none, or no record of the checks is wired. */
-function takeablePresenceCheck(
+/**
+ * Whether the passed check `check` counts for the account whose human record is `human`: the one
+ * rule both adoption doors, the view and the presence check's request door read, so they cannot
+ * disagree. A check passed in World App counts. A check passed by Novi Corpus's exception counts
+ * only while the account's human record is still that same exception: its credential
+ * `EXCEPTION_CREDENTIAL` and its nullifier the check's reference. So an account removed from the
+ * list and verified with World ID since, or under another reference, has no check from it.
+ */
+export function presenceCheckCounts(
+  check: GrantPresenceCheck,
+  human: GuardianVerification,
+): boolean {
+  if (check.exceptionReference === null) return true;
+  return human.credential === EXCEPTION_CREDENTIAL && human.nullifier === check.exceptionReference;
+}
+
+/** The check the adoption doors take for the draft's grant, for the account whose human record is
+ *  `human`: the newest passed check of the order whose manifest hash and grant digest are the
+ *  order's own and that no adoption used, where it counts (`presenceCheckCounts`); undefined when
+ *  there is none, it does not count, or no record of the checks is wired. Whether it is in time is
+ *  the caller's (`passedInTime`). */
+export function takeablePresenceCheck(
   presence: GrantPresenceDeps | undefined,
   row: LegalBodyRecord,
   grant: Grant,
+  human: GuardianVerification,
 ): GrantPresenceCheck | undefined {
   if (presence === undefined || row.oaManifestHash === null) return undefined;
-  return presence.checks.newestUnusedPassOf(row.legalBodyId, {
+  const check = presence.checks.newestUnusedPassOf(row.legalBodyId, {
     manifestHash: row.oaManifestHash,
     grantDigest: grant.digest,
   });
+  return check !== undefined && presenceCheckCounts(check, human) ? check : undefined;
 }
 
 /** Whether `check` passed no more than 900 seconds before `nowSec` (900 exactly is in time). */
-function passedInTime(check: GrantPresenceCheck, nowSec: number): boolean {
+export function passedInTime(check: GrantPresenceCheck, nowSec: number): boolean {
   return check.passedAt !== null && nowSec - check.passedAt <= GRANT_PRESENCE_VALID_SECONDS;
 }
 
-/** The presence step of both doors, at `nowSec`: the check they take (`takeablePresenceCheck`),
- *  else 409 `presence_required`; one that passed more than 900 seconds ago, 409
- *  `presence_expired`. */
+/** The presence step of both doors, at `nowSec`, for the account whose human record is `human`:
+ *  the check they take (`takeablePresenceCheck`), else 409 `presence_required`; one that passed
+ *  more than 900 seconds ago, 409 `presence_expired`. */
 function assertPresencePassed(
   deps: LegalBodyOrderDeps,
   row: LegalBodyRecord,
   grant: Grant,
   nowSec: number,
+  human: GuardianVerification,
 ): GrantPresencePassed {
-  const check = takeablePresenceCheck(deps.grantSafety?.presence, row, grant);
+  const check = takeablePresenceCheck(deps.grantSafety?.presence, row, grant, human);
   if (check === undefined || check.passedAt === null) throw refusal("presence_required", 409);
   if (!passedInTime(check, nowSec)) throw refusal("presence_expired", 409);
   return { checkId: check.checkId, passedAt: check.passedAt };
@@ -187,13 +212,16 @@ export function queueRequiredNotice(
  * account's hold; where the notice is required, the address; where the presence check is required,
  * the check; where the notice is required, the notice. Answers the steps found taken, which the
  * acting door holds the adoption's time to, notes beside it, and whose check it marks used; null
- * where no step is required. Each refusal as this module's header says.
+ * where no step is required. `human` is the human record the door's real-human check answered:
+ * the one read that decides which check counts (`presenceCheckCounts`). Each refusal as this
+ * module's header says.
  */
 export function assertGrantSafety(
   deps: LegalBodyOrderDeps,
   door: "message" | "adoption",
   draft: GrantSafetyDraft,
   nowSec: number,
+  human: GuardianVerification,
 ): GrantSafetyTaken | null {
   const { row, termsDoc, grant } = draft;
   if (grant === null || !grantNeedsSafety(grant)) return null;
@@ -204,7 +232,9 @@ export function assertGrantSafety(
   const noticeRequired = noticeMode(deps) === "required";
   if (noticeRequired) assertAddressRecorded(deps, row);
   const presence =
-    presenceMode(deps) === "required" ? assertPresencePassed(deps, row, grant, nowSec) : null;
+    presenceMode(deps) === "required"
+      ? assertPresencePassed(deps, row, grant, nowSec, human)
+      : null;
   if (!noticeRequired) {
     // Sent when it can be, and waited for by no one. The queue writes its own line for a skip.
     if (door === "message")
@@ -250,16 +280,20 @@ export interface GrantSafetyView {
   needed: boolean;
   /** The presence check, in World App. `required`: the grant needs the steps and the deployment
    *  requires the check; where it is not required the view does not look, and the block reads
-   *  not required, not enrolled, `none`. `enrolled`: whether the account's current World ID
-   *  verification holds a session to check presence against. `status`, of the check the doors
-   *  would take, else of the newest check of the order's own manifest hash and grant (once an
-   *  adoption used one, that one): `pending` while its request is open, `passed` inside its 900
-   *  seconds, `expired` after them, `used` once adopted, `none` otherwise (no check, a failed one,
-   *  a request never answered). `passedAt` and `validUntil` (`passedAt` plus 900): of a check that
-   *  passed, else null. */
+   *  not required, not enrolled, not admitted, `none`. `enrolled`: whether the account's current
+   *  World ID verification holds a session to check presence against. `admitted`: where the check
+   *  is required, whether the account's human record is that of an account Novi Corpus admits
+   *  without World ID, whose check passes at the request door with no World App (never enrolled).
+   *  `status`, of the check the doors would take, else of the newest check of the order's own
+   *  manifest hash and grant (once an adoption used one, that one), by the doors' rule of which
+   *  check counts (`presenceCheckCounts`): `pending` while its request is open, `passed` inside its
+   *  900 seconds, `expired` after them, `used` once adopted, `none` otherwise (no check, a failed
+   *  one, a request never answered, a check that does not count). `passedAt` and `validUntil`
+   *  (`passedAt` plus 900): of a check that passed, else null. */
   presence: {
     required: boolean;
     enrolled: boolean;
+    admitted: boolean;
     status: "none" | "pending" | "passed" | "expired" | "used";
     passedAt: number | null;
     validUntil: number | null;
@@ -290,6 +324,7 @@ export interface GrantSafetyView {
 const PRESENCE_NOT_REQUIRED: GrantSafetyView["presence"] = Object.freeze({
   required: false,
   enrolled: false,
+  admitted: false,
   status: "none",
   passedAt: null,
   validUntil: null,
@@ -362,7 +397,8 @@ export function grantSafetyView(
  * would take a check now (`inTime`). Read off the clock, never off a row's status alone: a pending
  * row past its end that this process no longer holds stays pending in the record until the next
  * start fails it, and reads `none` here. The check the doors would take comes first, so the block
- * never says less than `ready`.
+ * never says less than `ready`; a passed check that does not count for `verification`
+ * (`presenceCheckCounts`) is as none, as at the doors.
  */
 function presenceOf(
   presence: GrantPresenceDeps | undefined,
@@ -371,16 +407,25 @@ function presenceOf(
   grant: Grant,
   nowSec: number,
 ): { block: GrantSafetyView["presence"]; inTime: boolean } {
+  const admitted = verification.credential === EXCEPTION_CREDENTIAL;
+  // An admitted account holds no session: the sessions' table refuses one on its record.
   const enrolled = presence?.sessions.findOf(verification) !== undefined;
-  const takeable = takeablePresenceCheck(presence, row, grant);
+  const takeable = takeablePresenceCheck(presence, row, grant, verification);
   const inTime = takeable !== undefined && passedInTime(takeable, nowSec);
-  const shown =
+  const newest =
     presence === undefined || row.oaManifestHash === null
       ? undefined
       : presence.checks.newestBoundTo(row.legalBodyId, {
           manifestHash: row.oaManifestHash,
           grantDigest: grant.digest,
         });
+  const shown =
+    newest !== undefined &&
+    newest.usedAt === null &&
+    newest.status === "passed" &&
+    !presenceCheckCounts(newest, verification)
+      ? undefined
+      : newest;
   const block = (
     status: GrantSafetyView["presence"]["status"],
     check?: GrantPresenceCheck,
@@ -389,6 +434,7 @@ function presenceOf(
     return {
       required: true,
       enrolled,
+      admitted,
       status,
       passedAt,
       validUntil: passedAt === null ? null : passedAt + GRANT_PRESENCE_VALID_SECONDS,

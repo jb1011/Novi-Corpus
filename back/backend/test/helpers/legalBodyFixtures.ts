@@ -65,8 +65,14 @@ import {
   type LegalBodyRecord,
   SqliteLegalBodyRepository,
 } from "../../src/persistence/legalBodyRepository";
-import { SqliteWorldStore } from "../../src/persistence/worldStore";
+import { SqliteWorldIdExceptionRepository } from "../../src/persistence/worldIdExceptionRepository";
 import {
+  EXCEPTION_CREDENTIAL,
+  SqliteWorldStore,
+  newExceptionReference,
+} from "../../src/persistence/worldStore";
+import {
+  ACTION,
   ANVIL_ACCOUNT_4,
   CHAIN_ID,
   FACTORY,
@@ -326,6 +332,72 @@ export function passPresenceCheck(
   });
   if (passed !== "passed") throw new Error(`the check was not passed: ${passed}`);
   return checks.find(opened.checkId) as GrantPresenceCheck;
+}
+
+/**
+ * An account Novi Corpus admits without World ID, as the operator's add writes it
+ * (`addWorldException`), at `atMs` (unix milliseconds): its human record (credential
+ * `EXCEPTION_CREDENTIAL`, nullifier a new reference, recorded under production) and its active
+ * entry on the list, through the real store and the real list, so the store serves the record as
+ * the doors read it. Answers the reference. The label and the reason are an operator's own words,
+ * made up.
+ */
+export function admitWithoutWorldId(s: LegalBodyStores, address: Address, atMs: number): string {
+  const reference = newExceptionReference();
+  const recorded = s.store.recordVerification({
+    nullifier: reference,
+    action: ACTION,
+    tenantId: address,
+    issuerSchemaId: null,
+    credential: EXCEPTION_CREDENTIAL,
+    environment: "production",
+    verifiedAt: atMs,
+    expiresAtMin: null,
+  });
+  if (!recorded) throw new Error("the human record was not written");
+  const added = new SqliteWorldIdExceptionRepository(s.db).add({
+    address,
+    reference,
+    environment: "production",
+    label: "entry-a",
+    reason: "admitted by hand",
+    at: atMs,
+    operator: "op-a",
+    osUser: "ops",
+  });
+  if (!added.written || added.entry.reference !== reference)
+    throw new Error("the account is not on the exception list under its record's reference");
+  return reference;
+}
+
+/**
+ * The account's entry on the list moved to a new reference, with a human record of its own under
+ * it, at `atMs`: written straight to the tables, since the operator's commands never make it (the
+ * list keeps an account's reference through a removal and a new add). For the rule that a check
+ * passed by the exception counts only under the reference it was written for. Answers the new
+ * reference.
+ */
+export function exceptionUnderNewReference(
+  s: LegalBodyStores,
+  address: Address,
+  atMs: number,
+): string {
+  const reference = newExceptionReference();
+  s.store.recordVerification({
+    nullifier: reference,
+    action: ACTION,
+    tenantId: address,
+    issuerSchemaId: null,
+    credential: EXCEPTION_CREDENTIAL,
+    environment: "production",
+    verifiedAt: atMs,
+    expiresAtMin: null,
+  });
+  const moved = s.db
+    .prepare("UPDATE world_id_exceptions SET reference = ? WHERE address = ?")
+    .run(reference, address).changes;
+  if (moved !== 1) throw new Error("the account has no entry on the exception list");
+  return reference;
 }
 
 /** The order's view as a door answers it for the row as stored now, its facts read from the

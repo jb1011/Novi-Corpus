@@ -819,6 +819,7 @@ describe("the notice before a grant is served for signature", () => {
     return {
       required: true,
       enrolled: false,
+      admitted: false,
       status: "passed",
       passedAt,
       validUntil: passedAt + 900,
@@ -851,6 +852,7 @@ describe("the notice before a grant is served for signature", () => {
   const PRESENCE = {
     required: false,
     enrolled: false,
+    admitted: false,
     status: "none",
     passedAt: null,
     validUntil: null,

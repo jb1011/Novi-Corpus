@@ -108,8 +108,10 @@ import { assertRealHuman } from "./worldId";
  *    writes nothing, never names the address, and takes no token;
  *  - `POST /legal-body-orders/:id/presence` with `{ guardianNoticeVersion? }`, or no body, opens
  *    the presence check of the draft's grant with World, in World App: 200 with
- *    `{ checkId, connectorURI, expiresAt }`, the link World App opens and the check's end. While
- *    the order's check is open, it answers that same check. An order with no grant to sign, or
+ *    `{ checkId, connectorURI, expiresAt, admitted }`, the link World App opens and the check's
+ *    end, `admitted` false. For an account Novi Corpus admits without World ID it passes the check
+ *    at once, with no World App: `connectorURI` null, `admitted` true. While the order's check is
+ *    open, it answers that same check. An order with no grant to sign, or
  *    adopted, is 409 `presence_not_needed`; a Guardian whose World ID check holds no session, 409
  *    `presence_not_enrolled`; World not reachable, 503 `presence_unavailable`. Where the notice to
  *    the recorded address is required, it queues the notice first, as the adoption doors do

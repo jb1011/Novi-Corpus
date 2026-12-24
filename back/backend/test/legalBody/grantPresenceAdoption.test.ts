@@ -4,7 +4,9 @@
  * manifest hash and grant that no adoption used, passed no more than 900 seconds ago; the acting
  * door holds the adoption's time to the second the check passed, and marks it used in the
  * adoption's own transaction, beside the one note of the steps; the view reads the check as it
- * stands. Where the check is not required, the doors and the view do not look.
+ * stands. Where the check is not required, the doors and the view do not look. For an account
+ * Novi Corpus admits without World ID, the doors take the check its request door passed with no
+ * World App as any other, only while the account's human record is still that exception.
  *
  * World is not here: the checks are written through the checks' record, as the two presence doors
  * write them (`openPresenceCheck`, `passPresenceCheck`). The database is real (in memory). Every
@@ -12,7 +14,7 @@
  * accounts, and every session id, nullifier and link made up.
  */
 import type Database from "better-sqlite3";
-import type { Hex } from "viem";
+import type { Address, Hex } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { SqliteEmailOutbox } from "../../src/email/outbox";
 import { ConsoleEmailSender } from "../../src/email/sender";
@@ -29,6 +31,7 @@ import {
   GRANT_PRESENCE_VALID_SECONDS,
   type PresenceOutcome,
 } from "../../src/legalBody/grantPresence";
+import { requestPresenceCheck } from "../../src/legalBody/grantPresenceDoors";
 import type { GrantSafetyDeps } from "../../src/legalBody/grantSafety";
 import { grantSafetyView } from "../../src/legalBody/grantSafetyDoors";
 import { type LegalBodyOrderDeps, createOrder } from "../../src/legalBody/orders";
@@ -40,14 +43,23 @@ import type { GrantPresenceCheck } from "../../src/persistence/grantPresenceChec
 import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEmailRepository";
 import { SqliteGuardianWorldSessionRepository } from "../../src/persistence/guardianWorldSessionRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
-import { ACTION, ANVIL_ACCOUNT_2, recordHuman } from "../helpers/customerCompanyFixtures";
+import { SqliteWorldIdExceptionRepository } from "../../src/persistence/worldIdExceptionRepository";
+import {
+  ACTION,
+  ANVIL_ACCOUNT_2,
+  ANVIL_ACCOUNT_5,
+  type Signer,
+  recordHuman,
+} from "../helpers/customerCompanyFixtures";
 import { A } from "../helpers/grantFixtures";
 import {
   H,
   type LegalBodyStores,
+  admitWithoutWorldId,
   adoptFor,
   approvedCharterTexts,
   customerCompany,
+  exceptionUnderNewReference,
   grantSafetyDepsOf,
   legalBodyOrderDeps,
   legalTextsWithStatus,
@@ -102,8 +114,8 @@ afterEach(() => {
 });
 
 const seconds = () => Math.floor(clock / 1000);
-const record = () =>
-  new SqliteGuardianEmailRepository(db).record(guardian.address, ADDRESS, seconds());
+const record = (owner: Address = guardian.address, email = ADDRESS) =>
+  new SqliteGuardianEmailRepository(db).record(owner, email, seconds());
 /** One run of the delivery job at this test's clock. */
 const deliver = () => outbox.deliverDue(new ConsoleEmailSender(), clock);
 /** The Guardian's session, as the Guardian gate will write it beside its verification. */
@@ -136,21 +148,22 @@ const sandbox = (onSandbox: boolean) =>
     now: () => clock,
   });
 
-/** A draft of the guardian on the Charter pair with grant `A`, placed through the order door of a
- *  test deployment, for its own company. */
-function charterDraft(): LegalBodyRecord {
-  const companyId = customerCompany(s, guardian.address, {
+/** A draft of `owner` (the guardian unless told otherwise) on the Charter pair with grant `A`,
+ *  placed through the order door of a test deployment, for its own company. */
+function charterDraft(owner: Address = guardian.address): LegalBodyRecord {
+  const companyId = customerCompany(s, owner, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
     wordingVersion: "2026-11-draft-3",
   });
   const door = legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS, maxOpenPerTenant: 20 });
-  const id = createOrder(door, guardian.address, { companyId, grant: structuredClone(A) }).id;
+  const id = createOrder(door, owner, { companyId, grant: structuredClone(A) }).id;
   return s.repo.findById(id) as LegalBodyRecord;
 }
 
-/** The guardian's signature of the order's adoption issued at `issuedAt`, as a wallet signs the
- *  served typed data, with what a production screen posts back of the Guardian's notice. */
-async function signedAt(row: LegalBodyRecord, issuedAt: number) {
+/** The signature of the order's adoption issued at `issuedAt` by `signer` (the guardian unless told
+ *  otherwise), as a wallet signs the served typed data, with what a production screen posts back
+ *  of the Guardian's notice. */
+async function signedAt(row: LegalBodyRecord, issuedAt: number, signer: Signer = guardian) {
   if (row.oaManifestHash === null) throw new Error("no agreement");
   const verified = readVerifiedAgreement(s.docStore, row.legalBodyId, row.oaManifestHash);
   if (verified === undefined) throw new Error("unreadable agreement");
@@ -158,7 +171,7 @@ async function signedAt(row: LegalBodyRecord, issuedAt: number) {
   const wire = JSON.parse(JSON.stringify(adoptionTypedDataWire(row.chainId, row.factory, message)));
   return {
     issuedAt: String(issuedAt),
-    signature: (await guardian.signTypedData(wire)) as Hex,
+    signature: (await signer.signTypedData(wire)) as Hex,
     ...SHOWN,
   };
 }
@@ -179,23 +192,34 @@ async function refusedAs(run: () => unknown, code: string, status: number): Prom
   });
 }
 
-/** Both doors on `row` with `deps`, each refused with `code`; the acting door with a signature of
- *  a message issued now. No adoption is stored. */
-async function bothRefuse(deps: LegalBodyOrderDeps, row: LegalBodyRecord, code: string) {
-  await refusedAs(() => adoptionMessage(deps, guardian.address, row.legalBodyId, SHOWN), code, 409);
-  const posted = await signedAt(row, seconds());
-  await refusedAs(() => adoptAgreement(deps, guardian.address, row.legalBodyId, posted), code, 409);
+/** Both doors on `row` with `deps`, each refused with `code`, for `signer` (the guardian unless
+ *  told otherwise); the acting door with a signature of a message issued now. No adoption is
+ *  stored. */
+async function bothRefuse(
+  deps: LegalBodyOrderDeps,
+  row: LegalBodyRecord,
+  code: string,
+  signer: Signer = guardian,
+) {
+  await refusedAs(() => adoptionMessage(deps, signer.address, row.legalBodyId, SHOWN), code, 409);
+  const posted = await signedAt(row, seconds(), signer);
+  await refusedAs(() => adoptAgreement(deps, signer.address, row.legalBodyId, posted), code, 409);
   expect(s.adoptions.find(row.legalBodyId)).toBeUndefined();
 }
 
-/** The message door, then the acting door with the served message signed: the adoption's time. */
-async function adopt(deps: LegalBodyOrderDeps, row: LegalBodyRecord): Promise<number> {
-  const served = adoptionMessage(deps, guardian.address, row.legalBodyId, SHOWN);
+/** The message door, then the acting door with the served message signed by `signer` (the
+ *  guardian unless told otherwise): the adoption's time. */
+async function adopt(
+  deps: LegalBodyOrderDeps,
+  row: LegalBodyRecord,
+  signer: Signer = guardian,
+): Promise<number> {
+  const served = adoptionMessage(deps, signer.address, row.legalBodyId, SHOWN);
   const { adoptedAt } = await adoptAgreement(
     deps,
-    guardian.address,
+    signer.address,
     row.legalBodyId,
-    await signedAt(row, Number(served.issuedAt)),
+    await signedAt(row, Number(served.issuedAt), signer),
   );
   return adoptedAt;
 }
@@ -203,9 +227,13 @@ async function adopt(deps: LegalBodyOrderDeps, row: LegalBodyRecord): Promise<nu
 /** Gets the order's notice sent, the address recorded and a check found: the message door queues
  *  it (answering grant_notice_pending), and the delivery job sends it a second later. Answers the
  *  second it was sent. */
-async function noticeSent(deps: LegalBodyOrderDeps, row: LegalBodyRecord): Promise<number> {
+async function noticeSent(
+  deps: LegalBodyOrderDeps,
+  row: LegalBodyRecord,
+  signer: Signer = guardian,
+): Promise<number> {
   await refusedAs(
-    () => adoptionMessage(deps, guardian.address, row.legalBodyId, SHOWN),
+    () => adoptionMessage(deps, signer.address, row.legalBodyId, SHOWN),
     "grant_notice_pending",
     409,
   );
@@ -430,6 +458,7 @@ describe("the adoption doors, where the presence check is required", () => {
     expect(view.presence).toStrictEqual({
       required: true,
       enrolled: false,
+      admitted: false,
       status: "used",
       passedAt: check.passedAt,
       validUntil: (check.passedAt as number) + 900,
@@ -557,6 +586,7 @@ describe("where the presence check is not required, the doors and the view do no
     expect(view.presence).toStrictEqual({
       required: false,
       enrolled: false,
+      admitted: false,
       status: "none",
       passedAt: null,
       validUntil: null,
@@ -596,6 +626,7 @@ describe("the view's presence block, where the check is required", () => {
   const NONE = {
     required: true,
     enrolled: false,
+    admitted: false,
     status: "none",
     passedAt: null,
     validUntil: null,
@@ -688,5 +719,189 @@ describe("the view's presence block, where the check is required", () => {
     clock = ((check.passedAt as number) + 901) * 1000;
     expect(view(row).presence).toStrictEqual(NONE);
     expect(view(row).ready).toBe(false);
+  });
+});
+
+describe("an account Novi Corpus admits without World ID: the adoption doors take the check its request door passed with no World App, as any other", () => {
+  /** The admitted account: anvil's published account #5, on the list, with no World ID. */
+  const admitted = ANVIL_ACCOUNT_5;
+  const ADMITTED_ADDRESS = "guardian.two@example.test";
+  let reference: string;
+
+  beforeEach(() => {
+    reference = admitWithoutWorldId(s, admitted.address, clock);
+    record(admitted.address, ADMITTED_ADDRESS);
+  });
+
+  const view = (row: LegalBodyRecord) =>
+    grantSafetyView(production(), admitted.address, row.legalBodyId);
+  /** The request door's click, on production, World not wired: answers the check written. */
+  async function skipped(row: LegalBodyRecord): Promise<GrantPresenceCheck> {
+    const answer = await requestPresenceCheck(
+      production(),
+      admitted.address,
+      row.legalBodyId,
+      SHOWN,
+    );
+    expect(answer).toMatchObject({ connectorURI: null, admitted: true });
+    return checkOf(answer.checkId);
+  }
+  /** The notice the request door queued, sent by the delivery job a second later. */
+  async function delivered(row: LegalBodyRecord): Promise<number> {
+    clock += 1_000;
+    await deliver();
+    const sent = outbox.findByKey(grantSignatureNoticeIdempotencyKey(row.publicId, 1));
+    if (sent?.sentAt == null) throw new Error("the notice is not sent");
+    return Math.floor(sent.sentAt / 1000);
+  }
+  const ADMITTED_NONE = {
+    required: true,
+    enrolled: false,
+    admitted: true,
+    status: "none",
+    passedAt: null,
+    validUntil: null,
+  };
+
+  test("with no request made first, both doors answer presence_required: the doors never skip by themselves; the view says admitted, not enrolled, none", async () => {
+    const row = charterDraft(admitted.address);
+    expect(view(row).presence).toStrictEqual(ADMITTED_NONE);
+    await bothRefuse(production(), row, "presence_required", admitted);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM grant_presence_checks").get()).toEqual({ n: 0 });
+    expect(outboxRows()).toEqual([]);
+    expect(view(row)).toMatchObject({ presence: ADMITTED_NONE, ready: false });
+  });
+
+  test("with the skipped check the message door serves and the acting door stores the adoption, marks the check used, names its id in the grant_safety note, and holds the adoption's time to the second the check was written; the view reads passed, then used", async () => {
+    const row = charterDraft(admitted.address);
+    // A first click, its notice sent; past its 900 seconds, a second click: its check is written
+    // after the notice was sent, so the second it was written is the one the adoption is held to.
+    await skipped(row);
+    const sentAt = await delivered(row);
+    clock += 901_000;
+    const check = await skipped(row);
+    const writtenAt = check.passedAt as number;
+    expect(check).toMatchObject({
+      status: "passed",
+      credential: "novi_exception",
+      exceptionReference: reference,
+      sessionNullifier: null,
+      createdAt: writtenAt,
+    });
+    expect(writtenAt).toBeGreaterThan(sentAt);
+    const passed = {
+      ...ADMITTED_NONE,
+      status: "passed",
+      passedAt: writtenAt,
+      validUntil: writtenAt + 900,
+    };
+    expect(view(row)).toMatchObject({ presence: passed, notice: { status: "sent" }, ready: true });
+    expect(view(row).presence).toStrictEqual(passed);
+
+    clock += 5_000;
+    // A message dated one second before the check was written: signed by the Guardian Wallet,
+    // after the notice, inside the adoption's window, and refused.
+    let caught: unknown;
+    try {
+      await adoptAgreement(
+        production(),
+        admitted.address,
+        row.legalBodyId,
+        await signedAt(row, writtenAt - 1, admitted),
+      );
+    } catch (err) {
+      caught = err;
+    }
+    expect({ code: (caught as ApiError).code, status: (caught as ApiError).status }).toEqual({
+      code: "adoption_stale",
+      status: 400,
+    });
+    expect(checkOf(check.checkId).usedAt).toBeNull();
+    // Another wallet's signature of the served message adopts nothing: the signature is still
+    // required.
+    const served = adoptionMessage(production(), admitted.address, row.legalBodyId, SHOWN);
+    await expect(
+      adoptAgreement(
+        production(),
+        admitted.address,
+        row.legalBodyId,
+        await signedAt(row, Number(served.issuedAt), guardian),
+      ),
+    ).rejects.toMatchObject({ code: "adoption_not_valid", status: 400 });
+    expect(s.adoptions.find(row.legalBodyId)).toBeUndefined();
+
+    const adoptedAt = await adopt(production(), row, admitted);
+    expect(adoptedAt).toBe(seconds());
+    expect(s.adoptions.find(row.legalBodyId)?.issuedAt).toBe(seconds());
+    expect(checkOf(check.checkId)).toMatchObject({ status: "passed", usedAt: adoptedAt });
+    const sent = outbox.findByKey(grantSignatureNoticeIdempotencyKey(row.publicId, 1));
+    expect(safetyNotes(row.legalBodyId).map((e) => e.detail)).toStrictEqual([
+      {
+        act: "grant_safety",
+        presenceCheckId: check.checkId,
+        presencePassedAt: writtenAt,
+        noticeEmailId: sent?.emailId,
+        noticeSentAt: sentAt,
+      },
+    ]);
+    expect(view(row).presence).toStrictEqual({ ...passed, status: "used" });
+  });
+
+  test("past its 900 seconds, both doors answer presence_expired; the view reads expired", async () => {
+    const row = charterDraft(admitted.address);
+    const check = await skipped(row);
+    await delivered(row);
+    const writtenAt = check.passedAt as number;
+    clock = (writtenAt + 900) * 1000;
+    expect(view(row)).toMatchObject({ presence: { status: "passed" }, ready: true });
+    clock = (writtenAt + 901) * 1000;
+    await bothRefuse(production(), row, "presence_expired", admitted);
+    expect(view(row).presence).toStrictEqual({
+      ...ADMITTED_NONE,
+      status: "expired",
+      passedAt: writtenAt,
+      validUntil: writtenAt + 900,
+    });
+    expect(checkOf(check.checkId).usedAt).toBeNull();
+  });
+
+  test("the check does not count once the account's human record is a World ID record: removed from the list and verified with World ID inside the 900 seconds, both doors answer presence_required", async () => {
+    const row = charterDraft(admitted.address);
+    const check = await skipped(row);
+    await delivered(row);
+    clock += 5_000;
+    new SqliteWorldIdExceptionRepository(db).remove({
+      address: admitted.address,
+      reason: "entry ended",
+      at: clock,
+      operator: "op-b",
+      osUser: "ops",
+    });
+    recordHuman(s.store, admitted.address, "3101", clock);
+    await bothRefuse(production(), row, "presence_required", admitted);
+    expect(view(row)).toMatchObject({
+      presence: { ...ADMITTED_NONE, admitted: false },
+      ready: false,
+    });
+    expect(checkOf(check.checkId).usedAt).toBeNull();
+    expect(safetyNotes(row.legalBodyId)).toEqual([]);
+  });
+
+  test("the check does not count once the account's human record is the exception of a new reference: both doors answer presence_required; a new click writes a check of that reference, which they take", async () => {
+    const row = charterDraft(admitted.address);
+    const first = await skipped(row);
+    await delivered(row);
+    clock += 5_000;
+    const next = exceptionUnderNewReference(s, admitted.address, clock);
+    await bothRefuse(production(), row, "presence_required", admitted);
+    expect(view(row)).toMatchObject({ presence: ADMITTED_NONE, ready: false });
+
+    const again = await skipped(row);
+    expect(again.checkId).not.toBe(first.checkId);
+    expect(again.exceptionReference).toBe(next);
+    clock += 1_000;
+    await adopt(production(), row, admitted);
+    expect(checkOf(again.checkId).usedAt).toBe(seconds());
+    expect(checkOf(first.checkId).usedAt).toBeNull();
   });
 });

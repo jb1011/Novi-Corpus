@@ -516,6 +516,7 @@ const GRANT_SAFETY_NOTICE_KEYS: Record<keyof GrantSafetyView["notice"], true> = 
 const GRANT_SAFETY_PRESENCE_KEYS: Record<keyof GrantSafetyView["presence"], true> = {
   required: true,
   enrolled: true,
+  admitted: true,
   status: true,
   passedAt: true,
   validUntil: true,
@@ -526,6 +527,7 @@ const PRESENCE_REQUEST_ANSWER_KEYS: Record<keyof PresenceRequestAnswer, true> = 
   checkId: true,
   connectorURI: true,
   expiresAt: true,
+  admitted: true,
 };
 
 /** `GET /legal-body-orders/:id/presence/:checkId`. */

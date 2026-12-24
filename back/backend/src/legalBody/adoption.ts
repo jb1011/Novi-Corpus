@@ -451,7 +451,9 @@ function adoptableDraft(
  * (409 `request_under_review`, 403 `request_not_served`, nothing queued); then, where the steps
  * are required, it is served only to a Guardian whose address is recorded, who passed a presence
  * check of this grant in World App no more than 900 seconds ago (409 `presence_required`,
- * `presence_expired`), and once the notice to the Guardian's recorded email address was sent. A
+ * `presence_expired`; for an account Novi Corpus admits without World ID, the check its request
+ * door passed with no World App, while its human record is still that exception, read once here
+ * and handed down), and once the notice to the Guardian's recorded email address was sent. A
  * draft already adopted (its stored adoption over its own frozen agreement) skips the version and
  * those steps: its grant was signed once they were taken, and a new notice, after a change of
  * address, would tell of a grant already signed. It takes no token, as the agreement's read takes
@@ -465,7 +467,7 @@ export function adoptionMessage(
   input: { guardianNoticeVersion?: unknown } = {},
 ): AdoptionMessageResult {
   const nowMs = (deps.now ?? Date.now)();
-  assertRealHuman(deps.world, tenantId, deps.environment);
+  const human = assertRealHuman(deps.world, tenantId, deps.environment);
   const { row, frozen, grant, termsDoc } = adoptableDraft(deps, tenantId, id, nowMs);
   const issuedAt = BigInt(Math.floor(nowMs / 1000));
   assertGrantOutlasts(grant, issuedAt);
@@ -474,7 +476,7 @@ export function adoptionMessage(
   if (storedAdoption(deps, row) === undefined) {
     // Before the steps, which queue an email: a screen that did not show the notice causes none.
     assertGuardianNoticeShown(deps, input?.guardianNoticeVersion);
-    assertGrantSafety(deps, "message", { row, termsDoc, grant }, Number(issuedAt));
+    assertGrantSafety(deps, "message", { row, termsDoc, grant }, Number(issuedAt), human);
   }
   const message = buildAdoptionMessage(row, frozen, issuedAt);
   return {
@@ -541,7 +543,7 @@ export async function adoptAgreement(
 ): Promise<AdoptionResult> {
   const nowMs = (deps.now ?? Date.now)();
   const nowSec = Math.floor(nowMs / 1000);
-  assertRealHuman(deps.world, tenantId, deps.environment);
+  const human = assertRealHuman(deps.world, tenantId, deps.environment);
   takeDoorTokens(deps, tenantId);
   const row = requireOwnedOrder(deps, tenantId, id);
   if (LINK_ACCEPTED.has(row.bindingState)) {
@@ -556,7 +558,7 @@ export async function adoptAgreement(
   assertGrantOutlasts(grant, BigInt(nowSec));
   // Before the steps, which queue an email: a screen that did not show the notice causes none.
   const guardianNoticeVersion = assertGuardianNoticeShown(deps, input?.guardianNoticeVersion);
-  const taken = assertGrantSafety(deps, "adoption", { row, termsDoc, grant }, nowSec);
+  const taken = assertGrantSafety(deps, "adoption", { row, termsDoc, grant }, nowSec, human);
   const notBeforeSec = grantSafetyNotBefore(taken);
   const issuedAt = input?.issuedAt as string;
   const { digest } = await verifyAdoption({
