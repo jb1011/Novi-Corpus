@@ -472,6 +472,32 @@ which refuses; neither is ever read as an acceptance). `--rpc` is https too (pla
 check believes the node about an account that holds code, and it is never printed: a node's address may hold a key. Each
 read is an ordinary public request, counted against the lookups' rate limits like any other.
 
+**The page where the Guardian signs.** The website serves `/legal-body/sign-act`, where the Guardian of a legal body
+signs, with the Guardian Wallet, an act the agent already signed. Everything runs in the browser, on a click: the page
+reads what the script reads, with plain public GETs built from the base the website pins (never the act's own
+`record`), checks the statements against the attestor it pins, runs the reference check (the website's copy,
+`interface/src/lib/legalBody/actCheck/reference.gen.js`, made by `npm run gen:act-check` from `back/backend`), and
+opens the wallet only when the check's one finding is `guardian_signature_missing`. When the Agent Key's signature is
+not a plain signature of its key (an Agent Key that holds code, or a signature that does not recover to it), the page
+asks the website's own node (`NEXT_PUBLIC_ARC_RPC_URL`, Arc testnet's public node by default), which sees the
+document's digest and that signature, not the document. The server sees only those public reads, as it sees a
+counterparty's (the lookups' own lines and rate limits), and writes no line for an act: the page sends it no act and
+stores nothing. The page has two settings it needs, read when the website is built (a change takes a new build):
+
+- `NEXT_PUBLIC_PUBLIC_API_ORIGIN`: the API's own absolute address, https (plain http only on this machine:
+  `localhost`, `127.0.0.1` or `[::1]`), with no user, query or fragment. It must equal the base of `actForm.record`
+  in the lookup's `charter` block, that is the API's `PUBLIC_API_URL`, else `METADATA_BASE_URL`: with another base
+  every act fails `record_mismatch`. Unset, it follows `NEXT_PUBLIC_API_URL`, whose default `/backend` is not an
+  absolute address. Setting it also moves the website's two existing public reads from the `/backend` proxy to the
+  API's own origin.
+- `NEXT_PUBLIC_RECORD_ATTESTOR`: the address that signs the record's statements, the address `attestation_key_loaded`
+  logs at boot, in lower case or EIP-55. With another address, a check stops at "The record's statement is not signed
+  by the address this website pins, or is not valid now. Nothing is signed."
+
+With either missing or not well formed, the page shows only "This website is not set up to read the record here, so
+this page checks and signs nothing." **After a deploy of the website**, open `<website>/legal-body/sign-act`: it must
+not say it is not set up.
+
 ## A contract wallet as the agent's wallet: the recorded run
 
 **What it proves.** A Safe, a wallet that is a contract account, is the agent's wallet on Arc testnet: the identity
@@ -589,7 +615,8 @@ encode its signatures another way, or wrap them (a signature wrapped under ERC-6
 `agent_signature_wrapped`, and the node is not asked). Each kind of wallet a customer brings is asked by the website
 before anything is sent, and by the check at every act: the answer is for the block read, and who controls a
 contract account can change it later. The run also does not prove that a Guardian Wallet's signature sits beside the
-agent's.
+agent's. An act built with `--with-guardian` is then signed by the Guardian on the page where the Guardian signs,
+`/legal-body/sign-act` (see "An agent's signed act", above).
 
 ## Before a grant is signed: the Guardian's notice by email
 
@@ -1125,7 +1152,13 @@ curl -s https://api.novicorpus.com/transparency | jq -r '.legalBodies[0].links.s
 - `legal_body_statement`: one line per signed statement, `{"agentId","standing","bindingState"}`.
 - `legal_body_statement_unavailable`: `{"stage":"snapshot"|"code"|"sign","errorName"}`, a chain read or the signature
   failed, so the answer was an unsigned `unknown` (or `/transparency` could not read its legal-body section).
-  Repeating: a node problem.
+  Repeating: a node problem. When the error says more than its name, the line also carries `errorNames` (the error and
+  each error beneath it) and, from the deepest error that has it, `errorCode` (a JSON-RPC code such as `-32005`, or a
+  system code such as `ECONNREFUSED`), `httpStatus`, `nodeSaid` (the node's own words beside a JSON-RPC code, with the
+  node's URL, its host and its key-like parts taken out) and `revert` (a contract's revert reason or error name). Read
+  them as: `-32005` or `httpStatus` 429, the node throttles; `-32000` with words such as "header not found", the node
+  does not have the block yet; `TimeoutError` in `errorNames`, the node did not answer in time; `revert`, the call
+  itself failed. Never an error's message, the node's URL or the request.
 - `legal_body_statement_integrity` (`{"legalBodyId","problem"}`: the chain disagrees with a row, or the row is not one
   this deployment states) and `legal_body_statement_unlisted_body` (`{"agentId"}`: the chain links a body with no
   public row here): no statement is made. Both are worth an alarm.

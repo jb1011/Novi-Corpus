@@ -322,7 +322,8 @@ export type TransparencyEntity = {
   treasury: string | null;
   walletProvider: "turnkey" | "circle";
   humanVerified: boolean;
-  /** World ID credential tier backing the guardian (e.g. "orb"), null when unverified. */
+  /** The kind of the guardian's record: a World ID credential tier (e.g. "orb"), or
+   *  "novi_exception". Null when unverified. */
   credential: string | null;
   createdAt: string | null;
   jobsSettled: number;
@@ -641,6 +642,14 @@ export type ApiErrorBody = {
   };
 };
 
+/** `GET /world-id/me`'s `access` block. Absent on a backend from before the access list. */
+export interface AccountAccessView {
+  /** The deployment's access list is on: only an account on it starts anything. */
+  required: boolean;
+  /** This account is on the list. True wherever `required` is false. */
+  listed: boolean;
+}
+
 /** World ID guardian verification (proof-of-personhood for the legally required human). */
 export type WorldIdMe = {
   verified: boolean;
@@ -656,27 +665,46 @@ export type WorldIdMe = {
   /** True when a live document-backed attestation is on file. */
   formationReady?: boolean;
   attestation?: { minAge: number; credential?: string | null; verifiedAt: number };
+  /** Whether this account may start anything where the deployment's access list is on. */
+  access?: AccountAccessView;
   /** Whether the legal-body doors' real-human check accepts this guardian, by that check's own
    *  rule. Absent where this deployment mounts no legal-body door. */
   realHuman?: boolean;
   /** The guardian identity record. Absent on a backend from before that record. Required on
    *  production; the names and times are present only when `state` is `verified`. */
   identity?: GuardianIdentityView;
+  /** Whether the account has an open hold. The state only. Absent on a backend from before this
+   *  block, and where the deployment mounts no legal-body door. */
+  review?: AccountReviewView;
 };
 
+// ---------------------------------------------------------------------------------------------
+// The guardian's identity record and the identity check. World ID proves one real person; the
+// identity check says who. Copied from the backend's own types, and held to them like the legal
+// bodies' copies below: the backend's drift guard (`test/api/legalBodyInterfaceTypes.test.ts`)
+// reads each list here as text, so keep each list's `export const NAME = [` opening and the
+// `] as const` that closes it.
+// ---------------------------------------------------------------------------------------------
+
 /** The guardian identity record's state, as `GET /world-id/me` serves it. */
-export type GuardianIdentityState =
-  | "none"
-  | "pending"
-  | "needs_review"
-  | "failed"
-  | "verified"
-  | "expired"
-  | "revoked";
+export const GUARDIAN_IDENTITY_STATES = [
+  "none",
+  "pending",
+  "needs_review",
+  "failed",
+  "verified",
+  "expired",
+  "revoked",
+] as const;
+export type GuardianIdentityState = (typeof GUARDIAN_IDENTITY_STATES)[number];
 
 /** `GET /world-id/me`'s `identity` block. No provider, document, or country. */
 export interface GuardianIdentityView {
   required: boolean;
+  /** Whether the identity check runs automatically on this deployment, so the browser offers it
+   *  rather than waiting for an operator. Absent (a backend from before the automatic check)
+   *  reads false. */
+  automatic?: boolean;
   state: GuardianIdentityState;
   firstName?: string;
   lastName?: string;
@@ -684,6 +712,62 @@ export interface GuardianIdentityView {
   verifiedAt?: number;
   /** Unix milliseconds. Present only when `verified`. */
   expiresAt?: number;
+}
+export const GUARDIAN_IDENTITY_VIEW_KEYS = [
+  "required",
+  "automatic",
+  "state",
+  "firstName",
+  "lastName",
+  "verifiedAt",
+  "expiresAt",
+] as const satisfies readonly (keyof GuardianIdentityView)[];
+
+/** Who a verified session waits on: `system` while the server's own screen has given no verdict
+ *  (it reads again by itself), `operator` once the result waits for a person. The words say who
+ *  acts, never why. */
+export const IDENTITY_SESSION_HOLDS = ["system", "operator"] as const;
+export type IdentitySessionHold = (typeof IDENTITY_SESSION_HOLDS)[number];
+
+/** The tenant's open identity check session, ids and counts only. */
+export type IdentitySessionOpen = {
+  status: "open";
+  /** Ours, never the provider's. */
+  sessionId: string;
+  /** Unix milliseconds. */
+  startedAt: number;
+  attemptsLeft: number;
+  /** The provider's error code of the last read, never its reason text; or null. */
+  lastErrorCode: string | null;
+  /** The provider is processing the person's attempt. Never true while the session is held. */
+  reading: boolean;
+  /** Who a verified session waits on; null unless the provider verified it. */
+  held: IdentitySessionHold | null;
+};
+/** `GET /identity-check/session`: the open session, or `{ status: "none" }`. */
+export type IdentitySessionView = { status: "none" } | IdentitySessionOpen;
+export const IDENTITY_SESSION_VIEW_KEYS = [
+  "status",
+  "sessionId",
+  "startedAt",
+  "attemptsLeft",
+  "lastErrorCode",
+  "reading",
+  "held",
+] as const satisfies readonly (keyof IdentitySessionOpen)[];
+
+/** `POST /identity-check/sessions`'s 201: our session id, the provider's page the person is sent
+ *  to, and when that page stops taking them (Unix milliseconds). */
+export type IdentityCheckStarted = { sessionId: string; url: string; expiresAt: number };
+
+/** `POST /identity-check/sync`: what the read did, and the identity state as `/world-id/me` shows
+ *  it. The card decides from the two reads, never from `outcome`. */
+export type IdentityCheckSync = { outcome: string; state: GuardianIdentityState };
+
+/** `GET /world-id/me`'s `review` block: whether the account has an open hold. */
+export type AccountReviewState = "none" | "under_review" | "not_served";
+export interface AccountReviewView {
+  state: AccountReviewState;
 }
 
 /** Params for the identity-attestation widget (the step-up uses its own World action). */
@@ -1680,6 +1764,19 @@ export const CHARTER_ADOPTION_FIELDS = [
   { name: "issuedAt", type: "uint256" },
 ] as const;
 
+/** The revocation of a grant, in the order of its type string: the words, the legal body, the
+ *  grant as it stands, the Guardian and the time. `issuedAt` is a uint256. */
+export const GRANT_REVOCATION_FIELDS = [
+  { name: "statement", type: "string" },
+  { name: "legalBody", type: "address" },
+  { name: "publicId", type: "string" },
+  { name: "grantNumber", type: "uint256" },
+  { name: "fromVersion", type: "uint256" },
+  { name: "fromDigest", type: "bytes32" },
+  { name: "guardian", type: "address" },
+  { name: "issuedAt", type: "uint256" },
+] as const;
+
 /** The adoption typed data as served, in one of its two forms under one domain, told apart by
  *  `primaryType`: `OperatingAgreementAdoption`, the six fields alone, or
  *  `LegalBodyCharterAdoption`, the words of adoption first and then the same six. `issuedAt` is a
@@ -1727,6 +1824,48 @@ export type AdoptionMessageResult = {
 
 /** `POST /legal-body-orders/:id/adoption`. `adoptedAt` is unix seconds. */
 export type AdoptionResult = { adoptedAt: number };
+
+/** The revocation typed data as served, under the domain of a change to a grant: the grant's
+ *  number and version are JSON numbers, `issuedAt` is a decimal string. */
+export type GrantRevocationTypedDataWire = {
+  domain: { name: string; version: string; chainId: number; verifyingContract: Address };
+  types: {
+    EIP712Domain: typeof EIP712_DOMAIN_FIELDS;
+    GrantRevocation: typeof GRANT_REVOCATION_FIELDS;
+  };
+  primaryType: "GrantRevocation";
+  message: {
+    statement: string;
+    legalBody: Address;
+    publicId: string;
+    grantNumber: number;
+    fromVersion: number;
+    fromDigest: Hex;
+    guardian: Address;
+    issuedAt: string;
+  };
+};
+
+/** `POST /legal-body-orders/:id/grant/revocation-message`: the revocation to sign, the time it was
+ *  issued as the decimal string the revocation door takes back, and the grant as it stands. Writes
+ *  nothing. */
+export type GrantRevocationMessageResult = {
+  typedData: GrantRevocationTypedDataWire;
+  issuedAt: string;
+  from: GrantView;
+};
+export const GRANT_REVOCATION_MESSAGE_KEYS = [
+  "typedData",
+  "issuedAt",
+  "from",
+] as const satisfies readonly (keyof GrantRevocationMessageResult)[];
+
+/** `POST /legal-body-orders/:id/grant/revocation`. `revokedAt` is unix seconds; the same signed
+ *  revocation posted again answers the stored time. */
+export type GrantRevocationResult = { revokedAt: number };
+export const GRANT_REVOCATION_RESULT_KEYS = [
+  "revokedAt",
+] as const satisfies readonly (keyof GrantRevocationResult)[];
 
 /** The link door's flat 422, not the house error envelope: before the reservation the order is
  *  still `draft`, after it `lapsed`. `detail` holds hex values and the factory's error names. */
@@ -2219,9 +2358,13 @@ export type LegalBodyKeyListsAreExhaustive = [
   Exhaustive<Exclude<keyof LegalBodyAgreement, (typeof LEGAL_BODY_AGREEMENT_KEYS)[number]>>,
   Exhaustive<Exclude<keyof LinkMessageResult, (typeof LINK_MESSAGE_RESULT_KEYS)[number]>>,
   Exhaustive<Exclude<keyof TransparencyLegalBody, (typeof TRANSPARENCY_LEGAL_BODY_KEYS)[number]>>,
+  Exhaustive<Exclude<keyof GuardianIdentityView, (typeof GUARDIAN_IDENTITY_VIEW_KEYS)[number]>>,
+  Exhaustive<Exclude<keyof IdentitySessionOpen, (typeof IDENTITY_SESSION_VIEW_KEYS)[number]>>,
   Exhaustive<Exclude<keyof PotBirthNote, (typeof POT_BIRTH_NOTE_KEYS)[number]>>,
   Exhaustive<Exclude<keyof OrderPotView, (typeof ORDER_POT_VIEW_KEYS)[number]>>,
   Exhaustive<Exclude<keyof OrderGrantView, (typeof ORDER_GRANT_VIEW_KEYS)[number]>>,
+  Exhaustive<Exclude<keyof GrantRevocationMessageResult, (typeof GRANT_REVOCATION_MESSAGE_KEYS)[number]>>,
+  Exhaustive<Exclude<keyof GrantRevocationResult, (typeof GRANT_REVOCATION_RESULT_KEYS)[number]>>,
   Exhaustive<Exclude<keyof PotBirth, (typeof POT_BIRTH_KEYS)[number]>>,
   Exhaustive<Exclude<PotBlock["state"], (typeof POT_BLOCK_STATES)[number]>>,
   Exhaustive<Exclude<keyof GrantNoticeView, (typeof GRANT_NOTICE_VIEW_KEYS)[number]>>,

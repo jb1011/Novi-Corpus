@@ -2476,6 +2476,56 @@ const ACCESS_LIST_DDL = `
 `;
 
 /**
+ * THE WORLD ID EXCEPTION LIST (see `worldIdExceptionRepository.ts`): the accounts Novi Corpus
+ * admits without World ID, one row per account, keyed by the account id as `access_list` is.
+ * `reference` is the nullifier of the account's human record (`guardian_verifications`, credential
+ * `novi_exception`): drawn at random at the first add, never the address, and kept by the row
+ * through a removal and a new add. `environment` and `label`, `reason`, `added_by` and
+ * `added_os_user` are those of the latest add. A removal is kept, not deleted, as on the access
+ * list: its four fields are set together or not at all, and a row is active while they are unset.
+ *
+ * `world_id_exception_changes` is the history: one line per write that changed the list, written
+ * in that write's transaction, never updated. A removal's line has no label and carries the
+ * environment of the row it removes. Times are unix MILLISECONDS.
+ *
+ * Once a database holds these tables, an edit of this text changes nothing there
+ * (`CREATE TABLE IF NOT EXISTS`): a change of a column or of a CHECK then needs a step of `migrate`
+ * that rebuilds the table.
+ */
+const WORLD_ID_EXCEPTIONS_DDL = `
+  CREATE TABLE IF NOT EXISTS world_id_exceptions (
+    address          TEXT PRIMARY KEY,     -- the account id: the sign-in wallet, EIP-55 checksummed
+    reference        TEXT NOT NULL UNIQUE, -- the human record's reference: random, never the address
+    environment      TEXT NOT NULL CHECK (environment IN ('sandbox', 'production')),
+    label            TEXT NOT NULL,
+    reason           TEXT NOT NULL,
+    added_at         INTEGER NOT NULL,     -- unix milliseconds, as are the other times
+    added_by         TEXT NOT NULL,
+    added_os_user    TEXT NOT NULL,
+    removed_at       INTEGER,
+    removed_by       TEXT,
+    removed_os_user  TEXT,
+    removed_reason   TEXT,
+    CHECK ((removed_at IS NULL) = (removed_by IS NULL)
+       AND (removed_at IS NULL) = (removed_os_user IS NULL)
+       AND (removed_at IS NULL) = (removed_reason IS NULL))
+  );
+  CREATE TABLE IF NOT EXISTS world_id_exception_changes (
+    change_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    address      TEXT NOT NULL,
+    act          TEXT NOT NULL CHECK (act IN ('added', 'removed')),
+    at           INTEGER NOT NULL,
+    by           TEXT NOT NULL,
+    os_user      TEXT NOT NULL,
+    label        TEXT,
+    reason       TEXT NOT NULL,
+    environment  TEXT NOT NULL CHECK (environment IN ('sandbox', 'production'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_world_id_exception_changes_address
+    ON world_id_exception_changes(address, change_id);
+`;
+
+/**
  * THE SEALED NAMES (see `src/screening/sealedName.ts`): for a company name's hit, the name the
  * check sent, sealed under the PII key (`ciphertext` holds the GCM tag at its end, `iv`, `key_id`),
  * one row per hit, keyed by the hit's `screening_id`, with `sealed_at` the hit's `at` (unix
@@ -3747,6 +3797,8 @@ export function migrate(db: Database.Database): void {
   db.exec(SCREENINGS_DDL);
   // The access list references nothing.
   db.exec(ACCESS_LIST_DDL);
+  // The World ID exception list and its history reference nothing either.
+  db.exec(WORLD_ID_EXCEPTIONS_DDL);
   // The sealed names reference the screenings, and a clearance erases its hit's. No write lock
   // when every object of the DDL is in place (`applyScreeningNamesSchema`).
   applyScreeningNamesSchema(db);

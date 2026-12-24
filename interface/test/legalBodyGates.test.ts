@@ -14,16 +14,30 @@ vi.mock("@/components/onboarding/AuthProvider", () => ({
 
 import { useLegalBodyConfig } from "@/lib/api/legalBodyHooks";
 import { apiKeys } from "@/lib/api/keys";
-import { ApiError, type LegalBodyConfig, type PublicConfig } from "@/lib/api/types";
+import {
+  ApiError,
+  type AccountAccessView,
+  type GuardianIdentityView,
+  type LegalBodyConfig,
+  type PublicConfig,
+} from "@/lib/api/types";
 import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
 import {
+  accessBannerLines,
+  accessBlocks,
+  accessListOn,
+  addressAfterContinue,
   anySignInRequired,
+  arrivalGateView,
   bannerLines,
+  gateViewAfterSignIn,
   humanErrorSentence,
   humanStepView,
+  identityBlocksGate,
   isSignInRequired,
   legalBodyDoor,
   legalBodyGate,
+  reviewBannerLines,
   signInStepState,
   type CodeRead,
   type SignInStepState,
@@ -200,6 +214,100 @@ describe("legalBodyGate", () => {
   });
 });
 
+describe("the access list", () => {
+  const A = LEGAL_BODY_COPY.access;
+  const BLOCKED: AccountAccessView = { required: true, listed: false };
+  const LISTED: AccountAccessView = { required: true, listed: true };
+  const NOT_REQUIRED: AccountAccessView = { required: false, listed: true };
+
+  test("accessBlocks is true only for { required: true, listed: false }", () => {
+    expect(accessBlocks(BLOCKED)).toBe(true);
+    expect(accessBlocks(undefined)).toBe(false);
+    expect(accessBlocks(null)).toBe(false);
+    expect(accessBlocks(NOT_REQUIRED)).toBe(false);
+    expect(accessBlocks({ required: false, listed: false })).toBe(false);
+    expect(accessBlocks(LISTED)).toBe(false);
+  });
+
+  test("accessListOn: the deployment's switch as /config says it, an absent key read as false", () => {
+    expect(accessListOn(available({ accessListRequired: true }))).toBe(true);
+    expect(accessListOn(available({ accessListRequired: false }))).toBe(false);
+    expect(accessListOn(available())).toBe(false);
+    expect(accessListOn({ available: false })).toBe(false);
+    expect(accessListOn(OLDER_CONFIG.legalBodies)).toBe(false);
+    expect(accessListOn(null)).toBe(false);
+  });
+
+  test("accessBannerLines: notListed for a blocked account, signed in", () => {
+    for (const configRequired of [true, false])
+      expect(accessBannerLines({ configRequired, signedIn: true, access: BLOCKED })).toEqual([
+        A.notListed,
+      ]);
+  });
+
+  test("accessBannerLines: byInvitation before sign-in where configRequired", () => {
+    expect(accessBannerLines({ configRequired: true, signedIn: false, access: null })).toEqual([
+      A.byInvitation,
+    ]);
+  });
+
+  test("accessBannerLines: none before sign-in where not required, none while /me is not read yet, none for a listed account", () => {
+    expect(accessBannerLines({ configRequired: false, signedIn: false, access: null })).toEqual([]);
+    expect(accessBannerLines({ configRequired: true, signedIn: true, access: undefined })).toEqual([]);
+    expect(accessBannerLines({ configRequired: true, signedIn: true, access: null })).toEqual([]);
+    expect(accessBannerLines({ configRequired: true, signedIn: true, access: LISTED })).toEqual([]);
+    expect(
+      accessBannerLines({ configRequired: false, signedIn: true, access: NOT_REQUIRED }),
+    ).toEqual([]);
+  });
+});
+
+describe("the return from the identity check", () => {
+  // Review Focus 2: a person comes back to a tab with no session, or to a session that ended.
+  test("back from the check: the human step is held on screen, after the sign-in step when there was one", () => {
+    expect(arrivalGateView({ engaged: false, returned: true })).toBe("human");
+    expect(arrivalGateView({ engaged: true, returned: true })).toBe("signin");
+    expect(arrivalGateView({ engaged: false, returned: false })).toBeNull();
+    expect(gateViewAfterSignIn(true)).toBe("human");
+    expect(gateViewAfterSignIn(false)).toBeNull();
+    const human: WorldIdGateState = { kind: "accepted", credential: "orb" };
+    expect(
+      legalBodyGate({
+        signIn: "ready",
+        human,
+        view: arrivalGateView({ engaged: false, returned: true }),
+        identityBlocks: false,
+      }),
+    ).toBe("human");
+    expect(legalBodyGate({ signIn: "expired", human, view: "human", identityBlocks: false })).toBe(
+      "signin",
+    );
+  });
+
+  test("a person who signed in on this page and did not come back from the check: the sign-in step, as before", () => {
+    expect(arrivalGateView({ engaged: true, returned: false })).toBe("signin");
+  });
+
+  test("the flag leaves the address on the human step's Continue, where the return is spent, and every other part stays", () => {
+    expect(addressAfterContinue({ returned: true, path: "/start", search: "?identityCheck=returned" })).toBe(
+      "/start",
+    );
+    expect(
+      addressAfterContinue({
+        returned: true,
+        path: "/legal-body",
+        search: "?order=o_1&identityCheck=returned",
+      }),
+    ).toBe("/legal-body?order=o_1");
+    expect(
+      addressAfterContinue({ returned: true, path: "/start", search: "?path=declare&identityCheck=returned" }),
+    ).toBe("/start?path=declare");
+    // No return, or one already spent: the address is left alone.
+    expect(addressAfterContinue({ returned: false, path: "/start", search: "?path=declare" })).toBeNull();
+    expect(addressAfterContinue({ returned: false, path: "/legal-body", search: "" })).toBeNull();
+  });
+});
+
 describe("humanStepView", () => {
   test("loading: the reading line, no button", () => {
     expect(humanStepView({ kind: "loading" })).toEqual({
@@ -209,7 +317,6 @@ describe("humanStepView", () => {
       verify: false,
       continue: false,
       retry: false,
-      guardianIdentity: null,
     });
   });
 
@@ -222,8 +329,7 @@ describe("humanStepView", () => {
         verify: false,
         continue: false,
         retry: false,
-        guardianIdentity: null,
-      });
+        });
     }
   });
 
@@ -239,7 +345,6 @@ describe("humanStepView", () => {
       verify: true,
       continue: false,
       retry: false,
-      guardianIdentity: null,
     });
   });
 
@@ -251,7 +356,6 @@ describe("humanStepView", () => {
       verify: true,
       continue: false,
       retry: false,
-      guardianIdentity: null,
     });
   });
 
@@ -263,8 +367,89 @@ describe("humanStepView", () => {
       verify: false,
       continue: true,
       retry: false,
-      guardianIdentity: null,
     });
+  });
+
+  test("with a blocked account: no points, no Verify, no Continue and no line for verify and not_accepted", () => {
+    const blocked: AccountAccessView = { required: true, listed: false };
+    const nothing = {
+      title: "ask",
+      line: null,
+      points: false,
+      verify: false,
+      continue: false,
+      retry: false,
+    };
+    expect(humanStepView({ kind: "verify", required: true }, null, blocked)).toEqual(nothing);
+    expect(humanStepView({ kind: "not_accepted", credential: "waiver" }, null, blocked)).toEqual(nothing);
+  });
+
+  test("with a blocked account: accepted, loading, error and unavailable are as they are", () => {
+    const blocked: AccountAccessView = { required: true, listed: false };
+    for (const state of [
+      { kind: "accepted", credential: "orb" },
+      { kind: "loading" },
+      { kind: "error" },
+      { kind: "unavailable" },
+      { kind: "skip" },
+    ] as WorldIdGateState[]) {
+      expect(humanStepView(state, null, blocked)).toEqual(humanStepView(state));
+    }
+    // A removed person whose World ID is on record goes on to what they made.
+    expect(humanStepView({ kind: "accepted", credential: "orb" }, null, blocked).continue).toBe(true);
+    // A record that is not verified still holds Continue on an accepted World ID, while a door is
+    // ahead, as for any account.
+    const notVerified: GuardianIdentityView = { required: true, state: "none" };
+    expect(humanStepView({ kind: "accepted", credential: "orb" }, notVerified, blocked).continue).toBe(false);
+  });
+
+  test("a listed account, and a /me with no block, see the step as before", () => {
+    const views: (AccountAccessView | null | undefined)[] = [
+      { required: true, listed: true },
+      { required: false, listed: true },
+      undefined,
+      null,
+    ];
+    for (const access of views) {
+      expect(humanStepView({ kind: "verify", required: true }, null, access)).toEqual(
+        humanStepView({ kind: "verify", required: true }),
+      );
+      expect(humanStepView({ kind: "not_accepted", credential: "waiver" }, null, access)).toEqual(
+        humanStepView({ kind: "not_accepted", credential: "waiver" }),
+      );
+    }
+  });
+
+  test("the identity check: optional on the testnet, and on mainnet no Continue until it counts", () => {
+    const accepted: WorldIdGateState = { kind: "accepted", credential: "orb" };
+    expect(humanStepView(accepted, { required: false, automatic: true, state: "none" }).continue).toBe(true);
+    expect(humanStepView(accepted, { required: true, automatic: true, state: "pending" }).continue).toBe(false);
+    expect(humanStepView(accepted, { required: true, automatic: true, state: "verified" }).continue).toBe(true);
+    expect(identityBlocksGate({ required: false, automatic: true, state: "none" })).toBe(false);
+    expect(identityBlocksGate({ required: true, automatic: true, state: "needs_review" })).toBe(true);
+    expect(identityBlocksGate({ required: true, automatic: true, state: "verified" })).toBe(false);
+  });
+
+  test("an identity record holds Continue only while a door that reads it is still ahead", () => {
+    const accepted: WorldIdGateState = { kind: "accepted", credential: "orb" };
+    // The server reads the record where a company or an order is created, and nowhere after: a
+    // thread that names an order is past those doors, so a record that expired or was revoked
+    // never keeps the Guardian off it.
+    for (const state of ["none", "pending", "failed", "needs_review", "expired", "revoked"] as const) {
+      const record: GuardianIdentityView = { required: true, automatic: true, state };
+      expect(humanStepView(accepted, record, null, true).continue).toBe(false);
+      expect(humanStepView(accepted, record, null, false).continue).toBe(true);
+    }
+    // Left out, the door is ahead: the step holds, as on a page with no thread yet.
+    expect(humanStepView(accepted, { required: true, automatic: true, state: "expired" }).continue).toBe(false);
+    // A verified record, or a deployment that does not require one, never holds it.
+    for (const doorAhead of [true, false]) {
+      expect(humanStepView(accepted, { required: true, automatic: true, state: "verified" }, null, doorAhead).continue).toBe(true);
+      expect(humanStepView(accepted, { required: false, automatic: true, state: "none" }, null, doorAhead).continue).toBe(true);
+    }
+    // Nothing else of the view moves with it.
+    const expired: GuardianIdentityView = { required: true, automatic: true, state: "expired" };
+    expect(humanStepView(accepted, expired, null, false)).toEqual({ ...humanStepView(accepted, expired), continue: true });
   });
 });
 
@@ -313,3 +498,30 @@ describe("bannerLines", () => {
   });
 });
 
+describe("reviewBannerLines", () => {
+  const R = LEGAL_BODY_COPY.review;
+
+  test("no review, or none open: no line", () => {
+    expect(reviewBannerLines(undefined)).toEqual([]);
+    expect(reviewBannerLines(null)).toEqual([]);
+    expect(reviewBannerLines({ state: "none" })).toEqual([]);
+  });
+
+  test("under review: the one line that says so", () => {
+    expect(reviewBannerLines({ state: "under_review" })).toEqual([R.under_review]);
+  });
+
+  test("not served: the one line that says so", () => {
+    expect(reviewBannerLines({ state: "not_served" })).toEqual([R.not_served]);
+  });
+
+  test.each([
+    ["an inherited name", { state: "constructor" }],
+    ["another inherited name", { state: "toString" }],
+    ["no state", {}],
+    ["a state that is not a string", { state: 1 }],
+    ["the bare string", "under_review"],
+  ])("a state this build does not know (%s): no line", (_label, review) => {
+    expect(reviewBannerLines(review as never)).toEqual([]);
+  });
+});

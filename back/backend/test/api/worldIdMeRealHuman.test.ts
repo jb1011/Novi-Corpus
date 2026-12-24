@@ -9,7 +9,12 @@ import { signSession } from "../../src/auth/session";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteDocumentIndexRepository } from "../../src/persistence/documentIndexRepository";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
-import type { GuardianVerification } from "../../src/persistence/worldStore";
+import { SqliteWorldIdExceptionRepository } from "../../src/persistence/worldIdExceptionRepository";
+import {
+  EXCEPTION_CREDENTIAL,
+  type GuardianVerification,
+  newExceptionReference,
+} from "../../src/persistence/worldStore";
 import { customerCompanyDeps } from "../helpers/customerCompanyFixtures";
 import { DeletableMemoryDocumentStore } from "../helpers/deletableDocumentStore";
 import {
@@ -96,6 +101,48 @@ function waived(tenantId: Address = TENANT): GuardianVerification {
     environment: null,
   });
 }
+
+/** An account Novi Corpus admits without World ID, on a deployment of `environment`: its human
+ *  record (the exception credential, its entry's reference as the nullifier, that environment) and
+ *  its active entry on the exception list. Every address is invented. */
+function admitted(tenantId: Address, environment: Environment): void {
+  const reference = newExceptionReference();
+  verified(EXCEPTION_CREDENTIAL, {
+    tenantId,
+    nullifier: reference,
+    issuerSchemaId: null,
+    environment,
+  });
+  const added = new SqliteWorldIdExceptionRepository(db).add({
+    address: tenantId,
+    reference,
+    environment,
+    label: "entry-a",
+    reason: "no World ID path",
+    at: 1_790_000_000_000,
+    operator: "op-a",
+    osUser: "deploy",
+  });
+  expect(added.written).toBe(true);
+}
+
+/** The account's entry on the exception list, removed. */
+function unlisted(tenantId: Address): void {
+  const removed = new SqliteWorldIdExceptionRepository(db).remove({
+    address: tenantId,
+    reason: "entry closed",
+    at: 1_790_000_003_600,
+    operator: "op-b",
+    osUser: "root",
+  });
+  expect(removed.written).toBe(true);
+}
+
+/** An invented account of its own for each deployment environment. */
+const ADMITTED: Record<Environment, Address> = {
+  sandbox: getAddress("0x00000000000000000000000000000000000000e1"),
+  production: getAddress("0x00000000000000000000000000000000000000e2"),
+};
 
 /** The legal-body doors a deployment mounts, each on its environment. */
 type Doors = { legalBodyOrders?: Environment; customerCompanies?: Environment };
@@ -204,6 +251,32 @@ describe.each(["legalBodyOrders", "customerCompanies"] as const)(
       expect((await me(app)).realHuman).toBe(true);
       // And a sandbox deployment accepts the staging row.
       expect((await me(makeApp(world(), only("sandbox")), stagingTenant)).realHuman).toBe(true);
+    });
+
+    test("an account Novi Corpus admits without World ID, its entry active, answers verified and realHuman: true with credential novi_exception", async () => {
+      for (const environment of ENVIRONMENTS) {
+        admitted(ADMITTED[environment], environment);
+        const answer = await me(makeApp(world(), only(environment)), ADMITTED[environment]);
+        expect(answer, environment).toMatchObject({
+          verified: true,
+          realHuman: true,
+          credential: "novi_exception",
+        });
+        expect(answer.nullifier, environment).toMatch(/^exception:[0-9a-f]{64}$/);
+      }
+    });
+
+    test("once its entry is removed, the same account answers verified: false and realHuman: false", async () => {
+      for (const environment of ENVIRONMENTS) {
+        admitted(ADMITTED[environment], environment);
+        const app = makeApp(world(), only(environment));
+        expect((await me(app, ADMITTED[environment])).realHuman, environment).toBe(true);
+
+        unlisted(ADMITTED[environment]);
+        const answer = await me(app, ADMITTED[environment]);
+        expect(answer.verified, environment).toBe(false);
+        expect(answer.realHuman, environment).toBe(false);
+      }
     });
   },
 );

@@ -342,7 +342,13 @@ test("the composition root builds the wiring once and hands it to the app, the s
   );
   // After the World deps and the access list it hands on, before the first door that reads the
   // record.
-  expect(main.indexOf("const worldId = ")).toBeLessThan(builtAt);
+  expect(main.indexOf("const worldId: WorldIdDeps | undefined = ")).toBeLessThan(builtAt);
+  // The World deps get their third argument from the record: on production an account Novi Corpus
+  // admits without World ID is a verified human in public only while its automatic check stands.
+  const worldAt = main.indexOf("buildWorldIdDeps(");
+  expect(main.slice(worldAt, main.indexOf(": undefined;", worldAt))).toContain(
+    "automaticIdentityStands(identity, worldId, tenantId, Date.now())",
+  );
   expect(main.indexOf("const access = accessDepsOf(")).toBeGreaterThan(0);
   expect(main.indexOf("const access = accessDepsOf(")).toBeLessThan(builtAt);
   expect(builtAt).toBeLessThan(main.indexOf("const legalBodyOrders ="));

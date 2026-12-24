@@ -17,7 +17,14 @@ import {
   type StatementChainPort,
   type StatementSnapshot,
 } from "../adapters/arc/legalBodyChain";
-import { type WorldIdDeps, realHumanState } from "../api/routes/worldId";
+import {
+  type WorldIdDeps,
+  exceptionCountsInPublic,
+  humanBasisOf,
+  publicHumanVerified,
+  realHumanState,
+} from "../api/routes/worldId";
+import { redactPii } from "../formation/pii";
 import { companyFiled, einIssued } from "../formation/status";
 import { type IdentityDeps, agreesWithWorld, currentRecord } from "../identity/state";
 import { opsLog } from "../observability/opsLog";
@@ -276,6 +283,161 @@ async function attempt<T>(stage: Stage, run: () => Promise<T>): Promise<T> {
  *  a key inside it, or an address. */
 const nameOf = (e: unknown): string => (e instanceof Error ? e.name : "not_an_error");
 
+/**
+ * What a failed read's errors say beneath the outer name, flat, as its ops line carries it: the
+ * names down the chain, then one of each fact, from the deepest error that has it (the one nearest
+ * the node). Never an error's message, which quotes the node's URL and the request.
+ */
+export type ErrorFacts = {
+  /** The error's name, then each `cause`'s that is an `Error`, at most {ERROR_CHAIN_LIMIT}. */
+  errorNames: string[];
+  /** A JSON-RPC error's code (as `-32005`), or a system error's (as `ECONNRESET`). */
+  errorCode?: number | string;
+  /** The HTTP status the node's server answered. */
+  httpStatus?: number;
+  /** The node's own words, from an error with a JSON-RPC code: remote text, cleaned (`cleaned`). */
+  nodeSaid?: string;
+  /** What a contract reverted with: its reason, or else its custom error's name. The reason can be
+   *  the node's text too (viem sets it from the node's message when no revert data came back), so
+   *  it is cleaned the same way. */
+  revert?: string;
+};
+
+/** How many errors down a chain are named, and how long a remote text may be. */
+const ERROR_CHAIN_LIMIT = 12;
+/** How far a chain is walked for its facts and its URLs: a bound against a pathological chain. */
+const ERROR_CHAIN_WALK_BOUND = 64;
+const ERROR_TEXT_CHARS = 120;
+
+/** The fields read off an error of the chain: viem's, and a system error's `code`. */
+type ErrorFields = Error & {
+  code?: unknown;
+  status?: unknown;
+  details?: unknown;
+  reason?: unknown;
+  data?: unknown;
+  url?: unknown;
+};
+
+/** The shortest path segment or query value taken for a possible key: a provider's key is far
+ *  longer, and a short segment such as `v2` or `rpc` is a word a node's text may hold. */
+const KEY_LIKE_CHARS = 8;
+
+const escapedForRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * Every part of the node URLs the chain names that could be a secret, longest first: each URL
+ * whole, its host, its user and password, and of key length ({KEY_LIKE_CHARS} or more) its host's
+ * labels, its path segments and its query values, each as written and decoded. Shorter segments
+ * and values are kept: they are words such as `v2`, not keys. viem's `HttpRequestError`, `RpcRequestError` and `TimeoutError` carry the
+ * URL they called (`url`), so this does not depend on the node writing it with its scheme.
+ */
+function urlPartsOf(urls: readonly string[]): string[] {
+  const parts = new Set<string>();
+  const add = (part: string, min: number): void => {
+    for (const p of [part, safeDecode(part)]) if (p.length >= min) parts.add(p);
+  };
+  for (const raw of urls) {
+    add(raw, 1);
+    let url: URL;
+    try {
+      url = new URL(raw);
+    } catch {
+      continue;
+    }
+    add(url.host, 1);
+    add(url.hostname, 1);
+    // Some providers put the key in a label of the host.
+    for (const label of url.hostname.split(".")) add(label, KEY_LIKE_CHARS);
+    add(url.username, 1);
+    add(url.password, 1);
+    for (const segment of url.pathname.split("/")) add(segment, KEY_LIKE_CHARS);
+    // The query's values as written (`add` also takes each decoded): `searchParams` only gives
+    // them decoded, and a node may echo a key as it was sent.
+    for (const pair of url.search.replace(/^\?/, "").split("&"))
+      add(pair.slice(pair.indexOf("=") + 1), KEY_LIKE_CHARS);
+  }
+  return [...parts].sort((a, b) => b.length - a.length);
+}
+
+function safeDecode(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
+/** A remote text as an ops line may carry it: each part of the node's URL taken out wherever it
+ *  appears, then any URL at all, anything SSN-shaped (`redactPii`), on one line, cut short. */
+function cleaned(text: string, urlParts: readonly string[]): string {
+  let out = text;
+  for (const part of urlParts) out = out.replace(new RegExp(escapedForRegExp(part), "gi"), "<url>");
+  out = out
+    .replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, "<url>")
+    .replace(/\s+/g, " ")
+    .trim();
+  return redactPii(out).slice(0, ERROR_TEXT_CHARS);
+}
+
+/**
+ * The facts of `failure` and the errors beneath it (`cause`, while each is an `Error`): the names
+ * of the first {ERROR_CHAIN_LIMIT}, and from the deepest error that has each, the code a node or the
+ * system gave it, the HTTP status, the node's own words beside a JSON-RPC code (viem's `details`
+ * of such an error is the node's error message), and a contract's revert. `details` beside no
+ * JSON-RPC code is never read: there it can be an HTTP body or a fetch error, quoting the URL.
+ * The URLs of the whole chain are gathered first, so every text is cleaned of all of them.
+ */
+export function errorFactsOf(failure: unknown): ErrorFacts {
+  // The whole chain, each error once (a loop ends it), up to a bound no real chain nears: the
+  // facts and the URLs come from all of it, only the names are cut at {ERROR_CHAIN_LIMIT}.
+  const chain: ErrorFields[] = [];
+  const seen = new Set<unknown>();
+  for (let e: unknown = failure; e instanceof Error && !seen.has(e); e = e.cause) {
+    if (chain.length === ERROR_CHAIN_WALK_BOUND) break;
+    seen.add(e);
+    chain.push(e as ErrorFields);
+  }
+  const urlParts = urlPartsOf(
+    chain.flatMap((e) => (typeof e.url === "string" && e.url !== "" ? [e.url] : [])),
+  );
+
+  const facts: ErrorFacts = {
+    errorNames: chain.slice(0, ERROR_CHAIN_LIMIT).map((e) => e.name),
+  };
+  for (const e of [...chain].reverse()) {
+    const { code, status, details } = e;
+    const jsonRpcCode = typeof code === "number" && Number.isInteger(code);
+    if (facts.errorCode === undefined) {
+      if (jsonRpcCode) facts.errorCode = code;
+      else if (typeof code === "string" && /^[A-Z][A-Z0-9_]{0,39}$/.test(code))
+        facts.errorCode = code;
+    }
+    if (facts.httpStatus === undefined && typeof status === "number" && Number.isInteger(status))
+      facts.httpStatus = status;
+    if (
+      facts.nodeSaid === undefined &&
+      jsonRpcCode &&
+      typeof details === "string" &&
+      details !== ""
+    )
+      facts.nodeSaid = cleaned(details, urlParts);
+    if (facts.revert === undefined && e.name === "ContractFunctionRevertedError") {
+      // The reason first: a `require` with a message decodes as the error `Error`, whose name says
+      // nothing; a custom error has no reason, and its name is what it says.
+      const decoded = e.data as { errorName?: unknown } | undefined;
+      const revert =
+        typeof e.reason === "string" && e.reason !== ""
+          ? e.reason
+          : typeof decoded?.errorName === "string" && decoded.errorName !== ""
+            ? decoded.errorName
+            : undefined;
+      if (revert !== undefined) facts.revert = cleaned(revert, urlParts);
+    }
+  }
+  return facts;
+}
+
 /** How often the line of one body's mismatch is written again, per check, in this process. */
 const CODE_MISMATCH_LINE_EVERY_MS = 60 * 60 * 1000;
 /** How many body and check pairs are remembered; the oldest is forgotten first. */
@@ -318,7 +480,12 @@ function unavailable(
   now: number,
 ): StatementOutcome {
   const errorName = nameOf(failure);
-  opsLog("legal_body_statement_unavailable", { stage, errorName });
+  // The errors beneath the name, when they say more than it: why the node refused (a code, a
+  // status, its own words) is there, and the name alone cannot tell a node that lags from one
+  // that throttles or a call that reverts.
+  const facts = errorFactsOf(failure);
+  const saysMore = facts.errorNames.length > 1 || Object.keys(facts).length > 1;
+  opsLog("legal_body_statement_unavailable", { stage, errorName, ...(saysMore ? facts : {}) });
   // A body that is not the proxy its factory creates, or that runs other code than the factory
   // records: unlike a failed read, it points at the body itself, so it is said once more, as an
   // error, at most once an hour.
@@ -605,13 +772,15 @@ interface RecordedFacts {
  *    date the State filed it (`filed_at`, the day doola reported, stored at its UTC midnight) once
  *    the filing is confirmed, with no report recorded (`formedOn`: a filed company whose `filed_at`
  *    is missing or not such a date reads `unverified`, and writes an ops line);
- *  - whether the guardian is a verified human. A failed read of it throws: it says nothing about
- *    the guardian;
  *  - on production, whether the guardian's identity record is verified at the issue
  *    (`currentRecord`) and is the person of the account's current World row (`agreesWithWorld`):
  *    false when the tenant has no record, the record is another person's, or the record is not
  *    wired on this deployment. A sandbox never reads it, and states false. Not signed: the lookup by agent
- *    states it beside the statement.
+ *    states it beside the statement;
+ *  - whether the guardian is a verified human (`publicHumanVerified`), where an account Novi
+ *    Corpus admits without World ID counts on production only while that identity record stands
+ *    and a provider's adapter wrote it. A failed read of it throws: it says nothing about the
+ *    guardian.
  * A database read that fails throws.
  */
 function recordedFacts(deps: LegalBodyStatementDeps, row: PublicRow): RecordedFacts {
@@ -653,7 +822,6 @@ function recordedFacts(deps: LegalBodyStatementDeps, row: PublicRow): RecordedFa
     lastReport,
     today: wyomingDate(issuedAt),
   });
-  const guardianHumanVerified = realHumanState(deps.world, row.tenantId, deps.environment).ok;
   // On the statement's own clock, so the fact is of the instant the statement is issued at. The
   // record is keyed by the checksummed tenant id, and the repository refuses any other spelling:
   // a row an older version stored unchecksummed must not make the answer throw. A record of
@@ -666,6 +834,18 @@ function recordedFacts(deps: LegalBodyStatementDeps, row: PublicRow): RecordedFa
       : undefined;
   const guardianIdentityVerified =
     record !== undefined && agreesWithWorld(record, deps.world, identityTenant);
+  // The one rule of every public "verified human" (`publicHumanVerified`): the record of an account
+  // Novi Corpus admits without World ID counts on production only while the record above stands
+  // and a provider's adapter wrote it (`exceptionCountsInPublic`).
+  const human = realHumanState(deps.world, row.tenantId, deps.environment);
+  const guardianHumanVerified =
+    human.ok &&
+    publicHumanVerified(human.verification, () =>
+      exceptionCountsInPublic(
+        deps.environment,
+        guardianIdentityVerified && record?.operator === null,
+      ),
+    );
   return {
     provider: company.provider,
     attestation,
@@ -681,6 +861,7 @@ function recordedFacts(deps: LegalBodyStatementDeps, row: PublicRow): RecordedFa
       companyStatus: company.status,
       humanVerified: guardianHumanVerified,
       identityVerified: guardianIdentityVerified,
+      humanBasis: humanBasisOf(human.ok ? human.verification : undefined, guardianHumanVerified),
     },
   };
 }

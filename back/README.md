@@ -110,8 +110,8 @@ agent does on its behalf; the person stays accountable for the company.
 
 ## Deployed addresses: Arc testnet (chain ID 5042002)
 
-Read from the chain on 2026-10-20; every contract is verified on
-[explorer.testnet.arc.io](https://explorer.testnet.arc.io).
+Read from the chain on 2026-10-20 (`LegalBodyFactory` and the `LegalBody` implementation on
+2026-12-16); every contract is verified on [explorer.testnet.arc.io](https://explorer.testnet.arc.io).
 
 | Contract | Address |
 |---|---|
@@ -119,11 +119,19 @@ Read from the chain on 2026-10-20; every contract is verified on
 | `LegalManagerFactory`: `createEntity()` | [`0x83D529E813Fe825b84250034A7A63f460A2ECA77`](https://explorer.testnet.arc.io/address/0x83D529E813Fe825b84250034A7A63f460A2ECA77) |
 | Upgrade beacon | [`0x432ed0814FcDDd03330add098093482128Ad2CfD`](https://explorer.testnet.arc.io/address/0x432ed0814FcDDd03330add098093482128Ad2CfD) |
 | `LegalManager` implementation (shared) | [`0xc2e89ABf562f2EB366e4dde42325af16EeF542a6`](https://explorer.testnet.arc.io/address/0xc2e89ABf562f2EB366e4dde42325af16EeF542a6) |
-| `LegalBodyFactory` | [`0x069f4ADEabcBEd3ffFe2cB6Aaf9e7a66E8731456`](https://explorer.testnet.arc.io/address/0x069f4ADEabcBEd3ffFe2cB6Aaf9e7a66E8731456) |
+| `LegalBodyFactory` | [`0xa578B5f1ded68483e650628569c109FeeF8DeD16`](https://explorer.testnet.arc.io/address/0xa578B5f1ded68483e650628569c109FeeF8DeD16) |
+| `LegalBody` implementation (version 1) | [`0x20Ebe161e675b18c646DA42af38E21C742845aFE`](https://explorer.testnet.arc.io/address/0x20Ebe161e675b18c646DA42af38E21C742845aFE) |
 
 `NoviController` owns the factory, the beacon and `LegalBodyFactory`. Per-agent `LegalManager` and
 `AgentTreasury` contracts, and bring-your-own legal bodies, are created at runtime and are not
-listed here.
+listed here. Each bring-your-own legal body is an ERC-1967 proxy of a version of the `LegalBody`
+code that `LegalBodyFactory` has published.
+
+**Replaced (15 December 2026):** the first `LegalBodyFactory`
+[`0x069f4ADEabcBEd3ffFe2cB6Aaf9e7a66E8731456`](https://explorer.testnet.arc.io/address/0x069f4ADEabcBEd3ffFe2cB6Aaf9e7a66E8731456),
+deployed 2026-09-29. Its legal bodies are fixed EIP-1167 clones of the `LegalManager`
+implementation. The controller still owns it, and the public record no longer serves its legal
+bodies: a lookup of one of their agents answers that it has no legal body.
 
 **Legacy (June 2026):** the first `LegalManagerFactory`
 [`0x91997dFcDE0046eA4AbE67a5De9E1DF54c9B6902`](https://explorer.testnet.arc.io/address/0x91997dFcDE0046eA4AbE67a5De9E1DF54c9B6902)

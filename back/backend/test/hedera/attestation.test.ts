@@ -5,23 +5,35 @@
  * check without trusting us, so the thing under test is not "does signing work" but "do the
  * signer and the verifier flatten the same body to the same twelve fields". Every test below is
  * a way of pulling those two apart — a flipped field, a null that maps to a sentinel, a sentinel
- * that a real value must not collide with.
+ * that a real value must not collide with. The last block holds the served controller block to the
+ * one rule every public "verified human" reads (`publicHumanVerified`).
  *
  * THE KEY BELOW IS A TEST VECTOR, not a secret: Anvil's public account 1, printed in Foundry's
  * own documentation and funded on nothing.
  */
-import { verifyTypedData } from "viem";
+import type Database from "better-sqlite3";
+import { getAddress, verifyTypedData } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { LegalBodyLookupDeps } from "../../src/api/routes/legalBodies";
+import { type WorldIdDeps, buildWorldIdDeps } from "../../src/api/routes/worldId";
 import {
   ATTESTATION_DOMAIN,
   ATTESTATION_TYPES,
   type AttestationBody,
   attestationMessage,
+  buildAttestation,
   signAttestation,
   verifyAttestation,
 } from "../../src/hedera/attestation";
-import type { Hex } from "../../src/types";
+import { migrate, openDatabase } from "../../src/persistence/db";
+import { SqliteWorldIdExceptionRepository } from "../../src/persistence/worldIdExceptionRepository";
+import {
+  EXCEPTION_CREDENTIAL,
+  SqliteWorldStore,
+  newExceptionReference,
+} from "../../src/persistence/worldStore";
+import type { EntityRecord, Hex } from "../../src/types";
 
 /** Anvil's public account 1. A published test vector; never a deployment key. */
 const KEY = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d" as Hex;
@@ -259,4 +271,145 @@ test("verifyAttestation accepts the golden vector, and rejects it once standing 
   expect(await verifyAttestation(goldenBody(), GOLDEN_ATTESTOR, GOLDEN_SIGNATURE)).toBe(true);
   const tampered = { ...goldenBody(), standing: "inactive" as const };
   expect(await verifyAttestation(tampered, GOLDEN_ATTESTOR, GOLDEN_SIGNATURE)).toBe(false);
+});
+
+// ── the controller block, for an owner Novi Corpus admits without World ID ─────────────────────
+
+describe("buildAttestation's controller, for an owner Novi Corpus admits without World ID", () => {
+  /** An invented account, checksummed like the session's tenant. */
+  const TENANT = getAddress("0xe8ce990000000000000000000000000000a0007e");
+  const ACTION = "guardian-verification";
+  const AT = Date.parse("2026-12-23T10:00:00.000Z");
+  let db: Database.Database;
+  let store: SqliteWorldStore;
+
+  beforeEach(() => {
+    db = openDatabase(":memory:");
+    migrate(db);
+    store = new SqliteWorldStore(db);
+  });
+  afterEach(() => db.close());
+
+  /** An entity of the owner, as the paid route reads one: no chain reads and no formation are
+   *  wired, so only the controller block is under test. */
+  const entity: EntityRecord = {
+    idempotencyKey: `${TENANT}:agent`,
+    name: "Example Agent",
+    status: "funded",
+    manager: "0x0000000000000000000000000000000000000001",
+    guardian: "0x0000000000000000000000000000000000000002",
+    operator: null,
+    amendmentDelay: "0",
+    ein: "",
+    formationDate: 0,
+    oaHash: null,
+    metadataURI: null,
+    docPath: null,
+    treasuryConfig: null,
+    agentId: "886257",
+    proxy: "0x0000000000000000000000000000000000000003",
+    treasury: TREASURY,
+    createTxHash: null,
+    bindTxHash: null,
+    fundTxHash: null,
+    ownerTenantId: TENANT,
+    publicId: PUBLIC_ID,
+  };
+
+  /** World ID wired through its one builder, with `exceptionBacked` as given. */
+  const world = (exceptionBacked?: (tenantId: string) => boolean): WorldIdDeps =>
+    buildWorldIdDeps(
+      {
+        appId: "app_test",
+        rpId: "rp_test",
+        rpSigningKey: `0x${"1".repeat(64)}`,
+        action: ACTION,
+        environment: "production",
+        attestMinAge: 18,
+        requireGuardian: false,
+      },
+      store,
+      exceptionBacked,
+    );
+
+  /** An `exceptionBacked` that must not be asked: it throws when it is. */
+  const notAsked = (): boolean => {
+    throw new Error("exceptionBacked was asked of an owner who is not an exception");
+  };
+
+  /** The owner's human record, under `credential` and `nullifier`. */
+  function recorded(credential: string, nullifier: string): void {
+    expect(
+      store.recordVerification({
+        nullifier,
+        action: ACTION,
+        tenantId: TENANT,
+        issuerSchemaId: null,
+        credential,
+        environment: "production",
+        verifiedAt: AT,
+        expiresAtMin: null,
+      }),
+    ).toBe(true);
+  }
+
+  /** The owner admitted without World ID: its record and its active entry. */
+  function admitted(): void {
+    const reference = newExceptionReference();
+    recorded(EXCEPTION_CREDENTIAL, reference);
+    const added = new SqliteWorldIdExceptionRepository(db).add({
+      address: TENANT,
+      reference,
+      environment: "production",
+      label: "entry-a",
+      reason: "no World ID path",
+      at: AT,
+      operator: "op-a",
+      osUser: "deploy",
+    });
+    expect(added.written).toBe(true);
+  }
+
+  async function controllerOf(worldId: WorldIdDeps): Promise<AttestationBody["controller"]> {
+    const built = await buildAttestation(entity, {
+      lookup: {} as LegalBodyLookupDeps,
+      worldId,
+      chainId: 5_042_002,
+      identityRegistry: "",
+      now: () => AT,
+    });
+    return built.controller;
+  }
+
+  test("backed: humanVerified true, the credential as stored, asked of the owner's tenant", async () => {
+    admitted();
+    const backed = vi.fn((_tenantId: string) => true);
+    expect(await controllerOf(world(backed))).toEqual({
+      humanVerified: true,
+      credential: "novi_exception",
+    });
+    expect(backed).toHaveBeenCalledWith(TENANT);
+  });
+
+  test("not backed, or no exceptionBacked at all: humanVerified false, the credential as stored", async () => {
+    admitted();
+    for (const worldId of [world(() => false), world()])
+      expect(await controllerOf(worldId)).toEqual({
+        humanVerified: false,
+        credential: "novi_exception",
+      });
+  });
+
+  test("an orb owner reads as before, and exceptionBacked is not asked", async () => {
+    recorded("orb", "nullifier-orb");
+    expect(await controllerOf(world(notAsked))).toEqual({ humanVerified: true, credential: "orb" });
+  });
+
+  test("a waiver owner reads as before, and exceptionBacked is not asked", async () => {
+    recorded("waiver", "waiver:example");
+    expect(await controllerOf(world(notAsked))).toEqual({
+      humanVerified: false,
+      credential: "waiver",
+    });
+  });
 });

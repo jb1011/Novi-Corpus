@@ -4,8 +4,10 @@ import { Suspense, useEffect, useState, useSyncExternalStore, type ReactNode } f
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useBytecode } from "wagmi";
+import { AccessBanner } from "@/components/legalBody/AccessBanner";
 import { Blank, FlowBackground, FlowHeader } from "@/components/legalBody/FlowFrame";
 import { HumanStep } from "@/components/legalBody/HumanStep";
+import { ReviewBanner } from "@/components/legalBody/ReviewBanner";
 import { SignInStep } from "@/components/legalBody/SignInStep";
 import { AuthProvider, useAuth } from "@/components/onboarding/AuthProvider";
 import { StepNav } from "@/components/onboarding/OnboardingFlow";
@@ -15,13 +17,20 @@ import { useCompaniesQuery, usePublicConfigQuery, useWorldIdMeQuery } from "@/li
 import type { AuthSession, PublicConfig } from "@/lib/api/types";
 import { arcTestnet } from "@/lib/chain";
 import {
+  accessBannerLines,
+  accessListOn,
+  addressAfterContinue,
   anySignInRequired,
+  arrivalGateView,
+  gateViewAfterSignIn,
   identityBlocksGate,
   legalBodyGate,
+  reviewBannerLines,
   signInStepState,
   type CodeRead,
   type GateView,
 } from "@/lib/legalBody/gates";
+import { returnedFromCheck } from "@/lib/legalBody/identityCheck";
 import { readLegalBodyMemory, writeLegalBodyMemory } from "@/lib/legalBody/storage";
 import { worldIdGateState, worldIdMeStatus } from "@/lib/legalBody/worldIdGate";
 import { readPersistedOnboarding } from "@/lib/onboarding/storage";
@@ -49,10 +58,27 @@ import { PathChoice } from "./PathChoice";
  * full product is offered, a gate that stops a legal body shows one link past it
  * (`escapeToFullProduct`).
  *
+ * Where the deployment's access list is on, one line sits above every screen here, as above the
+ * flow and the agent pages (`accessBannerLines`): before sign-in, which wallet to sign in with; once
+ * signed in, for an account the list does not hold, the sentence the server's doors answer. The
+ * human step then offers that account no verification, and the line says why.
+ *
  * The choice hands over and leaves (`startContinue`): a legal-body path writes the per-account
  * memory (`newCompanyHandover`, which knows the companies there are at the click) and opens
  * `/legal-body`; the full product opens the wizard. `?path=` only picks which card opens
  * selected, among the cards there are. Nothing here writes to the server.
+ *
+ * Once signed in, an account under review sees one line above every screen here, as above the
+ * flow and the agent pages (`reviewBannerLines`, from the same read of `/me`), under the access
+ * list's line when both show. Signed out, there is no review line: the review state needs a session.
+ *
+ * The identity check's provider sends the person back here (`?identityCheck=returned`) when the
+ * check was started from this page: the session reads the flag as it mounts and holds the human
+ * step, with the card's result, until its Continue (`arrivalGateView`), after the sign-in step
+ * when the person had to sign in first (`gateViewAfterSignIn`). The return is spent on that
+ * Continue, and the flag leaves the address then, in place, with no navigation
+ * (`addressAfterContinue`): before it, a reload holds the human step again, which only shows the
+ * result once more.
  */
 
 const NO_CODE: CodeRead = { status: "pending", data: undefined };
@@ -137,13 +163,22 @@ function StartOpen({ cards, config }: { cards: PathCard[]; config: PublicConfig 
 
   if (!session) {
     return (
-      <SignInStep
-        code={NO_CODE}
-        expired={false}
-        onEngage={() => setEngaged(true)}
-        onContinue={() => {}}
-        onRetryCheck={() => {}}
-      />
+      <>
+        <AccessBanner
+          lines={accessBannerLines({
+            configRequired: accessListOn(config?.legalBodies),
+            signedIn: false,
+            access: null,
+          })}
+        />
+        <SignInStep
+          code={NO_CODE}
+          expired={false}
+          onEngage={() => setEngaged(true)}
+          onContinue={() => {}}
+          onRetryCheck={() => {}}
+        />
+      </>
     );
   }
   return (
@@ -170,8 +205,14 @@ function StartSession({
 }) {
   const tenant = session.address;
   const router = useRouter();
-  const wanted = parsePathParam(useSearchParams().get("path"));
-  const [view, setView] = useState<GateView>(engaged ? "signin" : null);
+  const searchParams = useSearchParams();
+  const wanted = parsePathParam(searchParams.get("path"));
+  // Whether the provider sent the person back here from the identity check: read once, as this
+  // session mounts, which is after sign-in, so a tab that had no session still has it. Spent on
+  // the human step's Continue, with the flag in the address, so a later sign-in (a session that
+  // ended) goes back to the choice.
+  const [returned, setReturned] = useState(() => returnedFromCheck(searchParams));
+  const [view, setView] = useState<GateView>(() => arrivalGateView({ engaged, returned }));
 
   // Reads only.
   const code = useBytecode({ address: tenant, chainId: arcTestnet.id });
@@ -196,10 +237,23 @@ function StartSession({
     identityBlocks: identityBlocksGate(me?.identity),
   });
   const escape = escapeToFullProduct({ cards, gate, signIn });
+  // The access list's line, above whichever screen this returns, from the same read of `/me`.
+  const accessLine = (
+    <AccessBanner
+      lines={accessBannerLines({
+        configRequired: accessListOn(config?.legalBodies),
+        signedIn: true,
+        access: me?.access,
+      })}
+    />
+  );
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, [gate]);
+
+  // The account's review line, above whichever screen this returns, from the same read of `/me`.
+  const reviewLine = <ReviewBanner lines={reviewBannerLines(me?.review)} />;
 
   const companies = companiesQuery.data?.companies;
 
@@ -223,11 +277,13 @@ function StartSession({
   if (gate === "signin")
     return (
       <>
+        {accessLine}
+        {reviewLine}
         <SignInStep
           code={codeRead}
           expired={expired}
           onEngage={() => setView("signin")}
-          onContinue={() => setView(null)}
+          onContinue={() => setView(gateViewAfterSignIn(returned))}
           onRetryCheck={() => void code.refetch()}
         />
         {escape && <EscapeLink />}
@@ -236,10 +292,24 @@ function StartSession({
   if (gate === "human")
     return (
       <>
+        {accessLine}
+        {reviewLine}
         <HumanStep
           onEngage={() => setView("human")}
-          onContinue={() => setView(null)}
+          onContinue={() => {
+            // The return is spent here: the flag leaves the address in place, with no navigation
+            // and no new history entry, and every other part of the query stays.
+            const address = addressAfterContinue({
+              returned,
+              path: "/start",
+              search: window.location.search,
+            });
+            if (address !== null) window.history.replaceState(null, "", address);
+            setReturned(false);
+            setView(null);
+          }}
           onBack={() => setView("signin")}
+          returnPath="/start"
         />
         {escape && <EscapeLink />}
       </>
@@ -249,6 +319,8 @@ function StartSession({
   if (!companies && companiesQuery.error)
     return (
       <div>
+        {accessLine}
+        {reviewLine}
         <Callout tone="warn">{START_COPY.companiesUnreadable}</Callout>
         <StepNav>
           <Button onClick={() => void companiesQuery.refetch()}>{START_COPY.retry}</Button>
@@ -256,13 +328,17 @@ function StartSession({
       </div>
     );
   return (
-    <PathChoice
-      cards={cards}
-      initial={preselectedPath(cards, wanted)}
-      facts={pathFacts(config)}
-      busy={!companies}
-      onContinue={choose}
-    />
+    <>
+      {accessLine}
+      {reviewLine}
+      <PathChoice
+        cards={cards}
+        initial={preselectedPath(cards, wanted)}
+        facts={pathFacts(config)}
+        busy={!companies}
+        onContinue={choose}
+      />
+    </>
   );
 }
 

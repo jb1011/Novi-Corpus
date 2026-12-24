@@ -399,12 +399,17 @@ export function readServedGrant(answer: unknown): ServedGrant | null | "unreadab
   };
 }
 
-/** The grant on record, as the done page shows it: none, or its Schedule A as served and where it
- *  stands. `revokedAt` is the server's, in unix seconds. */
+/** The grant on record, as the done page shows it: none, or the grant's number, version and digest
+ *  as `readServedGrant` read them, its Schedule A as served, and where it stands. A change to the
+ *  grant is held to the number, version and digest shown here. `revokedAt` is the server's, in unix
+ *  seconds. */
 export type GrantOnRecord =
   | { kind: "none" }
   | {
       kind: "grant";
+      number: number;
+      version: number;
+      digest: Hex;
       scheduleA: string;
       state: "in_force" | "revoked" | "ended";
       revokedAt: number | null;
@@ -418,7 +423,8 @@ const NO_GRANT_ON_RECORD: GrantOnRecord = { kind: "none" };
  * grant `readServedGrant` cannot read, a `revokedAt` that is neither a number nor null, or an
  * `ended` that is not true or false. Otherwise the grant's Schedule A, revoked when `revokedAt` is
  * a number (whatever `ended` says), else ended when the server says its last day has passed, else
- * in force. The end is the server's: nothing here reads a clock.
+ * in force. The end is the server's: nothing here reads a clock. The grant's number, version and
+ * digest are carried as read.
  */
 export function grantOnRecord(view: OrderGrantView | undefined): GrantOnRecord {
   const grant = readServedGrant(view);
@@ -429,6 +435,9 @@ export function grantOnRecord(view: OrderGrantView | undefined): GrantOnRecord {
   if (typeof ended !== "boolean") return NO_GRANT_ON_RECORD;
   return {
     kind: "grant",
+    number: grant.number,
+    version: grant.version,
+    digest: grant.digest,
     scheduleA: grant.scheduleA,
     state: revokedAt !== null ? "revoked" : ended ? "ended" : "in_force",
     revokedAt,

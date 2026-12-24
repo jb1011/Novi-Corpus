@@ -90,10 +90,29 @@ export const LEGAL_BODY_COPY = {
     retry: "Try again",
   },
 
+  /** The one line above the flow and the agent pages where the deployment's access list is on. */
+  access: {
+    /** A signed-in account not on the list: the server's doors answer the same sentence
+     *  (`access_by_invitation`), word for word. */
+    notListed:
+      "This beta is by invitation, and this account's wallet is not on the list. To ask for access, write to support@novicorpus.com.",
+    /** Before sign-in, on the flow only. */
+    byInvitation: "This beta is by invitation: sign in with the wallet you gave us for the list.",
+  },
+
   sandbox: {
     /** Above the choice of paths and on both doors: true of a formed company and a declared one. */
     banner: "Arc testnet. The company is a test, the wording is a draft, and nothing here is a filing.",
     noPaymentStep: "There is no payment step on this testnet deployment.",
+  },
+
+  /** The one line above the flow, the start and the agents pages while the account has an open
+   *  hold. */
+  review: {
+    under_review:
+      "Your account is under review: we are checking a request by hand, which can take up to two working days. Until then, we do not take new requests from this account. There is nothing you need to do for now.",
+    not_served:
+      "We cannot offer this service for this account. If you think this is a mistake, write to us at support@novicorpus.com.",
   },
 
   wallet: {
@@ -124,6 +143,9 @@ export const LEGAL_BODY_COPY = {
     titleAsk: "Who answers for this agent?",
     titleAccepted: "A person is on record.",
     introAccepted: PERSON_ON_RECORD,
+    /** The intro for an account Novi Corpus admits without World ID. */
+    introAdmitted:
+      "Novi Corpus admitted this account without World ID; every legal body on it relies on that record.",
     product:
       "A legal body for your agent needs a real person on record; a waiver is not accepted for this product.",
     points: [
@@ -164,8 +186,107 @@ export const LEGAL_BODY_COPY = {
       verifiedOn: "Verified on {date}",
       checked: "What is checked: a government document and a live photo, matched.",
       kept: "What we keep: the result, the date, the country and type of the document, and your name, encrypted.",
-      never: "What we never see: the document itself, the photo, your date of birth or document number.",
+      never: "What we never keep: the document itself, the photo, your date of birth or document number.",
       policy: "How a person is on record",
+      /** The card where the check runs automatically: the guardian starts it here, leaves for the
+       *  provider's page, and comes back to the result. The provider and the screener are never
+       *  named here; the guardian's privacy notice names them. */
+      automatic: {
+        why: "World ID proves one real person. The identity check says who.",
+        /** `why`, for an account Novi Corpus admits without World ID. */
+        whyAdmitted: "Novi Corpus admitted this account without World ID. The identity check says who.",
+        required: "Required before a legal body is created.",
+        optional:
+          "Optional on the testnet. On Arc mainnet this check is required before a legal body is created.",
+        testNote:
+          "Test check. You leave this site for our identity check provider's test page, pick an outcome there, and come back here. No document is read, and the name is not compared with one, so a made-up name is fine.",
+        testCounts: "A test check counts on the testnet only.",
+        locked: "First verify with World ID above. Then you confirm who you are here.",
+        loading: "Reading your check…",
+        unreadable: "Your check could not be read just now.",
+        retryRead: "Try again",
+        startAgain:
+          "The last check did not go through. You can start a new one, or write to us.",
+        expired: "Your identity check has expired. Start a new one to go on.",
+        revoked:
+          "Your identity check no longer counts. You can run it again. A person at Novi Corpus then reviews the result before it counts.",
+        continue: "Your check is open and not finished. Continue it below.",
+        retry: "That attempt did not go through. {reason}",
+        attemptsLeft: "{n} attempts left on this check.",
+        oneAttemptLeft: "1 attempt left on this check.",
+        reading: "Your result is being read. This page checks again by itself.",
+        readingLong:
+          "Still being read. This can take a few minutes. You can leave this page: the result is kept, and it shows here when you come back.",
+        checkAgain: "Check again",
+        finishing:
+          "Your part is done. We are finishing the check on our side, and this page shows the result when it is ready. Nothing more to do now. If it still says this tomorrow, write to us.",
+        review:
+          "Your part is done. A person at Novi Corpus is looking at the result, usually within one working day. Nothing more to do now: this page shows the result once it is decided.",
+        renewalDue: "Due again on {date}. You can renew now. Your current check counts until then.",
+        verifiedTestOn: "Verified on {date} (test check)",
+        verifiedTest: "Verified (test check)",
+        form: {
+          intro:
+            "You leave this site for our identity check provider's page. There you show a government document (a passport, an identity card or a driving licence) and take a live photo of your face. You need the document and a camera. It takes a few minutes, then you come back here.",
+          nameWhy:
+            "Type your first and last name exactly as the document prints them. This is the name that goes on your record, and it is compared with the document. If the two differ, a person reviews the result before it counts.",
+          nameAgain: "Type your name again: this site does not keep it.",
+          nameHelp: "Several given names on the document? Type them all in the first field.",
+          firstName: "First name, as printed on the document",
+          lastName: "Last name, as printed on the document",
+          nameProblem:
+            "Each name must be 1 to 100 characters. Remove any invisible character: a pasted name can carry one.",
+          opening: "Opening the check…",
+        },
+        buttons: {
+          start: "Start the check",
+          startAgain: "Start a new check",
+          runAgain: "Run the check again",
+          continue: "Continue the check",
+          retry: "Try again",
+          renew: "Renew now",
+        },
+        /** One sentence per code the start can refuse with. The six about where the Guardian
+         *  lives, the notice and the access list show the server's own sentence instead. */
+        refusals: {
+          identity_already_verified:
+            "Your identity is already verified. A renewal opens 90 days before it is due.",
+          identity_under_review:
+            "Your check is being reviewed. This page shows the result once it is decided.",
+          identity_session_limit:
+            "Too many checks were started on this account today. Try again tomorrow.",
+          identity_provider_unavailable:
+            "The identity check is unavailable at the moment. Try again in a few minutes.",
+          validation_error:
+            "Each name must be 1 to 100 characters, typed as the document prints it.",
+          guardian_not_verified: "Verify with World ID first, above.",
+          identity_check_not_offered: "The identity check is not offered here at the moment.",
+          other: "The check could not be started just now. Try again in a moment.",
+        },
+        /** Why an attempt at the provider did not go through, by the provider's error code. The
+         *  three codes that end a session at once have no sentence: the card reads that session
+         *  closed and says `startAgain`. */
+        attempts: {
+          document_expired: "The document has expired. Use a document in date.",
+          document_type_not_supported:
+            "That kind of document is not accepted here. Use a passport, an identity card or a driving licence.",
+          document_unverified_other:
+            "The document could not be read. Try again in good light, with the whole document in the frame.",
+          selfie_face_mismatch:
+            "The photo did not match the document. Try again without glasses or a hat.",
+          selfie_document_missing_photo:
+            "The document shows no photo. Use a document with your photo.",
+          selfie_manipulated: "The photo could not be used. Take it live, with the camera.",
+          selfie_unverified_other: "The photo could not be read. Try again in good light.",
+          other: "Try again, or use another document.",
+        },
+        checked:
+          "What is checked: a government document and a live photo of your face, matched.",
+        kept: "What we keep: the result, the date, the country and type of the document, and your name, encrypted.",
+        neverHeld:
+          "What we never hold: the document itself, the photo, the document number or your address. Your date of birth is read once during the check and never stored.",
+        notice: "Privacy notice for the guardian",
+      },
     },
   },
 
@@ -360,6 +481,8 @@ export const LEGAL_BODY_COPY = {
       nonUs: "A US tax number is not needed. The EIN takes a few weeks longer.",
       marketing: "You may also email me about Novi Corpus news and the launch.",
       create: "Create the company",
+      /** Once the company exists, on a page that did not move on to its next step. */
+      created: "The company is created. Reload the page to continue.",
       sandboxIntro:
         "This deployment files a test company. No real name or tax number is collected.",
       cap: "The formed companies this deployment takes are all spoken for.",
@@ -1406,6 +1529,44 @@ export const LEGAL_BODY_COPY = {
       /** A revocation whose time cannot be read. */
       revokedNoTime: "This grant was revoked.",
       ended: "This grant's last day has passed.",
+      /** Under Schedule A of a grant in force: the page where the Guardian signs an act beside
+       *  the agent (`/legal-body/sign-act`). */
+      signAct: "Sign an act beside the agent",
+      /** The Guardian's revocation of the grant, on the card (`GrantRevokePanel`). The words the
+       *  Guardian signs are the server's, shown as served; these are the page's own around them.
+       *  `{legalBody}` is the contract, `{number}` and `{version}` the grant's, all from the checked
+       *  message; `{time}` is `utcMinute`'s. */
+      revoke: {
+        open: "Revoke this grant",
+        grantLine: "Legal body {legalBody}. Grant {number}, version {version}.",
+        digestLabel: "Digest of this version",
+        wordsHeading: "The words you sign",
+        beforeHeading: "Before you sign",
+        final:
+          "This is final. It takes effect as soon as Novi Corpus writes it in its record: from then the public record shows this grant as revoked, and it gives your agent no authority.",
+        noUndoing: "It does not undo anything your agent did within the grant before then.",
+        noWayBack:
+          "It cannot be undone on this website. Giving your agent authority again is an amendment of the Charter, and that is not offered yet.",
+        pot: "Revoking the grant does not stop the pot's allowance. Stop the allowance too.",
+        wallet:
+          "Your wallet will ask you to sign a message of the type GrantRevocation. It is a signature, not a transaction: no money moves and there is no fee. The wallet shows the words above, the legal body's address, the grant's number, version and digest, and your own address.",
+        sign: "Sign the revocation",
+        keep: "Keep the grant",
+        refused:
+          "The revocation message could not be checked against this legal body and the grant shown here, so your wallet was not asked to sign it.",
+        grantMoved:
+          "The grant shown here is not the grant as it stands now, so your wallet was not asked to sign. It is read again now: check what it shows, then try again.",
+        wordsMoved:
+          "The words to sign changed since you read them, so your wallet was not asked to sign. Read them again.",
+        notRead:
+          "The revocation could not be prepared just now. Nothing was signed and nothing was sent. Try again.",
+        noAnswer:
+          "No answer came back, so this page does not know whether the revocation was written. Send it again: your signature is kept on this page, your wallet is not asked again, and a revocation already written is not written twice.",
+        sendAgain: "Send it again",
+        done: "The grant is revoked. The public record shows it from {time}.",
+        doneNoTime: "The grant is revoked. The public record shows it from now.",
+        tell: "If you know someone who is dealing with your agent under this grant, tell them directly too: the public record does not replace that.",
+      },
     },
   },
 
@@ -1461,6 +1622,99 @@ export const LEGAL_BODY_COPY = {
     signIn: "Sign in to see your legal bodies.",
   },
 
+  /**
+   * The page where the Guardian signs an act beside the agent (`/legal-body/sign-act`). Every
+   * sentence of the check itself (a reason, or what the check does not tell) is the reference's,
+   * shown as it holds it, never written here; of what a grant allows, the page says only
+   * `grantAlone` and `grantWithGuardian`. `{wallet}` and `{connected}` are addresses, `{document}`
+   * and `{website}` chain ids, `{amount}` the document's amount in US dollars.
+   */
+  signAct: {
+    title: "Sign an act beside your agent",
+    intro:
+      "For the Guardian of a legal body. Your agent made a document and signed it. Where the grant asks for your signature too, you sign the same document here, with the Guardian Wallet. This page keeps nothing: the document stays in this browser tab and is never sent to Novi Corpus.",
+    notSetUp:
+      "This website is not set up to read the record here, so this page checks and signs nothing.",
+    notJson: "This is not a JSON document.",
+    tooLarge: "This is too large to be a signed act.",
+    noGuardianNamed:
+      "This document names no Guardian Wallet: the agent signs it alone. There is nothing to sign here.",
+    otherChain: "This document is made for chain {document}. This website works on chain {website}.",
+    connect: "Connect the Guardian Wallet the document names: {wallet}",
+    otherWallet:
+      "This page is for the Guardian Wallet the document names, {wallet}. The wallet connected is {connected}. Change the account in your wallet.",
+    notRead: "The record could not be read just now. Try again.",
+    statementNotChecked:
+      "The record's statement is not signed by the address this website pins, or is not valid now. Nothing is signed.",
+    /** What the grant says, for a document that names the Guardian Wallet: the command's two lines,
+     *  the first with one sentence added. */
+    grantAlone:
+      "What the grant says: the agent may make this act alone. The document names your wallet all the same, so it needs your signature.",
+    grantWithGuardian:
+      "What the grant says: only with the Guardian Wallet's signature beside the agent's.",
+    wordsHeading: "The words you sign",
+    notToldHeading: "What this check does not tell",
+    testRecord: "This is a test record.",
+    declined: "The wallet did not sign. Nothing changed.",
+    /** Followed by the check's own sentence. */
+    notPassing: "The signature the wallet gave does not pass the check, so it is not shown.",
+    notPlainSignature:
+      "The wallet did not give a plain signature of its key. The form takes no other from a Guardian Wallet.",
+    /** After the wallet signed, and for a document already signed by both. */
+    signed:
+      "Signed by both. Give this document back to your agent. It is not kept here: once you leave or reload this page it is gone.",
+    contentFile:
+      "The file the act is about (optional). It is hashed in this browser and compared with the document. It is not sent anywhere.",
+    /** A content file over 5 MB: refused, and no file kept. */
+    contentTooLarge: "This file is too large: this page reads files of at most 5 MB.",
+    /** A content file chosen that the browser cannot read at the click (changed or removed
+     *  since): nothing of the record is read, and the page lets the file go. */
+    contentNotRead: "This file could not be read. Choose it again.",
+    /** The "Sign before" line: the time in UTC, and the time left at the clock of the check. */
+    signBeforeLeft: "{time} UTC ({left} after this check)",
+    /** The time left: whole minutes under an hour, hours and minutes under two days, days and
+     *  hours beyond. A part that reads zero is left out. */
+    left: {
+      minute: "1 minute",
+      minutes: "{count} minutes",
+      hour: "1 hour",
+      hours: "{count} hours",
+      day: "1 day",
+      days: "{count} days",
+      pair: "{larger} and {smaller}",
+    },
+    documentLabel: "The document your agent signed",
+    documentFile: "Or choose its file",
+    walletConnected: "Wallet connected",
+    connectWallet: "Connect a wallet",
+    check: "Check this document",
+    sign: "Sign with the Guardian Wallet",
+    /** The document's fields, each beside its value. */
+    fields: {
+      legalName: "Company",
+      filingNumber: "Filing number",
+      agentId: "Agent number",
+      legalBody: "Legal body",
+      record: "Record",
+      grantDigest: "Grant digest",
+      kind: "Kind",
+      amountUsd: "Amount",
+      counterpartyLegalBody: "Counterparty's legal body",
+      contentHash: "Content hash",
+      guardianWallet: "Guardian Wallet",
+      issuedAt: "Issued",
+      signBefore: "Sign before",
+      digest: "Digest of this document",
+    },
+    amount: "{amount} US dollars",
+    noCounterparty: "none named",
+    documentHeading: "The document, signed by both",
+    signatureHeading: "The Guardian Wallet's signature alone",
+    copyDocument: "Copy the document",
+    copySignature: "Copy the signature",
+    download: "Download",
+  },
+
   transparency: {
     heading: "Legal bodies",
     intro:
@@ -1498,6 +1752,9 @@ export const PERSON_SENTENCES: readonly string[] = [
   "Verified",
   "Verified on {date}",
   "Identity of the person in control verified",
+  "Verified on {date} (test check)",
+  "Verified (test check)",
+  "Your identity is already verified. A renewal opens 90 days before it is due.",
 ];
 
 /** The only sentences allowed to say "Novi" without "Corpus". */

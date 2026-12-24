@@ -1,5 +1,26 @@
+import { randomBytes } from "node:crypto";
 import type Database from "better-sqlite3";
 import { SANDBOX_AUTOMATIC_OPERATOR } from "../legalBody/sandboxCheck";
+
+/** The credential of the human record of an account Novi Corpus admits without World ID (the
+ *  list in `worldIdExceptionRepository.ts`). Never a World ID kind. */
+export const EXCEPTION_CREDENTIAL = "novi_exception";
+
+/** A new reference for such a record, its nullifier: `exception:` and 32 random bytes in lower-case
+ *  hexadecimal. It never holds the address. */
+export function newExceptionReference(): string {
+  return `exception:${randomBytes(32).toString("hex")}`;
+}
+
+/** `SqliteWorldStore.findByTenant`'s query: an exception record counts only while an entry with its
+ *  account and its reference has no removal. */
+const FIND_BY_TENANT_SQL = `SELECT v.* FROM guardian_verifications v
+ WHERE v.tenant_id = ? AND v.action = ?
+   AND (v.credential IS NOT '${EXCEPTION_CREDENTIAL}'
+        OR EXISTS (SELECT 1 FROM world_id_exceptions e
+                    WHERE e.address = v.tenant_id AND e.reference = v.nullifier
+                      AND e.removed_at IS NULL))
+ ORDER BY v.verified_at DESC LIMIT 1`;
 
 /** A stored proof that a unique human verified for `action`. `nullifier` is the only identity
  *  datum World returns — stable per (human, rp, action), unlinkable across apps. */
@@ -33,6 +54,7 @@ export interface WorldStore {
   /** Insert a verification. Returns false if this nullifier already verified for this action
    *  under a DIFFERENT tenant (the sybil gate); true on insert or same-tenant re-verify. */
   recordVerification(v: GuardianVerification): boolean;
+  /** An exception record is served only while its entry on the exception list is active. */
   findByTenant(tenantId: string, action: string): GuardianVerification | undefined;
   findByNullifier(nullifier: string, action: string): GuardianVerification | undefined;
   /** How many entities this human's tenant already owns (for the N-per-human cap). */
@@ -239,13 +261,16 @@ export class SqliteWorldStore implements WorldStore {
     };
   }
 
+  /** The account's latest record for `action`. An exception record (`EXCEPTION_CREDENTIAL`) whose
+   *  list entry is not active is not served: removed, never added, or under another account or
+   *  reference, it is as if absent, and the account's latest other record is served in its place.
+   *  So every reader of the human record follows the list. The query reads `world_id_exceptions`,
+   *  so it needs a migrated database. */
   findByTenant(tenantId: string, action: string): GuardianVerification | undefined {
     return this.toVerification(
-      this.db
-        .prepare(
-          "SELECT * FROM guardian_verifications WHERE tenant_id = ? AND action = ? ORDER BY verified_at DESC LIMIT 1",
-        )
-        .get(tenantId, action) as Record<string, unknown> | undefined,
+      this.db.prepare(FIND_BY_TENANT_SQL).get(tenantId, action) as
+        | Record<string, unknown>
+        | undefined,
     );
   }
 

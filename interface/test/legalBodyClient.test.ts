@@ -30,11 +30,14 @@ import {
   useCreateLegalBodyOrderMutation,
   useGrantFormQuery,
   useGrantPreviewMutation,
+  useGrantRevocationMessageMutation,
   useGrantSafetyQuery,
   useGuardianEmailQuery,
   usePresenceCheckQuery,
+  useReadOrderGrantNow,
   useRecordGuardianEmailMutation,
   useRequestPresenceMutation,
+  useRevokeOrderGrantMutation,
 } from "@/lib/api/legalBodyHooks";
 import { PRESENCE_POLL_MS } from "@/lib/legalBody/polling";
 import type { PublicRead } from "@/lib/api/legalBodyClient";
@@ -49,6 +52,9 @@ import type {
   GuardianEmailView,
   GuardianResidenceView,
   Hex,
+  IdentityCheckStarted,
+  IdentityCheckSync,
+  IdentitySessionView,
   LegalBodyAgreement,
   LegalBodyByAgent,
   LegalBodyOrderView,
@@ -316,6 +322,18 @@ const GRANT_VIEW: GrantView = {
   choices: GRANT_INPUT,
   scheduleA: "Schedule A, made up for this test.",
 };
+/** The two doors of a grant's revocation, as they answer. The words, the time and the grant are
+ *  made up for these tests: the calls pass them through untouched. */
+const REVOCATION = { issuedAt: "1796000000", signature: SIGNATURE };
+const REVOCATION_MESSAGE = {
+  typedData: {
+    primaryType: "GrantRevocation",
+    message: { statement: "Words of a revocation, made up for this test." },
+  },
+  issuedAt: "1796000000",
+  from: GRANT_VIEW,
+};
+const REVOKED_AT = 1_796_000_001;
 const GRANT_SAFETY: GrantSafetyView = {
   needed: true,
   presence: { required: false, enrolled: false, status: "none", passedAt: null, validUntil: null },
@@ -775,6 +793,62 @@ describe("the authenticated doors go through API_URL with the bearer token", () 
   });
 });
 
+describe("the two doors of a grant's revocation", () => {
+  test("the message is a POST to the order's encoded path, with the bearer token, no body and no content type", async () => {
+    const { API_URL, calls } = await load();
+    const seen = stubFetch(() => json(200, REVOCATION_MESSAGE));
+
+    await expect(calls.grantRevocationMessage(TOKEN, "ord/1?x")).resolves.toEqual(
+      REVOCATION_MESSAGE,
+    );
+
+    expect(seen).toHaveLength(1);
+    const [request] = seen;
+    expect(request!.url).toBe(`${API_URL}/legal-body-orders/ord%2F1%3Fx/grant/revocation-message`);
+    expect(request!.init.method).toBe("POST");
+    const headers = headersOf(request!);
+    expect(headers.get("authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(request!.init.body).toBeUndefined();
+    expect(headers.get("content-type")).toBeNull();
+  });
+
+  test("the revocation sends exactly { issuedAt, signature }, whatever else the caller's object carries", async () => {
+    const { API_URL, calls } = await load();
+    const seen = stubFetch(() => json(200, { revokedAt: REVOKED_AT }));
+    const carried = { ...REVOCATION, extra: "x" } as Parameters<Calls["revokeOrderGrant"]>[2];
+
+    await expect(calls.revokeOrderGrant(TOKEN, "ord/1?x", carried)).resolves.toEqual({
+      revokedAt: REVOKED_AT,
+    });
+
+    expect(seen).toHaveLength(1);
+    const [request] = seen;
+    expect(request!.url).toBe(`${API_URL}/legal-body-orders/ord%2F1%3Fx/grant/revocation`);
+    expect(request!.init.method).toBe("POST");
+    const headers = headersOf(request!);
+    expect(headers.get("authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(headers.get("content-type")).toBe("application/json");
+    // The text as sent, not its parse: these two keys and no other.
+    expect(request!.init.body).toBe(`{"issuedAt":"1796000000","signature":"${SIGNATURE}"}`);
+  });
+
+  const refusals: [door: string, call: (c: Calls) => Promise<unknown>, code: string][] = [
+    ["the message", (c) => c.grantRevocationMessage(TOKEN, "ord_1"), "grant_revoked"],
+    ["the revocation", (c) => c.revokeOrderGrant(TOKEN, "ord_1", REVOCATION), "grant_changed_meanwhile"],
+  ];
+  test.each(refusals)(
+    "%s: a 409 in the house envelope is an ApiError with the code and the server's sentence",
+    async (_door, call, code) => {
+      const { calls, ApiError } = await load();
+      const sentence = "A refusal's sentence, made up for this test.";
+      stubFetch(() => json(409, { error: { code, message: sentence } }));
+      const err = await call(calls).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ApiError);
+      expect(err).toMatchObject({ status: 409, code, message: sentence });
+    },
+  );
+});
+
 describe("submitLink reads the link door's own answers", () => {
   const submit = (c: Calls) =>
     c.submitLink(TOKEN, "ord_1", { message: LINK_MESSAGE, signature: SIGNATURE });
@@ -966,6 +1040,76 @@ describe("getTransparency reads the public origin", () => {
   });
 });
 
+describe("the identity check", () => {
+  /** What the start answers: our session id, the provider's page, and when that page closes. */
+  const STARTED: IdentityCheckStarted = {
+    sessionId: "ics_test_1",
+    url: "https://verify.example.test/start/ics_test_1",
+    expiresAt: 1_760_522_400_000,
+  };
+  const OPEN: IdentitySessionView = {
+    status: "open",
+    sessionId: "ics_test_1",
+    startedAt: 1_760_519_000_000,
+    attemptsLeft: 3,
+    lastErrorCode: null,
+    reading: false,
+    held: null,
+  };
+  const SYNCED: IdentityCheckSync = { outcome: "unchanged", state: "pending" };
+  const INPUT = { firstName: "Test", lastName: "Person", returnPath: "/start" };
+
+  test("the identity check's three calls go through API_URL with the bearer token", async () => {
+    const { API_URL, calls } = await load();
+    const answers = [json(201, STARTED), json(200, OPEN), json(200, SYNCED)];
+    const seen = stubFetch(() => answers.shift()!);
+
+    await expect(calls.startIdentityCheck(TOKEN, INPUT)).resolves.toEqual(STARTED);
+    await expect(calls.getIdentityCheckSession(TOKEN)).resolves.toEqual(OPEN);
+    await expect(calls.syncIdentityCheck(TOKEN)).resolves.toEqual(SYNCED);
+
+    expect(seen).toHaveLength(3);
+    const [start, session, sync] = seen;
+
+    expect(start!.url).toBe(`${API_URL}/identity-check/sessions`);
+    expect(start!.init.method).toBe("POST");
+    expect(start!.init.body).toBe('{"firstName":"Test","lastName":"Person","returnPath":"/start"}');
+    expect(headersOf(start!).get("authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(headersOf(start!).get("content-type")).toBe("application/json");
+
+    expect(session!.url).toBe(`${API_URL}/identity-check/session`);
+    expect(session!.init.method).toBe("GET");
+    expect(session!.init.body).toBeUndefined();
+    expect(headersOf(session!).get("authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(headersOf(session!).get("content-type")).toBeNull();
+
+    expect(sync!.url).toBe(`${API_URL}/identity-check/sync`);
+    expect(sync!.init.method).toBe("POST");
+    expect(sync!.init.body).toBe("{}");
+    expect(headersOf(sync!).get("authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(headersOf(sync!).get("content-type")).toBe("application/json");
+  });
+
+  test("the start sends the two names and the return path, and nothing else a caller holds", async () => {
+    const { calls } = await load();
+    const seen = stubFetch(() => json(201, STARTED));
+    const wider = { ...INPUT, email: "test.person@example.test" };
+    await calls.startIdentityCheck(TOKEN, wider);
+    expect(seen[0]!.init.body).toBe('{"firstName":"Test","lastName":"Person","returnPath":"/start"}');
+  });
+
+  test("a refusal of the start is an ApiError with its code", async () => {
+    const { calls, ApiError } = await load();
+    stubFetch(() =>
+      json(409, { error: { code: "identity_under_review", message: "A review is under way." } }),
+    );
+    const err = await calls.startIdentityCheck(TOKEN, INPUT).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as InstanceType<typeof ApiError>).code).toBe("identity_under_review");
+    expect((err as InstanceType<typeof ApiError>).status).toBe(409);
+  });
+});
+
 describe("the query keys", () => {
   test("the order, agreement and binding keys are scoped to the session's token", () => {
     const keys = [
@@ -987,6 +1131,15 @@ describe("the query keys", () => {
     }
   });
 
+  test("the session key is scoped by the token", () => {
+    expect(apiKeys.identityCheckSession("a")).not.toEqual(apiKeys.identityCheckSession("b"));
+    expect(apiKeys.identityCheckSession("token-a")).toEqual([
+      "api",
+      "identityCheckSession",
+      "token-a",
+    ]);
+  });
+
   test("the two public reads carry no token, and each key names one thing", () => {
     expect(apiKeys.legalBodyByAgent(AGENT)).toEqual(["api", "legalBodyByAgent", AGENT]);
     expect(apiKeys.transparency()).toEqual(["api", "transparency"]);
@@ -1004,6 +1157,8 @@ describe("the query keys", () => {
       apiKeys.presenceCheck(TOKEN, "ord_1", CHECK_ID),
       apiKeys.legalBodyByAgent(AGENT),
       apiKeys.transparency(),
+      apiKeys.identityCheckSession(TOKEN),
+      apiKeys.worldIdMe(TOKEN),
     ].map((k) => k[1]);
     expect(new Set(all).size).toBe(all.length);
   });
@@ -1193,6 +1348,76 @@ describe("the hooks over the presence check", () => {
         answer.status,
         again,
       ]);
+    }
+  });
+});
+
+describe("the hooks over the grant's revocation", () => {
+  const KEY = apiKeys.legalBodyOrderGrant(SESSION, "lb_1");
+  const NO_GRANT: OrderGrantView = { grant: null, revokedAt: null, ended: false };
+
+  test("asking the message and sending the revocation read nothing again and write nothing kept", async () => {
+    const message = renderHookOnce(() => useGrantRevocationMessageMutation("lb_1"));
+    const revoke = renderHookOnce(() => useRevokeOrderGrantMutation("lb_1"));
+    const spies = [message.client, revoke.client].flatMap((client) => [
+      vi.spyOn(client, "invalidateQueries"),
+      vi.spyOn(client, "setQueryData"),
+    ]);
+
+    const asked = stubFetch(() => json(200, REVOCATION_MESSAGE));
+    await expect(message.result.mutateAsync()).resolves.toEqual(REVOCATION_MESSAGE);
+    const sent = stubFetch(() => json(200, { revokedAt: REVOKED_AT }));
+    await expect(revoke.result.mutateAsync(REVOCATION)).resolves.toEqual({ revokedAt: REVOKED_AT });
+
+    expect(asked[0]!.url).toMatch(/\/legal-body-orders\/lb_1\/grant\/revocation-message$/);
+    expect(sent[0]!.url).toMatch(/\/legal-body-orders\/lb_1\/grant\/revocation$/);
+    for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+  });
+
+  test("the grant read now is a request of its own, and its answer becomes the grant query's data", async () => {
+    const revoked: OrderGrantView = { ...GRANT, revokedAt: REVOKED_AT };
+    const seen = stubFetch(() => json(200, revoked));
+    const { client, result } = renderHookOnce(() => useReadOrderGrantNow("lb_1"));
+    client.setQueryData(KEY, GRANT);
+
+    await expect(result(REVOKED_AT)).resolves.toEqual(revoked);
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.url).toMatch(/\/legal-body-orders\/lb_1\/grant$/);
+    expect(client.getQueryData(KEY)).toEqual(revoked);
+  });
+
+  const failures: [name: string, fail: () => void][] = [
+    ["a refusal", () => void stubFetch(() => json(503, { error: { code: "unavailable", message: "Down." } }))],
+    ["no answer", () => stubFetchThrowing(new TypeError("Failed to fetch"))],
+  ];
+  test.each(failures)(
+    "%s: null, never a throw, and the door's time written into the kept grant",
+    async (_name, fail) => {
+      fail();
+      const { client, result } = renderHookOnce(() => useReadOrderGrantNow("lb_1"));
+      client.setQueryData(KEY, GRANT);
+
+      await expect(result(REVOKED_AT)).resolves.toBeNull();
+
+      expect(client.getQueryData(KEY)).toEqual({ ...GRANT, revokedAt: REVOKED_AT });
+    },
+  );
+
+  test("a failed read writes nothing without a time, without a grant kept, or with nothing kept", async () => {
+    const cases: [kept: OrderGrantView | undefined, fallback: number | null][] = [
+      [GRANT, null],
+      [NO_GRANT, REVOKED_AT],
+      [undefined, REVOKED_AT],
+    ];
+    for (const [kept, fallback] of cases) {
+      stubFetch(() => json(503, { error: { code: "unavailable", message: "Down." } }));
+      const { client, result } = renderHookOnce(() => useReadOrderGrantNow("lb_1"));
+      if (kept !== undefined) client.setQueryData(KEY, kept);
+
+      await expect(result(fallback)).resolves.toBeNull();
+
+      expect(client.getQueryData(KEY)).toEqual(kept);
     }
   });
 });

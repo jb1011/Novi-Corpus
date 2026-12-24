@@ -114,6 +114,20 @@ vi.mock("@/lib/api/legalBodyHooks", async (importOriginal) => ({
     calls.walletReads += 1;
     return { address: "0x15D4EE6F84b6bf8ceE5A24cCb19FDF8257c22b0A", chainId: 5042002 };
   },
+  // The grant card's revocation: never asked by a render.
+  useGrantRevocationMessageMutation: () => ({
+    mutateAsync: async () => {
+      throw new Error("not in this test");
+    },
+  }),
+  useRevokeOrderGrantMutation: () => ({
+    mutateAsync: async () => {
+      throw new Error("not in this test");
+    },
+  }),
+  useReadOrderGrantNow: () => async () => {
+    throw new Error("not in this test");
+  },
 }));
 
 vi.mock("wagmi", async (importOriginal) => {
@@ -140,6 +154,16 @@ vi.mock("wagmi", async (importOriginal) => {
       address: "0x15D4EE6F84b6bf8ceE5A24cCb19FDF8257c22b0A",
       addresses: ["0x15D4EE6F84b6bf8ceE5A24cCb19FDF8257c22b0A"],
       chainId: 5042002,
+    }),
+    useSwitchChain: () => ({
+      switchChainAsync: async () => {
+        throw new Error("not in this test");
+      },
+    }),
+    useSignTypedData: () => ({
+      signTypedDataAsync: async () => {
+        throw new Error("not in this test");
+      },
     }),
   };
 });

@@ -11,7 +11,8 @@
  *
  * No hook here writes on mount. Every write is a mutation a click calls; the two decisions a hook
  * makes about time, the poll interval and whether the orders list is asked again after a failure,
- * are `orderPollInterval`'s and `retryRead`'s, pure functions with tests.
+ * are `orderPollInterval`'s and `retryRead`'s, pure functions with tests. The one exception is
+ * outside this file: `useIdentityCheck` reads an open identity check back when its card mounts.
  */
 import {
   keepPreviousData,
@@ -54,12 +55,14 @@ import {
   getGrantSafety,
   getGuardianEmail,
   getGuardianResidence,
+  getIdentityCheckSession,
   getLegalBodyAgreement,
   getLegalBodyByAgent,
   getLegalBodyOrder,
   getOrderGrant,
   getOrderPot,
   getPresenceCheck,
+  grantRevocationMessage,
   listLegalBodyOrders,
   previewGrant,
   recordGuardianEmail,
@@ -68,7 +71,10 @@ import {
   requestLinkMessage,
   requestPresenceCheck,
   requestStatementMessage,
+  revokeOrderGrant,
+  startIdentityCheck,
   submitLink,
+  syncIdentityCheck,
   takePotOffRecord,
   type PublicRead,
 } from "./legalBodyClient";
@@ -83,6 +89,7 @@ import type {
   LegalBodyByAgent,
   LegalBodyConfig,
   LinkTypedDataWire,
+  OrderGrantView,
   OrderPotView,
 } from "./types";
 
@@ -342,6 +349,68 @@ export function useGasSeedMutation(id: string) {
   });
 }
 
+/* ── The identity check ──────────────────────────────────────────────────────────────────── */
+
+/** The tenant's open identity check session, ids and counts only. A refusal (the 404 of a
+ *  deployment that does not run the check automatically, a 401) is said at once (`retryRead`).
+ *  Read again at every mount, whatever the cache holds: the card reads a session back only over a
+ *  read made after it mounted (`providerReadStep`). */
+export function useIdentityCheckSessionQuery(options: { enabled: boolean }) {
+  const token = useAuthToken();
+  return useQuery({
+    queryKey: apiKeys.identityCheckSession(token ?? ""),
+    queryFn: () => getIdentityCheckSession(token!),
+    enabled: options.enabled && !!token,
+    retry: retryRead,
+    refetchOnMount: "always",
+  });
+}
+
+/** Reads again the two things a check can move: the World ID record, with its identity block, and
+ *  the open session. */
+export function useInvalidateIdentity() {
+  const queryClient = useQueryClient();
+  const token = useAuthToken();
+  return useCallback(async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: apiKeys.worldIdMe(token ?? "") }),
+      queryClient.invalidateQueries({ queryKey: apiKeys.identityCheckSession(token ?? "") }),
+    ]);
+  }, [queryClient, token]);
+}
+
+/**
+ * Starts the guardian's identity check, or reuses the one under way. On success nothing is read
+ * again: the browser leaves for the provider's page. A refusal may mean the record moved (a review
+ * stands, a session is held), so both reads are asked again. The names are the mutation's
+ * variables, in memory only: never a query key, never stored.
+ *
+ * TanStack keeps a mutation's variables in its cache until the mutation is reset and collected.
+ * The caller resets it once it settles (`useIdentityCheck`), and `gcTime: 0` collects it then, so
+ * the names leave memory with the request.
+ */
+export function useStartIdentityCheckMutation() {
+  const token = useAuthToken();
+  const invalidate = useInvalidateIdentity();
+  return useMutation({
+    mutationFn: (input: { firstName: string; lastName: string; returnPath: string }) =>
+      startIdentityCheck(requireToken(token), input),
+    onError: invalidate,
+    gcTime: 0,
+  });
+}
+
+/** Reads the open session back from the provider. Whatever it answered, a refusal included, the
+ *  record may have moved, so both reads are asked again before the mutation settles. */
+export function useSyncIdentityCheckMutation() {
+  const token = useAuthToken();
+  const invalidate = useInvalidateIdentity();
+  return useMutation({
+    mutationFn: () => syncIdentityCheck(requireToken(token)),
+    onSettled: invalidate,
+  });
+}
+
 /* ── The company's pot ───────────────────────────────────────────────────────────────────── */
 
 /** The order's noted pot (`{ pot: null }` for none). Read once, and again only when a screen asks
@@ -359,9 +428,10 @@ export function useOrderPotQuery(id: string | null | undefined, enabled: boolean
 }
 
 /** The order's grant as it stands, which caps the pot's ceiling and says whether it holds the pot
- *  (`potGrantHold`: revoked, ended, or allowing no spending). The Guardian can narrow or revoke it,
- *  and a screen that does so drops this key, so the next read is the grant as it stands then. A
- *  failure is shown with its retry, never retried by itself. */
+ *  (`potGrantHold`: revoked, ended, or allowing no spending). The Guardian can revoke it from the
+ *  grant card: the card's panel then reads the grant again in the click and writes the answer into
+ *  this key (`useReadOrderGrantNow`), so the card and the pot's card show the grant as it stands
+ *  then, with no read of their own. A failure is shown with its retry, never retried by itself. */
 export function useOrderGrantQuery(id: string | null | undefined, enabled: boolean) {
   const token = useAuthToken();
   return useQuery({
@@ -630,6 +700,60 @@ export function usePresenceCheckQuery(
         readAtMs: lastReadAtMs(query.state),
       }),
   });
+}
+
+/* ── The grant's revocation ──────────────────────────────────────────────────────────────── */
+
+/** The revocation of the order's grant as it stands, to sign, asked in a click. Writes nothing, so
+ *  nothing is read again; the answer is untrusted JSON for the screen to check. */
+export function useGrantRevocationMessageMutation(orderId: string) {
+  const token = useAuthToken();
+  return useMutation({
+    mutationFn: () => grantRevocationMessage(requireToken(token), orderId),
+  });
+}
+
+/** The Guardian's signed revocation, sent in a click. Nothing is read again here: the screen reads
+ *  the grant now (`useReadOrderGrantNow`) with the time this answers. */
+export function useRevokeOrderGrantMutation(orderId: string) {
+  const token = useAuthToken();
+  return useMutation({
+    mutationFn: (body: { issuedAt: string; signature: Hex }) =>
+      revokeOrderGrant(requireToken(token), orderId, body),
+  });
+}
+
+/**
+ * `GET /grant` read now, a click's own read after a revocation: a request made in the click, never
+ * the cached answer. Its answer becomes the grant query's data, so the cards read what the click
+ * read. A read that fails, or that has no session to read with, answers null and never throws;
+ * where it fails, `fallbackRevokedAt` (the time the revocation door answered, or null) is written
+ * into the kept answer when that holds a grant and the time is a number, so the card shows the
+ * grant revoked without a second read.
+ */
+export function useReadOrderGrantNow(id: string) {
+  const queryClient = useQueryClient();
+  const token = useAuthToken();
+  return useCallback(
+    async (fallbackRevokedAt: number | null): Promise<OrderGrantView | null> => {
+      if (!token) return null;
+      const key = apiKeys.legalBodyOrderGrant(token, id);
+      try {
+        const answer = await getOrderGrant(token, id);
+        queryClient.setQueryData(key, answer);
+        return answer;
+      } catch {
+        if (typeof fallbackRevokedAt === "number")
+          queryClient.setQueryData<OrderGrantView>(key, (kept) =>
+            kept !== undefined && kept.grant !== null
+              ? { ...kept, revokedAt: fallbackRevokedAt }
+              : kept,
+          );
+        return null;
+      }
+    },
+    [queryClient, token, id],
+  );
 }
 
 /* ── Public reads ────────────────────────────────────────────────────────────────────────── */

@@ -28,12 +28,16 @@ import type {
   GrantNoticeReported,
   GrantNoticeView,
   GrantRequestCancelled,
+  GrantRevocationResult,
   GrantSafetyView,
   GuardianEmailView,
   GuardianNoticeEcho,
   GuardianResidenceDeclaration,
   GuardianResidenceView,
   Hex,
+  IdentityCheckStarted,
+  IdentityCheckSync,
+  IdentitySessionView,
   LegalBodyAgreement,
   LegalBodyByAgent,
   LegalBodyOrderView,
@@ -277,6 +281,35 @@ export function requestGasSeed(token: string, id: string): Promise<{ status: "se
   return request(`${orderPath(id)}/gas-seed`, { method: "POST", token });
 }
 
+/* The identity check. World ID proves one real person; the identity check says who. */
+
+/** `POST /identity-check/sessions`: starts the guardian's identity check, or reuses the one under
+ *  way. The two names and the return path are sent field by field, so nothing else a caller holds
+ *  leaves with them; the names are never kept here. */
+export function startIdentityCheck(
+  token: string,
+  input: { firstName: string; lastName: string; returnPath: string },
+): Promise<IdentityCheckStarted> {
+  const body = {
+    firstName: input.firstName,
+    lastName: input.lastName,
+    returnPath: input.returnPath,
+  };
+  return request("/identity-check/sessions", { method: "POST", token, body });
+}
+
+/** `GET /identity-check/session`: the tenant's open session, ids and counts only, or
+ *  `{ status: "none" }`. */
+export function getIdentityCheckSession(token: string): Promise<IdentitySessionView> {
+  return request("/identity-check/session", { token });
+}
+
+/** `POST /identity-check/sync`: reads the open session back from the provider. The door reads no
+ *  body, and an empty object is sent so the request is plain JSON. */
+export function syncIdentityCheck(token: string): Promise<IdentityCheckSync> {
+  return request("/identity-check/sync", { method: "POST", token, body: {} });
+}
+
 /* ── The company's pot ───────────────────────────────────────────────────────────────────── */
 
 /** `GET /legal-body-orders/:id/pot`: the body's noted pot, or none. The server reads no chain. */
@@ -318,6 +351,25 @@ export function takePotOffRecord(token: string, id: string): Promise<OrderPotVie
  *  none. */
 export function getOrderGrant(token: string, id: string): Promise<OrderGrantView> {
   return request(`${orderPath(id)}/grant`, { token });
+}
+
+/** `POST /legal-body-orders/:id/grant/revocation-message`: the revocation of the order's grant as
+ *  it stands, to sign. No body, and it writes nothing. Read as untrusted JSON before anything of it
+ *  is shown or signed. */
+export function grantRevocationMessage(token: string, id: string): Promise<unknown> {
+  return request(`${orderPath(id)}/grant/revocation-message`, { method: "POST", token });
+}
+
+/** `POST /legal-body-orders/:id/grant/revocation`: the Guardian's signature. The door takes these
+ *  two fields and no other, so exactly these two leave. The same post again answers the stored
+ *  time. */
+export function revokeOrderGrant(
+  token: string,
+  id: string,
+  body: { issuedAt: string; signature: Hex },
+): Promise<GrantRevocationResult> {
+  const sent = { issuedAt: body.issuedAt, signature: body.signature };
+  return request(`${orderPath(id)}/grant/revocation`, { method: "POST", token, body: sent });
 }
 
 /* ── The grant at the order, and the steps before its signature ──────────────────────────── */

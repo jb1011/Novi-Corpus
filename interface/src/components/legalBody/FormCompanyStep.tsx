@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { StepNav } from "@/components/onboarding/OnboardingFlow";
 import {
   emptyParty,
@@ -36,6 +36,11 @@ import {
   type CompanyIntakeForm,
 } from "@/lib/formation/companyIntake";
 import { LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
+import {
+  formedCreateControls,
+  runFormedCreate,
+  type FormedCreateAttempt,
+} from "@/lib/legalBody/formedCreate";
 import type { LegalBodyStepKit } from "./LegalBodyFlow";
 
 const C = LEGAL_BODY_COPY.company.formed;
@@ -43,7 +48,8 @@ const C = LEGAL_BODY_COPY.company.formed;
 /**
  * The formed door's company step. Production names are read from the identity record and are not
  * sent. Sandbox sends a synthetic party and collects no name and no tax number. The marketing box
- * is production only: testnet does not store the consent.
+ * is production only: testnet does not store the consent. One company per mount: see
+ * `formedCreate`.
  */
 export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
   const production = kit.config.environment === "production";
@@ -56,13 +62,16 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
   const configQuery = usePublicConfigQuery();
   const rulesQuery = useFormationRulesQuery();
   const createParty = useCreateFormationPartyMutation();
-  const createCompany = useCreateCompanyMutation();
+  const createCompany = useCreateCompanyMutation({ rereadCompanies: true });
   const [party, setParty] = useState<FormationParty>(emptyParty);
   const [intake, setIntake] = useState<CompanyIntakeForm>(emptyCompanyIntake);
   const [ssn, setSsn] = useState("");
   const [marketing, setMarketing] = useState(false);
   const [showErrors, setShowErrors] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
+  // The click's attempt (`runFormedCreate`); `created` is the same fact for the render.
+  const attempt = useRef<FormedCreateAttempt>("idle");
+  const [created, setCreated] = useState(false);
 
   const rules = intakeRulesOf(rulesQuery.data);
   const industries = useMemo(
@@ -72,7 +81,11 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
   const partyErrors = validateParty(party, { names: !production });
   const intakeErrors = validateCompanyIntake(intake, rules, industries.known);
   const copy = formationCopyOf(configQuery.data);
-  const busy = createParty.isPending || createCompany.isPending;
+  const controls = formedCreateControls({
+    created,
+    pending: createParty.isPending || createCompany.isPending,
+    namesMissing: production && !names,
+  });
   const usa = party.country.trim().toUpperCase() === "USA";
   const fee = configQuery.data?.formationFeeUsdc;
 
@@ -80,8 +93,12 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
     setParty((current) => ({ ...current, [key]: value }));
   }
 
-  async function create() {
-    if (busy) return;
+  function create() {
+    return runFormedCreate(attempt, createOnce);
+  }
+
+  /** The click's chain: the checks, the party, the company, then the memory. */
+  async function createOnce(hold: () => void) {
     setShowErrors(true);
     setSaid(null);
     if (!isCompanyIntakeValid(intake, rules, industries.known)) return;
@@ -90,6 +107,7 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
       return;
     }
     if (production && !isPartyValid(party, { names: false })) return;
+    let companyId: string;
     try {
       const { partyId } = await createParty.mutateAsync(
         production
@@ -99,7 +117,7 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
             })
           : { synthetic: true },
       );
-      const { companyId } = await createCompany.mutateAsync({
+      ({ companyId } = await createCompany.mutateAsync({
         partyId,
         names: intake.names.map((name) => name.trim()),
         businessPurpose: intake.businessPurpose.trim(),
@@ -107,12 +125,17 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
         for: "legal_body",
         ...(production && usa && ssn.trim() ? { ssn: ssn.trim() } : {}),
         ...(!production ? { synthetic: true as const } : {}),
-      });
-      setSsn("");
-      kit.remember({ companyId, orderId: null });
+      }));
     } catch (e) {
       setSaid(sentenceOf(e));
+      return;
     }
+    // The company exists: held first, then the lock and the memory in this one continuation, so
+    // React renders them together and the created sentence shows only on a page that stays.
+    hold();
+    setSsn("");
+    setCreated(true);
+    kit.remember({ companyId, orderId: null });
   }
 
   return (
@@ -127,43 +150,45 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
           <AmberPill size="label">{LEGAL_BODY_COPY.company.testLabel}</AmberPill>
         </div>
       )}
-      <Card className="p-6">
-        <CompanyIntakeFields
-          form={intake}
-          errors={intakeErrors}
-          showErrors={showErrors}
-          industries={industries}
-          loading={rulesQuery.isPending}
-          idPrefix="formed-company"
-          onChange={setIntake}
-        />
-      </Card>
-      {production && (
-        <div className="mt-6">
-          <PartyFields
-            party={party}
-            errors={showErrors ? partyErrors : {}}
-            set={setPartyField}
-            readOnlyNames={names ?? undefined}
-            namesNote={C.namesNote}
-            ssn={usa ? ssn : undefined}
-            onSsn={setSsn}
-            ssnCopy={copy.ssn}
+      <fieldset disabled={controls.fieldsDisabled} className="m-0 min-w-0 border-0 p-0">
+        <Card className="p-6">
+          <CompanyIntakeFields
+            form={intake}
+            errors={intakeErrors}
+            showErrors={showErrors}
+            industries={industries}
+            loading={rulesQuery.isPending}
+            idPrefix="formed-company"
+            onChange={setIntake}
           />
-          {!usa && party.country.trim() !== "" && (
-            <p className="mt-3 text-[12.5px] leading-[1.6] text-muted">{C.nonUs}</p>
-          )}
-          <label className="mt-5 flex cursor-pointer items-start gap-3 text-[13px] text-ink">
-            <input
-              type="checkbox"
-              checked={marketing}
-              onChange={(e) => setMarketing(e.target.checked)}
-              className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--accent)]"
+        </Card>
+        {production && (
+          <div className="mt-6">
+            <PartyFields
+              party={party}
+              errors={showErrors ? partyErrors : {}}
+              set={setPartyField}
+              readOnlyNames={names ?? undefined}
+              namesNote={C.namesNote}
+              ssn={usa ? ssn : undefined}
+              onSsn={setSsn}
+              ssnCopy={copy.ssn}
             />
-            <span className="text-muted">{C.marketing}</span>
-          </label>
-        </div>
-      )}
+            {!usa && party.country.trim() !== "" && (
+              <p className="mt-3 text-[12.5px] leading-[1.6] text-muted">{C.nonUs}</p>
+            )}
+            <label className="mt-5 flex cursor-pointer items-start gap-3 text-[13px] text-ink">
+              <input
+                type="checkbox"
+                checked={marketing}
+                onChange={(e) => setMarketing(e.target.checked)}
+                className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--accent)]"
+              />
+              <span className="text-muted">{C.marketing}</span>
+            </label>
+          </div>
+        )}
+      </fieldset>
       {production && typeof fee === "number" && kit.config.paymentRequired && (
         <p className="mt-4 text-[12.5px] leading-[1.6] text-muted">
           {fillCopy(C.fee, { fee: String(fee) })}
@@ -174,8 +199,17 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
           {said}
         </Callout>
       )}
+      {controls.createdSentence && (
+        <Callout tone="info" className="mt-6">
+          {C.created}
+        </Callout>
+      )}
       <StepNav>
-        <Button onClick={() => void create()} loading={busy} disabled={production && !names}>
+        <Button
+          onClick={() => void create()}
+          loading={controls.loading}
+          disabled={controls.disabled}
+        >
           {C.create}
         </Button>
       </StepNav>

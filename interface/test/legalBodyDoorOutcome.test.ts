@@ -4,10 +4,11 @@
  * and one carries a sentence no table here knows, to show it passes through untouched.
  */
 import { describe, expect, test } from "vitest";
-import type { LegalBodyOrderView, LinkSubmitAnswer } from "@/lib/api/types";
+import { ApiError, type LegalBodyOrderView, type LinkSubmitAnswer } from "@/lib/api/types";
 import {
   GAS_SEED_CODES,
   gasSeedOutcome,
+  holdAnswered,
   linkDoorRoute,
   linkSubmitOutcome,
   type DoorRoute,
@@ -101,14 +102,18 @@ describe("linkDoorRoute", () => {
     ["legal_body_attempts", "wait", "wait"],
     ["rate_limited", "wait", "wait"],
     ["busy", "wait", "wait"],
+    ["request_too_many", "wait", "wait"],
     ["chain_unavailable", "retry", "retry"],
     ["internal_error", "retry", "retry"],
     ["agreement_unreadable", "retry", "retry"],
+    ["request_check_pending", "retry", "retry"],
     ["link_already_used", "new_message", "new_message"],
     ["identity_not_found", "identity", "identity"],
     ["agent_wallet_required", "wallet", "wallet"],
     ["malformed_link", "bug", "pasted_not_hex"],
     ["malformed_signature", "bug", "pasted_not_hex"],
+    ["request_under_review", "sentence", "sentence"],
+    ["request_not_served", "sentence", "sentence"],
   ];
 
   test.each(TABLE)("%s routes to %s in the browser and %s on the paste branch", (code, browser, paste) => {
@@ -126,6 +131,11 @@ describe("linkDoorRoute", () => {
       expect(linkDoorRoute(code, "browser")).toBe("sentence");
       expect(linkDoorRoute(code, "paste")).toBe("sentence");
     }
+  });
+
+  test("country_not_served is not a link door's answer: its sentence shows, on both branches", () => {
+    expect(linkDoorRoute("country_not_served", "browser")).toBe("sentence");
+    expect(linkDoorRoute("country_not_served", "paste")).toBe("sentence");
   });
 });
 
@@ -226,7 +236,7 @@ describe("linkSubmitOutcome", () => {
 });
 
 describe("gasSeedOutcome", () => {
-  test("the eight codes the gas seed door answers", () => {
+  test("the eleven codes the gas seed door answers", () => {
     expect([...GAS_SEED_CODES]).toStrictEqual([
       "gas_seed_disabled",
       "gas_seed_used",
@@ -236,6 +246,9 @@ describe("gasSeedOutcome", () => {
       "busy",
       "order_closed",
       "rate_limited",
+      "request_under_review",
+      "request_not_served",
+      "request_check_pending",
     ]);
   });
 
@@ -248,9 +261,12 @@ describe("gasSeedOutcome", () => {
     ["busy", false],
     ["order_closed", false],
     ["rate_limited", false],
+    ["request_under_review", false],
+    ["request_not_served", true],
+    ["request_check_pending", false],
   ];
 
-  test("the table names each of the eight codes once", () => {
+  test("the table names each of the eleven codes once", () => {
     expect(TABLE.map(([code]) => code)).toStrictEqual([...GAS_SEED_CODES]);
   });
 
@@ -263,5 +279,34 @@ describe("gasSeedOutcome", () => {
     for (const code of ["constructor", "toString", "__proto__", ""]) {
       expect(gasSeedOutcome(code)).toStrictEqual({ known: false, final: false });
     }
+  });
+
+  test("request_too_many and country_not_served are not the gas seed door's answers", () => {
+    expect(gasSeedOutcome("request_too_many")).toStrictEqual({ known: false, final: false });
+    expect(gasSeedOutcome("country_not_served")).toStrictEqual({ known: false, final: false });
+  });
+});
+
+describe("holdAnswered", () => {
+  test.each([
+    [409, "request_under_review"],
+    [403, "request_not_served"],
+  ] as const)("a %s %s is the account's hold", (status, code) => {
+    expect(holdAnswered(new ApiError(status, { code, message: "x" }))).toBe(true);
+  });
+
+  test.each([
+    [503, "request_check_pending"],
+    [429, "request_too_many"],
+    [403, "country_not_served"],
+    [409, "constructor"],
+  ] as const)("a %s %s is not", (status, code) => {
+    expect(holdAnswered(new ApiError(status, { code, message: "x" }))).toBe(false);
+  });
+
+  test("a failure that is not the API's, no failure, or a plain object with the code is not", () => {
+    expect(holdAnswered(new TypeError("Failed to fetch"))).toBe(false);
+    expect(holdAnswered(undefined)).toBe(false);
+    expect(holdAnswered({ code: "request_not_served" })).toBe(false);
   });
 });

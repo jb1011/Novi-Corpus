@@ -775,9 +775,11 @@ describe("the sentences of a click's problems", () => {
         // 17 to 21 (design 3.5, rule 4): the grant that holds the pot, and a grant or an agreement
         // that does not read back.
         "grant_revoked", "pot_grant_ended", "grant_unreadable", "agreement_unreadable",
+        // 22 to 25: the door's checks on the account and on the request.
+        "request_under_review", "request_not_served", "request_check_pending", "request_too_many",
       ].sort(),
     );
-    expect(POT_SERVER_CODES).toHaveLength(21);
+    expect(POT_SERVER_CODES).toHaveLength(25);
     // The grant holds the pot: read the grant again, and the card's rules hide the offer and the form.
     expect(potServerNext("grant_revoked")).toBe("reread_grant");
     expect(potServerNext("pot_grant_ended")).toBe("reread_grant");
@@ -805,6 +807,12 @@ describe("the sentences of a click's problems", () => {
     expect(potServerNext("chain_unavailable")).toBe("try_again");
     expect(potServerNext(undefined)).toBe("try_again");
     expect(potServerNext("constructor")).toBe("try_again");
+    // The account is not served: no retry. The other three may be asked again, one click at a time.
+    expect(potServerNext("request_not_served")).toBe("stop");
+    for (const code of ["request_under_review", "request_check_pending", "request_too_many"])
+      expect(potServerNext(code), code).toBe("try_again");
+    // Not a pot door's answer: unknown, so a try again.
+    expect(potServerNext("country_not_served")).toBe("try_again");
   });
 });
 
