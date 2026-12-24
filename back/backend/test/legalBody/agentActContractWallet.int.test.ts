@@ -7,12 +7,14 @@
  * The real API app with its order doors, the statement by agent and the Charter record; the real
  * repositories over a database file and a file document store; the real sweeper; and the real
  * chain adapter over anvil, where the real NoviController relays the create to the real
- * LegalBodyFactory. The deployment serves the Charter pair (`2026-11-draft-6`): the Guardian's
- * company is declared under its declaration and checked as the operator records a passed check,
- * and the order carries grant `A` of the grant fixtures. The identity registry is the mock
- * registry the factory reads. The agent's wallet is a `MockERC1271Wallet` whose one signer is a
- * key made in this file: the identity's owner sets the wallet as the agent's with the signer's
- * signature, which the registry asks the wallet to accept under ERC-1271.
+ * LegalBodyFactory. The deployment serves the Charter pair of the changeable guardian
+ * (`2026-12-draft-8`), once the checks the server runs at start for that pair pass against this
+ * file's factory: the Guardian's company is declared under its declaration and checked as the
+ * operator records a passed check, and the order carries grant `A` of the grant fixtures. The
+ * identity registry is the mock registry the factory reads. The agent's wallet is a
+ * `MockERC1271Wallet` whose one signer is a key made in this file: the identity's owner sets the
+ * wallet as the agent's with the signer's signature, which the registry asks the wallet to accept
+ * under ERC-1271.
  *
  * The check runs as the script runs it (`runActCheck`): its reads of the record go to the app at
  * the record's base, every request from a client of its own, and the node of `--rpc` is the anvil
@@ -120,6 +122,7 @@ import {
   type Guardian,
   JWT_SECRET,
   type LinkedHarness,
+  assertServedAtStart,
   identityOfKey,
   keyAt,
   mined,
@@ -162,8 +165,9 @@ const STATEMENT_BASE = `${RECORD_BASE}/legal-bodies/by-agent/`;
 /** The form's address on the same base. */
 const ACT_FORM = `${RECORD_BASE}/legal-bodies/act-form/1`;
 
-/** The Charter pair, by its agreement's version, as a deployment names it. */
-const CHARTER_VERSION = "2026-11-draft-6";
+/** The Charter pair, by its agreement's version, as a deployment names it: the Charter of the
+ *  changeable guardian. */
+const CHARTER_VERSION = "2026-12-draft-8";
 const ORDERS = "/legal-body-orders";
 /** A wallet change's deadline, after the latest block: the identity registry takes at most 300
  *  seconds. */
@@ -616,6 +620,9 @@ beforeAll(async () => {
     pub,
     executor: executor.address,
   });
+  // Before any order: the checks the server runs at start for the pair it serves pass against
+  // this file's factory.
+  await assertServedAtStart(pub, { factory: stack.factory, agreementVersion: CHARTER_VERSION });
   const arc = new ArcAdapter({
     publicClient: pub,
     managerWallet: walletOf(rpcUrl, executor),

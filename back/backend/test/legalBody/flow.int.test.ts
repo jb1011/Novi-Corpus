@@ -7,9 +7,10 @@
  * is the mock registry the factory reads; a contract owner is one of the two mock wallets. The
  * guardian's human verification is seeded in the World store, and its company is declared through
  * the customer company functions and checked as the operator records a check. The deployment serves
- * the Charter pair (`2026-11-draft-6`), whose agreement has the words of adoption the factory's form
- * signs: the company is declared under its declaration, and each order carries grant `A` of the
- * grant fixtures.
+ * the Charter pair of the changeable guardian (`2026-12-draft-8`), whose agreement has the words of
+ * adoption the factory's form signs, once the checks the server runs at start for that pair pass
+ * against this file's factory: the company is declared under its declaration (`2026-12-draft-4`),
+ * and each order carries grant `A` of the grant fixtures.
  *
  * One chain for the file. One database, one document store, one app and one sweeper per case, so
  * a sweeper tick works the rows of its own case only. Each case:
@@ -112,6 +113,7 @@ import {
   LEGAL_BODY_SWEEP_MAX_PER_TICK,
   LegalBodySweeper,
 } from "../../src/legalBody/sweeper";
+import { CHARTER_ADOPTION_STATEMENT_2026_12_DRAFT_2 } from "../../src/legalBody/texts/adoptionStatement";
 import { adoptionStatementOfVersion, legalTextsOf } from "../../src/legalBody/texts/sets";
 import { buildOutflowMeter } from "../../src/payments/outflowMeter";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
@@ -144,6 +146,7 @@ import {
 import { fakeChain, paymentCfg } from "../helpers/formationPayment";
 import { A } from "../helpers/grantFixtures";
 import { type Json, answerOf, call } from "../helpers/legalBodyFixtures";
+import { assertServedAtStart } from "../helpers/legalBodyLinkedHarness";
 import {
   type LegalBodyStack,
   deployContract,
@@ -197,9 +200,9 @@ const DAY_SECONDS = 24 * 3_600;
  *  seconds. */
 const WALLET_SET_DEADLINE_SECONDS = 120n;
 
-/** The Charter pair, by its agreement's version, as a deployment names it: the pair whose
- *  agreement has words of adoption, which the factory's form signs. */
-const CHARTER_VERSION = "2026-11-draft-6";
+/** The Charter pair, by its agreement's version, as a deployment names it: the Charter of the
+ *  changeable guardian, whose agreement has words of adoption, which the factory's form signs. */
+const CHARTER_VERSION = "2026-12-draft-8";
 
 const ORDERS = "/legal-body-orders";
 const orderPath = (id: string) => `${ORDERS}/${id}`;
@@ -275,6 +278,9 @@ beforeAll(async () => {
     pub,
     executor: executor.address,
   });
+  // Before any order: the checks the server runs at start for the pair it serves pass against
+  // this file's factory.
+  await assertServedAtStart(pub, { factory: stack.factory, agreementVersion: CHARTER_VERSION });
   arc = new ArcAdapter({
     publicClient: pub,
     managerWallet: walletOf(executor),
@@ -1064,6 +1070,10 @@ describe("an order becomes a linked body on a local chain", () => {
     });
     expect(placed).toMatchObject({ status: 201, body: { state: "draft" } });
     const id: string = placed.body.id;
+    // The order's company is declared under the pair's declaration, draft 4.
+    expect(new SqliteCompanyDeclarationRepository(d.db).find(g.companyId)?.wordingVersion).toBe(
+      "2026-12-draft-4",
+    );
     const agreement = await api("GET", `${orderPath(id)}/agreement`, g);
     expect(agreement.status).toBe(200);
     expect(agreement.body.manifestHash).toBe(placed.body.agreement.hash);
@@ -1137,6 +1147,11 @@ describe("an order becomes a linked body on a local chain", () => {
         issuedAt: BigInt(stored.issuedAt),
         signature: stored.signature,
       },
+    ]);
+    // The words the factory wrote are the sentence of adoption of the Charter of the changeable
+    // guardian, byte for byte.
+    expect((await adoptedIn(createTxHash)).map((adoption) => adoption.statement)).toEqual([
+      CHARTER_ADOPTION_STATEMENT_2026_12_DRAFT_2,
     ]);
     await expect(lb.createOutcome(createTxHash, { bodyAddress: body })).resolves.toMatchObject({
       status: "created",

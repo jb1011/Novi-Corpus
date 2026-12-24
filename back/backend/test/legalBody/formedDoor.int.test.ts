@@ -20,8 +20,9 @@
  * adapter over anvil, where the real NoviController relays each create to the real
  * LegalBodyFactory. The identity registry is the mock registry the factory reads. The deployment
  * is a sandbox that does not charge, with doola pinned to its sandbox and synthetic parties. It
- * serves the Charter pair (`2026-11-draft-6`), whose agreement has the words of adoption the
- * factory's form signs, and each order carries grant `A` of the grant fixtures.
+ * serves the Charter pair of the changeable guardian (`2026-12-draft-8`), once the checks the
+ * server runs at start for that pair pass against this file's factory. Its agreement has the words
+ * of adoption the factory's form signs, and each order carries grant `A` of the grant fixtures.
  *
  * One chain for the file. One database, document store, app and two sweepers per case, on one
  * clock: the wall clock, moved forward only together with the chain's, since the chain adapter
@@ -112,6 +113,7 @@ import { type Json, answerOf, call } from "../helpers/legalBodyFixtures";
 import {
   CHARTER_VERSION,
   JWT_SECRET,
+  assertServedAtStart,
   keyAt,
   mined,
   pointerFrom,
@@ -201,6 +203,9 @@ beforeAll(async () => {
     pub,
     executor: executor.address,
   });
+  // Before any order: the checks the server runs at start for the pair it serves pass against
+  // this file's factory.
+  await assertServedAtStart(pub, { factory: stack.factory, agreementVersion: CHARTER_VERSION });
   const arc = new ArcAdapter({
     publicClient: pub,
     managerWallet: walletOf(rpcUrl, executor),

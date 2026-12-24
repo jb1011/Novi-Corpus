@@ -11,10 +11,11 @@
  * LegalBodyFactory. The identity registry is the mock registry the factory reads. The canonical
  * Multicall3 runtime code is installed at its canonical address. The full product's resolver reads
  * an entity table that holds no entity, so every address goes to the Minimal legal body's answer.
- * The deployment serves the Charter pair (`2026-11-draft-6`), whose agreement has the words of
- * adoption the factory's form signs: its companies are declared under that pair's declaration, and
- * each order carries grant `A` of the grant fixtures. The Charter record is wired in the last case
- * only, where its block is read; every other answer carries no `charter` block.
+ * The deployment serves the Charter pair of the changeable guardian (`2026-12-draft-8`), once the
+ * checks the server runs at start for that pair pass against this file's factory. Its agreement has
+ * the words of adoption the factory's form signs: its companies are declared under that pair's
+ * declaration, and each order carries grant `A` of the grant fixtures. The Charter record is wired
+ * in the last case only, where its block is read; every other answer carries no `charter` block.
  *
  * Two chain adapters over the same node: one reads a statement's chain facts through Multicall3,
  * the other with separate reads. Every case runs on the first; the first case and the case of the
@@ -99,6 +100,7 @@ import {
   JWT_SECRET,
   type LinkedHarness,
   asGuardian,
+  assertServedAtStart,
   identityOfKey,
   keyAt,
   linkedOrder,
@@ -226,6 +228,9 @@ beforeAll(async () => {
     pub,
     executor: executor.address,
   });
+  // Before any order: the checks the server runs at start for the pair it serves pass against
+  // this file's factory.
+  await assertServedAtStart(pub, { factory: stack.factory, agreementVersion: CHARTER_VERSION });
   await installMulticall3(node);
   arc = new ArcAdapter({
     publicClient: pub,
