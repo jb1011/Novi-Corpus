@@ -2283,12 +2283,15 @@ export const GRANT_VIEW_KEYS = [
 /** `GET /legal-body-orders/:id/grant-safety`. Times are unix seconds. `presence.status` is of the
  *  check the adoption doors would take, else of the newest check of the order's own grant:
  *  `pending` while its request is open, `passed` inside its 15 minutes, `expired` after them,
- *  `used` once adopted, `none` otherwise (no check, a failed one, a request never answered). */
+ *  `used` once adopted, `none` otherwise (no check, a failed one, a request never answered).
+ *  `presence.admitted`: where the check is required, whether the account is one Novi Corpus admits
+ *  without World ID, whose check passes at once with no World App (never enrolled). */
 export type GrantSafetyView = {
   needed: boolean;
   presence: {
     required: boolean;
     enrolled: boolean;
+    admitted: boolean;
     status: "none" | "pending" | "passed" | "expired" | "used";
     passedAt: number | null;
     validUntil: number | null;
@@ -2385,6 +2388,7 @@ export type LegalBodyKeyListsAreExhaustive = [
 export const GRANT_SAFETY_PRESENCE_KEYS = [
   "required",
   "enrolled",
+  "admitted",
   "status",
   "passedAt",
   "validUntil",
@@ -2398,16 +2402,20 @@ export const GRANT_SAFETY_PRESENCE_STATUSES = [
 ] as const satisfies readonly GrantSafetyView["presence"]["status"][];
 
 /** `POST /legal-body-orders/:id/presence`: the check, the link World App opens, and the end of its
- *  request (unix seconds). The same check is answered again while its request is open. */
+ *  request (unix seconds). The same check is answered again while its request is open. For an
+ *  account Novi Corpus admits without World ID the check passed at once: `admitted` true and no
+ *  link (`connectorURI` null). */
 export type PresenceRequestAnswer = {
   checkId: string;
-  connectorURI: string;
+  connectorURI: string | null;
   expiresAt: number;
+  admitted: boolean;
 };
 export const PRESENCE_REQUEST_ANSWER_KEYS = [
   "checkId",
   "connectorURI",
   "expiresAt",
+  "admitted",
 ] as const satisfies readonly (keyof PresenceRequestAnswer)[];
 
 /** `GET /legal-body-orders/:id/presence/:checkId`. `code` and `message` (the code's sentence) are

@@ -334,7 +334,7 @@ function safetyView(
 ): GrantSafetyView {
   return {
     needed: over.needed ?? true,
-    presence: { required: false, enrolled: false, status: "none", passedAt: null, validUntil: null },
+    presence: { required: false, enrolled: false, admitted: false, status: "none", passedAt: null, validUntil: null },
     notice: { required: true, address: "recorded", status: "none", sentAt: null, delivery: null, ...over.notice },
     ready: over.ready ?? false,
   };
@@ -1055,6 +1055,7 @@ describe("the presence check before the signature", () => {
   const presence = (over: Partial<GrantSafetyView["presence"]>): GrantSafetyView["presence"] => ({
     required: true,
     enrolled: true,
+    admitted: false,
     status: "none",
     passedAt: null,
     validUntil: null,
@@ -1070,6 +1071,7 @@ describe("the presence check before the signature", () => {
     for (const data of [
       { ...safetyView(), presence: presence({}) },
       { ...safetyView(), presence: presence({ enrolled: false }) },
+      { ...safetyView(), presence: presence({ enrolled: false, admitted: true }) },
       { ...safetyView(), presence: presence({ status: "pending" }) },
       { ...safetyView({ notice: { status: "sent", sentAt: 1_796_000_000 } }), presence: presence({ status: "expired", passedAt: 1_796_000_040, validUntil: 1_796_000_940 }) },
       { ...safetyView({ ready: true, notice: { status: "sent", sentAt: 1_796_000_000 } }), presence: presence({ status: "passed", passedAt: 1_796_000_040, validUntil: 1_796_000_940 }) },
@@ -1077,7 +1079,16 @@ describe("the presence check before the signature", () => {
       safety.current = { data, error: null, isPending: false };
       const html = markup(kit(draftOf(a, HOUR)));
       const page = text(kit(draftOf(a, HOUR)));
-      for (const label of [P.heading, P.intro, P.start, P.notEnrolled]) expect(page).not.toContain(label);
+      for (const label of [
+        P.heading,
+        P.intro,
+        P.start,
+        P.notEnrolled,
+        P.headingAdmitted,
+        P.introAdmitted,
+        P.addressFirstAdmitted,
+      ])
+        expect(page).not.toContain(label);
       const adopt = buttonAttributes(html, A.adopt);
       expect(adopt).not.toBeNull();
       expect(adopt).toMatch(/\sdisabled=""/);

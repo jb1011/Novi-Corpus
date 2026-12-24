@@ -4,7 +4,9 @@
  * The card holds no state and calls nothing as it renders. A check is asked for by its one
  * button; while the request waits, the link World App opens stands as a QR code and as a link to
  * open on a phone, with the seconds left. Every refusal and every failed check is the server's
- * sentence, as served. A time is the server's second, shown to the minute in UTC.
+ * sentence, as served. A time is the server's second, shown to the minute in UTC. For an account
+ * Novi Corpus admits without World ID the card asks for no World App: its own words, word for
+ * word, one button, and no QR code or link to World App.
  *
  * The ids, links, times and sentences here are made up for this test.
  */
@@ -69,22 +71,22 @@ function buttonAttributes(html: string, label: string): string | null {
 const links = (html: string): [string, string][] =>
   [...html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/g)].map((m) => [m[1], m[2].replace(/<[^>]*>/g, "").trim()]);
 
-const START: PresenceStep = { kind: "start", before: { kind: "none" }, addressFirst: false };
+const START: PresenceStep = { kind: "start", before: { kind: "none" }, addressFirst: false, admitted: false };
 const WAITING: PresenceStep = { kind: "waiting", link: LINK, qr: QR, secondsLeft: 287, sentence: null };
 
 const STEPS: PresenceStep[] = [
   { kind: "hidden" },
   { kind: "not_enrolled" },
   START,
-  { kind: "start", before: { kind: "none" }, addressFirst: true },
-  { kind: "start", before: { kind: "failed", sentence: SENTENCE }, addressFirst: false },
-  { kind: "start", before: { kind: "request_ended" }, addressFirst: false },
-  { kind: "start", before: { kind: "pass_expired", passedAt: PASSED_AT }, addressFirst: false },
-  { kind: "start", before: { kind: "pass_expired", passedAt: null }, addressFirst: false },
+  { kind: "start", before: { kind: "none" }, addressFirst: true, admitted: false },
+  { kind: "start", before: { kind: "failed", sentence: SENTENCE }, addressFirst: false, admitted: false },
+  { kind: "start", before: { kind: "request_ended" }, addressFirst: false, admitted: false },
+  { kind: "start", before: { kind: "pass_expired", passedAt: PASSED_AT }, addressFirst: false, admitted: false },
+  { kind: "start", before: { kind: "pass_expired", passedAt: null }, addressFirst: false, admitted: false },
   WAITING,
   { kind: "waiting", link: null, qr: null, secondsLeft: 1, sentence: SENTENCE },
-  { kind: "passed", passedAt: PASSED_AT, validUntil: VALID_UNTIL },
-  { kind: "passed", passedAt: null, validUntil: null },
+  { kind: "passed", passedAt: PASSED_AT, validUntil: VALID_UNTIL, admitted: false },
+  { kind: "passed", passedAt: null, validUntil: null, admitted: false },
 ];
 
 describe("hidden", () => {
@@ -132,7 +134,7 @@ describe("start", () => {
   });
 
   test("no address recorded where the notice is required: the line, and the button closed", () => {
-    const { html } = card({ kind: "start", before: { kind: "none" }, addressFirst: true });
+    const { html } = card({ kind: "start", before: { kind: "none" }, addressFirst: true, admitted: false });
     expect(textOf(html)).toContain(P.addressFirst);
     expect(buttonAttributes(html, P.start)).toMatch(/\sdisabled=""/);
   });
@@ -149,7 +151,7 @@ describe("start", () => {
   });
 
   test("this visit's check failed: the server's sentence as served, then Start again", () => {
-    const { html } = card({ kind: "start", before: { kind: "failed", sentence: SENTENCE }, addressFirst: false });
+    const { html } = card({ kind: "start", before: { kind: "failed", sentence: SENTENCE }, addressFirst: false, admitted: false });
     const at = html.indexOf(`>${escaped(SENTENCE)}<`);
     expect(at).toBeGreaterThan(-1);
     expect(at).toBeLessThan(html.indexOf(`>${P.startAgain}<`));
@@ -158,13 +160,13 @@ describe("start", () => {
   });
 
   test("the request ended: the line, then Start again", () => {
-    const { html } = card({ kind: "start", before: { kind: "request_ended" }, addressFirst: false });
+    const { html } = card({ kind: "start", before: { kind: "request_ended" }, addressFirst: false, admitted: false });
     expect(textOf(html)).toContain(P.requestEnded);
     expect(buttonAttributes(html, P.startAgain)).not.toBeNull();
   });
 
   test("a confirmation more than 15 minutes old: its time, to the minute with UTC once, then Start again", () => {
-    const page = textOf(card({ kind: "start", before: { kind: "pass_expired", passedAt: PASSED_AT }, addressFirst: false }).html);
+    const page = textOf(card({ kind: "start", before: { kind: "pass_expired", passedAt: PASSED_AT }, addressFirst: false, admitted: false }).html);
     const time = utcMinute(PASSED_AT * 1000);
     expect(time).toBe("2026-11-30 00:54 UTC");
     expect(page).toContain(fillCopy(P.passExpired, { time: time ?? "" }));
@@ -173,7 +175,7 @@ describe("start", () => {
   });
 
   test("a confirmation more than 15 minutes old, no time from the server: the line without one", () => {
-    const page = textOf(card({ kind: "start", before: { kind: "pass_expired", passedAt: null }, addressFirst: false }).html);
+    const page = textOf(card({ kind: "start", before: { kind: "pass_expired", passedAt: null }, addressFirst: false, admitted: false }).html);
     expect(page).toContain(P.passExpiredNoTime);
     expect(page).not.toContain("UTC");
   });
@@ -227,7 +229,7 @@ describe("waiting", () => {
 
 describe("passed", () => {
   test("when it was confirmed and until when it counts, to the minute in UTC, and nothing to press", () => {
-    const { html } = card({ kind: "passed", passedAt: PASSED_AT, validUntil: VALID_UNTIL });
+    const { html } = card({ kind: "passed", passedAt: PASSED_AT, validUntil: VALID_UNTIL, admitted: false });
     const page = textOf(html);
     const time = utcMinute(PASSED_AT * 1000);
     const until = utcMinute(VALID_UNTIL * 1000);
@@ -238,8 +240,112 @@ describe("passed", () => {
   });
 
   test("no time from the server: the line without one", () => {
-    const page = textOf(card({ kind: "passed", passedAt: null, validUntil: null }).html);
+    const page = textOf(card({ kind: "passed", passedAt: null, validUntil: null, admitted: false }).html);
     expect(page).toContain(P.passedNoTime);
     expect(page).not.toContain("UTC");
+  });
+});
+
+describe("an account Novi Corpus admits without World ID", () => {
+  const ADMITTED_START: PresenceStep = { kind: "start", before: { kind: "none" }, addressFirst: false, admitted: true };
+  const ADMITTED_STEPS: PresenceStep[] = [
+    ADMITTED_START,
+    { kind: "start", before: { kind: "none" }, addressFirst: true, admitted: true },
+    { kind: "start", before: { kind: "pass_expired", passedAt: PASSED_AT }, addressFirst: false, admitted: true },
+    { kind: "start", before: { kind: "pass_expired", passedAt: null }, addressFirst: false, admitted: true },
+    { kind: "passed", passedAt: PASSED_AT, validUntil: VALID_UNTIL, admitted: true },
+    { kind: "passed", passedAt: null, validUntil: null, admitted: true },
+  ];
+
+  test("the card's own words, word for word", () => {
+    expect(P.headingAdmitted).toBe("The presence check");
+    expect(P.introAdmitted).toBe(
+      "Novi Corpus admitted this account without World ID, so no check is made in World App. Continue, then sign within 15 minutes.",
+    );
+    expect(P.startAdmitted).toBe("Continue");
+    expect(P.addressFirstAdmitted).toBe(
+      "Record an email address for your notices first: the notice is sent when you continue.",
+    );
+    expect(P.passedAdmitted).toBe(
+      "No check in World App is needed for this account. Recorded on {time}. You can sign until {until}.",
+    );
+    expect(P.passedAdmittedNoTime).toBe("No check in World App is needed for this account.");
+  });
+
+  test("every step: its own heading and intro, once, in place of the World App ones; no QR code, no link, nothing of the request in World App", () => {
+    for (const step of ADMITTED_STEPS) {
+      const { html } = card(step, { said: SENTENCE });
+      const page = textOf(html);
+      expect(count(page, P.headingAdmitted)).toBe(1);
+      expect(count(page, P.introAdmitted)).toBe(1);
+      expect(page).not.toContain(P.heading);
+      expect(page).not.toContain(P.intro);
+      expect(html).not.toContain("<img");
+      expect(html).not.toContain("<a ");
+      for (const line of [P.start, P.scan, P.open, P.qrAlt, P.addressFirst, P.passedNoTime, A.email.checksItself])
+        expect(page).not.toContain(line);
+    }
+  });
+
+  test("rendering calls nothing", () => {
+    for (const step of ADMITTED_STEPS) {
+      const { onStart } = card(step, { said: SENTENCE, busy: true });
+      expect(onStart).not.toHaveBeenCalled();
+    }
+  });
+
+  test("start: the one button, Continue, open; never Confirm in World App nor Start again", () => {
+    const { html } = card(ADMITTED_START);
+    expect(buttonAttributes(html, P.startAdmitted)).not.toBeNull();
+    expect(buttonAttributes(html, P.startAdmitted)).not.toMatch(/\sdisabled=""/);
+    expect(buttonAttributes(html, P.start)).toBeNull();
+    expect(buttonAttributes(html, P.startAgain)).toBeNull();
+    expect(count(html, "<button")).toBe(1);
+  });
+
+  test("no address recorded where the notice is required: its own line, and Continue closed", () => {
+    const { html } = card({ kind: "start", before: { kind: "none" }, addressFirst: true, admitted: true });
+    expect(textOf(html)).toContain(P.addressFirstAdmitted);
+    expect(textOf(html)).not.toContain(P.addressFirst);
+    expect(buttonAttributes(html, P.startAdmitted)).toMatch(/\sdisabled=""/);
+  });
+
+  test("a click refused: the server's sentence as served, above Continue", () => {
+    const { html } = card(ADMITTED_START, { said: SENTENCE });
+    const at = html.indexOf(`>${escaped(SENTENCE)}<`);
+    expect(at).toBeGreaterThan(-1);
+    expect(at).toBeLessThan(html.indexOf(`>${P.startAdmitted}<`));
+  });
+
+  test("a check more than 15 minutes old: the line said to anyone, with its time, then Continue", () => {
+    const page = textOf(
+      card({ kind: "start", before: { kind: "pass_expired", passedAt: PASSED_AT }, addressFirst: false, admitted: true })
+        .html,
+    );
+    expect(page).toContain(fillCopy(P.passExpired, { time: utcMinute(PASSED_AT * 1000) ?? "" }));
+    expect(page).toContain(P.startAdmitted);
+    expect(page).not.toContain(P.startAgain);
+    const none = textOf(
+      card({ kind: "start", before: { kind: "pass_expired", passedAt: null }, addressFirst: false, admitted: true }).html,
+    );
+    expect(none).toContain(P.passExpiredNoTime);
+  });
+
+  test("passed: when it was recorded and until when the Guardian can sign, to the minute in UTC, and nothing to press", () => {
+    const { html } = card({ kind: "passed", passedAt: PASSED_AT, validUntil: VALID_UNTIL, admitted: true });
+    const page = textOf(html);
+    expect(page).toContain(
+      "No check in World App is needed for this account. Recorded on 2026-11-30 00:54 UTC. You can sign until 2026-11-30 01:09 UTC.",
+    );
+    expect(page).not.toContain(fillCopy(P.passed, { time: "2026-11-30 00:54 UTC", until: "2026-11-30 01:09 UTC" }));
+    expect(html).not.toContain("<button");
+    expect(html).not.toContain("<a ");
+  });
+
+  test("passed, no time from the server: the line without one", () => {
+    const page = textOf(card({ kind: "passed", passedAt: null, validUntil: null, admitted: true }).html);
+    expect(page).toContain(P.passedAdmittedNoTime);
+    expect(page).not.toContain("UTC");
+    expect(page).not.toContain(P.passedNoTime);
   });
 });

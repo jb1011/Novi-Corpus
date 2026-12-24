@@ -407,9 +407,11 @@ export function recordGuardianEmail(token: string, email: string): Promise<Recor
 
 /**
  * `POST /legal-body-orders/:id/presence`: a presence check of the draft's grant, opened with World,
- * or the one whose request is still open, answered again. Where the deployment requires the notice
- * by email, this request queues it. Where the agreement's answer carried the Guardian's notice, the
- * version it carried is sent and nothing else; otherwise no body, as the door takes one without.
+ * or the one whose request is still open, answered again. For an account Novi Corpus admits without
+ * World ID, the check passed at once: `admitted`, with no link. Where the deployment requires the
+ * notice by email, this request queues it. Where the agreement's answer carried the Guardian's
+ * notice, the version it carried is sent and nothing else; otherwise no body, as the door takes one
+ * without.
  */
 export function requestPresenceCheck(
   token: string,

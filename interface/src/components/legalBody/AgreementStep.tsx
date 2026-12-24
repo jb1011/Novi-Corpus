@@ -68,8 +68,8 @@ import { NOTICE_WAIT_MS, lastReadAtMs, noticeWaiting } from "@/lib/legalBody/pol
 import { presenceQrCode } from "@/lib/legalBody/presenceQr";
 import {
   noticeCardMode,
+  openedPresenceCheck,
   presenceAsked,
-  presenceLink,
   presenceSentenceOf,
   presenceStep,
   readsStepsAgain,
@@ -132,8 +132,10 @@ const NO_REFUSED: readonly string[] = [];
  * Where the steps also ask for the presence check in World App (`PresenceCard`, beside the email
  * card), the check is asked for by a click, which also queues the notice where it is required, so
  * the email card then offers no send of its own; the check's status is read on a timer while its
- * request waits (never a write). Wherever a step is asked, the signature is offered only once the
- * server's steps say `ready`.
+ * request waits (never a write). For an account Novi Corpus admits without World ID, the click
+ * passes the check at once, with no World App: no check is followed (no QR code, no poll), and the
+ * steps are read again. Wherever a step is asked, the signature is offered only once the server's
+ * steps say `ready`.
  */
 export function AgreementStep({
   kit,
@@ -616,12 +618,17 @@ export function CheckedAgreement({
     void safetyQuery.refetch();
   }
 
-  /** A presence check opened by the card's click. Where the notice is required, the request
-   *  queued it: the wait for it starts with that click, as for the card's own send. */
-  function presenceOpened(opened: OpenPresenceCheck) {
-    setPresenceCheck(opened);
+  /** The presence card's click answered. Where the notice is required, the request queued it: the
+   *  wait for it starts with that click, as for the card's own send. */
+  function presenceRequested() {
     setNoticeSaid(null);
     if (safetyQuery.data?.notice.required === true) setPollUntilMs(Date.now() + NOTICE_WAIT_MS);
+  }
+
+  /** A presence check opened by the card's click, in World App: followed by the card. */
+  function presenceOpened(opened: OpenPresenceCheck) {
+    setPresenceCheck(opened);
+    presenceRequested();
   }
 
   async function signAdoption() {
@@ -736,6 +743,7 @@ export function CheckedAgreement({
           safety={safety}
           check={presenceCheck}
           onOpened={presenceOpened}
+          onAdmitted={presenceRequested}
           onNoticeOutdated={onNoticeOutdated}
           onAddressAgain={() => void emailQuery.refetch()}
         />
@@ -806,7 +814,9 @@ export function CheckedAgreement({
  * where the steps ask for the check, so these hooks run nowhere else. The check opened is the
  * agreement's (`check`, `onOpened`): a card closed by unticking the draft, then opened again,
  * follows the same check. The screen's clock is the latest of the click and the check's reads:
- * no timer runs for it. The QR code is drawn in the click, once the link is known.
+ * no timer runs for it. The QR code is drawn in the click, once the link is known. An answer for
+ * an account Novi Corpus admits without World ID opens no check to follow (`onAdmitted`): the
+ * request's hook reads the steps again, which then say passed.
  */
 function PresenceCheck({
   orderId,
@@ -816,6 +826,7 @@ function PresenceCheck({
   safety,
   check,
   onOpened,
+  onAdmitted,
   onNoticeOutdated,
   onAddressAgain,
 }: {
@@ -826,6 +837,9 @@ function PresenceCheck({
   safety: { data: GrantSafetyView | undefined; error: unknown; pending: boolean };
   check: OpenPresenceCheck | null;
   onOpened: (check: OpenPresenceCheck) => void;
+  /** The request door passed the check at once, for an account Novi Corpus admits without World
+   *  ID: there is no check to follow. */
+  onAdmitted: () => void;
   /** The request door said the Guardian's notice on screen is not the one it asks for. */
   onNoticeOutdated: (sentence: string) => void;
   /** The request door found no address recorded: the address is read again. */
@@ -855,15 +869,9 @@ function PresenceCheck({
     setSaid(null);
     try {
       const answer = await request.mutateAsync(guardianNoticeEcho(agreement));
-      const link = presenceLink(answer.connectorURI);
-      const qr = link === null ? null : await presenceQrCode(link);
-      onOpened({
-        checkId: answer.checkId,
-        connectorURI: answer.connectorURI,
-        expiresAt: answer.expiresAt,
-        qr,
-        openedAtMs: Date.now(),
-      });
+      const opened = await openedPresenceCheck(answer, presenceQrCode, Date.now);
+      if (opened === null) onAdmitted();
+      else onOpened(opened);
     } catch (e) {
       // The hook reads the steps again as it settles; a changed notice goes to the step, a missing
       // address reads the address again, and every refusal stands as served.

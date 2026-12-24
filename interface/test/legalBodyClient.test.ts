@@ -336,7 +336,7 @@ const REVOCATION_MESSAGE = {
 const REVOKED_AT = 1_796_000_001;
 const GRANT_SAFETY: GrantSafetyView = {
   needed: true,
-  presence: { required: false, enrolled: false, status: "none", passedAt: null, validUntil: null },
+  presence: { required: false, enrolled: false, admitted: false, status: "none", passedAt: null, validUntil: null },
   notice: { required: true, address: "recorded", status: "queued", sentAt: null, delivery: null },
   ready: false,
 };
@@ -360,6 +360,15 @@ const PRESENCE_OPENED: PresenceRequestAnswer = {
   checkId: CHECK_ID,
   connectorURI: "https://world.example.test/verify?t=made-up&i=made-up-request",
   expiresAt: 1_796_000_300,
+  admitted: false,
+};
+/** The same door's answer for an account Novi Corpus admits without World ID: passed at once, no
+ *  link. */
+const PRESENCE_ADMITTED: PresenceRequestAnswer = {
+  checkId: CHECK_ID,
+  connectorURI: null,
+  expiresAt: 1_796_000_300,
+  admitted: true,
 };
 const PRESENCE_PASSED: PresenceCheckStatus = {
   status: "passed",
@@ -705,6 +714,15 @@ const DOORS: DoorCase[] = [
     body: { guardianNoticeVersion: "2026-12-draft-2" },
     answer: () => json(200, PRESENCE_OPENED),
     result: PRESENCE_OPENED,
+  },
+  {
+    name: "requestPresenceCheck for an account Novi Corpus admits without World ID: the answer passed through, no link and admitted",
+    call: (c) => c.requestPresenceCheck(TOKEN, "ord_1"),
+    method: "POST",
+    path: "/legal-body-orders/ord_1/presence",
+    body: undefined,
+    answer: () => json(200, PRESENCE_ADMITTED),
+    result: PRESENCE_ADMITTED,
   },
   {
     name: "getPresenceCheck: the check's id in the path",
@@ -1277,9 +1295,10 @@ describe("the hooks over the grant's doors and the Guardian's email address", ()
 });
 
 describe("the hooks over the presence check", () => {
-  test("asking for a check posts the notice's version, and reads this order's steps again, opened or refused", async () => {
+  test("asking for a check posts the notice's version, and reads this order's steps again, opened, passed at once for an account Novi Corpus admits without World ID, or refused", async () => {
     const answers = [
       () => json(200, PRESENCE_OPENED),
+      () => json(200, PRESENCE_ADMITTED),
       () => json(409, { error: { code: "presence_not_enrolled", message: "A made-up refusal." } }),
     ];
     for (const answer of answers) {

@@ -53,8 +53,10 @@ function Before({ before }: { before: PresenceBefore }): ReactNode {
  * It holds no state. A check is asked for by a click only (`onStart`); while its request waits,
  * the link World App opens stands as a QR code to scan from a computer and as a link to open on a
  * phone, with the seconds left and the page's own reading of the check. Every refusal and every
- * failed check is the server's sentence, as served (`said`, the last click's). Rendering calls
- * nothing.
+ * failed check is the server's sentence, as served (`said`, the last click's). For an account
+ * Novi Corpus admits without World ID (a step marked `admitted`), the card asks for no World App:
+ * its own heading, intro, button (always Continue) and lines, no QR code and no link. Rendering
+ * calls nothing.
  */
 export function PresenceCard({
   step,
@@ -70,6 +72,7 @@ export function PresenceCard({
   onStart: () => void;
 }) {
   if (step.kind === "hidden") return null;
+  const admitted = (step.kind === "start" || step.kind === "passed") && step.admitted;
 
   let body: ReactNode;
   switch (step.kind) {
@@ -84,7 +87,9 @@ export function PresenceCard({
       body = (
         <>
           <Before before={step.before} />
-          {step.addressFirst && <p className={`mt-4 ${LINE}`}>{P.addressFirst}</p>}
+          {step.addressFirst && (
+            <p className={`mt-4 ${LINE}`}>{admitted ? P.addressFirstAdmitted : P.addressFirst}</p>
+          )}
           {said !== null && (
             <Callout tone="warn" className="mt-4">
               {said}
@@ -97,7 +102,7 @@ export function PresenceCard({
               disabled={step.addressFirst}
               loading={busy}
             >
-              {step.before.kind === "none" ? P.start : P.startAgain}
+              {admitted ? P.startAdmitted : step.before.kind === "none" ? P.start : P.startAgain}
             </Button>
           </div>
         </>
@@ -142,8 +147,10 @@ export function PresenceCard({
       body = (
         <p className="mt-4 text-[13px] leading-[1.6] text-ink">
           {at === null || until === null
-            ? P.passedNoTime
-            : fillCopy(P.passed, { time: at, until })}
+            ? admitted
+              ? P.passedAdmittedNoTime
+              : P.passedNoTime
+            : fillCopy(admitted ? P.passedAdmitted : P.passed, { time: at, until })}
         </p>
       );
       break;
@@ -152,8 +159,8 @@ export function PresenceCard({
 
   return (
     <Card className="mt-6 p-6">
-      <SectionTitle>{P.heading}</SectionTitle>
-      <p className={`mt-3 ${LINE}`}>{P.intro}</p>
+      <SectionTitle>{admitted ? P.headingAdmitted : P.heading}</SectionTitle>
+      <p className={`mt-3 ${LINE}`}>{admitted ? P.introAdmitted : P.intro}</p>
       {body}
     </Card>
   );

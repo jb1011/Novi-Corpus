@@ -37,7 +37,9 @@ function minuteOf(seconds: number | null): string | null {
  * `mode` is how the notice is sent (`noticeCardMode`). Today's card, by default. Where the presence
  * check is required, the request in World App sends it: the card still records and changes the
  * address and shows the notice's state, but offers its own send only while a confirmation is in
- * time, and says the Guardian can sign only where the server says so.
+ * time, and says the Guardian can sign only where the server says so. For an account Novi Corpus
+ * admits without World ID, the line that the request sends the notice names the presence card's
+ * Continue, never World App.
  */
 export function NoticeEmailCard({
   step,
@@ -161,7 +163,9 @@ export function NoticeEmailCard({
           </Button>
         </div>
       ) : (
-        <p className={`mt-4 ${LINE}`}>{E.withCheck}</p>
+        <p className={`mt-4 ${LINE}`}>
+          {mode.kind === "presence" && mode.admitted ? E.withCheckAdmitted : E.withCheck}
+        </p>
       )}
     </>
   );

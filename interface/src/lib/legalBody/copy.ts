@@ -683,6 +683,9 @@ export const LEGAL_BODY_COPY = {
       /** Where the presence check is required, the request in World App sends the notice: in place
        *  of the send, until a confirmation is in time. */
       withCheck: "The notice is sent to this address when you confirm in World App.",
+      /** `withCheck`, for an account Novi Corpus admits without World ID: the presence card's
+       *  Continue sends the notice, with no World App. */
+      withCheckAdmitted: "The notice is sent to this address when you continue at the presence check.",
       /** Where the presence check is required and the signature still waits for it, in place of
        *  `sent` and `sentNoTime`. */
       sentBeforeCheck: "The notice was sent on {time}.",
@@ -720,6 +723,18 @@ export const LEGAL_BODY_COPY = {
         "Your World ID check holds no session to check your presence against. Write to Novi Corpus.",
       /** A click on this card with no answer of the API's. */
       noAnswer: "No answer came back. Try again.",
+      /** For an account Novi Corpus admits without World ID, whose check passes with no World App:
+       *  in place of `heading`, `intro`, `start` and `startAgain`, `addressFirst`, `passed` and
+       *  `passedNoTime`. The other lines are said as to anyone. */
+      headingAdmitted: "The presence check",
+      introAdmitted:
+        "Novi Corpus admitted this account without World ID, so no check is made in World App. Continue, then sign within 15 minutes.",
+      startAdmitted: "Continue",
+      addressFirstAdmitted:
+        "Record an email address for your notices first: the notice is sent when you continue.",
+      passedAdmitted:
+        "No check in World App is needed for this account. Recorded on {time}. You can sign until {until}.",
+      passedAdmittedNoTime: "No check in World App is needed for this account.",
     },
   },
 

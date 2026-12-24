@@ -7,14 +7,20 @@
  *
  * The ids, links, times and sentences here are made up for this test.
  */
-import { describe, expect, test } from "vitest";
-import { ApiError, type GrantSafetyView, type PresenceCheckStatus } from "@/lib/api/types";
+import { describe, expect, test, vi } from "vitest";
+import {
+  ApiError,
+  type GrantSafetyView,
+  type PresenceCheckStatus,
+  type PresenceRequestAnswer,
+} from "@/lib/api/types";
 import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
 import { beforeSignature, type NoticeEmailStep } from "@/lib/legalBody/grantSafetyStep";
 import { PRESENCE_GRACE_MS } from "@/lib/legalBody/polling";
 import {
   PRESENCE_SERVER_CODES,
   noticeCardMode,
+  openedPresenceCheck,
   presenceAsked,
   presenceLink,
   presenceSentenceOf,
@@ -48,6 +54,7 @@ function view(
     presence: {
       required: true,
       enrolled: true,
+      admitted: false,
       status: "none",
       passedAt: null,
       validUntil: null,
@@ -97,7 +104,7 @@ function step(
   });
 }
 
-const START_NONE: PresenceStep = { kind: "start", before: { kind: "none" }, addressFirst: false };
+const START_NONE: PresenceStep = { kind: "start", before: { kind: "none" }, addressFirst: false, admitted: false };
 
 describe("presenceAsked", () => {
   test("an agreement of today's kind, or an order adopted: not asked, whatever the steps say", () => {
@@ -172,6 +179,7 @@ describe("presenceStep, with no check opened on this visit", () => {
       kind: "start",
       before: { kind: "none" },
       addressFirst: true,
+      admitted: false,
     });
     // Where the notice is not required, no address is asked for.
     expect(step(view({ notice: { required: false, address: "missing" } }))).toEqual(START_NONE);
@@ -187,6 +195,7 @@ describe("presenceStep, with no check opened on this visit", () => {
       kind: "passed",
       passedAt: PASSED_AT,
       validUntil: VALID_UNTIL,
+      admitted: false,
     });
   });
 
@@ -195,6 +204,7 @@ describe("presenceStep, with no check opened on this visit", () => {
       kind: "start",
       before: { kind: "pass_expired", passedAt: PASSED_AT },
       addressFirst: false,
+      admitted: false,
     });
   });
 });
@@ -229,7 +239,7 @@ describe("presenceStep, with the check this visit opened", () => {
     const s = (nowMs: number) =>
       step(view({ presence: { status: "pending" } }), { check: opened(), status: { data: status(), error: null }, nowMs });
     expect(s(over - 1)).toMatchObject({ kind: "waiting", secondsLeft: 0 });
-    expect(s(over)).toEqual({ kind: "start", before: { kind: "request_ended" }, addressFirst: false });
+    expect(s(over)).toEqual({ kind: "start", before: { kind: "request_ended" }, addressFirst: false, admitted: false });
   });
 
   test("passed: passed, with the status door's times, before the steps are read again", () => {
@@ -239,7 +249,7 @@ describe("presenceStep, with the check this visit opened", () => {
           check: opened(),
           status: { data: status({ status: "passed", passedAt: PASSED_AT, validUntil: VALID_UNTIL }), error: null },
         }),
-      ).toEqual({ kind: "passed", passedAt: PASSED_AT, validUntil: VALID_UNTIL });
+      ).toEqual({ kind: "passed", passedAt: PASSED_AT, validUntil: VALID_UNTIL, admitted: false });
   });
 
   test("passed, but the steps read since say that confirmation is more than 15 minutes old: start again", () => {
@@ -248,7 +258,7 @@ describe("presenceStep, with the check this visit opened", () => {
         check: opened(),
         status: { data: status({ status: "passed", passedAt: PASSED_AT, validUntil: VALID_UNTIL }), error: null },
       }),
-    ).toEqual({ kind: "start", before: { kind: "pass_expired", passedAt: PASSED_AT }, addressFirst: false });
+    ).toEqual({ kind: "start", before: { kind: "pass_expired", passedAt: PASSED_AT }, addressFirst: false, admitted: false });
   });
 
   test("failed: start again, under the server's sentence as served", () => {
@@ -257,13 +267,13 @@ describe("presenceStep, with the check this visit opened", () => {
         check: opened(),
         status: { data: status({ status: "failed", code: "presence_replayed", message: SENTENCE }), error: null },
       }),
-    ).toEqual({ kind: "start", before: { kind: "failed", sentence: SENTENCE }, addressFirst: false });
+    ).toEqual({ kind: "start", before: { kind: "failed", sentence: SENTENCE }, addressFirst: false, admitted: false });
   });
 
   test("failed with no sentence served: the card's own line", () => {
     expect(
       step(view(), { check: opened(), status: { data: status({ status: "failed", code: "x" }), error: null } }),
-    ).toEqual({ kind: "start", before: { kind: "failed", sentence: P.failed }, addressFirst: false });
+    ).toEqual({ kind: "start", before: { kind: "failed", sentence: P.failed }, addressFirst: false, admitted: false });
   });
 
   test("expired: start again, the request ended", () => {
@@ -271,6 +281,7 @@ describe("presenceStep, with the check this visit opened", () => {
       kind: "start",
       before: { kind: "request_ended" },
       addressFirst: false,
+      admitted: false,
     });
   });
 
@@ -285,7 +296,7 @@ describe("presenceStep, with the check this visit opened", () => {
           check: opened(),
           status: { data: status(), error: refusal(s, code) },
         }),
-      ).toEqual({ kind: "start", before: { kind: "failed", sentence: SENTENCE }, addressFirst: false });
+      ).toEqual({ kind: "start", before: { kind: "failed", sentence: SENTENCE }, addressFirst: false, admitted: false });
   });
 
   test("a read that failed otherwise: still waiting, with the server's sentence where one came back", () => {
@@ -330,6 +341,7 @@ describe("presenceStep, with the check this visit opened", () => {
         kind: "passed",
         passedAt: PASSED_AT,
         validUntil: VALID_UNTIL,
+        admitted: false,
       });
   });
 
@@ -347,6 +359,94 @@ describe("presenceStep, with the check this visit opened", () => {
       }),
     ];
     expect(walk.map((s) => s.kind)).toEqual(["start", "waiting", "passed", "passed"]);
+  });
+});
+
+describe("presenceStep, for an account Novi Corpus admits without World ID", () => {
+  /** The steps of an admitted account: never enrolled, admitted. */
+  const admitted = (over: { presence?: Partial<Presence>; notice?: Partial<GrantSafetyView["notice"]> } = {}) =>
+    view({ presence: { enrolled: false, admitted: true, ...over.presence }, notice: over.notice });
+
+  test("no check yet, or a request open from before: start, marked admitted, never not_enrolled", () => {
+    for (const s of ["none", "pending"] as const)
+      expect(step(admitted({ presence: { status: s } }))).toEqual({
+        kind: "start",
+        before: { kind: "none" },
+        addressFirst: false,
+        admitted: true,
+      });
+  });
+
+  test("no address recorded where the notice is required: start, marked admitted, the button waiting for the address", () => {
+    expect(step(admitted({ notice: { address: "missing" } }))).toEqual({
+      kind: "start",
+      before: { kind: "none" },
+      addressFirst: true,
+      admitted: true,
+    });
+  });
+
+  test("a check in time: passed, marked admitted, with the server's times", () => {
+    expect(step(admitted({ presence: { status: "passed", passedAt: PASSED_AT, validUntil: VALID_UNTIL } }))).toEqual({
+      kind: "passed",
+      passedAt: PASSED_AT,
+      validUntil: VALID_UNTIL,
+      admitted: true,
+    });
+  });
+
+  test("a check more than 15 minutes old: start, marked admitted, saying when it was", () => {
+    expect(step(admitted({ presence: { status: "expired", passedAt: PASSED_AT, validUntil: VALID_UNTIL } }))).toEqual({
+      kind: "start",
+      before: { kind: "pass_expired", passedAt: PASSED_AT },
+      addressFirst: false,
+      admitted: true,
+    });
+  });
+
+  test("the email card: the presence mode, marked admitted", () => {
+    expect(noticeCardMode(admitted())).toEqual({ kind: "presence", send: false, canSign: false, admitted: true });
+    expect(
+      noticeCardMode(
+        view({
+          ready: true,
+          presence: { enrolled: false, admitted: true, status: "passed" },
+          notice: { status: "sent", sentAt: OPENED },
+        }),
+      ),
+    ).toEqual({ kind: "presence", send: true, canSign: true, admitted: true });
+  });
+});
+
+describe("openedPresenceCheck: what the screen follows of the request door's answer", () => {
+  const ANSWER: PresenceRequestAnswer = {
+    checkId: "4c0f3a39-1d0e-4f5a-9b7e-made0up00001",
+    connectorURI: LINK,
+    expiresAt: ENDS,
+    admitted: false,
+  };
+
+  test("a check in World App: the check to follow, its link drawn once as a QR code, timed after the drawing", async () => {
+    const draw = vi.fn(async () => QR);
+    const now = vi.fn(() => OPENED * 1000);
+    expect(await openedPresenceCheck(ANSWER, draw, now)).toEqual(opened());
+    expect(draw.mock.calls).toEqual([[LINK]]);
+    expect(now).toHaveBeenCalledTimes(1);
+  });
+
+  test("a link this page does not open: the check to follow, with no QR code drawn", async () => {
+    const draw = vi.fn(async () => QR);
+    const check = await openedPresenceCheck({ ...ANSWER, connectorURI: "javascript:alert(1)" }, draw, () => 0);
+    expect(check).toMatchObject({ connectorURI: "javascript:alert(1)", qr: null });
+    expect(draw).not.toHaveBeenCalled();
+  });
+
+  test("an account Novi Corpus admits without World ID: nothing to follow, so no wait, no QR code and no poll", async () => {
+    const draw = vi.fn(async () => QR);
+    const now = vi.fn(() => 0);
+    expect(await openedPresenceCheck({ ...ANSWER, connectorURI: null, admitted: true }, draw, now)).toBeNull();
+    expect(draw).not.toHaveBeenCalled();
+    expect(now).not.toHaveBeenCalled();
   });
 });
 
@@ -428,21 +528,23 @@ describe("noticeCardMode: the email card's two modes", () => {
   });
 
   test("the check required: no send of its own until a confirmation is in time; you can sign only on ready", () => {
-    expect(noticeCardMode(view())).toEqual({ kind: "presence", send: false, canSign: false });
+    expect(noticeCardMode(view())).toEqual({ kind: "presence", send: false, canSign: false, admitted: false });
     for (const s of ["pending", "expired"] as const)
       expect(noticeCardMode(view({ presence: { status: s } }))).toEqual({
         kind: "presence",
         send: false,
         canSign: false,
+        admitted: false,
       });
     expect(noticeCardMode(view({ presence: { status: "passed" } }))).toEqual({
       kind: "presence",
       send: true,
       canSign: false,
+      admitted: false,
     });
     expect(
       noticeCardMode(view({ ready: true, presence: { status: "passed" }, notice: { status: "sent", sentAt: OPENED } })),
-    ).toEqual({ kind: "presence", send: true, canSign: true });
+    ).toEqual({ kind: "presence", send: true, canSign: true, admitted: false });
   });
 });
 
@@ -451,6 +553,10 @@ describe("presenceLink", () => {
     expect(presenceLink(LINK)).toBe(LINK);
     for (const uri of ["http://world.example.test/verify", "javascript:alert(1)", "data:text/html,x", "", "world.example.test/verify"])
       expect(presenceLink(uri)).toBeNull();
+  });
+
+  test("no link served (an account Novi Corpus admits without World ID): none opened", () => {
+    expect(presenceLink(null)).toBeNull();
   });
 });
 

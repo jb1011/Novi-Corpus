@@ -326,7 +326,7 @@ describe("the wait for the notice: one clock for the wait and the poll", () => {
     ready = status === "sent",
   ): GrantSafetyView => ({
     needed: true,
-    presence: { required: false, enrolled: false, status: "none", passedAt: null, validUntil: null },
+    presence: { required: false, enrolled: false, admitted: false, status: "none", passedAt: null, validUntil: null },
     notice: { required: true, address: "recorded", status, sentAt: null, delivery: null },
     ready,
   });

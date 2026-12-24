@@ -16,6 +16,11 @@
  * confirmation is refused `adoption_stale` by the acting door: the next adopt click asks for a new
  * one, as for any message that went stale.
  *
+ * For an account Novi Corpus admits without World ID (the view's `presence.admitted`), the request
+ * door passes the check at once, with no World App: the card is never `not_enrolled`, its `start`
+ * and `passed` steps are marked `admitted`, and the screen opens no wait for such an answer (no QR
+ * code, no poll); it reads the steps again, which then say passed.
+ *
  * Pure: nothing here reads a clock or sends a request; the screen's clock comes in as `nowMs`. The
  * sentence of a refusal or of a failed check is the server's, as served; the card's own line
  * stands only where no answer of the API's came back, or where the answer carried no sentence.
@@ -24,6 +29,7 @@ import {
   ApiError,
   type GrantSafetyView,
   type PresenceCheckStatus,
+  type PresenceRequestAnswer,
 } from "@/lib/api/types";
 import { LEGAL_BODY_COPY } from "./copy";
 import { beforeSignature, type NoticeEmailStep } from "./grantSafetyStep";
@@ -31,12 +37,13 @@ import { presenceWaitOver } from "./polling";
 
 const P = LEGAL_BODY_COPY.agreement.presence;
 
-/** The check this visit opened: the request door's answer, its link's QR code as an image's
- *  address (null where none could be drawn), and when the click got the answer, by the screen's
- *  clock. `expiresAt` is the end of its request, in unix seconds. */
+/** The check this visit opened in World App: the request door's answer, its link (null where the
+ *  server served none), its link's QR code as an image's address (null where none could be
+ *  drawn), and when the click got the answer, by the screen's clock. `expiresAt` is the end of its
+ *  request, in unix seconds. */
 export type OpenPresenceCheck = {
   checkId: string;
-  connectorURI: string;
+  connectorURI: string | null;
   expiresAt: number;
   qr: string | null;
   openedAtMs: number;
@@ -57,8 +64,9 @@ export type PresenceStep =
   /** The account's World ID check holds no session: the server's sentence, nothing to press. */
   | { kind: "not_enrolled" }
   /** A check can be asked for. `addressFirst`: the notice by email is required and no address is
-   *  recorded, so the request would be refused: the button waits for the address. */
-  | { kind: "start"; before: PresenceBefore; addressFirst: boolean }
+   *  recorded, so the request would be refused: the button waits for the address. `admitted`: the
+   *  account is one Novi Corpus admits without World ID, whose check passes with no World App. */
+  | { kind: "start"; before: PresenceBefore; addressFirst: boolean; admitted: boolean }
   /** This visit's check waits for World App: its link (null where it is not one this page opens),
    *  the link's QR code, the seconds left by the screen's clock, and the server's sentence of the
    *  last read where it failed, else null. */
@@ -69,8 +77,9 @@ export type PresenceStep =
       secondsLeft: number;
       sentence: string | null;
     }
-  /** Confirmed, and in time: when, and until when the doors take it (unix seconds). */
-  | { kind: "passed"; passedAt: number | null; validUntil: number | null };
+  /** Confirmed, and in time: when, and until when the doors take it (unix seconds). `admitted`:
+   *  passed with no World App, for an account Novi Corpus admits without World ID. */
+  | { kind: "passed"; passedAt: number | null; validUntil: number | null; admitted: boolean };
 
 type SafetyRead = { data: GrantSafetyView | undefined; error: unknown; pending: boolean };
 
@@ -94,13 +103,38 @@ export function presenceAsked(p: { inWords: boolean; adopted: boolean; safety: S
   );
 }
 
-/** A link this page opens and draws: an `https:` address, else null. */
-export function presenceLink(uri: string): string | null {
+/** A link this page opens and draws: an `https:` address, else null (and null for no link). */
+export function presenceLink(uri: string | null): string | null {
+  if (uri === null) return null;
   try {
     return new URL(uri).protocol === "https:" ? uri : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * What the screen follows of the request door's answer: the check in World App, its link drawn as
+ * a QR code by `draw` (only a link this page opens, `presenceLink`), timed by `now` once drawn; or
+ * null for an account Novi Corpus admits without World ID (`admitted`), whose check passed at once:
+ * nothing to follow, so no wait, no QR code and no poll. The screen then reads the steps again.
+ * The drawing and the clock come in as arguments.
+ */
+export async function openedPresenceCheck(
+  answer: PresenceRequestAnswer,
+  draw: (link: string) => Promise<string | null>,
+  now: () => number,
+): Promise<OpenPresenceCheck | null> {
+  if (answer.admitted) return null;
+  const link = presenceLink(answer.connectorURI);
+  const qr = link === null ? null : await draw(link);
+  return {
+    checkId: answer.checkId,
+    connectorURI: answer.connectorURI,
+    expiresAt: answer.expiresAt,
+    qr,
+    openedAtMs: now(),
+  };
 }
 
 /** The server's sentence, as served; with no answer of the API's, the card's own line. */
@@ -122,9 +156,11 @@ function refused(e: unknown): e is ApiError {
  * that ended; a read refused (a 4xx), `start` with that refusal's sentence; else, until its wait is
  * over by the screen's clock (`presenceWaitOver`, the poll's own rule), `waiting`, and after it,
  * `start` after a request that ended. With no check of this visit: a confirmation more than 15
- * minutes old, `start` after it; a Guardian whose World ID check holds no session, `not_enrolled`;
- * else `start`. A request still open from before this visit (the view's `pending`) is answered
- * again by the request door, so it starts the same way.
+ * minutes old, `start` after it; a Guardian whose World ID check holds no session, `not_enrolled`,
+ * unless the account is one Novi Corpus admits without World ID (the view's `admitted`), which is
+ * never enrolled and starts; else `start`. A request still open from before this visit (the view's
+ * `pending`) is answered again by the request door, so it starts the same way. Every `start` and
+ * `passed` is marked with the view's `admitted`.
  */
 export function presenceStep(p: {
   inWords: boolean;
@@ -138,11 +174,22 @@ export function presenceStep(p: {
   const view = viewOf(p.safety) as GrantSafetyView;
   const { presence } = view;
   const addressFirst = view.notice.required && view.notice.address === "missing";
-  const start = (before: PresenceBefore): PresenceStep => ({ kind: "start", before, addressFirst });
+  const { admitted } = presence;
+  const start = (before: PresenceBefore): PresenceStep => ({
+    kind: "start",
+    before,
+    addressFirst,
+    admitted,
+  });
   const lapsed = start({ kind: "pass_expired", passedAt: presence.passedAt });
 
   if (presence.status === "passed")
-    return { kind: "passed", passedAt: presence.passedAt, validUntil: presence.validUntil };
+    return {
+      kind: "passed",
+      passedAt: presence.passedAt,
+      validUntil: presence.validUntil,
+      admitted,
+    };
 
   if (p.check !== null) {
     const answer = p.status.data;
@@ -150,7 +197,7 @@ export function presenceStep(p: {
     if (answer !== undefined && answer.status === "passed")
       return presence.status === "expired"
         ? lapsed
-        : { kind: "passed", passedAt: answer.passedAt, validUntil: answer.validUntil };
+        : { kind: "passed", passedAt: answer.passedAt, validUntil: answer.validUntil, admitted };
     if (answer !== undefined && answer.status === "failed")
       return start({ kind: "failed", sentence: answer.message ?? P.failed });
     if (answer !== undefined && answer.status === "expired") return start({ kind: "request_ended" });
@@ -168,7 +215,7 @@ export function presenceStep(p: {
   }
 
   if (presence.status === "expired") return lapsed;
-  if (!presence.enrolled) return { kind: "not_enrolled" };
+  if (!admitted && !presence.enrolled) return { kind: "not_enrolled" };
   return start({ kind: "none" });
 }
 
@@ -201,13 +248,21 @@ export function signatureGate(p: {
  * request in World App sends the notice, so the card's own button is offered only while a
  * confirmation is in time (`send`; the adoption-message door then queues it, as for an address
  * changed after the confirmation), and the card says the Guardian can sign only where the server
- * says `ready` (`canSign`).
+ * says `ready` (`canSign`). `admitted`: the account is one Novi Corpus admits without World ID,
+ * whose request sends the notice with no World App.
  */
-export type NoticeCardMode = { kind: "own" } | { kind: "presence"; send: boolean; canSign: boolean };
+export type NoticeCardMode =
+  | { kind: "own" }
+  | { kind: "presence"; send: boolean; canSign: boolean; admitted: boolean };
 
 export function noticeCardMode(view: GrantSafetyView | undefined): NoticeCardMode {
   if (view === undefined || !view.needed || !view.presence.required) return { kind: "own" };
-  return { kind: "presence", send: view.presence.status === "passed", canSign: view.ready };
+  return {
+    kind: "presence",
+    send: view.presence.status === "passed",
+    canSign: view.ready,
+    admitted: view.presence.admitted,
+  };
 }
 
 /**
