@@ -15,6 +15,7 @@ import { NoticeEmailCard } from "@/components/legalBody/NoticeEmailCard";
 import { utcMinute } from "@/lib/legalBody/agreement";
 import { LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
 import type { NoticeDoorOutcome, NoticeEmailStep } from "@/lib/legalBody/grantSafetyStep";
+import type { NoticeCardMode } from "@/lib/legalBody/presenceStep";
 
 const A = LEGAL_BODY_COPY.agreement;
 const E = A.email;
@@ -328,5 +329,148 @@ describe("in every step", () => {
       const { calls } = card(step, { waiting: true });
       for (const fn of Object.values(calls)) expect(fn).not.toHaveBeenCalled();
     }
+  });
+});
+
+/**
+ * The card's two modes. Where the presence check is not required, the card is today's, given its
+ * mode or not. Where it is required, the request in World App sends the notice: the card still
+ * records and changes the address and shows the notice's state, offers its own send only while a
+ * confirmation is in time, and says the Guardian can sign only where the server says ready. For an
+ * account Novi Corpus admits without World ID, the line that the request sends the notice names no
+ * World App.
+ */
+describe("the card's two modes", () => {
+  const OWN: NoticeCardMode = { kind: "own" };
+  const WITH_CHECK: NoticeCardMode = { kind: "presence", send: false, canSign: false, admitted: false };
+  const CONFIRMED: NoticeCardMode = { kind: "presence", send: true, canSign: false, admitted: false };
+  const READY: NoticeCardMode = { kind: "presence", send: true, canSign: true, admitted: false };
+
+  function cardIn(
+    mode: NoticeCardMode,
+    step: NoticeEmailStep,
+    p: { said?: NoticeDoorOutcome | null; initiallyChanging?: boolean } = {},
+  ): string {
+    return renderToString(
+      createElement(NoticeEmailCard, {
+        step,
+        said: p.said ?? null,
+        addressSaid: null,
+        waiting: false,
+        busy: false,
+        initiallyChanging: p.initiallyChanging,
+        mode,
+        ...handlers(),
+      }),
+    );
+  }
+
+  test("the check not required: today's card in every step, whether its mode is given or not", () => {
+    for (const step of STEPS)
+      for (const initiallyChanging of [false, true])
+        expect(cardIn(OWN, step, { initiallyChanging })).toBe(card(step, { initiallyChanging }).html);
+  });
+
+  test("the check required, no confirmation in time: no send of its own; the line saying the request sends the notice", () => {
+    for (const step of [
+      { kind: "to_send", email: RECORDED, alsoUntil: null },
+      { kind: "failed", email: RECORDED },
+    ] as NoticeEmailStep[]) {
+      const html = cardIn(WITH_CHECK, step);
+      expect(buttonAttributes(html, E.send)).toBeNull();
+      expect(textOf(html)).not.toContain(E.send);
+      expect(textOf(html)).toContain(E.withCheck);
+      // The address is still changed from here.
+      expect(buttonAttributes(html, E.change)).toMatch(/\saria-expanded="false"/);
+    }
+  });
+
+  test("the check required: the address is recorded and changed as today", () => {
+    for (const step of [
+      { kind: "address", proposed: null },
+      { kind: "address", proposed: PROPOSED },
+    ] as NoticeEmailStep[])
+      expect(cardIn(WITH_CHECK, step)).toBe(card(step).html);
+    const open = cardIn(WITH_CHECK, { kind: "to_send", email: RECORDED, alsoUntil: null }, { initiallyChanging: true });
+    expect(buttonAttributes(open, E.record)).not.toBeNull();
+    expect(textOf(open)).not.toContain(E.withCheck);
+    expect(open).toMatch(/<input\b[^>]*\stype="email"/);
+  });
+
+  test("the check required: the notice's state as today while it is on its way", () => {
+    for (const waiting of [false, true]) {
+      const step: NoticeEmailStep = { kind: "sending", email: RECORDED };
+      const own = renderToString(
+        createElement(NoticeEmailCard, { step, said: null, addressSaid: null, waiting, busy: false, ...handlers() }),
+      );
+      const required = renderToString(
+        createElement(NoticeEmailCard, {
+          step,
+          said: null,
+          addressSaid: null,
+          waiting,
+          busy: false,
+          mode: WITH_CHECK,
+          ...handlers(),
+        }),
+      );
+      expect(required).toBe(own);
+    }
+  });
+
+  test("the check required, a confirmation in time: the send is offered again (the adoption-message door then queues it)", () => {
+    for (const step of [
+      { kind: "to_send", email: RECORDED, alsoUntil: null },
+      { kind: "failed", email: RECORDED },
+    ] as NoticeEmailStep[]) {
+      const html = cardIn(CONFIRMED, step);
+      expect(buttonAttributes(html, E.send)).not.toBeNull();
+      expect(textOf(html)).not.toContain(E.withCheck);
+      expect(html).toBe(card(step).html);
+    }
+  });
+
+  test("the check required, the notice sent but the signature not ready: the time, and no word that the Guardian can sign", () => {
+    const page = textOf(cardIn(CONFIRMED, { kind: "sent", email: RECORDED, sentAt: SENT_AT }));
+    const time = utcMinute(SENT_AT * 1000) ?? "";
+    expect(page).toContain(fillCopy(E.sentBeforeCheck, { time }));
+    expect(page).not.toContain(fillCopy(E.sent, { time }));
+    expect(count(page, "UTC")).toBe(1);
+    const noTime = textOf(cardIn(WITH_CHECK, { kind: "sent", email: null, sentAt: null }));
+    expect(noTime).toContain(E.sentBeforeCheckNoTime);
+    expect(noTime).not.toContain(E.sentNoTime);
+  });
+
+  test("the check required and the server ready: today's line, that the Guardian can sign", () => {
+    for (const step of [
+      { kind: "sent", email: RECORDED, sentAt: SENT_AT },
+      { kind: "sent", email: null, sentAt: null },
+    ] as NoticeEmailStep[])
+      expect(cardIn(READY, step)).toBe(card(step).html);
+  });
+
+  test("an account Novi Corpus admits without World ID, no check in time: no send of its own; the line names the presence check, never World App", () => {
+    const admitted: NoticeCardMode = { kind: "presence", send: false, canSign: false, admitted: true };
+    expect(E.withCheckAdmitted).toBe("The notice is sent to this address when you continue at the presence check.");
+    for (const step of [
+      { kind: "to_send", email: RECORDED, alsoUntil: null },
+      { kind: "failed", email: RECORDED },
+    ] as NoticeEmailStep[]) {
+      const html = cardIn(admitted, step);
+      expect(buttonAttributes(html, E.send)).toBeNull();
+      expect(textOf(html)).toContain(E.withCheckAdmitted);
+      expect(textOf(html)).not.toContain(E.withCheck);
+      expect(textOf(html)).not.toContain("World App");
+      // Otherwise the card is the World ID Guardian's, word for word.
+      expect(html.replace(E.withCheckAdmitted, E.withCheck)).toBe(cardIn(WITH_CHECK, step));
+    }
+    // A check in time, and the server ready: as for anyone.
+    for (const [mode, same] of [
+      [{ kind: "presence", send: true, canSign: false, admitted: true }, CONFIRMED],
+      [{ kind: "presence", send: true, canSign: true, admitted: true }, READY],
+    ] as [NoticeCardMode, NoticeCardMode][])
+      expect(cardIn(mode, { kind: "sent", email: RECORDED, sentAt: SENT_AT })).toBe(
+        cardIn(same, { kind: "sent", email: RECORDED, sentAt: SENT_AT }),
+      );
   });
 });

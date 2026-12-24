@@ -343,6 +343,27 @@ export const LEGAL_BODY_SENTENCES: Readonly<Record<string, string>> = Object.fre
   // …or the email to the recorded address failed for good.
   grant_notice_failed:
     "The notice could not be sent to your recorded email address: check the address, then try again.",
+  // The presence check, in World App, before a grant is served for signature
+  // (`grantPresenceDoors.ts`). The request door: an order with no grant to sign, or adopted…
+  presence_not_needed:
+    "This order sets out no grant to sign, or its agreement is already adopted: no presence check is made for it.",
+  // …a Guardian whose World ID check holds no session…
+  presence_not_enrolled:
+    "Your World ID check holds no session to check your presence against. Write to Novi Corpus.",
+  // …and World not reachable, at the request door or at the status door's settling. No check is
+  // written or moved; the one write before it is the notice, once per version of the address.
+  presence_unavailable:
+    "World ID could not be reached just now, and nothing was changed: try again in a moment.",
+  // The status door's `message` for a failed check: a request the process no longer held…
+  presence_request_lost: "The request was lost when the service restarted. Start again.",
+  // …and a proof whose session nullifier passed a check before.
+  presence_replayed: "This proof was already used. Start again.",
+  // The two adoption doors, where the presence check is required (`grantSafetyDoors.ts`): no
+  // passed check of the order's grant that is not used yet…
+  presence_required:
+    "Confirm in World App that you are present before the grant is served for your signature.",
+  // …or the one found passed more than 900 seconds ago.
+  presence_expired: "Your presence check is more than 15 minutes old: make it again.",
   // The three doors of the link in that notice (`grantNoticeLink.ts`): a token no link holds, one
   // not of a link's form, or one whose link is 30 days old or more, all one answer;
   notice_not_found: "This link is not valid, or it is more than 30 days old.",

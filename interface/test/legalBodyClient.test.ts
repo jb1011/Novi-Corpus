@@ -33,10 +33,13 @@ import {
   useGrantRevocationMessageMutation,
   useGrantSafetyQuery,
   useGuardianEmailQuery,
+  usePresenceCheckQuery,
   useReadOrderGrantNow,
   useRecordGuardianEmailMutation,
+  useRequestPresenceMutation,
   useRevokeOrderGrantMutation,
 } from "@/lib/api/legalBodyHooks";
+import { PRESENCE_POLL_MS } from "@/lib/legalBody/polling";
 import type { PublicRead } from "@/lib/api/legalBodyClient";
 import type {
   Address,
@@ -60,6 +63,8 @@ import type {
   LinkTypedDataWire,
   OrderGrantView,
   OrderPotView,
+  PresenceCheckStatus,
+  PresenceRequestAnswer,
   RecordedGuardianEmail,
   StatementMessageAnswer,
   TransparencyView,
@@ -331,7 +336,7 @@ const REVOCATION_MESSAGE = {
 const REVOKED_AT = 1_796_000_001;
 const GRANT_SAFETY: GrantSafetyView = {
   needed: true,
-  presence: { required: false, enrolled: false, status: "none", passedAt: null, validUntil: null },
+  presence: { required: false, enrolled: false, admitted: false, status: "none", passedAt: null, validUntil: null },
   notice: { required: true, address: "recorded", status: "queued", sentAt: null, delivery: null },
   ready: false,
 };
@@ -347,6 +352,30 @@ const RECORDED_EMAIL: RecordedGuardianEmail = {
   email: GUARDIAN_EMAIL,
   recordedAt: 1_796_000_000,
   alsoNotifiedUntil: null,
+};
+
+/** A presence check as the two doors answer it: made-up id, link and times. */
+const CHECK_ID = "4c0f3a39-1d0e-4f5a-9b7e-made0up00001";
+const PRESENCE_OPENED: PresenceRequestAnswer = {
+  checkId: CHECK_ID,
+  connectorURI: "https://world.example.test/verify?t=made-up&i=made-up-request",
+  expiresAt: 1_796_000_300,
+  admitted: false,
+};
+/** The same door's answer for an account Novi Corpus admits without World ID: passed at once, no
+ *  link. */
+const PRESENCE_ADMITTED: PresenceRequestAnswer = {
+  checkId: CHECK_ID,
+  connectorURI: null,
+  expiresAt: 1_796_000_300,
+  admitted: true,
+};
+const PRESENCE_PASSED: PresenceCheckStatus = {
+  status: "passed",
+  code: null,
+  message: null,
+  passedAt: 1_796_000_040,
+  validUntil: 1_796_000_940,
 };
 
 type Calls = Awaited<ReturnType<typeof load>>["calls"];
@@ -664,6 +693,46 @@ const DOORS: DoorCase[] = [
     answer: () => json(200, RECORDED_EMAIL),
     result: RECORDED_EMAIL,
   },
+  {
+    name: "requestPresenceCheck without the notice: no body",
+    call: (c) => c.requestPresenceCheck(TOKEN, "ord_1"),
+    method: "POST",
+    path: "/legal-body-orders/ord_1/presence",
+    body: undefined,
+    answer: () => json(200, PRESENCE_OPENED),
+    result: PRESENCE_OPENED,
+  },
+  {
+    name: "requestPresenceCheck with the notice: its version and nothing else",
+    call: (c) =>
+      c.requestPresenceCheck(TOKEN, "ord_1", {
+        guardianNoticeVersion: "2026-12-draft-2",
+        extra: "x",
+      } as { guardianNoticeVersion: string }),
+    method: "POST",
+    path: "/legal-body-orders/ord_1/presence",
+    body: { guardianNoticeVersion: "2026-12-draft-2" },
+    answer: () => json(200, PRESENCE_OPENED),
+    result: PRESENCE_OPENED,
+  },
+  {
+    name: "requestPresenceCheck for an account Novi Corpus admits without World ID: the answer passed through, no link and admitted",
+    call: (c) => c.requestPresenceCheck(TOKEN, "ord_1"),
+    method: "POST",
+    path: "/legal-body-orders/ord_1/presence",
+    body: undefined,
+    answer: () => json(200, PRESENCE_ADMITTED),
+    result: PRESENCE_ADMITTED,
+  },
+  {
+    name: "getPresenceCheck: the check's id in the path",
+    call: (c) => c.getPresenceCheck(TOKEN, "ord_1", CHECK_ID),
+    method: "GET",
+    path: `/legal-body-orders/ord_1/presence/${CHECK_ID}`,
+    body: undefined,
+    answer: () => json(200, PRESENCE_PASSED),
+    result: PRESENCE_PASSED,
+  },
 ];
 
 describe("the authenticated doors go through API_URL with the bearer token", () => {
@@ -702,6 +771,13 @@ describe("the authenticated doors go through API_URL with the bearer token", () 
     const seen = stubFetch(() => json(200, EMAIL_VIEW));
     await calls.getGuardianEmail(TOKEN, "lb/1?x&y=z");
     expect(seen[0]!.url).toBe(`${API_URL}/guardian-email?orderId=lb%2F1%3Fx%26y%3Dz`);
+  });
+
+  test("a presence check's id is encoded into its path segment, beside the order's", async () => {
+    const { API_URL, calls } = await load();
+    const seen = stubFetch(() => json(200, PRESENCE_PASSED));
+    await calls.getPresenceCheck(TOKEN, "ord/1", "chk/1?x");
+    expect(seen[0]!.url).toBe(`${API_URL}/legal-body-orders/ord%2F1/presence/chk%2F1%3Fx`);
   });
 
   test("an order without a grant sends no grant key: a deployment whose agreement takes none refuses it", async () => {
@@ -1065,6 +1141,7 @@ describe("the query keys", () => {
       (t: string) => apiKeys.grantForm(t),
       (t: string) => apiKeys.grantSafety(t, "ord_1"),
       (t: string) => apiKeys.guardianEmail(t, "ord_1"),
+      (t: string) => apiKeys.presenceCheck(t, "ord_1", CHECK_ID),
     ];
     for (const key of keys) {
       expect(key("token-a")).toContain("token-a");
@@ -1095,6 +1172,7 @@ describe("the query keys", () => {
       apiKeys.grantForm(TOKEN),
       apiKeys.grantSafety(TOKEN, "ord_1"),
       apiKeys.guardianEmail(TOKEN, "ord_1"),
+      apiKeys.presenceCheck(TOKEN, "ord_1", CHECK_ID),
       apiKeys.legalBodyByAgent(AGENT),
       apiKeys.transparency(),
       apiKeys.identityCheckSession(TOKEN),
@@ -1213,6 +1291,83 @@ describe("the hooks over the grant's doors and the Guardian's email address", ()
     const invalidate = vi.spyOn(client, "invalidateQueries");
     await expect(result.mutateAsync(GRANT_INPUT)).resolves.toEqual({ grant: GRANT_VIEW });
     expect(invalidate).not.toHaveBeenCalled();
+  });
+});
+
+describe("the hooks over the presence check", () => {
+  test("asking for a check posts the notice's version, and reads this order's steps again, opened, passed at once for an account Novi Corpus admits without World ID, or refused", async () => {
+    const answers = [
+      () => json(200, PRESENCE_OPENED),
+      () => json(200, PRESENCE_ADMITTED),
+      () => json(409, { error: { code: "presence_not_enrolled", message: "A made-up refusal." } }),
+    ];
+    for (const answer of answers) {
+      const seen = stubFetch(answer);
+      const { client, result } = renderHookOnce(() => useRequestPresenceMutation("lb_1"));
+      const kept = [
+        apiKeys.grantSafety(SESSION, "lb_1"),
+        apiKeys.grantSafety(SESSION, "lb_2"),
+        apiKeys.guardianEmail(SESSION, "lb_1"),
+        apiKeys.grantSafety("another-session", "lb_1"),
+      ];
+      for (const key of kept) client.setQueryData(key, {});
+      await result.mutateAsync({ guardianNoticeVersion: "2026-12-draft-2" }).catch(() => undefined);
+      expect(seen.map((s) => [s.init.method, s.url.endsWith("/legal-body-orders/lb_1/presence"), s.init.body])).toEqual([
+        ["POST", true, JSON.stringify({ guardianNoticeVersion: "2026-12-draft-2" })],
+      ]);
+      const invalidated = kept.map((key) => client.getQueryCache().find({ queryKey: key })?.state.isInvalidated);
+      expect(invalidated).toEqual([true, false, false, false]);
+    }
+  });
+
+  test("with no check opened, nothing is read", () => {
+    const { client } = renderHookOnce(() => usePresenceCheckQuery("lb_1", null));
+    const query = client.getQueryCache().find({ queryKey: apiKeys.presenceCheck(SESSION, "lb_1", "") });
+    expect(query?.options).toMatchObject({ enabled: false });
+  });
+
+  test("a check is read under the order's and its own id: never retried, never on focus, on the poll's timer alone", () => {
+    const check = { checkId: CHECK_ID, expiresAt: PRESENCE_OPENED.expiresAt };
+    const { client } = renderHookOnce(() => usePresenceCheckQuery("lb_1", check));
+    const key = apiKeys.presenceCheck(SESSION, "lb_1", CHECK_ID);
+    const query = client.getQueryCache().find({ queryKey: key });
+    expect(query?.options).toMatchObject({ enabled: true, retry: false, refetchOnWindowFocus: false });
+    const interval = (query?.options as unknown as { refetchInterval?: unknown } | undefined)?.refetchInterval;
+    expect(typeof interval).toBe("function");
+    if (query === undefined || typeof interval !== "function") return;
+    const intervalNow = () => (interval as (q: typeof query) => number | false | undefined)(query);
+    // Not read yet, then pending a second after the opening: read again on the timer.
+    expect(intervalNow()).toBe(PRESENCE_POLL_MS);
+    const pending: PresenceCheckStatus = { ...PRESENCE_PASSED, status: "pending", passedAt: null, validUntil: null };
+    client.setQueryData(key, pending, { updatedAt: (PRESENCE_OPENED.expiresAt - 299) * 1000 });
+    expect(intervalNow()).toBe(PRESENCE_POLL_MS);
+    // Settled: never again.
+    client.setQueryData(key, PRESENCE_PASSED, { updatedAt: (PRESENCE_OPENED.expiresAt - 298) * 1000 });
+    expect(intervalNow()).toBe(false);
+  });
+
+  test("a read that finds the check settled reads this order's steps again; a pending one does not", async () => {
+    const check = { checkId: CHECK_ID, expiresAt: PRESENCE_OPENED.expiresAt };
+    for (const [answer, again] of [
+      [{ ...PRESENCE_PASSED, status: "pending", passedAt: null, validUntil: null }, false],
+      [PRESENCE_PASSED, true],
+      [{ status: "failed", code: "presence_replayed", message: "A made-up sentence.", passedAt: null, validUntil: null }, true],
+      [{ status: "expired", code: null, message: null, passedAt: null, validUntil: null }, true],
+    ] as [PresenceCheckStatus, boolean][]) {
+      const seen = stubFetch(() => json(200, answer));
+      const { client } = renderHookOnce(() => usePresenceCheckQuery("lb_1", check));
+      const steps = apiKeys.grantSafety(SESSION, "lb_1");
+      client.setQueryData(steps, {});
+      // The read as the hook wired it: the query kept in the cache holds the hook's own options.
+      const query = client.getQueryCache().find({ queryKey: apiKeys.presenceCheck(SESSION, "lb_1", CHECK_ID) });
+      if (query === undefined) throw new Error("the check's read is not in the cache");
+      await expect(query.fetch()).resolves.toEqual(answer);
+      expect(seen.map((s) => s.url.endsWith(`/legal-body-orders/lb_1/presence/${CHECK_ID}`))).toEqual([true]);
+      expect([answer.status, client.getQueryCache().find({ queryKey: steps })?.state.isInvalidated]).toEqual([
+        answer.status,
+        again,
+      ]);
+    }
   });
 });
 

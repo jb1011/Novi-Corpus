@@ -5,6 +5,7 @@ import Database from "better-sqlite3";
 import { getAddress, isAddress } from "viem";
 import { DEFAULT_DESCRIPTION, DEFAULT_INDUSTRY, companyNameOptions } from "../formation/intake";
 import { opsLog } from "../observability/opsLog";
+import { EXCEPTION_CREDENTIAL } from "./worldStore";
 
 /** Open (and create dirs for) a SQLite db. Use ":memory:" in tests. */
 export function openDatabase(path: string): Database.Database {
@@ -2721,6 +2722,192 @@ const GRANT_NOTICE_LINKS_DDL = `
   END;
 `;
 
+/**
+ * THE GUARDIAN'S WORLD ID SESSION (see `guardianWorldSessionRepository.ts`): the session World ID
+ * created inside the Guardian's own uniqueness proof, one per verification, kept beside it. Later,
+ * only the World ID that made that proof can prove the session again, which is how the presence
+ * check before a grant knows it is this person and not a person (`grant_presence_checks`). The
+ * session's id is World's opaque id, read from World's verify answer, never from a client's post;
+ * it is never served, never logged and never public. Its shape is World's: no CHECK holds it to one
+ * here but that it is text and not empty. `environment` is World's, as its verify answer stated it.
+ * `created_at` is unix SECONDS.
+ *
+ * Its key is its verification's: a row of `guardian_verifications` (a foreign key), and the
+ * triggers hold the rest. A row is written once: the session of a verification is never replaced,
+ * changed or deleted, and a verification never holds a second; a row names the verification's own
+ * account; and no session is ever attached to a waiver, nor to the record of an account Novi
+ * Corpus admits without World ID (`novi_exception`): neither holds a World proof. A REPLACE
+ * never reaches its conflict resolution, as the insert trigger sees the stored row first. How long
+ * a session is kept is decided with the erasure of a Guardian's records, which will relax the
+ * delete trigger in its own work.
+ *
+ * Its own table, created once `guardian_verifications` exists.
+ */
+const GUARDIAN_WORLD_SESSIONS_DDL = `
+  CREATE TABLE IF NOT EXISTS guardian_world_sessions (
+    nullifier   TEXT NOT NULL,
+    action      TEXT NOT NULL,
+    tenant_id   TEXT NOT NULL,
+    session_id  TEXT NOT NULL UNIQUE,      -- World's opaque id
+    environment TEXT NOT NULL,             -- World's environment, as its verify answer stated it
+    created_at  INTEGER NOT NULL,          -- unix seconds
+    PRIMARY KEY (nullifier, action),
+    FOREIGN KEY (nullifier, action) REFERENCES guardian_verifications(nullifier, action),
+    CHECK (typeof(session_id) = 'text' AND length(session_id) >= 1),
+    CHECK (typeof(environment) = 'text' AND length(environment) BETWEEN 1 AND 32),
+    CHECK (${sqlIsSeconds("created_at")})
+  ) WITHOUT ROWID;
+
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_world_sessions_once
+  BEFORE INSERT ON guardian_world_sessions FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM guardian_world_sessions
+                WHERE nullifier = NEW.nullifier AND action = NEW.action)
+    OR NOT EXISTS (SELECT 1 FROM guardian_verifications
+                    WHERE nullifier = NEW.nullifier AND action = NEW.action
+                      AND tenant_id = NEW.tenant_id AND credential IS NOT 'waiver'
+                      AND credential IS NOT '${EXCEPTION_CREDENTIAL}')
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_world_sessions: one session per verification, of that verification''s own account, never of a waiver, nor of an account admitted without World ID');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_world_sessions_no_update
+  BEFORE UPDATE ON guardian_world_sessions
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_world_sessions: a session is never changed');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_guardian_world_sessions_no_delete
+  BEFORE DELETE ON guardian_world_sessions
+  BEGIN
+    SELECT RAISE(ABORT, 'guardian_world_sessions: a session is never deleted');
+  END;
+`;
+
+/**
+ * THE PRESENCE CHECKS BEFORE A GRANT IS SERVED FOR SIGNATURE (see
+ * `grantPresenceCheckRepository.ts`): one row per request the Guardian asks for, in World App, to
+ * confirm that the person behind the Guardian's World ID is present, bound to one order's grant.
+ * Each row names the legal body, its tenant, the manifest hash and the grant (number, version,
+ * digest) the request is bound to, its nonce and the signal made of them all
+ * (`legalBody/grantPresence.ts`), and its times: made, and the end of the request, 300 seconds
+ * later. A request is `pending` until it is settled once: `passed`, with the session nullifier
+ * World answered (decimal), the credential and World's environment, and the second it passed; or
+ * `failed`, with its code. A passed row is used once, by the adoption it let through
+ * (`used_at`). The proof's bytes and World's answer are not stored.
+ *
+ * For an account Novi Corpus admits without World ID the check is skipped, and its row says so: it
+ * is born `passed`, at its opening second, with the credential `novi_exception` and the reference
+ * of the list entry that let it through (`exception_reference`, the account's human record's
+ * nullifier: `exception:` and 64 lower-case hex digits), and with no session nullifier and no
+ * World environment. `exception_reference` is set exactly on such a row, never changes, and no
+ * other row holds that credential.
+ *
+ * The guards. The shapes: the check id a UUID's 36 characters; the tenant an address; the
+ * manifest hash, the grant's digest, the nonce and the signal `0x` and 64 lower-case hex digits;
+ * the grant's number and version whole numbers from 1; a failure's code lower-case letters and
+ * underscores; the session nullifier a whole number in canonical decimal; the times unix SECONDS,
+ * the end after the start, a pass no earlier than the start, a use no earlier than the pass. The
+ * columns of a pass are set exactly when the row is passed, a failure's code exactly when it is
+ * failed, a use only on a passed row (CHECKs). The session nullifier is UNIQUE: a proof passes one
+ * check, ever. Two triggers hold the moves: a row is born pending, or passed by the exception and
+ * not used, once (no INSERT lands on a stored check id or nonce, so a REPLACE never reaches its
+ * conflict resolution); and an UPDATE either settles a pending row once, to passed or failed, or
+ * sets a passed row's `used_at` once, and changes nothing else, `exception_reference` included.
+ * WITHOUT ROWID, so no INSERT can name a rowid either. No trigger refuses a deletion: how long a
+ * check's row is kept is decided with the erasure of a Guardian's records.
+ *
+ * Its own table, outside `LEGAL_BODIES_DDL`, for the reasons the statement log is (see
+ * `STATEMENT_LOG_DDL`): `migrate` creates it once `legal_bodies` exists, and its foreign key holds
+ * in place every legal body it has a row for. No trigger here reads `legal_bodies`: a migration
+ * that rebuilds that table (a new table, the rows copied, the old one dropped, the new one renamed)
+ * could not rename it while a trigger of another table names it. That a check's tenant is its legal
+ * body's is held by the repository's insert, which reads the legal body in the same statement.
+ */
+const GRANT_PRESENCE_CHECKS_DDL = `
+  CREATE TABLE IF NOT EXISTS grant_presence_checks (
+    check_id          TEXT PRIMARY KEY,                -- a UUID
+    legal_body_id     TEXT NOT NULL REFERENCES legal_bodies(legal_body_id),
+    tenant_id         TEXT NOT NULL,
+    manifest_hash     TEXT NOT NULL,
+    grant_number      INTEGER NOT NULL,
+    grant_version     INTEGER NOT NULL,
+    grant_digest      TEXT NOT NULL,
+    nonce             TEXT NOT NULL UNIQUE,
+    signal            TEXT NOT NULL,
+    status            TEXT NOT NULL CHECK (status IN ('pending', 'passed', 'failed')),
+    failure_code      TEXT,                            -- set exactly when failed
+    session_nullifier TEXT UNIQUE,                     -- set exactly when passed in World App: decimal
+    credential        TEXT,                            -- set exactly when passed
+    world_environment TEXT,                            -- set exactly when passed in World App
+    exception_reference TEXT,                          -- set exactly when passed by the exception
+    created_at        INTEGER NOT NULL,                -- unix seconds
+    expires_at        INTEGER NOT NULL,                -- created_at + 300
+    passed_at         INTEGER,                         -- set exactly when passed
+    used_at           INTEGER,                         -- the adoption's time; only a passed row, once
+    CHECK (typeof(check_id) = 'text' AND length(CAST(check_id AS BLOB)) = 36
+      AND length(check_id) = 36),
+    CHECK (${sqlIsAddress("tenant_id")}),
+    CHECK (${sqlIsHash("manifest_hash")}),
+    CHECK (typeof(grant_number) = 'integer' AND grant_number >= 1),
+    CHECK (typeof(grant_version) = 'integer' AND grant_version >= 1),
+    CHECK (${sqlIsHash("grant_digest")}),
+    CHECK (${sqlIsHash("nonce")}),
+    CHECK (${sqlIsHash("signal")}),
+    CHECK ((status = 'failed') = (failure_code IS NOT NULL)),
+    CHECK (failure_code IS NULL OR (typeof(failure_code) = 'text'
+      AND length(failure_code) BETWEEN 1 AND 64 AND failure_code NOT GLOB '*[^a-z_]*')),
+    CHECK ((status = 'passed' AND exception_reference IS NULL) = (session_nullifier IS NOT NULL)),
+    CHECK ((status = 'passed') = (credential IS NOT NULL)),
+    CHECK ((status = 'passed' AND exception_reference IS NULL) = (world_environment IS NOT NULL)),
+    CHECK ((status = 'passed') = (passed_at IS NOT NULL)),
+    CHECK (exception_reference IS NULL OR (typeof(exception_reference) = 'text'
+      AND length(CAST(exception_reference AS BLOB)) = 74 AND length(exception_reference) = 74
+      AND substr(exception_reference, 1, 10) = 'exception:'
+      AND substr(exception_reference, 11) NOT GLOB '*[^0-9a-f]*')),
+    CHECK (exception_reference IS NULL OR (status = 'passed' AND passed_at = created_at)),
+    CHECK ((exception_reference IS NOT NULL) = (credential IS '${EXCEPTION_CREDENTIAL}')),
+    CHECK (session_nullifier IS NULL OR (${sqlIsCanonicalDecimal("session_nullifier")})),
+    CHECK (credential IS NULL OR (typeof(credential) = 'text'
+      AND length(credential) BETWEEN 1 AND 64)),
+    CHECK (world_environment IS NULL OR (typeof(world_environment) = 'text'
+      AND length(world_environment) BETWEEN 1 AND 32)),
+    CHECK (${sqlIsSeconds("created_at")}),
+    CHECK (${sqlIsSeconds("expires_at")} AND expires_at > created_at),
+    CHECK (passed_at IS NULL OR (${sqlIsSeconds("passed_at")} AND passed_at >= created_at)),
+    CHECK (used_at IS NULL OR (status = 'passed' AND ${sqlIsSeconds("used_at")}
+      AND used_at >= passed_at))
+  ) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS idx_grant_presence_checks_body
+    ON grant_presence_checks(legal_body_id, created_at);
+
+  CREATE TRIGGER IF NOT EXISTS trg_grant_presence_checks_born_pending
+  BEFORE INSERT ON grant_presence_checks FOR EACH ROW
+  WHEN NOT (NEW.status IS 'pending'
+      OR (NEW.status IS 'passed' AND NEW.exception_reference IS NOT NULL AND NEW.used_at IS NULL))
+    OR EXISTS (SELECT 1 FROM grant_presence_checks
+                WHERE check_id = NEW.check_id OR nonce = NEW.nonce)
+  BEGIN
+    SELECT RAISE(ABORT, 'grant_presence_checks: a check is born pending, once, or born passed by the exception and not used');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_grant_presence_checks_moves
+  BEFORE UPDATE ON grant_presence_checks FOR EACH ROW
+  WHEN NEW.check_id IS NOT OLD.check_id OR NEW.legal_body_id IS NOT OLD.legal_body_id
+    OR NEW.tenant_id IS NOT OLD.tenant_id OR NEW.manifest_hash IS NOT OLD.manifest_hash
+    OR NEW.grant_number IS NOT OLD.grant_number OR NEW.grant_version IS NOT OLD.grant_version
+    OR NEW.grant_digest IS NOT OLD.grant_digest OR NEW.nonce IS NOT OLD.nonce
+    OR NEW.signal IS NOT OLD.signal OR NEW.created_at IS NOT OLD.created_at
+    OR NEW.expires_at IS NOT OLD.expires_at
+    OR NEW.exception_reference IS NOT OLD.exception_reference
+    OR NOT (
+      (OLD.status = 'pending' AND NEW.status IN ('passed', 'failed') AND NEW.used_at IS NULL)
+      OR (OLD.status = 'passed' AND NEW.status = 'passed'
+        AND OLD.used_at IS NULL AND NEW.used_at IS NOT NULL
+        AND NEW.session_nullifier IS OLD.session_nullifier AND NEW.credential IS OLD.credential
+        AND NEW.world_environment IS OLD.world_environment AND NEW.passed_at IS OLD.passed_at)
+    )
+  BEGIN
+    SELECT RAISE(ABORT, 'grant_presence_checks: a pending check is settled once, to passed or failed; a passed check is used once; nothing else moves');
+  END;
+`;
+
 /** Create tables if absent. Idempotent. */
 export function migrate(db: Database.Database): void {
   db.exec(`
@@ -3638,6 +3825,10 @@ export function migrate(db: Database.Database): void {
   // The links of the Guardian's notices reference `legal_bodies`, as the treasury of record and
   // the pot's notes do.
   db.exec(GRANT_NOTICE_LINKS_DDL);
+  // The Guardian's World ID session references its verification, created above with the rest of
+  // World's tables; the presence checks reference `legal_bodies`, as the links do.
+  db.exec(GUARDIAN_WORLD_SESSIONS_DDL);
+  db.exec(GRANT_PRESENCE_CHECKS_DDL);
 
   // Founding 5 applications. Additive and independent of formation: a row is a person who asked
   // to be considered, not a company. Nothing here mints an invite or waives a filing fee. It lives

@@ -3,12 +3,12 @@
  *
  * The interface never imports backend code, so it carries its own copy of every union and view the
  * legal-body flow reads: the order, its binding, the link message, the statement message, the
- * agreement, the grant's doors, the grant's steps before its signature, the Guardian's email
- * address, `/config.legalBodies`, the transparency rows, the Guardian's identity record as
- * `/world-id/me` serves it and the identity check's session view. Beside each copy it keeps a
- * runtime list, its members or its keys, written `as const` so this guard has something
- * unambiguous to read. Nothing in either compiler ties the two packages together: a state added
- * here would still build and render there, with no branch for it.
+ * agreement, the grant's doors, the grant's steps before its signature, the presence check's two
+ * doors, the Guardian's email address, `/config.legalBodies`, the transparency rows, the
+ * Guardian's identity record as `/world-id/me` serves it and the identity check's session view.
+ * Beside each copy it keeps a runtime list, its members or its keys, written `as const` so this
+ * guard has something unambiguous to read. Nothing in either compiler ties the two packages
+ * together: a state added here would still build and render there, with no branch for it.
  *
  * Each union and each view is written out ONCE below as an exhaustive record. A
  * `Record<Union, true>` or a `Record<keyof View, true>` cannot be short a key, nor carry one too
@@ -65,6 +65,10 @@ import type {
   GrantNoticeState,
   GrantNoticeView,
 } from "../../src/legalBody/grantNoticeLink";
+import type {
+  PresenceCheckStatus,
+  PresenceRequestAnswer,
+} from "../../src/legalBody/grantPresenceDoors";
 import type { GrantSafetyView } from "../../src/legalBody/grantSafetyDoors";
 import type { GuardianEmailView, RecordedGuardianEmail } from "../../src/legalBody/guardianEmail";
 import type { ServedGuardianNotice } from "../../src/legalBody/guardianScope";
@@ -98,6 +102,8 @@ const INTERFACE_COPY = join(INTERFACE_SRC, "legalBody", "copy.ts");
 const INTERFACE_POT_STEP = join(INTERFACE_SRC, "legalBody", "safePotStep.ts");
 /** The residence step's lists of places. */
 const INTERFACE_RESIDENCE = join(INTERFACE_SRC, "legalBody", "residence.ts");
+/** The presence check's step, which names the server codes it reads the steps again after. */
+const INTERFACE_PRESENCE_STEP = join(INTERFACE_SRC, "legalBody", "presenceStep.ts");
 
 /** The identity check card's rules, where the interface keeps its copies of the four values. */
 const INTERFACE_IDENTITY_CHECK = join(
@@ -207,6 +213,24 @@ const GRANT_SAFETY_NOTICE_STATUSES: Record<GrantSafetyView["notice"]["status"], 
   sent: true,
   failed: true,
   skipped: true,
+};
+
+/** The presence check in the grant's steps: of the check the doors would take, else of the newest
+ *  of the order's own grant. */
+const GRANT_SAFETY_PRESENCE_STATUSES: Record<GrantSafetyView["presence"]["status"], true> = {
+  none: true,
+  pending: true,
+  passed: true,
+  expired: true,
+  used: true,
+};
+
+/** One presence check, as its status door answers it. */
+const PRESENCE_CHECK_STATUSES: Record<PresenceCheckStatus["status"], true> = {
+  pending: true,
+  passed: true,
+  failed: true,
+  expired: true,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -488,6 +512,33 @@ const GRANT_SAFETY_NOTICE_KEYS: Record<keyof GrantSafetyView["notice"], true> = 
   delivery: true,
 };
 
+/** The presence check in that answer. */
+const GRANT_SAFETY_PRESENCE_KEYS: Record<keyof GrantSafetyView["presence"], true> = {
+  required: true,
+  enrolled: true,
+  admitted: true,
+  status: true,
+  passedAt: true,
+  validUntil: true,
+};
+
+/** `POST /legal-body-orders/:id/presence`. */
+const PRESENCE_REQUEST_ANSWER_KEYS: Record<keyof PresenceRequestAnswer, true> = {
+  checkId: true,
+  connectorURI: true,
+  expiresAt: true,
+  admitted: true,
+};
+
+/** `GET /legal-body-orders/:id/presence/:checkId`. */
+const PRESENCE_CHECK_STATUS_KEYS: Record<keyof PresenceCheckStatus, true> = {
+  status: true,
+  code: true,
+  message: true,
+  passedAt: true,
+  validUntil: true,
+};
+
 /** `GET /guardian-email?orderId=<id>`. */
 const GUARDIAN_EMAIL_VIEW_KEYS: Record<keyof GuardianEmailView, true> = {
   email: true,
@@ -601,6 +652,8 @@ describe("each union the interface copies has exactly this backend's members", (
     ["POT_BLOCK_STATES", POT_BLOCK_STATES],
     ["GRANT_NOTICE_STATES", GRANT_NOTICE_STATES],
     ["GRANT_SAFETY_NOTICE_STATUSES", GRANT_SAFETY_NOTICE_STATUSES],
+    ["GRANT_SAFETY_PRESENCE_STATUSES", GRANT_SAFETY_PRESENCE_STATUSES],
+    ["PRESENCE_CHECK_STATUSES", PRESENCE_CHECK_STATUSES],
   ];
   test.each(unions)("%s", (list, backend) => {
     expect(sorted(interfaceList(list))).toEqual(sorted(Object.keys(backend)));
@@ -634,6 +687,9 @@ describe("each view the interface copies has exactly this backend's keys", () =>
     ["GRANT_SAFETY_NOTICE_KEYS", GRANT_SAFETY_NOTICE_KEYS],
     ["GUARDIAN_EMAIL_VIEW_KEYS", GUARDIAN_EMAIL_VIEW_KEYS],
     ["RECORDED_GUARDIAN_EMAIL_KEYS", RECORDED_GUARDIAN_EMAIL_KEYS],
+    ["GRANT_SAFETY_PRESENCE_KEYS", GRANT_SAFETY_PRESENCE_KEYS],
+    ["PRESENCE_REQUEST_ANSWER_KEYS", PRESENCE_REQUEST_ANSWER_KEYS],
+    ["PRESENCE_CHECK_STATUS_KEYS", PRESENCE_CHECK_STATUS_KEYS],
   ];
   test.each(views)("%s", (list, backend) => {
     expect(sorted(interfaceList(list))).toEqual(sorted(Object.keys(backend)));
@@ -746,6 +802,24 @@ test("the website's notice page says notice_not_found's sentence, word for word 
   expect(notFound?.[1], "the grantNotice section must hold notFound").toBe(
     LEGAL_BODY_SENTENCES.notice_not_found,
   );
+});
+
+/**
+ * The presence card says, before any request, that the Guardian's World ID check holds no session,
+ * where the view says so: in the request door's own sentence for that refusal, word for word.
+ */
+test("the website's presence card says presence_not_enrolled's sentence, word for word (interface/src/lib/legalBody/copy.ts)", () => {
+  const source = readFileSync(INTERFACE_COPY, "utf8");
+  const said = [...source.matchAll(/\bnotEnrolled:\s*"([^"]*)"/g)].map((m) => m[1]);
+  expect(said, "the presence section must hold notEnrolled, once").toEqual([
+    LEGAL_BODY_SENTENCES.presence_not_enrolled,
+  ]);
+});
+
+test("every server code the website's presence step reads the steps again after is one this backend answers", () => {
+  const codes = interfaceList("PRESENCE_SERVER_CODES", INTERFACE_PRESENCE_STEP);
+  expect(codes.length).toBeGreaterThan(0);
+  for (const code of codes) expect(Object.keys(LEGAL_BODY_SENTENCES), code).toContain(code);
 });
 
 /**

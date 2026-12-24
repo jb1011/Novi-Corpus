@@ -680,6 +680,62 @@ export const LEGAL_BODY_COPY = {
       failed: "The notice could not be sent.",
       /** A click or a read on this card with no answer of the API's. */
       noAnswer: "No answer came back. Check again.",
+      /** Where the presence check is required, the request in World App sends the notice: in place
+       *  of the send, until a confirmation is in time. */
+      withCheck: "The notice is sent to this address when you confirm in World App.",
+      /** `withCheck`, for an account Novi Corpus admits without World ID: the presence card's
+       *  Continue sends the notice, with no World App. */
+      withCheckAdmitted:
+        "The notice is sent to this address when you continue at the presence check.",
+      /** Where the presence check is required and the signature still waits for it, in place of
+       *  `sent` and `sentNoTime`. */
+      sentBeforeCheck: "The notice was sent on {time}.",
+      sentBeforeCheckNoTime: "The notice was sent.",
+    },
+    /** The presence check in World App, before the signature, where the order's steps ask for it.
+     *  Every refusal and every failed check is said in the server's sentence, as served. A
+     *  `{time}` is `utcMinute`'s, which names UTC. */
+    presence: {
+      heading: "The presence check in World App",
+      intro:
+        "Before you sign, World App confirms that you, the person whose World ID is on this account, are here now. A confirmation counts for 15 minutes.",
+      start: "Confirm in World App",
+      /** The notice is required and no address is recorded: the request would be refused. */
+      addressFirst:
+        "Record an email address for your notices first: the notice is sent when you confirm.",
+      scan: "Scan this code with World App on your phone, or open the request in World App on this phone.",
+      qrAlt: "QR code of the request in World App",
+      open: "Open in World App",
+      /** `{left}` is a duration in words (`words.seconds`). */
+      left: "{left} left to answer in World App.",
+      /** The link served is not one this page opens. */
+      linkUnreadable: "The link to World App could not be shown on this page.",
+      passed: "Confirmed in World App on {time}. It counts until {until}.",
+      passedNoTime: "Confirmed in World App.",
+      /** A failed check whose answer carried no sentence of the server's. */
+      failed: "The check did not pass in World App.",
+      requestEnded: "World App did not answer before the request ended.",
+      passExpired: "The confirmation of {time} is more than 15 minutes old.",
+      passExpiredNoTime: "The last confirmation is more than 15 minutes old.",
+      startAgain: "Start again",
+      /** The server's sentence for `presence_not_enrolled`, word for word (the backend's drift test
+       *  holds it to the server's): the view says so before any request is made. */
+      notEnrolled:
+        "Your World ID check holds no session to check your presence against. Write to Novi Corpus.",
+      /** A click on this card with no answer of the API's. */
+      noAnswer: "No answer came back. Try again.",
+      /** For an account Novi Corpus admits without World ID, whose check passes with no World App:
+       *  in place of `heading`, `intro`, `start` and `startAgain`, `addressFirst`, `passed` and
+       *  `passedNoTime`. The other lines are said as to anyone. */
+      headingAdmitted: "The presence check",
+      introAdmitted:
+        "Novi Corpus admitted this account without World ID, so no check is made in World App. Continue, then sign within 15 minutes.",
+      startAdmitted: "Continue",
+      addressFirstAdmitted:
+        "Record an email address for your notices first: the notice is sent when you continue.",
+      passedAdmitted:
+        "No check in World App is needed for this account. Recorded on {time}. You can sign until {until}.",
+      passedAdmittedNoTime: "No check in World App is needed for this account.",
     },
   },
 

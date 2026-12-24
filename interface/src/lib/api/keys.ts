@@ -70,6 +70,9 @@ export const apiKeys = {
   grantSafety: (token: string, id: string) => [...apiKeys.all, "grantSafety", token, id] as const,
   guardianEmail: (token: string, orderId: string) =>
     [...apiKeys.all, "guardianEmail", token, orderId] as const,
+  /** One presence check of an order, by its id: token-scoped like the order it belongs to. */
+  presenceCheck: (token: string, orderId: string, checkId: string) =>
+    [...apiKeys.all, "presenceCheck", token, orderId, checkId] as const,
   /** PUBLIC, with no token: a pot's raw facts as one block answered them, the same for everyone.
    *  Keyed by the chain and the two addresses, lowercased: one pot and one key, one cache entry;
    *  and by the block a read must be at or after (a transaction's receipt block), "" for none. */

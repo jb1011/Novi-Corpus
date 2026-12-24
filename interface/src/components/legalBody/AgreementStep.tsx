@@ -22,11 +22,14 @@ import {
   useGuardianEmailQuery,
   useLegalBodyAgreementQuery,
   useLegalBodyOrdersQuery,
+  usePresenceCheckQuery,
   useRecordGuardianEmailMutation,
+  useRequestPresenceMutation,
 } from "@/lib/api/legalBodyHooks";
 import {
   ApiError,
   type Address,
+  type GrantSafetyView,
   type LegalBodyAgreement,
   type LegalBodyOrderView,
 } from "@/lib/api/types";
@@ -62,11 +65,23 @@ import {
   type NoticeDoorOutcome,
 } from "@/lib/legalBody/grantSafetyStep";
 import { NOTICE_WAIT_MS, lastReadAtMs, noticeWaiting } from "@/lib/legalBody/polling";
+import { presenceQrCode } from "@/lib/legalBody/presenceQr";
+import {
+  noticeCardMode,
+  openedPresenceCheck,
+  presenceAsked,
+  presenceSentenceOf,
+  presenceStep,
+  readsStepsAgain,
+  signatureGate,
+  type OpenPresenceCheck,
+} from "@/lib/legalBody/presenceStep";
 import { flowNowMs } from "@/lib/legalBody/resume";
 import { GrantOrderPanel, type HeldProblems } from "./GrantFormCard";
 import { GuardianNoticeBox } from "./GuardianNoticeBox";
 import { LegalText } from "./LegalText";
 import { NoticeEmailCard } from "./NoticeEmailCard";
+import { PresenceCard } from "./PresenceCard";
 import type { LegalBodyStepKit } from "./LegalBodyFlow";
 
 const A = LEGAL_BODY_COPY.agreement;
@@ -113,6 +128,14 @@ const NO_REFUSED: readonly string[] = [];
  * The signature is offered once that notice was sent. A Guardian's notice that changed under the
  * Guardian is read again: the agreement is read again, and the checked agreement is keyed by that
  * notice's version, so its ticks and its Continue are asked again, without an effect.
+ *
+ * Where the steps also ask for the presence check in World App (`PresenceCard`, beside the email
+ * card), the check is asked for by a click, which also queues the notice where it is required, so
+ * the email card then offers no send of its own; the check's status is read on a timer while its
+ * request waits (never a write). For an account Novi Corpus admits without World ID, the click
+ * passes the check at once, with no World App: no check is followed (no QR code, no poll), and the
+ * steps are read again. Wherever a step is asked, the signature is offered only once the server's
+ * steps say `ready`.
  */
 export function AgreementStep({
   kit,
@@ -511,15 +534,27 @@ export function CheckedAgreement({
   const [noticeBusy, setNoticeBusy] = useState(false);
   // Set and cleared inside a click: a second click before the first settles sends nothing.
   const noticeInFlight = useRef(false);
-  const step = noticeEmailStep({
-    inWords,
-    adopted: adoptedNow,
-    safety: { data: safetyQuery.data, error: safetyQuery.error, pending: safetyQuery.isPending },
-    email: emailQuery.data,
-  });
+  const safety = {
+    data: safetyQuery.data,
+    error: safetyQuery.error,
+    pending: safetyQuery.isPending,
+  };
+  const step = noticeEmailStep({ inWords, adopted: adoptedNow, safety, email: emailQuery.data });
   // Judged by the query's own last read, as its poll is: never by a clock read here.
   const waiting = noticeWaiting(pollUntilMs, lastReadAtMs(safetyQuery));
   const gate = beforeSignature({ read, noticePending, step });
+  // The presence check in World App, beside the notice, where the steps ask for it. The check this
+  // visit opened is held here, so the card, closed and opened again, follows the same one.
+  const [presenceCheck, setPresenceCheck] = useState<OpenPresenceCheck | null>(null);
+  const presenceOn = presenceAsked({ inWords, adopted: adoptedNow, safety });
+  // Wherever a step is asked, the signature waits for the server's `ready`.
+  const signature = signatureGate({
+    read,
+    noticePending,
+    notice: step,
+    presence: presenceOn,
+    ready: safetyQuery.data?.ready === true,
+  });
 
   /** A refusal at an adoption door, as the notice reads it: a changed notice goes to the step,
    *  a pending notice starts the wait, a missing address reads the address again. */
@@ -583,8 +618,21 @@ export function CheckedAgreement({
     void safetyQuery.refetch();
   }
 
+  /** The presence card's click answered. Where the notice is required, the request queued it: the
+   *  wait for it starts with that click, as for the card's own send. */
+  function presenceRequested() {
+    setNoticeSaid(null);
+    if (safetyQuery.data?.notice.required === true) setPollUntilMs(Date.now() + NOTICE_WAIT_MS);
+  }
+
+  /** A presence check opened by the card's click, in World App: followed by the card. */
+  function presenceOpened(opened: OpenPresenceCheck) {
+    setPresenceCheck(opened);
+    presenceRequested();
+  }
+
   async function signAdoption() {
-    if (!gate.adopt || adopting || adoptedNow || noticePending) return;
+    if (!signature.adopt || adopting || adoptedNow || noticePending) return;
     setAdopting(true);
     setAdoptSaid(null);
     setNoticeSaid(null);
@@ -616,6 +664,9 @@ export function CheckedAgreement({
         void safetyQuery.refetch();
         return;
       }
+      // A refusal of the presence step, or a message a newer confirmation made stale: the steps
+      // are read again, so the cards follow them, and the next click asks for a new message.
+      if (inWords && readsStepsAgain(e)) void safetyQuery.refetch();
       setAdoptSaid({
         sentence: e instanceof ApiError ? e.message : "The agreement was not adopted.",
         problem: null,
@@ -679,6 +730,22 @@ export function CheckedAgreement({
           onSend={() => void sendNotice()}
           onCheckAgain={checkAgain}
           onRetry={() => void safetyQuery.refetch()}
+          mode={noticeCardMode(safetyQuery.data)}
+        />
+      )}
+
+      {signature.presenceCard && (
+        <PresenceCheck
+          orderId={order.id}
+          agreement={agreement}
+          inWords={inWords}
+          adopted={adoptedNow}
+          safety={safety}
+          check={presenceCheck}
+          onOpened={presenceOpened}
+          onAdmitted={presenceRequested}
+          onNoticeOutdated={onNoticeOutdated}
+          onAddressAgain={() => void emailQuery.refetch()}
         />
       )}
 
@@ -715,7 +782,11 @@ export function CheckedAgreement({
         ) : (
           <>
             {!adoptedNow && (
-              <Button onClick={() => void signAdoption()} disabled={!gate.adopt} loading={adopting}>
+              <Button
+                onClick={() => void signAdoption()}
+                disabled={!signature.adopt}
+                loading={adopting}
+              >
                 {A.adopt}
               </Button>
             )}
@@ -734,6 +805,90 @@ export function CheckedAgreement({
       )}
     </>
   );
+}
+
+/**
+ * The presence check's card, and the two requests behind it: the click that asks for a check, with
+ * the version of the Guardian's notice on screen (`POST presence`), and the read of the check this
+ * visit opened, every few seconds while its request waits (`GET presence/:checkId`). Rendered only
+ * where the steps ask for the check, so these hooks run nowhere else. The check opened is the
+ * agreement's (`check`, `onOpened`): a card closed by unticking the draft, then opened again,
+ * follows the same check. The screen's clock is the latest of the click and the check's reads:
+ * no timer runs for it. The QR code is drawn in the click, once the link is known. An answer for
+ * an account Novi Corpus admits without World ID opens no check to follow (`onAdmitted`): the
+ * request's hook reads the steps again, which then say passed.
+ */
+function PresenceCheck({
+  orderId,
+  agreement,
+  inWords,
+  adopted,
+  safety,
+  check,
+  onOpened,
+  onAdmitted,
+  onNoticeOutdated,
+  onAddressAgain,
+}: {
+  orderId: string;
+  agreement: LegalBodyAgreement;
+  inWords: boolean;
+  adopted: boolean;
+  safety: { data: GrantSafetyView | undefined; error: unknown; pending: boolean };
+  check: OpenPresenceCheck | null;
+  onOpened: (check: OpenPresenceCheck) => void;
+  /** The request door passed the check at once, for an account Novi Corpus admits without World
+   *  ID: there is no check to follow. */
+  onAdmitted: () => void;
+  /** The request door said the Guardian's notice on screen is not the one it asks for. */
+  onNoticeOutdated: (sentence: string) => void;
+  /** The request door found no address recorded: the address is read again. */
+  onAddressAgain: () => void;
+}) {
+  const request = useRequestPresenceMutation(orderId);
+  const statusQuery = usePresenceCheckQuery(orderId, check);
+  const [said, setSaid] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // Set and cleared inside the click: a second click before the first settles sends nothing.
+  const inFlight = useRef(false);
+  const step = presenceStep({
+    inWords,
+    adopted,
+    safety,
+    check,
+    status: { data: statusQuery.data, error: statusQuery.error },
+    nowMs: flowNowMs(check?.openedAtMs ?? 0, [lastReadAtMs(statusQuery)]),
+  });
+
+  /** The check asked for. The request door answers the order's open check again while its request
+   *  waits, so a second press, or a press after a reload, follows the same check. */
+  async function start() {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setSaid(null);
+    try {
+      const answer = await request.mutateAsync(guardianNoticeEcho(agreement));
+      const opened = await openedPresenceCheck(answer, presenceQrCode, Date.now);
+      if (opened === null) onAdmitted();
+      else onOpened(opened);
+    } catch (e) {
+      // The hook reads the steps again as it settles; a changed notice goes to the step, a missing
+      // address reads the address again, and every refusal stands as served.
+      const outcome = noticeDoorOutcome(e);
+      if (outcome.kind === "notice_again") {
+        onNoticeOutdated(outcome.sentence);
+        return;
+      }
+      if (outcome.kind === "address") onAddressAgain();
+      setSaid(presenceSentenceOf(e));
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }
+
+  return <PresenceCard step={step} said={said} busy={busy} onStart={() => void start()} />;
 }
 
 /**
