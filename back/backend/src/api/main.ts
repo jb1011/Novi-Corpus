@@ -198,6 +198,12 @@ function factoryKindProved(versionCount: bigint | null | undefined): bigint | nu
 async function main() {
   const cfg = loadConfig();
   console.log(`[boot] CRITICAL lines to the alert channel: ${startCriticalAlerts(cfg)}`);
+  // The version of the legal body's code new legal bodies are offered (LEGAL_BODY_START_VERSION,
+  // or the default when unset), read once, here: the pair's start version check below passes on
+  // it, and the start version the factory is checked for and the legal-body chain is offered
+  // (`legalBodyStartVersion`) is built from it, so the two are the same number.
+  const legalBodyStartVersionSetting =
+    cfg.legalBodyFlow?.startVersion ?? LEGAL_BODY_FLOW_DEFAULTS.startVersion;
   /**
    * The pair of legal texts this deployment serves, chosen once here by the setting
    * LEGAL_BODY_AGREEMENT_VERSION: the order doors and the formed door read its agreement, the
@@ -212,10 +218,7 @@ async function main() {
    */
   const legalTexts = legalTextsOf(cfg.legalBodyAgreementVersion);
   assertSetUsable(legalTexts);
-  assertStartVersionAllowed(
-    legalTexts,
-    cfg.legalBodyFlow?.startVersion ?? LEGAL_BODY_FLOW_DEFAULTS.startVersion,
-  );
+  assertStartVersionAllowed(legalTexts, legalBodyStartVersionSetting);
   assertProductionNeedsBuilt(legalTexts, legalBodyEnvironment(cfg), PRODUCTION_NEEDS_BUILT);
   assertGrantSafetyWiring(legalTexts, legalBodyEnvironment(cfg), cfg);
   assertContractFactsProvable(legalTexts, cfg.legalBodyFactory);
@@ -335,11 +338,10 @@ async function main() {
   // always holds a number. The public statement states each body's code from it for as long as
   // this process runs.
   let legalBodyFactoryVersionCount: bigint | null | undefined;
-  // The version new legal bodies are offered (LEGAL_BODY_START_VERSION): one number, the one the
-  // start checks below and the one the legal-body chain offers.
-  const legalBodyStartVersion = BigInt(
-    cfg.legalBodyFlow?.startVersion ?? LEGAL_BODY_FLOW_DEFAULTS.startVersion,
-  );
+  // The version new legal bodies are offered (LEGAL_BODY_START_VERSION), from the one reading of
+  // the setting at the top of the start, the number the pair's start version check passed on: one
+  // number, the one the start checks below and the one the legal-body chain offers.
+  const legalBodyStartVersion = BigInt(legalBodyStartVersionSetting);
   if (cfg.legalBodyFactory && cfg.controllerAddress) {
     const { versionCount } = await assertLegalBodyFactoryWiring(publicClient, {
       factory: cfg.legalBodyFactory,

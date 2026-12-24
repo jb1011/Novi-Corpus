@@ -555,7 +555,7 @@ test("the start checks the pair's words of adoption right after its contract fac
   );
 });
 
-test("the start checks the pair's start version right after the pair is usable, before its needs", () => {
+test("the start checks the pair's start version right after the pair is usable, before its needs, on the one start version the legal-body chain is offered", () => {
   // Before the database is opened: a pair that describes a start on one version of the code never
   // starts on another.
   const calling = sourcesUnder(SRC).filter((f) =>
@@ -564,6 +564,10 @@ test("the start checks the pair's start version right after the pair is usable, 
   expect(calling.sort()).toEqual(["api/main.ts", "legalBody/texts/sets.ts"]);
   const main = readFileSync(join(SRC, "api/main.ts"), "utf8");
   expect(main.match(/\bassertStartVersionAllowed\(/g)).toHaveLength(1);
+  // The setting (LEGAL_BODY_START_VERSION, or its default) is read once in the file, so the check
+  // and the chain cannot be given two readings of it.
+  expect(main.match(/\blegalBodyFlow\??\.startVersion\b/g)).toHaveLength(1);
+  expect(main.match(/\bLEGAL_BODY_FLOW_DEFAULTS\.startVersion\b/g)).toHaveLength(1);
   const lines = main.split("\n");
   const lineOf = (call: string) =>
     lines.findIndex((line) => new RegExp(`^ {2}${call}\\(`).test(line));
@@ -573,10 +577,36 @@ test("the start checks the pair's start version right after the pair is usable, 
   expect(usable).toBeGreaterThanOrEqual(0);
   expect(startVersion).toBe(usable + 1);
   expect(needs).toBeGreaterThan(startVersion);
-  // Nothing but the call itself stands between it and the needs check, and it reads the start
-  // version the legal-body chain is offered later in the start.
+  // Nothing but the call itself stands between it and the needs check, and it reads the one
+  // constant the setting is read into.
   expect(lines.slice(startVersion, needs).join("\n")).toMatch(
-    /^ {2}assertStartVersionAllowed\(\s*legalTexts,\s*cfg\.legalBodyFlow\?\.startVersion \?\? LEGAL_BODY_FLOW_DEFAULTS\.startVersion,?\s*\);$/,
+    /^ {2}assertStartVersionAllowed\(\s*legalTexts,\s*legalBodyStartVersionSetting,?\s*\);$/,
+  );
+  // That constant is assigned once, from that one reading, before the pair's checks.
+  expect(main.match(/\blegalBodyStartVersionSetting\s*=/g)).toHaveLength(1);
+  const declared = lines.findIndex((line) =>
+    /^ {2}const legalBodyStartVersionSetting =/.test(line),
+  );
+  expect(declared).toBeGreaterThanOrEqual(0);
+  expect(declared).toBeLessThan(usable);
+  expect(main).toMatch(
+    /\n {2}const legalBodyStartVersionSetting =\s+cfg\.legalBodyFlow\?\.startVersion \?\? LEGAL_BODY_FLOW_DEFAULTS\.startVersion;\n/,
+  );
+  // The start version the start checks on chain and the legal-body chain is offered is built from
+  // that constant, and it is the only start version main.ts hands on.
+  expect(main.match(/\bconst legalBodyStartVersion\b/g)).toHaveLength(1);
+  expect(main).toMatch(
+    /\n {2}const legalBodyStartVersion = BigInt\(legalBodyStartVersionSetting\);\n/,
+  );
+  expect(main.match(/\blegalBodyStartVersionSetting\b/g)).toHaveLength(3);
+  const handed = [...main.matchAll(/\bstartVersion:\s*([^,\n}]+)/g)].map((m) => m[1]?.trim());
+  expect(handed.length).toBeGreaterThan(0);
+  expect(new Set(handed)).toEqual(new Set(["legalBodyStartVersion"]));
+  const chainAt = main.indexOf("new LegalBodyChain({");
+  expect(chainAt).toBeGreaterThanOrEqual(0);
+  expect(main.indexOf("new LegalBodyChain({", chainAt + 1)).toBe(-1);
+  expect(main.slice(chainAt, main.indexOf("})", chainAt))).toMatch(
+    /\n\s*startVersion: legalBodyStartVersion,\n/,
   );
 });
 

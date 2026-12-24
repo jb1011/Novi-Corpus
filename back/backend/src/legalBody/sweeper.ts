@@ -68,8 +68,12 @@ export interface LegalBodySweeperDeps extends LegalBodyOrderDeps {
      *  sweeper's clock), cleared, bounded by its caller. Absent, none is cleared. */
     clearExpiredPreviousEmails?: (nowMs: number) => number;
   };
-  /** The reader of the factory's changes, run every tick after the binding checks. The
-   *  composition root sets it wherever the sweeper runs; absent, no change is read. */
+  /** The reader of the factory's changes, run every tick after the binding checks, so the tick
+   *  (`intervalMs`) is part of how long after a completed change of guardian the doors that refuse
+   *  on its note start to refuse (`changeNotices.ts`). The composition root sets it wherever the
+   *  sweeper runs. Absent, no change is read: no notice is queued and no change of guardian is
+   *  noted, so those doors never refuse on one; the standing still compares the guardian the
+   *  factory records with the order's at each statement. */
   changeNotices?: ChangeNoticeDeps;
 }
 

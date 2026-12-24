@@ -701,7 +701,10 @@ export async function declarePot(
  * `declarePot` puts it back by its own rules. The real-human check is the door's, before this.
  * Unlike the abandon door, no deployment check and no flag: a guardian may always withdraw a
  * claim. While the pot is not offered (Ruling R15 a) it is taken off all the same: withdrawing a
- * public claim needs no chain read, least of all when something looks wrong.
+ * public claim needs no chain read, least of all when something looks wrong. After a noted change
+ * of the Guardian Wallet (`guardianChangeNoted`) it is still taken, on purpose, though the pot's
+ * declaration and its take then refuse: taking the pot off the record only withdraws a claim and
+ * declares nothing.
  */
 export function removePot(
   deps: LegalBodyPotDeps,

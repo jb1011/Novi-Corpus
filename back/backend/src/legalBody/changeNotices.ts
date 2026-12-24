@@ -93,10 +93,25 @@ import { readVerifiedAgreement } from "./agreement";
  *
  * It takes no order lock: it writes no order state, only a note and the outbox.
  *
+ * THE NOTE OF A COMPLETED CHANGE OF GUARDIAN IS NOT ONLY A RECORD. The standing reads it
+ * (`guardianChangeNoted`), and the doors that serve or take a narrowing or a revocation of a grant
+ * (`grantChangeDoors.ts`), that take a treasury declaration (`declareTreasury`) or a pot
+ * declaration (`declarePot`), and that prepare a pot take (`prepareTake`) refuse on it, for good, a
+ * wallet changed back included. Those doors learn of a change of guardian from the note alone, not
+ * from the chain, so they follow this reader. It runs on each tick of the sweeper
+ * (`LEGAL_BODY_SWEEP_INTERVAL_MS`, or `DEFAULT_LEGAL_BODY_SWEEP_INTERVAL_MS` when unset) and reads
+ * up to `NOTICE_HEAD_MARGIN_BLOCKS` behind the head: a reader at work writes the note, and the
+ * doors refuse, about one tick plus the margin after the change is completed. While a stop above
+ * holds the cursor, no note after it is written and the doors do not refuse at all; the stall
+ * alarm above pages once the cursor is more than `NOTICE_BEHIND_ALARM_BLOCKS` behind. The standing
+ * does not wait for this reader: each statement compares the guardian the factory records, in its
+ * own snapshot, with the order's, and reads inactive while they differ. Nothing moves an order to
+ * the new guardian's account: once the note is written, those doors serve and take nothing more
+ * for that legal body, whatever the pair.
+ *
  * Not done here, and left as seams:
  *  - a notice of a scheduled upgrade of the body's code (`LegalBodyUpgradeScheduled`), which the
  *    design does not list;
- *  - moving an order to the new guardian's account after a change of guardian;
  *  - the factory's cancels, `GuardianChangeCancelled` and `OperatingAgreementUpdateCancelled`,
  *    which are not read. The factory emits `GuardianChangeCancelled` when a `setRecoveryWallet`
  *    cancels a pending recovery, whatever wallet it sets: the notice of that call's
