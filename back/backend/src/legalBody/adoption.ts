@@ -452,13 +452,13 @@ function adoptableDraft(
  * are required, it is served only to a Guardian whose address is recorded, who passed a presence
  * check of this grant in World App no more than 900 seconds ago (409 `presence_required`,
  * `presence_expired`; for an account Novi Corpus admits without World ID, the check its request
- * door passed with no World App, while its human record is still that exception, read once here
- * and handed down), and once the notice to the Guardian's recorded email address was sent. A
- * draft already adopted (its stored adoption over its own frozen agreement) skips the version and
- * those steps: its grant was signed once they were taken, and a new notice, after a change of
- * address, would tell of a grant already signed. It takes no token, as the agreement's read takes
- * none, and writes nothing but the notice, which it queues when the order's grant needs one and it
- * is not queued yet.
+ * door passed with no World App, while its human record is still that exception and was last
+ * written no later than the check's second, the record read once here and handed down), and once
+ * the notice to the Guardian's recorded email address was sent. A draft already adopted (its
+ * stored adoption over its own frozen agreement) skips the version and those steps: its grant was
+ * signed once they were taken, and a new notice, after a change of address, would tell of a grant
+ * already signed. It takes no token, as the agreement's read takes none, and writes nothing but the
+ * notice, which it queues when the order's grant needs one and it is not queued yet.
  */
 export function adoptionMessage(
   deps: LegalBodyOrderDeps,

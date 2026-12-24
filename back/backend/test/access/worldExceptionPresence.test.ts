@@ -5,6 +5,9 @@
  * reference, and the two adoption doors take it with the Guardian Wallet's signature. Taken off the
  * list after the request (`removeWorldException`), the account holds no human record the doors
  * serve: both adoption doors refuse it as an account with no World ID, and the check stays unused.
+ * Listed again inside the check's 900 seconds, the list keeps the account's reference and the add
+ * writes its human record again, later: the check written before the removal no longer counts, and
+ * a new click writes a new one.
  *
  * The real operator's commands, the real exception list, access list and World store, the approved
  * Charter pair on production, World not wired, over a real in-memory database. Every key is one of
@@ -30,6 +33,7 @@ import {
 import { readVerifiedAgreement } from "../../src/legalBody/agreement";
 import { requestPresenceCheck } from "../../src/legalBody/grantPresenceDoors";
 import type { GrantSafetyDeps } from "../../src/legalBody/grantSafety";
+import { grantSafetyView } from "../../src/legalBody/grantSafetyDoors";
 import { type LegalBodyOrderDeps, createOrder } from "../../src/legalBody/orders";
 import { GUARDIAN_PRIVACY_NOTICE } from "../../src/legalBody/texts/guardianNotice";
 import { CHARTER_LEGAL_TEXTS } from "../../src/legalBody/texts/sets";
@@ -254,5 +258,75 @@ describe("an account Novi Corpus admits without World ID, on the real list: the 
     ).toEqual(notVerified);
     expect(s.adoptions.find(row.legalBodyId)).toBeUndefined();
     expect(checkOf(checkId).usedAt).toBeNull();
+  });
+
+  test("removed, then listed again inside the 900 seconds: the check written before the removal does not count; both adoption doors answer presence_required and the view reads none; a new click writes a new check, which they take", async () => {
+    const reference = admit();
+    const row = charterDraft();
+    const firstId = await requested(row);
+    clock += 1_000;
+    expect(
+      removeWorldException(
+        db,
+        CFG,
+        ADMITTED,
+        { reason: "entry ended", operator: "op-b", yes: true },
+        () => clock,
+      ),
+    ).toMatchObject({ written: true });
+    clock += 1_000;
+    addWorldException(
+      db,
+      CFG,
+      ADMITTED,
+      { label: "entry-a", reason: "admitted again", operator: "op-a", yes: true },
+      () => clock,
+    );
+    // The list keeps the account's reference; its human record is written again under it, now.
+    expect(new SqliteWorldIdExceptionRepository(db).find(ADMITTED)?.reference).toBe(reference);
+    expect(s.store.findByTenant(ADMITTED, ACTION)).toMatchObject({
+      credential: EXCEPTION_CREDENTIAL,
+      nullifier: reference,
+      verifiedAt: clock,
+    });
+    const first = checkOf(firstId);
+    expect(first.passedAt).toBeLessThan(seconds());
+    expect(seconds() - (first.passedAt as number)).toBeLessThan(900);
+
+    const required = { code: "presence_required", status: 409 };
+    expect(
+      await refusal(() => adoptionMessage(production(), ADMITTED, row.legalBodyId, SHOWN)),
+    ).toEqual(required);
+    const posted = await signedAt(row, seconds());
+    expect(
+      await refusal(() => adoptAgreement(production(), ADMITTED, row.legalBodyId, posted)),
+    ).toEqual(required);
+    expect(grantSafetyView(production(), ADMITTED, row.legalBodyId)).toMatchObject({
+      presence: { admitted: true, status: "none", passedAt: null },
+      ready: false,
+    });
+
+    const again = await requestPresenceCheck(production(), ADMITTED, row.legalBodyId, SHOWN);
+    expect(again).toMatchObject({ connectorURI: null, admitted: true });
+    expect(again.checkId).not.toBe(firstId);
+    expect(checkOf(again.checkId)).toMatchObject({
+      status: "passed",
+      exceptionReference: reference,
+      passedAt: seconds(),
+    });
+    expect(
+      (db.prepare("SELECT COUNT(*) AS n FROM grant_presence_checks").get() as { n: number }).n,
+    ).toBe(2);
+
+    clock += 1_000;
+    const served = adoptionMessage(production(), ADMITTED, row.legalBodyId, SHOWN);
+    const { adoptedAt } = await adoptAgreement(
+      production(),
+      ADMITTED,
+      row.legalBodyId,
+      await signedAt(row, Number(served.issuedAt)),
+    );
+    expect(checkOf(again.checkId).usedAt).toBe(adoptedAt);
+    expect(checkOf(firstId).usedAt).toBeNull();
   });
 });

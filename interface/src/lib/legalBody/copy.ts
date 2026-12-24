@@ -685,7 +685,8 @@ export const LEGAL_BODY_COPY = {
       withCheck: "The notice is sent to this address when you confirm in World App.",
       /** `withCheck`, for an account Novi Corpus admits without World ID: the presence card's
        *  Continue sends the notice, with no World App. */
-      withCheckAdmitted: "The notice is sent to this address when you continue at the presence check.",
+      withCheckAdmitted:
+        "The notice is sent to this address when you continue at the presence check.",
       /** Where the presence check is required and the signature still waits for it, in place of
        *  `sent` and `sentNoTime`. */
       sentBeforeCheck: "The notice was sent on {time}.",

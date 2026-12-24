@@ -926,8 +926,9 @@ async function main() {
             }),
             // The presence check, in World App: the Guardians' World ID sessions and the checks,
             // over the one database. Every check left pending by the last process is failed here,
-            // as its request with World is gone. No opener or settler is wired yet, so the request
-            // door answers 503 presence_unavailable once its other steps pass.
+            // as its request with World is gone. No opener or settler is wired yet, so for a World
+            // ID Guardian the request door answers 503 presence_unavailable once its other steps
+            // pass; an account Novi Corpus admits without World ID passes it with no World App.
             presence: startGrantPresence(
               {
                 sessions: new SqliteGuardianWorldSessionRepository(db),

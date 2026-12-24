@@ -2810,8 +2810,9 @@ const GUARDIAN_WORLD_SESSIONS_DDL = `
  * check, ever. Two triggers hold the moves: a row is born pending, or passed by the exception and
  * not used, once (no INSERT lands on a stored check id or nonce, so a REPLACE never reaches its
  * conflict resolution); and an UPDATE either settles a pending row once, to passed or failed, or
- * sets a passed row's `used_at` once, and changes nothing else, `exception_reference` included. WITHOUT ROWID, so no INSERT can name a rowid either. No trigger refuses
- * a deletion: how long a check's row is kept is decided with the erasure of a Guardian's records.
+ * sets a passed row's `used_at` once, and changes nothing else, `exception_reference` included.
+ * WITHOUT ROWID, so no INSERT can name a rowid either. No trigger refuses a deletion: how long a
+ * check's row is kept is decided with the erasure of a Guardian's records.
  *
  * Its own table, outside `LEGAL_BODIES_DDL`, for the reasons the statement log is (see
  * `STATEMENT_LOG_DDL`): `migrate` creates it once `legal_bodies` exists, and its foreign key holds

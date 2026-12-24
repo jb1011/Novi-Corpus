@@ -64,7 +64,10 @@ import { refusal, sentenceFor } from "./sentences";
  * once (`openPassedByException`), its signal made as for World, with one `grant_presence_skipped`
  * line. World is never called, and the door needs none wired. The answer says `admitted`, with no
  * link. The Guardian Wallet's signature is still required at the adoption doors, which take such
- * a check as any other only while the account's human record is still that exception.
+ * a check as any other only while the account's human record is still that exception, and only if
+ * the check passed no earlier than the second that record was last written
+ * (`presenceCheckCounts`). The same rule decides which check is answered again: after a removal
+ * from the list and a new listing, a click writes a new check.
  *
  * The status door, in this order: a real human; the tenant's order; the check, of that order (else
  * the uniform 404). A pending check is settled under a lock keyed by its id, its row read again
@@ -86,6 +89,9 @@ export interface PresenceRequestAnswer {
   checkId: string;
   /** The link World App opens; null where the check passed with no World App. */
   connectorURI: string | null;
+  /** The end of the check's request (unix seconds). For an admitted account it is the row's request
+   *  end, which may be past when the same check is answered again: the times that matter there are
+   *  the view's `passedAt` and `validUntil`. */
   expiresAt: number;
   /** True where the account is one Novi Corpus admits without World ID: the check passed at once. */
   admitted: boolean;

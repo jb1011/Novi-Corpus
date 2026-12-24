@@ -66,6 +66,7 @@ import {
   legalBodyOrderDeps,
   legalTextsWithStatus,
   openLegalBodyStores,
+  passPresenceCheck,
 } from "../helpers/legalBodyFixtures";
 
 /**
@@ -989,6 +990,39 @@ describe("an account Novi Corpus admits without World ID: the request door passe
       passedAt: seconds(),
     });
     expect(checkRows()).toHaveLength(3);
+  });
+
+  test("a check passed in World App and in time, for an account whose record is now the exception: the door does not answer it as admitted; it writes a new check by exception", async () => {
+    const row = charterDraft(admitted.address);
+    const deps = sandbox(grantSafetyDepsOf(db, undefined));
+    // Written through the checks' record, as the status door writes a pass from World App.
+    const world = passPresenceCheck(deps, row, seconds());
+    const checks = new SqliteGrantPresenceCheckRepository(db);
+    expect(
+      checks.newestUnusedPassOf(row.legalBodyId, {
+        manifestHash: row.oaManifestHash as Hex,
+        grantDigest: s.grants.list(row.legalBodyId)[0]?.digest as Hex,
+      })?.checkId,
+    ).toBe(world.checkId);
+    clock += 1_000;
+
+    const answer = await post(deps, row, {});
+    expect(answer.checkId).not.toBe(world.checkId);
+    expect(answer).toEqual({
+      checkId: expect.stringMatching(UUID),
+      connectorURI: null,
+      expiresAt: seconds() + 300,
+      admitted: true,
+    });
+    expect(checks.find(answer.checkId)).toMatchObject({
+      status: "passed",
+      credential: EXCEPTION_CREDENTIAL,
+      exceptionReference: reference,
+      passedAt: seconds(),
+    });
+    expect(checks.find(world.checkId)).toMatchObject({ exceptionReference: null, usedAt: null });
+    expect(checkRows()).toHaveLength(2);
+    expect(skippedLines()).toHaveLength(1);
   });
 
   test("each earlier refusal still holds, and none writes a check, queues a notice or calls World: the tokens, another tenant's order, presence_not_needed, the Guardian's notice not shown, the account's hold, the address", async () => {

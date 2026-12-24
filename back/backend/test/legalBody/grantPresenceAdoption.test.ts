@@ -6,7 +6,8 @@
  * adoption's own transaction, beside the one note of the steps; the view reads the check as it
  * stands. Where the check is not required, the doors and the view do not look. For an account
  * Novi Corpus admits without World ID, the doors take the check its request door passed with no
- * World App as any other, only while the account's human record is still that exception.
+ * World App as any other, only while the account's human record is still that exception, and only
+ * if it was written no earlier than the second that record was last written.
  *
  * World is not here: the checks are written through the checks' record, as the two presence doors
  * write them (`openPresenceCheck`, `passPresenceCheck`). The database is real (in memory). Every
@@ -44,6 +45,7 @@ import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEma
 import { SqliteGuardianWorldSessionRepository } from "../../src/persistence/guardianWorldSessionRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqliteWorldIdExceptionRepository } from "../../src/persistence/worldIdExceptionRepository";
+import { EXCEPTION_CREDENTIAL } from "../../src/persistence/worldStore";
 import {
   ACTION,
   ANVIL_ACCOUNT_2,
@@ -762,6 +764,22 @@ describe("an account Novi Corpus admits without World ID: the adoption doors tak
     passedAt: null,
     validUntil: null,
   };
+  /** The account's human record written again under its reference at `atMs` (unix milliseconds),
+   *  as the operator's add writes it when the account is listed again. */
+  function recordedAgain(atMs: number): void {
+    const written = s.store.recordVerification({
+      nullifier: reference,
+      action: ACTION,
+      tenantId: admitted.address,
+      issuerSchemaId: null,
+      credential: EXCEPTION_CREDENTIAL,
+      environment: "production",
+      verifiedAt: atMs,
+      expiresAtMin: null,
+    });
+    expect(written).toBe(true);
+    expect(s.store.findByTenant(admitted.address, ACTION)?.verifiedAt).toBe(atMs);
+  }
 
   test("with no request made first, both doors answer presence_required: the doors never skip by themselves; the view says admitted, not enrolled, none", async () => {
     const row = charterDraft(admitted.address);
@@ -903,5 +921,37 @@ describe("an account Novi Corpus admits without World ID: the adoption doors tak
     await adopt(production(), row, admitted);
     expect(checkOf(again.checkId).usedAt).toBe(seconds());
     expect(checkOf(first.checkId).usedAt).toBeNull();
+  });
+
+  test("a check written in the very second the account's record was last written counts (the record's milliseconds, floored to the second): both doors take it", async () => {
+    const row = charterDraft(admitted.address);
+    const check = await skipped(row);
+    await delivered(row);
+    const writtenAt = check.passedAt as number;
+    recordedAgain(writtenAt * 1000 + 999);
+    expect(view(row)).toMatchObject({
+      presence: {
+        ...ADMITTED_NONE,
+        status: "passed",
+        passedAt: writtenAt,
+        validUntil: writtenAt + 900,
+      },
+      ready: true,
+    });
+    clock += 1_000;
+    const adoptedAt = await adopt(production(), row, admitted);
+    expect(checkOf(check.checkId).usedAt).toBe(adoptedAt);
+  });
+
+  test("a check written one second before the account's record was last written does not count: both doors answer presence_required; the view reads none", async () => {
+    const row = charterDraft(admitted.address);
+    const check = await skipped(row);
+    await delivered(row);
+    const writtenAt = check.passedAt as number;
+    recordedAgain((writtenAt + 1) * 1000);
+    await bothRefuse(production(), row, "presence_required", admitted);
+    expect(view(row)).toMatchObject({ presence: ADMITTED_NONE, ready: false });
+    expect(checkOf(check.checkId).usedAt).toBeNull();
+    expect(safetyNotes(row.legalBodyId)).toEqual([]);
   });
 });

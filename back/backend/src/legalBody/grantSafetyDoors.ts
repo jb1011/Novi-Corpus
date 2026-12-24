@@ -34,21 +34,23 @@ import { refusal } from "./sentences";
  * order's own and that no adoption used, else 409 `presence_required`, and one that passed more
  * than 900 seconds ago is 409 `presence_expired` (900 exactly is served). A check passed by Novi
  * Corpus's exception, for an account it admits without World ID, counts only while the account's
- * human record, as the door's real-human check read it, is still that same exception
- * (`presenceCheckCounts`); one that does not count is as none. The doors never skip the check
- * themselves: the presence check's request door writes such a check. Then the notice, queued
- * here if it is not yet: until the provider took the email to the recorded address (its outbox
- * row `sent`), 409 `grant_notice_pending`, which the routes send with `Retry-After: 5`; an email to
- * that address that failed for good, 409 `grant_notice_failed` (the Guardian corrects the address,
- * and its next version is told under a key of its own). The email to the replaced address, inside
- * its seven days, is waited for while it is on its way; one that failed for good does not hold the
- * doors. The second the notice was sent is then the later of the two sends. A notice that cannot
- * be queued at all (no email system, which the start refuses where the notice is required, or a
- * queue that failed and wrote its error line) is the 500 `internal_error`: the message is never
- * served without the notice. So, where a check is missing or expired, nothing is queued here: the
- * presence check's request door queues the notice before it opens a check. The acting door holds
- * the adoption's `issuedAt` to the later of the second the check passed and the second the notice
- * was sent, and marks the check used in the adoption's own transaction (`adoption.ts`).
+ * human record, as the door's real-human check read it, is still that same exception, and only if
+ * it passed no earlier than the second that record was last written (`presenceCheckCounts`), so a
+ * removal from the list ends it even if the account is listed again; one that does not count is as
+ * none. The doors never skip the check themselves: the presence check's request door writes such a
+ * check. Then the notice, queued here if it is not yet: until the provider took the email to the
+ * recorded address (its outbox row `sent`), 409 `grant_notice_pending`, which the routes send with
+ * `Retry-After: 5`; an email to that address that failed for good, 409 `grant_notice_failed` (the
+ * Guardian corrects the address, and its next version is told under a key of its own). The email to
+ * the replaced address, inside its seven days, is waited for while it is on its way; one that
+ * failed for good does not hold the doors. The second the notice was sent is then the later of the
+ * two sends. A notice that cannot be queued at all (no email system, which the start refuses where
+ * the notice is required, or a queue that failed and wrote its error line) is the 500
+ * `internal_error`: the message is never served without the notice. So, where a check is missing or
+ * expired, nothing is queued here: the presence check's request door queues the notice before it
+ * opens a check. The acting door holds the adoption's `issuedAt` to the later of the second the
+ * check passed and the second the notice was sent, and marks the check used in the adoption's own
+ * transaction (`adoption.ts`).
  *
  * Where the steps are not required (a test deployment without that setting), the doors do not look
  * for a presence check; the message door queues the notice when the deployment has an email system
@@ -114,16 +116,24 @@ function assertAddressRecorded(deps: LegalBodyOrderDeps, row: LegalBodyRecord): 
  * Whether the passed check `check` counts for the account whose human record is `human`: the one
  * rule both adoption doors, the view and the presence check's request door read, so they cannot
  * disagree. A check passed in World App counts. A check passed by Novi Corpus's exception counts
- * only while the account's human record is still that same exception: its credential
- * `EXCEPTION_CREDENTIAL` and its nullifier the check's reference. So an account removed from the
- * list and verified with World ID since, or under another reference, has no check from it.
+ * only while all three hold: the account's human record is still an exception (its credential
+ * `EXCEPTION_CREDENTIAL`), its nullifier is the check's reference, and the check passed no earlier
+ * than the second the record was last written (`verifiedAt`, in milliseconds, floored to the
+ * second; `passedAt` is in seconds). So an account removed from the list and verified with World
+ * ID since, or under another reference, has no check from it; nor has one removed and listed
+ * again, since the list keeps its reference but the add writes its record again, later.
  */
 export function presenceCheckCounts(
   check: GrantPresenceCheck,
   human: GuardianVerification,
 ): boolean {
   if (check.exceptionReference === null) return true;
-  return human.credential === EXCEPTION_CREDENTIAL && human.nullifier === check.exceptionReference;
+  return (
+    human.credential === EXCEPTION_CREDENTIAL &&
+    human.nullifier === check.exceptionReference &&
+    check.passedAt !== null &&
+    check.passedAt >= Math.floor(human.verifiedAt / 1000)
+  );
 }
 
 /** The check the adoption doors take for the draft's grant, for the account whose human record is

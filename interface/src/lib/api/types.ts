@@ -2408,6 +2408,8 @@ export const GRANT_SAFETY_PRESENCE_STATUSES = [
 export type PresenceRequestAnswer = {
   checkId: string;
   connectorURI: string | null;
+  /** For an admitted account, the row's request end, which may be past when the same check is
+   *  answered again: the times that matter there are the view's `passedAt` and `validUntil`. */
   expiresAt: number;
   admitted: boolean;
 };
