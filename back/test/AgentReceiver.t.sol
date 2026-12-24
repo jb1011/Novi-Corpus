@@ -3,6 +3,7 @@ pragma solidity ^0.8.24;
 
 import {Vm} from "forge-std/Vm.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {AgentReceiver} from "../src/AgentReceiver.sol";
 import {AgentReceiverFactory} from "../src/AgentReceiverFactory.sol";
 import {LegalBody} from "../src/LegalBody.sol";
@@ -821,6 +822,28 @@ contract AgentReceiverTest is AgentReceiverTestBase {
         _assertSwept(own[0], address(receiver), treasury, address(usdc), 0);
     }
 
+    /// With no USDC here, `sweep` and `sweepToken` of USDC make no transfer call, as the NatSpec
+    /// says (a zero balance moves nothing), and each still emits `Swept` with zero. So a USDC
+    /// that refused a transfer of 0 would not make an empty sweep revert.
+    function test_sweep_withNoUsdcCallsNoTransfer() public {
+        (, AgentReceiver receiver) = _collecting();
+        assertEq(usdc.balanceOf(address(receiver)), 0);
+        bytes memory zeroTransfer = abi.encodeCall(IERC20.transfer, (treasury, 0));
+        // USDC stands for a token that refuses a transfer of 0.
+        vm.mockCallRevert(address(usdc), zeroTransfer, "no transfer of 0");
+        vm.expectCall(address(usdc), zeroTransfer, 0);
+
+        vm.recordLogs();
+        vm.prank(stranger);
+        assertEq(receiver.sweep(), 0, "sweep: nothing sent");
+        vm.prank(stranger);
+        assertEq(receiver.sweepToken(address(usdc)), 0, "sweepToken of USDC: nothing sent");
+        Vm.Log[] memory own = _logsOf(vm.getRecordedLogs(), address(receiver));
+        assertEq(own.length, 2, "one Swept each");
+        _assertSwept(own[0], address(receiver), treasury, address(usdc), 0);
+        _assertSwept(own[1], address(receiver), treasury, address(usdc), 0);
+    }
+
     function test_sweep_noTreasuryReverts_moneyStays() public {
         address body = _bodyOf(guardianPk);
         AgentReceiver receiver = _createBy(guardian, body);
@@ -1008,6 +1031,26 @@ contract AgentReceiverTest is AgentReceiverTestBase {
         assertEq(address(receiver).balance, 1 ether, "the coin stays");
         assertEq(own.length, 1);
         _assertSwept(own[0], address(receiver), treasury, address(usdc), 1_000_000);
+    }
+
+    /// A token other than USDC that the contract holds none of: `sweepToken` makes no transfer
+    /// call on it, returns 0 and emits one `Swept` with zero. So a token that refused a transfer
+    /// of 0 would not make the call revert.
+    function test_sweepToken_tokenWithNoBalance() public {
+        (, AgentReceiver receiver) = _collecting();
+        MockUSDC otherToken = new MockUSDC();
+        assertEq(otherToken.balanceOf(address(receiver)), 0);
+        bytes memory zeroTransfer = abi.encodeCall(IERC20.transfer, (treasury, 0));
+        // The token stands for one that refuses a transfer of 0.
+        vm.mockCallRevert(address(otherToken), zeroTransfer, "no transfer of 0");
+        vm.expectCall(address(otherToken), zeroTransfer, 0);
+
+        vm.recordLogs();
+        vm.prank(stranger);
+        assertEq(receiver.sweepToken(address(otherToken)), 0, "nothing sent");
+        Vm.Log[] memory own = _logsOf(vm.getRecordedLogs(), address(receiver));
+        assertEq(own.length, 1, "one Swept");
+        _assertSwept(own[0], address(receiver), treasury, address(otherToken), 0);
     }
 
     function test_sweepToken_tokenThatCallsBack() public {
