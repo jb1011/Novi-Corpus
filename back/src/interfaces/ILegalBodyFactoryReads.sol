@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity 0.8.38;
 
 /// @title ILegalBodyFactoryReads
 /// @notice The three reads the treasury contracts make on the legal body factory.

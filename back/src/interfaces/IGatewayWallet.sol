@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity 0.8.38;
 
 /// @title IGatewayWallet
 /// @notice The three calls the receiving contract makes on Circle Gateway's wallet contract: the
