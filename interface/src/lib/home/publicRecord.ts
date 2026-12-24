@@ -263,8 +263,8 @@ function toView(listRow: Record<string, unknown>, body: Record<string, unknown>)
   chain.push({ k: "Factory status", v: standing });
 
   const documents: RecordLink[] = [];
-  if (charterHref) documents.push({ label: "Charter", href: charterHref, hint: "Text ↗" });
-  if (statementHref) documents.push({ label: "Signed statement", href: statementHref, hint: "JSON ↗" });
+  if (charterHref) documents.push({ label: "Charter", href: charterHref, hint: "Text" });
+  if (statementHref) documents.push({ label: "Signed statement", href: statementHref, hint: "JSON" });
 
   return {
     legalName,

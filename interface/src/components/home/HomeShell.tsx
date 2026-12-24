@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { shortAddress } from '@/components/onboarding/types';
+import { ExternalMark } from '@/components/home/ExternalMark';
 import { getAuthSessionSnapshot, subscribeAuthSession } from '@/lib/api/config';
 
 const THEME_KEY = 'novi-mock-theme';
@@ -61,8 +62,17 @@ export function HomeShell({ children, variant = "site" }: { children?: ReactNode
   }
 
   function chooseTheme(next: 'dark' | 'light') {
+    const style = document.createElement('style');
+    style.appendChild(document.createTextNode('*,*::before,*::after{transition:none !important}'));
+    document.head.appendChild(style);
     document.documentElement.setAttribute('data-theme', next);
     localStorage.setItem(THEME_KEY, next);
+    void document.body.offsetHeight;
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        style.remove();
+      });
+    });
   }
 
   return (
@@ -152,14 +162,14 @@ export function HomeShell({ children, variant = "site" }: { children?: ReactNode
           <div className="col">
             <span className="tag">Agents</span>
             <Link className="item" href="/start"><b>Bring your own agent</b><span>Attach an agent you already run.</span></Link>
-            <a className="item" href={how}><b>Identity link</b><span>Its identity is bound to the company.</span></a>
-            <a className="item" href={how}><b>Guardianship</b><span>One verified human, named in the filing.</span></a>
+            <Link className="item" href="/identity-link"><b>Identity link</b><span>Its identity is bound to the company.</span></Link>
+            <Link className="item" href="/guardianship"><b>Guardianship</b><span>One verified human, named in the filing.</span></Link>
           </div>
           <div className="col">
             <span className="tag">Money</span>
-            <a className="item" href={how}><b>Wallet options</b><span>Custody with us, with you, or with a guardian.</span></a>
-            <a className="item" href={how}><b>Payments</b><span>Paid per call, final in under a second.</span></a>
-            <a className="item" href={how}><b>Settlement</b><span>Invoices and jobs, settled on Arc.</span></a>
+            <Link className="item" href="/wallet-options"><b>Wallet options</b><span>The guardian wallet signs. Novi Corpus holds no keys.</span></Link>
+            <Link className="item" href="/payments"><b>Payments</b><span>A grant says what the agent may do.</span></Link>
+            <Link className="item" href="/settlement"><b>Settlement</b><span>Invoices and jobs come later.</span></Link>
           </div>
           <div className="promo">
             <div>
@@ -193,21 +203,21 @@ export function HomeShell({ children, variant = "site" }: { children?: ReactNode
               </div>
               <div>
                 <h5>Money</h5>
-                <a href={how}>Wallet options</a>
-                <a href={how}>Payments</a>
-                <a href={how}>Settlement</a>
+                <Link href="/wallet-options">Wallet options</Link>
+                <Link href="/payments">Payments</Link>
+                <Link href="/settlement">Settlement</Link>
               </div>
               <div>
                 <h5>Platform</h5>
                 <Link href="/pricing">Pricing</Link>
-                <a href={how}>Docs</a>
-                <a href={how}>API</a>
+                <a href="https://docs.novicorpus.com">Docs<ExternalMark /></a>
+                <a href="https://docs.novicorpus.com/developers/lookup-api/">API<ExternalMark /></a>
               </div>
               <div>
                 <h5>Company</h5>
-                <a href={how}>About</a>
-                <a href={how}>Careers</a>
-                <a href={how}>Legal</a>
+                <Link href="/about">About</Link>
+                <Link href="/careers">Careers</Link>
+                <Link href="/legal">Legal</Link>
               </div>
             </div>
             <div className="base">

@@ -1,0 +1,843 @@
+/* Approved marketing pages. Tokens come from home.css. */
+.home2 a:focus-visible,
+.home2 button:focus-visible{
+  outline: 2px solid var(--blue);
+  outline-offset: 3px;
+}
+
+.home2 .kicker{
+  margin: 0;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  color: var(--dim);
+}
+
+.home2 .ed{
+  padding-top: 96px;
+  padding-bottom: 56px;
+}
+
+.home2 .ed h1,
+.home2 .split-hero h1,
+.home2 .sparse h1,
+.home2 .solo h1{
+  margin-top: 16px;
+  font-size: clamp(44px, 6.4vw, 84px);
+  letter-spacing: -0.045em;
+  line-height: 0.96;
+  max-width: 14ch;
+}
+
+.home2 .ed h1,
+.home2 .sparse h1,
+.home2 .solo h1{
+  max-width: none;
+}
+
+.home2 .ed .lead,
+.home2 .split-hero .lead,
+.home2 .sparse .lead,
+.home2 .solo .lead,
+.home2 .grant-layout .lead{
+  margin-top: 22px;
+  max-width: 38rem;
+}
+
+.home2 .ed .lead,
+.home2 .sparse .lead,
+.home2 .solo .lead,
+.home2 .grant-layout .lead{
+  margin-top: 28px;
+  max-width: none;
+}
+
+.home2 .ink-band{
+  background: var(--ink);
+  color: var(--bg);
+  padding-top: 88px;
+  padding-bottom: 88px;
+  margin-top: 56px;
+}
+
+.home2 .ink-band .kicker{
+  color: color-mix(in srgb, var(--bg) 55%, transparent);
+}
+
+.home2 .ink-band h2{
+  margin-top: 14px;
+  max-width: 16ch;
+  font-size: clamp(36px, 5.2vw, 68px);
+  letter-spacing: -0.04em;
+  line-height: 0.98;
+  color: var(--bg);
+}
+
+.home2 .ink-band p{
+  margin-top: 20px;
+  max-width: 38rem;
+  font-size: 18px;
+  line-height: 1.6;
+  color: color-mix(in srgb, var(--bg) 72%, transparent);
+}
+
+.home2 .ink-band a{
+  color: var(--bg);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+/* About */
+.home2 .about-hero{
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  gap: 40px;
+  align-items: center;
+  padding-top: 56px;
+  padding-bottom: 24px;
+}
+
+.home2 .about-hero .hero-art{
+  min-width: 0;
+  display: grid;
+  place-items: center;
+  overflow: visible;
+  padding: 28px 24px 8px;
+}
+
+.home2 .about-hero .seal{
+  width: 430px;
+  height: 430px;
+}
+
+.home2 .chapters{
+  padding-top: 72px;
+  padding-bottom: 40px;
+  display: grid;
+  gap: 0;
+}
+
+.home2 .chapters article{
+  display: grid;
+  grid-template-columns: minmax(0, 0.38fr) minmax(0, 1fr);
+  gap: 32px;
+  padding: 36px 0;
+  border-top: 1px solid var(--line);
+}
+
+.home2 .chapters h2{
+  font-size: clamp(28px, 3.4vw, 40px);
+  letter-spacing: -0.03em;
+}
+
+.home2 .chapters p{
+  margin: 0;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1.6;
+  max-width: 46ch;
+}
+
+.home2 .beta-close{
+  padding-top: 24px;
+  padding-bottom: 96px;
+}
+
+.home2 .beta-close p{
+  max-width: 42rem;
+  font-size: 20px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+/* Careers: sparse */
+.home2 .sparse{
+  padding-top: 96px;
+  padding-bottom: 64px;
+  min-height: 0;
+}
+
+.home2 .sparse h1{
+  max-width: none;
+}
+
+.home2 .role-empty{
+  padding-top: 24px;
+  padding-bottom: 72px;
+}
+
+.home2 .role-empty h2{
+  margin-top: 12px;
+  font-size: clamp(40px, 6vw, 72px);
+  letter-spacing: -0.04em;
+  line-height: 0.98;
+}
+
+.home2 .role-empty p{
+  margin-top: 18px;
+  max-width: 38rem;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1.6;
+}
+
+/* Legal: document index */
+.home2 .solo{
+  padding-top: 96px;
+  padding-bottom: 40px;
+}
+
+.home2 .solo h1{
+  max-width: none;
+}
+
+.home2 .doc-index{
+  padding-top: 28px;
+  padding-bottom: 56px;
+}
+
+.home2 .doc-index a{
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 20px;
+  align-items: baseline;
+  padding: 26px 0;
+  border-top: 1px solid var(--line);
+}
+
+.home2 .doc-index a:last-child{
+  border-bottom: 1px solid var(--line);
+}
+
+.home2 .doc-index b{
+  font-size: clamp(26px, 3.2vw, 40px);
+  font-weight: 500;
+  letter-spacing: -0.03em;
+}
+
+.home2 .doc-index a > span{
+  color: var(--dim);
+  font-size: 14px;
+}
+
+@media (hover: hover) {
+  .home2 .doc-index a:hover b{
+    color: var(--blue);
+  }
+}
+
+.home2 .legal-note{
+  padding-bottom: 96px;
+}
+
+.home2 .legal-note p{
+  max-width: 42rem;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1.6;
+}
+
+/* Shared split hero */
+.home2 .split-hero{
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 48px;
+  align-items: center;
+  padding-top: 56px;
+  padding-bottom: 40px;
+}
+
+.home2 .split-hero h1{
+  max-width: 12ch;
+}
+
+/* Identity diagram */
+.home2 .link-stage{
+  min-width: 0;
+  padding: 28px 8px 8px;
+}
+
+.home2 .link-stage svg{
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.home2 .answer-spec{
+  padding-top: 24px;
+  padding-bottom: 40px;
+}
+
+.home2 .answer-spec h2{
+  font-size: clamp(28px, 3.4vw, 40px);
+  max-width: 16ch;
+}
+
+.home2 .specimen{
+  margin-top: 28px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  overflow: hidden;
+  box-shadow: var(--shadow);
+}
+
+.home2 .specimen .top{
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 13px 18px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.home2 .specimen .top i{
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--line-2);
+  display: block;
+}
+
+.home2 .specimen .rows{
+  padding: 8px 22px 18px;
+}
+
+.home2 .srow{
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr);
+  gap: 16px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 15px;
+}
+
+.home2 .srow:last-child{
+  border-bottom: 0;
+}
+
+.home2 .srow .k{
+  color: var(--dim);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+}
+
+.home2 .srow .v{
+  color: var(--ink);
+}
+
+.home2 .srow .v.ok{
+  color: var(--mint);
+}
+
+.home2 .seq{
+  padding-top: 24px;
+  padding-bottom: 96px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 36px;
+}
+
+.home2 .seq h3{
+  font-size: 22px;
+}
+
+.home2 .seq p{
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+/* Guardianship */
+.home2 .one-hero{
+  display: grid;
+  grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.3fr);
+  gap: 32px;
+  align-items: end;
+  padding-top: 48px;
+  padding-bottom: 40px;
+}
+
+.home2 .one-mark{
+  font-size: clamp(140px, 22vw, 280px);
+  line-height: 0.78;
+  letter-spacing: -0.08em;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.home2 .one-hero h1{
+  margin-top: 12px;
+  font-size: clamp(40px, 5.4vw, 72px);
+  letter-spacing: -0.045em;
+  line-height: 0.96;
+  max-width: 12ch;
+}
+
+.home2 .spec-list{
+  padding-top: 12px;
+  padding-bottom: 40px;
+}
+
+.home2 .spec-list article{
+  display: grid;
+  grid-template-columns: minmax(0, 0.34fr) minmax(0, 1fr);
+  gap: 28px;
+  padding: 28px 0;
+  border-top: 1px solid var(--line);
+}
+
+.home2 .spec-list h2{
+  font-size: 22px;
+}
+
+.home2 .spec-list p,
+.home2 .spec-list li{
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1.6;
+}
+
+.home2 .spec-list ul{
+  margin: 0;
+  padding-left: 18px;
+}
+
+.home2 .spec-list li + li{
+  margin-top: 8px;
+}
+
+/* Wallet: three holders */
+.home2 .holders{
+  padding-top: 48px;
+  padding-bottom: 72px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+}
+
+.home2 .holders article{
+  padding: 28px 40px 28px 0;
+  min-width: 0;
+}
+
+.home2 .holders article + article{
+  padding-left: 40px;
+  border-left: 1px solid var(--line);
+}
+
+.home2 .holders h2{
+  font-size: clamp(26px, 3vw, 34px);
+  letter-spacing: -0.03em;
+}
+
+.home2 .holders p{
+  margin-top: 18px;
+  color: var(--muted);
+  font-size: 17px;
+  line-height: 1.65;
+}
+
+.home2 .later-note{
+  padding-top: 40px;
+  padding-bottom: 112px;
+}
+
+.home2 .later-note p{
+  max-width: 42rem;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1.6;
+}
+
+/* Payments grant */
+.home2 .grant-layout{
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  gap: 72px;
+  align-items: start;
+  padding-top: 88px;
+  padding-bottom: 72px;
+}
+
+.home2 .grant-layout h1{
+  margin-top: 16px;
+  font-size: clamp(40px, 5.6vw, 72px);
+  letter-spacing: -0.045em;
+  line-height: 0.96;
+  max-width: 12ch;
+}
+
+.home2 .pay-facts{
+  padding-top: 24px;
+  padding-bottom: 112px;
+  display: grid;
+  gap: 0;
+}
+
+.home2 .pay-facts article{
+  display: grid;
+  grid-template-columns: minmax(0, 0.34fr) minmax(0, 1fr);
+  gap: 32px;
+  padding: 44px 0;
+  border-top: 1px solid var(--line);
+}
+
+.home2 .pay-facts h2{
+  font-size: 22px;
+}
+
+.home2 .pay-facts p{
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1.6;
+  max-width: 48ch;
+}
+
+/* Settlement */
+.home2 .record-hero{
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 72px;
+  align-items: center;
+  padding-top: 88px;
+  padding-bottom: 72px;
+}
+
+.home2 .record-hero h1{
+  margin-top: 16px;
+  font-size: clamp(40px, 5.6vw, 72px);
+  letter-spacing: -0.045em;
+  line-height: 0.96;
+  max-width: 12ch;
+}
+
+.home2 .beats{
+  padding-top: 40px;
+  padding-bottom: 72px;
+}
+
+.home2 .beats article{
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  gap: 32px;
+  padding: 44px 0;
+  border-top: 1px solid var(--line);
+}
+
+.home2 .beats .when{
+  color: var(--dim);
+  font-size: 13px;
+  padding-top: 8px;
+}
+
+.home2 .beats h2{
+  font-size: clamp(26px, 3vw, 34px);
+}
+
+.home2 .beats p{
+  margin-top: 16px;
+  color: var(--muted);
+  font-size: 17px;
+  line-height: 1.65;
+  max-width: 56ch;
+}
+
+@media (max-width: 980px) {
+  .home2 .about-hero,
+.home2 .split-hero,
+.home2 .grant-layout,
+.home2 .record-hero,
+.home2 .one-hero{
+    grid-template-columns: 1fr;
+  }
+
+  .home2 .about-hero .hero-art{
+    order: -1;
+  }
+
+  .home2 .about-hero .seal{
+    width: 340px;
+    height: 340px;
+  }
+
+  .home2 .holders{
+    grid-template-columns: 1fr;
+    gap: 36px;
+  }
+
+  .home2 .holders article,
+.home2 .holders article + article{
+    padding: 0;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    padding-top: 32px;
+  }
+
+  .home2 .holders article:first-child{
+    border-top: 0;
+    padding-top: 0;
+  }
+
+  .home2 .seq{
+    grid-template-columns: 1fr;
+    gap: 28px;
+  }
+}
+
+@media (max-width: 760px) {
+  .home2 .ed,
+.home2 .solo,
+.home2 .about-hero,
+.home2 .split-hero,
+.home2 .grant-layout,
+.home2 .record-hero,
+.home2 .one-hero,
+.home2 .sparse{
+    padding-top: 40px;
+  }
+
+  .home2 .ed,
+  .home2 .solo,
+  .home2 .sparse{
+    padding-bottom: 36px;
+  }
+
+  .home2 .record-hero{
+    padding-bottom: 48px;
+    gap: 36px;
+  }
+
+  .home2 .grant-layout{
+    padding-bottom: 48px;
+    gap: 40px;
+  }
+
+  .home2 .beats article{
+    padding: 32px 0;
+  }
+
+  .home2 .ed h1,
+.home2 .split-hero h1,
+.home2 .sparse h1,
+.home2 .solo h1,
+.home2 .one-hero h1,
+.home2 .grant-layout h1,
+.home2 .record-hero h1{
+    max-width: none;
+    font-size: clamp(36px, 11vw, 48px);
+  }
+
+  .home2 .chapters article,
+.home2 .spec-list article,
+.home2 .pay-facts article,
+.home2 .beats article,
+.home2 .srow{
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .home2 .pay-facts article{
+    padding: 36px 0;
+    gap: 12px;
+  }
+
+  .home2 .doc-index a{
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+
+  .home2 .ink-band{
+    padding-top: 64px;
+    padding-bottom: 64px;
+  }
+
+  .home2 .one-mark{
+    font-size: 120px;
+  }
+
+  .home2 .about-hero .seal{
+    width: 290px;
+    height: 290px;
+  }
+}
+
+.home2 .btn{
+  transition-property: scale, transform, opacity, background-color, color, border-color;
+  transition-duration: 150ms;
+  transition-timing-function: ease-out;
+}
+
+.home2 .btn:not(:disabled):active{
+  scale: 0.96;
+}
+
+.home2 .doc-index a b{
+  transition: color 150ms ease-out;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html.motion .home2 .rise,
+html.motion .home2 .ed > *,
+html.motion .home2 .solo > *,
+html.motion .home2 .sparse > *,
+html.motion .home2 .about-hero > div:first-child > *,
+html.motion .home2 .about-hero .hero-art,
+html.motion .home2 .split-hero > div:first-child > *,
+html.motion .home2 .link-stage,
+html.motion .home2 .one-hero .one-mark,
+html.motion .home2 .one-hero > div:last-child > *,
+html.motion .home2 .grant-layout > div:first-child > *,
+html.motion .home2 .grant-layout .specimen,
+html.motion .home2 .record-hero > div:first-child > *,
+html.motion .home2 .record-hero .specimen,
+html.motion .home2 .chapters article,
+html.motion .home2 .doc-index a,
+html.motion .home2 .spec-list article,
+html.motion .home2 .holders article,
+html.motion .home2 .pay-facts article,
+html.motion .home2 .beats article,
+html.motion .home2 .seq article,
+html.motion .home2 .ink-band,
+html.motion .home2 .role-empty > *,
+html.motion .home2 .answer-spec > h2,
+html.motion .home2 .answer-spec > .lead,
+html.motion .home2 .answer-spec .specimen,
+html.motion .home2 .legal-note,
+html.motion .home2 .beta-close,
+html.motion .home2 .later-note{
+    opacity: 0;
+    transform: translateY(22px);
+    transition: opacity 0.7s cubic-bezier(0.2, 0.7, 0.2, 1), transform 0.7s cubic-bezier(0.2, 0.7, 0.2, 1);
+  }
+
+  html.motion .home2 .rise.in,
+html.motion .home2 .ed > *.in,
+html.motion .home2 .solo > *.in,
+html.motion .home2 .sparse > *.in,
+html.motion .home2 .about-hero > div:first-child > *.in,
+html.motion .home2 .about-hero .hero-art.in,
+html.motion .home2 .split-hero > div:first-child > *.in,
+html.motion .home2 .link-stage.in,
+html.motion .home2 .one-hero .one-mark.in,
+html.motion .home2 .one-hero > div:last-child > *.in,
+html.motion .home2 .grant-layout > div:first-child > *.in,
+html.motion .home2 .grant-layout .specimen.in,
+html.motion .home2 .record-hero > div:first-child > *.in,
+html.motion .home2 .record-hero .specimen.in,
+html.motion .home2 .chapters article.in,
+html.motion .home2 .doc-index a.in,
+html.motion .home2 .spec-list article.in,
+html.motion .home2 .holders article.in,
+html.motion .home2 .pay-facts article.in,
+html.motion .home2 .beats article.in,
+html.motion .home2 .seq article.in,
+html.motion .home2 .ink-band.in,
+html.motion .home2 .role-empty > *.in,
+html.motion .home2 .answer-spec > h2.in,
+html.motion .home2 .answer-spec > .lead.in,
+html.motion .home2 .answer-spec .specimen.in,
+html.motion .home2 .legal-note.in,
+html.motion .home2 .beta-close.in,
+html.motion .home2 .later-note.in{
+    opacity: 1;
+    transform: none;
+  }
+
+  html.motion .home2 .d1{ transition-delay: 0.08s; }
+  html.motion .home2 .d2{ transition-delay: 0.16s; }
+  html.motion .home2 .d3{ transition-delay: 0.24s; }
+
+  html.motion .home2 .one-hero .one-mark{
+    transform: translateY(22px) scale(0.96);
+  }
+  html.motion .home2 .one-hero .one-mark.in{
+    transform: none;
+  }
+
+  html.motion .home2 .link-stage .node-co,
+html.motion .home2 .link-stage .node-ag,
+html.motion .home2 .link-stage .link-draw,
+html.motion .home2 .link-stage .link-plus,
+html.motion .home2 .link-stage .link-record{
+    opacity: 0;
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+
+  html.motion .home2 .link-stage.in .node-co{
+    animation: nodeIn 0.55s cubic-bezier(0.2, 0.7, 0.2, 1) 0.08s both;
+  }
+  html.motion .home2 .link-stage.in .node-ag{
+    animation: nodeIn 0.55s cubic-bezier(0.2, 0.7, 0.2, 1) 0.16s both;
+  }
+  html.motion .home2 .link-stage.in .link-draw{
+    animation: fadeIn 0.45s ease-out 0.28s both;
+  }
+  html.motion .home2 .link-stage.in .link-plus{
+    animation: plusIn 0.4s cubic-bezier(0.2, 0.7, 0.2, 1) 0.4s both;
+    transform-origin: 260px 108px;
+  }
+  html.motion .home2 .link-stage.in .link-record{
+    animation: recordIn 0.5s cubic-bezier(0.2, 0.7, 0.2, 1) 0.52s both;
+  }
+
+  html.motion .home2 .specimen .srow{
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  html.motion .home2 .specimen.in .srow{
+    animation: rowIn 0.4s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  }
+  html.motion .home2 .specimen.in .srow:nth-child(1){ animation-delay: 0.08s; }
+  html.motion .home2 .specimen.in .srow:nth-child(2){ animation-delay: 0.16s; }
+  html.motion .home2 .specimen.in .srow:nth-child(3){ animation-delay: 0.24s; }
+  html.motion .home2 .specimen.in .srow:nth-child(4){ animation-delay: 0.32s; }
+  html.motion .home2 .specimen.in .srow:nth-child(5){ animation-delay: 0.4s; }
+}
+
+@keyframes nodeIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes plusIn {
+  from { opacity: 0; transform: scale(0.86); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes recordIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes rowIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home2 .seal .ring,
+.home2 .seal .orbit,
+.home2 .seal .core:before,
+.home2 .seal .chip{
+    animation: none !important;
+  }
+  .home2 .seal .chip{
+    opacity: 1;
+  }
+  html.motion .home2 .rise,
+html.motion .home2 .link-stage .node-co,
+html.motion .home2 .link-stage .node-ag,
+html.motion .home2 .link-stage .link-draw,
+html.motion .home2 .link-stage .link-plus,
+html.motion .home2 .link-stage .link-record,
+html.motion .home2 .specimen .srow{
+    opacity: 1;
+    transform: none;
+    animation: none;
+    transition: none;
+  }
+}

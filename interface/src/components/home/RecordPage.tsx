@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
+import { ExternalMark, leavesApp } from "@/components/home/ExternalMark";
 import type { PublicRecordLoad, PublicRecordView, RecordRow } from "@/lib/home/publicRecord";
 
 function Row({ k, v, mono }: RecordRow) {
@@ -88,7 +89,8 @@ function Record({ record, recordsBase }: { record: PublicRecordView; recordsBase
               <div className="small" style={{ marginTop: 12 }}>
                 This is the identity card. Novi signs it, so a reader can check it was not altered.{" "}
                 <a href={record.statementHref} style={{ color: "var(--blue-hi)" }}>
-                  Read it as JSON ↗
+                  Read it as JSON
+                  {leavesApp(record.statementHref) ? <ExternalMark /> : null}
                 </a>
               </div>
             </div>
@@ -114,7 +116,8 @@ function Record({ record, recordsBase }: { record: PublicRecordView; recordsBase
                   <div className="small" style={{ marginTop: 12 }}>
                     The grant is declared in full, and every narrowing stays readable.{" "}
                     <a href={record.grantHref} style={{ color: "var(--blue-hi)" }}>
-                      Open the grant and its history ↗
+                      Open the grant and its history
+                      {leavesApp(record.grantHref) ? <ExternalMark /> : null}
                     </a>
                   </div>
                 ) : null}
@@ -159,7 +162,8 @@ function Record({ record, recordsBase }: { record: PublicRecordView; recordsBase
                 <div className="small" style={{ marginTop: 12 }}>
                   The statement is checked against this contract, so nobody can quietly edit the record.{" "}
                   <a href={record.explorerHref} style={{ color: "var(--blue-hi)" }}>
-                    Open on the explorer ↗
+                    Open on the explorer
+                    {leavesApp(record.explorerHref) ? <ExternalMark /> : null}
                   </a>
                 </div>
               ) : null}
@@ -244,7 +248,10 @@ function Record({ record, recordsBase }: { record: PublicRecordView; recordsBase
               <div className="body" style={{ display: "grid", gap: 12 }}>
                 {record.documents.map((doc) => (
                   <a key={doc.label} href={doc.href} style={{ display: "flex", justifyContent: "space-between", fontSize: 13 }}>
-                    <span>{doc.label}</span>
+                    <span>
+                      {doc.label}
+                      {leavesApp(doc.href) ? <ExternalMark /> : null}
+                    </span>
                     <span style={{ color: "var(--dim)" }}>{doc.hint}</span>
                   </a>
                 ))}
