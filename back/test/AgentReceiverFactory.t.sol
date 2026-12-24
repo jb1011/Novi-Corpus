@@ -251,6 +251,28 @@ contract AgentReceiverFactoryTest is AgentReceiverTestBase {
         assertEq(receiver, before, "the created contract is at that address");
     }
 
+    /// The address follows the documented rule, computed here from EIP-1014 with no help from
+    /// the creator: CREATE2 by the creator, with the legal body's address as a word for salt, over
+    /// the receiving contract's creation code followed by the legal body as its one argument.
+    /// `create` and `receiverOf` agreeing with each other is not enough, since both would follow
+    /// a rule that drifted from the documented one.
+    function test_receiverOf_isCreate2OverTheLegalBody() public {
+        address body = _bodyOf(guardianPk);
+        bytes32 salt = bytes32(uint256(uint160(body)));
+        bytes32 initCodeHash = keccak256(abi.encodePacked(type(AgentReceiver).creationCode, abi.encode(body)));
+        address expected = address(
+            uint160(uint256(keccak256(abi.encodePacked(bytes1(0xff), address(receivers), salt, initCodeHash))))
+        );
+        assertEq(vm.computeCreate2Address(salt, initCodeHash, address(receivers)), expected, "the cheatcode agrees");
+
+        (address predicted, bool created) = receivers.receiverOf(body);
+        assertFalse(created);
+        assertEq(predicted, expected, "receiverOf follows the rule");
+        address receiver = address(_createBy(guardian, body));
+        assertEq(receiver, expected, "create follows the rule");
+        assertGt(receiver.code.length, 0, "the receiving contract is there");
+    }
+
     function test_twoBodiesTwoReceivers() public {
         address first = _bodyOf(guardianPk);
         address second = _bodyOf(guardianPk);
