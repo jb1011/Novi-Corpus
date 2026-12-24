@@ -7,20 +7,31 @@ import {
 import {IERC721Receiver} from "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
 
 /// @title NoviController
-/// @notice The single governed root of platform authority: the immutable `manager` of every
-///         agent's AgentTreasury + LegalManager, the owner of the factory and its upgrade
-///         beacon, and the custodian of every agent's ERC-8004 identity NFT.
-/// @dev    A selector-allowlisted relay (Euler v2 `GovernorAccessControl` shape, built from
-///         audited OZ 5.1.0 primitives). A cold ADMIN manages roles and can re-key everything;
-///         a hot EXECUTOR (the backend key) may call exactly the selectors it holds, on any
-///         target, with zero per-agent configuration.
+/// @notice The one address through which the platform acts on the legal body factory. The
+///         factory names this contract as its owner; the platform's keys hold roles here and
+///         nothing on the factory itself.
+/// @dev    A relay with a list of allowed selectors (the shape of Euler v2's
+///         `GovernorAccessControl`, built on OpenZeppelin 5.1.0's
+///         `AccessControlDefaultAdminRules`). A cold ADMIN manages the roles and can replace
+///         every key; a hot EXECUTOR (the backend key) may relay exactly the selectors it holds.
 ///
-///         Deliberately absent, because the agent vaults already provide them on-chain:
-///         - no timelock (AgentTreasury/LegalManager each enforce their own delay + guardian veto)
-///         - no pause (the guardian pauses its own vault)
-///         - no upgradeability (this contract is small enough to replace; note that a replacement
-///           implies a new factory and new agents, since `AgentTreasury.manager` is immutable —
-///           the same immutability bet the vaults already make)
+///         In this release (`script/DeployMinimal.s.sol`, {ControllerSelectors}):
+///         - the executor holds two selectors, `createLegalBody` and
+///           `scheduleOperatingAgreementUpdate`, both pinned to the factory;
+///         - `publishVersion`, `withdrawVersion` and `disavowLegalBody` are pinned to the factory
+///           and granted to no one. Each use is a one-off ceremony of the admin through a
+///           {BreakGlassOneShot}, which holds the selector for one call;
+///         - WILDCARD_ROLE is granted to no one.
+///
+///         Deliberately absent:
+///         - no timelock: a relayed call gives the platform no power over a legal body that the
+///           factory does not already bound. A body is created, amended and moved to new code
+///           only with its guardian's approval, and a published version must age before a body
+///           can start on it (see {LegalBodyFactory});
+///         - no pause;
+///         - no upgradeability: this contract is small enough to replace. The factory's ownership
+///           moves in two steps (`Ownable2Step`), so a replacement takes it over through an admin
+///           ceremony, and the factory and every legal body keep their addresses.
 ///
 ///         The relay is stateless: it writes no storage, holds no ERC-20 approvals, and cannot
 ///         hold a role on itself (see {_grantRole}), so a relayed call that re-enters this
@@ -36,14 +47,14 @@ contract NoviController is AccessControlDefaultAdminRules, IERC721Receiver {
 
     /// @notice Optional per-selector target pin. When set, the relay accepts ONLY this target for
     ///         that selector.
-    /// @dev    M5: the ERC-8004 registry is a third-party UPGRADEABLE proxy whose future ABI could
-    ///         grow a selector colliding with one we grant. Pinning `setAgentWallet`/`setMetadata`
-    ///         to the registry address bounds that unknown. The registry selectors and the
-    ///         legal-body factory selectors are pinned; full-product selectors on our own
-    ///         contracts are not (coarse-across-targets is the intended platform-operator
-    ///         semantics). `address(0)` means "unpinned", which is why unbinding is a write of
-    ///         `address(0)`. Constructor pins must be contracts, once per selector; `address(0)`
-    ///         is only the admin's unpin.
+    /// @dev    M5: a selector does not say where it goes. Without a pin, the holder of a selector
+    ///         could relay it to any contract that answers it, including a third-party contract
+    ///         whose ABI later grows a colliding selector. In this release the constructor pins
+    ///         every selector the deploy script names to the legal body factory, and the script
+    ///         grants no selector that is not pinned; the contract itself does not enforce that a
+    ///         granted selector is pinned. `address(0)` means "unpinned", which is why unbinding
+    ///         is a write of `address(0)`. Constructor pins must be contracts, once per selector;
+    ///         `address(0)` is only the admin's unpin.
     mapping(bytes4 => address) public boundTarget;
 
     /// @dev Calldata shorter than 4-byte selector + 20-byte trailing target cannot be a relay.
@@ -74,7 +85,7 @@ contract NoviController is AccessControlDefaultAdminRules, IERC721Receiver {
     error DuplicatePin(bytes4 selector);
 
     /// @notice Emitted for every relayed call. Monitoring keys off the TARGET's own events
-    ///         (design §8); this is the audit trail of who asked.
+    ///         (design §8); this is the record of who asked.
     event Relayed(address indexed caller, address indexed target, bytes4 indexed selector);
     event BoundTargetSet(bytes4 indexed selector, address indexed target);
 
@@ -137,7 +148,7 @@ contract NoviController is AccessControlDefaultAdminRules, IERC721Receiver {
     ///         final 20 bytes, if the caller holds that selector's role (or WILDCARD).
     /// @dev    Non-payable and without a `receive`, so the controller never holds or forwards
     ///         native value (Arc's gas token is USDC — dust sent here is refused, not trapped).
-    ///         Return data and reverts are copied back verbatim so vault custom errors reach the
+    ///         Return data and reverts are copied back verbatim so the target's custom errors reach the
     ///         backend SDK intact.
     fallback() external {
         if (msg.data.length < 24) revert MsgDataInvalid();
@@ -171,9 +182,10 @@ contract NoviController is AccessControlDefaultAdminRules, IERC721Receiver {
         }
     }
 
-    /// @notice Accept ERC-721 custody: the factory hands over each agent's identity NFT.
-    /// @dev    The factory uses a non-callback `transferFrom` today; implementing the hook keeps
-    ///         `_safeMint`/`safeTransferFrom` flows (e.g. registering directly) from bricking.
+    /// @notice Answers the ERC-721 receiver hook.
+    /// @dev    Kept from the earlier product, where this contract held identities. In this release
+    ///         nothing sends it a token: the legal body factory never holds, moves or is approved
+    ///         for an identity.
     function onERC721Received(address, address, uint256, bytes calldata) external pure returns (bytes4) {
         return IERC721Receiver.onERC721Received.selector;
     }
