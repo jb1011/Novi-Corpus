@@ -1036,6 +1036,32 @@ contract LegalBodyRecoveryTest is LegalBodyUpgradeTestBase {
         _assertNoChangePending(body);
     }
 
+    /// The same, with the agreement moved to a fingerprint BELOW the one the change was scheduled
+    /// over. The refusal asks whether the two fingerprints are equal, not which is higher: once
+    /// the agreement has moved, either way, the change can no longer complete and a recovery
+    /// starts.
+    function test_recovery_startsWhenTheAgreementMovesToALowerFingerprint() public {
+        bytes32 lower = bytes32(uint256(OA) - 1);
+        address body = _create();
+        _setRecovery(body);
+        uint256 amendAt = _amend(body, lower);
+        uint256 at = _scheduleChange(body, guardianPk, newGuardianPk);
+        assertEq(_pendingChange(body).operatingAgreementHash, OA);
+        assertTrue(amendAt < at, "the amendment executes during the wait");
+
+        vm.warp(amendAt);
+        vm.prank(stranger);
+        factory.executeOperatingAgreementUpdate(body, lower);
+        assertEq(LegalBody(body).operatingAgreementHash(), lower);
+
+        uint256 recoveryAt = _scheduleRecovery(body);
+        LegalBodyFactory.PendingGuardian memory p = _pendingChange(body);
+        assertEq(p.newGuardian, recovery, "the recovery replaced the guardian's change");
+        assertTrue(p.byRecovery);
+        assertEq(p.operatingAgreementHash, lower);
+        assertEq(recoveryAt, amendAt + 30 days);
+    }
+
     /// The refusal follows the fingerprint, not the history. A change is pending over the
     /// fingerprint OA. An amendment moves the body to NEW, and a recovery would then be accepted;
     /// a second amendment moves it back to OA before any recovery is sent. The change can complete
