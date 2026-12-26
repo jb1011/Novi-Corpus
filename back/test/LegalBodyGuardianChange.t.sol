@@ -1320,6 +1320,27 @@ contract LegalBodyGuardianChangeTest is LegalBodyUpgradeTestBase {
         assertEq(LegalBody(body).guardian(), newGuardian);
     }
 
+    /// The same deaf version, with the two wallets the other way round: here the guardian's
+    /// address is above the new guardian's. The check after the call asks whether the body now
+    /// names the new guardian, not which address is higher, so the change reverts the same way
+    /// and the factory never records a guardian the body does not have.
+    function test_change_deafVersionKeepsTheOldGuardianEitherWayRound() public {
+        address body = _bodyFor(newGuardian, newGuardianPk, DELAY, _now() + 1 hours);
+        assertGt(uint160(newGuardian), uint160(guardian), "the guardian's address is above the new one's");
+        vm.warp(_scheduleUpgradeBy(body, newGuardianPk, _publish(address(new LegalBodyDeafGuardianMock()))));
+        vm.prank(stranger);
+        factory.executeLegalBodyUpgrade(body);
+
+        uint256 at = _scheduleChange(body, newGuardianPk, guardianPk);
+        vm.warp(at);
+        vm.prank(stranger);
+        vm.expectRevert(LegalBodyFactory.GuardianNotSet.selector);
+        factory.executeGuardianChange(body);
+        assertEq(_recordedGuardian(body), newGuardian);
+        assertEq(LegalBody(body).guardian(), newGuardian);
+        assertEq(_pendingChange(body).newGuardian, guardian, "the change stays pending");
+    }
+
     /// A version that handed the body to another registrar: the body refuses this factory's
     /// call, the change reverts as a whole and stays pending.
     function test_change_versionWithAnotherRegistrarReverts() public {
