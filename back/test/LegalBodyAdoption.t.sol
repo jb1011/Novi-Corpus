@@ -724,6 +724,30 @@ contract LegalBodyAdoptionTest is LegalBodyUpgradeTestBase {
         assertEq(factory.predictLegalBody(_linkDigestOf(link)).code.length, 0);
     }
 
+    /// The registrar check asks whether the body still answers to this factory, whichever side of
+    /// the factory's address the other registrar is on: a version that hands the body to the
+    /// address just below the factory's, and one that hands it to the address just above, are
+    /// both refused. The mock's one-time step is version 2's, so each side starts from the same
+    /// state.
+    function test_create_versionThatMovesTheRegistrarIsRefusedOnBothSides() public {
+        address[2] memory others = [address(uint160(address(factory)) - 1), address(uint160(address(factory)) + 1)];
+        uint256 snap = vm.snapshotState();
+        for (uint256 i = 0; i < others.length; i++) {
+            vm.revertToState(snap);
+            assertEq(_publish(address(new LegalBodyMovesRegistrarMock(others[i]))), 2);
+            uint256 t = vm.getBlockTimestamp() + 7 days;
+            vm.warp(t);
+            LegalBodyFactory.Link memory link = _link(t + 1 hours);
+            _expectRefused(
+                link,
+                _adoption(guardianPk, link, 2, t),
+                abi.encodeWithSelector(LegalBodyFactory.VersionBrokeBody.selector, 2)
+            );
+            assertEq(factory.predictLegalBody(_linkDigestOf(link)).code.length, 0);
+            assertEq(factory.creationCount(), 0);
+        }
+    }
+
     /// A version whose reads of the agent and the registrar revert through a body is refused as a
     /// start version, once it is old enough to be adopted: the check after the move reads the
     /// body's agent with a guarded read, which fails, and the whole creation reverts. Nothing is
