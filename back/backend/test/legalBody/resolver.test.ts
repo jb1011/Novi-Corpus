@@ -34,6 +34,7 @@ import {
 import { withKeyedLock } from "../../src/payments/keyedMutex";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import type { DeploySubmission, LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
+import { acct } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -150,9 +151,13 @@ function draft(): LegalBodyRecord {
   const companyId = customerCompany(s, tenant, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
   });
-  const view = createOrder(deps({ maxOpenPerTenant: 50, maxOrdersPerTenantPerDay: 50 }), tenant, {
-    companyId,
-  });
+  const view = createOrder(
+    deps({ maxOpenPerTenant: 50, maxOrdersPerTenantPerDay: 50 }),
+    acct(tenant),
+    {
+      companyId,
+    },
+  );
   adoptFor(s, rowOf(view.id), Date.now(), { agentId: BigInt(++agents) });
   return rowOf(view.id);
 }
@@ -637,7 +642,7 @@ describe("compareAdoptedDigest", () => {
     const companyId = customerCompany(s, tenant, {
       filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
     });
-    const { id } = createOrder(deps(), tenant, { companyId });
+    const { id } = createOrder(deps(), acct(tenant), { companyId });
     expect(s.adoptions.find(id)).toBeUndefined();
     const row = rowOf(id);
     const events = s.repo.listEvents(id);

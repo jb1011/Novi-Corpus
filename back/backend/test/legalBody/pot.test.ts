@@ -49,6 +49,7 @@ import {
   SqliteLegalBodyPotRepository,
 } from "../../src/persistence/legalBodyPotRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
+import { acct } from "../helpers/accounts";
 import { CHAIN_ID, FACTORY } from "../helpers/customerCompanyFixtures";
 import { signedChange } from "../helpers/grantChangeFixtures";
 import { A as GRANT_A } from "../helpers/grantFixtures";
@@ -2059,7 +2060,7 @@ describe("the agent's pot: what is left (potForAgent) and a take to send (prepar
     // A draft abandoned, with a note written straight into the record: no door makes one.
     const companyId = customerCompany(s, G, { filingNumber: "TEST-P9001" });
     const draft = s.repo.create({
-      tenantId: G,
+      tenantId: acct(G),
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,

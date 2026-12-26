@@ -46,6 +46,7 @@ import type {
 import type { CharterGrantRow } from "../../src/persistence/charterGrantRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
+import { acct } from "../helpers/accounts";
 import { ANVIL_ACCOUNT_2, recordHuman } from "../helpers/customerCompanyFixtures";
 import {
   insertChangeRow,
@@ -126,7 +127,7 @@ function charterOrder() {
   const companyId = customerCompany(s, guardian, {
     wordingVersion: CHARTER_LEGAL_TEXTS.declaration.version,
   });
-  const view = createOrder(legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS }), guardian, {
+  const view = createOrder(legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS }), acct(guardian), {
     companyId,
     grant: structuredClone(A),
   });

@@ -14,6 +14,7 @@ import {
   LegalBodyInputError,
   SqliteLegalBodyRepository,
 } from "../../src/persistence/legalBodyRepository";
+import { acct } from "../helpers/accounts";
 import {
   CHAIN_ID as ORDER_CHAIN_ID,
   FACTORY as ORDER_FACTORY,
@@ -55,7 +56,7 @@ beforeEach(() => {
 
 const newBody = (tenant = TENANT, company = "co_1") =>
   repo.create({
-    tenantId: tenant as `0x${string}`,
+    tenantId: acct(tenant as `0x${string}`),
     companyId: company,
     chainId: 5042002,
     factory: FACTORY,
@@ -371,7 +372,7 @@ test("create refuses a fractional amendment delay before writing anything", () =
     expect(
       () =>
         repo.create({
-          tenantId: TENANT,
+          tenantId: acct(TENANT),
           companyId: "co_1",
           chainId: 5042002,
           factory: FACTORY,
@@ -567,7 +568,7 @@ test("a deploy submission and a deploy throw a LegalBodyInputError for malformed
 
 test("create throws a LegalBodyInputError for a chain id or an address no row may hold, and writes nothing", () => {
   const valid = {
-    tenantId: TENANT as `0x${string}`,
+    tenantId: acct(TENANT),
     companyId: "co_1",
     chainId: 5042002,
     factory: FACTORY as `0x${string}`,
@@ -999,7 +1000,7 @@ test("transaction() holds the write lock from its first statement: a unit that r
     const other = new SqliteLegalBodyRepository(second);
     const deployed = (agentId: string, body: string) => {
       const r = unit.create({
-        tenantId: TENANT,
+        tenantId: acct(TENANT),
         companyId: "co_1",
         chainId: 5042002,
         factory: FACTORY,

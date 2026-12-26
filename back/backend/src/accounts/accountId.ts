@@ -26,7 +26,7 @@ export const NEW_ACCOUNT_ID = /^acct_[0-9a-f]{32}$/;
 const ADDRESS_SHAPE = /^0x[0-9a-fA-F]{40}$/;
 
 /** `0x` and 40 hex digits in any letter case: an address before its checksum is looked at. */
-export function hasAddressShape(value: unknown): value is string {
+export function hasAddressShape(value: unknown): value is `0x${string}` {
   return typeof value === "string" && ADDRESS_SHAPE.test(value);
 }
 

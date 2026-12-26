@@ -28,6 +28,7 @@ import {
   type IdentityRepository,
   SqliteIdentityRepository,
 } from "../../src/persistence/identityRepository";
+import { acct } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_4,
@@ -123,7 +124,7 @@ describe("on production the order requires a verified guardian identity record",
   test("a guardian with a World row and no identity record: 403 guardian_identity_not_verified, before any row is written", () => {
     const companyId = company();
     const err = refused(
-      () => createOrder(production(), guardian, { companyId }),
+      () => createOrder(production(), acct(guardian), { companyId }),
       "guardian_identity_not_verified",
       403,
     );
@@ -134,7 +135,7 @@ describe("on production the order requires a verified guardian identity record",
   test("an expired record: 403 guardian_identity_not_verified, nothing written", () => {
     passedRecord(nowMs - DAY_MS);
     refused(
-      () => createOrder(production(), guardian, { companyId: company() }),
+      () => createOrder(production(), acct(guardian), { companyId: company() }),
       "guardian_identity_not_verified",
       403,
     );
@@ -144,7 +145,8 @@ describe("on production the order requires a verified guardian identity record",
   test("the identity record not wired on production: 503 identity_unavailable, nothing written", () => {
     verified();
     refused(
-      () => createOrder(production({ identity: undefined }), guardian, { companyId: company() }),
+      () =>
+        createOrder(production({ identity: undefined }), acct(guardian), { companyId: company() }),
       "identity_unavailable",
       503,
     );
@@ -154,7 +156,7 @@ describe("on production the order requires a verified guardian identity record",
   test("the World row comes first: a tenant that never verified is answered guardian_not_verified, whatever its identity record", () => {
     verified(unverified);
     refused(
-      () => createOrder(production(), unverified, { companyId: company(unverified) }),
+      () => createOrder(production(), acct(unverified), { companyId: company(unverified) }),
       "guardian_not_verified",
       403,
     );
@@ -164,7 +166,7 @@ describe("on production the order requires a verified guardian identity record",
   test("a verified record: the order goes on as today, to the wording's check (a draft agreement is not served on production)", () => {
     verified();
     const err = refused(
-      () => createOrder(production(), guardian, { companyId: company() }),
+      () => createOrder(production(), acct(guardian), { companyId: company() }),
       "legal_text_not_approved",
       503,
     );
@@ -223,7 +225,7 @@ describe("on a sandbox nothing changes, and the identity record is never read", 
     };
     const view = createOrder(
       production({ environment: "sandbox", identity: untouchable }),
-      guardian,
+      acct(guardian),
       { companyId: company() },
     );
     expect(view.state).toBe("draft");

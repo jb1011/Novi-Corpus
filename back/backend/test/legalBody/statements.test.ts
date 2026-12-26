@@ -41,6 +41,7 @@ import { SqliteIdentityRepository } from "../../src/persistence/identityReposito
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqliteWorldIdExceptionRepository } from "../../src/persistence/worldIdExceptionRepository";
 import { EXCEPTION_CREDENTIAL, newExceptionReference } from "../../src/persistence/worldStore";
+import { acct } from "../helpers/accounts";
 import {
   ACTION,
   CHAIN_ID,
@@ -307,7 +308,7 @@ describe("choosing the row", () => {
     // A row of another factory holding the body, and a row of this factory still reserved.
     const elsewhere = bodyIn("linked", s, companyId, { factory: OTHER_FACTORY });
     const reservedId = s.repo.create({
-      tenantId: TENANT,
+      tenantId: acct(TENANT),
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,
@@ -1984,7 +1985,7 @@ describe("by a legal body's own address", () => {
     // A row of this factory still reserved for agent 42: it holds a body address and an agent,
     // and is not public.
     const reservedId = s.repo.create({
-      tenantId: TENANT,
+      tenantId: acct(TENANT),
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,

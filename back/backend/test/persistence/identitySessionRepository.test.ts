@@ -143,7 +143,7 @@ describe("SqliteIdentitySessionRepository", () => {
     repo.insert(session(4, { tenantId: tenant(7), createdAt: T0 + 2 * DAY }));
     expect(repo.latestForTenant(tenant(7))).toMatchObject({ sessionId: sid(4), closedAt: null });
     expect(() => repo.latestForTenant(tenant(7).toLowerCase())).toThrow(
-      "identity session: tenantId must be an EIP-55 checksummed address",
+      "identity session: tenantId must be an account id in its one spelling",
     );
   });
 
@@ -641,7 +641,7 @@ describe("SqliteIdentitySessionRepository", () => {
     const refused = (over: Partial<NewIdentitySession>) =>
       expect(() => repo.insert(session(1, over)));
     refused({ tenantId: tenant(1).toLowerCase() }).toThrow(
-      "identity session: tenantId must be an EIP-55 checksummed address",
+      "identity session: tenantId must be an account id in its one spelling",
     );
     refused({ provider: "persona" as "stripe" }).toThrow(
       /^identity session: provider must be one of stripe/,

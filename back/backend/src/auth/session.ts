@@ -1,5 +1,6 @@
 import { sign, verify } from "hono/jwt";
-import { getAddress } from "viem";
+import { type Address, getAddress } from "viem";
+import { type AccountId, legacyAccountIdOf } from "../accounts/accountId";
 import { AuthError } from "./siwe";
 
 /** Mint an HS256 JWT whose subject is the EIP-55 checksummed tenant address.
@@ -19,13 +20,14 @@ export async function signSession(
   return { token, expiresAt };
 }
 
-/** Verify a session JWT; returns the EIP-55 checksummed tenantId.
+/** Verify a session JWT; returns the account and the wallet, both from the subject: the wallet
+ * is the subject checksummed, and the account its legacy id.
  * Throws AuthError on invalid/expired token.
  */
 export async function verifySession(
   token: string,
   secret: string,
-): Promise<{ tenantId: `0x${string}` }> {
+): Promise<{ tenantId: AccountId; wallet: Address }> {
   let payload: { sub?: unknown };
   try {
     payload = (await verify(token, secret, "HS256")) as { sub?: unknown };
@@ -35,5 +37,6 @@ export async function verifySession(
   if (typeof payload.sub !== "string" || !payload.sub.startsWith("0x")) {
     throw new AuthError("invalid session subject");
   }
-  return { tenantId: getAddress(payload.sub) as `0x${string}` };
+  const wallet = getAddress(payload.sub);
+  return { tenantId: legacyAccountIdOf(wallet), wallet };
 }

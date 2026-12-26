@@ -57,6 +57,7 @@ import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import type { Hex } from "../../src/types";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { acct } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   DECLARANT_OF_RECORD,
@@ -288,7 +289,7 @@ type Deployment = ReturnType<typeof deploy>;
 function linkBody(d: Deployment, companyId: string): void {
   const H = (c: string) => `0x${c.repeat(64)}` as Hex;
   const id = d.legalBodies.create({
-    tenantId: guardian.address,
+    tenantId: acct(guardian.address),
     companyId,
     chainId: CHAIN_ID,
     factory: FACTORY,

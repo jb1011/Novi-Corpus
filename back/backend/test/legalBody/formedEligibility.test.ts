@@ -27,6 +27,7 @@ import { LEGAL_BODY_OPERATING_AGREEMENT } from "../../src/legalBody/texts/operat
 import type { CompanyCheckResult } from "../../src/persistence/companyCheckRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
+import { acct } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   CHAIN_ID,
@@ -184,7 +185,7 @@ describe("a company formed for a legal body", () => {
       filingNumber: FILING_NUMBER,
     });
 
-    const view = createOrder(deps, tenant, { companyId });
+    const view = createOrder(deps, acct(tenant), { companyId });
     expect(view.state).toBe("draft");
     expect(view.companyId).toBe(companyId);
 
@@ -207,7 +208,7 @@ describe("a company formed for a legal body", () => {
     };
     for (const [name, companyId] of Object.entries(cases)) {
       expect(companyEligible(deps, companyId), name).toBe(false);
-      const err = refusalOf(() => createOrder(deps, tenant, { companyId }));
+      const err = refusalOf(() => createOrder(deps, acct(tenant), { companyId }));
       expect(err.code, name).toBe("company_not_eligible");
       expect(err.status, name).toBe(409);
       expect(err.message, name).toBe(LEGAL_BODY_SENTENCES.company_not_eligible);
@@ -225,7 +226,7 @@ describe("a company formed for a legal body", () => {
     for (const [name, companyId] of Object.entries(cases)) {
       expect(companyEligible(deps, companyId), name).toBe(false);
       expect(companyNamesForOrder(deps, companyId), name).toBeNull();
-      const err = refusalOf(() => createOrder(deps, tenant, { companyId }));
+      const err = refusalOf(() => createOrder(deps, acct(tenant), { companyId }));
       expect(err.code, name).toBe("company_not_eligible");
       expect(err.status, name).toBe(409);
     }
@@ -246,7 +247,7 @@ describe("a company formed for a legal body", () => {
     for (const [name, companyId] of Object.entries(cases)) {
       // Eligible: the state filed it and the row carries both facts. Only their text is wrong.
       expect(companyEligible(deps, companyId), name).toBe(true);
-      const err = refusalOf(() => createOrder(deps, tenant, { companyId }));
+      const err = refusalOf(() => createOrder(deps, acct(tenant), { companyId }));
       expect(err.code, name).toBe("company_name_unusable");
       expect(err.status, name).toBe(409);
       expect(err.message, name).toBe(
@@ -263,7 +264,7 @@ describe("a company formed for a legal body", () => {
     const companyId = formedCompany();
     expect(s.companies.setStatus(companyId, "ready", "abandoned")).toBe(true);
     expect(companyEligible(deps, companyId)).toBe(false);
-    expect(refusalOf(() => createOrder(deps, tenant, { companyId })).code).toBe(
+    expect(refusalOf(() => createOrder(deps, acct(tenant), { companyId })).code).toBe(
       "company_not_eligible",
     );
   });
@@ -278,7 +279,7 @@ describe("a company formed for a legal body", () => {
         return s.repo.transaction(fn);
       },
     });
-    const err = refusalOf(() => createOrder(deps, tenant, { companyId }));
+    const err = refusalOf(() => createOrder(deps, acct(tenant), { companyId }));
     expect(err.code).toBe("company_not_eligible");
     expect(err.status).toBe(409);
     expect(err.message).toBe(LEGAL_BODY_SENTENCES.company_not_eligible);
@@ -286,7 +287,7 @@ describe("a company formed for a legal body", () => {
     expect(s.docStore.files.size).toBe(0);
 
     // The next order prints the corrected name.
-    const view = createOrder(orderDeps(), tenant, { companyId });
+    const view = createOrder(orderDeps(), acct(tenant), { companyId });
     expect(s.docStore.get(agreementDocNames(view.id).terms)).toContain(
       '# Operating Agreement of "Lantern Works, LLC"',
     );
@@ -300,7 +301,7 @@ describe("a company formed for a legal body", () => {
         return s.repo.transaction(fn);
       },
     });
-    expect(refusalOf(() => createOrder(deps, tenant, { companyId })).code).toBe(
+    expect(refusalOf(() => createOrder(deps, acct(tenant), { companyId })).code).toBe(
       "company_not_eligible",
     );
     expect(rowCount()).toBe(0);
@@ -317,7 +318,7 @@ describe("a formed company the operator revoked", () => {
     expect(companyEligible(deps, companyId)).toBe(true);
     appendCheck(s.checks, companyId, "revoked");
     expect(companyEligible(deps, companyId)).toBe(false);
-    const err = refusalOf(() => createOrder(deps, tenant, { companyId }));
+    const err = refusalOf(() => createOrder(deps, acct(tenant), { companyId }));
     expect(err.code).toBe("company_not_eligible");
     expect(err.status).toBe(409);
     expect(err.message).toBe(LEGAL_BODY_SENTENCES.company_not_eligible);
@@ -327,16 +328,16 @@ describe("a formed company the operator revoked", () => {
   test("a draft ordered before the revocation: both link functions refuse it company_not_eligible at their re-check", async () => {
     const deps = orderDeps();
     const companyId = formedCompany();
-    const order = createOrder(deps, tenant, { companyId });
+    const order = createOrder(deps, acct(tenant), { companyId });
     adoptFor(s, { legalBodyId: order.id });
     const never = {
       create: async () => {
         throw new Error("the create is never reached");
       },
     };
-    const link = () => linkMessage(deps, tenant, order.id, { agentId: "42" });
+    const link = () => linkMessage(deps, acct(tenant), order.id, { agentId: "42" });
     const submit = () =>
-      submitLink(deps, tenant, order.id, { message: null, signature: "0x" }, never);
+      submitLink(deps, acct(tenant), order.id, { message: null, signature: "0x" }, never);
 
     // Before: both pass rule 1, the eligibility re-check included, and stop at their next step:
     // the chain this test has none of, and the malformed link.
@@ -367,7 +368,7 @@ describe("a formed company the operator revoked", () => {
     // A formed company is established by its filing, which a reinstatement falls back to, as the
     // attestation reads it.
     expect(companyEligible(deps, reinstated)).toBe(true);
-    expect(createOrder(deps, tenant, { companyId: reinstated }).state).toBe("draft");
+    expect(createOrder(deps, acct(tenant), { companyId: reinstated }).state).toBe("draft");
   });
 });
 
@@ -376,7 +377,7 @@ describe("a company formed for agents", () => {
     const deps = orderDeps();
     const companyId = formedCompany({ purposeKind: "agent" });
     expect(companyEligible(deps, companyId)).toBe(false);
-    const err = refusalOf(() => createOrder(deps, tenant, { companyId }));
+    const err = refusalOf(() => createOrder(deps, acct(tenant), { companyId }));
     expect(err.code).toBe("company_not_eligible");
     expect(err.status).toBe(409);
     expect(rowCount()).toBe(0);
@@ -398,7 +399,7 @@ describe("a declared company, as before", () => {
       legalName: "Example Holdings LLC",
       filingNumber: "TEST-0001",
     });
-    const view = createOrder(deps, tenant, { companyId });
+    const view = createOrder(deps, acct(tenant), { companyId });
     expect(view.agreement?.hash).toBe(
       expectedAgreement(
         { legalName: "Example Holdings LLC", filingNumber: "TEST-0001" },
@@ -437,7 +438,7 @@ describe("a filing number in the sandbox stand-in space, on a production company
       pinProduction(companyId);
       // Eligible and printable: only the wall refuses it.
       expect(companyEligible(deps, companyId)).toBe(true);
-      const err = refusalOf(() => createOrder(deps, tenant, { companyId }));
+      const err = refusalOf(() => createOrder(deps, acct(tenant), { companyId }));
       expect(err.code).toBe("filing_number_reserved");
       expect(err.status).toBe(409);
       expect(err.message).toBe(
@@ -454,7 +455,7 @@ describe("a filing number in the sandbox stand-in space, on a production company
     const companyId = declaredCompany({ filingNumber: "TEST-STANDIN-0001" });
     pinProduction(companyId);
     expect(companyEligible(deps, companyId)).toBe(true);
-    expect(refusalOf(() => createOrder(deps, tenant, { companyId })).code).toBe(
+    expect(refusalOf(() => createOrder(deps, acct(tenant), { companyId })).code).toBe(
       "filing_number_reserved",
     );
     expect(rowCount()).toBe(0);
@@ -463,7 +464,7 @@ describe("a filing number in the sandbox stand-in space, on a production company
   test("a sandbox company's stand-in is printed as any number", () => {
     const deps = orderDeps();
     const companyId = formedCompany({ filingNumber: "TEST-STANDIN-D36A9A6177333DB7" });
-    const view = createOrder(deps, tenant, { companyId });
+    const view = createOrder(deps, acct(tenant), { companyId });
     expect(view.state).toBe("draft");
     expect(s.docStore.get(agreementDocNames(view.id).terms)).toContain(
       'with filing number "TEST-STANDIN-D36A9A6177333DB7"',
@@ -474,6 +475,6 @@ describe("a filing number in the sandbox stand-in space, on a production company
     const deps = orderDeps();
     const companyId = formedCompany();
     pinProduction(companyId);
-    expect(createOrder(deps, tenant, { companyId }).state).toBe("draft");
+    expect(createOrder(deps, acct(tenant), { companyId }).state).toBe("draft");
   });
 });

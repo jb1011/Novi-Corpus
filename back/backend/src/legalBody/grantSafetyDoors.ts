@@ -1,4 +1,5 @@
 import type { Address } from "viem";
+import type { AccountId } from "../accounts/accountId";
 import { assertRealHuman } from "../api/routes/worldId";
 import { queueGrantSignatureNotice } from "../email/grantNotice";
 import type { DeliveryState, OutboxRow } from "../email/outbox";
@@ -351,7 +352,7 @@ const PRESENCE_NOT_REQUIRED: GrantSafetyView["presence"] = Object.freeze({
  */
 export function grantSafetyView(
   deps: LegalBodyOrderDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   id: string,
 ): GrantSafetyView {
   const nowMs = (deps.now ?? Date.now)();

@@ -7,6 +7,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { legacyCaller } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 import { startMcpTestClient } from "./helpers";
 
@@ -81,7 +82,7 @@ afterEach(() => db.close());
 test("list_entities returns only the caller tenant's entities", async () => {
   repoSeed(TENANT, "agent1");
   repoSeed(OTHER_TENANT, "agentX");
-  const { key } = apiKeys.mint(TENANT);
+  const { key } = apiKeys.mint(legacyCaller(TENANT));
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({ name: "list_entities", arguments: {} });
@@ -95,7 +96,7 @@ test("list_entities returns only the caller tenant's entities", async () => {
 
 test("get_entity hides another tenant's entity (isError)", async () => {
   repoSeed(OTHER_TENANT, "secret");
-  const { key } = apiKeys.mint(TENANT);
+  const { key } = apiKeys.mint(legacyCaller(TENANT));
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
@@ -111,7 +112,10 @@ test("get_entity hides another tenant's entity (isError)", async () => {
 test("an entity-scoped key lists ONLY its entity (not same-tenant siblings)", async () => {
   repoSeed(TENANT, "agent1");
   repoSeed(TENANT, "agent2");
-  const { key } = apiKeys.mint(TENANT, { entityId: `${TENANT}:agent1`, capability: "read" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), {
+    entityId: `${TENANT}:agent1`,
+    capability: "read",
+  });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({ name: "list_entities", arguments: {} });
@@ -126,7 +130,10 @@ test("an entity-scoped key lists ONLY its entity (not same-tenant siblings)", as
 test("an entity-scoped key cannot get_entity a same-tenant sibling (uniform not found)", async () => {
   repoSeed(TENANT, "agent1");
   repoSeed(TENANT, "agent2");
-  const { key } = apiKeys.mint(TENANT, { entityId: `${TENANT}:agent1`, capability: "read" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), {
+    entityId: `${TENANT}:agent1`,
+    capability: "read",
+  });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const sibling = await client.callTool({
@@ -149,7 +156,7 @@ test("an entity-scoped key cannot get_entity a same-tenant sibling (uniform not 
 test("fund_treasury on a bound entity returns a status", async () => {
   repoSeed(TENANT, "agent1");
   // fund_treasury requires the "provision" capability (S1).
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
@@ -164,7 +171,7 @@ test("fund_treasury on a bound entity returns a status", async () => {
 });
 
 test("schema://agent-spec resource returns the AgentSpec JSON schema", async () => {
-  const { key } = apiKeys.mint(TENANT);
+  const { key } = apiKeys.mint(legacyCaller(TENANT));
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const r = await client.readResource({ uri: "schema://agent-spec" });

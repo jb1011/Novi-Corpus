@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import type { Address, Hex } from "viem";
+import { type AccountId, requireAccountId } from "../accounts/accountId";
 
 /**
  * A CUSTOMER'S DECLARATION: the statement of authority by which a guardian names an existing
@@ -21,7 +22,7 @@ export const filingKeyOf = (filingNumber: string): string =>
 
 export interface CompanyDeclaration {
   companyId: string;
-  tenantId: Address;
+  tenantId: AccountId;
   humanNullifier: string;
   declarantName: string | null; // null once erased
   declarantTitle: string | null;
@@ -95,7 +96,7 @@ interface Row {
 function toDeclaration(r: Row): CompanyDeclaration {
   return {
     companyId: r.company_id,
-    tenantId: r.tenant_id as Address,
+    tenantId: requireAccountId("tenantId", r.tenant_id),
     humanNullifier: r.human_nullifier,
     declarantName: r.declarant_name,
     declarantTitle: r.declarant_title,

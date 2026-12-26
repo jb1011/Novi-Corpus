@@ -82,6 +82,7 @@ import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository"
 import { SqliteResidenceRepository } from "../../src/persistence/residenceRepository";
 import { SqliteScreeningRepository } from "../../src/persistence/screeningRepository";
 import { parseSqliteUtc } from "../../src/util/sqliteTime";
+import { acct } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -179,7 +180,7 @@ function draft(): LegalBodyRecord {
   const companyId = customerCompany(s, guardian.address, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
   });
-  return rowOf(createOrder(legalBodyOrderDeps(s), guardian.address, { companyId }).id);
+  return rowOf(createOrder(legalBodyOrderDeps(s), acct(guardian.address), { companyId }).id);
 }
 
 /** A draft of the guardian on the Charter pair, with fixture `A`, for a company declared under the
@@ -191,7 +192,7 @@ function charterOrder(): LegalBodyRecord {
   });
   const orderDoor = legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS, maxOpenPerTenant: 20 });
   return rowOf(
-    createOrder(orderDoor, guardian.address, { companyId, grant: structuredClone(A) }).id,
+    createOrder(orderDoor, acct(guardian.address), { companyId, grant: structuredClone(A) }).id,
   );
 }
 
@@ -228,7 +229,7 @@ function verify(
   return verifyAdoption({
     chainId: CHAIN_ID,
     factory: FACTORY,
-    tenantId: guardian.address,
+    tenantId: acct(guardian.address),
     order: row,
     terms: row.oaManifestHash === null ? { textId: "", textVersion: "" } : frozenOf(row),
     issuedAt,
@@ -343,7 +344,7 @@ describe("verifyAdoption", () => {
     // Nor is the guardian's own signature checked for another tenant.
     const own = await signed(row, BigInt(NOW));
     await refused(
-      () => verify(row, String(NOW), own.signature, { tenantId: stranger.address }),
+      () => verify(row, String(NOW), own.signature, { tenantId: acct(stranger.address) }),
       "adoption_not_valid",
     );
   });
@@ -401,7 +402,7 @@ describe("verifyAdoption", () => {
   test("an order with no frozen agreement has nothing to adopt", async () => {
     const companyId = customerCompany(s, guardian.address, { filingNumber: "TEST-0900" });
     const unfrozen = s.repo.create({
-      tenantId: guardian.address,
+      tenantId: acct(guardian.address),
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,
@@ -468,7 +469,7 @@ describe("the adoption door's write", () => {
 
   test("a draft abandoned between the check of the signature and the write is refused order_closed by the read under the lock, and no row is written", async () => {
     const row = charterOrder();
-    const served = await adoptionMessage(doors(), guardian.address, row.legalBodyId, {
+    const served = await adoptionMessage(doors(), acct(guardian.address), row.legalBodyId, {
       agentId: "42",
     });
     const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
@@ -487,7 +488,7 @@ describe("the adoption door's write", () => {
 
     let caught: unknown;
     try {
-      await adoptAgreement(deps, guardian.address, row.legalBodyId, {
+      await adoptAgreement(deps, acct(guardian.address), row.legalBodyId, {
         agentId: "42",
         issuedAt: served.issuedAt,
         signature,
@@ -507,11 +508,11 @@ describe("the adoption door's write", () => {
 
   test("the same adoption, with nothing in between, is stored", async () => {
     const row = charterOrder();
-    const served = await adoptionMessage(doors(), guardian.address, row.legalBodyId, {
+    const served = await adoptionMessage(doors(), acct(guardian.address), row.legalBodyId, {
       agentId: "42",
     });
     const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
-    const { adoptedAt } = await adoptAgreement(doors(), guardian.address, row.legalBodyId, {
+    const { adoptedAt } = await adoptAgreement(doors(), acct(guardian.address), row.legalBodyId, {
       agentId: "42",
       issuedAt: served.issuedAt,
       signature,
@@ -597,13 +598,13 @@ describe("the adoption doors serve the factory's form, for one agent and its key
     status: number,
   ): Promise<void> {
     await refusedAs(
-      () => adoptionMessage(d, guardian.address, row.legalBodyId, { agentId }),
+      () => adoptionMessage(d, acct(guardian.address), row.legalBodyId, { agentId }),
       code,
       status,
     );
     const posted = { ...(await postedFor(factoryFormOf(row))), agentId };
     await refusedAs(
-      () => adoptAgreement(d, guardian.address, row.legalBodyId, posted),
+      () => adoptAgreement(d, acct(guardian.address), row.legalBodyId, posted),
       code,
       status,
     );
@@ -640,7 +641,7 @@ describe("the adoption doors serve the factory's form, for one agent and its key
     const ending = rowOf(
       createOrder(
         legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS, maxOpenPerTenant: 20 }),
-        guardian.address,
+        acct(guardian.address),
         { companyId, grant: { ...structuredClone(A), endsOn: lastDay } },
       ).id,
     );
@@ -659,7 +660,7 @@ describe("the adoption doors serve the factory's form, for one agent and its key
       publishedAt: BigInt(seconds()) - SEVEN_DAYS,
       withdrawn: false,
     });
-    const served = await adoptionMessage(doors(), guardian.address, row.legalBodyId, {
+    const served = await adoptionMessage(doors(), acct(guardian.address), row.legalBodyId, {
       agentId: "42",
     });
     const message = factoryFormOf(row, { version: 3n, implementation: LATER_IMPLEMENTATION });
@@ -699,7 +700,7 @@ describe("the adoption doors serve the factory's form, for one agent and its key
 
     // The largest agentId a uint256 holds is served too.
     const max = (2n ** 256n - 1n).toString();
-    const big = await adoptionMessage(doors(), guardian.address, row.legalBodyId, {
+    const big = await adoptionMessage(doors(), acct(guardian.address), row.legalBodyId, {
       agentId: max,
     });
     expect(big.typedData.message.agentId).toBe(max);
@@ -712,7 +713,7 @@ describe("the adoption doors serve the factory's form, for one agent and its key
     clock = (placedAt + 40) * 1000;
     const headTime = placedAt + 10;
     chain.head.mockResolvedValue({ number: LINK_HEAD.number, timestamp: BigInt(headTime) });
-    const served = await adoptionMessage(doors(), guardian.address, row.legalBodyId, {
+    const served = await adoptionMessage(doors(), acct(guardian.address), row.legalBodyId, {
       agentId: "42",
     });
     expect(served.issuedAt).toBe(String(headTime));
@@ -721,7 +722,7 @@ describe("the adoption doors serve the factory's form, for one agent and its key
 
     const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
     await expect(
-      adoptAgreement(doors(), guardian.address, row.legalBodyId, {
+      adoptAgreement(doors(), acct(guardian.address), row.legalBodyId, {
         agentId: "42",
         issuedAt: served.issuedAt,
         signature,
@@ -763,13 +764,13 @@ describe("the adoption doors serve the factory's form, for one agent and its key
       return { take: () => left-- > 0 };
     };
     const d = doors({ tenantBucket: twoTokens });
-    await adoptionMessage(d, guardian.address, row.legalBodyId, { agentId: "42" });
-    await adoptionMessage(d, guardian.address, row.legalBodyId, { agentId: "42" });
+    await adoptionMessage(d, acct(guardian.address), row.legalBodyId, { agentId: "42" });
+    await adoptionMessage(d, acct(guardian.address), row.legalBodyId, { agentId: "42" });
     expect(tenantAsks).toEqual([guardian.address, guardian.address]);
     const reads = chainReads();
     const before = everyTable();
     await refusedAs(
-      () => adoptionMessage(d, guardian.address, row.legalBodyId, { agentId: "42" }),
+      () => adoptionMessage(d, acct(guardian.address), row.legalBodyId, { agentId: "42" }),
       "rate_limited",
       429,
     );
@@ -781,7 +782,7 @@ describe("the adoption doors serve the factory's form, for one agent and its key
     const empty = { take: () => false };
     await refusedAs(
       () =>
-        adoptionMessage(doors({ doorBudget: empty }), guardian.address, row.legalBodyId, {
+        adoptionMessage(doors({ doorBudget: empty }), acct(guardian.address), row.legalBodyId, {
           agentId: "42",
         }),
       "rate_limited",
@@ -796,7 +797,7 @@ describe("the adoption doors serve the factory's form, for one agent and its key
       () =>
         adoptionMessage(
           doors({ tenantBucket: () => empty, doorBudget: empty }),
-          guardian.address,
+          acct(guardian.address),
           row.legalBodyId,
           { agentId: "042" },
         ),
@@ -864,7 +865,7 @@ describe("the adoption doors serve the factory's form, for one agent and its key
     const serve = () =>
       adoptionMessage(
         doors({ adoptionMaxAgeSeconds: MAX_AGE_SECONDS }),
-        guardian.address,
+        acct(guardian.address),
         row.legalBodyId,
         {
           agentId: "42",
@@ -914,13 +915,13 @@ describe("the adoption doors serve the factory's form, for one agent and its key
     const placedAt = Math.floor(parseSqliteUtc(row.createdAt) / 1000);
     clock = (placedAt + 5) * 1000;
     chain.head.mockResolvedValue({ number: LINK_HEAD.number, timestamp: BigInt(placedAt) });
-    const served = await adoptionMessage(doors(), guardian.address, row.legalBodyId, {
+    const served = await adoptionMessage(doors(), acct(guardian.address), row.legalBodyId, {
       agentId: "42",
     });
     expect(served.issuedAt).toBe(String(placedAt));
     const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
     await expect(
-      adoptAgreement(doors(), guardian.address, row.legalBodyId, {
+      adoptAgreement(doors(), acct(guardian.address), row.legalBodyId, {
         agentId: "42",
         issuedAt: served.issuedAt,
         signature,
@@ -958,7 +959,7 @@ describe("the adoption doors serve the factory's form, for one agent and its key
       { ...START_VERSION, version: 2n, publishedAt: at() - SEVEN_DAYS },
     ]) {
       chain.startVersion.mockResolvedValue(start);
-      const served = await adoptionMessage(doors(), guardian.address, row.legalBodyId, {
+      const served = await adoptionMessage(doors(), acct(guardian.address), row.legalBodyId, {
         agentId: "42",
       });
       expect(served.typedData.message.version).toBe(start.version.toString());
@@ -967,7 +968,7 @@ describe("the adoption doors serve the factory's form, for one agent and its key
     await expect(
       adoptAgreement(
         doors(),
-        guardian.address,
+        acct(guardian.address),
         row.legalBodyId,
         await postedFor(factoryFormOf(row, { version: 2n })),
       ),
@@ -980,9 +981,9 @@ describe("the adoption doors serve the factory's form, for one agent and its key
     const october = doors({ texts: legalTextsWithStatus({}) });
     const before = everyTable();
     for (const run of [
-      () => adoptionMessage(october, guardian.address, row.legalBodyId, { agentId: "42" }),
+      () => adoptionMessage(october, acct(guardian.address), row.legalBodyId, { agentId: "42" }),
       async () =>
-        adoptAgreement(october, guardian.address, row.legalBodyId, {
+        adoptAgreement(october, acct(guardian.address), row.legalBodyId, {
           agentId: "42",
           issuedAt: String(seconds()),
           signature: PLACEHOLDER_ADOPTION_SIGNATURE,
@@ -1007,19 +1008,19 @@ describe("the adoption doors serve the factory's form, for one agent and its key
     const row = charterOrder();
     const { adoptedAt } = await adoptAgreement(
       doors(),
-      guardian.address,
+      acct(guardian.address),
       row.legalBodyId,
       await postedFor(factoryFormOf(row)),
     );
     clock += 60_000;
-    const again = await adoptionMessage(doors(), guardian.address, row.legalBodyId, {
+    const again = await adoptionMessage(doors(), acct(guardian.address), row.legalBodyId, {
       agentId: "42",
     });
     expect(again.typedData.message).toMatchObject({ agentId: "42", agentKey: AGENT_WALLET });
     const before = everyTable();
     const reads = chainReads();
     await refusedAs(
-      () => adoptionMessage(doors(), guardian.address, row.legalBodyId, { agentId: "43" }),
+      () => adoptionMessage(doors(), acct(guardian.address), row.legalBodyId, { agentId: "43" }),
       "agent_differs_from_adoption",
       409,
     );
@@ -1027,7 +1028,7 @@ describe("the adoption doors serve the factory's form, for one agent and its key
     expect(chainReads()).toBe(reads);
     expect(everyTable()).toEqual(before);
     await expect(
-      adoptAgreement(doors(), guardian.address, row.legalBodyId, {
+      adoptAgreement(doors(), acct(guardian.address), row.legalBodyId, {
         ...(await postedFor(factoryFormOf(row, { agentId: 43n }))),
       }),
     ).resolves.toEqual({ adoptedAt });
@@ -1046,7 +1047,7 @@ describe("the adoption doors serve the factory's form, for one agent and its key
     // The same signature with a v of 0 or 1, as some wallets write it: stored as 27 or 28.
     const v = Number.parseInt(posted.signature.slice(-2), 16);
     const lowV = `${posted.signature.slice(0, -2)}0${v - 27}` as Hex;
-    const answer = await adoptAgreement(doors(), guardian.address, row.legalBodyId, {
+    const answer = await adoptAgreement(doors(), acct(guardian.address), row.legalBodyId, {
       ...posted,
       signature: lowV,
     });
@@ -1095,7 +1096,7 @@ describe("the adoption doors serve the factory's form, for one agent and its key
         async () =>
           adoptAgreement(
             doors(),
-            guardian.address,
+            acct(guardian.address),
             row.legalBodyId,
             await postedFor(factoryFormOf(row, other)),
           ),
@@ -1104,7 +1105,7 @@ describe("the adoption doors serve the factory's form, for one agent and its key
     // A message for agent 43, posted as agent 42's.
     await refused(
       async () =>
-        adoptAgreement(doors(), guardian.address, row.legalBodyId, {
+        adoptAgreement(doors(), acct(guardian.address), row.legalBodyId, {
           ...(await postedFor(factoryFormOf(row, { agentId: 43n }))),
           agentId: "42",
         }),
@@ -1121,7 +1122,7 @@ describe("the adoption doors serve the factory's form, for one agent and its key
       async () =>
         adoptAgreement(
           doors(),
-          guardian.address,
+          acct(guardian.address),
           row.legalBodyId,
           await postedFor(factoryFormOf(row, { issuedAt: BigInt(placedAt - 1) })),
         ),
@@ -1131,7 +1132,7 @@ describe("the adoption doors serve the factory's form, for one agent and its key
     await expect(
       adoptAgreement(
         doors(),
-        guardian.address,
+        acct(guardian.address),
         row.legalBodyId,
         await postedFor(factoryFormOf(row, { issuedAt: BigInt(placedAt) })),
       ),
@@ -1144,7 +1145,7 @@ describe("the adoption doors serve the factory's form, for one agent and its key
     for (const issuedAt of ["x", "", "01", " 1", "1.5", seconds(), null, undefined])
       await refused(
         () =>
-          adoptAgreement(doors(), guardian.address, row.legalBodyId, {
+          adoptAgreement(doors(), acct(guardian.address), row.legalBodyId, {
             agentId: "42",
             issuedAt,
             signature,
@@ -1158,14 +1159,14 @@ describe("the adoption doors serve the factory's form, for one agent and its key
     const row = charterOrder();
     const adoptedAt = adoptFor(s, row, clock);
     await expect(
-      adoptAgreement(doors({ chain: noChain }), guardian.address, row.legalBodyId, {}),
+      adoptAgreement(doors({ chain: noChain }), acct(guardian.address), row.legalBodyId, {}),
     ).resolves.toEqual({ adoptedAt });
   });
 
   test("the message door writes nothing but the grant notice, as before", async () => {
     const quiet = charterOrder();
     const before = everyTable();
-    await adoptionMessage(doors(), guardian.address, quiet.legalBodyId, { agentId: "42" });
+    await adoptionMessage(doors(), acct(guardian.address), quiet.legalBodyId, { agentId: "42" });
     expect(everyTable()).toEqual(before);
 
     // With an email system and a recorded address: the notice is queued, and nothing else.
@@ -1178,7 +1179,7 @@ describe("the adoption doors serve the factory's form, for one agent and its key
     const row = charterOrder();
     const queued = doors({ grantSafety: grantSafetyDepsOf(db, outbox) });
     const ahead = everyTable();
-    await adoptionMessage(queued, guardian.address, row.legalBodyId, { agentId: "42" });
+    await adoptionMessage(queued, acct(guardian.address), row.legalBodyId, { agentId: "42" });
     const after = everyTable();
     const changed = Object.keys(after).filter(
       (name) => JSON.stringify(after[name]) !== JSON.stringify(ahead[name]),
@@ -1356,7 +1357,8 @@ describe("the adoption in words", () => {
       wordingVersion: "2026-11-draft-3",
     });
     return rowOf(
-      createOrder(charterDeps(), guardian.address, { companyId, grant: structuredClone(A) }).id,
+      createOrder(charterDeps(), acct(guardian.address), { companyId, grant: structuredClone(A) })
+        .id,
     );
   }
 
@@ -1369,7 +1371,7 @@ describe("the adoption in words", () => {
     const { digest } = await verifyAdoption({
       chainId: CHAIN_ID,
       factory: FACTORY,
-      tenantId: guardian.address,
+      tenantId: acct(guardian.address),
       order: row,
       terms: frozenOf(row),
       issuedAt: String(nowSec),
@@ -1428,7 +1430,7 @@ describe("the adoption in words", () => {
   test("the earlier form follows the text the order was frozen with, and the doors serve neither earlier form: on the Charter they serve the factory's, with the same words", async () => {
     const row = charterDraft();
     expect(buildAdoptionMessage(row, frozenOf(row), 1n).statement).toBe(SENTENCE);
-    const served = await adoptionMessage(charterDeps(), guardian.address, row.legalBodyId, {
+    const served = await adoptionMessage(charterDeps(), acct(guardian.address), row.legalBodyId, {
       agentId: "42",
     });
     expect(served.typedData.primaryType).toBe("LegalBodyAdoption");
@@ -1492,11 +1494,11 @@ describe("the adoption in words", () => {
 
   test("a round trip in words, in the factory's form: the doors serve, the guardian signs as served, and the row holds the words and checks again", async () => {
     const row = charterDraft();
-    const served = await adoptionMessage(charterDeps(), guardian.address, row.legalBodyId, {
+    const served = await adoptionMessage(charterDeps(), acct(guardian.address), row.legalBodyId, {
       agentId: "42",
     });
     const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
-    await adoptAgreement(charterDeps(), guardian.address, row.legalBodyId, {
+    await adoptAgreement(charterDeps(), acct(guardian.address), row.legalBodyId, {
       agentId: "42",
       issuedAt: served.issuedAt,
       signature,
@@ -1586,7 +1588,7 @@ describe("the adoption in words", () => {
       const signature = (await guardian.signTypedData(asReceived(typedData))) as Hex;
       await refused(
         () =>
-          adoptAgreement(deps, guardian.address, row.legalBodyId, {
+          adoptAgreement(deps, acct(guardian.address), row.legalBodyId, {
             agentId: "42",
             issuedAt: String(issuedAt),
             signature,
@@ -2610,7 +2612,7 @@ describe("the notice before a grant is served for signature", () => {
     });
     const orderDoor = legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS, maxOpenPerTenant: 10 });
     const row = rowOf(
-      createOrder(orderDoor, guardian.address, { companyId, grant: structuredClone(A) }).id,
+      createOrder(orderDoor, acct(guardian.address), { companyId, grant: structuredClone(A) }).id,
     );
     passPresenceCheck(production(), row, seconds());
     return row;
@@ -2681,7 +2683,7 @@ describe("the notice before a grant is served for signature", () => {
   ): Promise<void> {
     await refusedAs(
       () =>
-        adoptionMessage(deps, guardian.address, row.legalBodyId, {
+        adoptionMessage(deps, acct(guardian.address), row.legalBodyId, {
           agentId: AGENT_ID,
           ...shown(deps),
         }),
@@ -2690,7 +2692,7 @@ describe("the notice before a grant is served for signature", () => {
     );
     const posted = { ...(await signedAt(row, seconds())), ...shown(deps) };
     await refusedAs(
-      () => adoptAgreement(deps, guardian.address, row.legalBodyId, posted),
+      () => adoptAgreement(deps, acct(guardian.address), row.legalBodyId, posted),
       code,
       status,
     );
@@ -2707,11 +2709,14 @@ describe("the notice before a grant is served for signature", () => {
   ): Promise<void> {
     const reads = chain.startVersion.mock.calls.length;
     await expect(
-      adoptionMessage(deps, guardian.address, row.legalBodyId, { agentId: AGENT_ID, ...posted }),
+      adoptionMessage(deps, acct(guardian.address), row.legalBodyId, {
+        agentId: AGENT_ID,
+        ...posted,
+      }),
     ).rejects.toThrow(/no words of adoption/);
     const signedNow = await signedAt(row, seconds());
     await expect(
-      adoptAgreement(deps, guardian.address, row.legalBodyId, { ...signedNow, ...posted }),
+      adoptAgreement(deps, acct(guardian.address), row.legalBodyId, { ...signedNow, ...posted }),
     ).rejects.toThrow(/no words of adoption/);
     expect(chain.startVersion.mock.calls.length).toBe(reads + 2);
     expect(s.adoptions.find(row.legalBodyId)).toBeUndefined();
@@ -2741,7 +2746,7 @@ describe("the notice before a grant is served for signature", () => {
     // The acting door first: it queues the notice as the message door does.
     const early = { ...(await signedAt(row, seconds())), ...SHOWN };
     await refusedAs(
-      () => adoptAgreement(production(), guardian.address, row.legalBodyId, early),
+      () => adoptAgreement(production(), acct(guardian.address), row.legalBodyId, early),
       "grant_notice_pending",
       409,
     );
@@ -2760,13 +2765,13 @@ describe("the notice before a grant is served for signature", () => {
     const sentAt = Math.floor(sentRow.sentAt / 1000);
 
     clock += 2_000;
-    const served = await adoptionMessage(production(), guardian.address, row.legalBodyId, {
+    const served = await adoptionMessage(production(), acct(guardian.address), row.legalBodyId, {
       agentId: AGENT_ID,
       ...SHOWN,
     });
     expect(served.issuedAt).toBe(String(seconds()));
     const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
-    const answer = await adoptAgreement(production(), guardian.address, row.legalBodyId, {
+    const answer = await adoptAgreement(production(), acct(guardian.address), row.legalBodyId, {
       agentId: AGENT_ID,
       issuedAt: served.issuedAt,
       signature,
@@ -2809,7 +2814,7 @@ describe("the notice before a grant is served for signature", () => {
     for (let poll = 0; poll < 3; poll += 1)
       await refusedAs(
         () =>
-          adoptionMessage(throttled, guardian.address, row.legalBodyId, {
+          adoptionMessage(throttled, acct(guardian.address), row.legalBodyId, {
             agentId: AGENT_ID,
             ...SHOWN,
           }),
@@ -2824,7 +2829,7 @@ describe("the notice before a grant is served for signature", () => {
     clock += 2_000;
     await refusedAs(
       () =>
-        adoptionMessage(throttled, guardian.address, row.legalBodyId, {
+        adoptionMessage(throttled, acct(guardian.address), row.legalBodyId, {
           agentId: AGENT_ID,
           ...SHOWN,
         }),
@@ -2834,7 +2839,7 @@ describe("the notice before a grant is served for signature", () => {
     // The tenant's bucket refused: the doors' budget was not asked.
     expect(asked).toBe(1);
     expect(chain.head).not.toHaveBeenCalled();
-    const served = await adoptionMessage(production(), guardian.address, row.legalBodyId, {
+    const served = await adoptionMessage(production(), acct(guardian.address), row.legalBodyId, {
       agentId: AGENT_ID,
       ...SHOWN,
     });
@@ -2876,13 +2881,13 @@ describe("the notice before a grant is served for signature", () => {
     if (sentRow?.sentAt == null) throw new Error("the notice is not sent");
     const sentAt = Math.floor(sentRow.sentAt / 1000);
     // The view reads the recorded address's own send, and ready.
-    const view = grantSafetyView(production(), guardian.address, row.legalBodyId);
+    const view = grantSafetyView(production(), acct(guardian.address), row.legalBodyId);
     expect(view.notice).toMatchObject({ required: true, status: "sent", sentAt });
     expect(view.ready).toBe(true);
     clock += 1_000;
     expect(
       (
-        await adoptionMessage(production(), guardian.address, row.legalBodyId, {
+        await adoptionMessage(production(), acct(guardian.address), row.legalBodyId, {
           agentId: AGENT_ID,
           ...SHOWN,
         })
@@ -2892,7 +2897,7 @@ describe("the notice before a grant is served for signature", () => {
     await expect(
       adoptAgreement(
         production(),
-        guardian.address,
+        acct(guardian.address),
         row.legalBodyId,
         await signedShownAt(row, sentAt),
       ),
@@ -2914,7 +2919,7 @@ describe("the notice before a grant is served for signature", () => {
     clock += 1_000;
     // A change inside the seven days' reach: the notice goes to the new address and the replaced one.
     record();
-    const view = () => grantSafetyView(production(), guardian.address, row.legalBodyId);
+    const view = () => grantSafetyView(production(), acct(guardian.address), row.legalBodyId);
     await bothRefuse(production(), row, "grant_notice_pending");
     const current = grantSignatureNoticeIdempotencyKey(row.publicId, 2);
     const previous = grantSignatureNoticeIdempotencyKey(row.publicId, 2, "previous");
@@ -2959,7 +2964,7 @@ describe("the notice before a grant is served for signature", () => {
     clock += 2_000;
     expect(
       (
-        await adoptionMessage(production(), guardian.address, row.legalBodyId, {
+        await adoptionMessage(production(), acct(guardian.address), row.legalBodyId, {
           agentId: AGENT_ID,
           ...SHOWN,
         })
@@ -2971,7 +2976,7 @@ describe("the notice before a grant is served for signature", () => {
       async () =>
         adoptAgreement(
           production(),
-          guardian.address,
+          acct(guardian.address),
           row.legalBodyId,
           await signedShownAt(row, laterAt - 1),
         ),
@@ -2981,7 +2986,7 @@ describe("the notice before a grant is served for signature", () => {
     await expect(
       adoptAgreement(
         production(),
-        guardian.address,
+        acct(guardian.address),
         row.legalBodyId,
         await signedShownAt(row, laterAt),
       ),
@@ -3015,7 +3020,7 @@ describe("the notice before a grant is served for signature", () => {
       async () =>
         adoptAgreement(
           production(),
-          guardian.address,
+          acct(guardian.address),
           row.legalBodyId,
           await signedShownAt(row, sentAt - 1),
         ),
@@ -3026,7 +3031,7 @@ describe("the notice before a grant is served for signature", () => {
 
     const answer = await adoptAgreement(
       production(),
-      guardian.address,
+      acct(guardian.address),
       row.legalBodyId,
       await signedShownAt(row, sentAt),
     );
@@ -3059,7 +3064,7 @@ describe("the notice before a grant is served for signature", () => {
     chain.head.mockResolvedValue({ number: LINK_HEAD.number, timestamp: BigInt(sentAt - 1) });
     await refusedAs(
       () =>
-        adoptionMessage(production(), guardian.address, row.legalBodyId, {
+        adoptionMessage(production(), acct(guardian.address), row.legalBodyId, {
           agentId: AGENT_ID,
           ...SHOWN,
         }),
@@ -3070,13 +3075,13 @@ describe("the notice before a grant is served for signature", () => {
     expect(s.adoptions.find(row.legalBodyId)).toBeUndefined();
 
     chain.head.mockResolvedValue({ number: LINK_HEAD.number, timestamp: BigInt(sentAt) });
-    const served = await adoptionMessage(production(), guardian.address, row.legalBodyId, {
+    const served = await adoptionMessage(production(), acct(guardian.address), row.legalBodyId, {
       agentId: AGENT_ID,
       ...SHOWN,
     });
     expect(served.issuedAt).toBe(String(sentAt));
     const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
-    const answer = await adoptAgreement(production(), guardian.address, row.legalBodyId, {
+    const answer = await adoptAgreement(production(), acct(guardian.address), row.legalBodyId, {
       agentId: AGENT_ID,
       issuedAt: served.issuedAt,
       signature,
@@ -3093,13 +3098,13 @@ describe("the notice before a grant is served for signature", () => {
     clock += 1_000;
     await deliver();
     clock += 1_000;
-    const served = await adoptionMessage(production(), guardian.address, row.legalBodyId, {
+    const served = await adoptionMessage(production(), acct(guardian.address), row.legalBodyId, {
       agentId: AGENT_ID,
       ...SHOWN,
     });
     const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
     await expect(
-      adoptAgreement(production(), guardian.address, row.legalBodyId, {
+      adoptAgreement(production(), acct(guardian.address), row.legalBodyId, {
         agentId: AGENT_ID,
         issuedAt: served.issuedAt,
         signature,
@@ -3114,14 +3119,14 @@ describe("the notice before a grant is served for signature", () => {
     const links = linkCount();
     expect(
       (
-        await adoptionMessage(production(), guardian.address, row.legalBodyId, {
+        await adoptionMessage(production(), acct(guardian.address), row.legalBodyId, {
           agentId: AGENT_ID,
         })
       ).issuedAt,
     ).toBe(String(seconds()));
     expect(outboxRows()).toEqual(rows);
     expect(linkCount()).toBe(links);
-    const view = grantSafetyView(production(), guardian.address, row.legalBodyId);
+    const view = grantSafetyView(production(), acct(guardian.address), row.legalBodyId);
     expect(view.notice).toMatchObject({ required: true, address: "recorded", status: "none" });
     expect(view.ready).toBe(true);
 
@@ -3133,17 +3138,22 @@ describe("the notice before a grant is served for signature", () => {
       find: () => ({ ...stored, manifestHash: `0x${"ab".repeat(32)}` }),
     });
     expect(
-      grantSafetyView(production({ adoptions: otherHash }), guardian.address, row.legalBodyId)
+      grantSafetyView(production({ adoptions: otherHash }), acct(guardian.address), row.legalBodyId)
         .ready,
     ).toBe(false);
     // The adoption used the draft's presence check: the Guardian confirms again in World App.
     passPresenceCheck(production(), row, seconds());
     await refusedAs(
       () =>
-        adoptionMessage(production({ adoptions: otherHash }), guardian.address, row.legalBodyId, {
-          agentId: AGENT_ID,
-          ...SHOWN,
-        }),
+        adoptionMessage(
+          production({ adoptions: otherHash }),
+          acct(guardian.address),
+          row.legalBodyId,
+          {
+            agentId: AGENT_ID,
+            ...SHOWN,
+          },
+        ),
       "grant_notice_pending",
       409,
     );
@@ -3156,7 +3166,7 @@ describe("the notice before a grant is served for signature", () => {
     // No address recorded, no notice: the stored time all the same, and nothing queued or written.
     const posted = await signedAt(row, seconds());
     await expect(
-      adoptAgreement(production(), guardian.address, row.legalBodyId, posted),
+      adoptAgreement(production(), acct(guardian.address), row.legalBodyId, posted),
     ).resolves.toEqual({ adoptedAt });
     expect(outboxRows()).toEqual([]);
     expect(safetyNotes(row.legalBodyId)).toEqual([]);
@@ -3174,7 +3184,7 @@ describe("the notice before a grant is served for signature", () => {
     const unrecorded = charterDraft();
     expect(
       (
-        await adoptionMessage(sandbox(), guardian.address, unrecorded.legalBodyId, {
+        await adoptionMessage(sandbox(), acct(guardian.address), unrecorded.legalBodyId, {
           agentId: AGENT_ID,
         })
       ).issuedAt,
@@ -3187,7 +3197,7 @@ describe("the notice before a grant is served for signature", () => {
     await expect(
       adoptAgreement(
         sandbox(),
-        guardian.address,
+        acct(guardian.address),
         direct.legalBodyId,
         await signedAt(direct, seconds()),
       ),
@@ -3197,14 +3207,14 @@ describe("the notice before a grant is served for signature", () => {
     // The message door queues the notice and serves the message without waiting for it; the
     // adoption is stored while the notice still waits, with no note.
     const row = charterDraft();
-    const served = await adoptionMessage(sandbox(), guardian.address, row.legalBodyId, {
+    const served = await adoptionMessage(sandbox(), acct(guardian.address), row.legalBodyId, {
       agentId: AGENT_ID,
     });
     const key = grantSignatureNoticeIdempotencyKey(row.publicId, 1);
     expect(outboxRows()).toEqual([{ idempotency_key: key, status: "pending" }]);
     const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
     await expect(
-      adoptAgreement(sandbox(), guardian.address, row.legalBodyId, {
+      adoptAgreement(sandbox(), acct(guardian.address), row.legalBodyId, {
         agentId: AGENT_ID,
         issuedAt: served.issuedAt,
         signature,
@@ -3219,7 +3229,7 @@ describe("the notice before a grant is served for signature", () => {
       (
         await adoptionMessage(
           sandbox({ grantSafety: grantSafetyDepsOf(db, undefined) }),
-          guardian.address,
+          acct(guardian.address),
           quiet.legalBodyId,
           { agentId: AGENT_ID },
         )
@@ -3237,7 +3247,7 @@ describe("the notice before a grant is served for signature", () => {
     clock += 1_000;
     await deliver();
     expect(
-      (await adoptionMessage(on, guardian.address, row.legalBodyId, { agentId: AGENT_ID }))
+      (await adoptionMessage(on, acct(guardian.address), row.legalBodyId, { agentId: AGENT_ID }))
         .issuedAt,
     ).toBe(String(seconds()));
   });
@@ -3317,7 +3327,7 @@ describe("the notice before a grant is served for signature", () => {
     await deliver();
     expect(
       (
-        await adoptionMessage(production(), guardian.address, row.legalBodyId, {
+        await adoptionMessage(production(), acct(guardian.address), row.legalBodyId, {
           agentId: AGENT_ID,
           ...SHOWN,
         })
@@ -3341,7 +3351,7 @@ describe("the notice before a grant is served for signature", () => {
     const unwired = charterDraft();
     expect(
       (
-        await adoptionMessage(sandbox(), guardian.address, unwired.legalBodyId, {
+        await adoptionMessage(sandbox(), acct(guardian.address), unwired.legalBodyId, {
           agentId: AGENT_ID,
         })
       ).issuedAt,
@@ -3356,7 +3366,7 @@ describe("the notice before a grant is served for signature", () => {
       (
         await adoptionMessage(
           sandbox({ screening: off }),
-          guardian.address,
+          acct(guardian.address),
           switchedOff.legalBodyId,
           { agentId: AGENT_ID },
         )
@@ -3411,7 +3421,7 @@ describe("the notice before a grant is served for signature", () => {
     ): Promise<void> {
       await refusedAs(
         () =>
-          adoptionMessage(deps, guardian.address, row.legalBodyId, {
+          adoptionMessage(deps, acct(guardian.address), row.legalBodyId, {
             agentId: AGENT_ID,
             ...posted,
           }),
@@ -3420,7 +3430,11 @@ describe("the notice before a grant is served for signature", () => {
       );
       const signedNow = await signedAt(row, seconds());
       await refusedAs(
-        () => adoptAgreement(deps, guardian.address, row.legalBodyId, { ...signedNow, ...posted }),
+        () =>
+          adoptAgreement(deps, acct(guardian.address), row.legalBodyId, {
+            ...signedNow,
+            ...posted,
+          }),
         code,
         status,
       );
@@ -3443,7 +3457,9 @@ describe("the notice before a grant is served for signature", () => {
       // A message door asked as before, with nothing posted.
       await refusedAs(
         () =>
-          adoptionMessage(production(), guardian.address, row.legalBodyId, { agentId: AGENT_ID }),
+          adoptionMessage(production(), acct(guardian.address), row.legalBodyId, {
+            agentId: AGENT_ID,
+          }),
         "guardian_notice_required",
         409,
       );
@@ -3507,14 +3523,14 @@ describe("the notice before a grant is served for signature", () => {
       clock += 1_000;
       await deliver();
       clock += 1_000;
-      const served = await adoptionMessage(production(), guardian.address, row.legalBodyId, {
+      const served = await adoptionMessage(production(), acct(guardian.address), row.legalBodyId, {
         agentId: AGENT_ID,
         ...posted,
       });
       expect(served.issuedAt).toBe(String(seconds()));
       const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
       await expect(
-        adoptAgreement(production(), guardian.address, row.legalBodyId, {
+        adoptAgreement(production(), acct(guardian.address), row.legalBodyId, {
           agentId: AGENT_ID,
           issuedAt: served.issuedAt,
           signature,
@@ -3541,30 +3557,35 @@ describe("the notice before a grant is served for signature", () => {
       clock += 1_000;
       await deliver();
       clock += 1_000;
-      const served = await adoptionMessage(production(), guardian.address, row.legalBodyId, {
+      const served = await adoptionMessage(production(), acct(guardian.address), row.legalBodyId, {
         agentId: AGENT_ID,
         ...posted,
       });
       const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
-      const { adoptedAt } = await adoptAgreement(production(), guardian.address, row.legalBodyId, {
-        agentId: AGENT_ID,
-        issuedAt: served.issuedAt,
-        signature,
-        ...posted,
-      });
+      const { adoptedAt } = await adoptAgreement(
+        production(),
+        acct(guardian.address),
+        row.legalBodyId,
+        {
+          agentId: AGENT_ID,
+          issuedAt: served.issuedAt,
+          signature,
+          ...posted,
+        },
+      );
 
       clock += 60_000;
       // Nothing posted, or another version: the stored time, and the message, with no check.
       for (const again of [{}, { guardianNoticeVersion: "older" }]) {
         await expect(
-          adoptAgreement(production(), guardian.address, row.legalBodyId, {
+          adoptAgreement(production(), acct(guardian.address), row.legalBodyId, {
             ...(await signedAt(row, seconds())),
             ...again,
           }),
         ).resolves.toEqual({ adoptedAt });
         expect(
           (
-            await adoptionMessage(production(), guardian.address, row.legalBodyId, {
+            await adoptionMessage(production(), acct(guardian.address), row.legalBodyId, {
               agentId: AGENT_ID,
               ...again,
             })
@@ -3588,7 +3609,7 @@ describe("the notice before a grant is served for signature", () => {
       const ending = rowOf(
         createOrder(
           legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS, maxOpenPerTenant: 10 }),
-          guardian.address,
+          acct(guardian.address),
           { companyId, grant: { ...structuredClone(A), endsOn: lastDay } },
         ).id,
       );
@@ -3605,13 +3626,13 @@ describe("the notice before a grant is served for signature", () => {
         { guardianNoticeVersion: 2 },
       ]) {
         const row = charterDraft();
-        const served = await adoptionMessage(sandbox(), guardian.address, row.legalBodyId, {
+        const served = await adoptionMessage(sandbox(), acct(guardian.address), row.legalBodyId, {
           agentId: AGENT_ID,
           ...posted,
         });
         const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
         await expect(
-          adoptAgreement(sandbox(), guardian.address, row.legalBodyId, {
+          adoptAgreement(sandbox(), acct(guardian.address), row.legalBodyId, {
             agentId: AGENT_ID,
             issuedAt: served.issuedAt,
             signature,
@@ -3639,13 +3660,13 @@ describe("the notice before a grant is served for signature", () => {
       await bothRefuseWith(on, row, {}, "guardian_notice_required");
       await bothRefuseWith(on, row, { guardianNoticeVersion: "older" }, "guardian_notice_outdated");
       const posted = { guardianNoticeVersion: VERSION };
-      const served = await adoptionMessage(on, guardian.address, row.legalBodyId, {
+      const served = await adoptionMessage(on, acct(guardian.address), row.legalBodyId, {
         agentId: AGENT_ID,
         ...posted,
       });
       const signature = (await guardian.signTypedData(asReceived(served.typedData))) as Hex;
       await expect(
-        adoptAgreement(on, guardian.address, row.legalBodyId, {
+        adoptAgreement(on, acct(guardian.address), row.legalBodyId, {
           agentId: AGENT_ID,
           issuedAt: served.issuedAt,
           signature,

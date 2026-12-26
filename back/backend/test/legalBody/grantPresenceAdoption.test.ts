@@ -45,6 +45,7 @@ import { SqliteGuardianWorldSessionRepository } from "../../src/persistence/guar
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqliteWorldIdExceptionRepository } from "../../src/persistence/worldIdExceptionRepository";
 import { EXCEPTION_CREDENTIAL } from "../../src/persistence/worldStore";
+import { acct } from "../helpers/accounts";
 import {
   ACTION,
   ANVIL_ACCOUNT_2,
@@ -174,7 +175,7 @@ function charterDraft(owner: Address = guardian.address): LegalBodyRecord {
     wordingVersion: "2026-11-draft-3",
   });
   const door = legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS, maxOpenPerTenant: 20 });
-  const id = createOrder(door, owner, { companyId, grant: structuredClone(A) }).id;
+  const id = createOrder(door, acct(owner), { companyId, grant: structuredClone(A) }).id;
   return s.repo.findById(id) as LegalBodyRecord;
 }
 
@@ -231,9 +232,17 @@ async function bothRefuse(
   code: string,
   signer: Signer = guardian,
 ) {
-  await refusedAs(() => adoptionMessage(deps, signer.address, row.legalBodyId, SHOWN), code, 409);
+  await refusedAs(
+    () => adoptionMessage(deps, acct(signer.address), row.legalBodyId, SHOWN),
+    code,
+    409,
+  );
   const posted = await signedAt(row, seconds(), signer);
-  await refusedAs(() => adoptAgreement(deps, signer.address, row.legalBodyId, posted), code, 409);
+  await refusedAs(
+    () => adoptAgreement(deps, acct(signer.address), row.legalBodyId, posted),
+    code,
+    409,
+  );
   expect(s.adoptions.find(row.legalBodyId)).toBeUndefined();
 }
 
@@ -244,13 +253,13 @@ async function adopt(
   row: LegalBodyRecord,
   signer: Signer = guardian,
 ): Promise<number> {
-  const served = await adoptionMessage(deps, signer.address, row.legalBodyId, {
+  const served = await adoptionMessage(deps, acct(signer.address), row.legalBodyId, {
     ...SHOWN,
     agentId: AGENT_ID,
   });
   const { adoptedAt } = await adoptAgreement(
     deps,
-    signer.address,
+    acct(signer.address),
     row.legalBodyId,
     await signedAt(row, Number(served.issuedAt), signer),
   );
@@ -266,7 +275,7 @@ async function noticeSent(
   signer: Signer = guardian,
 ): Promise<number> {
   await refusedAs(
-    () => adoptionMessage(deps, signer.address, row.legalBodyId, SHOWN),
+    () => adoptionMessage(deps, acct(signer.address), row.legalBodyId, SHOWN),
     "grant_notice_pending",
     409,
   );
@@ -356,7 +365,7 @@ describe("the adoption doors, where the presence check is required", () => {
     clock = (passedAt + 900) * 1000;
     expect(
       (
-        await adoptionMessage(production(), guardian.address, served.legalBodyId, {
+        await adoptionMessage(production(), acct(guardian.address), served.legalBodyId, {
           ...SHOWN,
           agentId: AGENT_ID,
         })
@@ -365,7 +374,7 @@ describe("the adoption doors, where the presence check is required", () => {
     await expect(
       adoptAgreement(
         production(),
-        guardian.address,
+        acct(guardian.address),
         served.legalBodyId,
         await signedAt(served, passedAt + 900),
       ),
@@ -384,7 +393,7 @@ describe("the adoption doors, where the presence check is required", () => {
     passPresenceCheck(production(), late, seconds());
     expect(
       (
-        await adoptionMessage(production(), guardian.address, late.legalBodyId, {
+        await adoptionMessage(production(), acct(guardian.address), late.legalBodyId, {
           ...SHOWN,
           agentId: AGENT_ID,
         })
@@ -416,7 +425,7 @@ describe("the adoption doors, where the presence check is required", () => {
     try {
       await adoptAgreement(
         production(),
-        guardian.address,
+        acct(guardian.address),
         row.legalBodyId,
         await signedAt(row, passedAt - 1),
       );
@@ -440,7 +449,7 @@ describe("the adoption doors, where the presence check is required", () => {
     await expect(
       adoptAgreement(
         production(),
-        guardian.address,
+        acct(guardian.address),
         row.legalBodyId,
         await signedAt(row, passedAt),
       ),
@@ -487,21 +496,21 @@ describe("the adoption doors, where the presence check is required", () => {
     await expect(
       adoptAgreement(
         production(),
-        guardian.address,
+        acct(guardian.address),
         row.legalBodyId,
         await signedAt(row, seconds()),
       ),
     ).resolves.toEqual({ adoptedAt });
     expect(
       (
-        await adoptionMessage(production(), guardian.address, row.legalBodyId, {
+        await adoptionMessage(production(), acct(guardian.address), row.legalBodyId, {
           agentId: AGENT_ID,
         })
       ).issuedAt,
     ).toBe(String(seconds()));
     expect(safetyNotes(row.legalBodyId)).toHaveLength(1);
 
-    const view = grantSafetyView(production(), guardian.address, row.legalBodyId);
+    const view = grantSafetyView(production(), acct(guardian.address), row.legalBodyId);
     expect(view.presence).toStrictEqual({
       required: true,
       enrolled: false,
@@ -528,7 +537,12 @@ describe("the adoption doors, where the presence check is required", () => {
     }) as typeof s.repo;
     const posted = await signedAt(row, seconds());
     await expect(
-      adoptAgreement(production({ repo: noteFails }), guardian.address, row.legalBodyId, posted),
+      adoptAgreement(
+        production({ repo: noteFails }),
+        acct(guardian.address),
+        row.legalBodyId,
+        posted,
+      ),
     ).rejects.toThrow("disk full");
     expect(s.adoptions.find(row.legalBodyId)).toBeUndefined();
     expect(checkOf(check.checkId).usedAt).toBeNull();
@@ -538,7 +552,7 @@ describe("the adoption doors, where the presence check is required", () => {
     expect(safetyNotes(row.legalBodyId)).toEqual([]);
 
     await expect(
-      adoptAgreement(production(), guardian.address, row.legalBodyId, posted),
+      adoptAgreement(production(), acct(guardian.address), row.legalBodyId, posted),
     ).resolves.toEqual({ adoptedAt: seconds() });
     expect(checkOf(check.checkId).usedAt).toBe(seconds());
     expect(safetyNotes(row.legalBodyId)).toHaveLength(1);
@@ -561,7 +575,7 @@ describe("the adoption doors, where the presence check is required", () => {
     });
     const posted = await signedAt(row, seconds());
     await refusedAs(
-      () => adoptAgreement(refusesUse, guardian.address, row.legalBodyId, posted),
+      () => adoptAgreement(refusesUse, acct(guardian.address), row.legalBodyId, posted),
       "presence_required",
       409,
     );
@@ -581,14 +595,14 @@ describe("the adoption doors, where the presence check is required", () => {
     await expect(
       adoptAgreement(
         production(),
-        guardian.address,
+        acct(guardian.address),
         row.legalBodyId,
         await signedAt(row, seconds()),
       ),
     ).resolves.toEqual({ adoptedAt });
     expect(
       (
-        await adoptionMessage(production(), guardian.address, row.legalBodyId, {
+        await adoptionMessage(production(), acct(guardian.address), row.legalBodyId, {
           agentId: AGENT_ID,
         })
       ).issuedAt,
@@ -602,13 +616,13 @@ describe("the adoption doors, where the presence check is required", () => {
     const row = charterDraft();
     record();
     await refusedAs(
-      () => adoptionMessage(on, guardian.address, row.legalBodyId),
+      () => adoptionMessage(on, acct(guardian.address), row.legalBodyId),
       "presence_required",
       409,
     );
     const posted = await signedAt(row, seconds());
     await refusedAs(
-      () => adoptAgreement(on, guardian.address, row.legalBodyId, posted),
+      () => adoptAgreement(on, acct(guardian.address), row.legalBodyId, posted),
       "presence_required",
       409,
     );
@@ -633,7 +647,7 @@ describe("where the presence check is not required, the doors and the view do no
     enrol();
     const row = charterDraft();
     const check = passPresenceCheck(off, row, seconds());
-    const view = grantSafetyView(off, guardian.address, row.legalBodyId);
+    const view = grantSafetyView(off, acct(guardian.address), row.legalBodyId);
     expect(view.presence).toStrictEqual({
       required: false,
       enrolled: false,
@@ -652,23 +666,27 @@ describe("where the presence check is not required, the doors and the view do no
     const companyId = customerCompany(s, guardian.address, {
       filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
     });
-    const id = createOrder(legalBodyOrderDeps(s, { maxOpenPerTenant: 20 }), guardian.address, {
-      companyId,
-    }).id;
+    const id = createOrder(
+      legalBodyOrderDeps(s, { maxOpenPerTenant: 20 }),
+      acct(guardian.address),
+      {
+        companyId,
+      },
+    ).id;
     const row = s.repo.findById(id) as LegalBodyRecord;
     const october = production({ texts: legalTextsWithStatus({ agreement: "approved" }) });
     // Past every step, both doors reach the text's words of adoption, and it has none.
     await expect(
-      adoptionMessage(october, guardian.address, id, { agentId: AGENT_ID }),
+      adoptionMessage(october, acct(guardian.address), id, { agentId: AGENT_ID }),
     ).rejects.toThrow(/no words of adoption/);
     const signedNow = await signedAt(row, seconds());
-    await expect(adoptAgreement(october, guardian.address, id, signedNow)).rejects.toThrow(
+    await expect(adoptAgreement(october, acct(guardian.address), id, signedNow)).rejects.toThrow(
       /no words of adoption/,
     );
     expect(s.adoptions.find(id)).toBeUndefined();
     expect(db.prepare("SELECT COUNT(*) AS n FROM grant_presence_checks").get()).toEqual({ n: 0 });
     expect(safetyNotes(id)).toEqual([]);
-    expect(grantSafetyView(october, guardian.address, id)).toMatchObject({
+    expect(grantSafetyView(october, acct(guardian.address), id)).toMatchObject({
       needed: false,
       presence: { required: false, enrolled: false, status: "none" },
       ready: true,
@@ -678,7 +696,7 @@ describe("where the presence check is not required, the doors and the view do no
 
 describe("the view's presence block, where the check is required", () => {
   const view = (row: LegalBodyRecord) =>
-    grantSafetyView(production(), guardian.address, row.legalBodyId);
+    grantSafetyView(production(), acct(guardian.address), row.legalBodyId);
   const NONE = {
     required: true,
     enrolled: false,
@@ -790,12 +808,12 @@ describe("an account Novi Corpus admits without World ID: the adoption doors tak
   });
 
   const view = (row: LegalBodyRecord) =>
-    grantSafetyView(production(), admitted.address, row.legalBodyId);
+    grantSafetyView(production(), acct(admitted.address), row.legalBodyId);
   /** The request door's click, on production, World not wired: answers the check written. */
   async function skipped(row: LegalBodyRecord): Promise<GrantPresenceCheck> {
     const answer = await requestPresenceCheck(
       production(),
-      admitted.address,
+      acct(admitted.address),
       row.legalBodyId,
       SHOWN,
     );
@@ -877,7 +895,7 @@ describe("an account Novi Corpus admits without World ID: the adoption doors tak
     try {
       await adoptAgreement(
         production(),
-        admitted.address,
+        acct(admitted.address),
         row.legalBodyId,
         await signedAt(row, writtenAt - 1, admitted),
       );
@@ -891,14 +909,14 @@ describe("an account Novi Corpus admits without World ID: the adoption doors tak
     expect(checkOf(check.checkId).usedAt).toBeNull();
     // Another wallet's signature of the served message adopts nothing: the signature is still
     // required.
-    const served = await adoptionMessage(production(), admitted.address, row.legalBodyId, {
+    const served = await adoptionMessage(production(), acct(admitted.address), row.legalBodyId, {
       ...SHOWN,
       agentId: AGENT_ID,
     });
     await expect(
       adoptAgreement(
         production(),
-        admitted.address,
+        acct(admitted.address),
         row.legalBodyId,
         await signedAt(row, Number(served.issuedAt), guardian),
       ),

@@ -1,4 +1,6 @@
 import { type Address, type Hex, isAddressEqual } from "viem";
+import type { AccountId } from "../accounts/accountId";
+import { legacyWalletOf } from "../accounts/legacyWallet";
 import { type CreateAdoption, LegalBodyGasTooHighError } from "../adapters/arc/legalBodyChain";
 import { ContractRevertError } from "../adapters/arc/relay";
 import { ownAgentWallet } from "./agentWalletRule";
@@ -152,14 +154,14 @@ export async function checkLink(
     signature: Hex;
     /** The guardian's stored adoption, as the create would carry it. */
     adoption: CreateAdoption;
-    expected: { tenant: Address; operatingAgreementHash: Hex; amendmentDelay: bigint };
+    expected: { tenant: AccountId; operatingAgreementHash: Hex; amendmentDelay: bigint };
   },
 ): Promise<LinkCheck> {
   const { link, expected } = input;
 
   if (linkShapeProblem(link, input.signature) !== undefined)
     return { ok: false, code: "malformed_link" };
-  if (!isAddressEqual(link.guardian, expected.tenant))
+  if (!isAddressEqual(link.guardian, legacyWalletOf(expected.tenant)))
     return { ok: false, code: "guardian_mismatch" };
   if (link.operatingAgreementHash.toLowerCase() !== expected.operatingAgreementHash.toLowerCase())
     return { ok: false, code: "agreement_mismatch" };
@@ -173,7 +175,7 @@ export async function checkLink(
   const identityOwner = await chain.identityOwner(link.agentId, at);
   if (identityOwner === undefined) return { ok: false, code: "identity_not_found" };
   const agentWallet = await chain.agentWallet(link.agentId, at);
-  if (!ownAgentWallet(agentWallet, expected.tenant))
+  if (!ownAgentWallet(agentWallet, legacyWalletOf(expected.tenant)))
     return { ok: false, code: "agent_wallet_required", identityOwner, agentWallet };
 
   const linkDigest = await chain.linkDigest(link, at);

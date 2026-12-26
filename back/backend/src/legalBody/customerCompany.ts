@@ -1,5 +1,7 @@
 import type { Address, Hex } from "viem";
 import { type AccessDeps, assertListed } from "../access/access";
+import type { AccountId } from "../accounts/accountId";
+import { legacyWalletOf } from "../accounts/legacyWallet";
 import { type WorldIdDeps, assertRealHuman } from "../api/routes/worldId";
 import { ApiError } from "../errors";
 import { composeDeclarantName } from "../identity/names";
@@ -231,7 +233,7 @@ function writtenDeclarantName(identity: IdentityDeps, record: GuardianIdentityCh
  */
 function prepare<T>(
   deps: CustomerCompanyDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   input: CustomerStatementInput,
   readMore: (body: Body, problems: FieldProblem[]) => T | undefined,
 ): { verification: GuardianVerification; fields: StatementFields; more: T } {
@@ -354,7 +356,7 @@ function prepare<T>(
   // both doors through `withScreening`, which asks the screeners between its two passes. Nothing
   // above writes, so a second pass repeats nothing.
   assertScreeningClear(deps.screening, deps.environment, tenantId, [
-    { kind: "wallet", address: tenantId },
+    { kind: "wallet", address: legacyWalletOf(tenantId) },
     { kind: "company_name", name: companyName },
   ]);
 
@@ -368,7 +370,7 @@ function prepare<T>(
       filingNumber,
       // Exactly as the session spells it (checksummed): the statement must name the wallet in the
       // one spelling its verification accepts.
-      guardian: tenantId,
+      guardian: legacyWalletOf(tenantId),
     },
     more,
   };
@@ -403,7 +405,7 @@ function assertSandboxNumberFree(
  *  statement door; the create door runs the same steps, 4b after its replay lookup. */
 export function prepareCustomerStatement(
   deps: CustomerCompanyDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   input: CustomerStatementInput,
 ): { verification: GuardianVerification; fields: StatementFields } {
   const { verification, fields } = prepare(deps, tenantId, input, () => null);
@@ -414,7 +416,7 @@ export function prepareCustomerStatement(
 /** Steps 5 and 6. Run before the signature's check, and again inside the transaction. */
 function assertCaps(
   deps: CustomerCompanyDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   verification: GuardianVerification,
   nowMs: number,
 ): void {
@@ -455,7 +457,7 @@ function assertCaps(
  */
 export async function createCustomerCompany(
   deps: CustomerCompanyDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   input: CustomerCompanyInput,
 ): Promise<{ companyId: string; created: boolean }> {
   // One instant for the whole request: the caps' window and the statement's freshness.
@@ -602,7 +604,7 @@ function conflict(message: string): ApiError {
  */
 export function abandonCustomerCompany(
   deps: CustomerCompanyDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   companyId: string,
 ): void {
   const atSeconds = Math.floor((deps.now ?? Date.now)() / 1000);

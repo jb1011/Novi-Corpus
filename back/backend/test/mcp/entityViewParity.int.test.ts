@@ -25,6 +25,7 @@ import {
 } from "../../src/persistence/documentIndexRepository";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
+import { legacyCaller } from "../helpers/accounts";
 import {
   COMPANY_KEY,
   ENTITY_KEY,
@@ -113,7 +114,7 @@ test("C8: MCP get_entity lists the SAME documents as REST", async () => {
     })
   ).json();
 
-  const { key } = apiKeys.mint(OWNER, { capability: "read" });
+  const { key } = apiKeys.mint(legacyCaller(OWNER), { capability: "read" });
   const mcp = await startMcpTestClient(a, key);
   try {
     const out = await mcp.client.callTool({
@@ -172,7 +173,7 @@ test("§7 SHARING LABELS: `sharedWith` is on BOTH read surfaces, and it is the T
     2, 2,
   ]);
 
-  const { key } = apiKeys.mint(OWNER, { capability: "read" });
+  const { key } = apiKeys.mint(legacyCaller(OWNER), { capability: "read" });
   const mcp = await startMcpTestClient(a, key);
   try {
     for (const [tool, args] of [

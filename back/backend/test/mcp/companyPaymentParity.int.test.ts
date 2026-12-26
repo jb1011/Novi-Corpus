@@ -26,6 +26,7 @@ import { SqliteFormationPartyRepository } from "../../src/persistence/formationP
 import { SqliteFormationPaymentRepository } from "../../src/persistence/formationPaymentRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import type { Address, Hex } from "../../src/types";
+import { legacyCaller } from "../helpers/accounts";
 import {
   REVENUE,
   USDC_DOMAIN,
@@ -136,7 +137,7 @@ async function callTool(
   name: string,
   args: Record<string, unknown>,
 ) {
-  const { key } = apiKeys.mint(OWNER, { capability });
+  const { key } = apiKeys.mint(legacyCaller(OWNER), { capability });
   const mcp = await startMcpTestClient(application, key);
   try {
     const out = await mcp.client.callTool({ name, arguments: args });
@@ -148,7 +149,7 @@ async function callTool(
 }
 
 async function listToolNames(application: ReturnType<typeof buildApiApp>): Promise<string[]> {
-  const { key } = apiKeys.mint(OWNER, { capability: "read" });
+  const { key } = apiKeys.mint(legacyCaller(OWNER), { capability: "read" });
   const mcp = await startMcpTestClient(application, key);
   try {
     const { tools } = await mcp.client.listTools();
@@ -240,7 +241,7 @@ test("the create_company description NAMES the fee, the draft state and the four
   // company was created" and leaves a guardian with an unfileable draft and an unexplained quote.
   const mcp = await startMcpTestClient(
     app(paymentCfg(true)),
-    apiKeys.mint(OWNER, {
+    apiKeys.mint(legacyCaller(OWNER), {
       capability: "provision",
     }).key,
   );
@@ -266,7 +267,7 @@ test("the create_company description NAMES the fee, the draft state and the four
 test("with payment OFF the same description says formation is included, and names no tools", async () => {
   const mcp = await startMcpTestClient(
     app(paymentCfg(false)),
-    apiKeys.mint(OWNER, {
+    apiKeys.mint(legacyCaller(OWNER), {
       capability: "provision",
     }).key,
   );
@@ -368,7 +369,7 @@ test("a READ key cannot spend: submit and cancel need the provisioning rung", as
 });
 
 test("NO PII rides on any payment tool — the whole surface is a handle, a signature, an address", async () => {
-  const { key } = apiKeys.mint(OWNER, { capability: "read" });
+  const { key } = apiKeys.mint(legacyCaller(OWNER), { capability: "read" });
   const mcp = await startMcpTestClient(app(paymentCfg(true)), key);
   try {
     const { tools } = await mcp.client.listTools();

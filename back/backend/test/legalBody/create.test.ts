@@ -50,6 +50,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
+import { acct } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -167,9 +168,13 @@ function placed(who: Address = tenant): LegalBodyRecord {
   const companyId = customerCompany(s, who, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
   });
-  const view = createOrder(deps({ maxOpenPerTenant: 50, maxOrdersPerTenantPerDay: 50 }), who, {
-    companyId,
-  });
+  const view = createOrder(
+    deps({ maxOpenPerTenant: 50, maxOrdersPerTenantPerDay: 50 }),
+    acct(who),
+    {
+      companyId,
+    },
+  );
   return rowOf(view.id);
 }
 
@@ -883,7 +888,7 @@ describe("linkOfRow", () => {
   test("rebuilds the link the identity's owner signed from the reserved row; a draft holds none", async () => {
     const row = draft(tenant, 4_242n);
     const link = linkFor(row, { agentId: 4_242n });
-    await submitLinkAndCreate(deps(), tenant, row.legalBodyId, await signedLink(link));
+    await submitLinkAndCreate(deps(), acct(tenant), row.legalBodyId, await signedLink(link));
 
     expect(linkOfRow(rowOf(row.legalBodyId))).toEqual(link);
     expect(() => linkOfRow(draft())).toThrow();

@@ -1,4 +1,5 @@
 import type { Address, Hex } from "viem";
+import type { AccountId } from "../accounts/accountId";
 import { assertRealHuman } from "../api/routes/worldId";
 import { type GrantChangeNoticeChange, queueGrantChangeNotice } from "../email/grantChangeNotice";
 import { ApiError } from "../errors";
@@ -270,7 +271,11 @@ function assertGuardianUnchanged(deps: LegalBodyOrderDeps, row: LegalBodyRecord)
 
 /** The tenant's order of this deployment, for a message door: the real human first, no token;
  *  then no change of Guardian Wallet noted. */
-function ownedForMessage(deps: LegalBodyOrderDeps, tenantId: Address, id: string): LegalBodyRecord {
+function ownedForMessage(
+  deps: LegalBodyOrderDeps,
+  tenantId: AccountId,
+  id: string,
+): LegalBodyRecord {
   assertRealHuman(deps.world, tenantId, deps.environment);
   const row = requireOwnedOrder(deps, tenantId, id);
   assertThisDeployment(deps, row);
@@ -281,7 +286,11 @@ function ownedForMessage(deps: LegalBodyOrderDeps, tenantId: Address, id: string
 /** The tenant's order of this deployment, for an acting door: the real human, then a token, before
  *  the order is read, so a probe of order ids spends tokens too; then no change of Guardian Wallet
  *  noted, before a post already applied is looked up. */
-function ownedForChange(deps: LegalBodyOrderDeps, tenantId: Address, id: string): LegalBodyRecord {
+function ownedForChange(
+  deps: LegalBodyOrderDeps,
+  tenantId: AccountId,
+  id: string,
+): LegalBodyRecord {
   assertRealHuman(deps.world, tenantId, deps.environment);
   takeDoorTokens(deps, tenantId);
   const row = requireOwnedOrder(deps, tenantId, id);
@@ -308,7 +317,7 @@ function served(
  */
 export async function grantNarrowingMessage(
   deps: LegalBodyOrderDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   id: string,
   input: { grant: unknown },
 ): Promise<GrantNarrowingMessageResult> {
@@ -340,7 +349,7 @@ export async function grantNarrowingMessage(
  */
 export async function grantRevocationMessage(
   deps: LegalBodyOrderDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   id: string,
 ): Promise<GrantRevocationMessageResult> {
   const nowSec = Math.floor((deps.now ?? Date.now)() / 1000);
@@ -424,7 +433,7 @@ function appliedChange(
  */
 async function signedForAnEarlierVersion(
   deps: LegalBodyOrderDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   body: CreatedBody,
   stored: StoredGrant,
   input: PostedChange,
@@ -460,7 +469,7 @@ async function signedForAnEarlierVersion(
  */
 async function verifiedChange(
   deps: LegalBodyOrderDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   body: CreatedBody,
   stored: StoredGrant,
   input: PostedChange,
@@ -581,7 +590,7 @@ function tellGuardian(
  */
 export async function narrowGrant(
   deps: LegalBodyOrderDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   id: string,
   input: PostedChange,
 ): Promise<GrantNarrowingResult> {
@@ -650,7 +659,7 @@ export async function narrowGrant(
  */
 export async function revokeGrant(
   deps: LegalBodyOrderDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   id: string,
   input: PostedChange,
 ): Promise<GrantRevocationResult> {

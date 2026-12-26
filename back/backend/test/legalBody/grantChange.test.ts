@@ -60,6 +60,7 @@ import {
   SqliteCharterGrantChangeRepository,
 } from "../../src/persistence/charterGrantChangeRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
+import { acct } from "../helpers/accounts";
 import { CHAIN_ID, FACTORY, recordHuman } from "../helpers/customerCompanyFixtures";
 import { A } from "../helpers/grantFixtures";
 import {
@@ -139,7 +140,7 @@ function verify(
   return verifyGrantChange({
     chainId: CHAIN_ID,
     factory: FACTORY,
-    tenantId: guardian.address,
+    tenantId: acct(guardian.address),
     subject: subjectOf(),
     toDigest,
     issuedAt,
@@ -485,7 +486,7 @@ describe("verifyGrantChange", () => {
     // Nor is the Guardian's own signature checked for another tenant.
     const own = await signedBy(guardian, messageOf(v2.digest, BigInt(NOW)));
     await refused(
-      () => verify(v2.digest, String(NOW), own, { tenantId: stranger.address }),
+      () => verify(v2.digest, String(NOW), own, { tenantId: acct(stranger.address) }),
       "grant_change_not_valid",
     );
   });
@@ -612,7 +613,7 @@ describe("a stored change", () => {
     s = openLegalBodyStores(db);
     recordHuman(s.store, guardian.address, "3001", Date.now());
     const companyId = customerCompany(s, guardian.address);
-    const id = createOrder(legalBodyOrderDeps(s), guardian.address, { companyId }).id;
+    const id = createOrder(legalBodyOrderDeps(s), acct(guardian.address), { companyId }).id;
     s.grants.insert(id, v1);
     changes = new SqliteCharterGrantChangeRepository(db);
     const order = s.repo.findById(id);
@@ -802,6 +803,8 @@ test("the module reads none of the doors, so the reader of a grant's versions ca
   );
   const imported = [...source.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1]).sort();
   expect(imported).toEqual([
+    "../accounts/accountId",
+    "../accounts/legacyWallet",
     "../persistence/charterGrantChangeRepository",
     "../persistence/legalBodyInput",
     "../persistence/legalBodyRepository",

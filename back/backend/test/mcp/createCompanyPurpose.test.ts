@@ -26,6 +26,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationPartyRepository } from "../../src/persistence/formationPartyRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
+import { legacyCaller } from "../helpers/accounts";
 import { startMcpTestClient } from "./helpers";
 
 const TENANT = "0x000000000000000000000000000000000000000A";
@@ -125,7 +126,7 @@ async function withClient<T>(
   fn: (c: Awaited<ReturnType<typeof startMcpTestClient>>["client"]) => Promise<T>,
   over: Partial<ApiDeps> = {},
 ): Promise<T> {
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   const { client, close } = await startMcpTestClient(buildTestApp(over), key);
   try {
     return await fn(client);

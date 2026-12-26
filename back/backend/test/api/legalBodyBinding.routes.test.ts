@@ -25,6 +25,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
+import { acct } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -537,7 +538,7 @@ describe("a refresh of the binding", () => {
     const app = makeApp(orderDeps());
     const companyId = customerCompany(s, guardian.address, { filingNumber: "TEST-0800" });
     const other = s.repo.create({
-      tenantId: guardian.address,
+      tenantId: acct(guardian.address),
       companyId,
       chainId: CHAIN_ID,
       factory: OTHER_FACTORY,
@@ -602,7 +603,7 @@ describe("when the chain cannot answer", () => {
     }
     const companyId = customerCompany(s, guardian.address, { filingNumber: "TEST-0950" });
     const other = s.repo.create({
-      tenantId: guardian.address,
+      tenantId: acct(guardian.address),
       companyId,
       chainId: CHAIN_ID,
       factory: OTHER_FACTORY,
@@ -628,7 +629,7 @@ describe("who may use the binding doors", () => {
     const app = makeApp(orderDeps({ tenantBucket }));
     const companyId = customerCompany(s, waived.address, { filingNumber: "TEST-0900" });
     const own = s.repo.create({
-      tenantId: waived.address,
+      tenantId: acct(waived.address),
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,

@@ -1,5 +1,6 @@
 import type { Hono } from "hono";
 import { getAddress } from "viem";
+import { legacyWalletOf } from "../../accounts/legacyWallet";
 import type { GuardianPasskey } from "../../adapters/turnkey/provisioner";
 import type { AuthVars } from "../../auth/middleware";
 import { custodyUnavailableMessage, fullProductUnavailableMessage } from "../../custody";
@@ -107,7 +108,7 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     const rawSpec = (body.spec ?? {}) as Record<string, unknown>;
     const roles = {
       ...((rawSpec.roles as object) ?? {}),
-      guardian: tenantId,
+      guardian: legacyWalletOf(tenantId),
       manager: deps.platformManagerAddress,
     };
     const spec = AgentSpecSchema.parse({ ...rawSpec, roles }); // throws ZodError → 400
@@ -119,7 +120,7 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     const { id, status } = deps.runner.start({
       spec,
       userKey,
-      tenantId: getAddress(tenantId),
+      tenantId: getAddress(legacyWalletOf(tenantId)),
       guardianPasskey: body.guardianPasskey as GuardianPasskey,
       custody,
       companyId,

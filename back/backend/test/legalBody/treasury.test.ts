@@ -20,6 +20,7 @@ import {
 } from "../../src/legalBody/treasury";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqliteLegalBodyTreasuryRepository } from "../../src/persistence/legalBodyTreasuryRepository";
+import { acct } from "../helpers/accounts";
 import { ANVIL_ACCOUNT_3 } from "../helpers/customerCompanyFixtures";
 import {
   CLOCK_MS,
@@ -101,7 +102,7 @@ function draft(): LegalBodyRecord {
   const companyId = readyCompany(s);
   s.checks.append(passedCheck(companyId));
   return s.repo.create({
-    tenantId: TENANT,
+    tenantId: acct(TENANT),
     companyId,
     chainId: 31_337,
     factory: getAddress("0x00000000000000000000000000000000000fAc70"),

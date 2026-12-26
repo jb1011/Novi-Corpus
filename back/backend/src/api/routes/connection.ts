@@ -1,5 +1,6 @@
 import type { Context, Hono } from "hono";
 import { z } from "zod";
+import { callerOf } from "../../accounts/caller";
 import type { AuthVars } from "../../auth/middleware";
 import { buildSnippets } from "../../mcp/snippets";
 import type { ApiDeps } from "../app";
@@ -39,7 +40,7 @@ export function mountConnectionRoutes(app: Hono<{ Variables: AuthVars }>, deps: 
     const ent = deps.repo.findByIdempotencyKey(entityId);
     if (!ent || ent.ownerTenantId !== tenantId)
       throw new ApiError("not_found", 404, "entity not found"); // uniform (no exists-but-not-yours leak)
-    const { key } = deps.apiKeys.mint(tenantId, {
+    const { key } = deps.apiKeys.mint(callerOf(c), {
       entityId,
       capability,
       label: `connect:${entityId}`,
@@ -65,7 +66,7 @@ export function mountConnectionRoutes(app: Hono<{ Variables: AuthVars }>, deps: 
     const tenantId = c.get("tenantId");
     if (!deps.passkeys.get(tenantId, passkeyId))
       throw new ApiError("not_found", 404, "passkey not found"); // uniform (no exists-but-not-yours leak)
-    const { key } = deps.apiKeys.mint(tenantId, {
+    const { key } = deps.apiKeys.mint(callerOf(c), {
       capability,
       label: `bootstrap:${passkeyId}`,
     }); // entityId omitted → tenant-wide

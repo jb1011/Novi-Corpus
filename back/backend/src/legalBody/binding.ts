@@ -1,4 +1,5 @@
 import { type Address, isAddressEqual } from "viem";
+import type { AccountId } from "../accounts/accountId";
 import { assertRealHuman } from "../api/routes/worldId";
 import { ApiError } from "../errors";
 import { opsLog } from "../observability/opsLog";
@@ -246,7 +247,11 @@ export function toBindingView(row: LegalBodyRecord, facts: BindingViewFacts): Bi
  * refresh door's answer and the `get_binding` tool. A real human (never a waiver), then the
  * tenant's order (the uniform 404), then its view. No chain read, no lock and no token.
  */
-export function readBinding(deps: LegalBodyOrderDeps, tenantId: Address, id: string): BindingView {
+export function readBinding(
+  deps: LegalBodyOrderDeps,
+  tenantId: AccountId,
+  id: string,
+): BindingView {
   assertRealHuman(deps.world, tenantId, deps.environment);
   const row = requireOwnedOrder(deps, tenantId, id);
   return toBindingView(row, orderViewFacts(deps, row));

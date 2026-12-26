@@ -42,6 +42,7 @@ import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEma
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqliteWorldIdExceptionRepository } from "../../src/persistence/worldIdExceptionRepository";
 import { EXCEPTION_CREDENTIAL } from "../../src/persistence/worldStore";
+import { acct } from "../helpers/accounts";
 import { ACTION, ANVIL_ACCOUNT_2, type Signer } from "../helpers/customerCompanyFixtures";
 import { A } from "../helpers/grantFixtures";
 import {
@@ -169,7 +170,7 @@ function charterDraft(): LegalBodyRecord {
     wordingVersion: "2026-11-draft-3",
   });
   const door = legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS });
-  const id = createOrder(door, ADMITTED, { companyId, grant: structuredClone(A) }).id;
+  const id = createOrder(door, acct(ADMITTED), { companyId, grant: structuredClone(A) }).id;
   return s.repo.findById(id) as LegalBodyRecord;
 }
 
@@ -206,7 +207,7 @@ async function signedAt(row: LegalBodyRecord, issuedAt: number) {
  *  later. Answers the check's id. */
 async function requested(row: LegalBodyRecord): Promise<string> {
   new SqliteGuardianEmailRepository(db).record(ADMITTED, EMAIL, seconds());
-  const answer = await requestPresenceCheck(production(), ADMITTED, row.legalBodyId, SHOWN);
+  const answer = await requestPresenceCheck(production(), acct(ADMITTED), row.legalBodyId, SHOWN);
   expect(answer).toMatchObject({ connectorURI: null, admitted: true });
   clock += 1_000;
   await outbox.deliverDue(new ConsoleEmailSender(), clock);
@@ -247,13 +248,13 @@ describe("an account Novi Corpus admits without World ID, on the real list: the 
     });
 
     clock += 1_000;
-    const served = await adoptionMessage(production(), ADMITTED, row.legalBodyId, {
+    const served = await adoptionMessage(production(), acct(ADMITTED), row.legalBodyId, {
       ...SHOWN,
       agentId: AGENT_ID,
     });
     const { adoptedAt } = await adoptAgreement(
       production(),
-      ADMITTED,
+      acct(ADMITTED),
       row.legalBodyId,
       await signedAt(row, Number(served.issuedAt)),
     );
@@ -279,11 +280,11 @@ describe("an account Novi Corpus admits without World ID, on the real list: the 
 
     const notVerified = { code: "guardian_not_verified", status: 403 };
     expect(
-      await refusal(() => adoptionMessage(production(), ADMITTED, row.legalBodyId, SHOWN)),
+      await refusal(() => adoptionMessage(production(), acct(ADMITTED), row.legalBodyId, SHOWN)),
     ).toEqual(notVerified);
     const posted = await signedAt(row, seconds());
     expect(
-      await refusal(() => adoptAgreement(production(), ADMITTED, row.legalBodyId, posted)),
+      await refusal(() => adoptAgreement(production(), acct(ADMITTED), row.legalBodyId, posted)),
     ).toEqual(notVerified);
     expect(s.adoptions.find(row.legalBodyId)).toBeUndefined();
     expect(checkOf(checkId).usedAt).toBeNull();
@@ -324,18 +325,18 @@ describe("an account Novi Corpus admits without World ID, on the real list: the 
 
     const required = { code: "presence_required", status: 409 };
     expect(
-      await refusal(() => adoptionMessage(production(), ADMITTED, row.legalBodyId, SHOWN)),
+      await refusal(() => adoptionMessage(production(), acct(ADMITTED), row.legalBodyId, SHOWN)),
     ).toEqual(required);
     const posted = await signedAt(row, seconds());
     expect(
-      await refusal(() => adoptAgreement(production(), ADMITTED, row.legalBodyId, posted)),
+      await refusal(() => adoptAgreement(production(), acct(ADMITTED), row.legalBodyId, posted)),
     ).toEqual(required);
-    expect(grantSafetyView(production(), ADMITTED, row.legalBodyId)).toMatchObject({
+    expect(grantSafetyView(production(), acct(ADMITTED), row.legalBodyId)).toMatchObject({
       presence: { admitted: true, status: "none", passedAt: null },
       ready: false,
     });
 
-    const again = await requestPresenceCheck(production(), ADMITTED, row.legalBodyId, SHOWN);
+    const again = await requestPresenceCheck(production(), acct(ADMITTED), row.legalBodyId, SHOWN);
     expect(again).toMatchObject({ connectorURI: null, admitted: true });
     expect(again.checkId).not.toBe(firstId);
     expect(checkOf(again.checkId)).toMatchObject({
@@ -348,13 +349,13 @@ describe("an account Novi Corpus admits without World ID, on the real list: the 
     ).toBe(2);
 
     clock += 1_000;
-    const served = await adoptionMessage(production(), ADMITTED, row.legalBodyId, {
+    const served = await adoptionMessage(production(), acct(ADMITTED), row.legalBodyId, {
       ...SHOWN,
       agentId: AGENT_ID,
     });
     const { adoptedAt } = await adoptAgreement(
       production(),
-      ADMITTED,
+      acct(ADMITTED),
       row.legalBodyId,
       await signedAt(row, Number(served.issuedAt)),
     );

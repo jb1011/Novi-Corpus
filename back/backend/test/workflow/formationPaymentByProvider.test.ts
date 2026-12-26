@@ -40,6 +40,7 @@ import { SqliteFormationRepository } from "../../src/persistence/formationReposi
 import { SqliteLegalBodyRepository } from "../../src/persistence/legalBodyRepository";
 import type { Hex } from "../../src/types";
 import { formationPaymentDeps } from "../../src/workflow/formationPayment";
+import { acct, legacyCaller } from "../helpers/accounts";
 import { fakeChain, paymentCfg } from "../helpers/formationPayment";
 import { startMcpTestClient } from "../mcp/helpers";
 
@@ -184,7 +185,7 @@ const LEGAL_BODY_FACTORY = getAddress("0x00000000000000000000000000000000000fac7
 function linkBody(companyId: string): void {
   linkedBodies += 1;
   const id = legalBodies.create({
-    tenantId: OWNER,
+    tenantId: acct(OWNER),
     companyId,
     chainId: 5042002,
     factory: LEGAL_BODY_FACTORY,
@@ -410,7 +411,7 @@ test("MCP: requote_company_payment refuses a customer company before its pass, a
   const requote = async () => {
     const mcp = await startMcpTestClient(
       application,
-      apiKeys.mint(OWNER, { capability: "provision" }).key,
+      apiKeys.mint(legacyCaller(OWNER), { capability: "provision" }).key,
     );
     try {
       const out = (await mcp.client.callTool({
@@ -454,7 +455,7 @@ test("a verified customer company on a deployment with no customer fee is never 
 
   const mcp = await startMcpTestClient(
     application,
-    apiKeys.mint(OWNER, { capability: "provision" }).key,
+    apiKeys.mint(legacyCaller(OWNER), { capability: "provision" }).key,
   );
   try {
     const out = (await mcp.client.callTool({

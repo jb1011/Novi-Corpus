@@ -32,6 +32,7 @@ import { SqliteFormationRepository } from "../../src/persistence/formationReposi
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqliteLegalBodyTreasuryRepository } from "../../src/persistence/legalBodyTreasuryRepository";
 import { filingDateToUnix } from "../../src/workflow/formationProcessor";
+import { acct } from "../helpers/accounts";
 import { ACTION, CHAIN_ID, FACTORY, recordHuman } from "../helpers/customerCompanyFixtures";
 import { seedCompany } from "../helpers/formationFakes";
 import { REGISTRY, appendCheck, legalBodyOrderDeps } from "../helpers/legalBodyFixtures";
@@ -349,7 +350,7 @@ describe("a declared company is stated exactly as before", () => {
 
   test("its order's manifest is the bytes it was, and its view names the declared company", () => {
     const companyId = declaredCompany();
-    const view = createOrder(legalBodyOrderDeps(s), TENANT, { companyId });
+    const view = createOrder(legalBodyOrderDeps(s), acct(TENANT), { companyId });
     expect(view.agreement).toEqual({ hash: MANIFEST_HASH_BEFORE, version: 1 });
     expect(s.docStore.get(agreementDocNames(view.id).manifest)).toBe(MANIFEST_BEFORE);
     expect(view.companyName).toBe("Example Holdings LLC");
@@ -488,7 +489,7 @@ describe("a company Novi formed, filed, paid and linked", () => {
 
   test("its order's manifest says novi, and its view names the company by its filed name", () => {
     const companyId = formedCompany();
-    const view = createOrder(legalBodyOrderDeps(s), TENANT, { companyId });
+    const view = createOrder(legalBodyOrderDeps(s), acct(TENANT), { companyId });
     const manifest = JSON.parse(s.docStore.get(agreementDocNames(view.id).manifest));
     expect(manifest.company).toEqual({ source: "novi", jurisdiction: "WY", entityType: "LLC" });
     expect(view.companyName).toBe(FILED_NAME);
@@ -582,7 +583,7 @@ describe("the order view's company name", () => {
       orderViewFacts(
         s,
         s.repo.create({
-          tenantId: TENANT,
+          tenantId: acct(TENANT),
           companyId,
           chainId: CHAIN_ID,
           factory: FACTORY,

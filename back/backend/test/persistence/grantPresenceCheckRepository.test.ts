@@ -22,6 +22,7 @@ import {
 import { LegalBodyInputError } from "../../src/persistence/legalBodyInput";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { EXCEPTION_CREDENTIAL } from "../../src/persistence/worldStore";
+import { acct } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -63,7 +64,7 @@ afterEach(() => {
 /** A draft legal body of `tenant`: a check's foreign key needs a body of its own tenant. */
 function body(tenant = guardian): LegalBodyRecord {
   return s.repo.create({
-    tenantId: tenant,
+    tenantId: acct(tenant),
     companyId: customerCompany(s, tenant),
     chainId: CHAIN_ID,
     factory: FACTORY,
@@ -157,7 +158,7 @@ describe("open, find and newestOf", () => {
     expect(() => checks.open(newCheck(b, { legalBodyId: randomUUID() }))).toThrow(
       LegalBodyInputError,
     );
-    expect(() => checks.open(newCheck(theirs, { tenantId: guardian }))).toThrow(
+    expect(() => checks.open(newCheck(theirs, { tenantId: acct(guardian) }))).toThrow(
       LegalBodyInputError,
     );
     expect(rows()).toEqual([]);
@@ -469,7 +470,7 @@ describe("openPassedByException: a check passed by Novi Corpus's exception, for 
     ).toThrow(LegalBodyInputError);
     expect(() =>
       checks.openPassedByException({
-        ...newCheck(theirs, { tenantId: guardian }),
+        ...newCheck(theirs, { tenantId: acct(guardian) }),
         exceptionReference: REFERENCE_1,
       }),
     ).toThrow(LegalBodyInputError);

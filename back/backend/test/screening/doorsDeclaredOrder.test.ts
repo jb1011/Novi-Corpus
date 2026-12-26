@@ -46,6 +46,7 @@ import { ensureScreened, withScreening } from "../../src/screening/screen";
 import type { NameScreener, WalletScreener } from "../../src/screening/screeners";
 import { subjectKey } from "../../src/screening/subjects";
 import type { ScreeningDeps } from "../../src/screening/wiring";
+import { acct } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   APPROVED,
@@ -271,7 +272,7 @@ const checkedCompany = (name = TYPED.companyName): string =>
 describe("the declared door", () => {
   test("the statement door checks the wallet and the declared name before a sentence is shown", async () => {
     const { fields } = await withScreening(screening, T, () =>
-      prepareCustomerStatement(declaredDeps(), T, TYPED),
+      prepareCustomerStatement(declaredDeps(), acct(T), TYPED),
     );
     expect(fields.companyName).toBe(TYPED.companyName);
     expect(fields.guardian).toBe(T);
@@ -289,7 +290,7 @@ describe("the declared door", () => {
   test("a declared name that is a possible match: no sentence to sign", async () => {
     fake.names.hitOn = "Example Holdings";
     await expect(
-      withScreening(screening, T, () => prepareCustomerStatement(declaredDeps(), T, TYPED)),
+      withScreening(screening, T, () => prepareCustomerStatement(declaredDeps(), acct(T), TYPED)),
     ).rejects.toMatchObject({
       code: "request_under_review",
       status: 409,
@@ -301,7 +302,7 @@ describe("the declared door", () => {
     await holdConfirmed();
     const body = await productionBody();
     await expect(
-      withScreening(screening, T, () => createCustomerCompany(declaredDeps(), T, body)),
+      withScreening(screening, T, () => createCustomerCompany(declaredDeps(), acct(T), body)),
     ).rejects.toMatchObject({ code: "request_not_served", status: 403 });
     expect(count("companies")).toBe(0);
     expect(count("company_declarations")).toBe(0);
@@ -310,7 +311,7 @@ describe("the declared door", () => {
   test("the create checks the wallet and the declared name, then creates", async () => {
     const body = await productionBody();
     const out = await withScreening(screening, T, () =>
-      createCustomerCompany(declaredDeps(), T, body),
+      createCustomerCompany(declaredDeps(), acct(T), body),
     );
     expect(out.created).toBe(true);
     expect(fake.wallets.asked).toEqual([T]);
@@ -320,7 +321,7 @@ describe("the declared door", () => {
 
   test("the create called without its wrapper fails closed, and writes nothing", async () => {
     const body = await productionBody();
-    await expect(createCustomerCompany(declaredDeps(), T, body)).rejects.toMatchObject({
+    await expect(createCustomerCompany(declaredDeps(), acct(T), body)).rejects.toMatchObject({
       code: "request_check_pending",
       status: 503,
     });
@@ -331,12 +332,12 @@ describe("the declared door", () => {
   test("a replay by a held account answers the hold, not the company", async () => {
     const body = await productionBody();
     const first = await withScreening(screening, T, () =>
-      createCustomerCompany(declaredDeps(), T, body),
+      createCustomerCompany(declaredDeps(), acct(T), body),
     );
     expect(first.created).toBe(true);
     await holdUnderReview();
     await expect(
-      withScreening(screening, T, () => createCustomerCompany(declaredDeps(), T, body)),
+      withScreening(screening, T, () => createCustomerCompany(declaredDeps(), acct(T), body)),
     ).rejects.toMatchObject({ code: "request_under_review", status: 409 });
     expect(count("companies")).toBe(1);
   });
@@ -346,7 +347,7 @@ describe("the declared door", () => {
     const off: ScreeningDeps = { ...screening, environment: "sandbox", enforce: false };
     const deps = sandboxCustomerCompanyDeps(s, () => clock.now, { screening: off });
     const body = await sandboxBody();
-    const out = await withScreening(off, T, () => createCustomerCompany(deps, T, body));
+    const out = await withScreening(off, T, () => createCustomerCompany(deps, acct(T), body));
     expect(out.created).toBe(true);
     expect([fake.wallets.calls, fake.names.calls]).toEqual([0, 0]);
     expect(count("screenings")).toBe(0);
@@ -359,7 +360,7 @@ describe("the order", () => {
   test("the order checks the name its agreement will print", async () => {
     const companyId = checkedCompany();
     const view = await withScreening(screening, T, () =>
-      createOrder(orderDeps(), T, { companyId }),
+      createOrder(orderDeps(), acct(T), { companyId }),
     );
     expect(view.state).toBe("draft");
     expect(view.companyName).toBe(TYPED.companyName);
@@ -377,7 +378,7 @@ describe("the order", () => {
     const companyId = checkedCompany();
     await holdUnderReview();
     await expect(
-      withScreening(screening, T, () => createOrder(orderDeps(), T, { companyId })),
+      withScreening(screening, T, () => createOrder(orderDeps(), acct(T), { companyId })),
     ).rejects.toMatchObject({
       code: "request_under_review",
       status: 409,
@@ -389,7 +390,7 @@ describe("the order", () => {
 
   test("the order called without its wrapper fails closed", () => {
     const companyId = checkedCompany("Example Unchecked Holdings LLC");
-    expect(thrown(() => createOrder(orderDeps(), T, { companyId }))).toMatchObject({
+    expect(thrown(() => createOrder(orderDeps(), acct(T), { companyId }))).toMatchObject({
       code: "request_check_pending",
       status: 503,
     });
@@ -398,13 +399,15 @@ describe("the order", () => {
   });
 
   test("an order two days after the statement checks the declared name again", async () => {
-    await withScreening(screening, T, () => prepareCustomerStatement(declaredDeps(), T, TYPED));
+    await withScreening(screening, T, () =>
+      prepareCustomerStatement(declaredDeps(), acct(T), TYPED),
+    );
     expect(fake.names.calls).toBe(1);
     const companyId = checkedCompany();
 
     clock.now += 2 * DAY;
     const view = await withScreening(screening, T, () =>
-      createOrder(orderDeps(), T, { companyId }),
+      createOrder(orderDeps(), acct(T), { companyId }),
     );
     expect(view.state).toBe("draft");
     expect(fake.names.calls).toBe(2);

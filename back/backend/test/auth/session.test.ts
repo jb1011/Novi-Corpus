@@ -3,6 +3,7 @@ import { getAddress } from "viem";
 import { expect, test } from "vitest";
 import { type AuthVars, requireAuth } from "../../src/auth/middleware";
 import { signSession, verifySession } from "../../src/auth/session";
+import { acct } from "../helpers/accounts";
 
 const SECRET = "test-secret";
 const ADDR = getAddress("0x000000000000000000000000000000000000aaaa");
@@ -11,6 +12,13 @@ const NOW = Math.floor(Date.now() / 1000);
 test("signSession then verifySession round-trips the tenantId", async () => {
   const { token } = await signSession(ADDR, SECRET, 3600, NOW);
   expect((await verifySession(token, SECRET)).tenantId).toBe(ADDR);
+});
+
+test("the round trip gives the account, the legacy id of the subject, and the wallet, the subject", async () => {
+  const { token } = await signSession(ADDR.toLowerCase(), SECRET, 3600, NOW);
+  const session = await verifySession(token, SECRET);
+  expect(session.tenantId).toBe(acct(ADDR));
+  expect(session.wallet).toBe(ADDR);
 });
 
 test("expired token is rejected", async () => {
@@ -30,6 +38,16 @@ test("requireAuth sets tenantId on valid Bearer", async () => {
   const res = await app.request("/me", { headers: { authorization: `Bearer ${token}` } });
   expect(res.status).toBe(200);
   expect((await res.json()).tenantId).toBe(ADDR);
+});
+
+test("requireAuth sets the account and the wallet", async () => {
+  const { token } = await signSession(ADDR, SECRET, 3600, NOW);
+  const app = new Hono<{ Variables: AuthVars }>();
+  app.use("*", requireAuth(SECRET));
+  app.get("/me", (c) => c.json({ tenantId: c.get("tenantId"), wallet: c.get("wallet") }));
+  const res = await app.request("/me", { headers: { authorization: `Bearer ${token}` } });
+  expect(res.status).toBe(200);
+  expect(await res.json()).toEqual({ tenantId: acct(ADDR), wallet: ADDR });
 });
 
 test("requireAuth throws (401-mapped) on missing token", async () => {

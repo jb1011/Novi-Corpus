@@ -217,7 +217,7 @@ test("a list that cannot be read never fails the sign-in: no row, and one access
 
 test("a malformed account or time is refused before any write", () => {
   const repo = new SqliteTenantFirstSeenRepository(db);
-  expect(() => repo.recordFirstSeen("0x1234", T0)).toThrow(/address/);
+  expect(() => repo.recordFirstSeen("0x1234", T0)).toThrow(/account id/);
   expect(() => repo.recordFirstSeen(account.address, 0)).toThrow(/milliseconds/);
   expect(() => repo.recordFirstSeen(account.address, 1.5)).toThrow(/milliseconds/);
   expect(rows()).toEqual([]);

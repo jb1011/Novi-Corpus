@@ -34,6 +34,7 @@ import { SqliteFormationRepository } from "../../src/persistence/formationReposi
 import { SqliteLegalBodyPotRepository } from "../../src/persistence/legalBodyPotRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
+import { acct, legacyCaller } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -206,7 +207,10 @@ function keyOf(
   tenant: Address,
   opts: { capability?: Capability; entityId?: string } = {},
 ): string {
-  return new SqliteApiKeyStore(w.db).mint(tenant, { capability: "provision", ...opts }).key;
+  return new SqliteApiKeyStore(w.db).mint(legacyCaller(tenant), {
+    capability: "provision",
+    ...opts,
+  }).key;
 }
 
 function rowIn(w: World, id: string): LegalBodyRecord {
@@ -703,7 +707,7 @@ describe("who may use the tools", () => {
     const w = world();
     const companyId = customerCompany(w.s, waived.address, { filingNumber: "TEST-0900" });
     const own = w.s.repo.create({
-      tenantId: waived.address,
+      tenantId: acct(waived.address),
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,

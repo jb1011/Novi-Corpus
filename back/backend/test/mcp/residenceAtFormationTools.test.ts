@@ -42,6 +42,7 @@ import { SqliteIdentityRepository } from "../../src/persistence/identityReposito
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteResidenceRepository } from "../../src/persistence/residenceRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
+import { legacyCaller } from "../helpers/accounts";
 import {
   NAMES_OF_RECORD,
   identityOver,
@@ -253,7 +254,7 @@ const partyRows = () =>
   (db.prepare("SELECT COUNT(*) AS n FROM formation_parties").get() as { n: number }).n;
 
 async function tool(app: App, name: string, args: Record<string, unknown>) {
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     return await client.callTool({ name, arguments: args });

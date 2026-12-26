@@ -1,5 +1,7 @@
 import type { Address, Hex } from "viem";
 import { type AccessDeps, assertListed } from "../access/access";
+import type { AccountId } from "../accounts/accountId";
+import { legacyWalletOf } from "../accounts/legacyWallet";
 import type { LegalBodyChainPort } from "../adapters/arc/legalBodyChain";
 import { type WorldIdDeps, assertRealHuman } from "../api/routes/worldId";
 import { ApiError } from "../errors";
@@ -452,7 +454,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  */
 export function createOrder(
   deps: LegalBodyOrderDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   input: { companyId: string; grant?: unknown },
 ): LegalBodyOrderView {
   const nowMs = (deps.now ?? Date.now)();
@@ -516,7 +518,7 @@ export function createOrder(
     companyName: names.legalName,
     filingNumber: names.filingNumber,
     jurisdiction: "WY",
-    guardian: tenantId,
+    guardian: legacyWalletOf(tenantId),
     amendmentDelaySeconds: deps.amendmentDelaySeconds,
     chainId: deps.deployment.chainId,
     factory: deps.deployment.factory,
@@ -533,7 +535,7 @@ export function createOrder(
   // 4a. The checks, before anything is written: nothing above writes, so a second pass repeats
   //     nothing.
   assertScreeningClear(deps.screening, deps.environment, tenantId, [
-    { kind: "wallet", address: tenantId },
+    { kind: "wallet", address: legacyWalletOf(tenantId) },
     { kind: "company_name", name: names.legalName },
   ]);
 
@@ -580,7 +582,7 @@ export function createOrder(
  *  existence oracle over other tenants' ids. */
 export function requireOwnedOrder(
   deps: LegalBodyOrderDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   id: string,
 ): LegalBodyRecord {
   const row = deps.repo.findOwned(tenantId, id);
@@ -606,7 +608,7 @@ export function assertThisDeployment(
  */
 export async function abandonOrder(
   deps: LegalBodyOrderDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   id: string,
 ): Promise<LegalBodyOrderView> {
   // Read once before the lock: an id that is not the tenant's order never gets a lock of its own.

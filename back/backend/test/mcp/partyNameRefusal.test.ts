@@ -38,6 +38,7 @@ import { SqliteIdentityRepository } from "../../src/persistence/identityReposito
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import { listedOnly } from "../helpers/accessFixtures";
+import { legacyCaller } from "../helpers/accounts";
 import {
   NAMES_OF_RECORD,
   identityOver,
@@ -196,7 +197,7 @@ async function withClient<T>(
   app: ReturnType<typeof buildTestApp>,
   fn: (c: Awaited<ReturnType<typeof startMcpTestClient>>["client"]) => Promise<T>,
 ): Promise<T> {
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     return await fn(client);

@@ -21,6 +21,7 @@ import {
   type StatementEvidence,
   type StatementRecord,
 } from "../../src/persistence/legalBodyStatementRepository";
+import { acct } from "../helpers/accounts";
 import { ANVIL_ACCOUNT_2, CHAIN_ID, FACTORY } from "../helpers/customerCompanyFixtures";
 import {
   H,
@@ -61,7 +62,7 @@ let otherBodyId: string;
 /** A new legal body, a draft, of the company above: on the deployment above unless told otherwise. */
 function newBody(over: Partial<Deployment> = {}): string {
   return stores.repo.create({
-    tenantId: ANVIL_ACCOUNT_2.address,
+    tenantId: acct(ANVIL_ACCOUNT_2.address),
     companyId,
     ...DEPLOYMENT,
     ...over,
@@ -73,7 +74,7 @@ function newBody(over: Partial<Deployment> = {}): string {
 function bodyIn(other: Database.Database): string {
   const s = openLegalBodyStores(other);
   return s.repo.create({
-    tenantId: ANVIL_ACCOUNT_2.address,
+    tenantId: acct(ANVIL_ACCOUNT_2.address),
     companyId: customerCompany(s, ANVIL_ACCOUNT_2.address),
     ...DEPLOYMENT,
     amendmentDelay: 172_800,

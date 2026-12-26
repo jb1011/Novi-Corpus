@@ -35,6 +35,7 @@ import { SqliteLegalBodyRepository } from "../../src/persistence/legalBodyReposi
 import { SqliteTenantFirstSeenRepository } from "../../src/persistence/tenantFirstSeenRepository";
 import { SqliteWorldIdExceptionRepository } from "../../src/persistence/worldIdExceptionRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
+import { acct } from "../helpers/accounts";
 import { seedCompany } from "../helpers/formationFakes";
 
 /** Invented addresses, in lower case: each one's checksummed spelling has capital letters. */
@@ -233,7 +234,7 @@ function twoLegalBodies(address: string): void {
   const bodies = new SqliteLegalBodyRepository(db);
   for (let i = 0; i < 2; i++)
     bodies.create({
-      tenantId,
+      tenantId: acct(tenantId),
       companyId,
       chainId: 5_042_002,
       factory: getAddress("0x00000000000000000000000000000000000fac70"),

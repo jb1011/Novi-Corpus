@@ -24,6 +24,7 @@ import { SqliteFormationPartyRepository } from "../../src/persistence/formationP
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { legacyCaller } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 import { startMcpTestClient } from "./helpers";
 
@@ -170,7 +171,7 @@ const textOf = (res: unknown) => (res as { content: { text: string }[] }).conten
 
 test("the tool exists only where formation does, and its description carries the capability note", async () => {
   const on = buildTestApp({ required: true });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   const names = await withClient(on, key, async (c) =>
     (await c.listTools()).tools.map((t) => t.name),
   );
@@ -184,7 +185,7 @@ test("the tool exists only where formation does, and its description carries the
   expect(desc).toMatch(/Formation is REQUIRED on this deployment \(doola, sandbox\)/);
 
   const off = buildTestApp(undefined);
-  const { key: key2 } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key: key2 } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   const offNames = await withClient(off, key2, async (c) =>
     (await c.listTools()).tools.map((t) => t.name),
   );
@@ -193,7 +194,7 @@ test("the tool exists only where formation does, and its description carries the
 
 test("real PII in, an opaque handle out — and the tenant is the KEY's, never an argument", async () => {
   const app = buildTestApp({ required: true });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   const out = await withClient(app, key, async (c) =>
     textOf(await c.callTool({ name: "create_formation_party", arguments: REAL_PARTY })),
   );
@@ -207,7 +208,7 @@ test("C6: create_formation_party refuses a real party with no phone, exactly as 
   // Both intake surfaces run the SAME `FormationPartySchema`, so a phone-less identity cannot
   // enter the table through the agent-first door either.
   const app = buildTestApp({ required: true });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   const { phone: _dropped, ...noPhone } = REAL_PARTY;
   const res = await withClient(app, key, async (c) =>
     c.callTool({ name: "create_formation_party", arguments: noPhone }),
@@ -225,7 +226,7 @@ test("an `ssn` argument is REFUSED here too, and NOTHING is created", async () =
   // helpfully passed one here got back a partyId, with the number thrown away and still sitting
   // in the client's context window and its logs — which is the entire harm §4.1 exists to prevent.
   const app = buildTestApp({ required: true });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
 
   const tool = await withClient(app, key, async (c) =>
     (await c.listTools()).tools.find((t) => t.name === "create_formation_party"),
@@ -255,7 +256,7 @@ test("an `ssn` argument is REFUSED here too, and NOTHING is created", async () =
 
 test("it needs the provision capability and a tenant-wide key (onboard_agent's rung)", async () => {
   const app = buildTestApp({ required: true });
-  const { key: readKey } = apiKeys.mint(TENANT, { capability: "read" });
+  const { key: readKey } = apiKeys.mint(legacyCaller(TENANT), { capability: "read" });
   const res = await withClient(app, readKey, async (c) =>
     c.callTool({ name: "create_formation_party", arguments: REAL_PARTY }),
   );
@@ -265,7 +266,7 @@ test("it needs the provision capability and a tenant-wide key (onboard_agent's r
 
 test("the synthetic rule is refused in BOTH directions, with the REST wording", async () => {
   const sandbox = buildTestApp({ required: true, syntheticPii: true });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   const refused = await withClient(sandbox, key, async (c) =>
     c.callTool({ name: "create_formation_party", arguments: REAL_PARTY }),
   );
@@ -278,7 +279,7 @@ test("the synthetic rule is refused in BOTH directions, with the REST wording", 
   expect(parties.findOwned(TENANT, JSON.parse(ok).partyId)!.synthetic).toBe(true);
 
   const prod = buildTestApp({ required: true, syntheticPii: false });
-  const { key: key2 } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key: key2 } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   const prodRefused = await withClient(prod, key2, async (c) =>
     c.callTool({ name: "create_formation_party", arguments: { synthetic: true } }),
   );
@@ -297,7 +298,7 @@ const MCP_INTAKE = {
 test("REQUIRED: onboard_agent without a partyId is refused with the REST message, nothing claimed", async () => {
   const app = buildTestApp({ required: true });
   const handle = passkeys.store(TENANT, VALID_PASSKEY);
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   const res = await withClient(app, key, async (c) =>
     c.callTool({ name: "onboard_agent", arguments: { spec: VALID_SPEC, passkeyId: handle } }),
   );
@@ -312,7 +313,7 @@ test("A3: a partyId on onboard_agent is REFUSED — declared so it cannot be sil
   // the handle here would have got back an entity id with nothing filed — and no way to tell.
   const app = buildTestApp({ required: true });
   const handle = passkeys.store(TENANT, VALID_PASSKEY);
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   await withClient(app, key, async (c) => {
     const tool = (await c.listTools()).tools.find((t) => t.name === "onboard_agent")!;
     expect(Object.keys(tool.inputSchema.properties ?? {})).toContain("partyId");
@@ -334,7 +335,7 @@ test("A3: a partyId on onboard_agent is REFUSED — declared so it cannot be sil
 test("REQUIRED: create_company then onboard_agent — and the party is single-use at the CREATE", async () => {
   const app = buildTestApp({ required: true });
   const handle = passkeys.store(TENANT, VALID_PASSKEY);
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   await withClient(app, key, async (c) => {
     const { partyId } = JSON.parse(
       textOf(await c.callTool({ name: "create_formation_party", arguments: REAL_PARTY })),
@@ -381,7 +382,7 @@ test("a FOREIGN party is refused at the CREATE door, as if it did not exist", as
     country: "USA",
     synthetic: false,
   });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   const res = await withClient(app, key, async (c) =>
     c.callTool({ name: "create_company", arguments: { partyId: foreign, ...MCP_INTAKE } }),
   );
@@ -392,7 +393,7 @@ test("a FOREIGN party is refused at the CREATE door, as if it did not exist", as
 test("NOT required: onboard_agent without a partyId succeeds", async () => {
   const app = buildTestApp({ required: false });
   const handle = passkeys.store(TENANT, VALID_PASSKEY);
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   const res = await withClient(app, key, async (c) =>
     c.callTool({ name: "onboard_agent", arguments: { spec: VALID_SPEC, passkeyId: handle } }),
   );
@@ -405,7 +406,7 @@ test("MIRROR: custody is refused BEFORE formation, exactly as on REST", async ()
   // diverges this test and its REST twin disagree.
   const app = buildTestApp({ required: true });
   const handle = passkeys.store(TENANT, VALID_PASSKEY);
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   const res = await withClient(app, key, async (c) =>
     c.callTool({
       name: "onboard_agent",
@@ -433,7 +434,7 @@ test("the quota refuses create_company, which is the door that spends", async ()
   // It used to be asserted on onboard_agent, because A1's shim made that the spending door. A3
   // moved the money to `create_company` and the quota went with it.
   const app = buildTestApp({ required: true, maxPerTenant: 1 });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   await withClient(app, key, async (c) => {
     const first = JSON.parse(
       textOf(await c.callTool({ name: "create_formation_party", arguments: REAL_PARTY })),
@@ -486,7 +487,7 @@ const COMPANY_DETAIL_ONLY_KEYS = ["status", "synthetic", "formationStatus", "pay
 
 test("create_company is gated on FORMATION; list_companies on the company store, like REST", async () => {
   const on = buildTestApp({ required: true });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   const tools = await withClient(on, key, async (c) => (await c.listTools()).tools);
   const create = tools.find((t) => t.name === "create_company")!;
   expect(create).toBeDefined();
@@ -519,7 +520,7 @@ test("create_company is gated on FORMATION; list_companies on the company store,
   expect(create.description).toMatch(/…and \d+ more\)/);
 
   const off = buildTestApp(undefined);
-  const { key: key2 } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key: key2 } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   const offNames = await withClient(off, key2, async (c) =>
     (await c.listTools()).tools.map((t) => t.name),
   );
@@ -539,7 +540,7 @@ test("an `ssn` argument is REFUSED, loudly, and NOTHING is created", async () =>
   // indication the field had been thrown away — and with the number still sitting in the client's
   // context window and its logs, which is the entire harm §4.1 exists to prevent.
   const app = buildTestApp({ required: true });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
 
   await withClient(app, key, async (c) => {
     const { partyId } = JSON.parse(
@@ -572,7 +573,7 @@ test("an `ssn` argument is REFUSED, loudly, and NOTHING is created", async () =>
 test("MCP and REST mint the SAME company — one domain function, one set of refusals", async () => {
   const app = buildTestApp({ required: true });
   const handle = passkeys.store(TENANT, VALID_PASSKEY);
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
 
   await withClient(app, key, async (c) => {
     const { partyId } = JSON.parse(
@@ -651,7 +652,7 @@ test("PARITY: get_company and GET /companies/:companyId answer with the SAME bod
   // browser one. Both doors now render through ONE function over ONE dependency object, and this
   // asserts the result rather than the wiring, on the same app and the same row.
   const app = buildTestApp({ required: true });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   const { token } = await signSession(TENANT, "s", 3600, Math.floor(Date.now() / 1000));
 
   await withClient(app, key, async (c) => {
@@ -697,9 +698,9 @@ test("PARITY: get_company and GET /companies/:companyId answer with the SAME bod
 
 test("PARITY: get_company is tenant-scoped, and unknown reads exactly like not-yours", async () => {
   const app = buildTestApp({ required: true });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   const otherApp = buildTestApp({ required: true });
-  const { key: otherKey } = apiKeys.mint(OTHER, { capability: "provision" });
+  const { key: otherKey } = apiKeys.mint(legacyCaller(OTHER), { capability: "provision" });
 
   const companyId = await withClient(app, key, async (c) => {
     const { partyId } = JSON.parse(
@@ -741,7 +742,7 @@ test("the party-edit door exists on MCP too, takes no ssn, and is gated on forma
   // A park with a browser-only exit is a park an agent-first caller cannot leave — and they can
   // reach it, because `create_formation_party` is theirs.
   const on = buildTestApp({ required: true });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   const tools = await withClient(on, key, async (c) => (await c.listTools()).tools);
   const tool = tools.find((t) => t.name === "update_company_party");
   expect(tool).toBeDefined();
@@ -769,7 +770,7 @@ test("the party-edit door exists on MCP too, takes no ssn, and is gated on forma
   expect(tool!.description).toMatch(/awaitingPartyEdit/);
 
   const off = buildTestApp(undefined);
-  const { key: key2 } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key: key2 } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   const offNames = await withClient(off, key2, async (c) =>
     (await c.listTools()).tools.map((t) => t.name),
   );
@@ -778,7 +779,7 @@ test("the party-edit door exists on MCP too, takes no ssn, and is gated on forma
 
 test("MCP and REST edit through ONE function: same refusals, same strictness, same result", async () => {
   const app = buildTestApp({ required: true });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   const { token } = await signSession(TENANT, "s", 3600, Math.floor(Date.now() / 1000));
 
   await withClient(app, key, async (c) => {
@@ -854,7 +855,7 @@ test("ADDRESSING: two parked companies, one tenant — the edit cannot reach the
   // between a mistyped handle and an identity swap on the wrong Wyoming LLC was the freeze, and
   // an unopened filing passes it.
   const app = buildTestApp({ required: true });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   await withClient(app, key, async (c) => {
     const a = await mcpCompanyWithParty(c, ["Alpha One", "Alpha Two", "Alpha Three"]);
     const b = await mcpCompanyWithParty(c, ["Beta One", "Beta Two", "Beta Three"]);
@@ -871,7 +872,7 @@ test("ADDRESSING: two parked companies, one tenant — the edit cannot reach the
 
 test("update_company_party needs the PROVISION rung — it decides whose name a filing carries", async () => {
   const app = buildTestApp({ required: true });
-  const { key: readKey } = apiKeys.mint(TENANT, { capability: "read" });
+  const { key: readKey } = apiKeys.mint(legacyCaller(TENANT), { capability: "read" });
   const res = await withClient(app, readKey, async (c) =>
     c.callTool({
       name: "update_company_party",
@@ -887,7 +888,7 @@ test("SYNTHETIC GATE: update_company_party refuses both directions, in the creat
   // neither half of the gate, so a sandbox deployment's agent-first caller could write a real
   // identity over the labeled fixture and have it filed to doola's development environment.
   const sandbox = buildTestApp({ required: true, syntheticPii: true });
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   await withClient(sandbox, key, async (c) => {
     const { partyId } = JSON.parse(
       textOf(await c.callTool({ name: "create_formation_party", arguments: { synthetic: true } })),
@@ -910,7 +911,7 @@ test("SYNTHETIC GATE: update_company_party refuses both directions, in the creat
   });
 
   const prod = buildTestApp({ required: true, syntheticPii: false });
-  const { key: key2 } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key: key2 } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   await withClient(prod, key2, async (c) => {
     const { partyId, companyId } = await mcpCompanyWithParty(c);
     db.prepare("UPDATE formation_parties SET synthetic = 1 WHERE party_id = ?").run(partyId);

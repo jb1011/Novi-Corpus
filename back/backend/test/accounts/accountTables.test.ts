@@ -7,11 +7,14 @@
  */
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import { type Address, type Hex, getAddress } from "viem";
+import { type Address, type Hex, getAddress, keccak256, toHex } from "viem";
 import { beforeEach, describe, expect, test } from "vitest";
+import { newAccountId } from "../../src/accounts/accountId";
 import { ACCOUNT_TABLES, WALLET_COLUMNS } from "../../src/accounts/accountTables";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import type { JobRecord } from "../../src/jobs/types";
+import { CUSTOMER_COMPANY_PLACEHOLDER } from "../../src/legalBody/customerCompany";
+import { CUSTOMER_PROVIDER } from "../../src/legalBody/provider";
 import { SqliteAgentBookRepository } from "../../src/persistence/agentBookRepository";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import { SqliteChallengeStore } from "../../src/persistence/challengeStore";
@@ -31,6 +34,7 @@ import { SqliteScreeningRepository } from "../../src/persistence/screeningReposi
 import { SqliteTenantFirstSeenRepository } from "../../src/persistence/tenantFirstSeenRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import type { EntityRecord } from "../../src/types";
+import { acct, legacyCaller } from "../helpers/accounts";
 import {
   ACTION,
   CHAIN_ID,
@@ -176,7 +180,7 @@ const job = (tenantId: string): JobRecord => ({
 function legalBody(tenantId: Address) {
   const s = openLegalBodyStores(db);
   return s.repo.create({
-    tenantId,
+    tenantId: acct(tenantId),
     companyId: customerCompany(s, tenantId),
     chainId: CHAIN_ID,
     factory: FACTORY,
@@ -325,7 +329,7 @@ const WRITERS: Record<string, (id: Address) => unknown> = {
     new SqliteGrantPresenceCheckRepository(db).open({
       checkId: randomUUID(),
       legalBodyId: body.legalBodyId,
-      tenantId: id,
+      tenantId: acct(id),
       manifestHash: hex32("5"),
       grantNumber: 1,
       grantVersion: 1,
@@ -337,7 +341,7 @@ const WRITERS: Record<string, (id: Address) => unknown> = {
     return stored("grant_presence_checks", "tenant_id");
   },
   "api_keys.owner_tenant": (id) => {
-    new SqliteApiKeyStore(db).mint(id);
+    new SqliteApiKeyStore(db).mint(legacyCaller(id));
     return stored("api_keys", "owner_tenant");
   },
   "passkeys.owner_tenant": (id) => {
@@ -420,4 +424,162 @@ describe("each account column keeps the spelling its entry says", () => {
       expect(write(ID)).toBe(spelling === "session" ? ID : ID.toLowerCase());
     },
   );
+});
+
+// ── A new-style id, through each repository that held the account to an address's shape ──
+
+describe("a new-style id: each repository that took only an address stores it as it is, and finds it", () => {
+  const NEW = newAccountId();
+  /** A wallet, the guardian of NEW's legal body: never the account id. */
+  const WALLET = getAddress(`0x${"9a".repeat(20)}`);
+
+  /** A ready customer company of NEW. */
+  const companyOfNew = () =>
+    openLegalBodyStores(db).companies.create({
+      tenantId: NEW,
+      status: "ready",
+      provider: CUSTOMER_PROVIDER,
+      environment: "sandbox",
+      synthetic: true,
+      nameOptions: [{ name: "Example Holdings LLC", entityTypeEnding: "", position: 1 }],
+      businessPurpose: CUSTOMER_COMPANY_PLACEHOLDER,
+      industryLabel: CUSTOMER_COMPANY_PLACEHOLDER,
+      intakeSynthesized: false,
+      purposeKind: "legal_body",
+    });
+
+  /**
+   * A draft legal body of NEW, its guardian a wallet, written by plain SQL as `create` writes one:
+   * `create` still reads the account as the guardian until the doors are rewritten.
+   */
+  function legalBodyOfNew(): string {
+    const legalBodyId = `lb_${randomUUID()}`;
+    db.prepare(
+      `INSERT INTO legal_bodies
+         (legal_body_id, public_id, tenant_id, company_id, chain_id, factory, guardian,
+          amendment_delay)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 172800)`,
+    ).run(legalBodyId, randomUUID(), NEW, companyOfNew(), CHAIN_ID, FACTORY, WALLET);
+    return legalBodyId;
+  }
+
+  test("guardian_identity_checks", () => {
+    const repo = new SqliteIdentityRepository(db);
+    const check = recordIdentity(repo, NEW, { at: MS, expiresAt: MS + 365 * DAY_MS });
+    expect(stored("guardian_identity_checks", "tenant_id")).toBe(NEW);
+    expect(check.tenantId).toBe(NEW);
+    expect(repo.latest(NEW)?.checkId).toBe(check.checkId);
+    expect(repo.latestPassed(NEW)?.checkId).toBe(check.checkId);
+    expect(repo.list(NEW).map((c) => c.checkId)).toEqual([check.checkId]);
+  });
+
+  test("identity_sessions", () => {
+    const repo = new SqliteIdentitySessionRepository(db);
+    repo.insert({
+      sessionId: "0123456789abcdef0123456789abcdef",
+      tenantId: NEW,
+      nullifier: "0xnullifier",
+      provider: "stripe",
+      providerRef: "vs_example",
+      environment: "sandbox",
+      livemode: false,
+      returnPath: "/legal-body",
+      createdAt: MS,
+      startedCheckId: 1,
+      typedNames: {
+        first: { ciphertext: Buffer.alloc(24, 1), iv: Buffer.alloc(12, 1) },
+        last: { ciphertext: Buffer.alloc(24, 2), iv: Buffer.alloc(12, 2) },
+        keyId: "k1",
+      },
+    });
+    expect(stored("identity_sessions", "tenant_id")).toBe(NEW);
+    expect(repo.openForTenant(NEW)?.tenantId).toBe(NEW);
+    expect(repo.latestForTenant(NEW)?.sessionId).toBe("0123456789abcdef0123456789abcdef");
+    expect(repo.countCreatedSince(NEW, MS)).toBe(1);
+  });
+
+  test("guardian_emails, a lower-case table: the new id as it is", () => {
+    const repo = new SqliteGuardianEmailRepository(db);
+    expect(repo.record(NEW, "guardian@example.test", SEC).written).toBe(true);
+    expect(stored("guardian_emails", "tenant_id")).toBe(NEW);
+    expect(repo.find(NEW)?.email).toBe("guardian@example.test");
+  });
+
+  test("the residence tables, lower-case: the new id as it is", () => {
+    const repo = new SqliteResidenceRepository(db);
+    declareResidence(repo, NEW, { country: "FRA" }, { nullifier: null, at: MS });
+    decideResidence(repo, NEW, "accepted", MS + 1);
+    recordException(repo, NEW, { country: "FRA" });
+    expect(stored("guardian_residence_declarations", "tenant_id")).toBe(NEW);
+    expect(stored("guardian_residence_decisions", "tenant_id")).toBe(NEW);
+    expect(stored("guardian_residence_exceptions", "tenant_id")).toBe(NEW);
+    expect(repo.declarations(NEW)).toHaveLength(1);
+    expect(repo.decisions(NEW)).toHaveLength(1);
+    expect(repo.countDeclaredSince(NEW, MS)).toBe(1);
+  });
+
+  test("tenant_first_seen", () => {
+    const repo = new SqliteTenantFirstSeenRepository(db);
+    expect(repo.recordFirstSeen(NEW, MS)).toBe(true);
+    expect(stored("tenant_first_seen", "account_id")).toBe(NEW);
+    expect(repo.find(NEW)).toEqual({ address: NEW, firstSeenAt: MS });
+  });
+
+  test("legal_bodies: found by its owner, listed and counted", () => {
+    const repo = openLegalBodyStores(db).repo;
+    const id = legalBodyOfNew();
+    repo.recordEvent(id, "created", "system", null, null);
+    expect(repo.findOwned(NEW, id)?.tenantId).toBe(NEW);
+    expect(repo.listByTenant(NEW).map((b) => b.legalBodyId)).toEqual([id]);
+    expect(repo.countOpenByTenant(NEW, Date.now())).toBe(1);
+    expect(repo.countOrdersCreatedByTenant(NEW, Date.now() - 60_000)).toBe(1);
+    expect(repo.countEventsByTenant(NEW, "created")).toBe(1);
+  });
+
+  test("grant_presence_checks", () => {
+    const repo = new SqliteGrantPresenceCheckRepository(db);
+    const checkId = randomUUID();
+    const check = repo.open({
+      checkId,
+      legalBodyId: legalBodyOfNew(),
+      tenantId: NEW,
+      manifestHash: hex32("5"),
+      grantNumber: 1,
+      grantVersion: 1,
+      grantDigest: hex32("7"),
+      nonce: hex32("1"),
+      signal: hex32("9"),
+      at: SEC,
+    });
+    expect(check.tenantId).toBe(NEW);
+    expect(stored("grant_presence_checks", "tenant_id")).toBe(NEW);
+    expect(repo.find(checkId)?.tenantId).toBe(NEW);
+  });
+
+  test("company_declarations", () => {
+    const { declarations } = openLegalBodyStores(db);
+    const companyId = companyOfNew();
+    const statementDigest = keccak256(toHex(`digest:${companyId}`));
+    declarations.insert({
+      companyId,
+      tenantId: NEW,
+      humanNullifier: `nullifier-${companyId}`,
+      declarantName: "Novi Sandbox Declarant",
+      declarantTitle: "Manager",
+      statementText: "An invented statement, written for a test.",
+      statementHash: keccak256(toHex(`statement:${companyId}`)),
+      statementDigest,
+      signature: "0x01",
+      companyName: "Example Holdings LLC",
+      jurisdiction: "WY",
+      filingNumber: "TEST-0001",
+      wordingVersion: "2026-10-draft-1",
+      chainId: CHAIN_ID,
+      factory: FACTORY,
+      issuedAt: SEC,
+      synthetic: true,
+    });
+    expect(stored("company_declarations", "tenant_id")).toBe(NEW);
+    expect(declarations.findByDigest(NEW, statementDigest)?.tenantId).toBe(NEW);
+  });
 });

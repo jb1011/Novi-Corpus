@@ -17,6 +17,7 @@ import {
   SqliteLegalBodyPotRepository,
 } from "../../src/persistence/legalBodyPotRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
+import { acct } from "../helpers/accounts";
 import { CHAIN_ID, FACTORY } from "../helpers/customerCompanyFixtures";
 import {
   type LegalBodyStores,
@@ -48,7 +49,7 @@ afterEach(() => {
 /** A draft legal body of G: the notes' foreign key needs a body, in any state. */
 function body(): LegalBodyRecord {
   return s.repo.create({
-    tenantId: G,
+    tenantId: acct(G),
     companyId: customerCompany(s, G),
     chainId: CHAIN_ID,
     factory: FACTORY,

@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import type { Command } from "commander";
 import { getAddress } from "viem";
+import { sameAccount } from "../accounts/accountId";
 import type { Config } from "../config/env";
 import { currentRecord } from "../identity/state";
 import { CUSTOMER_PROVIDER } from "../legalBody/provider";
@@ -435,7 +436,7 @@ function targetOf(
   }
   const companyId = opts.company as string;
   const company = new SqliteCompanyRepository(db).find(companyId);
-  if (company === undefined || company.tenantId.toLowerCase() !== tenantId.toLowerCase())
+  if (company === undefined || !sameAccount(company.tenantId, tenantId))
     refuse(`no company ${companyId} of this account`);
   const declaration =
     company.provider === CUSTOMER_PROVIDER

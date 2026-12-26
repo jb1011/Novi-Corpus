@@ -9,6 +9,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { legacyCaller } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 import { startMcpTestClient } from "./helpers";
 
@@ -159,7 +160,7 @@ test("refund_job recovers the caller's own job and reports what happened", async
   });
   const fake = fakeRefund();
 
-  const { key } = apiKeys.mint(TENANT, { capability: "earn" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "earn" });
   const { client, close } = await startMcpTestClient(appWithRefund(fake.refundJob), key);
   try {
     const res = await client.callTool({ name: "refund_job", arguments: { jobKey: "jobA1" } });
@@ -182,7 +183,7 @@ test("refund_job renders a bigint deadline as a string rather than throwing", as
   const entityA1 = seedEntity(TENANT, "agent1");
   jobs.upsert({ ...baseJob, jobKey: "jobA1", entityKey: entityA1, ownerTenantId: TENANT });
 
-  const { key } = apiKeys.mint(TENANT, { capability: "earn" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "earn" });
   const { client, close } = await startMcpTestClient(
     appWithRefund(async () => ({ outcome: "waiting-expiry", expiredAt: 5_000n })),
     key,
@@ -228,7 +229,7 @@ test("two refund_job calls on one job never run the recovery at the same time", 
     return { outcome: "refunded", via: "reject", txHash: REFUND_HASH };
   };
 
-  const { key } = apiKeys.mint(TENANT, { capability: "earn" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "earn" });
   const { client, close } = await startMcpTestClient(appWithRefund(refundJob), key);
   try {
     const [a, b] = await Promise.all([
@@ -249,7 +250,7 @@ test("refund_job hides another tenant's job, and does not touch its escrow", asy
   jobs.upsert({ ...baseJob, jobKey: "jobB1", entityKey: entityB1, ownerTenantId: OTHER_TENANT });
   const fake = fakeRefund();
 
-  const { key } = apiKeys.mint(TENANT, { capability: "earn" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "earn" });
   const { client, close } = await startMcpTestClient(appWithRefund(fake.refundJob), key);
   try {
     const res = await client.callTool({ name: "refund_job", arguments: { jobKey: "jobB1" } });
@@ -268,7 +269,7 @@ test("refund_job needs the earn capability, exactly like run_job", async () => {
   const fake = fakeRefund();
 
   // A read-only key: the same uniform refusal `run_job` gives, teaching nothing about the job.
-  const { key } = apiKeys.mint(TENANT, { capability: "read" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "read" });
   const { client, close } = await startMcpTestClient(appWithRefund(fake.refundJob), key);
   try {
     const res = await client.callTool({ name: "refund_job", arguments: { jobKey: "jobA1" } });
@@ -284,7 +285,7 @@ test("with no job client key, refund_job says so and names the variable", async 
   const entityA1 = seedEntity(TENANT, "agent1");
   jobs.upsert({ ...baseJob, jobKey: "jobA1", entityKey: entityA1, ownerTenantId: TENANT });
 
-  const { key } = apiKeys.mint(TENANT, { capability: "earn" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "earn" });
   const { client, close } = await startMcpTestClient(appWithRefund(undefined), key);
   try {
     const res = await client.callTool({ name: "refund_job", arguments: { jobKey: "jobA1" } });
@@ -301,7 +302,7 @@ test("tenant-wide key: get_job returns the view and list_jobs returns the entity
   const entityA1 = seedEntity(TENANT, "agent1");
   jobs.upsert({ ...baseJob, jobKey: "jobA1", entityKey: entityA1, ownerTenantId: TENANT });
 
-  const { key } = apiKeys.mint(TENANT);
+  const { key } = apiKeys.mint(legacyCaller(TENANT));
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const getRes = await client.callTool({ name: "get_job", arguments: { jobKey: "jobA1" } });
@@ -324,7 +325,7 @@ test("cross-tenant: get_job hides another tenant's job (uniform not-found, isErr
   const entityB1 = seedEntity(OTHER_TENANT, "x");
   jobs.upsert({ ...baseJob, jobKey: "jobB1", entityKey: entityB1, ownerTenantId: OTHER_TENANT });
 
-  const { key } = apiKeys.mint(TENANT);
+  const { key } = apiKeys.mint(legacyCaller(TENANT));
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({ name: "get_job", arguments: { jobKey: "jobB1" } });
@@ -336,7 +337,7 @@ test("cross-tenant: get_job hides another tenant's job (uniform not-found, isErr
 });
 
 test("missing: get_job on a nonexistent jobKey returns uniform not-found (isError)", async () => {
-  const { key } = apiKeys.mint(TENANT);
+  const { key } = apiKeys.mint(legacyCaller(TENANT));
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({ name: "get_job", arguments: { jobKey: "does-not-exist" } });
@@ -352,7 +353,7 @@ test("entity-scoped key: get_job/list_jobs on a different entity (same tenant) a
   const entityA2 = seedEntity(TENANT, "agent2");
   jobs.upsert({ ...baseJob, jobKey: "jobA2", entityKey: entityA2, ownerTenantId: TENANT });
 
-  const { key } = apiKeys.mint(TENANT, { entityId: entityA1, capability: "read" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { entityId: entityA1, capability: "read" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const getRes = await client.callTool({ name: "get_job", arguments: { jobKey: "jobA2" } });

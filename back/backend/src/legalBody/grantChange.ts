@@ -1,4 +1,6 @@
 import { type Address, type Hex, getAddress, hashTypedData, recoverAddress } from "viem";
+import type { AccountId } from "../accounts/accountId";
+import { legacyWalletOf } from "../accounts/legacyWallet";
 import type { CharterGrantChangeRow } from "../persistence/charterGrantChangeRepository";
 import { ECDSA_SIGNATURE } from "../persistence/legalBodyInput";
 import type { LegalBodyRecord } from "../persistence/legalBodyRepository";
@@ -328,7 +330,7 @@ const CANONICAL_DECIMAL = /^(?:0|[1-9][0-9]{0,77})$/;
 export async function verifyGrantChange(input: {
   chainId: number;
   factory: Address;
-  tenantId: Address;
+  tenantId: AccountId;
   subject: GrantChangeSubject;
   /** The digest of the version a narrowing makes, or null: a revocation. */
   toDigest: Hex | null;
@@ -338,7 +340,7 @@ export async function verifyGrantChange(input: {
   maxAgeSec: number;
 }): Promise<{ message: GrantChangeMessage; digest: Hex }> {
   const { subject, tenantId } = input;
-  if (subject.guardian.toLowerCase() !== tenantId.toLowerCase())
+  if (subject.guardian.toLowerCase() !== legacyWalletOf(tenantId).toLowerCase())
     throw refusal("grant_change_not_valid", 400);
   if (typeof input.issuedAt !== "string" || !CANONICAL_DECIMAL.test(input.issuedAt))
     throw refusal("grant_change_not_valid", 400);
@@ -365,7 +367,8 @@ export async function verifyGrantChange(input: {
     // An r or s out of range, or a v that is no recovery bit.
     throw refusal("grant_change_not_valid", 400);
   }
-  if (signer.toLowerCase() !== tenantId.toLowerCase()) throw refusal("grant_change_not_valid", 400);
+  if (signer.toLowerCase() !== legacyWalletOf(tenantId).toLowerCase())
+    throw refusal("grant_change_not_valid", 400);
   return { message, digest };
 }
 

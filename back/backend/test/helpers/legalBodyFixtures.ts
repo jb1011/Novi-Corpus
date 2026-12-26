@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { type Address, type Hex, getAddress, keccak256, toHex } from "viem";
 import { vi } from "vitest";
+import { legacyWalletOf } from "../../src/accounts/legacyWallet";
 import type { LegalBodyChainPort } from "../../src/adapters/arc/legalBodyChain";
 import { signSession } from "../../src/auth/session";
 import type { EmailOutbox } from "../../src/email/outbox";
@@ -73,6 +74,7 @@ import {
   SqliteWorldStore,
   newExceptionReference,
 } from "../../src/persistence/worldStore";
+import { acct } from "./accounts";
 import {
   ACTION,
   ANVIL_ACCOUNT_4,
@@ -305,7 +307,7 @@ export function openPresenceCheck(
       grantNumber: grant.value.number,
       grantVersion: grant.value.version,
       grantDigest,
-      guardian: row.tenantId,
+      guardian: legacyWalletOf(row.tenantId),
       nonce,
     }),
     at: atSec,
@@ -581,7 +583,7 @@ export function customerCompany(
   if (provider === CUSTOMER_PROVIDER)
     s.declarations.insert({
       companyId,
-      tenantId: owner,
+      tenantId: acct(owner),
       humanNullifier: opts.humanNullifier ?? `nullifier-${companyId}`,
       declarantName: "Novi Sandbox Declarant",
       declarantTitle: "Manager",

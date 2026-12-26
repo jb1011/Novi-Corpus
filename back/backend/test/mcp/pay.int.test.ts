@@ -8,6 +8,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { legacyCaller } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 import { startMcpTestClient } from "./helpers";
 
@@ -97,7 +98,7 @@ afterEach(() => db.close());
 
 test("pay with a read-capability key is denied and never reaches the payment service", async () => {
   repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(TENANT, { capability: "read" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "read" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
@@ -119,7 +120,7 @@ test("pay with a read-capability key is denied and never reaches the payment ser
 
 test("pay with a spend-capability key proceeds to the payment service", async () => {
   repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(TENANT, { capability: "spend" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "spend" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
@@ -140,7 +141,7 @@ test("pay with a spend-capability key proceeds to the payment service", async ()
 
 test("pay on a cross-tenant entity id is uniform not-found and never calls the payment service", async () => {
   repoSeed(OTHER_TENANT, "secret");
-  const { key } = apiKeys.mint(TENANT);
+  const { key } = apiKeys.mint(legacyCaller(TENANT));
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
@@ -162,7 +163,10 @@ test("pay on a cross-tenant entity id is uniform not-found and never calls the p
 
 test("pay with an entity-scoped key calling a DIFFERENT entity is uniform not-found and never calls the payment service", async () => {
   repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(TENANT, { entityId: `${TENANT}:other`, capability: "spend" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), {
+    entityId: `${TENANT}:other`,
+    capability: "spend",
+  });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
@@ -194,7 +198,7 @@ test.each([
   "pay rejects amountUsdc=%s without calling the payment service (%s)",
   async (amountUsdc, expectedText) => {
     repoSeed(TENANT, "agent1");
-    const { key } = apiKeys.mint(TENANT, { capability: "spend" });
+    const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "spend" });
     const { client, close } = await startMcpTestClient(app, key);
     try {
       const res = await client.callTool({
@@ -217,7 +221,7 @@ test.each([
 
 test("pay happy path delegates the RESOLVED entity record and args to the payment service", async () => {
   repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(TENANT, { capability: "spend" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "spend" });
   const { client, close } = await startMcpTestClient(app, key);
   const to = "https://example.com/resource";
   try {
@@ -250,7 +254,7 @@ test("pay happy path delegates the RESOLVED entity record and args to the paymen
 test("pay surfaces a failed receipt as isError with the reason in the JSON body", async () => {
   repoSeed(TENANT, "agent1");
   payReceipt = { ok: false, txOrTransferId: null, reason: "over-cap" };
-  const { key } = apiKeys.mint(TENANT, { capability: "spend" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "spend" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({

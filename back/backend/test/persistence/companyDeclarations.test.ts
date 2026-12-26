@@ -12,6 +12,7 @@ import {
 } from "../../src/persistence/companyRepository";
 import { migrate } from "../../src/persistence/db";
 import { sqliteUtcTimestamp } from "../../src/util/sqliteTime";
+import { acct } from "../helpers/accounts";
 
 const TENANT_A = getAddress("0x00000000000000000000000000000000000000a1");
 const TENANT_B = getAddress("0x00000000000000000000000000000000000000b2");
@@ -37,7 +38,7 @@ afterEach(() => db.close());
 function declaration(over: Partial<NewCompanyDeclaration> = {}): NewCompanyDeclaration {
   return {
     companyId: "co_1",
-    tenantId: TENANT_A,
+    tenantId: acct(TENANT_A),
     humanNullifier: "nullifier-0001",
     declarantName: "Ada Example",
     declarantTitle: "Manager",
@@ -229,7 +230,7 @@ describe("a declaration", () => {
         companyId: "co_2",
         filingNumber: "TEST-0001",
         statementDigest: H("d2"),
-        tenantId: TENANT_B,
+        tenantId: acct(TENANT_B),
       }),
     );
     declarations.insert(
@@ -265,7 +266,7 @@ describe("a declaration", () => {
     declarations.insert(declaration());
     const before = rowsOf();
     const second = () =>
-      declarations.insert(declaration({ companyId: "co_2", tenantId: TENANT_B }));
+      declarations.insert(declaration({ companyId: "co_2", tenantId: acct(TENANT_B) }));
     expect(second).toThrow(/never replaced/);
     expect(rowsOf()).toEqual(before);
     // The index holds on its own: with the insert guard set aside, the same insert fails on it.

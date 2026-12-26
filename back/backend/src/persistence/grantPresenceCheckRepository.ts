@@ -1,9 +1,9 @@
 import type Database from "better-sqlite3";
-import type { Address, Hex } from "viem";
+import type { Hex } from "viem";
+import { type AccountId, requireAccountId } from "../accounts/accountId";
 import {
   LegalBodyInputError,
   isIntegerWithin,
-  requireAddress,
   requireHash,
   requireSeconds,
 } from "./legalBodyInput";
@@ -54,8 +54,8 @@ export type GrantPresenceStatus = "pending" | "passed" | "failed";
 export interface GrantPresenceCheck {
   checkId: string;
   legalBodyId: string;
-  /** The order's tenant, the Guardian Wallet, as `legal_bodies` holds it. */
-  tenantId: Address;
+  /** The order's account, as `legal_bodies` holds it. */
+  tenantId: AccountId;
   /** What the request is bound to: the order's frozen manifest hash and its grant. */
   manifestHash: Hex;
   grantNumber: number;
@@ -89,7 +89,7 @@ export interface GrantPresenceCheck {
 export interface NewGrantPresenceCheck {
   checkId: string;
   legalBodyId: string;
-  tenantId: Address;
+  tenantId: AccountId;
   manifestHash: Hex;
   grantNumber: number;
   grantVersion: number;
@@ -155,7 +155,7 @@ export interface GrantPresenceCheckRepository {
 interface Row {
   check_id: string;
   legal_body_id: string;
-  tenant_id: Address;
+  tenant_id: AccountId;
   manifest_hash: Hex;
   grant_number: number;
   grant_version: number;
@@ -238,7 +238,7 @@ function newPendingRow(input: NewGrantPresenceCheck): Row {
   return {
     check_id: requireMatch("checkId", input.checkId, UUID, "a UUID in lower case"),
     legal_body_id: requireMatch("legalBodyId", input.legalBodyId, /./, "a legal body's id"),
-    tenant_id: requireAddress("tenantId", input.tenantId),
+    tenant_id: requireAccountId("tenantId", input.tenantId),
     manifest_hash: requireHash("manifestHash", input.manifestHash),
     grant_number: requireWholeFromOne("grantNumber", input.grantNumber),
     grant_version: requireWholeFromOne("grantVersion", input.grantVersion),

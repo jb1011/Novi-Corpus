@@ -14,6 +14,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqliteLegalBodyStatementRepository } from "../../src/persistence/legalBodyStatementRepository";
+import { acct } from "./accounts";
 import {
   ACTION,
   ANVIL_ACCOUNT_2,
@@ -170,7 +171,7 @@ export function bodyIn(
   made += 1;
   const n = made;
   const legalBodyId = s.repo.create({
-    tenantId: o.tenant ?? TENANT,
+    tenantId: acct(o.tenant ?? TENANT),
     companyId,
     chainId: CHAIN_ID,
     factory: o.factory ?? FACTORY,

@@ -40,6 +40,7 @@ import { SqliteIdentityRepository } from "../../src/persistence/identityReposito
 import { SqliteWorldIdExceptionRepository } from "../../src/persistence/worldIdExceptionRepository";
 import { EXCEPTION_CREDENTIAL } from "../../src/persistence/worldStore";
 import { withScreening } from "../../src/screening/screen";
+import { acct } from "../helpers/accounts";
 import {
   ACTION,
   ANVIL_ACCOUNT_2,
@@ -316,7 +317,7 @@ async function declared(
 function ordered(environment: Environment, signer: Signer, companyId: string) {
   const deps = orderDeps(environment);
   return withScreening(deps.screening, signer.address, () =>
-    createOrder(deps, signer.address, { companyId }),
+    createOrder(deps, acct(signer.address), { companyId }),
   );
 }
 

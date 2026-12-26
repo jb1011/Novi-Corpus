@@ -6,6 +6,8 @@ import {
   isAddressEqual,
   recoverAddress,
 } from "viem";
+import type { AccountId } from "../accounts/accountId";
+import { legacyWalletOf } from "../accounts/legacyWallet";
 import { STATED_MIN_VERSION_AGE } from "../adapters/arc/bootVerify";
 import { assertRealHuman } from "../api/routes/worldId";
 import { withKeyedLock } from "../payments/keyedMutex";
@@ -355,7 +357,7 @@ const CANONICAL_DECIMAL = /^(?:0|[1-9][0-9]{0,77})$/;
 export async function verifyAdoption(input: {
   chainId: number;
   factory: Address;
-  tenantId: Address;
+  tenantId: AccountId;
   order: LegalBodyRecord;
   terms: FrozenAgreementText;
   issuedAt: string;
@@ -365,7 +367,10 @@ export async function verifyAdoption(input: {
   notBeforeSec?: number;
 }): Promise<{ digest: Hex }> {
   const { order, tenantId } = input;
-  if (order.oaManifestHash === null || order.guardian.toLowerCase() !== tenantId.toLowerCase())
+  if (
+    order.oaManifestHash === null ||
+    order.guardian.toLowerCase() !== legacyWalletOf(tenantId).toLowerCase()
+  )
     throw refusal("adoption_not_valid", 400);
   if (typeof input.issuedAt !== "string" || !CANONICAL_DECIMAL.test(input.issuedAt))
     throw refusal("adoption_not_valid", 400);
@@ -393,7 +398,8 @@ export async function verifyAdoption(input: {
     // An r or s out of range, or a v that is no recovery bit.
     throw refusal("adoption_not_valid", 400);
   }
-  if (signer.toLowerCase() !== tenantId.toLowerCase()) throw refusal("adoption_not_valid", 400);
+  if (signer.toLowerCase() !== legacyWalletOf(tenantId).toLowerCase())
+    throw refusal("adoption_not_valid", 400);
   return { digest };
 }
 
@@ -482,7 +488,7 @@ export function recordAdoption(
  */
 function adoptableDraft(
   deps: LegalBodyOrderDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   id: string,
   nowMs: number,
 ): { row: LegalBodyRecord; frozen: FrozenAgreementText; grant: Grant | null; termsDoc: string } {
@@ -662,7 +668,7 @@ async function readAdoptionFacts(
  */
 export async function adoptionMessage(
   deps: LegalBodyOrderDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   id: string,
   input: { agentId?: unknown; guardianNoticeVersion?: unknown } = {},
 ): Promise<AdoptionMessageResult> {
@@ -786,7 +792,7 @@ function storedAdoption(
  */
 export async function adoptAgreement(
   deps: LegalBodyOrderDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   id: string,
   input: {
     agentId?: unknown;
@@ -816,7 +822,7 @@ export async function adoptAgreement(
 
   const agentId = canonicalAgentId(input?.agentId);
   if (agentId === undefined) throw refusal("invalid_agent_id", 400);
-  if (row.oaManifestHash === null || !isAddressEqual(row.guardian, tenantId))
+  if (row.oaManifestHash === null || !isAddressEqual(row.guardian, legacyWalletOf(tenantId)))
     throw refusal("adoption_not_valid", 400);
   const issuedAt = input?.issuedAt;
   if (typeof issuedAt !== "string" || !CANONICAL_DECIMAL.test(issuedAt))

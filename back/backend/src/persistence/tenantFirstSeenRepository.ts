@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { type Address, getAddress, isAddress } from "viem";
+import { type AccountId, accountIdFromStored } from "../accounts/accountId";
 
 /**
  * AN ACCOUNT'S FIRST SIGN-IN: the funnel's "signed in" stage (`funnel:export`, design §6.14). One
@@ -13,8 +13,8 @@ import { type Address, getAddress, isAddress } from "viem";
  */
 
 export interface TenantFirstSeen {
-  /** Checksummed. */
-  address: Address;
+  /** The account id; a legacy one checksummed. */
+  address: AccountId;
   /** Unix milliseconds. */
   firstSeenAt: number;
 }
@@ -22,8 +22,8 @@ export interface TenantFirstSeen {
 export interface TenantFirstSeenRepository {
   /**
    * Records the account's first sign-in at `at` (unix milliseconds) unless it has one. True when
-   * this call wrote the row. Throws, before writing, for a value that is not an address or not a
-   * time in milliseconds.
+   * this call wrote the row. Throws, before writing, for a value that is not an account id or not
+   * a time in milliseconds.
    */
   recordFirstSeen(address: string, at: number): boolean;
   find(address: string): TenantFirstSeen | undefined;
@@ -32,10 +32,10 @@ export interface TenantFirstSeenRepository {
 /** The smallest time in milliseconds the table takes: past the largest the seconds columns do. */
 const MIN_MILLIS = 100_000_000_000;
 
-function addressOf(value: string): Address {
-  if (typeof value !== "string" || !isAddress(value, { strict: false }))
-    throw new Error("tenant_first_seen: the account must be a 0x address");
-  return getAddress(value);
+function accountOf(value: string): AccountId {
+  const id = accountIdFromStored(value);
+  if (id === null) throw new Error("tenant_first_seen: the account must be an account id");
+  return id;
 }
 
 export class SqliteTenantFirstSeenRepository implements TenantFirstSeenRepository {
@@ -53,18 +53,18 @@ export class SqliteTenantFirstSeenRepository implements TenantFirstSeenRepositor
   }
 
   recordFirstSeen(address: string, at: number): boolean {
-    const account = addressOf(address);
+    const account = accountOf(address);
     if (!Number.isSafeInteger(at) || at < MIN_MILLIS)
       throw new Error("tenant_first_seen: the time must be whole unix milliseconds");
     return this.stmts.insert.run(account, at).changes === 1;
   }
 
   find(address: string): TenantFirstSeen | undefined {
-    const row = this.stmts.find.get(addressOf(address)) as
+    const row = this.stmts.find.get(accountOf(address)) as
       | { address: string; first_seen_at: number }
       | undefined;
     return row === undefined
       ? undefined
-      : { address: row.address as Address, firstSeenAt: row.first_seen_at };
+      : { address: accountOf(row.address), firstSeenAt: row.first_seen_at };
   }
 }

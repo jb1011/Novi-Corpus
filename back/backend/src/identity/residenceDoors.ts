@@ -1,4 +1,5 @@
 import type { Address } from "viem";
+import type { AccountId } from "../accounts/accountId";
 import { type WorldIdDeps, assertRealHuman } from "../api/routes/worldId";
 import { assertDraftsServable } from "../legalBody/draftTextRefusal";
 import {
@@ -176,7 +177,7 @@ const WORDING: ResidenceWording = Object.freeze({
  *  lives. */
 export function readGuardianResidence(
   deps: GuardianResidenceDoorDeps,
-  tenantId: Address,
+  tenantId: AccountId,
 ): GuardianResidenceView {
   const mode = modeOf(deps);
   assertDraftsServable(deps.environment, textsShown(mode));
@@ -267,7 +268,7 @@ export function residencePlaceOf(
  */
 export function declareGuardianResidence(
   deps: GuardianResidenceDoorDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   body: unknown,
 ): DeclaredResidenceAnswer {
   const mode = modeOf(deps);

@@ -37,6 +37,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
+import { acct, legacyCaller } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   CHAIN_ID,
@@ -111,7 +112,7 @@ function draft(): LegalBodyRecord {
   const companyId = customerCompany(s, tenant, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
   });
-  return rowOf(createOrder(deps(), tenant, { companyId }).id);
+  return rowOf(createOrder(deps(), acct(tenant), { companyId }).id);
 }
 
 /** A create that is never reached: a test that gets past the reserve fails loudly. */
@@ -132,11 +133,14 @@ const reservedAnswer: AfterReserve = {
 /** Both functions on one order, each with a well-formed request. */
 function bothFunctions(d: LegalBodyOrderDeps, row: LegalBodyRecord, after = neverCreate) {
   return [
-    { name: "linkMessage", run: () => linkMessage(d, tenant, row.legalBodyId, { agentId: "42" }) },
+    {
+      name: "linkMessage",
+      run: () => linkMessage(d, acct(tenant), row.legalBodyId, { agentId: "42" }),
+    },
     {
       name: "submitLink",
       run: async () =>
-        submitLink(d, tenant, row.legalBodyId, await signedLink(linkFor(row)), after),
+        submitLink(d, acct(tenant), row.legalBodyId, await signedLink(linkFor(row)), after),
     },
   ];
 }
@@ -197,11 +201,11 @@ describe("the link functions refuse an order whose agreement was not adopted", (
       const row = draft();
       adoptFor(s, row);
       const d = deps({ environment });
-      const served = await linkMessage(d, tenant, row.legalBodyId, { agentId: "42" });
+      const served = await linkMessage(d, acct(tenant), row.legalBodyId, { agentId: "42" });
       expect(served.typedData.message.operatingAgreementHash).toBe(row.oaManifestHash);
       const submitted = await submitLink(
         d,
-        tenant,
+        acct(tenant),
         row.legalBodyId,
         await signedLink(linkFor(row)),
         reservedAnswer,
@@ -249,7 +253,7 @@ describe("agreement_not_adopted comes after every other check of rule 1", () => 
   test("an unadopted order on a superseded text answers agreement_outdated", async () => {
     const companyId = customerCompany(s, tenant, { filingNumber: "TEST-0900" });
     const created = s.repo.create({
-      tenantId: tenant,
+      tenantId: acct(tenant),
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,
@@ -287,7 +291,7 @@ describe("agreement_not_adopted comes after every other check of rule 1", () => 
     const abandoned = draft();
     expect(s.repo.abandon(abandoned.legalBodyId, "tenant_request", "tenant")).toBe(true);
     await refusedWith(
-      () => linkMessage(deps(), tenant, abandoned.legalBodyId, { agentId: "42" }),
+      () => linkMessage(deps(), acct(tenant), abandoned.legalBodyId, { agentId: "42" }),
       "order_closed",
       409,
       "linkMessage",
@@ -335,7 +339,7 @@ describe("the link is held to the adoption: its form, its agent, the agent's key
       await refusedWith(fn.run, "agent_differs_from_adoption", 409, fn.name);
     expect(snapshot()).toEqual(before);
     // The agent adopted for is linked.
-    const served = await linkMessage(deps(), tenant, row.legalBodyId, { agentId: "43" });
+    const served = await linkMessage(deps(), acct(tenant), row.legalBodyId, { agentId: "43" });
     expect(served.typedData.message.agentId).toBe("43");
   });
 
@@ -353,7 +357,7 @@ describe("the link is held to the adoption: its form, its agent, the agent's key
     expect(rowOf(row.legalBodyId).bindingState).toBe("draft");
 
     chain.agentWallet.mockResolvedValue(AGENT_WALLET.toLowerCase() as Address);
-    const served = await linkMessage(deps(), tenant, row.legalBodyId, { agentId: "42" });
+    const served = await linkMessage(deps(), acct(tenant), row.legalBodyId, { agentId: "42" });
     expect(served.typedData.message.agentId).toBe("42");
   });
 
@@ -369,11 +373,13 @@ describe("the link is held to the adoption: its form, its agent, the agent's key
 
     const justInTime = draft();
     adoptFor(s, justInTime, Date.now(), { issuedAt: deadline - MAX_AGE });
-    const served = await linkMessage(deps(), tenant, justInTime.legalBodyId, { agentId: "42" });
+    const served = await linkMessage(deps(), acct(tenant), justInTime.legalBodyId, {
+      agentId: "42",
+    });
     expect(BigInt(served.deadline)).toBe(deadline);
     const submitted = await submitLink(
       deps(),
-      tenant,
+      acct(tenant),
       justInTime.legalBodyId,
       await signedLink(linkFor(justInTime, { deadline })),
       reservedAnswer,
@@ -388,7 +394,7 @@ describe("the link is held to the adoption: its form, its agent, the agent's key
       timestamp: LINK_HEAD.timestamp + MAX_AGE - 3_600n + 1n,
     });
     await refusedWith(
-      () => linkMessage(deps(), tenant, later.legalBodyId, { agentId: "42" }),
+      () => linkMessage(deps(), acct(tenant), later.legalBodyId, { agentId: "42" }),
       "adoption_expired",
       409,
       "linkMessage",
@@ -481,7 +487,9 @@ describe("the doors and the tools answer the same code and sentence", () => {
   test("get_link_message and submit_link answer agreement_not_adopted with the same sentence, both descriptions name the step, and there is no adoption tool", async () => {
     const app = appOver(db, s);
     const row = draft();
-    const key = new SqliteApiKeyStore(db).mint(tenant, { capability: "provision" }).key;
+    const key = new SqliteApiKeyStore(db).mint(legacyCaller(tenant), {
+      capability: "provision",
+    }).key;
     const message = await callTool(app, key, "get_link_message", {
       orderId: row.legalBodyId,
       agentId: "42",
@@ -534,7 +542,7 @@ describe("the guardian's whole path fits the doors' throttles", () => {
       wordingVersion: "2026-11-draft-3",
     });
     const row = rowOf(
-      createOrder(deps({ texts: CHARTER_LEGAL_TEXTS }), tenant, {
+      createOrder(deps({ texts: CHARTER_LEGAL_TEXTS }), acct(tenant), {
         companyId,
         grant: structuredClone(A),
       }).id,

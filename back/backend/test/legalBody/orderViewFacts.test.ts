@@ -34,6 +34,7 @@ import type {
   SqliteLegalBodyRepository,
 } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
+import { acct, legacyCaller } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   CHAIN_ID,
@@ -139,7 +140,7 @@ function company(): { companyId: string; companyName: string } {
 function draft(): LegalBodyRecord {
   const { companyId } = company();
   const row = s.repo.create({
-    tenantId: tenant.address,
+    tenantId: acct(tenant.address),
     companyId,
     chainId: CHAIN_ID,
     factory: FACTORY,
@@ -550,7 +551,9 @@ async function callTool(
   name: string,
   args: Record<string, unknown>,
 ): Promise<{ isError: boolean; body: Json }> {
-  const key = new SqliteApiKeyStore(db).mint(tenant.address, { capability: "provision" }).key;
+  const key = new SqliteApiKeyStore(db).mint(legacyCaller(tenant.address), {
+    capability: "provision",
+  }).key;
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const out = (await client.callTool({ name, arguments: args })) as {
@@ -670,7 +673,7 @@ describe("every door that answers a view carries the facts", () => {
     const deps = legalBodyOrderDeps(s, { chain: asChainPort(chain) });
     const app = makeApp(deps);
     const { companyId, companyName } = company();
-    const view = createOrder(deps, tenant.address, { companyId });
+    const view = createOrder(deps, acct(tenant.address), { companyId });
     const adoptedAt = adoptFor(s, rowOf(view.id));
     const signed = await signedLink(linkFor(rowOf(view.id)));
 

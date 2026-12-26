@@ -37,6 +37,7 @@ import { SqliteLegalBodyRepository } from "../../src/persistence/legalBodyReposi
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import { formationPaymentDeps, requoteFormationPayment } from "../../src/workflow/formationPayment";
+import { acct } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -470,7 +471,7 @@ describe("who may use the doors", () => {
     // Its company and order are written through the repositories: no door would make them.
     const companyId = checkedCompany(waived.address);
     const own = legalBodies.create({
-      tenantId: waived.address,
+      tenantId: acct(waived.address),
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,
@@ -667,7 +668,7 @@ describe("a customer company is quoted and settled only once one of its legal bo
   test("formationPaymentDeps passes the linked-body read on; without it a customer company is never quoted", () => {
     const companyId = checkedCompany(owner.address, "draft");
     const view = legalBodies.create({
-      tenantId: owner.address,
+      tenantId: acct(owner.address),
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,

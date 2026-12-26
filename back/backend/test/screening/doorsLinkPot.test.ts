@@ -37,6 +37,7 @@ import { ensureScreened, screenAtDoor } from "../../src/screening/screen";
 import type { NameScreener, WalletScreener } from "../../src/screening/screeners";
 import type { Subject } from "../../src/screening/subjects";
 import type { ScreeningDeps } from "../../src/screening/wiring";
+import { acct } from "../helpers/accounts";
 import { ANVIL_ACCOUNT_2, recordHuman } from "../helpers/customerCompanyFixtures";
 import {
   AGENT_WALLET,
@@ -182,7 +183,7 @@ function adoptedDraft(): LegalBodyRecord {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
   });
   const orders = legalBodyOrderDeps(s, { chain: asChainPort(chain), texts: APPROVED });
-  const id = createOrder(orders, T, { companyId }).id;
+  const id = createOrder(orders, acct(T), { companyId }).id;
   const row = s.repo.findById(id);
   if (row === undefined) throw new Error(`order ${id} is not stored`);
   adoptFor(s, row);
@@ -194,7 +195,7 @@ const stateOf = (row: LegalBodyRecord) => s.repo.findById(row.legalBodyId)?.bind
 describe("the link message", () => {
   test("the link message checks the identity's owner and the agent's wallet", async () => {
     const row = adoptedDraft();
-    const served = await linkMessage(linkDeps(), T, row.legalBodyId, { agentId: "42" });
+    const served = await linkMessage(linkDeps(), acct(T), row.legalBodyId, { agentId: "42" });
     expect(served.identityOwner).toBe(IDENTITY_OWNER.address);
     expect(served.typedData.message.agentId).toBe("42");
     expect(wallets.asked).toEqual([IDENTITY_OWNER.address, AGENT_WALLET]);
@@ -208,7 +209,7 @@ describe("the link message", () => {
     const row = adoptedDraft();
     wallets.hitOn = AGENT_WALLET;
     await expect(
-      linkMessage(linkDeps(), T, row.legalBodyId, { agentId: "42" }),
+      linkMessage(linkDeps(), acct(T), row.legalBodyId, { agentId: "42" }),
     ).rejects.toMatchObject({
       code: "request_under_review",
       status: 409,
@@ -220,7 +221,7 @@ describe("the link message", () => {
     const row = adoptedDraft();
     chain.agentWallet.mockResolvedValue(T);
     await expect(
-      linkMessage(linkDeps(), T, row.legalBodyId, { agentId: "42" }),
+      linkMessage(linkDeps(), acct(T), row.legalBodyId, { agentId: "42" }),
     ).rejects.toMatchObject({ code: "agent_wallet_required" });
     expect(wallets.calls).toBe(0);
   });
@@ -231,7 +232,7 @@ describe("the link", () => {
     const row = adoptedDraft();
     const result = await submitLinkAndCreate(
       linkDeps(),
-      T,
+      acct(T),
       row.legalBodyId,
       await signedLink(linkFor(row)),
     );
@@ -242,12 +243,12 @@ describe("the link", () => {
 
   test("the link checks both again before the reserve, and a held account keeps its draft", async () => {
     const row = adoptedDraft();
-    await linkMessage(linkDeps(), T, row.legalBodyId, { agentId: "42" });
+    await linkMessage(linkDeps(), acct(T), row.legalBodyId, { agentId: "42" });
     expect(wallets.calls).toBe(2);
     // The hit arrives between the message and the submit.
     await holdOn(T, IDENTITY_OWNER.address);
     await expect(
-      submitLinkAndCreate(linkDeps(), T, row.legalBodyId, await signedLink(linkFor(row))),
+      submitLinkAndCreate(linkDeps(), acct(T), row.legalBodyId, await signedLink(linkFor(row))),
     ).rejects.toMatchObject({
       code: "request_under_review",
       status: 409,
@@ -261,11 +262,11 @@ describe("the link", () => {
 
   test("a link more than a day after its message asks both wallets again", async () => {
     const row = adoptedDraft();
-    await linkMessage(linkDeps(), T, row.legalBodyId, { agentId: "42" });
+    await linkMessage(linkDeps(), acct(T), row.legalBodyId, { agentId: "42" });
     clock.now += 2 * DAY;
     const result = await submitLinkAndCreate(
       linkDeps(),
-      T,
+      acct(T),
       row.legalBodyId,
       await signedLink(linkFor(row)),
     );
@@ -282,7 +283,7 @@ describe("the link", () => {
     const row = adoptedDraft();
     wallets.down = true;
     await expect(
-      submitLinkAndCreate(linkDeps(), T, row.legalBodyId, await signedLink(linkFor(row))),
+      submitLinkAndCreate(linkDeps(), acct(T), row.legalBodyId, await signedLink(linkFor(row))),
     ).rejects.toMatchObject({
       code: "request_check_pending",
       status: 503,
@@ -302,11 +303,11 @@ describe("the link", () => {
       message: LEGAL_BODY_SENTENCES.request_check_pending,
     };
 
-    await expect(linkMessage(unwired, T, row.legalBodyId, { agentId: "42" })).rejects.toMatchObject(
-      pending,
-    );
     await expect(
-      submitLinkAndCreate(unwired, T, row.legalBodyId, await signedLink(linkFor(row))),
+      linkMessage(unwired, acct(T), row.legalBodyId, { agentId: "42" }),
+    ).rejects.toMatchObject(pending);
+    await expect(
+      submitLinkAndCreate(unwired, acct(T), row.legalBodyId, await signedLink(linkFor(row))),
     ).rejects.toMatchObject(pending);
 
     expect(stateOf(row)).toBe("draft");
@@ -325,10 +326,10 @@ describe("the link", () => {
     const row = adoptedDraft();
     const off: ScreeningDeps = { ...screening, environment: "sandbox", enforce: false };
     const sandbox = linkDeps({ environment: "sandbox", screening: off });
-    await linkMessage(sandbox, T, row.legalBodyId, { agentId: "42" });
+    await linkMessage(sandbox, acct(T), row.legalBodyId, { agentId: "42" });
     const result = await submitLinkAndCreate(
       sandbox,
-      T,
+      acct(T),
       row.legalBodyId,
       await signedLink(linkFor(row)),
     );
@@ -484,7 +485,7 @@ describe("the routes", () => {
     const application = new Hono<{ Variables: AuthVars }>();
     application.onError(apiOnError);
     application.use("*", async (c, next) => {
-      c.set("tenantId", tenant);
+      c.set("tenantId", acct(tenant));
       await next();
     });
     mountLegalBodyOrderRoutes(

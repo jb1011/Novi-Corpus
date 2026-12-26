@@ -26,6 +26,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
+import { acct } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -604,7 +605,7 @@ describe("who may use the link doors", () => {
     const app = makeApp(orderDeps());
     const companyId = customerCompany(s, waived.address, { filingNumber: "TEST-0900" });
     const own = s.repo.create({
-      tenantId: waived.address,
+      tenantId: acct(waived.address),
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,

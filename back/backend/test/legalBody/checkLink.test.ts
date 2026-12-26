@@ -11,6 +11,7 @@ import {
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { expect, test, vi } from "vitest";
+import { legacyWalletOf } from "../../src/accounts/legacyWallet";
 import {
   type CreateAdoption,
   type LegalBodyChain,
@@ -24,6 +25,7 @@ import {
   buildLinkTypedData,
   offChainLinkDigest,
 } from "../../src/legalBody/link";
+import { acct } from "../helpers/accounts";
 
 /** anvil's published accounts #2 and #3: test keys, never real wallets. */
 const owner = privateKeyToAccount(
@@ -55,7 +57,7 @@ const link: LegalBodyLink = {
   operatingAgreementHash: OA,
   deadline: HEAD.timestamp + 3_600n,
 };
-const expected = { tenant: TENANT, operatingAgreementHash: OA, amendmentDelay: 172_800n };
+const expected = { tenant: acct(TENANT), operatingAgreementHash: OA, amendmentDelay: 172_800n };
 /** The guardian's adoption the create carries beside the link: the simulation is its only judge. */
 const ADOPTION: CreateAdoption = {
   statement: "Words of adoption, written for a test.",
@@ -161,10 +163,10 @@ test("the shape and the backend's own rules answer without a single chain call",
       "a bad signature shape and a wrong tenant",
       link,
       "0xabc" as Hex,
-      { ...expected, tenant: WALLET },
+      { ...expected, tenant: acct(WALLET) },
       "malformed_link",
     ],
-    ["another tenant", link, signature, { ...expected, tenant: WALLET }, "guardian_mismatch"],
+    ["another tenant", link, signature, { ...expected, tenant: acct(WALLET) }, "guardian_mismatch"],
     [
       "another agreement",
       link,
@@ -176,7 +178,7 @@ test("the shape and the backend's own rules answer without a single chain call",
       "another tenant and another agreement",
       link,
       signature,
-      { ...expected, tenant: WALLET, operatingAgreementHash: `0x${"cd".repeat(32)}` as Hex },
+      { ...expected, tenant: acct(WALLET), operatingAgreementHash: `0x${"cd".repeat(32)}` as Hex },
       "guardian_mismatch",
     ],
     ["another delay", link, signature, { ...expected, amendmentDelay: 259_200n }, "delay_mismatch"],
@@ -231,7 +233,7 @@ test("a guardian that is the tenant in another letter case is accepted", async (
     adoption: ADOPTION,
     link,
     signature: await sign(),
-    expected: { ...expected, tenant: lower },
+    expected: { ...expected, tenant: acct(lower) },
   });
   expect(lowerTenant.ok).toBe(true);
 });
@@ -305,7 +307,10 @@ test("refuses agent_wallet_required when the registry names no wallet", async ()
 });
 
 test("refuses agent_wallet_required when the registry names the guardian's wallet, whatever its letter case", async () => {
-  for (const wallet of [expected.tenant, expected.tenant.toLowerCase() as Address]) {
+  for (const wallet of [
+    legacyWalletOf(expected.tenant),
+    legacyWalletOf(expected.tenant).toLowerCase() as Address,
+  ]) {
     const chain = fakeChain();
     chain.agentWallet.mockResolvedValue(wallet);
     const check = await checkLink(chain, {

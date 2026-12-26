@@ -3,6 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { type Address, type Hex, hexToString } from "viem";
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
+import { legacyWalletOf } from "../accounts/legacyWallet";
 import { toJobView } from "../api/jobViews";
 import { assertGuardianAllowed, assertRealHuman } from "../api/routes/worldId";
 import {
@@ -1652,7 +1653,7 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
           const raw = spec as Record<string, unknown>;
           const roles = {
             ...((raw.roles as object) ?? {}),
-            guardian: tenantId,
+            guardian: legacyWalletOf(tenantId),
             manager: deps.platformManagerAddress,
           };
           const parsed = AgentSpecSchema.parse({ ...raw, roles });
@@ -1992,8 +1993,8 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
   // never sign or send.
   if (deps.legalBodyOrders) {
     const orders = deps.legalBodyOrders;
-    // A key's tenant is the session address the key was minted for.
-    const tenant = tenantId as Address;
+    // A key's tenant is the account the key was minted for.
+    const tenant = tenantId;
 
     server.registerTool(
       "get_link_message",

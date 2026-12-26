@@ -46,6 +46,7 @@ import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteResidenceRepository } from "../../src/persistence/residenceRepository";
 import { withScreening } from "../../src/screening/screen";
 import type { ScreeningDeps } from "../../src/screening/wiring";
+import { acct } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   SANDBOX_TYPED,
@@ -291,17 +292,17 @@ async function atTheThreeEntries(
   return {
     statement: await outcomeOf(() =>
       withScreening(declared.screening, tenant, () =>
-        prepareCustomerStatement(declared, tenant, DECLARED),
+        prepareCustomerStatement(declared, acct(tenant), DECLARED),
       ),
     ),
     create: await outcomeOf(() =>
       withScreening(declared.screening, tenant, () =>
-        createCustomerCompany(declared, tenant, SIGNED),
+        createCustomerCompany(declared, acct(tenant), SIGNED),
       ),
     ),
     order: await outcomeOf(() =>
       withScreening(orders.screening, tenant, () =>
-        createOrder(orders, tenant, orderOn(companyId)),
+        createOrder(orders, acct(tenant), orderOn(companyId)),
       ),
     ),
   };
@@ -378,7 +379,7 @@ describe("the declared door's two entries and the order door on production, on t
     const statement = await withScreening(screening, guardian.address, () =>
       prepareCustomerStatement(
         declaredDoors({ text: APPROVED_CHARTER_DECLARATION, screening }),
-        guardian.address,
+        acct(guardian.address),
         DECLARED,
       ),
     );
@@ -386,7 +387,7 @@ describe("the declared door's two entries and the order door on production, on t
     const view = await withScreening(screening, guardian.address, () =>
       createOrder(
         orderDoors({ texts: approvedCharterTexts(), screening }),
-        guardian.address,
+        acct(guardian.address),
         orderOn(companyId),
       ),
     );
@@ -476,14 +477,16 @@ describe("where the door asks nothing, the record of declarations is never read"
       guardianScope: unread,
     });
     expect(
-      outcome(() => prepareCustomerStatement(declared, guardian.address, SANDBOX_DECLARED)),
+      outcome(() => prepareCustomerStatement(declared, acct(guardian.address), SANDBOX_DECLARED)),
     ).toBe("passed");
     const orders = legalBodyOrderDeps(s, {
       texts: CHARTER_LEGAL_TEXTS,
       guardianScope: unread,
       now: () => nowMs,
     });
-    expect(outcome(() => createOrder(orders, guardian.address, orderOn(company())))).toBe("passed");
+    expect(outcome(() => createOrder(orders, acct(guardian.address), orderOn(company())))).toBe(
+      "passed",
+    );
   });
 });
 
@@ -503,9 +506,9 @@ describe("a test deployment with LEGAL_BODY_GUARDIAN_SCOPE_ON_SANDBOX", () => {
     const companyId = company();
     const both = () => ({
       statement: outcome(() =>
-        prepareCustomerStatement(declared, guardian.address, SANDBOX_DECLARED),
+        prepareCustomerStatement(declared, acct(guardian.address), SANDBOX_DECLARED),
       ),
-      order: outcome(() => createOrder(orders, guardian.address, orderOn(companyId))),
+      order: outcome(() => createOrder(orders, acct(guardian.address), orderOn(companyId))),
     });
     // No identity record anywhere: a sandbox never reads one.
     expect(both()).toEqual({ statement: NOT_DECLARED, order: NOT_DECLARED });
@@ -526,9 +529,13 @@ describe("a door that asks and holds no record of declarations", () => {
     const declared = declaredDoors({ guardianScope: undefined });
     const orders = orderDoors({ guardianScope: undefined });
     const fault = /holds no record of the declarations/;
-    expect(() => prepareCustomerStatement(declared, guardian.address, DECLARED)).toThrow(fault);
-    await expect(createCustomerCompany(declared, guardian.address, SIGNED)).rejects.toThrow(fault);
-    expect(() => createOrder(orders, guardian.address, orderOn(companyId))).toThrow(fault);
+    expect(() => prepareCustomerStatement(declared, acct(guardian.address), DECLARED)).toThrow(
+      fault,
+    );
+    await expect(createCustomerCompany(declared, acct(guardian.address), SIGNED)).rejects.toThrow(
+      fault,
+    );
+    expect(() => createOrder(orders, acct(guardian.address), orderOn(companyId))).toThrow(fault);
     nothingWritten(1);
   });
 });

@@ -18,6 +18,7 @@ import {
   type LegalBodyRecord,
   SqliteLegalBodyRepository,
 } from "../../src/persistence/legalBodyRepository";
+import { acct } from "../helpers/accounts";
 
 const TENANT = getAddress("0x00000000000000000000000000000000000000a1");
 const OWNER = getAddress("0x00000000000000000000000000000000000abc01");
@@ -71,7 +72,7 @@ interface Place {
 function draftOf(p: Place): string {
   serial += 1;
   return repo.create({
-    tenantId: TENANT,
+    tenantId: acct(TENANT),
     companyId: "co_1",
     chainId: p.chainId ?? CHAIN,
     factory: p.factory ?? FACTORY,

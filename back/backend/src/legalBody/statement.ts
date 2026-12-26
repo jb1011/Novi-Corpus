@@ -6,6 +6,8 @@ import {
   recoverAddress,
   stringToBytes,
 } from "viem";
+import type { AccountId } from "../accounts/accountId";
+import { legacyWalletOf } from "../accounts/legacyWallet";
 import type { LegalText } from "./texts/index";
 import type { StatementFields } from "./texts/statementOfAuthority";
 
@@ -183,7 +185,7 @@ const ECDSA_SIGNATURE_BYTES = 65;
 export async function verifyStatement(p: {
   chainId: number;
   factory: Address;
-  tenant: Address;
+  tenant: AccountId;
   text: LegalText<StatementFields>;
   fields: StatementFields;
   issuedAt: bigint;
@@ -192,7 +194,8 @@ export async function verifyStatement(p: {
 }): Promise<
   { ok: true; message: StatementMessage; digest: Hex } | { ok: false; problem: StatementProblem }
 > {
-  if (p.fields.guardian !== p.tenant) return { ok: false, problem: "wrong_wording" };
+  if (p.fields.guardian !== legacyWalletOf(p.tenant))
+    return { ok: false, problem: "wrong_wording" };
   if (
     p.issuedAt < p.nowSeconds - STATEMENT_MAX_AGE_SECONDS ||
     p.issuedAt > p.nowSeconds + STATEMENT_MAX_AHEAD_SECONDS
@@ -212,7 +215,7 @@ export async function verifyStatement(p: {
     // An r or s out of range, or a v that is no recovery bit.
     return { ok: false, problem: "bad_signature" };
   }
-  if (signer.toLowerCase() !== p.tenant.toLowerCase())
+  if (signer.toLowerCase() !== legacyWalletOf(p.tenant).toLowerCase())
     return { ok: false, problem: "bad_signature" };
   return { ok: true, message, digest };
 }

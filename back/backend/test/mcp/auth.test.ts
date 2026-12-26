@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 import { resolveKey } from "../../src/mcp/auth";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import { migrate } from "../../src/persistence/db";
+import { legacyCaller } from "../helpers/accounts";
 
 function store() {
   const db = new Database(":memory:");
@@ -12,9 +13,11 @@ function store() {
 
 test("resolveKey returns the full scope for a valid Bearer key", () => {
   const s = store();
-  const { key } = s.mint("tenantA", { entityId: "ent-1", capability: "spend" });
+  const tenant = "0x000000000000000000000000000000000000000A";
+  const { key } = s.mint(legacyCaller(tenant), { entityId: "ent-1", capability: "spend" });
   expect(resolveKey(`Bearer ${key}`, s)).toEqual({
-    tenantId: "tenantA",
+    tenantId: tenant,
+    wallet: tenant,
     id: expect.any(String),
     entityId: "ent-1",
     capability: "spend",

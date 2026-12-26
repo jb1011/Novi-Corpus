@@ -46,6 +46,7 @@ import { SqliteDocumentIndexRepository } from "../../src/persistence/documentInd
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
+import { legacyCaller } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -670,7 +671,7 @@ describe("the company view", () => {
     });
 
     // The agent surface renders the same bodies.
-    const { key } = apiKeys.mint(owner.address, { capability: "read" });
+    const { key } = apiKeys.mint(legacyCaller(owner.address), { capability: "read" });
     const { client, close } = await startMcpTestClient(app, key);
     try {
       const overMcp = await client.callTool({ name: "get_company", arguments: { companyId } });
@@ -705,7 +706,7 @@ describe("the company view", () => {
     const list = await (await get(app, "/companies", token)).json();
     expect(list.companies[0].declared).toEqual(view.declared);
 
-    const { key } = apiKeys.mint(owner.address, { capability: "read" });
+    const { key } = apiKeys.mint(legacyCaller(owner.address), { capability: "read" });
     const { client, close } = await startMcpTestClient(app, key);
     try {
       const overMcp = await client.callTool({ name: "get_company", arguments: { companyId } });
@@ -809,7 +810,7 @@ describe("the company view", () => {
       daoSupplement,
     });
 
-    const { key } = apiKeys.mint(owner.address, { capability: "read" });
+    const { key } = apiKeys.mint(legacyCaller(owner.address), { capability: "read" });
     const { client, close } = await startMcpTestClient(app, key);
     try {
       const overMcp = await client.callTool({ name: "get_company", arguments: { companyId } });

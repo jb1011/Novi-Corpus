@@ -30,6 +30,7 @@ import type { LegalText } from "../../src/legalBody/texts/index";
 import { CHARTER_LEGAL_TEXTS, octoberLegalTexts } from "../../src/legalBody/texts/sets";
 import type { StatementFields } from "../../src/legalBody/texts/statementOfAuthority";
 import { migrate, openDatabase } from "../../src/persistence/db";
+import { acct } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   SANDBOX_TYPED,
@@ -257,9 +258,13 @@ describe("a sandbox tenant at its cap, after the deployment changes its declarat
       hasOpenLegalBody: () => true,
       hasOpenLegalBodyHere: () => true,
     });
-    expect(await refusalOf(() => abandonCustomerCompany(kept, owner.address, first))).toMatchObject(
-      { code: "conflict", status: 409, message: "this company stands behind an open legal body" },
-    );
+    expect(
+      await refusalOf(() => abandonCustomerCompany(kept, acct(owner.address), first)),
+    ).toMatchObject({
+      code: "conflict",
+      status: 409,
+      message: "this company stands behind an open legal body",
+    });
     untouched([first]);
   });
 
@@ -287,7 +292,7 @@ describe("which companies the cap leaves out", () => {
     // Where the later declaration is served: no order, and no place taken.
     expect(
       await refusalOf(() =>
-        createOrder(legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS }), owner.address, {
+        createOrder(legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS }), acct(owner.address), {
           companyId,
         }),
       ),
@@ -299,7 +304,9 @@ describe("which companies the cap leaves out", () => {
     expect(placesTaken(LATER)).toBe(0);
 
     // Where its own declaration is served: an order, and a place taken.
-    expect(createOrder(legalBodyOrderDeps(s), owner.address, { companyId }).state).toBe("draft");
+    expect(createOrder(legalBodyOrderDeps(s), acct(owner.address), { companyId }).state).toBe(
+      "draft",
+    );
     expect(placesTaken(EARLIER)).toBe(1);
   });
 

@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { Address, Hex } from "viem";
+import { type AccountId, accountIdFromStored, requireAccountId } from "../accounts/accountId";
+import { legacyWalletOf } from "../accounts/legacyWallet";
 import { redactPii } from "../formation/pii";
 import { sqliteUtcTimestamp } from "../util/sqliteTime";
 import {
@@ -93,7 +95,7 @@ export type LegalBodyActor = "system" | "tenant" | `operator:${string}`;
 export interface LegalBodyRecord {
   legalBodyId: string;
   publicId: string;
-  tenantId: Address;
+  tenantId: AccountId;
   companyId: string;
   chainId: number;
   factory: Address;
@@ -205,7 +207,7 @@ export interface LegalBodyRepository {
    * for a company that is missing or belongs to another tenant.
    */
   create(p: {
-    tenantId: Address;
+    tenantId: AccountId;
     companyId: string;
     chainId: number;
     factory: Address;
@@ -533,7 +535,7 @@ function toRecord(r: Row): LegalBodyRecord {
   return {
     legalBodyId: r.legal_body_id,
     publicId: r.public_id,
-    tenantId: r.tenant_id as Address,
+    tenantId: requireAccountId("tenantId", r.tenant_id),
     companyId: r.company_id,
     chainId: r.chain_id,
     factory: r.factory as Address,
@@ -1002,7 +1004,7 @@ export class SqliteLegalBodyRepository
   }
 
   create(p: {
-    tenantId: Address;
+    tenantId: AccountId;
     companyId: string;
     chainId: number;
     factory: Address;
@@ -1019,7 +1021,7 @@ export class SqliteLegalBodyRepository
       throw new LegalBodyInputError(
         `chainId must be a positive whole number, got ${String(p.chainId)}`,
       );
-    const tenantId = requireAddress("tenantId", p.tenantId);
+    const tenantId = requireAccountId("tenantId", p.tenantId);
     const factory = requireAddress("factory", p.factory);
     const legalBodyId = `lb_${randomUUID()}`;
     return this.db.transaction(() => {
@@ -1030,7 +1032,7 @@ export class SqliteLegalBodyRepository
         company_id: p.companyId,
         chain_id: p.chainId,
         factory,
-        guardian: tenantId,
+        guardian: legacyWalletOf(tenantId),
         amendment_delay: p.amendmentDelay,
       });
       this.recordEvent(legalBodyId, "created", "system", null, null);
@@ -1046,7 +1048,7 @@ export class SqliteLegalBodyRepository
   }
 
   findOwned(tenantId: string, legalBodyId: string): LegalBodyRecord | undefined {
-    const tenant = checksummed(tenantId);
+    const tenant = accountIdFromStored(tenantId);
     if (tenant === null) return undefined;
     const r = this.stmts.findOwned.get(legalBodyId, tenant) as Row | undefined;
     return r ? toRecord(r) : undefined;
@@ -1084,7 +1086,7 @@ export class SqliteLegalBodyRepository
   }
 
   listByTenant(tenantId: string): LegalBodyRecord[] {
-    const tenant = checksummed(tenantId);
+    const tenant = accountIdFromStored(tenantId);
     if (tenant === null) return [];
     return (this.stmts.listByTenant.all(tenant) as Row[]).map(toRecord);
   }
@@ -1517,7 +1519,7 @@ export class SqliteLegalBodyRepository
 
   countOpenByTenant(tenantId: string, nowMs: number): number {
     const now = requireMillis("nowMs", nowMs);
-    const tenant = checksummed(tenantId);
+    const tenant = accountIdFromStored(tenantId);
     if (tenant === null) return 0;
     return this.count(this.stmts.countOpenByTenant, {
       tenant_id: tenant,
@@ -1528,14 +1530,14 @@ export class SqliteLegalBodyRepository
 
   countOrdersCreatedByTenant(tenantId: string, sinceMs: number): number {
     const since = sqliteUtcTimestamp(requireMillis("sinceMs", sinceMs));
-    const tenant = checksummed(tenantId);
+    const tenant = accountIdFromStored(tenantId);
     if (tenant === null) return 0;
     return this.count(this.stmts.countOrdersCreatedByTenant, { tenant_id: tenant, since });
   }
 
   countCreatesByTenant(tenantId: string, sinceMs: number): number {
     const since = sqliteUtcTimestamp(requireMillis("sinceMs", sinceMs));
-    const tenant = checksummed(tenantId);
+    const tenant = accountIdFromStored(tenantId);
     if (tenant === null) return 0;
     return this.count(this.stmts.countCreatesByTenant, { tenant_id: tenant, since });
   }
@@ -1547,7 +1549,7 @@ export class SqliteLegalBodyRepository
   }
 
   countEventsByTenant(tenantId: string, kind: LegalBodyEventKind): number {
-    const tenant = checksummed(tenantId);
+    const tenant = accountIdFromStored(tenantId);
     if (tenant === null) return 0;
     return this.count(this.stmts.countEventsByTenant, { tenant_id: tenant, kind });
   }

@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { getAddress } from "viem";
+import { type AccountId, parseAccountId } from "../accounts/accountId";
 import {
   DECISION_EVENT_KINDS,
   type DocumentType,
@@ -35,7 +35,7 @@ export interface GuardianIdentityCheck {
   checkId: number;
   /** The guardian action nullifier of the tenant's World row; null once World ID is optional. */
   nullifier: string | null;
-  /** The account, EIP-55 checksummed as the session spells it; another spelling is refused. */
+  /** The account id, in the one spelling the session gives it; another spelling is refused. */
   tenantId: string;
   provider: IdentityProvider;
   /** The provider's own id of the attempt. */
@@ -289,19 +289,15 @@ function refuse(field: string, rule: string): never {
 }
 
 /**
- * A tenant id in the one spelling the session gives it (`auth/session.ts`): an EIP-55 checksummed
- * address. The erasure guard and the duplicate check join on it as text, so a second spelling of
- * the same account would read as another tenant, one whose live company protects nothing.
+ * An account id in the one spelling the session gives it (`parseAccountId`): a new id as it is, a
+ * legacy one in EIP-55. The erasure guard and the duplicate check join on it as text, so a second
+ * spelling of the same account would read as another tenant, one whose live company protects
+ * nothing.
  */
-function tenantIdShape(field: string, value: unknown): string {
-  let canonical = false;
-  try {
-    canonical = typeof value === "string" && getAddress(value) === value;
-  } catch {
-    // Not an address at all: refused below.
-  }
-  if (!canonical) refuse(field, "must be an EIP-55 checksummed address");
-  return value as string;
+function tenantIdShape(field: string, value: unknown): AccountId {
+  const id = parseAccountId(value);
+  if (id === null) refuse(field, "must be an account id in its one spelling");
+  return id;
 }
 
 function requiredText(field: string, value: unknown): string {

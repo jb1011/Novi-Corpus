@@ -38,6 +38,7 @@ import {
 } from "../../src/persistence/grantNoticeLinkRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
+import { acct } from "../helpers/accounts";
 import { ANVIL_ACCOUNT_2, CHAIN_ID, recordHuman } from "../helpers/customerCompanyFixtures";
 import { A } from "../helpers/grantFixtures";
 import {
@@ -142,7 +143,10 @@ function draft(): LegalBodyRecord {
     filingNumber: `TEST-R${String(made).padStart(4, "0")}`,
     wordingVersion: CHARTER_LEGAL_TEXTS.declaration.version,
   });
-  const view = createOrder(orderDeps(), guardian.address, { companyId, grant: structuredClone(A) });
+  const view = createOrder(orderDeps(), acct(guardian.address), {
+    companyId,
+    grant: structuredClone(A),
+  });
   const row = s.repo.findById(view.id);
   if (row === undefined) throw new Error("the draft is not stored");
   return row;

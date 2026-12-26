@@ -8,6 +8,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import type { EntityRecord } from "../../src/types";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { legacyCaller } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 import { startMcpTestClient } from "./helpers";
 
@@ -95,7 +96,7 @@ afterEach(() => db.close());
 
 test("fund_pocket with a read-capability key is denied and never reaches pocketFunding", async () => {
   repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(TENANT, { capability: "read" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "read" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
@@ -112,7 +113,7 @@ test("fund_pocket with a read-capability key is denied and never reaches pocketF
 
 test("fund_pocket on a cross-tenant entity id is uniform not-found and never calls pocketFunding", async () => {
   repoSeed(OTHER_TENANT, "secret");
-  const { key } = apiKeys.mint(TENANT, { capability: "spend" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "spend" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
@@ -129,7 +130,10 @@ test("fund_pocket on a cross-tenant entity id is uniform not-found and never cal
 
 test("fund_pocket with an entity-scoped key calling a DIFFERENT entity is uniform not-found and never calls pocketFunding", async () => {
   repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(TENANT, { entityId: `${TENANT}:other`, capability: "spend" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), {
+    entityId: `${TENANT}:other`,
+    capability: "spend",
+  });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
@@ -156,7 +160,7 @@ test.each([
   "fund_pocket rejects amountUsdc=%s without calling pocketFunding (%s)",
   async (amountUsdc, expectedText) => {
     repoSeed(TENANT, "agent1");
-    const { key } = apiKeys.mint(TENANT, { capability: "spend" });
+    const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "spend" });
     const { client, close } = await startMcpTestClient(app, key);
     try {
       const res = await client.callTool({
@@ -174,7 +178,7 @@ test.each([
 
 test("fund_pocket happy path calls pocketFunding ONCE with the RESOLVED entity + amount", async () => {
   repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(TENANT, { capability: "spend" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "spend" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
@@ -198,7 +202,7 @@ test("fund_pocket surfaces a thrown pocketFunding error as isError with the reas
   fundResult = () => {
     throw new Error("insufficient treasury available");
   };
-  const { key } = apiKeys.mint(TENANT, { capability: "spend" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "spend" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
@@ -233,7 +237,7 @@ test("fund_pocket reports unavailable when pocketFunding is not configured, with
     apiKeys,
     passkeys: new SqlitePasskeyStore(db),
   } as never);
-  const { key } = apiKeys.mint(TENANT, { capability: "spend" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "spend" });
   const { client, close } = await startMcpTestClient(appNoFunding, key);
   try {
     const res = await client.callTool({

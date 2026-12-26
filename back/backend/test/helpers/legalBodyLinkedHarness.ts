@@ -45,6 +45,7 @@ import type {
 } from "../../src/persistence/companyCheckRepository";
 import type { SqliteWorldStore } from "../../src/persistence/worldStore";
 import { addDays, wyomingDate } from "../../src/util/wyomingCalendar";
+import { acct } from "./accounts";
 import { recordHuman } from "./customerCompanyFixtures";
 import { A } from "./grantFixtures";
 import { type Json, type RequestTarget, answerOf, call } from "./legalBodyFixtures";
@@ -241,7 +242,7 @@ export async function newGuardian(
   const cc = h.customerDeps;
   const filingNumber = `TEST-${String(index).padStart(4, "0")}`;
   const declared = { companyName: COMPANY_NAME, filingNumber, synthetic: true };
-  const { fields } = prepareCustomerStatement(cc, account.address, declared);
+  const { fields } = prepareCustomerStatement(cc, acct(account.address), declared);
   const issuedAt = BigInt(Math.floor(h.now() / 1_000));
   const statement = statementTypedDataWire(
     cc.chainId,
@@ -249,7 +250,7 @@ export async function newGuardian(
     buildStatementMessage(fields, cc.text, issuedAt),
   );
   const signature = await account.signTypedData(JSON.parse(JSON.stringify(statement)));
-  const { companyId, created } = await createCustomerCompany(cc, account.address, {
+  const { companyId, created } = await createCustomerCompany(cc, acct(account.address), {
     ...declared,
     issuedAt: issuedAt.toString(),
     signature,

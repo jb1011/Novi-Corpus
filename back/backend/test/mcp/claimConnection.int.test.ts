@@ -8,6 +8,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteLinkCodeStore } from "../../src/persistence/linkCodeStore";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { legacyCaller } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 import { startMcpTestClient } from "./helpers";
 
@@ -84,7 +85,7 @@ afterEach(() => db.close());
 test("claim_connection consumes a valid code and returns the binding confirmation (single-use)", async () => {
   const entityId = repoSeed(TENANT, "agent1");
   const code = linkCodes.issue(TENANT, Date.now(), 60_000);
-  const { key } = apiKeys.mint(TENANT);
+  const { key } = apiKeys.mint(legacyCaller(TENANT));
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({ name: "claim_connection", arguments: { linkCode: code } });
@@ -114,7 +115,7 @@ test("claim_connection consumes a valid code and returns the binding confirmatio
 
 test("claim_connection with another tenant's code fails uniformly and does NOT burn the code", async () => {
   const code = linkCodes.issue(OTHER_TENANT, Date.now(), 60_000);
-  const { key } = apiKeys.mint(TENANT);
+  const { key } = apiKeys.mint(legacyCaller(TENANT));
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({ name: "claim_connection", arguments: { linkCode: code } });
@@ -128,7 +129,7 @@ test("claim_connection with another tenant's code fails uniformly and does NOT b
 });
 
 test("claim_connection with an unknown code fails uniformly", async () => {
-  const { key } = apiKeys.mint(TENANT);
+  const { key } = apiKeys.mint(legacyCaller(TENANT));
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
@@ -144,7 +145,7 @@ test("claim_connection with an unknown code fails uniformly", async () => {
 
 test("claim_connection with an expired code fails uniformly", async () => {
   const code = linkCodes.issue(TENANT, Date.now(), -1); // already past its TTL
-  const { key } = apiKeys.mint(TENANT);
+  const { key } = apiKeys.mint(legacyCaller(TENANT));
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({ name: "claim_connection", arguments: { linkCode: code } });

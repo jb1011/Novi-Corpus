@@ -41,6 +41,7 @@ import {
 import { LINK_DOMAIN_NAME, LINK_DOMAIN_VERSION, linkDomain } from "../../src/legalBody/link";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
+import { acct } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -68,7 +69,7 @@ const STATEMENT =
 const ORDER: LegalBodyRecord = {
   legalBodyId: "lb_00000000-0000-4000-8000-000000000002",
   publicId: "lbp_test_0002",
-  tenantId: guardian.address,
+  tenantId: acct(guardian.address),
   companyId: "co_00000000-0000-4000-8000-000000000002",
   chainId: CHAIN_ID,
   factory: FACTORY,

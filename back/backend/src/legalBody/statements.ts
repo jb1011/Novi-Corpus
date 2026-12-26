@@ -7,6 +7,7 @@ import {
   isAddressEqual,
   zeroAddress,
 } from "viem";
+import { legacyWalletOf } from "../accounts/legacyWallet";
 import {
   type AgentSnapshot,
   type BodyCode,
@@ -898,7 +899,7 @@ function recordedFacts(
   // a row an older version stored unchecksummed must not make the answer throw. A record of
   // another person than the account's current World row does not count (`agreesWithWorld`), nor
   // a test record (written on a sandbox, or synthetic) on production.
-  const identityTenant = getAddress(row.tenantId);
+  const identityTenant = getAddress(legacyWalletOf(row.tenantId));
   const record =
     guardianKnown && deps.environment === "production" && deps.identity !== undefined
       ? currentRecord(deps.identity.repo, identityTenant, nowMs, deps.environment)

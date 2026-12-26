@@ -37,6 +37,7 @@ import { SqliteFormationRepository } from "../../src/persistence/formationReposi
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import { OPEN_ACCESS } from "../helpers/accessFixtures";
+import { legacyCaller } from "../helpers/accounts";
 import {
   TEST_PII_RING,
   identityOver,
@@ -313,7 +314,7 @@ describe("a re-quote at the cap, at both doors", () => {
     const companyId = await expiredDraftAtTheCap(application);
     const mcp = await startMcpTestClient(
       application,
-      apiKeys.mint(TENANT, { capability: "provision" }).key,
+      apiKeys.mint(legacyCaller(TENANT), { capability: "provision" }).key,
     );
     try {
       const out = (await mcp.client.callTool({

@@ -8,6 +8,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { legacyCaller } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 import { startMcpTestClient } from "./helpers";
 
@@ -117,7 +118,7 @@ afterEach(() => db.close());
 test("read key: fund_treasury and onboard_agent are both denied", async () => {
   const entityA1 = repoSeed(TENANT, "agent1");
   const handle = passkeys.store(TENANT, VALID_PASSKEY);
-  const { key } = apiKeys.mint(TENANT, { capability: "read" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "read" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const fundRes = await client.callTool({
@@ -141,7 +142,7 @@ test("entity-scoped key (different entity): fund_treasury and onboard_agent are 
   const handle = passkeys.store(TENANT, VALID_PASSKEY);
   // capability: "provision" isolates this test to the ENTITY-SCOPE gate (not the capability gate) —
   // the key has the top capability rung but is scoped to a different entity, so it must still be denied.
-  const { key } = apiKeys.mint(TENANT, {
+  const { key } = apiKeys.mint(legacyCaller(TENANT), {
     entityId: `${TENANT}:other`,
     capability: "provision",
   });
@@ -168,7 +169,7 @@ test("entity-scoped key (different entity): fund_treasury and onboard_agent are 
 test("tenant-wide spend key: fund_treasury and onboard_agent are both denied (S1: spend no longer provisions)", async () => {
   const entityA1 = repoSeed(TENANT, "agent1");
   const handle = passkeys.store(TENANT, VALID_PASSKEY);
-  const { key } = apiKeys.mint(TENANT, { capability: "spend" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "spend" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const fundRes = await client.callTool({
@@ -192,7 +193,7 @@ test("tenant-wide spend key: fund_treasury and onboard_agent are both denied (S1
 test("tenant-wide provision key: fund_treasury and onboard_agent both succeed (the migrated-bootstrap-key equivalence)", async () => {
   const entityA1 = repoSeed(TENANT, "agent1");
   const handle = passkeys.store(TENANT, VALID_PASSKEY);
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const fundRes = await client.callTool({
@@ -218,7 +219,10 @@ test("tenant-wide provision key: fund_treasury and onboard_agent both succeed (t
 test("entity-scoped provision key: fund_treasury on its own entity passes the gate; onboard_agent is still rejected (tenant-wide gate)", async () => {
   const entityA1 = repoSeed(TENANT, "agent1");
   const handle = passkeys.store(TENANT, VALID_PASSKEY);
-  const { key } = apiKeys.mint(TENANT, { entityId: entityA1, capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), {
+    entityId: entityA1,
+    capability: "provision",
+  });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const fundRes = await client.callTool({
@@ -244,7 +248,7 @@ test("entity-scoped provision key: fund_treasury on its own entity passes the ga
 
 test("fund_treasury rejects a malformed or negative amount before ever calling runner.fund", async () => {
   const entityA1 = repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const hexRes = await client.callTool({
@@ -271,7 +275,7 @@ test("fund_treasury rejects a malformed or negative amount before ever calling r
 
 test("fund_treasury rejects an amount over the per-call cap (S1 ceiling)", async () => {
   const entityA1 = repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     // TEST_FUND_CAPS.perCall is 25 USDC (25_000_000 atomic) — one unit over must be rejected.

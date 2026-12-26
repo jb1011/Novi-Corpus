@@ -14,6 +14,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteLegalBodyRepository } from "../../src/persistence/legalBodyRepository";
 import type { EntityRecord } from "../../src/types";
+import { acct } from "../helpers/accounts";
 import { ADDR, entity } from "./helpers";
 
 function record(over: Partial<EntityRecord> = {}): EntityRecord {
@@ -224,7 +225,7 @@ describe("legal bodies", () => {
     const repo = new SqliteLegalBodyRepository(db);
     const draft = () =>
       repo.create({
-        tenantId: TENANT,
+        tenantId: acct(TENANT),
         companyId: "co_1",
         chainId: 5042002,
         factory: FACTORY,

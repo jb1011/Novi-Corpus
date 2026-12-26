@@ -1,5 +1,6 @@
 import type { Hono } from "hono";
 import { accessView } from "../../access/access";
+import type { AuthVars } from "../../auth/middleware";
 import { signSession } from "../../auth/session";
 import { verifySiwe } from "../../auth/siwe";
 import { opsLog } from "../../observability/opsLog";
@@ -9,10 +10,7 @@ import { errorNameOf } from "./legalBodies";
 
 const NONCE_TTL_MS = 600_000; // 10 min
 
-export function mountAuthRoutes(
-  app: Hono<{ Variables: { tenantId: `0x${string}` } }>,
-  deps: ApiDeps,
-) {
+export function mountAuthRoutes(app: Hono<{ Variables: AuthVars }>, deps: ApiDeps) {
   const now = () => (deps.now ? deps.now() : Date.now());
 
   app.get("/auth/nonce", (c) => c.json({ nonce: deps.nonceStore.issue(now(), NONCE_TTL_MS) }));

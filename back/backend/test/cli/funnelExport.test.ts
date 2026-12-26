@@ -42,6 +42,7 @@ import {
 } from "../../src/persistence/statementReadRepository";
 import { SqliteTenantFirstSeenRepository } from "../../src/persistence/tenantFirstSeenRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
+import { acct } from "../helpers/accounts";
 import {
   ACTION,
   ANVIL_ACCOUNT_2,
@@ -235,7 +236,7 @@ function payment(
 
 function body(tenant: Address, companyId: string, linkedOn: string[] = []): string {
   const { legalBodyId } = new SqliteLegalBodyRepository(db).create({
-    tenantId: tenant,
+    tenantId: acct(tenant),
     companyId,
     chainId: CHAIN_ID,
     factory: FACTORY,

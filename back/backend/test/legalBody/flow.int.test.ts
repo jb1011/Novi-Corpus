@@ -136,6 +136,7 @@ import { SqliteLegalBodyNoticeCursorRepository } from "../../src/persistence/leg
 import { SqliteLegalBodyRepository } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
+import { acct, legacyCaller } from "../helpers/accounts";
 import { type AnvilHandle, startAnvil } from "../helpers/anvil";
 import {
   FORMATION_PROVIDER,
@@ -555,7 +556,7 @@ async function newGuardian(): Promise<Guardian> {
     filingNumber: `TEST-${String(n).padStart(4, "0")}`,
     synthetic: true,
   };
-  const { fields } = prepareCustomerStatement(cc, account.address, declared);
+  const { fields } = prepareCustomerStatement(cc, acct(account.address), declared);
   const issuedAt = BigInt(Math.floor(now() / 1_000));
   const statement = statementTypedDataWire(
     cc.chainId,
@@ -563,7 +564,7 @@ async function newGuardian(): Promise<Guardian> {
     buildStatementMessage(fields, cc.text, issuedAt),
   );
   const signature = await account.signTypedData(JSON.parse(JSON.stringify(statement)));
-  const { companyId, created } = await createCustomerCompany(cc, account.address, {
+  const { companyId, created } = await createCustomerCompany(cc, acct(account.address), {
     ...declared,
     issuedAt: issuedAt.toString(),
     signature,
@@ -1412,7 +1413,7 @@ describe("an order becomes a linked body on a local chain", () => {
         signature: row.linkSignature,
         adoption,
         expected: {
-          tenant: g.address,
+          tenant: acct(g.address),
           operatingAgreementHash: row.oaManifestHash,
           amendmentDelay: BigInt(row.amendmentDelay),
         },
@@ -1672,7 +1673,9 @@ describe("an agent that holds the identity owner's key, and the gas seed, on a l
     // The guardian places the order in the browser and gives its agent a provision key of its
     // tenant. No tool call names a tenant: each tool reads it from the key.
     const { id } = await order(g, agentId);
-    const { key } = new SqliteApiKeyStore(d.db).mint(g.address, { capability: "provision" });
+    const { key } = new SqliteApiKeyStore(d.db).mint(legacyCaller(g.address), {
+      capability: "provision",
+    });
     const agent = await startMcpTestClient(d.app, key);
     try {
       const served = await useTool(agent, "get_link_message", {
@@ -1952,7 +1955,7 @@ describe("an order survives a lost response, a restart, a transfer and a nonce g
       signature,
       adoption: adoptionOfRow({ adoptions: new SqliteLegalBodyAdoptionRepository(d.db) }, draft),
       expected: {
-        tenant: g.address,
+        tenant: acct(g.address),
         operatingAgreementHash: draft.oaManifestHash,
         amendmentDelay: BigInt(draft.amendmentDelay),
       },

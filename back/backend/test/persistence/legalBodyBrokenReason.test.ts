@@ -12,6 +12,7 @@ import {
   LegalBodyInputError,
   SqliteLegalBodyRepository,
 } from "../../src/persistence/legalBodyRepository";
+import { acct } from "../helpers/accounts";
 
 const TENANT = "0x00000000000000000000000000000000000000A1";
 const OWNER = "0x00000000000000000000000000000000000000A3";
@@ -41,7 +42,7 @@ beforeEach(() => {
 
 const draft = () => {
   const id = repo.create({
-    tenantId: TENANT,
+    tenantId: acct(TENANT),
     companyId: "co_1",
     chainId: CHAIN,
     factory: FACTORY,

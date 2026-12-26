@@ -65,6 +65,7 @@ import {
 import { runFormationCreateProvider } from "../../src/workflow/formationProvider";
 import { FormationSweeper } from "../../src/workflow/formationSweeper";
 import { OPEN_ACCESS } from "../helpers/accessFixtures";
+import { legacyCaller } from "../helpers/accounts";
 import {
   identityOver,
   recordHuman,
@@ -740,7 +741,7 @@ describe("the routes and the payment tool", () => {
     );
 
     const apiKeys = new SqliteApiKeyStore(db);
-    const { key } = apiKeys.mint(T, { capability: "provision" });
+    const { key } = apiKeys.mint(legacyCaller(T), { capability: "provision" });
     const mcp = await startMcpTestClient(application, key);
     try {
       const out = (await mcp.client.callTool({

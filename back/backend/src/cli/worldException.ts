@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import type { Command } from "commander";
 import type { Address } from "viem";
+import { legacyAccountIdOf } from "../accounts/accountId";
 import { ACCEPTED_CREDENTIALS } from "../adapters/worldid/guardianGate";
 import { type Config, legalBodyEnvironment } from "../config/env";
 import { truncateTenant } from "../formation";
@@ -196,7 +197,7 @@ export function addWorldException(
   const addable = (): WorldIdException | undefined => {
     const current = repo.find(account);
     if (current !== undefined && current.removed === null) alreadyListed(current);
-    const served = store.findByTenant(account, world.action);
+    const served = store.findByTenant(legacyAccountIdOf(account), world.action);
     if (worldIdStands(served, environment))
       refuse(
         `${account} already has a World ID verification on record (${served?.credential}): there is nothing to except`,
@@ -210,7 +211,7 @@ export function addWorldException(
   const current = addable();
 
   if (opts.yes !== true) {
-    const firstSeen = new SqliteTenantFirstSeenRepository(db).find(account);
+    const firstSeen = new SqliteTenantFirstSeenRepository(db).find(legacyAccountIdOf(account));
     return {
       written: false,
       wouldAdd: { address: account, label, reason, environment },
@@ -237,7 +238,7 @@ export function addWorldException(
       const recorded = store.recordVerification({
         nullifier: reference,
         action: world.action,
-        tenantId: account,
+        tenantId: legacyAccountIdOf(account),
         issuerSchemaId: null,
         credential: EXCEPTION_CREDENTIAL,
         environment,
@@ -263,7 +264,7 @@ export function addWorldException(
     .immediate();
   opsLog("world_id_exception_changed", {
     act: "added",
-    tenant: truncateTenant(account),
+    tenant: truncateTenant(legacyAccountIdOf(account)),
     operator,
     osUser: operatorOsUser,
   });
@@ -301,7 +302,7 @@ export function removeWorldException(
   // Every row is listed, drafts included: an order in flight is still finished after a removal.
   // `revoked` is found as `legal-body:revoke` finds it (`cli/companyChecks.ts`).
   const bodies = new SqliteLegalBodyRepository(db);
-  const legalBodies = bodies.listByTenant(account).map((b) => ({
+  const legalBodies = bodies.listByTenant(legacyAccountIdOf(account)).map((b) => ({
     legalBodyId: b.legalBodyId,
     status: b.bindingState,
     revoked: bodies.listEvents(b.legalBodyId).find((e) => e.kind === "revoked") !== undefined,
@@ -314,7 +315,9 @@ export function removeWorldException(
     const after =
       cfg.world === undefined
         ? undefined
-        : (db.prepare(SERVED_AFTER_REMOVAL_SQL).get(account, cfg.world.action) as ServedRow);
+        : (db
+            .prepare(SERVED_AFTER_REMOVAL_SQL)
+            .get(legacyAccountIdOf(account), cfg.world.action) as ServedRow);
     return {
       written: false,
       wouldRemove: { address: account, label: current.label, reason },
@@ -332,14 +335,14 @@ export function removeWorldException(
   if (!result.written) notListed(account, result.entry?.removed);
   opsLog("world_id_exception_changed", {
     act: "removed",
-    tenant: truncateTenant(account),
+    tenant: truncateTenant(legacyAccountIdOf(account)),
     operator,
     osUser: operatorOsUser,
   });
   const after =
     cfg.world === undefined
       ? undefined
-      : new SqliteWorldStore(db).findByTenant(account, cfg.world.action);
+      : new SqliteWorldStore(db).findByTenant(legacyAccountIdOf(account), cfg.world.action);
   return {
     written: true,
     address: account,

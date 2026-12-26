@@ -31,6 +31,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
+import { acct } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -421,7 +422,7 @@ describe("an order's grant", () => {
   test("an order with no frozen agreement has no grant to show", async () => {
     // Written through the repository: no door would make it, and its agreement is never frozen.
     const own = s.repo.create({
-      tenantId: guardian.address,
+      tenantId: acct(guardian.address),
       companyId: company(guardian),
       chainId: CHAIN_ID,
       factory: FACTORY,
@@ -682,7 +683,7 @@ describe("who may use the grant doors", () => {
       for (const who of [waived, unverified]) {
         // Its order is written through the repository: no door would make it.
         const own = s.repo.create({
-          tenantId: who.address,
+          tenantId: acct(who.address),
           companyId: company(who),
           chainId: CHAIN_ID,
           factory: FACTORY,

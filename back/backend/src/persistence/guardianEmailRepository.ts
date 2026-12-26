@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
-import { LegalBodyInputError, checksummed, requireAddress, requireSeconds } from "./legalBodyInput";
+import { accountIdFromStored, accountIdLower, requireAccountId } from "../accounts/accountId";
+import { LegalBodyInputError, requireSeconds } from "./legalBodyInput";
 
 /**
  * THE GUARDIAN'S RECORDED EMAIL ADDRESS: one address per Guardian, the Guardian being the tenant's
@@ -115,8 +116,11 @@ function toRecord(r: Row): GuardianEmail {
   };
 }
 
-/** The wallet in the spelling rows store it: lower case. Undefined when it is not a wallet. */
-const storedTenant = (tenantId: string): string | undefined => checksummed(tenantId)?.toLowerCase();
+/** The account id in the spelling rows store it: lower case. Undefined when it is not one. */
+const storedTenant = (tenantId: string): string | undefined => {
+  const id = accountIdFromStored(tenantId);
+  return id === null ? undefined : accountIdLower(id);
+};
 
 export class SqliteGuardianEmailRepository implements GuardianEmailRepository {
   private readonly stmts;
@@ -161,7 +165,7 @@ export class SqliteGuardianEmailRepository implements GuardianEmailRepository {
   }
 
   record(tenantId: string, email: string, at: number): { row: GuardianEmail; written: boolean } {
-    const tenant = requireAddress("tenantId", tenantId).toLowerCase();
+    const tenant = accountIdLower(requireAccountId("tenantId", tenantId));
     requireSeconds("at", at);
     if (typeof email !== "string") throw new LegalBodyInputError("email must be a string");
     // IMMEDIATE: the write lock is held from the read of the row, so no other writer can change the

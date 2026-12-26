@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Address, Hex } from "viem";
+import type { AccountId } from "../accounts/accountId";
+import { legacyWalletOf } from "../accounts/legacyWallet";
 import { assertRealHuman } from "../api/routes/worldId";
 import { opsLog } from "../observability/opsLog";
 import { withKeyedLock } from "../payments/keyedMutex";
@@ -123,7 +125,7 @@ const errorNameOf = (err: unknown) => (err instanceof Error ? err.name : "not_an
  */
 export async function requestPresenceCheck(
   deps: LegalBodyOrderDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   id: string,
   input: { guardianNoticeVersion?: unknown } = {},
 ): Promise<PresenceRequestAnswer> {
@@ -243,7 +245,7 @@ function signalOf(
     grantNumber: grant.value.number,
     grantVersion: grant.value.version,
     grantDigest: grant.digest,
-    guardian: row.tenantId,
+    guardian: legacyWalletOf(row.tenantId),
     nonce,
   });
 }
@@ -313,7 +315,7 @@ async function passByException(
  */
 export async function presenceCheckStatus(
   deps: LegalBodyOrderDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   id: string,
   checkId: string,
 ): Promise<PresenceCheckStatus> {

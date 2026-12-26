@@ -33,6 +33,7 @@ import {
   SqliteGuardianEmailRepository,
 } from "../../src/persistence/guardianEmailRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
+import { acct } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -224,7 +225,7 @@ function formedOrder(
     expect(parties.bindToCompany(partyId, companyId, who)).toBe(true);
   }
   const order = s.repo.create({
-    tenantId: who,
+    tenantId: acct(who),
     companyId,
     chainId: CHAIN_ID,
     factory: FACTORY,
@@ -237,7 +238,7 @@ function formedOrder(
 function declaredOrder(who: Address): string {
   const companyId = customerCompany(s, who);
   return s.repo.create({
-    tenantId: who,
+    tenantId: acct(who),
     companyId,
     chainId: CHAIN_ID,
     factory: FACTORY,

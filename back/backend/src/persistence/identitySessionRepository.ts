@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { getAddress } from "viem";
+import { type AccountId, parseAccountId } from "../accounts/accountId";
 import type { IdentityProvider } from "../identity/types";
 import type { EncryptedName } from "./identityRepository";
 
@@ -33,7 +33,7 @@ export type SessionStatus = "requires_input" | "processing" | "verified" | "canc
 export interface IdentitySession {
   /** Our opaque id, 32 lower-case hex digits; the provider holds it as `client_reference_id`. */
   sessionId: string;
-  /** The account, EIP-55 checksummed as the session spells it. */
+  /** The account id, in the one spelling the session gives it. */
   tenantId: string;
   nullifier: string | null;
   provider: SessionProvider;
@@ -252,16 +252,12 @@ function refuse(...words: string[]): never {
   throw new Error(`identity session: ${words.join(" ")}`);
 }
 
-/** The one spelling the session gives a tenant id (`auth/session.ts`), as the identity record. */
-function tenantIdShape(value: unknown): string {
-  let canonical = false;
-  try {
-    canonical = typeof value === "string" && getAddress(value) === value;
-  } catch {
-    // Not an address at all: refused below.
-  }
-  if (!canonical) refuse("tenantId", "must be an EIP-55 checksummed address");
-  return value as string;
+/** An account id in the one spelling the session gives it (`parseAccountId`), as the identity
+ *  record takes it. */
+function tenantIdShape(value: unknown): AccountId {
+  const id = parseAccountId(value);
+  if (id === null) refuse("tenantId", "must be an account id in its one spelling");
+  return id;
 }
 
 function matching(field: string, value: unknown, shape: RegExp, rule: string): string {

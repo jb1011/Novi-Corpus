@@ -56,6 +56,7 @@ import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEma
 import { SqliteLegalBodyPotRepository } from "../../src/persistence/legalBodyPotRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
+import { acct } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_3,
   ANVIL_ACCOUNT_4,
@@ -238,7 +239,7 @@ function draft(on: "charter" | "october"): LegalBodyRecord {
       texts: charter ? CHARTER_LEGAL_TEXTS : octoberLegalTexts(),
       now: () => nowMs,
     }),
-    keyed.address,
+    acct(keyed.address),
     { companyId, ...(charter ? { grant: structuredClone(A) } : {}) },
   );
   const row = s.repo.findById(view.id);

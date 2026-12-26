@@ -23,6 +23,7 @@ import {
   SqliteLegalBodyPotRepository,
 } from "../../src/persistence/legalBodyPotRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
+import { acct } from "./accounts";
 import { ACTION, recordHuman } from "./customerCompanyFixtures";
 import { type LegalBodyStores, customerCompany, legalBodyOrderDeps } from "./legalBodyFixtures";
 import {
@@ -151,7 +152,7 @@ export function potBody(
     texts: charter ? CHARTER_LEGAL_TEXTS : octoberLegalTexts(),
     now: () => nowMs,
   });
-  const view = createOrder(orders, tenant, {
+  const view = createOrder(orders, acct(tenant), {
     companyId,
     ...(charter ? { grant: o.grant } : {}),
   });

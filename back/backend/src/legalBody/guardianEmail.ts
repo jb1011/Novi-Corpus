@@ -1,4 +1,5 @@
 import type { Address } from "viem";
+import { type AccountId, sameAccount } from "../accounts/accountId";
 import { assertRealHuman } from "../api/routes/worldId";
 import { opsLog } from "../observability/opsLog";
 import type { FormationPartyRepository } from "../persistence/formationPartyRepository";
@@ -97,7 +98,7 @@ function alsoNotifiedUntil(row: GuardianEmail, at: number): number | null {
 function proposedFor(
   orders: LegalBodyOrderDeps,
   deps: GuardianEmailDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   orderId: string | undefined,
 ): string | null {
   if (orderId === undefined || orderId === "") return null;
@@ -110,7 +111,7 @@ function proposedFor(
     party === undefined ||
     party.deletedAt !== null ||
     party.synthetic ||
-    party.tenantId.toLowerCase() !== tenantId.toLowerCase()
+    !sameAccount(party.tenantId, tenantId)
   )
     return null;
   return guardianEmailOf(party.email) ?? null;
@@ -120,7 +121,7 @@ function proposedFor(
 export function readGuardianEmail(
   orders: LegalBodyOrderDeps,
   deps: GuardianEmailDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   orderId: string | undefined,
 ): GuardianEmailView {
   assertRealHuman(orders.world, tenantId, orders.environment);
@@ -151,7 +152,7 @@ export function readGuardianEmail(
 export function recordGuardianEmail(
   orders: LegalBodyOrderDeps,
   deps: GuardianEmailDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   body: unknown,
 ): RecordedGuardianEmail {
   assertRealHuman(orders.world, tenantId, orders.environment);

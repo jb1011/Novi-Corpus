@@ -9,6 +9,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { legacyCaller } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 import { startMcpTestClient } from "./helpers";
 
@@ -44,7 +45,7 @@ beforeEach(() => {
 afterEach(() => db.close());
 
 test("a valid api key connects and whoami returns the tenant", async () => {
-  const { key } = apiKeys.mint(TENANT);
+  const { key } = apiKeys.mint(legacyCaller(TENANT));
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const tools = await client.listTools();

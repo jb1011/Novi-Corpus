@@ -44,6 +44,7 @@ import { SqliteGuardianWorldSessionRepository } from "../../src/persistence/guar
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqliteScreeningRepository } from "../../src/persistence/screeningRepository";
 import { EXCEPTION_CREDENTIAL } from "../../src/persistence/worldStore";
+import { acct } from "../helpers/accounts";
 import {
   ACTION,
   ANVIL_ACCOUNT_2,
@@ -190,7 +191,7 @@ function charterDraft(owner: Address = guardian.address): LegalBodyRecord {
     wordingVersion: "2026-11-draft-3",
   });
   const door = legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS, maxOpenPerTenant: 10 });
-  const id = createOrder(door, owner, { companyId, grant: structuredClone(A) }).id;
+  const id = createOrder(door, acct(owner), { companyId, grant: structuredClone(A) }).id;
   return s.repo.findById(id) as LegalBodyRecord;
 }
 
@@ -200,7 +201,7 @@ function octoberDraft(owner: Address = guardian.address): LegalBodyRecord {
   const companyId = customerCompany(s, owner, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
   });
-  const id = createOrder(legalBodyOrderDeps(s, { maxOpenPerTenant: 10 }), owner, {
+  const id = createOrder(legalBodyOrderDeps(s, { maxOpenPerTenant: 10 }), acct(owner), {
     companyId,
   }).id;
   return s.repo.findById(id) as LegalBodyRecord;
@@ -281,7 +282,7 @@ describe("POST presence: the request door, in its order", () => {
     enrol();
     const deps = sandbox(grantSafetyDepsOf(db, undefined, false, world.world));
     await refusedAs(
-      () => requestPresenceCheck(deps, waived.address, row.legalBodyId),
+      () => requestPresenceCheck(deps, acct(waived.address), row.legalBodyId),
       "waiver_not_accepted",
       403,
     );
@@ -291,14 +292,14 @@ describe("POST presence: the request door, in its order", () => {
           sandbox(grantSafetyDepsOf(db, undefined, false, world.world), {
             tenantBucket: () => ({ take: () => false }),
           }),
-          guardian.address,
+          acct(guardian.address),
           row.legalBodyId,
         ),
       "rate_limited",
       429,
     );
     await refusedAs(
-      () => requestPresenceCheck(deps, stranger.address, row.legalBodyId),
+      () => requestPresenceCheck(deps, acct(stranger.address), row.legalBodyId),
       "not_found",
       404,
     );
@@ -317,7 +318,7 @@ describe("POST presence: the request door, in its order", () => {
             grantSafety: grantSafetyDepsOf(db, outbox, false, world.world),
             now: () => clock,
           }),
-          guardian.address,
+          acct(guardian.address),
           row.legalBodyId,
         ),
       "presence_not_needed",
@@ -333,7 +334,7 @@ describe("POST presence: the request door, in its order", () => {
             grantSafety: grantSafetyDepsOf(db, outbox, false, world.world),
             now: () => clock,
           }),
-          guardian.address,
+          acct(guardian.address),
           row.legalBodyId,
           SHOWN,
         ),
@@ -355,7 +356,7 @@ describe("POST presence: the request door, in its order", () => {
       () =>
         requestPresenceCheck(
           production(grantSafetyDepsOf(db, outbox, false, world.world)),
-          guardian.address,
+          acct(guardian.address),
           row.legalBodyId,
           SHOWN,
         ),
@@ -375,7 +376,7 @@ describe("POST presence: the request door, in its order", () => {
       () =>
         requestPresenceCheck(
           sandbox(grantSafetyDepsOf(db, undefined, false, world.world)),
-          guardian.address,
+          acct(guardian.address),
           row.legalBodyId,
         ),
       "order_closed",
@@ -389,7 +390,7 @@ describe("POST presence: the request door, in its order", () => {
     const hit = holdUnderReview();
     const unwired = production(grantSafetyDepsOf(db, outbox));
     const post = (deps: LegalBodyOrderDeps, body: object = SHOWN) =>
-      requestPresenceCheck(deps, guardian.address, row.legalBodyId, body);
+      requestPresenceCheck(deps, acct(guardian.address), row.legalBodyId, body);
 
     // The version of the Guardian's notice the screen showed: none, then an outdated one.
     await refusedAs(() => post(unwired, {}), "guardian_notice_required", 409);
@@ -437,7 +438,7 @@ describe("POST presence: the request door, in its order", () => {
       () =>
         requestPresenceCheck(
           sandbox(grantSafetyDepsOf(db, undefined), { grantSafety: undefined }),
-          guardian.address,
+          acct(guardian.address),
           row.legalBodyId,
         ),
       "presence_not_enrolled",
@@ -455,7 +456,7 @@ describe("POST presence: the request door, in its order", () => {
       () =>
         requestPresenceCheck(
           sandbox(grantSafetyDepsOf(db, undefined, false, world.world)),
-          guardian.address,
+          acct(guardian.address),
           row.legalBodyId,
         ),
       "presence_not_enrolled",
@@ -475,7 +476,7 @@ describe("POST presence: the request door, in its order", () => {
       () =>
         requestPresenceCheck(
           sandbox(grantSafetyDepsOf(db, undefined, false, world.world)),
-          guardian.address,
+          acct(guardian.address),
           row.legalBodyId,
         ),
       "presence_unavailable",
@@ -491,7 +492,7 @@ describe("POST presence: the check it opens", () => {
     enrol();
     const row = charterDraft();
     const deps = sandbox(grantSafetyDepsOf(db, undefined, false, world.world));
-    const answer = await requestPresenceCheck(deps, guardian.address, row.legalBodyId);
+    const answer = await requestPresenceCheck(deps, acct(guardian.address), row.legalBodyId);
     expect(Object.keys(answer).sort()).toEqual([
       "admitted",
       "checkId",
@@ -534,20 +535,22 @@ describe("POST presence: the check it opens", () => {
     enrol();
     const row = charterDraft();
     const deps = sandbox(grantSafetyDepsOf(db, undefined, false, world.world));
-    const first = await requestPresenceCheck(deps, guardian.address, row.legalBodyId);
+    const first = await requestPresenceCheck(deps, acct(guardian.address), row.legalBodyId);
     clock += 299_000;
-    expect(await requestPresenceCheck(deps, guardian.address, row.legalBodyId)).toEqual(first);
+    expect(await requestPresenceCheck(deps, acct(guardian.address), row.legalBodyId)).toEqual(
+      first,
+    );
     // Two presses landing together: one check.
     const both = await Promise.all([
-      requestPresenceCheck(deps, guardian.address, row.legalBodyId),
-      requestPresenceCheck(deps, guardian.address, row.legalBodyId),
+      requestPresenceCheck(deps, acct(guardian.address), row.legalBodyId),
+      requestPresenceCheck(deps, acct(guardian.address), row.legalBodyId),
     ]);
     expect(both).toEqual([first, first]);
     expect(world.opened).toHaveLength(1);
     expect(checkRows()).toHaveLength(1);
 
     clock += 1_000;
-    const second = await requestPresenceCheck(deps, guardian.address, row.legalBodyId);
+    const second = await requestPresenceCheck(deps, acct(guardian.address), row.legalBodyId);
     expect(second.checkId).not.toBe(first.checkId);
     expect(world.opened).toHaveLength(2);
     expect(checkRows()).toHaveLength(2);
@@ -558,13 +561,14 @@ describe("POST presence: the check it opens", () => {
     enrol();
     const row = charterDraft();
     const deps = sandbox(grantSafetyDepsOf(db, undefined, false, world.world));
-    const first = await requestPresenceCheck(deps, guardian.address, row.legalBodyId);
+    const first = await requestPresenceCheck(deps, acct(guardian.address), row.legalBodyId);
     world.completions[0]?.resolve({ success: true, result: { made: "up" } });
     await flush();
     expect(
-      (await presenceCheckStatus(deps, guardian.address, row.legalBodyId, first.checkId)).status,
+      (await presenceCheckStatus(deps, acct(guardian.address), row.legalBodyId, first.checkId))
+        .status,
     ).toBe("passed");
-    const next = await requestPresenceCheck(deps, guardian.address, row.legalBodyId);
+    const next = await requestPresenceCheck(deps, acct(guardian.address), row.legalBodyId);
     expect(next.checkId).not.toBe(first.checkId);
     expect(world.opened).toHaveLength(2);
   });
@@ -577,7 +581,8 @@ describe("POST presence: the check it opens", () => {
     const plain = charterDraft();
     const notRequired = sandbox(grantSafetyDepsOf(db, outbox, false, world.world));
     expect(
-      (await requestPresenceCheck(notRequired, guardian.address, plain.legalBodyId)).connectorURI,
+      (await requestPresenceCheck(notRequired, acct(guardian.address), plain.legalBodyId))
+        .connectorURI,
     ).toBe("https://world.org/verify?t=wld&i=made-up-1");
     expect(outboxRows()).toEqual([]);
     // Required (the switch on): the notice queued, then opened.
@@ -586,7 +591,7 @@ describe("POST presence: the check it opens", () => {
     const shown = orderGuardianNotice(required);
     await requestPresenceCheck(
       required,
-      guardian.address,
+      acct(guardian.address),
       switched.legalBodyId,
       shown === null ? {} : { guardianNoticeVersion: shown.version },
     );
@@ -614,11 +619,11 @@ describe("GET presence/:checkId: the status door", () => {
     row = charterDraft();
     deps = sandbox(grantSafetyDepsOf(db, undefined, false, world.world));
     openedAt = seconds();
-    ({ checkId } = await requestPresenceCheck(deps, guardian.address, row.legalBodyId));
+    ({ checkId } = await requestPresenceCheck(deps, acct(guardian.address), row.legalBodyId));
   });
 
   const status = (over: LegalBodyOrderDeps = deps, id = checkId) =>
-    presenceCheckStatus(over, guardian.address, row.legalBodyId, id);
+    presenceCheckStatus(over, acct(guardian.address), row.legalBodyId, id);
   const NONE = { code: null, message: null, passedAt: null, validUntil: null };
 
   test("pending while World has not answered, expired once the end is past; the row stays pending", async () => {
@@ -674,11 +679,11 @@ describe("GET presence/:checkId: the status door", () => {
     await status();
     // A second order of the Guardian's, whose proof World answers with the same session nullifier.
     const other = charterDraft();
-    const second = await requestPresenceCheck(deps, guardian.address, other.legalBodyId);
+    const second = await requestPresenceCheck(deps, acct(guardian.address), other.legalBodyId);
     world.completions[1]?.resolve({ success: true, result: { made: "up" } });
     await flush();
     expect(
-      await presenceCheckStatus(deps, guardian.address, other.legalBodyId, second.checkId),
+      await presenceCheckStatus(deps, acct(guardian.address), other.legalBodyId, second.checkId),
     ).toEqual({
       status: "failed",
       code: "presence_replayed",
@@ -694,7 +699,8 @@ describe("GET presence/:checkId: the status door", () => {
     });
     // Settled: never settled again.
     expect(
-      (await presenceCheckStatus(deps, guardian.address, other.legalBodyId, second.checkId)).code,
+      (await presenceCheckStatus(deps, acct(guardian.address), other.legalBodyId, second.checkId))
+        .code,
     ).toBe("presence_replayed");
     expect(world.settled).toHaveLength(2);
   });
@@ -784,19 +790,19 @@ describe("GET presence/:checkId: the status door", () => {
   test("a check of another order, another tenant's order, or no check at all is the uniform 404; the door takes no token", async () => {
     const other = charterDraft();
     await refusedAs(
-      () => presenceCheckStatus(deps, guardian.address, other.legalBodyId, checkId),
+      () => presenceCheckStatus(deps, acct(guardian.address), other.legalBodyId, checkId),
       "not_found",
       404,
     );
     await refusedAs(
-      () => presenceCheckStatus(deps, stranger.address, row.legalBodyId, checkId),
+      () => presenceCheckStatus(deps, acct(stranger.address), row.legalBodyId, checkId),
       "not_found",
       404,
     );
     await refusedAs(() => status(deps, randomUUID()), "not_found", 404);
     await refusedAs(() => status(deps, "not a check"), "not_found", 404);
     await refusedAs(
-      () => presenceCheckStatus(deps, waived.address, row.legalBodyId, checkId),
+      () => presenceCheckStatus(deps, acct(waived.address), row.legalBodyId, checkId),
       "waiver_not_accepted",
       403,
     );
@@ -830,7 +836,7 @@ describe("an account Novi Corpus admits without World ID: the request door passe
   const recordAdmittedAddress = () =>
     new SqliteGuardianEmailRepository(db).record(admitted.address, ADMITTED_ADDRESS, seconds());
   const post = (deps: LegalBodyOrderDeps, row: LegalBodyRecord, body: object = SHOWN) =>
-    requestPresenceCheck(deps, admitted.address, row.legalBodyId, body);
+    requestPresenceCheck(deps, acct(admitted.address), row.legalBodyId, body);
   /** The record of the World ID sessions, which no step of the door may read for this account. */
   const noSessionRead = (safety: GrantSafetyDeps): GrantSafetyDeps => ({
     ...safety,
@@ -1128,14 +1134,15 @@ describe("an account Novi Corpus admits without World ID: the request door passe
       passedAt: seconds(),
       validUntil: seconds() + 900,
     };
-    const read = () => presenceCheckStatus(deps, admitted.address, row.legalBodyId, answer.checkId);
+    const read = () =>
+      presenceCheckStatus(deps, acct(admitted.address), row.legalBodyId, answer.checkId);
     expect(await read()).toEqual(passed);
     clock += 1_000_000;
     expect(await read()).toEqual(passed);
     expect(world.settled).toEqual([]);
     // Another tenant's read of it is the uniform 404.
     await refusedAs(
-      () => presenceCheckStatus(deps, guardian.address, row.legalBodyId, answer.checkId),
+      () => presenceCheckStatus(deps, acct(guardian.address), row.legalBodyId, answer.checkId),
       "not_found",
       404,
     );
@@ -1147,7 +1154,7 @@ describe("an account Novi Corpus admits without World ID: the request door passe
     const row = charterDraft();
     const answer = await requestPresenceCheck(
       sandbox(grantSafetyDepsOf(db, undefined, false, world.world)),
-      guardian.address,
+      acct(guardian.address),
       row.legalBodyId,
     );
     expect(answer).toEqual({

@@ -1,4 +1,5 @@
 import type { Address, Hex } from "viem";
+import type { AccountId } from "../accounts/accountId";
 import { assertRealHuman } from "../api/routes/worldId";
 import { agreementNotice, readVerifiedAgreement } from "./agreement";
 import { assertDraftsServable } from "./draftTextRefusal";
@@ -77,7 +78,7 @@ export type GrantFormView =
 /** The rules of the form on the agreement this deployment serves (`deps.texts`): none where that
  *  agreement takes no grant. Where it takes one, a draft text on a production deployment is the
  *  refusal `legal_text_not_approved` (503). */
-export function grantForm(deps: LegalBodyOrderDeps, tenantId: Address): GrantFormView {
+export function grantForm(deps: LegalBodyOrderDeps, tenantId: AccountId): GrantFormView {
   assertRealHuman(deps.world, tenantId, deps.environment);
   const agreement = deps.texts.agreement;
   if (agreement.kind === "plain") return { takesGrant: false };
@@ -103,7 +104,7 @@ export function grantForm(deps: LegalBodyOrderDeps, tenantId: Address): GrantFor
  */
 export function previewGrant(
   deps: LegalBodyOrderDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   input: { grant?: unknown },
 ): { grant: GrantView } {
   assertRealHuman(deps.world, tenantId, deps.environment);
@@ -143,7 +144,7 @@ const NO_GRANT: OrderGrantView = { grant: null, revokedAt: null, ended: false };
  */
 export async function orderGrant(
   deps: LegalBodyOrderDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   id: string,
 ): Promise<OrderGrantView> {
   assertRealHuman(deps.world, tenantId, deps.environment);

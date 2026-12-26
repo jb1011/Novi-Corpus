@@ -18,6 +18,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { TokenBucket } from "../../src/api/routes/agentBook";
 import { PaymentLedger } from "../../src/payments/ledger";
 import type { EntityRecord } from "../../src/types";
+import { legacyCaller } from "../helpers/accounts";
 import {
   METADATA_BASE,
   TENANT,
@@ -147,7 +148,7 @@ function setup(
       network: "testnet" as const,
     },
   });
-  const { key } = apiKeys.mint(TENANT, { capability: "spend" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "spend" });
   return { db, repo, rec, ledger, mirror, app, key };
 }
 
@@ -529,7 +530,7 @@ test("the three Hedera tools exist only where a Hedera config does", async () =>
   openDbs.push(off.db);
   const withoutHedera = await toolNames(
     hederaApp({ repo: off.repo, apiKeys: off.apiKeys }),
-    off.apiKeys.mint(TENANT, { capability: "spend" }).key,
+    off.apiKeys.mint(legacyCaller(TENANT), { capability: "spend" }).key,
   );
   const { app, key } = setup();
   const withHedera = await toolNames(app, key);

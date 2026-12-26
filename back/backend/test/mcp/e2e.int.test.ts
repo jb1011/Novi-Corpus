@@ -24,6 +24,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { runOnboarding } from "../../src/workflow/onboarding";
 import { OnboardingRunner, type RunSaga } from "../../src/workflow/runner";
+import { legacyCaller } from "../helpers/accounts";
 import { type AnvilHandle, startAnvil } from "../helpers/anvil";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 import { deployStack } from "../helpers/stack";
@@ -206,7 +207,7 @@ function repoSeed(tenantId: string, userKey: string) {
 test("end-to-end: mint key, store passkey, onboard_agent, poll get_entity to bound", async () => {
   const passkeyId = passkeys.store(TENANT, VALID_PASSKEY);
   // onboard_agent requires the "provision" capability (S1).
-  const { key } = apiKeys.mint(TENANT, { capability: "provision" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { capability: "provision" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const start = await client.callTool({
@@ -242,7 +243,7 @@ test("end-to-end: mint key, store passkey, onboard_agent, poll get_entity to bou
 
 test("tenant isolation: a second tenant's key cannot see the first tenant's entity", async () => {
   repoSeed(TENANT, "agent1");
-  const { key: otherKey } = apiKeys.mint(OTHER_TENANT);
+  const { key: otherKey } = apiKeys.mint(legacyCaller(OTHER_TENANT));
   const { client, close } = await startMcpTestClient(app, otherKey);
   try {
     const list = await client.callTool({ name: "list_entities", arguments: {} });

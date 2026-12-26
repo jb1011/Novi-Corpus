@@ -33,6 +33,7 @@ import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEma
 import { SqliteGuardianWorldSessionRepository } from "../../src/persistence/guardianWorldSessionRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
+import { acct } from "../helpers/accounts";
 import {
   ACTION,
   ANVIL_ACCOUNT_2,
@@ -165,7 +166,7 @@ function enrolledDraft(): LegalBodyRecord {
     filingNumber: "TEST-0001",
     wordingVersion: "2026-11-draft-3",
   });
-  const id = createOrder(orderDeps(), guardian.address, {
+  const id = createOrder(orderDeps(), acct(guardian.address), {
     companyId,
     grant: structuredClone(A),
   }).id;
@@ -236,7 +237,7 @@ describe("the presence routes", () => {
       filingNumber: "TEST-0002",
       wordingVersion: "2026-11-draft-3",
     });
-    const row = createOrder(orderDeps(), admitted.address, {
+    const row = createOrder(orderDeps(), acct(admitted.address), {
       companyId,
       grant: structuredClone(A),
     });

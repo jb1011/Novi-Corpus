@@ -7,6 +7,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { legacyCaller } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 import { startMcpTestClient } from "./helpers";
 
@@ -86,7 +87,7 @@ afterEach(() => db.close());
 
 test("treasury_status returns the payment service's view for a tenant-wide key", async () => {
   repoSeed(TENANT, "agent1");
-  const { key } = apiKeys.mint(TENANT);
+  const { key } = apiKeys.mint(legacyCaller(TENANT));
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
@@ -102,7 +103,7 @@ test("treasury_status returns the payment service's view for a tenant-wide key",
 
 test("treasury_status hides another tenant's entity (isError, uniform message)", async () => {
   repoSeed(OTHER_TENANT, "secret");
-  const { key } = apiKeys.mint(TENANT);
+  const { key } = apiKeys.mint(legacyCaller(TENANT));
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
@@ -117,7 +118,7 @@ test("treasury_status hides another tenant's entity (isError, uniform message)",
 });
 
 test("treasury_status on an unknown id is a uniform not-found", async () => {
-  const { key } = apiKeys.mint(TENANT);
+  const { key } = apiKeys.mint(legacyCaller(TENANT));
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({
@@ -134,7 +135,7 @@ test("treasury_status on an unknown id is a uniform not-found", async () => {
 test("treasury_status with an entity-scoped key to a DIFFERENT entity is not found", async () => {
   const entityA1 = repoSeed(TENANT, "agent1");
   repoSeed(TENANT, "agent2");
-  const { key } = apiKeys.mint(TENANT, { entityId: entityA1, capability: "read" });
+  const { key } = apiKeys.mint(legacyCaller(TENANT), { entityId: entityA1, capability: "read" });
   const { client, close } = await startMcpTestClient(app, key);
   try {
     const res = await client.callTool({

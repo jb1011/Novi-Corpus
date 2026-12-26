@@ -1,5 +1,7 @@
 import { type Address, type Hex, getAddress, isAddressEqual, maxUint256 } from "viem";
 import { legalBodyFactoryAbi } from "../abis/generated";
+import type { AccountId } from "../accounts/accountId";
+import { legacyWalletOf } from "../accounts/legacyWallet";
 import {
   type CreateOutcome,
   LegalBodyGasTooHighError,
@@ -284,7 +286,7 @@ function servable(environment: LegalBodyOrderDeps["environment"], text: LegalTex
  */
 export async function linkMessage(
   deps: LegalBodyOrderDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   id: string,
   input: { agentId: string; ttlSeconds?: number },
 ): Promise<LinkMessageResult> {
@@ -314,7 +316,8 @@ export async function linkMessage(
   const agentWallet = await chainCall(orderId, "agent_wallet", () =>
     deps.chain.agentWallet(agentId, head.number),
   );
-  if (!ownAgentWallet(agentWallet, tenantId)) throw refusal("agent_wallet_required", 409);
+  if (!ownAgentWallet(agentWallet, legacyWalletOf(tenantId)))
+    throw refusal("agent_wallet_required", 409);
   const deadline = linkDeadline(head.timestamp, ttl);
   assertHeldToAdoption(row, adoption, agentId.toString(), agentWallet, deadline);
 
@@ -327,7 +330,7 @@ export async function linkMessage(
   // 4.
   const link: LegalBodyLink = {
     agentId,
-    guardian: getAddress(tenantId),
+    guardian: getAddress(legacyWalletOf(tenantId)),
     amendmentDelay: BigInt(row.amendmentDelay),
     operatingAgreementHash: agreementHash,
     deadline,
@@ -405,7 +408,7 @@ class ReserveRefused extends Error {
  */
 export async function submitLink(
   deps: LegalBodyOrderDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   id: string,
   input: { message: unknown; signature: Hex },
   after: AfterReserve,
@@ -445,7 +448,7 @@ export async function submitLink(
     assertLinkWithinGrant(grant, link.deadline);
 
     // 4.
-    const identityKey = `${deps.deployment.chainId}:${link.agentId}:${getAddress(tenantId)}`;
+    const identityKey = `${deps.deployment.chainId}:${link.agentId}:${getAddress(legacyWalletOf(tenantId))}`;
     if (!deps.identityBucket(identityKey).take()) throw refusal("rate_limited", 429);
 
     // 5. A draft has no create of its own yet, so the cap of submissions per order cannot be
@@ -764,7 +767,7 @@ function currentAnswer(
  *  this. */
 export function submitLinkAndCreate(
   deps: LegalBodyOrderDeps,
-  tenantId: Address,
+  tenantId: AccountId,
   id: string,
   input: { message: unknown; signature: Hex },
 ): Promise<LinkSubmitResult> {

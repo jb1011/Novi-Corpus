@@ -36,6 +36,7 @@ import type {
 } from "../../src/persistence/charterGrantRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
+import { acct } from "../helpers/accounts";
 import { ANVIL_ACCOUNT_2, recordHuman } from "../helpers/customerCompanyFixtures";
 import { A, B } from "../helpers/grantFixtures";
 import {
@@ -130,14 +131,15 @@ const company = (opts: Parameters<typeof customerCompany>[2] = {}) =>
 function order(endsOn: string | null): LegalBodyRecord {
   const grant: GrantChoices = { ...structuredClone(A), endsOn };
   const companyId = company({ wordingVersion: "2026-11-draft-3" });
-  return rowOf(createOrder(deps(), tenant, { companyId, grant }).id);
+  return rowOf(createOrder(deps(), acct(tenant), { companyId, grant }).id);
 }
 
 /** An order on the October pair, which takes no grant. */
 function octoberOrder(): LegalBodyRecord {
   return rowOf(
-    createOrder(legalBodyOrderDeps(s, { maxOpenPerTenant: 50 }), tenant, { companyId: company() })
-      .id,
+    createOrder(legalBodyOrderDeps(s, { maxOpenPerTenant: 50 }), acct(tenant), {
+      companyId: company(),
+    }).id,
   );
 }
 
@@ -197,15 +199,20 @@ describe("the adoption doors", () => {
       timestamp: BigInt(tomorrowStartsMs / 1000 - 1),
     });
 
-    const served = await adoptionMessage(at(tomorrowStartsMs - 1000), tenant, row.legalBodyId, {
-      agentId: "42",
-    });
+    const served = await adoptionMessage(
+      at(tomorrowStartsMs - 1000),
+      acct(tenant),
+      row.legalBodyId,
+      {
+        agentId: "42",
+      },
+    );
     expect(served.typedData.primaryType).toBe("LegalBodyAdoption");
     expect(served.typedData.message.operatingAgreementHash).toBe(row.oaManifestHash);
     expect(served.issuedAt).toBe(String(tomorrowStartsMs / 1000 - 1));
 
     await refusedAsync(
-      () => adoptionMessage(at(tomorrowStartsMs), tenant, row.legalBodyId, { agentId: "42" }),
+      () => adoptionMessage(at(tomorrowStartsMs), acct(tenant), row.legalBodyId, { agentId: "42" }),
       "grant_ends_too_soon",
       409,
     );
@@ -215,7 +222,7 @@ describe("the adoption doors", () => {
     const row = order(tomorrow);
     await refusedAsync(
       () =>
-        adoptAgreement(at(tomorrowStartsMs), tenant, row.legalBodyId, {
+        adoptAgreement(at(tomorrowStartsMs), acct(tenant), row.legalBodyId, {
           issuedAt: "x",
           signature: "0x",
         }),
@@ -232,7 +239,7 @@ describe("the adoption doors", () => {
     if (stored === undefined) throw new Error("no adoption stored");
 
     await expect(
-      adoptAgreement(at(tomorrowStartsMs), tenant, row.legalBodyId, {
+      adoptAgreement(at(tomorrowStartsMs), acct(tenant), row.legalBodyId, {
         issuedAt: "x",
         signature: "0x",
       }),
@@ -243,7 +250,7 @@ describe("the adoption doors", () => {
     const open = order(null);
     // The chain's head at the door's second, as above.
     chain.head.mockResolvedValue({ number: 7_777n, timestamp: BigInt(tomorrowStartsMs / 1000) });
-    const served = await adoptionMessage(at(tomorrowStartsMs), tenant, open.legalBodyId, {
+    const served = await adoptionMessage(at(tomorrowStartsMs), acct(tenant), open.legalBodyId, {
       agentId: "42",
     });
     expect(served.typedData.message.operatingAgreementHash).toBe(open.oaManifestHash);
@@ -254,7 +261,7 @@ describe("the adoption doors", () => {
     try {
       await adoptionMessage(
         legalBodyOrderDeps(s, { now: () => tomorrowStartsMs, chain: asChainPort(chain) }),
-        tenant,
+        acct(tenant),
         october.legalBodyId,
         { agentId: "42" },
       );
@@ -275,16 +282,16 @@ describe("the link doors", () => {
     // Its last day began at 00:00 UTC tomorrow, before the chain's time.
     const ended = adopted(tomorrow);
     await refusedAsync(
-      () => linkMessage(deps(), tenant, ended.legalBodyId, { agentId: "42" }),
+      () => linkMessage(deps(), acct(tenant), ended.legalBodyId, { agentId: "42" }),
       "link_outlasts_grant",
       409,
     );
 
     const row = adopted(dayAfter);
-    const byDefault = await linkMessage(deps(), tenant, row.legalBodyId, { agentId: "42" });
+    const byDefault = await linkMessage(deps(), acct(tenant), row.legalBodyId, { agentId: "42" });
     expect(byDefault.deadline).toBe(Number(chainNow + 3_600n));
 
-    const lastSecond = await linkMessage(deps(), tenant, row.legalBodyId, {
+    const lastSecond = await linkMessage(deps(), acct(tenant), row.legalBodyId, {
       agentId: "42",
       ttlSeconds: 57_599,
     });
@@ -292,14 +299,14 @@ describe("the link doors", () => {
 
     for (const ttlSeconds of [57_600, 85_800])
       await refusedAsync(
-        () => linkMessage(deps(), tenant, row.legalBodyId, { agentId: "42", ttlSeconds }),
+        () => linkMessage(deps(), acct(tenant), row.legalBodyId, { agentId: "42", ttlSeconds }),
         "link_outlasts_grant",
         409,
       );
 
     // The remedy the sentence names: after the refusal, the same order serves an earlier
     // deadline, and it is still a draft.
-    const earlier = await linkMessage(deps(), tenant, row.legalBodyId, {
+    const earlier = await linkMessage(deps(), acct(tenant), row.legalBodyId, {
       agentId: "42",
       ttlSeconds: 57_599,
     });
@@ -316,7 +323,7 @@ describe("the link doors", () => {
       () =>
         submitLink(
           deps({ chain: noChain, identityBucket }),
-          tenant,
+          acct(tenant),
           row.legalBodyId,
           late,
           afterReserve,
@@ -328,7 +335,7 @@ describe("the link doors", () => {
     expect(rowOf(row.legalBodyId).bindingState).toBe("draft");
 
     const inTime = await signedLink(linkFor(row, { deadline: dayAfterStarts - 1n }));
-    const answer = await submitLink(deps(), tenant, row.legalBodyId, inTime, afterReserve);
+    const answer = await submitLink(deps(), acct(tenant), row.legalBodyId, inTime, afterReserve);
     expect(answer.status).not.toBe("refused");
     expect(rowOf(row.legalBodyId).bindingState).toBe("reserved");
   });
@@ -365,7 +372,7 @@ describe("the stored grant", () => {
       lines = [];
 
       await refusedAsync(
-        () => adoptionMessage(deps({ grants }), tenant, row.legalBodyId),
+        () => adoptionMessage(deps({ grants }), acct(tenant), row.legalBodyId),
         "grant_unreadable",
         500,
       );
@@ -381,7 +388,7 @@ describe("the stored grant", () => {
 
       adoptFor(s, row);
       await refusedAsync(
-        () => linkMessage(deps({ grants }), tenant, row.legalBodyId, { agentId: "42" }),
+        () => linkMessage(deps({ grants }), acct(tenant), row.legalBodyId, { agentId: "42" }),
         "grant_unreadable",
         500,
       );

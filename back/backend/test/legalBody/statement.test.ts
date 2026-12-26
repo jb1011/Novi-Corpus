@@ -31,6 +31,7 @@ import {
   STATEMENT_OF_AUTHORITY,
   type StatementFields,
 } from "../../src/legalBody/texts/statementOfAuthority";
+import { acct } from "../helpers/accounts";
 
 /** anvil's published accounts #2 and #3: test keys, never real wallets. */
 const owner = privateKeyToAccount(
@@ -80,7 +81,7 @@ function verify(over: Partial<VerifyInput> & { signature: Hex }) {
   return verifyStatement({
     chainId: CHAIN_ID,
     factory: FACTORY,
-    tenant: owner.address,
+    tenant: acct(owner.address),
     text: STATEMENT_OF_AUTHORITY,
     fields: FIELDS,
     issuedAt: NOW,

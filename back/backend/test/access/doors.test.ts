@@ -54,6 +54,7 @@ import { subjectKey } from "../../src/screening/subjects";
 import type { ScreeningDeps } from "../../src/screening/wiring";
 import { TaskTracker } from "../../src/util/taskTracker";
 import { listedOnly } from "../helpers/accessFixtures";
+import { acct } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -340,10 +341,14 @@ describe("the declared company", () => {
   test("an unlisted account is answered access_by_invitation at the statement message and at the creation, and no company row is written", async () => {
     verified(UNLISTED);
     const deps = declaredDeps(listedOnly([LISTED]));
-    expect(thrown(() => prepareCustomerStatement(deps, UNLISTED, TYPED))).toMatchObject(REFUSED);
+    expect(thrown(() => prepareCustomerStatement(deps, acct(UNLISTED), TYPED))).toMatchObject(
+      REFUSED,
+    );
     const body = await productionBody(UNLISTED_SIGNER);
     await expect(
-      withScreening(deps.screening, UNLISTED, () => createCustomerCompany(deps, UNLISTED, body)),
+      withScreening(deps.screening, UNLISTED, () =>
+        createCustomerCompany(deps, acct(UNLISTED), body),
+      ),
     ).rejects.toMatchObject(REFUSED);
     expect(count("companies")).toBe(0);
     expect(count("company_declarations")).toBe(0);
@@ -353,12 +358,12 @@ describe("the declared company", () => {
     verified(LISTED);
     const deps = declaredDeps(listedOnly([LISTED]));
     const { fields } = runWithClearChecks(deps.screening, LISTED, () =>
-      prepareCustomerStatement(deps, LISTED, TYPED),
+      prepareCustomerStatement(deps, acct(LISTED), TYPED),
     );
     expect(fields).toMatchObject({ companyName: TYPED.companyName, guardian: LISTED });
     const body = await productionBody(LISTED_SIGNER);
     const out = await withScreening(deps.screening, LISTED, () =>
-      createCustomerCompany(deps, LISTED, body),
+      createCustomerCompany(deps, acct(LISTED), body),
     );
     expect(out.created).toBe(true);
     expect(count("companies")).toBe(1);
@@ -373,7 +378,9 @@ describe("the order", () => {
     const companyId = customerCompany(s, UNLISTED, { humanNullifier: NULLIFIER[UNLISTED] });
     const deps = orderDeps(listedOnly([LISTED]));
     await expect(
-      withScreening(deps.screening, UNLISTED, () => createOrder(deps, UNLISTED, { companyId })),
+      withScreening(deps.screening, UNLISTED, () =>
+        createOrder(deps, acct(UNLISTED), { companyId }),
+      ),
     ).rejects.toMatchObject(REFUSED);
     expect(count("legal_bodies")).toBe(0);
     expect(s.docStore.files.size).toBe(0);
@@ -384,7 +391,7 @@ describe("the order", () => {
     const companyId = customerCompany(s, LISTED, { humanNullifier: NULLIFIER[LISTED] });
     const deps = orderDeps(listedOnly([LISTED]));
     const view = await withScreening(deps.screening, LISTED, () =>
-      createOrder(deps, LISTED, { companyId }),
+      createOrder(deps, acct(LISTED), { companyId }),
     );
     expect(view.state).toBe("draft");
     expect(s.repo.listByTenant(LISTED)).toHaveLength(1);
@@ -487,13 +494,15 @@ test("the list is first at every door", async () => {
   const companyId = customerCompany(s, UNLISTED, { humanNullifier: NULLIFIER[UNLISTED] });
   const body = await productionBody(UNLISTED_SIGNER);
 
-  expect(thrown(() => prepareCustomerStatement(declared, UNLISTED, TYPED))).toMatchObject(REFUSED);
+  expect(thrown(() => prepareCustomerStatement(declared, acct(UNLISTED), TYPED))).toMatchObject(
+    REFUSED,
+  );
   await expect(
-    withScreening(screening, UNLISTED, () => createCustomerCompany(declared, UNLISTED, body)),
+    withScreening(screening, UNLISTED, () => createCustomerCompany(declared, acct(UNLISTED), body)),
   ).rejects.toMatchObject(REFUSED);
   await expect(
     withScreening(screening, UNLISTED, () =>
-      createOrder(orderDeps(list, { screening }), UNLISTED, { companyId }),
+      createOrder(orderDeps(list, { screening }), acct(UNLISTED), { companyId }),
     ),
   ).rejects.toMatchObject(REFUSED);
   await expect(
@@ -522,11 +531,11 @@ test("not required: none of the four doors reads the list", async () => {
 
   const declared = declaredDeps(off);
   const { fields } = runWithClearChecks(declared.screening, LISTED, () =>
-    prepareCustomerStatement(declared, LISTED, TYPED),
+    prepareCustomerStatement(declared, acct(LISTED), TYPED),
   );
   expect(fields.companyName).toBe(TYPED.companyName);
   const created = await withScreening(declared.screening, LISTED, async () =>
-    createCustomerCompany(declared, LISTED, await productionBody(LISTED_SIGNER)),
+    createCustomerCompany(declared, acct(LISTED), await productionBody(LISTED_SIGNER)),
   );
   expect(created.created).toBe(true);
 
@@ -536,7 +545,7 @@ test("not required: none of the four doors reads the list", async () => {
     humanNullifier: NULLIFIER[LISTED],
   });
   const view = await withScreening(orders.screening, LISTED, () =>
-    createOrder(orders, LISTED, { companyId }),
+    createOrder(orders, acct(LISTED), { companyId }),
   );
   expect(view.state).toBe("draft");
 
@@ -625,12 +634,12 @@ describe("a removed account", () => {
     // While listed: a declared company, checked, and an order for it; a formed company.
     const declared = declaredDeps(listed);
     const { companyId: declaredId } = await withScreening(declared.screening, LISTED, async () =>
-      createCustomerCompany(declared, LISTED, await productionBody(LISTED_SIGNER)),
+      createCustomerCompany(declared, acct(LISTED), await productionBody(LISTED_SIGNER)),
     );
     appendCheck(s.checks, declaredId, "passed");
     const ordered = orderDeps(listed);
     const order = await withScreening(ordered.screening, LISTED, () =>
-      createOrder(ordered, LISTED, { companyId: declaredId }),
+      createOrder(ordered, acct(LISTED), { companyId: declaredId }),
     );
     const formedWhileListed = formedDeps(listed);
     const party = createFormationParty(formedWhileListed, LISTED, {
@@ -647,13 +656,17 @@ describe("a removed account", () => {
     const removed: AccessDeps = { required: true, isListed };
 
     expect(
-      thrown(() => prepareCustomerStatement(declaredDeps(removed), LISTED, TYPED)),
+      thrown(() => prepareCustomerStatement(declaredDeps(removed), acct(LISTED), TYPED)),
     ).toMatchObject(REFUSED);
     await expect(
-      createCustomerCompany(declaredDeps(removed), LISTED, await productionBody(LISTED_SIGNER)),
+      createCustomerCompany(
+        declaredDeps(removed),
+        acct(LISTED),
+        await productionBody(LISTED_SIGNER),
+      ),
     ).rejects.toMatchObject(REFUSED);
     expect(
-      thrown(() => createOrder(orderDeps(removed), LISTED, { companyId: declaredId })),
+      thrown(() => createOrder(orderDeps(removed), acct(LISTED), { companyId: declaredId })),
     ).toMatchObject(REFUSED);
     expect(
       thrown(() => createCompany(formedDeps(removed), LISTED, formedIntake(newParty(LISTED)))),

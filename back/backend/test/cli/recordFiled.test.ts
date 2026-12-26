@@ -49,6 +49,7 @@ import { calendarDateOfUtcMidnight } from "../../src/util/wyomingCalendar";
 import { advanceFormation, filingDateToUnix } from "../../src/workflow/formationProcessor";
 import { runFormationCreateProvider } from "../../src/workflow/formationProvider";
 import { FormationSweeper } from "../../src/workflow/formationSweeper";
+import { acct } from "../helpers/accounts";
 import { ACTION, ANVIL_ACCOUNT_2, recordHuman } from "../helpers/customerCompanyFixtures";
 import {
   type FakeDoola,
@@ -499,7 +500,7 @@ describe("formation:record-filed, against the saga's own rows", () => {
     // The order door takes both, and both agreements print the same name and number.
     const deps = orderDeps();
     const termsOf = (companyId: string) =>
-      deps.docStore.get(agreementDocNames(createOrder(deps, tenant, { companyId }).id).terms);
+      deps.docStore.get(agreementDocNames(createOrder(deps, acct(tenant), { companyId }).id).terms);
     const [termsA, termsB] = [termsOf(a), termsOf(b)];
     for (const terms of [termsA, termsB]) {
       expect(terms).toContain('# Operating Agreement of "Lantern Works LLC"');

@@ -54,6 +54,7 @@ import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository"
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteResidenceRepository } from "../../src/persistence/residenceRepository";
 import { parseSqliteUtc } from "../../src/util/sqliteTime";
+import { acct } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -724,7 +725,7 @@ describe("the adoption doors accept no draft the link would refuse", () => {
     const app = makeApp();
     const companyId = customerCompany(s, guardian.address, { filingNumber: "TEST-0800" });
     const created = s.repo.create({
-      tenantId: guardian.address,
+      tenantId: acct(guardian.address),
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,
@@ -796,7 +797,7 @@ describe("the adoption doors accept no draft the link would refuse", () => {
       { chainId: CHAIN_ID, factory: OTHER_FACTORY },
       { chainId: CHAIN_ID + 1, factory: FACTORY },
     ]) {
-      const elsewhere = createOrder(orderDeps({ deployment }), guardian.address, {
+      const elsewhere = createOrder(orderDeps({ deployment }), acct(guardian.address), {
         companyId,
         grant: structuredClone(A),
       });
