@@ -22,7 +22,7 @@ A statement is about one legal body, one agent and one moment. It says:
 * the agent's wallet, as the identity registry returns it, and whether that wallet, or that owner, holds contract code;
 * the company behind the body, once a Novi operator has checked it against the Wyoming registry: its name, its filing number, its formation date, and what an operator saw of its annual reports;
 * the hash of the operating agreement frozen when the body was created;
-* whether the guardian completed World ID verification;
+* whether a real person stands behind the guardian's account (`guardianHumanVerified`);
 * `standing`: what Novi states about the legal body as a whole.
 
 Every chain fact in a statement is read at one block, `observedAtBlock`, which was no more than two minutes old when it was read. A statement expires 300 seconds after it is issued.
@@ -779,12 +779,12 @@ A field that can be absent then holds a value it can never really take: the zero
 | `nextDue` | The next annual report's due date: reports are due on the first day of the formation month, every year from the year after formation. A report due today is not yet late. | `""` |
 | `oaManifestHash` | The hash of the operating agreement frozen when the body was created. The agreement hash on chain must equal it, or `standing` is `unknown`. | |
 | `oaManifestVersion` | The version of that agreement. | |
-| `guardianHumanVerified` | The guardian completed World ID verification at a level Novi accepts (a waiver does not count). It never says who. | `false` |
+| `guardianHumanVerified` | A real person stands behind the Guardian's account. Either the Guardian completed World ID verification at a level Novi accepts, or Novi admitted the Guardian without World ID, as an exception it grants one account at a time, and on mainnet that Guardian passed Novi's identity check. A waiver code does not count. The flag never says who, nor which of the two. | `false` |
 | `observedAtBlock` | The block every chain fact above was read at. | |
 | `issuedAt` | When the statement was signed, in unix seconds. | |
 | `expiresAt` | `issuedAt + 300`. | |
 
-On a sandbox deployment (`environment: "sandbox"`), `guardianHumanVerified` can rest on a World ID verification made in a test environment.
+On a sandbox deployment (`environment: "sandbox"`), `guardianHumanVerified` can rest on a World ID verification made in a test environment, or on an exception alone.
 
 On a sandbox deployment the operator's check is automatic and checks nothing: `controlVerified`, `existenceCheckedAt`, `filedAt`, `filingStatus`, `lastFiledPeriod`, `lastFiledAt` and `nextDue` describe a test declaration, and `legalName` and `filingNumber` are what the declarant typed. A sandbox statement says nothing about any company.
 

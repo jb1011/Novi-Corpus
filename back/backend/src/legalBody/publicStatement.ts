@@ -54,6 +54,18 @@ export const PUBLIC_STATEMENT_CLOCK_SKEW_SECONDS = 60;
 export const PUBLIC_STATEMENT_JURISDICTION = "WY";
 export const PUBLIC_STATEMENT_ENTITY_TYPE = "LLC";
 
+/** What `guardianHumanVerified` means, word for word as the public page of the statement says it
+ *  (its row in the table of fields); a test holds the page to it. */
+export const GUARDIAN_HUMAN_VERIFIED_MEANING =
+  "A real person stands behind the Guardian's account. Either the Guardian completed World ID verification at a level Novi accepts, or Novi admitted the Guardian without World ID, as an exception it grants one account at a time, and on mainnet that Guardian passed Novi's identity check. A waiver code does not count. The flag never says who, nor which of the two.";
+/** What `guardianHumanVerified` can rest on on a sandbox deployment, as the page says it under the
+ *  table of fields. */
+export const GUARDIAN_HUMAN_VERIFIED_SANDBOX =
+  'On a sandbox deployment (`environment: "sandbox"`), `guardianHumanVerified` can rest on a World ID verification made in a test environment, or on an exception alone.';
+/** The flag in the page's summary of what a statement says. */
+export const GUARDIAN_HUMAN_VERIFIED_SUMMARY =
+  "whether a real person stands behind the guardian's account (`guardianHumanVerified`);";
+
 type FieldType = "uint256" | "address" | "bytes32" | "bool" | "string";
 
 /** The 33 fields, in their fixed order: the order of the type string. */
