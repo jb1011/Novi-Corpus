@@ -791,6 +791,30 @@ contract TreasuryRecordGrantsTest is TreasuryTestBase {
         assertEq(record.grantVersionCount(id), 2, "the clock alone moved it");
     }
 
+    /// A text that started before now is the text in force, never a waiting one: read a day
+    /// after the first text started, and a day after a second text started, the grant shows
+    /// nothing waiting. The test above reads each start in its own second.
+    function test_grantOf_nothingWaitsOnceTheLastTextHasStarted() public {
+        address body = _bodyOf(guardianPk);
+        bytes32 first = _publish(GRANT_TEXT);
+        bytes32 next = _publish(NARROWER);
+        uint256 t0 = _now();
+        bytes12 id = _setGrantBy(guardianPk, body, 0, first, 0, _at(t0 + 90 days));
+
+        vm.warp(t0 + 1 days);
+        _assertCurrent(id, first, t0, t0 + 90 days);
+        _assertNothingWaiting(id);
+
+        uint256 start = t0 + 10 days;
+        _setGrantBy(guardianPk, body, 0, next, _at(start), _at(start + 30 days));
+        _assertWaiting(id, next, start, start + 30 days);
+
+        vm.warp(start + 1 days);
+        _assertCurrent(id, next, start, start + 30 days);
+        _assertNothingWaiting(id);
+        _assertInForce(id);
+    }
+
     function test_change_waitingReplacedByAnotherWaiting() public {
         address body = _bodyOf(guardianPk);
         bytes32 first = _publish(GRANT_TEXT);

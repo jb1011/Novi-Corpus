@@ -1116,6 +1116,20 @@ contract LegalBodyFactoryPredicateTest is LegalBodyFactoryTestBase {
         assertEq(factory.linkedLegalBody(agentId), body, "the well-formed pointer links");
     }
 
+    /// The version and the chain id must each be equal, not merely no higher: a pointer of
+    /// version 0, and one written for a chain with a lower id (an Arc mainnet pointer, 5042,
+    /// read on Arc testnet, 5042002), do not link. The malformed pointers above are all higher.
+    function test_pointerWithALowerVersionOrChainIdDoesNotLink() public {
+        _point(abi.encode(uint256(0), block.chainid, body));
+        assertEq(factory.linkedLegalBody(agentId), address(0), "version 0");
+        _point(abi.encode(uint256(1), block.chainid - 1, body));
+        assertEq(factory.linkedLegalBody(agentId), address(0), "a lower chain id");
+        _point(abi.encode(uint256(1), uint256(0), body));
+        assertEq(factory.linkedLegalBody(agentId), address(0), "chain id 0");
+        _point(factory.encodePointer(body));
+        assertEq(factory.linkedLegalBody(agentId), body, "the well-formed pointer links");
+    }
+
     function test_identityTransferBreaksLinkButPointerSurvives() public {
         bytes memory p = factory.encodePointer(body);
         _point(p);
