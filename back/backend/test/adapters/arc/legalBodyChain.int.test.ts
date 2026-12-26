@@ -49,19 +49,21 @@ import { privateKeyToAccount } from "viem/accounts";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import {
   iIdentityRegistryAbi,
+  legalBodyAbi,
   legalBodyFactoryAbi,
-  legalManagerAbi,
   mockIdentityRegistryAbi,
 } from "../../../src/abis/generated";
 import { ArcAdapter } from "../../../src/adapters/arc/arcAdapter";
 import {
   assertLegalBodyContractFacts,
   assertLegalBodyFactoryWiring,
+  assertStartVersionOffered,
 } from "../../../src/adapters/arc/bootVerify";
 import {
   CREATE_GAS_CEILING,
   CREATE_GAS_HEADROOM_PERCENT,
   CREATE_MAX_FEE_WEI,
+  type CreateAdoption,
   LegalBodyChain,
   LegalBodyChainFaultError,
   LegalBodyCodeMismatchError,
@@ -81,6 +83,12 @@ import { withSenderLock } from "../../../src/adapters/arc/senderLock";
 import { anvilChain } from "../../../src/chains";
 import { type LinkCheck, checkLink } from "../../../src/legalBody/checkLink";
 import {
+  type FactoryAdoptionMessage,
+  MAX_ADOPTION_STATEMENT_BYTES,
+  factoryAdoptionDigest,
+  factoryAdoptionTypedDataWire,
+} from "../../../src/legalBody/factoryAdoption";
+import {
   type LegalBodyLink,
   buildLinkTypedData,
   linkDeadline,
@@ -88,6 +96,7 @@ import {
   linkTypedDataWire,
   offChainLinkDigest,
 } from "../../../src/legalBody/link";
+import { legalTextsOf } from "../../../src/legalBody/texts/sets";
 import { publicBodyCodeReader } from "../../../src/monitor/bodyCode";
 import { type AnvilHandle, startAnvil } from "../../helpers/anvil";
 import {
@@ -138,9 +147,10 @@ const expected = {
 
 /** `MockPolicyWallet.WRAP_TYPEHASH`, computed here from its type string. */
 const WRAP_TYPEHASH = keccak256(stringToHex("Wrap(address account,bytes32 digest)"));
-/** The gas `MockPolicyWallet` spends in its check, enough to put the create's estimate above the
- *  highest one the ceiling allows (the ceiling less its headroom, 480,000). */
-const BURN_GAS = 550_000n;
+/** The gas `MockPolicyWallet` spends in its check: the ceiling itself, so the create's estimate is
+ *  above the highest one the ceiling allows (the ceiling less its headroom) whatever the rest of
+ *  the create costs. */
+const BURN_GAS = CREATE_GAS_CEILING;
 /** ERC-1271's answer for a valid signature. */
 const ERC1271_MAGIC = "0x1626ba7e";
 
@@ -193,6 +203,8 @@ beforeAll(async () => {
     identityRegistry: stack.registry,
     // The stack deploys a factory that lists versions, proved so at start in production.
     factoryListsVersions: true,
+    // The version offered to new legal bodies, as the setting gives it by default.
+    startVersion: 1n,
   });
 }, 60_000);
 
@@ -293,6 +305,71 @@ async function newLink(agentId: bigint): Promise<LegalBodyLink> {
 const signLink = (account: PrivateKeyAccount, link: LegalBodyLink) =>
   account.signTypedData(buildLinkTypedData({ ...linkContext(), link }));
 
+/** The guardian's words of adoption in these tests. */
+const STATEMENT = "Words of adoption, written for a test.";
+
+/** The implementation of the factory's version `version`, as the factory lists it. */
+async function implementationOf(version: bigint): Promise<Address> {
+  const info = await pub.readContract({
+    address: stack.factory,
+    abi: legalBodyFactoryAbi,
+    functionName: "versionInfo",
+    args: [version],
+  });
+  return info.implementation;
+}
+
+/** The adoption's message in the factory's form, for `link` and the adoption's own values. */
+async function adoptionMessage(
+  link: LegalBodyLink,
+  a: { agentKey: Address; version: bigint; issuedAt: bigint; statement?: string },
+): Promise<FactoryAdoptionMessage> {
+  return {
+    statement: a.statement ?? STATEMENT,
+    agentId: link.agentId,
+    agentKey: a.agentKey,
+    guardian: link.guardian,
+    amendmentDelay: link.amendmentDelay,
+    operatingAgreementHash: link.operatingAgreementHash,
+    version: a.version,
+    implementation: await implementationOf(a.version),
+    issuedAt: a.issuedAt,
+  };
+}
+
+/**
+ * The guardian's adoption for `link`, as the create carries it beside the link: by default the
+ * test's words, for the agent's wallet as the registry names it, on version 1, issued at the head's
+ * time, and signed by the guardian's key from the wire form a wallet is served, as it arrives.
+ */
+async function adopt(
+  link: LegalBodyLink,
+  over: {
+    agentKey?: Address;
+    version?: bigint;
+    issuedAt?: bigint;
+    signer?: PrivateKeyAccount;
+    statement?: string;
+  } = {},
+): Promise<CreateAdoption> {
+  const message = await adoptionMessage(link, {
+    agentKey: over.agentKey ?? (await lb.agentWallet(link.agentId)),
+    version: over.version ?? 1n,
+    issuedAt: over.issuedAt ?? (await lb.head()).timestamp,
+    statement: over.statement,
+  });
+  const wire = JSON.parse(
+    JSON.stringify(factoryAdoptionTypedDataWire(anvilChain.id, stack.factory, message)),
+  );
+  return {
+    statement: message.statement,
+    agentKey: message.agentKey,
+    version: message.version,
+    issuedAt: message.issuedAt,
+    signature: await (over.signer ?? guardianAccount).signTypedData(wire),
+  };
+}
+
 type Accepted = Extract<LinkCheck, { ok: true }>;
 
 function accepted(check: LinkCheck): Accepted {
@@ -315,18 +392,20 @@ async function executorCounts() {
 }
 
 /**
- * Create the body for an accepted link the way a caller does: `submitCreate` with a `record` that
- * keeps what it is handed, then `confirmCreate`. Checks that what was recorded is what was sent,
- * and that the chain names the body at the address the check predicted.
+ * Create the body for an accepted link and its adoption the way a caller does: `submitCreate` with
+ * a `record` that keeps what it is handed, then `confirmCreate`. Checks that what was recorded is
+ * what was sent, and that the chain names the body at the address the check predicted.
  */
 async function createAccepted(
   link: LegalBodyLink,
   check: Accepted,
+  adoption: CreateAdoption,
 ): Promise<{ txHash: Hex; created: LegalBodyCreated }> {
   const recorded: { txHash: Hex; rawTx: Hex; nonce: number }[] = [];
   const sent = await lb.submitCreate({
     link,
     signature: check.signature,
+    adoption,
     record: (signed) => {
       recorded.push(signed);
       return true;
@@ -344,9 +423,7 @@ async function createAccepted(
     linkDigest: check.linkDigest,
     txHash: sent.txHash,
   });
-  await expect(
-    lb.createdState({ bodyAddress: check.bodyAddress, identityOwner: check.identityOwner }),
-  ).resolves.toBe("created");
+  await expect(lb.createdState({ bodyAddress: check.bodyAddress })).resolves.toBe("created");
   return { txHash: sent.txHash, created };
 }
 
@@ -372,7 +449,7 @@ function highS(signature: Hex): Hex {
 }
 
 describe("the create, relayed through the real controller to the real factory", () => {
-  test("the boot-time wiring check passes: the controller owns the factory, which reads this registry and signs for this chain, both factory selectors are pinned to it and granted to the executor, and it lists one version with both release selectors pinned and granted to no one", async () => {
+  test("the boot-time wiring check passes: the controller owns the factory, which reads this registry and signs for this chain, both factory selectors are pinned to it and granted to the executor, and it lists one version with both release selectors and the take-back selector pinned and granted to no one", async () => {
     await expect(
       assertLegalBodyFactoryWiring(pub, {
         factory: stack.factory,
@@ -384,24 +461,53 @@ describe("the create, relayed through the real controller to the real factory", 
     ).resolves.toEqual({ versionCount: 1n });
   });
 
+  test("the start version check offers version 1 on the real factory: listed, not withdrawn, and the code at its implementation is the code the factory recorded for it", async () => {
+    await expect(
+      assertStartVersionOffered(pub, { factory: stack.factory, startVersion: 1n }),
+    ).resolves.toEqual({ version: 1n, implementation: stack.implementation });
+  });
+
   test("an agreement that says each legal body is a fixed copy of its code is refused at start: this factory's legal bodies are proxies", async () => {
     await expect(
       assertLegalBodyContractFacts(pub, {
         factory: stack.factory,
         facts: "fixed_copy_cancellable_dissolution",
         agreementVersion: "an-agreement-for-fixed-copies",
+        start: { version: 1n, implementation: stack.implementation },
       }),
     ).rejects.toThrow(/does not create each legal body as a fixed copy/);
   });
 
-  test("an agreement written for legal bodies their guardian can upgrade is proved at start: the factory lists its first version as the code a body is created on, that code is the logic of a proxy, and an upgrade can be carried out for thirty days", async () => {
+  test("an agreement written for the legal body contract before the change of guardian wallet, the recovery wallet and the adoption on chain is refused at start on this factory", async () => {
     await expect(
       assertLegalBodyContractFacts(pub, {
         factory: stack.factory,
         facts: "guardian_signed_upgrades_cancellable_dissolution",
         agreementVersion: "an-agreement-for-upgradeable-bodies",
+        start: { version: 1n, implementation: stack.implementation },
       }),
-    ).resolves.toBeUndefined();
+    ).rejects.toThrow(
+      new Error(
+        "boot: LEGAL_BODY_AGREEMENT_VERSION an-agreement-for-upgradeable-bodies cannot be served: this agreement was written for the legal body contract before the change of guardian wallet, the recovery wallet and the adoption on chain, and this server serves the factory of the later contract",
+      ),
+    );
+  });
+
+  test("an agreement written for legal bodies with a changeable guardian and an adoption on chain is proved at start against the real factory: its versions and code, every wait and limit, the adoption's form and the form of every other signature it takes, each type hash equal to the hash of the type string this build states", async () => {
+    // The Charter served with this factory states these facts.
+    expect(legalTextsOf("2026-12-draft-8").contractFacts).toBe(
+      "guardian_signed_changes_adoption_on_chain",
+    );
+    for (const agreementVersion of ["an-agreement-for-the-later-contract", "2026-12-draft-8"])
+      await expect(
+        assertLegalBodyContractFacts(pub, {
+          factory: stack.factory,
+          facts: "guardian_signed_changes_adoption_on_chain",
+          agreementVersion,
+          start: { version: 1n, implementation: stack.implementation },
+        }),
+        agreementVersion,
+      ).resolves.toBeUndefined();
   });
 
   test("the off-chain digest, the digest a wallet signs from the wire form, and the digest of the link parsed back from the wire all equal the factory's linkDigest", async () => {
@@ -419,6 +525,140 @@ describe("the create, relayed through the real controller to the real factory", 
     await expect(lb.linkDigest(parsed)).resolves.toBe(factoryDigest);
   });
 
+  test("the adoption's digest computed here, and the digest a wallet signs from the wire form, equal the factory's adoptionDigest for the same values, whatever the link's deadline", async () => {
+    const link = await newLink(await registerByKey(owner));
+    const values = { agentKey: owner.address, version: 1n, issuedAt: (await lb.head()).timestamp };
+    const message = await adoptionMessage(link, values);
+    expect(message.implementation).toBe(stack.implementation);
+    const asked = {
+      ...values,
+      statement: message.statement,
+      implementation: message.implementation,
+    };
+    const factoryDigest = await lb.adoptionDigest(link, asked);
+
+    expect(factoryAdoptionDigest(anvilChain.id, stack.factory, message)).toBe(factoryDigest);
+    const wire = JSON.parse(
+      JSON.stringify(factoryAdoptionTypedDataWire(anvilChain.id, stack.factory, message)),
+    );
+    expect(hashTypedData(wire)).toBe(factoryDigest);
+    // The deadline is the link's alone: the adoption does not sign it.
+    await expect(
+      lb.adoptionDigest({ ...link, deadline: link.deadline + 60n }, asked),
+    ).resolves.toBe(factoryDigest);
+  });
+
+  test("the create carries the guardian's adoption: the factory emits LegalBodyCreated with the link it took, then LegalBodyAdopted with the adoption's digest, words, key, version and signature", async () => {
+    const agentId = await registerByKey(owner);
+    const link = await newLink(agentId);
+    const adoption = await adopt(link);
+    const signature = await signLink(owner, link);
+    const check = accepted(await checkLink(lb, { adoption, link, signature, expected }));
+    const { txHash, created } = await createAccepted(link, check, adoption);
+
+    const receipt = await pub.getTransactionReceipt({ hash: txHash });
+    const events = parseEventLogs({
+      abi: legalBodyFactoryAbi,
+      logs: receipt.logs.filter((l) => isAddressEqual(l.address, stack.factory)),
+    });
+    expect(events.map((e) => e.eventName)).toEqual(["LegalBodyCreated", "LegalBodyAdopted"]);
+    expect(events[0]?.args).toMatchObject({
+      agentId,
+      legalBody: created.legalBody,
+      identityOwner: owner.address,
+      guardian,
+      linkDigest: check.linkDigest,
+      amendmentDelay: DELAY,
+      operatingAgreementHash: AGREEMENT_HASH,
+      deadline: link.deadline,
+      linkSignature: check.signature,
+    });
+    const message = await adoptionMessage(link, adoption);
+    expect(events[1]?.args).toStrictEqual({
+      legalBody: created.legalBody,
+      guardian,
+      agentKey: owner.address,
+      adoptionDigest: factoryAdoptionDigest(anvilChain.id, stack.factory, message),
+      statement: STATEMENT,
+      version: 1n,
+      implementation: stack.implementation,
+      issuedAt: adoption.issuedAt,
+      signature: adoption.signature,
+    });
+  });
+
+  test("the factory's refusals of the adoption are refusals of the link, each with its code: signed by another key, issued ahead of the block, naming the guardian as the agent's key, and used a second time", async () => {
+    /** The code checkLink answers for `link` and `adoption`, and the name the factory reverts with. */
+    async function refusal(link: LegalBodyLink, adoption: CreateAdoption) {
+      const signature = await signLink(owner, link);
+      const check = await checkLink(lb, { adoption, link, signature, expected });
+      expect(check).toEqual({
+        ok: false,
+        code: (check as { code: string }).code,
+        ...(await knownFacts(link, owner.address)),
+      });
+      const reverted = await lb.estimateCreate(link, signature, adoption).catch((e: unknown) => e);
+      expect(reverted).toBeInstanceOf(ContractRevertError);
+      return [(check as { code: string }).code, (reverted as ContractRevertError).errorName];
+    }
+
+    const byStranger = await newLink(await registerByKey(owner));
+    expect(await refusal(byStranger, await adopt(byStranger, { signer: stranger }))).toEqual([
+      "adoption_not_accepted",
+      "BadAdoptionSignature",
+    ]);
+
+    const early = await newLink(await registerByKey(owner));
+    const ahead = (await lb.head()).timestamp + 3_600n;
+    expect(await refusal(early, await adopt(early, { issuedAt: ahead }))).toEqual([
+      "adoption_expired",
+      "BadAdoptionTime",
+    ]);
+
+    const guardianAsKey = await newLink(await registerByKey(owner));
+    expect(
+      await refusal(guardianAsKey, await adopt(guardianAsKey, { agentKey: guardian })),
+    ).toEqual(["agent_wallet_required", "BadAgentKey"]);
+
+    // Two links for one agent that differ only by their deadline share the adoption's digest.
+    const first = await newLink(await registerByKey(owner));
+    const adoption = await adopt(first);
+    const check = accepted(
+      await checkLink(lb, {
+        adoption,
+        link: first,
+        signature: await signLink(owner, first),
+        expected,
+      }),
+    );
+    await createAccepted(first, check, adoption);
+    const second = { ...first, deadline: first.deadline + 60n };
+    expect(await refusal(second, adoption)).toEqual([
+      "adoption_already_used",
+      "AdoptionAlreadyUsed",
+    ]);
+  });
+
+  test("a create through the controller on version 1, with a key's signature of the link and a key's of an adoption in the longest words the factory takes, is estimated low enough that the ceiling leaves about 190,000 gas to each of two contract signature checks", async () => {
+    const link = await newLink(await registerByKey(owner));
+    const longest = "a".repeat(MAX_ADOPTION_STATEMENT_BYTES);
+    const adoption = await adopt(link, { statement: longest });
+    const signature = await signLink(owner, link);
+
+    const simulate = vi.spyOn(arc, "estimateRelayedCall");
+    let estimate: bigint;
+    try {
+      const limit = await lb.estimateCreate(link, signature, adoption);
+      estimate = await (simulate.mock.results[0]?.value as Promise<bigint>);
+      expect(limit).toBe(estimate + (estimate * CREATE_GAS_HEADROOM_PERCENT) / 100n);
+    } finally {
+      simulate.mockRestore();
+    }
+    // The highest estimate the ceiling admits, less this one: the room two contract signers share.
+    const admitted = (CREATE_GAS_CEILING * 100n) / (100n + CREATE_GAS_HEADROOM_PERCENT);
+    expect(admitted - estimate).toBeGreaterThanOrEqual(380_000n);
+  });
+
   test("a key owner: the link is accepted, the create is recorded then sent, the controller relays it, and the agent is linked once the owner writes the pointer", async () => {
     const agentId = await registerByKey(owner);
     // The owner signs the wire form as it arrives, and the link is read back from it.
@@ -427,16 +667,15 @@ describe("the create, relayed through the real controller to the real factory", 
     );
     const signature = await owner.signTypedData(wire);
     const link = linkFromWire(wire.message);
+    const adoption = await adopt(link);
 
-    const check = accepted(await checkLink(lb, { link, signature, expected }));
+    const check = accepted(await checkLink(lb, { adoption, link, signature, expected }));
     expect(check).toMatchObject({
       ...(await knownFacts(link, owner.address)),
       signature,
     });
     expect(check.gasLimit).toBeLessThanOrEqual(CREATE_GAS_CEILING);
-    await expect(
-      lb.createdState({ bodyAddress: check.bodyAddress, identityOwner: owner.address }),
-    ).resolves.toBe("absent");
+    await expect(lb.createdState({ bodyAddress: check.bodyAddress })).resolves.toBe("absent");
 
     const before = await executorCounts();
     const order: string[] = [];
@@ -450,6 +689,7 @@ describe("the create, relayed through the real controller to the real factory", 
       sent = await lb.submitCreate({
         link,
         signature: check.signature,
+        adoption,
         record: () => {
           order.push("record");
           return true;
@@ -480,22 +720,20 @@ describe("the create, relayed through the real controller to the real factory", 
     const tx = await pub.getTransaction({ hash: sent.txHash });
     expect(tx.gas).toBeLessThanOrEqual(CREATE_GAS_CEILING);
     expect(receipt.gasUsed).toBeLessThan(tx.gas);
-    await expect(
-      lb.createdState({ bodyAddress: check.bodyAddress, identityOwner: owner.address }),
-    ).resolves.toBe("created");
+    await expect(lb.createdState({ bodyAddress: check.bodyAddress })).resolves.toBe("created");
 
-    // The body's manager is the factory, read from the body itself.
+    // The body's registrar is the factory, read from the body itself.
     await expect(
       pub.readContract({
         address: created.legalBody,
-        abi: legalManagerAbi,
-        functionName: "manager",
+        abi: legalBodyAbi,
+        functionName: "registrar",
       }),
     ).resolves.toBe(stack.factory);
     await expect(
       pub.readContract({
         address: created.legalBody,
-        abi: legalManagerAbi,
+        abi: legalBodyAbi,
         functionName: "guardian",
       }),
     ).resolves.toBe(guardian);
@@ -522,6 +760,7 @@ describe("the create, relayed through the real controller to the real factory", 
     ]);
     const agentId = await registerByWallet(wallet);
     const link = await newLink(agentId);
+    const adoption = await adopt(link);
     const signature = await signLink(owner, link);
     const facts = await knownFacts(link, wallet);
 
@@ -536,9 +775,9 @@ describe("the create, relayed through the real controller to the real factory", 
       }),
     ).resolves.toBe(ERC1271_MAGIC);
 
-    const check = accepted(await checkLink(lb, { link, signature, expected }));
+    const check = accepted(await checkLink(lb, { adoption, link, signature, expected }));
     expect(check).toMatchObject({ ...facts, signature });
-    const { created } = await createAccepted(link, check);
+    const { created } = await createAccepted(link, check, adoption);
     expect(created.identityOwner).toBe(wallet);
   });
 
@@ -546,6 +785,7 @@ describe("the create, relayed through the real controller to the real factory", 
     const wallet = await policyWallet({ wrap: true });
     const agentId = await registerByWallet(wallet);
     const link = await newLink(agentId);
+    const adoption = await adopt(link);
     const facts = await knownFacts(link, wallet);
     const wrapped = keccak256(
       encodeAbiParameters(
@@ -555,13 +795,15 @@ describe("the create, relayed through the real controller to the real factory", 
     );
 
     await expect(
-      checkLink(lb, { link, signature: await signLink(owner, link), expected }),
+      checkLink(lb, { adoption, link, signature: await signLink(owner, link), expected }),
     ).resolves.toEqual({ ok: false, code: "bad_signature", ...facts });
 
     const wrappedSignature = await owner.sign({ hash: wrapped });
-    const check = accepted(await checkLink(lb, { link, signature: wrappedSignature, expected }));
+    const check = accepted(
+      await checkLink(lb, { adoption, link, signature: wrappedSignature, expected }),
+    );
     expect(check).toMatchObject({ ...facts, signature: wrappedSignature });
-    await createAccepted(link, check);
+    await createAccepted(link, check, adoption);
   });
 
   test("a contract owner that refuses a stranger's signature: bad_signature, decided by the simulation of the relayed create", async () => {
@@ -570,13 +812,14 @@ describe("the create, relayed through the real controller to the real factory", 
     ]);
     const agentId = await registerByWallet(wallet);
     const link = await newLink(agentId);
+    const adoption = await adopt(link);
     const signature = await signLink(stranger, link);
 
     const simulate = vi.spyOn(arc, "estimateRelayedCall");
     let result: LinkCheck;
     let simulations: number;
     try {
-      result = await checkLink(lb, { link, signature, expected });
+      result = await checkLink(lb, { adoption, link, signature, expected });
       simulations = simulate.mock.calls.length;
     } finally {
       simulate.mockRestore();
@@ -589,7 +832,7 @@ describe("the create, relayed through the real controller to the real factory", 
     expect(simulations).toBe(1);
 
     // The verdict is the contract's: the relayed create itself reverts with the factory's error.
-    const refusal = await lb.estimateCreate(link, signature).catch((e: unknown) => e);
+    const refusal = await lb.estimateCreate(link, signature, adoption).catch((e: unknown) => e);
     expect(refusal).toBeInstanceOf(ContractRevertError);
     expect((refusal as ContractRevertError).errorName).toBe("BadSignature");
   });
@@ -597,24 +840,25 @@ describe("the create, relayed through the real controller to the real factory", 
   test("four encodings of the key owner's signature (v 27/28, v 0/1, EIP-2098, high s) come back as the same canonical signature, and one create is made with it", async () => {
     const agentId = await registerByKey(owner);
     const link = await newLink(agentId);
+    const adoption = await adopt(link);
     const canonical = await signLink(owner, link);
     const encodings = [canonical, withRecoveryBit(canonical), compact(canonical), highS(canonical)];
     expect(new Set(encodings).size).toBe(4);
 
     // The factory itself accepts only the canonical form.
     for (const other of encodings.slice(1)) {
-      const refusal = await lb.estimateCreate(link, other).catch((e: unknown) => e);
+      const refusal = await lb.estimateCreate(link, other, adoption).catch((e: unknown) => e);
       expect(refusal).toBeInstanceOf(ContractRevertError);
       expect((refusal as ContractRevertError).errorName).toBe("BadSignature");
     }
 
     const checks: Accepted[] = [];
     for (const signature of encodings)
-      checks.push(accepted(await checkLink(lb, { link, signature, expected })));
+      checks.push(accepted(await checkLink(lb, { adoption, link, signature, expected })));
     expect(checks.map((c) => c.signature)).toEqual([canonical, canonical, canonical, canonical]);
     expect(new Set(checks.map((c) => c.bodyAddress)).size).toBe(1);
 
-    const { created } = await createAccepted(link, checks[3]!);
+    const { created } = await createAccepted(link, checks[3]!, adoption);
     expect(created.identityOwner).toBe(owner.address);
   });
 
@@ -622,19 +866,20 @@ describe("the create, relayed through the real controller to the real factory", 
     const wallet = await policyWallet();
     const agentId = await registerByWallet(wallet);
     const link = await newLink(agentId);
+    const adoption = await adopt(link);
     const facts = await knownFacts(link, wallet);
 
     // Before the approval, the same empty signature is refused.
-    await expect(checkLink(lb, { link, signature: "0x", expected })).resolves.toEqual({
+    await expect(checkLink(lb, { adoption, link, signature: "0x", expected })).resolves.toEqual({
       ok: false,
       code: "bad_signature",
       ...facts,
     });
 
     await asPolicySigner(wallet, "approve", [facts.linkDigest]);
-    const check = accepted(await checkLink(lb, { link, signature: "0x", expected }));
+    const check = accepted(await checkLink(lb, { adoption, link, signature: "0x", expected }));
     expect(check).toMatchObject({ ...facts, signature: "0x" });
-    const { created } = await createAccepted(link, check);
+    const { created } = await createAccepted(link, check, adoption);
     expect(created.identityOwner).toBe(wallet);
   });
 
@@ -642,10 +887,11 @@ describe("the create, relayed through the real controller to the real factory", 
     const wallet = await policyWallet({ burnGas: BURN_GAS });
     const agentId = await registerByWallet(wallet);
     const link = await newLink(agentId);
+    const adoption = await adopt(link);
     const signature = await signLink(owner, link);
     const before = await executorCounts();
 
-    const result = await checkLink(lb, { link, signature, expected });
+    const result = await checkLink(lb, { adoption, link, signature, expected });
     expect(result).toMatchObject({
       ok: false,
       code: "gas_too_high",
@@ -664,6 +910,7 @@ describe("the create, relayed through the real controller to the real factory", 
       .submitCreate({
         link,
         signature,
+        adoption,
         record: () => {
           recordCalls++;
           return true;
@@ -677,19 +924,22 @@ describe("the create, relayed through the real controller to the real factory", 
 
     // The gas was the only objection: with the burn off, the same link is accepted.
     await asPolicySigner(wallet, "setBurn", [0n]);
-    accepted(await checkLink(lb, { link, signature, expected }));
+    accepted(await checkLink(lb, { adoption, link, signature, expected }));
   });
 
   test("an identity that does not exist answers identity_not_found", async () => {
     const link = await newLink(999_999n);
+    // The identity is refused before the factory is asked anything: the adoption is never read.
+    const adoption = await adopt(link, { agentKey: stranger.address });
     await expect(
-      checkLink(lb, { link, signature: await signLink(owner, link), expected }),
+      checkLink(lb, { adoption, link, signature: await signLink(owner, link), expected }),
     ).resolves.toEqual({ ok: false, code: "identity_not_found" });
   });
 
   test("a link signed before the identity changed hands answers bad_signature", async () => {
     const agentId = await registerByKey(owner);
     const link = await newLink(agentId);
+    const adoption = await adopt(link);
     const signature = await signLink(owner, link);
     await mined(
       await walletOf(owner).writeContract({
@@ -703,7 +953,7 @@ describe("the create, relayed through the real controller to the real factory", 
     );
     expect(await lb.identityOwner(agentId)).toBe(stranger.address);
 
-    await expect(checkLink(lb, { link, signature, expected })).resolves.toEqual({
+    await expect(checkLink(lb, { adoption, link, signature, expected })).resolves.toEqual({
       ok: false,
       code: "bad_signature",
       ...(await knownFacts(link, stranger.address)),
@@ -744,13 +994,19 @@ describe("faults, races and recovery of the create, on the same chain", () => {
     account: executor.address,
   });
 
-  /** A fresh identity owned by `owner`, and its link, signed by `owner` and accepted. */
-  async function acceptedKeyLink(): Promise<{ link: LegalBodyLink; check: Accepted }> {
+  /** A fresh identity owned by `owner`, its link, signed by `owner` and accepted, and the
+   *  guardian's adoption it was accepted with. */
+  async function acceptedKeyLink(): Promise<{
+    link: LegalBodyLink;
+    check: Accepted;
+    adoption: CreateAdoption;
+  }> {
     const link = await newLink(await registerByKey(owner));
+    const adoption = await adopt(link);
     const check = accepted(
-      await checkLink(lb, { link, signature: await signLink(owner, link), expected }),
+      await checkLink(lb, { adoption, link, signature: await signLink(owner, link), expected }),
     );
-    return { link, check };
+    return { link, check, adoption };
   }
 
   function sentOf(result: SubmitCreateResult): Extract<SubmitCreateResult, { status: "sent" }> {
@@ -770,13 +1026,14 @@ describe("faults, races and recovery of the create, on the same chain", () => {
 
   test("a missing grant is a fault of the platform, not a refusal of the link: with createLegalBody revoked from the executor, checkLink throws LegalBodyChainFaultError(NotAuthorized)", async () => {
     const link = await newLink(await registerByKey(owner));
+    const adoption = await adopt(link);
     const signature = await signLink(owner, link);
     const grant = executorGrant(LEGAL_BODY_FACTORY_SELECTORS.createLegalBody);
 
     await revokeSelector(grant);
     let fault: unknown;
     try {
-      fault = await checkLink(lb, { link, signature, expected }).catch((e: unknown) => e);
+      fault = await checkLink(lb, { adoption, link, signature, expected }).catch((e: unknown) => e);
     } finally {
       await grantSelector(grant);
     }
@@ -788,22 +1045,22 @@ describe("faults, races and recovery of the create, on the same chain", () => {
     );
 
     // With the grant back, the same link is accepted.
-    accepted(await checkLink(lb, { link, signature, expected }));
+    accepted(await checkLink(lb, { adoption, link, signature, expected }));
   });
 
   test("the executor cannot dissolve a body through the controller: without a grant the controller refuses, and with one the body refuses", async () => {
-    const { link, check } = await acceptedKeyLink();
-    const { created } = await createAccepted(link, check);
+    const { link, check, adoption } = await acceptedKeyLink();
+    const { created } = await createAccepted(link, check, adoption);
     const dissolve = {
       target: created.legalBody,
-      abi: legalManagerAbi as Abi,
+      abi: legalBodyAbi as Abi,
       functionName: "initiateDissolution",
       args: [],
     };
     const selector = toFunctionSelector("initiateDissolution()");
 
-    // Both refusals are named NotAuthorized: the controller's carries the selector and the caller,
-    // the body's carries nothing. The message tells them apart, the name cannot.
+    // The controller's refusal names the selector and the caller; the body's says only that the
+    // caller is not its guardian.
     const byController = await arc.estimateRelayedCall(dissolve).catch((e: unknown) => e);
     expect(byController).toBeInstanceOf(ContractRevertError);
     expect((byController as ContractRevertError).errorName).toBe("NotAuthorized");
@@ -818,12 +1075,12 @@ describe("faults, races and recovery of the create, on the same chain", () => {
       await revokeSelector(grant);
     }
     expect(byBody).toBeInstanceOf(ContractRevertError);
-    expect((byBody as ContractRevertError).errorName).toBe("NotAuthorized");
-    expect(revertDetail(byBody)).toBe("NotAuthorized()");
+    expect((byBody as ContractRevertError).errorName).toBe("NotGuardian");
+    expect(revertDetail(byBody)).toBe("NotGuardian()");
   });
 
   test("an identity that changes hands after the check: submitCreate's own fresh simulation refuses the link, and nothing is recorded or sent", async () => {
-    const { link, check } = await acceptedKeyLink();
+    const { link, check, adoption } = await acceptedKeyLink();
     await mined(
       await walletOf(owner).writeContract({
         address: stack.registry,
@@ -842,6 +1099,7 @@ describe("faults, races and recovery of the create, on the same chain", () => {
       .submitCreate({
         link,
         signature: check.signature,
+        adoption,
         record: (signed) => {
           recorded.push(signed);
           return true;
@@ -852,9 +1110,7 @@ describe("faults, races and recovery of the create, on the same chain", () => {
     expect((refusal as ContractRevertError).errorName).toBe("BadSignature");
     expect(recorded).toEqual([]);
     expect(await executorCounts()).toEqual(before);
-    await expect(
-      lb.createdState({ bodyAddress: check.bodyAddress, identityOwner: owner.address }),
-    ).resolves.toBe("absent");
+    await expect(lb.createdState({ bodyAddress: check.bodyAddress })).resolves.toBe("absent");
   });
 
   test("a create that reverts when it is mined costs a bounded amount and leaves no body", async () => {
@@ -863,8 +1119,9 @@ describe("faults, races and recovery of the create, on the same chain", () => {
     ]);
     const agentId = await registerByWallet(wallet);
     const link = await newLink(agentId);
+    const adoption = await adopt(link);
     const check = accepted(
-      await checkLink(lb, { link, signature: await signLink(owner, link), expected }),
+      await checkLink(lb, { adoption, link, signature: await signLink(owner, link), expected }),
     );
     const before = await executorCounts();
 
@@ -872,7 +1129,7 @@ describe("faults, races and recovery of the create, on the same chain", () => {
     // block of its own; the same signed bytes are sent again and mined in the next block.
     const sent = await withAutomineOff(async () => {
       const result = sentOf(
-        await lb.submitCreate({ link, signature: check.signature, record: () => true }),
+        await lb.submitCreate({ link, signature: check.signature, adoption, record: () => true }),
       );
       await node.dropTransaction({ hash: result.txHash });
       const change = await walletOf(owner).writeContract({
@@ -893,9 +1150,7 @@ describe("faults, races and recovery of the create, on the same chain", () => {
     await expect(
       lb.createOutcome(sent.txHash, { bodyAddress: check.bodyAddress }),
     ).resolves.toEqual({ status: "reverted" });
-    await expect(
-      lb.createdState({ bodyAddress: check.bodyAddress, identityOwner: wallet }),
-    ).resolves.toBe("absent");
+    await expect(lb.createdState({ bodyAddress: check.bodyAddress })).resolves.toBe("absent");
 
     // One transaction, bounded by its gas limit and its fee cap.
     const receipt = await pub.getTransactionReceipt({ hash: sent.txHash });
@@ -907,8 +1162,8 @@ describe("faults, races and recovery of the create, on the same chain", () => {
   });
 
   test("two creates for one link, one after the other: one body, and the second is refused by its own simulation with LegalBodyExists", async () => {
-    const { link, check } = await acceptedKeyLink();
-    await createAccepted(link, check);
+    const { link, check, adoption } = await acceptedKeyLink();
+    await createAccepted(link, check, adoption);
     const before = await executorCounts();
 
     const recorded: unknown[] = [];
@@ -916,6 +1171,7 @@ describe("faults, races and recovery of the create, on the same chain", () => {
       .submitCreate({
         link,
         signature: check.signature,
+        adoption,
         record: (signed) => {
           recorded.push(signed);
           return true;
@@ -926,19 +1182,58 @@ describe("faults, races and recovery of the create, on the same chain", () => {
     expect((second as ContractRevertError).errorName).toBe("LegalBodyExists");
     expect(recorded).toEqual([]);
     expect(await executorCounts()).toEqual(before);
-    await expect(
-      lb.createdState({ bodyAddress: check.bodyAddress, identityOwner: owner.address }),
-    ).resolves.toBe("created");
+    await expect(lb.createdState({ bodyAddress: check.bodyAddress })).resolves.toBe("created");
+  });
+
+  test("a body whose record the factory moved to another owner, by a re-link after a transfer of the identity, still reads created at its address: the factory records the new owner, and no owner is compared", async () => {
+    const { link, check, adoption } = await acceptedKeyLink();
+    const { created } = await createAccepted(link, check, adoption);
+    const body = created.legalBody;
+    const factory = { address: stack.factory, abi: legalBodyFactoryAbi } as const;
+
+    // The identity moves to another wallet, which re-links the body with the guardian's approval.
+    await mined(
+      await walletOf(owner).writeContract({
+        address: stack.registry,
+        abi: iIdentityRegistryAbi,
+        functionName: "transferFrom",
+        args: [owner.address, stranger.address, link.agentId],
+        account: owner,
+        chain: anvilChain,
+      }),
+    );
+    const { timestamp } = await pub.getBlock({ blockTag: "latest" });
+    const deadline = timestamp + 600n;
+    const nonce = await pub.readContract({ ...factory, functionName: "relinkNonce", args: [body] });
+    const digest = await pub.readContract({
+      ...factory,
+      functionName: "relinkDigest",
+      args: [body, link.agentId, stranger.address, nonce, deadline],
+    });
+    await mined(
+      await walletOf(stranger).writeContract({
+        ...factory,
+        functionName: "relink",
+        args: [body, deadline, "0x", await guardianAccount.sign({ hash: digest })],
+        account: stranger,
+        chain: anvilChain,
+      }),
+    );
+
+    await expect(lb.bodyCreator(body)).resolves.toBe(stranger.address);
+    expect(check.identityOwner).toBe(owner.address);
+    await expect(lb.createdState({ bodyAddress: body })).resolves.toBe("created");
   });
 
   test("two creates for one link at the same time: both pass their simulation and are sent with consecutive nonces, and once mined one created the body and the other reverted", async () => {
-    const { link, check } = await acceptedKeyLink();
+    const { link, check, adoption } = await acceptedKeyLink();
     const before = await executorCounts();
     const recorded: { txHash: Hex; rawTx: Hex; nonce: number }[] = [];
     const create = () =>
       lb.submitCreate({
         link,
         signature: check.signature,
+        adoption,
         record: (signed) => {
           recorded.push(signed);
           return true;
@@ -967,19 +1262,17 @@ describe("faults, races and recovery of the create, on the same chain", () => {
     expect(winner).toMatchObject({
       created: { legalBody: check.bodyAddress, agentId: link.agentId },
     });
-    await expect(
-      lb.createdState({ bodyAddress: check.bodyAddress, identityOwner: owner.address }),
-    ).resolves.toBe("created");
+    await expect(lb.createdState({ bodyAddress: check.bodyAddress })).resolves.toBe("created");
     expect(await lb.executorNonce()).toBe(before.mined + 2);
   });
 
   test("a lost response: the same bytes sent again while pending are the same transaction, so there is one receipt and the executor's nonce moves by one", async () => {
-    const { link, check } = await acceptedKeyLink();
+    const { link, check, adoption } = await acceptedKeyLink();
     const before = await executorCounts();
 
     const sent = await withAutomineOff(async () => {
       const result = sentOf(
-        await lb.submitCreate({ link, signature: check.signature, record: () => true }),
+        await lb.submitCreate({ link, signature: check.signature, adoption, record: () => true }),
       );
       await expect(
         lb.createOutcome(result.txHash, { bodyAddress: check.bodyAddress }),
@@ -1000,13 +1293,14 @@ describe("faults, races and recovery of the create, on the same chain", () => {
   });
 
   test("a record that answers false: nothing is sent, and the executor's pending nonce is unchanged", async () => {
-    const { link, check } = await acceptedKeyLink();
+    const { link, check, adoption } = await acceptedKeyLink();
     const before = await executorCounts();
 
     const handed: { txHash: Hex; rawTx: Hex; nonce: number }[] = [];
     const result = await lb.submitCreate({
       link,
       signature: check.signature,
+      adoption,
       record: (signed) => {
         handed.push(signed);
         return false;
@@ -1016,29 +1310,34 @@ describe("faults, races and recovery of the create, on the same chain", () => {
     expect(handed).toHaveLength(1);
     expect(handed[0]?.nonce).toBe(before.pending);
     expect(await executorCounts()).toEqual(before);
-    await expect(
-      lb.createdState({ bodyAddress: check.bodyAddress, identityOwner: owner.address }),
-    ).resolves.toBe("absent");
+    await expect(lb.createdState({ bodyAddress: check.bodyAddress })).resolves.toBe("absent");
 
     // The nonce was not skipped: the next create from the executor takes it.
     const next = sentOf(
-      await lb.submitCreate({ link, signature: check.signature, record: () => true }),
+      await lb.submitCreate({ link, signature: check.signature, adoption, record: () => true }),
     );
     expect(next.nonce).toBe(before.pending);
     await lb.confirmCreate(next.txHash, { bodyAddress: check.bodyAddress });
   });
 
-  test("findCreation finds the creating transaction from the block the link was checked at, and returns undefined for a range before it", async () => {
-    const { link, check } = await acceptedKeyLink();
-    const { txHash, created } = await createAccepted(link, check);
+  test("findCreation finds the creating transaction from the block the link was checked at, with the digest of the adoption the factory used up in it, and returns undefined for a range before it", async () => {
+    const { link, check, adoption } = await acceptedKeyLink();
+    const { txHash, created } = await createAccepted(link, check, adoption);
     expect(created.blockNumber).toBeGreaterThan(check.observedAtBlock);
 
     const found = await lb.findCreation({
       bodyAddress: check.bodyAddress,
       fromBlock: BigInt(check.observedAtBlock),
     });
-    expect(found).toEqual(created);
-    expect(found?.txHash).toBe(txHash);
+    expect(found).toEqual({
+      created,
+      adoptionDigest: factoryAdoptionDigest(
+        anvilChain.id,
+        stack.factory,
+        await adoptionMessage(link, adoption),
+      ),
+    });
+    expect(found?.created.txHash).toBe(txHash);
 
     await expect(
       lb.findCreation({
@@ -1050,100 +1349,17 @@ describe("faults, races and recovery of the create, on the same chain", () => {
   });
 });
 
-describe("the code a body runs, read from the real factory", () => {
-  test("the pinned proxy code is the factory's own: the build's ERC1967Proxy and a body the real factory created both match it, and the body's slot names version 1", async () => {
-    // The build the factory was deployed from: its ERC1967Proxy runtime, trailer cut, is the pin.
-    const proxyArtifact = JSON.parse(
-      readFileSync(
-        resolve(process.cwd(), "..", "out", "ERC1967Proxy.sol", "ERC1967Proxy.json"),
-        "utf8",
-      ),
-    ) as { deployedBytecode: { object: Hex } };
-    expect(withoutMetadataTrailer(proxyArtifact.deployedBytecode.object)).toBe(
-      STANDARD_PROXY_RUNTIMES[0],
-    );
+/** Version 2 of the legal body's code, published on the factory once for the whole file. */
+let v2Published: Promise<Address> | undefined;
 
-    // A body the real factory created, read as any reader would read it.
-    const link = await newLink(await registerByKey(owner));
-    const check = accepted(
-      await checkLink(lb, { link, signature: await signLink(owner, link), expected }),
-    );
-    const { created } = await createAccepted(link, check);
-    const body = created.legalBody;
-    expect(isStandardProxyRuntime(await pub.getCode({ address: body }))).toBe(true);
-    const slot = await pub.getStorageAt({ address: body, slot: ERC1967_IMPLEMENTATION_SLOT });
-    expect(slot && implementationInSlot(slot)).toBe(stack.implementation);
-
-    // The list-wise check and the monitor's reader pass it too, at the head.
-    const head = (await pub.getBlock()).number;
-    await expect(lb.bodyCodeFaults([body], head)).resolves.toEqual([undefined]);
-    const reader = publicBodyCodeReader(pub);
-    expect(await reader.listsVersions(stack.factory)).toBe(true);
-    await expect(reader.check(stack.factory, body, head)).resolves.toEqual({ kind: "ok" });
-  });
-
-  test("a body whose slot was set to other code outside the factory: bodyCode refuses it as a mismatch of its implementation", async () => {
-    if (!anvil) throw new Error("anvil is not running");
-    const control = createTestClient({
-      chain: anvilChain,
-      mode: "anvil",
-      transport: http(anvil.rpcUrl),
-    });
-    const link = await newLink(await registerByKey(owner));
-    const check = accepted(
-      await checkLink(lb, { link, signature: await signLink(owner, link), expected }),
-    );
-    const { created } = await createAccepted(link, check);
-    const body = created.legalBody;
-
-    // anvil writes the slot directly: no factory call, no event, as a broken lock would leave it.
-    await control.setStorageAt({
-      address: body,
-      index: ERC1967_IMPLEMENTATION_SLOT,
-      value: `0x${"0".repeat(24)}${stranger.address.slice(2).toLowerCase()}`,
-    });
-    await control.mine({ blocks: 1 });
-
-    const err = await lb.bodyCode(body, (await pub.getBlock()).number).then(
-      () => undefined,
-      (e: unknown) => e,
-    );
-    expect(err).toBeInstanceOf(LegalBodyCodeMismatchError);
-    expect((err as LegalBodyCodeMismatchError).check).toBe("implementation");
-
-    // The list-wise check and the monitor's reader name the same check.
-    const head = (await pub.getBlock()).number;
-    await expect(lb.bodyCodeFaults([body], head)).resolves.toEqual(["implementation"]);
-    await expect(publicBodyCodeReader(pub).check(stack.factory, body, head)).resolves.toMatchObject(
-      {
-        kind: "fault",
-        fault: { check: "implementation" },
-        version: 1n,
-        recorded: stack.implementation,
-      },
-    );
-  });
-
-  test("a fresh body runs version 1, the factory's own implementation, with no upgrade waiting; once its guardian schedules version 2 the upgrade is waiting for its delay", async () => {
-    const link = await newLink(await registerByKey(owner));
-    const check = accepted(
-      await checkLink(lb, { link, signature: await signLink(owner, link), expected }),
-    );
-    const { created } = await createAccepted(link, check);
-    const body = created.legalBody;
-
-    // The head from `getBlock`, never `getBlockNumber`: viem keeps that number for a few seconds,
-    // and a number from before the create names a block where the body does not exist yet.
-    const fresh = await lb.bodyCode(body, (await pub.getBlock()).number);
-    expect(fresh).toStrictEqual({
-      kind: "versioned",
-      version: 1n,
-      implementation: stack.implementation,
-      pendingUpgrade: null,
-    });
-
-    // The owner publishes version 2 through the controller, with a grant held only for the call.
-    // The mock versions share one source file, so their artifacts sit under its name.
+/**
+ * The factory's version 2, `LegalBodyV2Mock`, published by the owner through the controller with a
+ * grant held only for the call, the first time it is asked for; the same address every time after,
+ * so the cases that use it all mean one version 2. The mock versions share one source file, so
+ * their artifacts sit under its name.
+ */
+function publishedV2(): Promise<Address> {
+  v2Published ??= (async () => {
     const artifact = JSON.parse(
       readFileSync(
         resolve(process.cwd(), "..", "out", "LegalBodyVersions.sol", "LegalBodyV2Mock.json"),
@@ -1186,6 +1402,115 @@ describe("the code a body runs, read from the real factory", () => {
     } finally {
       await revokeSelector(grant);
     }
+    await expect(
+      pub.readContract({
+        address: stack.factory,
+        abi: legalBodyFactoryAbi,
+        functionName: "versionOfImplementation",
+        args: [v2],
+      }),
+    ).resolves.toBe(2n);
+    return v2;
+  })();
+  return v2Published;
+}
+
+describe("the code a body runs, read from the real factory", () => {
+  test("the pinned proxy code is the factory's own: the build's ERC1967Proxy and a body the real factory created both match it, and the body's slot names version 1", async () => {
+    // The build the factory was deployed from: its ERC1967Proxy runtime, trailer cut, is the pin.
+    const proxyArtifact = JSON.parse(
+      readFileSync(
+        resolve(process.cwd(), "..", "out", "ERC1967Proxy.sol", "ERC1967Proxy.json"),
+        "utf8",
+      ),
+    ) as { deployedBytecode: { object: Hex } };
+    expect(withoutMetadataTrailer(proxyArtifact.deployedBytecode.object)).toBe(
+      STANDARD_PROXY_RUNTIMES[0],
+    );
+
+    // A body the real factory created, read as any reader would read it.
+    const link = await newLink(await registerByKey(owner));
+    const adoption = await adopt(link);
+    const check = accepted(
+      await checkLink(lb, { adoption, link, signature: await signLink(owner, link), expected }),
+    );
+    const { created } = await createAccepted(link, check, adoption);
+    const body = created.legalBody;
+    expect(isStandardProxyRuntime(await pub.getCode({ address: body }))).toBe(true);
+    const slot = await pub.getStorageAt({ address: body, slot: ERC1967_IMPLEMENTATION_SLOT });
+    expect(slot && implementationInSlot(slot)).toBe(stack.implementation);
+
+    // The list-wise check and the monitor's reader pass it too, at the head.
+    const head = (await pub.getBlock()).number;
+    await expect(lb.bodyCodeFaults([body], head)).resolves.toEqual([undefined]);
+    const reader = publicBodyCodeReader(pub);
+    expect(await reader.listsVersions(stack.factory)).toBe(true);
+    await expect(reader.check(stack.factory, body, head)).resolves.toEqual({ kind: "ok" });
+  });
+
+  test("a body whose slot was set to other code outside the factory: bodyCode refuses it as a mismatch of its implementation", async () => {
+    if (!anvil) throw new Error("anvil is not running");
+    const control = createTestClient({
+      chain: anvilChain,
+      mode: "anvil",
+      transport: http(anvil.rpcUrl),
+    });
+    const link = await newLink(await registerByKey(owner));
+    const adoption = await adopt(link);
+    const check = accepted(
+      await checkLink(lb, { adoption, link, signature: await signLink(owner, link), expected }),
+    );
+    const { created } = await createAccepted(link, check, adoption);
+    const body = created.legalBody;
+
+    // anvil writes the slot directly: no factory call, no event, as a broken lock would leave it.
+    await control.setStorageAt({
+      address: body,
+      index: ERC1967_IMPLEMENTATION_SLOT,
+      value: `0x${"0".repeat(24)}${stranger.address.slice(2).toLowerCase()}`,
+    });
+    await control.mine({ blocks: 1 });
+
+    const err = await lb.bodyCode(body, (await pub.getBlock()).number).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(LegalBodyCodeMismatchError);
+    expect((err as LegalBodyCodeMismatchError).check).toBe("implementation");
+
+    // The list-wise check and the monitor's reader name the same check.
+    const head = (await pub.getBlock()).number;
+    await expect(lb.bodyCodeFaults([body], head)).resolves.toEqual(["implementation"]);
+    await expect(publicBodyCodeReader(pub).check(stack.factory, body, head)).resolves.toMatchObject(
+      {
+        kind: "fault",
+        fault: { check: "implementation" },
+        version: 1n,
+        recorded: stack.implementation,
+      },
+    );
+  });
+
+  test("a fresh body runs version 1, the factory's own implementation, with no upgrade waiting; once its guardian schedules version 2 the upgrade is waiting for its delay", async () => {
+    const link = await newLink(await registerByKey(owner));
+    const adoption = await adopt(link);
+    const check = accepted(
+      await checkLink(lb, { adoption, link, signature: await signLink(owner, link), expected }),
+    );
+    const { created } = await createAccepted(link, check, adoption);
+    const body = created.legalBody;
+
+    // The head from `getBlock`, never `getBlockNumber`: viem keeps that number for a few seconds,
+    // and a number from before the create names a block where the body does not exist yet.
+    const fresh = await lb.bodyCode(body, (await pub.getBlock()).number);
+    expect(fresh).toStrictEqual({
+      kind: "versioned",
+      version: 1n,
+      implementation: stack.implementation,
+      pendingUpgrade: null,
+    });
+
+    const v2 = await publishedV2();
 
     // The guardian signs the upgrade; anyone may send it.
     const latest = await pub.getBlock();
@@ -1225,5 +1550,84 @@ describe("the code a body runs, read from the real factory", () => {
     await expect(lb.bodyCode(body, scheduled.blockNumber - 1n)).resolves.toMatchObject({
       pendingUpgrade: null,
     });
+  });
+});
+
+describe("a legal body created on a later version", () => {
+  test("a create on version 2 is start_version_not_offered while the version is younger than seven days; once older, the body is created on it, moved to version 2 before the factory records the creation", async () => {
+    if (!anvil) throw new Error("anvil is not running");
+    const v2 = await publishedV2();
+
+    const young = await newLink(await registerByKey(owner));
+    const youngAdoption = await adopt(young, { version: 2n });
+    const youngSignature = await signLink(owner, young);
+    await expect(
+      checkLink(lb, { adoption: youngAdoption, link: young, signature: youngSignature, expected }),
+    ).resolves.toEqual({
+      ok: false,
+      code: "start_version_not_offered",
+      ...(await knownFacts(young, owner.address)),
+    });
+    const reverted = await lb
+      .estimateCreate(young, youngSignature, youngAdoption)
+      .catch((e: unknown) => e);
+    expect((reverted as ContractRevertError).errorName).toBe("VersionTooYoung");
+
+    // Seven days on, by the chain's clock. No case after it reads the chain's time but the next,
+    // the start checks on version 2, which need it.
+    const control = createTestClient({
+      chain: anvilChain,
+      mode: "anvil",
+      transport: http(anvil.rpcUrl),
+    });
+    await control.increaseTime({ seconds: 7 * 86_400 + 1 });
+    await control.mine({ blocks: 1 });
+
+    const link = await newLink(await registerByKey(owner));
+    const adoption = await adopt(link, { version: 2n });
+    const check = accepted(
+      await checkLink(lb, { adoption, link, signature: await signLink(owner, link), expected }),
+    );
+    const { txHash, created } = await createAccepted(link, check, adoption);
+
+    const receipt = await pub.getTransactionReceipt({ hash: txHash });
+    const events = parseEventLogs({
+      abi: legalBodyFactoryAbi,
+      logs: receipt.logs.filter((l) => isAddressEqual(l.address, stack.factory)),
+    });
+    expect(events.map((e) => e.eventName)).toEqual([
+      "LegalBodyUpgraded",
+      "LegalBodyCreated",
+      "LegalBodyAdopted",
+    ]);
+    expect(events[0]?.args).toStrictEqual({
+      legalBody: created.legalBody,
+      version: 2n,
+      implementation: v2,
+    });
+    expect(events[2]?.args).toMatchObject({ version: 2n, implementation: v2 });
+    await expect(lb.bodyCode(created.legalBody, receipt.blockNumber)).resolves.toStrictEqual({
+      kind: "versioned",
+      version: 2n,
+      implementation: v2,
+      pendingUpgrade: null,
+    });
+  });
+
+  test("once version 2 is seven days old, the start checks offer it, the code at its implementation the code the factory recorded, and prove the agreement's contract facts on the first version's code and on version 2's", async () => {
+    const v2 = await publishedV2();
+    const start = await assertStartVersionOffered(pub, {
+      factory: stack.factory,
+      startVersion: 2n,
+    });
+    expect(start).toEqual({ version: 2n, implementation: v2 });
+    await expect(
+      assertLegalBodyContractFacts(pub, {
+        factory: stack.factory,
+        facts: "guardian_signed_changes_adoption_on_chain",
+        agreementVersion: "an-agreement-for-the-later-contract",
+        start,
+      }),
+    ).resolves.toBeUndefined();
   });
 });

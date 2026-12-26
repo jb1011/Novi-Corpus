@@ -36,7 +36,7 @@ import {
   isRangeTooLargeError,
   shrinkRange,
 } from "./scan";
-import type { MonitorStore, OpenGrant, SeenLegalBody } from "./store";
+import type { LegalBodyGuardian, MonitorStore, OpenGrant, SeenLegalBody } from "./store";
 
 /**
  * The watcher loop.
@@ -57,7 +57,8 @@ export interface MonitorConfig {
   /** MONITOR_WATCH_BEACONS; the configured factory's own beacon is added at startup. */
   beacons: Address[];
   /** LegalBodyFactory addresses: the configured one first, then MONITOR_WATCH_LEGAL_BODY_FACTORIES.
-   *  Kept apart from `factories`: the beacon logic belongs to the full-product factory only. */
+   *  Kept apart from `factories`: the beacon logic belongs to the full-product factory only. Only
+   *  the bodies these created are watched. */
   legalBodyFactories: Address[];
   /** Address of the platform signing key (the executor identity). No key material here. */
   executor: Address;
@@ -112,8 +113,10 @@ export function uniqueAddresses(addresses: readonly Address[]): Address[] {
 
 /**
  * The LegalBodyFactory addresses the monitor watches: the configured LEGAL_BODY_FACTORY_ADDRESS
- * (when set) and MONITOR_WATCH_LEGAL_BODY_FACTORIES. After a factory redeploy the old factory goes
- * on the watch list, so its ownership events and the bodies it created stay watched.
+ * (when set) and MONITOR_WATCH_LEGAL_BODY_FACTORIES. After a redeploy of the same contract the old
+ * factory goes on the watch list, so its ownership events and the bodies it created stay watched.
+ * A factory from before this contract does not: the monitor reads every listed factory and its
+ * bodies with this build's ABIs only.
  */
 export function watchedLegalBodyFactories(
   configured: Address | undefined,
@@ -159,6 +162,9 @@ export class Monitor {
   /** Bodies seen created on chain: the store's table, plus any sighting the store failed to
    *  write, so a full disk cannot drop a body from the watch for the life of the process. */
   private sightedBodies = new Map<string, SeenLegalBody>();
+  /** The last change of guardian read for each body, by lowercased body: the store's table, plus
+   *  any change the store failed to write, for the same reason. */
+  private guardianChanges = new Map<string, LegalBodyGuardian>();
   /** Version 1 of each factory's code, by lowercased factory. It is fixed when the factory is
    *  deployed, so an answer is kept for the life of the process; a failed read is not kept. */
   private firstVersions = new Map<string, Address>();
@@ -226,8 +232,9 @@ export class Monitor {
 
   /**
    * The legal-body watch set, rebuilt each tick from the API's `legal_bodies` and the monitor's
-   * own `legal_bodies_seen`. A failure on either side keeps that side's last known set, for the
-   * reason `refreshEntities` gives.
+   * own `legal_bodies_seen`, the bodies of the watched factories only, each naming its guardian
+   * after the last change the monitor read (`legal_body_guardians`). A failure on any side keeps
+   * that side's last known set, for the reason `refreshEntities` gives.
    */
   private refreshLegalBodies(): Map<string, WatchedLegalBody> {
     try {
@@ -246,7 +253,27 @@ export class Monitor {
         usingCached: this.sightedBodies.size,
       });
     }
-    return indexLegalBodies(this.lastRecordedBodies, [...this.sightedBodies.values()]);
+    try {
+      for (const g of this.deps.store.listLegalBodyGuardians()) this.keepGuardianChange(g);
+    } catch (err) {
+      this.log("monitor_legal_body_guardians_read_failed", {
+        message: (err as Error).message,
+        usingCached: this.guardianChanges.size,
+      });
+    }
+    return indexLegalBodies(
+      this.lastRecordedBodies,
+      [...this.sightedBodies.values()],
+      new Set(this.deps.cfg.legalBodyFactories.map((a) => a.toLowerCase())),
+      [...this.guardianChanges.values()],
+    );
+  }
+
+  /** The change from the same block or a later one wins, as in the store. */
+  private keepGuardianChange(change: LegalBodyGuardian): void {
+    const known = this.guardianChanges.get(change.address);
+    if (known === undefined || change.block >= known.block)
+      this.guardianChanges.set(change.address, change);
   }
 
   private buildContext(
@@ -384,7 +411,9 @@ export class Monitor {
 
   /**
    * Run each log through the rules and apply what they return. Returns the legal bodies whose
-   * creation the logs recorded, already added to the monitor's own set.
+   * creation the logs recorded, already added to the monitor's own set, and the context the next
+   * logs are read with: after a change of guardian, the watch set names the new guardian, from
+   * the next log on.
    *
    * A rule may ask what else its log's transaction emitted. The answer is drawn from `logs` and
    * from `alreadyRead`: logs of the same window that were evaluated before, and are not evaluated
@@ -392,9 +421,10 @@ export class Monitor {
    */
   private async evaluateLogs(
     logs: readonly RawLog[],
-    ctx: RuleContext,
+    initialCtx: RuleContext,
     alreadyRead: readonly RawLog[] = [],
-  ): Promise<SeenLegalBody[]> {
+  ): Promise<{ created: SeenLegalBody[]; ctx: RuleContext }> {
+    let ctx = initialCtx;
     const byTransaction = new Map<string, RawLog[]>();
     for (const l of [...alreadyRead, ...logs]) {
       const key = l.transactionHash.toLowerCase();
@@ -412,11 +442,18 @@ export class Monitor {
           sameTransaction: (l) => byTransaction.get(l.transactionHash.toLowerCase()) ?? [l],
           firstVersion: (factory) => this.readFirstVersion(factory),
         });
+        // A legal-body log that did not decode is the failed evaluation any such log is, and its
+        // rule's alert below says so too.
+        if (outcome.unreadable) this.logEvalFailed(log, outcome.unreadable);
         for (const body of outcome.legalBodies ?? []) {
           this.recordLegalBody(body);
           created.push(body);
           // Its code was just set: checked first, at the next check of bodies' code.
           this.codeLine.push(body.address);
+        }
+        if (outcome.guardians && outcome.guardians.length > 0) {
+          for (const change of outcome.guardians) this.recordGuardianChange(change);
+          ctx = withGuardians(ctx, outcome.guardians);
         }
         // A watched body that emits `Upgraded` had its code set again: checked first too.
         if (
@@ -429,14 +466,24 @@ export class Monitor {
         for (const alert of outcome.alerts) await this.deps.sink.emit(alert);
       } catch (err) {
         // A single undecodable log must not abort the window; record it and move on.
-        this.log("monitor_log_eval_failed", {
-          tx: log.transactionHash,
-          logIndex: log.logIndex,
-          message: (err as Error).message,
-        });
+        this.logEvalFailed(log, err);
       }
     }
-    return created;
+    return { created, ctx };
+  }
+
+  /**
+   * The ops line of a log whose evaluation failed: where the log is, the error's name, and viem's
+   * short message when the error has one. Never the full message: viem's full message for a log
+   * that does not decode quotes the log's whole data, and a legal body's log can hold signatures
+   * and a statement's words there, which an ops line never holds.
+   */
+  private logEvalFailed(log: RawLog, err: unknown): void {
+    this.log("monitor_log_eval_failed", {
+      tx: log.transactionHash,
+      logIndex: log.logIndex,
+      ...describeEvalError(err),
+    });
   }
 
   /** In memory first, so a store that cannot be written still leaves the body watched. */
@@ -447,6 +494,19 @@ export class Monitor {
     } catch (err) {
       this.log("monitor_legal_body_record_failed", {
         body: body.address,
+        message: (err as Error).message,
+      });
+    }
+  }
+
+  /** In memory first too, so a store that cannot be written still names the new guardian. */
+  private recordGuardianChange(change: LegalBodyGuardian): void {
+    this.keepGuardianChange(change);
+    try {
+      this.deps.store.recordLegalBodyGuardian(change);
+    } catch (err) {
+      this.log("monitor_legal_body_guardian_record_failed", {
+        body: change.address,
         message: (err as Error).message,
       });
     }
@@ -544,7 +604,9 @@ export class Monitor {
       // with version 1 of its factory. Read that before the rules run: unreadable, it would page
       // the body as compromised. Keep the cursor instead, and the next tick reads the window again.
       if (!(await this.firstVersionsRead(logs, ctx))) return;
-      const created = await this.evaluateLogs(logs, ctx);
+      const evaluated = await this.evaluateLogs(logs, ctx);
+      const created = evaluated.created;
+      ctx = evaluated.ctx;
 
       // A body created inside this window was not in `own` when the window was read, so anything
       // it emitted later in the same window (a dissolution started right after creation, say)
@@ -589,7 +651,7 @@ export class Monitor {
         const lowered = new Set(unwatched.map((a) => a.toLowerCase()));
         const ownLate = late.filter((l) => lowered.has(l.address.toLowerCase()));
         if (!(await this.firstVersionsRead(ownLate, ctx, logs))) return;
-        await this.evaluateLogs(ownLate, ctx, logs);
+        ctx = (await this.evaluateLogs(ownLate, ctx, logs)).ctx;
         // Later windows of this tick read them with everything else.
         own = uniqueAddresses([...own, ...unwatched]);
       }
@@ -662,14 +724,20 @@ export class Monitor {
     }
   }
 
-  private async readPendingAmendment(factory: Address, body: Address): Promise<Hex | undefined> {
+  /** The amendment pending on `body`, as `pendingAmendment(body)` answers it: the hash, then the
+   *  time from which it may execute. `undefined` when it cannot be read. */
+  private async readPendingAmendment(
+    factory: Address,
+    body: Address,
+  ): Promise<{ newHash: Hex; executableAt: bigint } | undefined> {
     try {
-      return (await this.deps.rpc.readContract({
+      const [newHash, executableAt] = (await this.deps.rpc.readContract({
         address: factory,
         abi: legalBodyFactoryAbi,
         functionName: "pendingAmendment",
         args: [body],
-      })) as Hex;
+      })) as readonly [Hex, bigint];
+      return { newHash, executableAt };
     } catch (err) {
       // Unreadable, not matching: the amendment rule escalates rather than trusting a guess.
       this.log("monitor_pending_amendment_read_failed", {
@@ -783,4 +851,26 @@ export class Monitor {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
   }
+}
+
+/**
+ * The error of a failed evaluation, for its ops line: its name, and viem's `shortMessage` when it
+ * has one (every viem error does), which names what failed without quoting the log. Any other
+ * error gives its own message.
+ */
+function describeEvalError(err: unknown): { error: string; message: string } {
+  if (!(err instanceof Error)) return { error: typeof err, message: String(err) };
+  const short = (err as { shortMessage?: unknown }).shortMessage;
+  return { error: err.name, message: typeof short === "string" ? short : err.message };
+}
+
+/** `ctx` with each changed body of its watch set naming its new guardian. A body the set does not
+ *  hold is left out: the change's own alert names it. */
+function withGuardians(ctx: RuleContext, changes: readonly LegalBodyGuardian[]): RuleContext {
+  const legalBodies = new Map(ctx.legalBodies);
+  for (const change of changes) {
+    const known = legalBodies.get(change.address);
+    if (known) legalBodies.set(change.address, { ...known, guardian: change.guardian });
+  }
+  return { ...ctx, legalBodies };
 }

@@ -4,11 +4,12 @@ import { vi } from "vitest";
 import type { LegalBodyChainPort } from "../../src/adapters/arc/legalBodyChain";
 import { signSession } from "../../src/auth/session";
 import type { EmailOutbox } from "../../src/email/outbox";
-import { adoptionDigest, buildAdoptionMessage, recordAdoption } from "../../src/legalBody/adoption";
+import { recordAdoption } from "../../src/legalBody/adoption";
 import { readVerifiedAgreement } from "../../src/legalBody/agreement";
 import { type BindingView, toBindingView } from "../../src/legalBody/binding";
 import type { LinkChainPort } from "../../src/legalBody/checkLink";
 import { CUSTOMER_COMPANY_PLACEHOLDER } from "../../src/legalBody/customerCompany";
+import { buildFactoryAdoption, factoryAdoptionDigest } from "../../src/legalBody/factoryAdoption";
 import type { GrantSafetyDeps } from "../../src/legalBody/grantSafety";
 import {
   type LegalBodyLink,
@@ -27,6 +28,7 @@ import type { LegalTextStatus } from "../../src/legalBody/texts/index";
 import {
   CHARTER_LEGAL_TEXTS,
   type LegalTextSet,
+  adoptionStatementOfVersion,
   octoberLegalTexts,
 } from "../../src/legalBody/texts/sets";
 import { SqliteCharterGrantChangeRepository } from "../../src/persistence/charterGrantChangeRepository";
@@ -173,7 +175,8 @@ export function legalTextsWithStatus(over: {
   agreement?: LegalTextStatus;
   declaration?: LegalTextStatus;
 }): LegalTextSet {
-  const { agreement, declaration, contractFacts, productionNeeds } = octoberLegalTexts();
+  const { agreement, declaration, contractFacts, productionNeeds, onlyStartVersion } =
+    octoberLegalTexts();
   if (agreement.kind !== "plain") throw new Error("the October agreement is a plain text");
   return Object.freeze({
     agreement: Object.freeze({
@@ -183,6 +186,7 @@ export function legalTextsWithStatus(over: {
     declaration: Object.freeze({ ...declaration, status: over.declaration ?? declaration.status }),
     contractFacts,
     productionNeeds,
+    onlyStartVersion,
   });
 }
 
@@ -251,39 +255,74 @@ export function bindingViewOf(
 
 /** The signature `adoptFor` records: a placeholder of the one accepted shape, 65 bytes. */
 export const PLACEHOLDER_ADOPTION_SIGNATURE = `0x${"ad".repeat(65)}` as Hex;
+/** The words `adoptFor` records for a text that has none of its own (the October pair): an
+ *  invention. The doors adopt no such text; a test of a link door needs only a row in the
+ *  factory's form. */
+export const TEST_ADOPTION_WORDS = "Words of adoption, written for a test.";
+
+/** What `adoptFor` adopts for unless told otherwise: agent 42 and the wallet every fake chain's
+ *  identity names, at the fake head's time, on the start version every fake chain offers. */
+export interface AdoptForOptions {
+  agentId?: bigint;
+  agentKey?: Address;
+  /** Unix seconds: when the adoption was issued, in chain time. */
+  issuedAt?: bigint;
+  version?: bigint;
+  implementation?: Address;
+}
 
 /**
  * Records the guardian's adoption of the order's frozen agreement as the adoption door records
- * one (`recordAdoption`): the row and its `agreement_adopted` event, in one transaction, and
- * answers the adoption's time in unix seconds. The message is built from the stored agreement and
- * its digest computed over it; the signature is a placeholder of the right shape, since the link
- * doors read only that an adoption is recorded. The adoption door's own tests sign for real.
+ * one (`recordAdoption`): the row in the factory's form and its `agreement_adopted` event, in one
+ * transaction, and answers the adoption's time in unix seconds, `nowMs`'s second. The message is
+ * built from the stored agreement (`buildFactoryAdoption`) with the words of its text, or
+ * `TEST_ADOPTION_WORDS` for a text with none, for the agent, key, time and version of `p`, and its
+ * digest computed over it. With no time in `p` it is dated the later of the fake head's time and
+ * `nowMs`'s second, so a link whose deadline is near either one, the fake head's or the real
+ * clock's, is within the age the factory accepts; the signature is a placeholder of the right shape, since the link doors
+ * read the adoption's agent, key and time and never its signature. The adoption door's own tests
+ * sign for real.
  */
 export function adoptFor(
   s: Pick<LegalBodyStores, "repo" | "adoptions" | "docStore">,
   order: { legalBodyId: string },
   nowMs: number = Date.now(),
+  p: AdoptForOptions = {},
 ): number {
   const row = s.repo.findById(order.legalBodyId);
   if (row === undefined) throw new Error(`order ${order.legalBodyId} is not stored`);
   if (row.oaManifestHash === null) throw new Error(`order ${row.legalBodyId} has no agreement`);
   const verified = readVerifiedAgreement(s.docStore, row.legalBodyId, row.oaManifestHash);
   if (verified === undefined) throw new Error(`order ${row.legalBodyId}: unreadable agreement`);
-  const nowSec = Math.floor(nowMs / 1000);
-  const message = buildAdoptionMessage(row, verified.terms, BigInt(nowSec));
+  const nowSec = BigInt(Math.floor(nowMs / 1000));
+  const message = buildFactoryAdoption(row, {
+    statement: adoptionStatementOfVersion(verified.terms.textVersion) ?? TEST_ADOPTION_WORDS,
+    agentId: p.agentId ?? 42n,
+    agentKey: p.agentKey ?? AGENT_WALLET,
+    version: p.version ?? START_VERSION.version,
+    implementation: p.implementation ?? START_VERSION.implementation,
+    issuedAt: p.issuedAt ?? (LINK_HEAD.timestamp > nowSec ? LINK_HEAD.timestamp : nowSec),
+  });
   return recordAdoption(
     { repo: s.repo, adoptions: s.adoptions, transaction: (fn) => s.repo.transaction(fn) },
     {
       legalBodyId: row.legalBodyId,
-      manifestHash: message.manifestHash,
-      textId: message.textId,
-      textVersion: message.textVersion,
+      manifestHash: message.operatingAgreementHash,
+      textId: verified.terms.textId,
+      textVersion: verified.terms.textVersion,
       guardian: message.guardian,
-      issuedAt: nowSec,
+      issuedAt: Number(message.issuedAt),
       signature: PLACEHOLDER_ADOPTION_SIGNATURE,
-      digest: adoptionDigest(row.chainId, row.factory, message),
-      adoptedAt: nowSec,
+      digest: factoryAdoptionDigest(row.chainId, row.factory, message),
+      adoptedAt: Math.floor(nowMs / 1000),
       statement: message.statement,
+      factory: {
+        agentId: message.agentId.toString(),
+        agentKey: message.agentKey,
+        startVersion: Number(message.version),
+        implementation: message.implementation,
+        amendmentDelay: Number(message.amendmentDelay),
+      },
     },
   );
 }
@@ -412,6 +451,28 @@ export const IDENTITY_OWNER = ANVIL_ACCOUNT_4;
 export const AGENT_WALLET = "0x00000000000000000000000000000000000000A1" as Address;
 /** The head a fake chain reads: its number pins the reads, its timestamp is chain time. */
 export const LINK_HEAD = { number: 7_777n, timestamp: 1_800_000_000n };
+/** The version every fake chain offers new legal bodies unless told otherwise
+ *  (`LegalBodyChain.startVersion`): the first, a placeholder implementation, published long before
+ *  any test's time, not withdrawn. */
+export const START_VERSION = Object.freeze({
+  version: 1n,
+  implementation: getAddress("0x00000000000000000000000000000000000c0de1"),
+  publishedAt: 1_700_000_000n,
+  withdrawn: false,
+});
+
+/** A head read that follows `now`, the clock a test gives its doors: the fake head's number, and
+ *  the clock's second, `aheadSeconds` later, as chain time. The adoption doors date their message
+ *  by the head, so a round trip through them needs a head near the doors' clock. */
+export function headFollowing(
+  now: () => number,
+  aheadSeconds = 0,
+): () => Promise<{ number: bigint; timestamp: bigint }> {
+  return async () => ({
+    number: LINK_HEAD.number,
+    timestamp: BigInt(Math.floor(now() / 1000) + aheadSeconds),
+  });
+}
 /** The gas limit a fake chain's simulation answers. */
 export const LINK_GAS_LIMIT = 362_500n;
 
@@ -419,9 +480,9 @@ export const LINK_GAS_LIMIT = 362_500n;
 export const FAKE_SIGNED_CREATE = { txHash: H("5"), rawTx: "0x02" as Hex, nonce: 0 };
 
 /**
- * The members of a fake chain the link door reads, and the create's two calls, each a mock a test
- * can steer. By default the create is recorded (through the caller's `record`) and sent, and the
- * node has no receipt for it yet, so the door answers `reserved`.
+ * The members of a fake chain the link and adoption doors read, and the create's two calls, each
+ * a mock a test can steer. By default the create is recorded (through the caller's `record`) and
+ * sent, and the node has no receipt for it yet, so the door answers `reserved`.
  */
 export function fakeLinkChainMembers() {
   return {
@@ -430,6 +491,7 @@ export function fakeLinkChainMembers() {
     head: vi.fn<LinkChainPort["head"]>(async () => LINK_HEAD),
     identityOwner: vi.fn<LinkChainPort["identityOwner"]>(async () => IDENTITY_OWNER.address),
     agentWallet: vi.fn<LinkChainPort["agentWallet"]>(async () => AGENT_WALLET),
+    startVersion: vi.fn<LegalBodyChainPort["startVersion"]>(async () => ({ ...START_VERSION })),
     hasCode: vi.fn<LinkChainPort["hasCode"]>(async () => false),
     linkDigest: vi.fn<LinkChainPort["linkDigest"]>(async (l) =>
       offChainLinkDigest({ chainId: CHAIN_ID, factory: FACTORY, link: l }),
@@ -447,7 +509,8 @@ export function fakeLinkChainMembers() {
         : { status: "not_recorded" },
     ),
     createOutcome: vi.fn<LegalBodyChainPort["createOutcome"]>(async () => ({ status: "absent" })),
-  } satisfies LinkChainPort & Pick<LegalBodyChainPort, "submitCreate" | "createOutcome">;
+  } satisfies LinkChainPort &
+    Pick<LegalBodyChainPort, "submitCreate" | "createOutcome" | "startVersion">;
 }
 export type FakeLinkChainMembers = ReturnType<typeof fakeLinkChainMembers>;
 

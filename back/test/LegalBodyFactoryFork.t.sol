@@ -11,6 +11,7 @@ import {LegalManager} from "../src/LegalManager.sol";
 import {LegalManagerFactory} from "../src/LegalManagerFactory.sol";
 import {IIdentityRegistry} from "../src/interfaces/IIdentityRegistry.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 /// @notice Rehearses the legal-body factory against live Arc testnet state: the live identity
 ///         registry, bodies created on a LegalBody implementation deployed on the fork, and
@@ -20,6 +21,10 @@ contract LegalBodyFactoryForkTest is ControllerRelayHarness {
     address internal constant LIVE_REGISTRY = 0x8004A818BFB912233c491871b3d84c89A494BD9e;
     address internal constant LIVE_CONTROLLER = 0x9526E228E94A125843B2d010c1155780CBBAFb5c;
     address internal constant LIVE_FULL_FACTORY = 0x83D529E813Fe825b84250034A7A63f460A2ECA77;
+    /// @dev Arc testnet USDC, the ERC-20 face of the chain's native balance, as
+    ///      back/addresses.arc-testnet.json lists it ("reused.usdc"). The backend's default
+    ///      USDC_ADDRESS, in back/backend/src/config/env.ts, names the same address.
+    address internal constant LIVE_USDC = 0x3600000000000000000000000000000000000000;
 
     IIdentityRegistry internal registry = IIdentityRegistry(LIVE_REGISTRY);
     LegalBodyFactory internal factory;
@@ -84,11 +89,20 @@ contract LegalBodyFactoryForkTest is ControllerRelayHarness {
     function _createViaLiveController() internal returns (address body) {
         uint256 deadline = block.timestamp + 1 hours;
         _lastLinkDigest = factory.linkDigest(agentId, guardian, DELAY, OA, deadline);
-        bytes memory link = _sig(ownerPk, _lastLinkDigest);
+        bytes memory linkSig = _sig(ownerPk, _lastLinkDigest);
+        LegalBodyFactory.Link memory link = LegalBodyFactory.Link({
+            agentId: agentId, guardian: guardian, amendmentDelay: DELAY, operatingAgreementHash: OA, deadline: deadline
+        });
+        // The guardian adopts version 1 now.
+        string memory words = "I adopt this Charter for this agent.";
+        address agentKey = vm.addr(0xA6E7);
+        bytes memory adoptionSig =
+            _sig(guardianPk, factory.adoptionDigest(link, words, agentKey, 1, address(impl), block.timestamp));
+        LegalBodyFactory.Adoption memory adoption = LegalBodyFactory.Adoption({
+            statement: words, agentKey: agentKey, version: 1, issuedAt: block.timestamp, signature: adoptionSig
+        });
         bytes memory ret = _relayOk(
-            executor,
-            address(factory),
-            abi.encodeCall(LegalBodyFactory.createLegalBody, (agentId, guardian, DELAY, OA, deadline, link))
+            executor, address(factory), abi.encodeCall(LegalBodyFactory.createLegalBody, (link, linkSig, adoption))
         );
         body = abi.decode(ret, (address));
     }
@@ -103,8 +117,8 @@ contract LegalBodyFactoryForkTest is ControllerRelayHarness {
         );
         assertEq(factory.versionOf(body), 1);
         assertEq(LegalBody(payable(body)).initializedVersion(), 1);
-        assertEq(LegalManager(payable(body)).manager(), address(factory));
-        assertEq(uint8(LegalManager(payable(body)).status()), 0);
+        assertEq(LegalBody(body).registrar(), address(factory));
+        assertEq(uint8(LegalBody(body).status()), 0);
     }
 
     function test_fork_ownerPointerLinks_transferAndClearUnlink() public onlyFork {
@@ -139,8 +153,7 @@ contract LegalBodyFactoryForkTest is ControllerRelayHarness {
         );
         vm.warp(block.timestamp + DELAY);
         factory.executeOperatingAgreementUpdate(body, h);
-        (,, bytes32 oa,) = LegalManager(payable(body)).meta();
-        assertEq(oa, h);
+        assertEq(LegalBody(body).operatingAgreementHash(), h);
     }
 
     /// The guardian approves A, then B to replace it; B runs. A stranger can never run A later
@@ -166,8 +179,7 @@ contract LegalBodyFactoryForkTest is ControllerRelayHarness {
         vm.prank(stranger);
         vm.expectRevert(abi.encodeWithSelector(LegalBodyFactory.NotPendingAmendment.selector, hs[0]));
         factory.executeOperatingAgreementUpdate(body, hs[0]);
-        (,, bytes32 oa,) = LegalManager(payable(body)).meta();
-        assertEq(oa, hs[1]);
+        assertEq(LegalBody(body).operatingAgreementHash(), hs[1]);
     }
 
     function test_fork_freshLegalBodyImplementationConstructs() public onlyFork {
@@ -178,20 +190,23 @@ contract LegalBodyFactoryForkTest is ControllerRelayHarness {
     }
 
     /// The live LegalManager implementation has no upgrade entry point: a body created on it
-    /// could never leave it, so it is refused.
+    /// could never leave it, so it is refused. It has no `registrar()`, so the first check's
+    /// call itself reverts, with no factory error.
     function test_fork_liveLegalManagerRefusedAsImplementation() public onlyFork {
-        vm.expectRevert(abi.encodeWithSelector(LegalBodyFactory.NotImplementation.selector, liveImpl));
+        vm.expectRevert();
         new LegalBodyFactory(liveImpl, LIVE_REGISTRY, LIVE_CONTROLLER);
     }
 
     /// A live full-product body is a BeaconProxy behind the live, upgradeable beacon. Used as
-    /// the implementation, it would make every clone upgradeable by the beacon's owner.
+    /// the implementation, it would make every clone upgradeable by the beacon's owner. The
+    /// LegalManager behind it has no `registrar()`, so the first check's call itself reverts,
+    /// with no factory error.
     function test_fork_liveFullProductBodyRefusedAsImplementation() public onlyFork {
         uint256 n = LegalManagerFactory(LIVE_FULL_FACTORY).entitiesCount();
         require(n > 0, "no live full-product body");
         address liveBody = LegalManagerFactory(LIVE_FULL_FACTORY).entities(0);
         assertGt(liveBody.code.length, 0);
-        vm.expectRevert(abi.encodeWithSelector(LegalBodyFactory.NotImplementation.selector, liveBody));
+        vm.expectRevert();
         new LegalBodyFactory(liveBody, LIVE_REGISTRY, LIVE_CONTROLLER);
     }
 
@@ -200,9 +215,9 @@ contract LegalBodyFactoryForkTest is ControllerRelayHarness {
         bytes32 wildcard = controller.WILDCARD_ROLE(); // read BEFORE the prank
         vm.prank(admin);
         controller.grantRole(wildcard, admin);
-        (bool ok, bytes memory ret) = _relay(admin, body, abi.encodeCall(LegalManager.initiateDissolution, ()));
+        (bool ok, bytes memory ret) = _relay(admin, body, abi.encodeCall(LegalBody.initiateDissolution, ()));
         assertFalse(ok);
-        assertEq(ret, abi.encodeWithSelector(LegalManager.NotAuthorized.selector));
+        assertEq(ret, abi.encodeWithSelector(LegalBody.NotGuardian.selector));
     }
 
     function test_fork_liveStandingGrantDoesNotReachMinimalBody() public onlyFork {
@@ -211,7 +226,43 @@ contract LegalBodyFactoryForkTest is ControllerRelayHarness {
         (bool ok, bytes memory ret) =
             _relay(executor, body, abi.encodeCall(LegalManager.scheduleOperatingAgreementUpdate, (keccak256("x"))));
         assertFalse(ok);
-        assertEq(ret, abi.encodeWithSelector(LegalManager.NotManager.selector));
+        assertEq(ret, abi.encodeWithSelector(LegalBody.NotRegistrar.selector));
+    }
+
+    /// On Arc, USDC is the native coin, and the token contract is a second face on the same
+    /// balance. A `transfer` through the token moves native balance and does not run the
+    /// receiver's code, so a body, which has no way to accept a plain payment, still receives
+    /// it. This test puts that state in place and proves the guardian's way out: the token's
+    /// `balanceOf` shows the body's native balance in 6 decimals, `sweepNative` sends all of it
+    /// to the payout, and nothing is left on either face.
+    ///
+    /// Not run here: the token's own `transfer`, and `sweep([USDC])`, which calls it. The token
+    /// moves value through a built-in of Arc's node at 0x1800000000000000000000000000000000000000.
+    /// A fork holds no such built-in (the address holds one byte of placeholder code), so every
+    /// token transfer reverts on a fork while it succeeds on the chain. Both are proven on the
+    /// chain itself, in a run against the live network.
+    function test_fork_nativeBalanceShowsOnTheTokenFaceAndCanBeSwept() public onlyFork {
+        address body = _createViaLiveController();
+        IERC20 usdc = IERC20(LIVE_USDC);
+        address payout = makeAddr("usdcPayout");
+        uint256 amount = 1e6; // 1 USDC in the token's 6 decimals
+        uint256 nativeAmount = amount * 1e12; // the same value in the native coin's 18 decimals
+
+        assertEq(body.balance, 0, "a new body holds nothing");
+        uint256 payoutNativeBefore = payout.balance;
+        uint256 payoutTokenBefore = usdc.balanceOf(payout);
+
+        // What a token transfer does on Arc: native balance arrives, the body's code does not run.
+        vm.deal(body, nativeAmount);
+        assertEq(usdc.balanceOf(body), amount, "the token's face shows the native balance, in 6 decimals");
+
+        vm.prank(guardian);
+        LegalBody(body).sweepNative(payout);
+
+        assertEq(body.balance, 0, "no native balance left in the body");
+        assertEq(usdc.balanceOf(body), 0, "no token balance left in the body");
+        assertEq(payout.balance - payoutNativeBefore, nativeAmount, "the payout received the whole amount");
+        assertEq(usdc.balanceOf(payout) - payoutTokenBefore, amount, "and the token's face shows it");
     }
 }
 

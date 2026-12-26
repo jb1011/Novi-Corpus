@@ -1,8 +1,8 @@
 /**
  * Standing: what a legal body's public statement says of it, a pure function of one block's chain
  * facts and the facts the deployment recorded. The first matching rule decides:
- *  1. `inactive`: the body's status is not Active, the binding is broken, or the attestation is
- *     revoked;
+ *  1. `inactive`: the body's status is not Active, the binding is broken, the Guardian Wallet was
+ *     changed, or the attestation is revoked;
  *  2. `pending`: the attestation is pending;
  *  3. `unknown`: the agreement hash on chain is not the frozen one, the filing is unverified, or a
  *     report is past due beyond grace;
@@ -28,6 +28,7 @@ const OTHER = H("cd");
 interface Facts {
   bindingState: PublicBindingState;
   status: "active" | "winding_down" | "dissolved";
+  guardianChanged: boolean;
   oaHashOnChain: Hex;
   attestation: AttestationState;
   filingStatus: FilingStatus;
@@ -38,6 +39,7 @@ interface Facts {
 const ALL_HOLD: Facts = {
   bindingState: "linked",
   status: "active",
+  guardianChanged: false,
   oaHashOnChain: FROZEN,
   attestation: "active",
   filingStatus: "not_yet_due",
@@ -47,7 +49,12 @@ const ALL_HOLD: Facts = {
 function standingOf(over: Partial<Facts> = {}) {
   const f = { ...ALL_HOLD, ...over };
   return computeStanding(
-    { bindingState: f.bindingState, status: f.status, oaHashOnChain: f.oaHashOnChain },
+    {
+      bindingState: f.bindingState,
+      status: f.status,
+      guardianChanged: f.guardianChanged,
+      oaHashOnChain: f.oaHashOnChain,
+    },
     {
       frozenOaHash: FROZEN,
       attestation: f.attestation,
@@ -60,6 +67,7 @@ function standingOf(over: Partial<Facts> = {}) {
 const REASON_ORDER: readonly StandingReason[] = [
   "status_not_active",
   "binding_broken",
+  "guardian_changed",
   "attestation_revoked",
   "attestation_pending",
   "agreement_mismatch",
@@ -70,6 +78,7 @@ const REASON_ORDER: readonly StandingReason[] = [
 const INACTIVE_REASONS: readonly StandingReason[] = [
   "status_not_active",
   "binding_broken",
+  "guardian_changed",
   "attestation_revoked",
 ];
 
@@ -85,6 +94,12 @@ describe("computeStanding", () => {
     ["a winding-down body", { status: "winding_down" }, "inactive", ["status_not_active"]],
     ["a dissolved body", { status: "dissolved" }, "inactive", ["status_not_active"]],
     ["a broken binding", { bindingState: "broken" }, "inactive", ["binding_broken"]],
+    [
+      "a completed change of the Guardian Wallet",
+      { guardianChanged: true },
+      "inactive",
+      ["guardian_changed"],
+    ],
     ["a revoked attestation", { attestation: "revoked" }, "inactive", ["attestation_revoked"]],
     ["a pending attestation", { attestation: "pending" }, "pending", ["attestation_pending"]],
     [
@@ -112,7 +127,7 @@ describe("computeStanding", () => {
     });
     expect(
       computeStanding(
-        { bindingState: "linked", status: "active", oaHashOnChain: FROZEN },
+        { bindingState: "linked", status: "active", guardianChanged: false, oaHashOnChain: FROZEN },
         {
           frozenOaHash: upper(FROZEN),
           attestation: "active",
@@ -133,6 +148,41 @@ describe("computeStanding", () => {
       expect(standingOf({ bindingState: "broken", attestation: "pending" })).toEqual({
         standing: "inactive",
         reasons: ["binding_broken", "attestation_pending"],
+      });
+    });
+
+    test("a changed Guardian Wallet is listed after a broken binding and before a revocation", () => {
+      expect(standingOf({ guardianChanged: true, bindingState: "broken" })).toEqual({
+        standing: "inactive",
+        reasons: ["binding_broken", "guardian_changed"],
+      });
+      expect(
+        standingOf({ guardianChanged: true, status: "winding_down", attestation: "revoked" }),
+      ).toEqual({
+        standing: "inactive",
+        reasons: ["status_not_active", "guardian_changed", "attestation_revoked"],
+      });
+    });
+
+    test("a changed Guardian Wallet beats a pending attestation and every fact of the third rule", () => {
+      expect(standingOf({ guardianChanged: true, attestation: "pending" })).toEqual({
+        standing: "inactive",
+        reasons: ["guardian_changed", "attestation_pending"],
+      });
+      expect(
+        standingOf({
+          guardianChanged: true,
+          oaHashOnChain: OTHER,
+          filingStatus: "past_due_unverified",
+          beyondGrace: true,
+        }),
+      ).toEqual({
+        standing: "inactive",
+        reasons: ["guardian_changed", "agreement_mismatch", "filing_past_grace"],
+      });
+      expect(standingOf({ guardianChanged: true, filingStatus: "unverified" })).toEqual({
+        standing: "inactive",
+        reasons: ["guardian_changed", "filing_unverified"],
       });
     });
 
@@ -252,6 +302,8 @@ describe("computeStanding", () => {
                 const failing: Record<StandingReason, boolean> = {
                   status_not_active: status !== "active",
                   binding_broken: bindingState === "broken",
+                  // The Guardian Wallet is unchanged here; the next test changes it.
+                  guardian_changed: false,
                   attestation_revoked: attestation === "revoked",
                   attestation_pending: attestation === "pending",
                   agreement_mismatch: oaHashOnChain !== FROZEN,
@@ -268,6 +320,47 @@ describe("computeStanding", () => {
                       ? "unknown"
                       : "active";
                 expect(standing, label).toBe(expected);
+              }
+    expect(combinations).toBe(288);
+  });
+
+  test("over every combination of the other facts, a changed Guardian Wallet reads inactive, its reason in its place among the others", () => {
+    let combinations = 0;
+    for (const bindingState of ["linked", "broken"] as const)
+      for (const status of ["active", "winding_down", "dissolved"] as const)
+        for (const oaHashOnChain of [FROZEN, OTHER])
+          for (const attestation of ["pending", "active", "revoked"] as const)
+            for (const filingStatus of [
+              "not_yet_due",
+              "filed",
+              "past_due_unverified",
+              "unverified",
+            ] as const)
+              for (const beyondGrace of [false, true]) {
+                combinations += 1;
+                const facts = {
+                  bindingState,
+                  status,
+                  guardianChanged: true,
+                  oaHashOnChain,
+                  attestation,
+                  filingStatus,
+                  beyondGrace,
+                };
+                const failing: Record<StandingReason, boolean> = {
+                  status_not_active: status !== "active",
+                  binding_broken: bindingState === "broken",
+                  guardian_changed: true,
+                  attestation_revoked: attestation === "revoked",
+                  attestation_pending: attestation === "pending",
+                  agreement_mismatch: oaHashOnChain !== FROZEN,
+                  filing_unverified: filingStatus === "unverified",
+                  filing_past_grace: beyondGrace,
+                };
+                expect(standingOf(facts), JSON.stringify(facts)).toEqual({
+                  standing: "inactive",
+                  reasons: REASON_ORDER.filter((r) => failing[r]),
+                });
               }
     expect(combinations).toBe(288);
   });

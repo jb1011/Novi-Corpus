@@ -4,7 +4,8 @@ pragma solidity ^0.8.24;
 import {Test} from "forge-std/Test.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {LegalBody} from "../src/LegalBody.sol";
-import {LegalManager} from "../src/LegalManager.sol";
+import {ILegalBody} from "../src/interfaces/ILegalBody.sol";
+import {ILegalBodyVersion} from "../src/interfaces/ILegalBodyVersion.sol";
 import {LegalBodyUpgradeTestBase} from "./helpers/LegalBodyUpgradeBase.sol";
 import {
     LegalBodyV2Mock,
@@ -26,7 +27,6 @@ abstract contract StorageLayoutReader is Test {
     }
 
     string internal constant LEGAL_BODY = "out/LegalBody.sol/LegalBody.json";
-    string internal constant LEGAL_MANAGER = "out/LegalManager.sol/LegalManager.json";
 
     function _versionArtifact(string memory name) internal pure returns (string memory) {
         return string.concat("out/LegalBodyVersions.sol/", name, ".json");
@@ -118,15 +118,6 @@ contract LegalBodyStorageLayoutTest is StorageLayoutReader {
         }
     }
 
-    function test_layout_legalBodyAddsNoStorageToLegalManager() public view {
-        Entry[] memory body = _layout(LEGAL_BODY);
-        Entry[] memory manager = _layout(LEGAL_MANAGER);
-        assertEq(body.length, manager.length, "number of storage entries");
-        for (uint256 i; i < manager.length; ++i) {
-            _assertEntryEq(body[i], manager[i], string.concat("LegalBody against LegalManager, entry ", vm.toString(i)));
-        }
-    }
-
     function test_layout_v2ExtendsLegalBody() public view {
         _assertExtends(LEGAL_BODY, _versionArtifact("LegalBodyV2Mock"));
     }
@@ -147,8 +138,8 @@ contract LegalBodyStorageLayoutTest is StorageLayoutReader {
         _assertExtends(LEGAL_BODY, _versionArtifact("LegalBodyRevertingMigrateMock"));
     }
 
-    function test_layout_movesManagerExtendsLegalBody() public view {
-        _assertExtends(LEGAL_BODY, _versionArtifact("LegalBodyMovesManagerMock"));
+    function test_layout_movesRegistrarExtendsLegalBody() public view {
+        _assertExtends(LEGAL_BODY, _versionArtifact("LegalBodyMovesRegistrarMock"));
     }
 
     function test_layout_numberedExtendsLegalBody() public view {
@@ -158,7 +149,7 @@ contract LegalBodyStorageLayoutTest is StorageLayoutReader {
     /// @dev The check can fail on an entry: V3 is longer than the registry mock's layout but
     ///      does not start with it.
     function test_layout_assertExtendsRefusesALayoutThatDoesNotStartWithTheOlder() public {
-        vm.expectRevert(bytes("out/LegalBodyVersions.sol/LegalBodyV3Mock.json entry 0: label: manager != _name"));
+        vm.expectRevert(bytes("out/LegalBodyVersions.sol/LegalBodyV3Mock.json entry 0: label: registrar != _name"));
         this.assertExtendsExternal(
             "out/MockIdentityRegistry.sol/MockIdentityRegistry.json", _versionArtifact("LegalBodyV3Mock")
         );
@@ -166,13 +157,13 @@ contract LegalBodyStorageLayoutTest is StorageLayoutReader {
 
     /// @dev The check can fail on length: a later version cannot drop storage.
     function test_layout_assertExtendsRefusesAShorterLayout() public {
-        vm.expectRevert(bytes("out/LegalBody.sol/LegalBody.json dropped storage: 13 < 16"));
+        vm.expectRevert(bytes("out/LegalBody.sol/LegalBody.json dropped storage: 11 < 14"));
         this.assertExtendsExternal(_versionArtifact("LegalBodyV3Mock"), LEGAL_BODY);
     }
 
     /// @dev The snapshot comparison can fail: one entry moved by a slot is caught.
     function test_layout_snapshotComparisonCatchesAMovedEntry() public {
-        vm.expectRevert(bytes("LegalBody entry 11: slot of dissolutionInitiator: 10 != 12"));
+        vm.expectRevert(bytes("LegalBody entry 8: slot of dissolutionExecutableAt: 8 != 10"));
         this.assertMatchesTamperedSnapshot();
     }
 
@@ -183,7 +174,7 @@ contract LegalBodyStorageLayoutTest is StorageLayoutReader {
     function assertMatchesTamperedSnapshot() external view {
         Entry[] memory actual = _layout(LEGAL_BODY);
         Entry[] memory expected = _v1Snapshot();
-        expected[11].slot = 12;
+        expected[8].slot = 10;
         for (uint256 i; i < expected.length; ++i) {
             _assertEntryEq(actual[i], expected[i], string.concat("LegalBody entry ", vm.toString(i)));
         }
@@ -193,40 +184,52 @@ contract LegalBodyStorageLayoutTest is StorageLayoutReader {
 contract LegalBodyStoragePreservationTest is LegalBodyUpgradeTestBase {
     bytes32 internal constant PENDING_HASH = keccak256("amendment-pending");
     bytes32 internal constant VETOED_HASH = keccak256("amendment-vetoed");
-    string internal constant EIN = "98-7654321";
-    uint64 internal constant FORMATION_DATE = 1_690_000_000;
-    uint256 internal constant META_SLOT = 4;
 
-    // Slots of the state a migration may write, past LegalManager's twelve.
-    uint256 internal constant ADDED_SLOT = 12;
-    uint256 internal constant MIGRATIONS_SLOT = 13;
-    uint256 internal constant ADDED_THREE_SLOT = 14;
+    // LegalBody's slots that the raw comparison reads by number (see the version 1 snapshot).
+    uint256 internal constant SCHEDULED_AT_SLOT = 6;
+    uint256 internal constant VETOED_SLOT = 7;
+    uint256 internal constant RECORD_SLOT = 9; // recordCount, then lastRecordBlock
+
+    // Slots of the state a migration may write, past LegalBody's ten.
+    uint256 internal constant ADDED_SLOT = 10;
+    uint256 internal constant MIGRATIONS_SLOT = 11;
+    uint256 internal constant ADDED_THREE_SLOT = 12;
+
+    // Positions in `_rawState` of the words read after the numbered slots.
+    uint256 internal constant PENDING_WORD = ADDED_THREE_SLOT + 1;
+    uint256 internal constant VETOED_WORD = ADDED_THREE_SLOT + 2;
+    uint256 internal constant INITIALIZED_WORD = ADDED_THREE_SLOT + 3;
+    uint256 internal constant REENTRANCY_WORD = ADDED_THREE_SLOT + 4;
+    uint256 internal constant IMPLEMENTATION_WORD = ADDED_THREE_SLOT + 5;
+
+    /// @dev No word skipped in `_assertWordsEq`.
+    uint256 internal constant NONE = type(uint256).max;
 
     struct BodyState {
-        address manager;
+        address registrar;
         address guardian;
         uint256 amendmentDelay;
-        LegalManager.Status status;
-        string ein;
-        uint64 formationDate;
+        ILegalBody.Status status;
         bytes32 operatingAgreementHash;
         uint256 agentId;
         uint256 pendingScheduledAt;
         bool vetoedFlag;
-        address dissolutionInitiator;
         uint256 dissolutionExecutableAt;
+        uint64 recordCount;
+        uint64 lastRecordBlock;
     }
 
     struct Protected {
         address guardian;
         uint256 amendmentDelay;
         uint256 agentId;
-        LegalManager.Status status;
+        ILegalBody.Status status;
         bytes32 operatingAgreementHash;
     }
 
-    /// @dev A body with every LegalManager field holding a non-default value: an amendment
-    ///      scheduled, another hash vetoed, a dissolution initiated by the guardian.
+    /// @dev A body with every LegalBody field holding a non-default value: an amendment
+    ///      scheduled, another hash vetoed, a dissolution initiated by the guardian, and two
+    ///      records (creation and the dissolution).
     function _filledBody() internal returns (address body) {
         body = _create();
         uint256 deadline = block.timestamp + 1 hours;
@@ -235,34 +238,33 @@ contract LegalBodyStoragePreservationTest is LegalBodyUpgradeTestBase {
         vm.prank(novi);
         factory.scheduleOperatingAgreementUpdate(body, PENDING_HASH, deadline, sig);
         vm.startPrank(guardian);
-        LegalManager(payable(body)).cancelOperatingAgreementUpdate(VETOED_HASH);
-        LegalManager(payable(body)).initiateDissolution();
+        LegalBody(body).cancelOperatingAgreementUpdate(VETOED_HASH);
+        LegalBody(body).initiateDissolution();
         vm.stopPrank();
-        // The factory creates every body with an empty EIN and a zero formation date. Written
-        // directly so the struct's first two members hold values that a shifted layout would lose.
-        vm.store(body, bytes32(META_SLOT), bytes32(bytes(EIN)) | bytes32(bytes(EIN).length * 2));
-        vm.store(body, bytes32(META_SLOT + 1), bytes32(uint256(FORMATION_DATE)));
     }
 
     function _read(address body) internal view returns (BodyState memory s) {
-        LegalManager lm = LegalManager(payable(body));
-        s.manager = lm.manager();
-        s.guardian = lm.guardian();
-        s.amendmentDelay = lm.amendmentDelay();
-        s.status = lm.status();
-        (s.ein, s.formationDate, s.operatingAgreementHash, s.agentId) = lm.meta();
-        s.pendingScheduledAt = lm.scheduledAt(PENDING_HASH);
-        s.vetoedFlag = lm.vetoed(VETOED_HASH);
-        s.dissolutionInitiator = lm.dissolutionInitiator();
-        s.dissolutionExecutableAt = lm.dissolutionExecutableAt();
+        LegalBody lb = LegalBody(body);
+        s.registrar = lb.registrar();
+        s.guardian = lb.guardian();
+        s.amendmentDelay = lb.amendmentDelay();
+        s.status = lb.status();
+        s.operatingAgreementHash = lb.operatingAgreementHash();
+        s.agentId = lb.agentId();
+        s.pendingScheduledAt = lb.scheduledAt(PENDING_HASH);
+        s.vetoedFlag = lb.vetoed(VETOED_HASH);
+        s.dissolutionExecutableAt = lb.dissolutionExecutableAt();
+        s.recordCount = lb.recordCount();
+        s.lastRecordBlock = lb.lastRecordBlock();
     }
 
     function _protected(address body) internal view returns (Protected memory p) {
-        LegalManager lm = LegalManager(payable(body));
-        p.guardian = lm.guardian();
-        p.amendmentDelay = lm.amendmentDelay();
-        p.status = lm.status();
-        (,, p.operatingAgreementHash, p.agentId) = lm.meta();
+        LegalBody lb = LegalBody(body);
+        p.guardian = lb.guardian();
+        p.amendmentDelay = lb.amendmentDelay();
+        p.status = lb.status();
+        p.operatingAgreementHash = lb.operatingAgreementHash();
+        p.agentId = lb.agentId();
     }
 
     /// @dev Which of the fields no migration may touch differ between `a` and `b`, in the order
@@ -289,25 +291,35 @@ contract LegalBodyStoragePreservationTest is LegalBodyUpgradeTestBase {
         return keccak256(abi.encode(uint256(keccak256(bytes(id))) - 1)) & ~bytes32(uint256(0xff));
     }
 
-    /// @dev Every storage word a body can hold in these tests: LegalManager's twelve slots, the
-    ///      mocks' appended slots, the two mapping entries, the initializer and reentrancy
-    ///      namespaces and the implementation slot.
+    /// @dev Every storage word a body can hold in these tests: LegalBody's ten slots, the mocks'
+    ///      appended slots, the two mapping entries, the initializer and reentrancy namespaces
+    ///      and the implementation slot.
     function _rawState(address body) internal view returns (bytes32[] memory words) {
-        words = new bytes32[](20);
+        words = new bytes32[](IMPLEMENTATION_WORD + 1);
         for (uint256 i; i <= ADDED_THREE_SLOT; ++i) {
             words[i] = vm.load(body, bytes32(i));
         }
-        words[15] = vm.load(body, keccak256(abi.encode(PENDING_HASH, uint256(8))));
-        words[16] = vm.load(body, keccak256(abi.encode(VETOED_HASH, uint256(9))));
-        words[17] = vm.load(body, _namespacedSlot("openzeppelin.storage.Initializable"));
-        words[18] = vm.load(body, _namespacedSlot("openzeppelin.storage.ReentrancyGuard"));
-        words[19] = vm.load(body, ERC1967Utils.IMPLEMENTATION_SLOT);
+        words[PENDING_WORD] = vm.load(body, keccak256(abi.encode(PENDING_HASH, SCHEDULED_AT_SLOT)));
+        words[VETOED_WORD] = vm.load(body, keccak256(abi.encode(VETOED_HASH, VETOED_SLOT)));
+        words[INITIALIZED_WORD] = vm.load(body, _namespacedSlot("openzeppelin.storage.Initializable"));
+        words[REENTRANCY_WORD] = vm.load(body, _namespacedSlot("openzeppelin.storage.ReentrancyGuard"));
+        words[IMPLEMENTATION_WORD] = vm.load(body, ERC1967Utils.IMPLEMENTATION_SLOT);
     }
 
-    function _assertWordsEq(bytes32[] memory actual, bytes32[] memory expected, uint256 skip) internal pure {
+    /// @dev The record slot after one more recorded change in the current block: the count
+    ///      moves on by one, and the last record's block becomes this one.
+    function _nextRecord(bytes32 recordWord) internal view returns (bytes32) {
+        uint64 count = uint64(uint256(recordWord));
+        return bytes32(uint256(count + 1) | (block.number << 64));
+    }
+
+    function _assertWordsEq(bytes32[] memory actual, bytes32[] memory expected, uint256 skipA, uint256 skipB)
+        internal
+        pure
+    {
         assertEq(actual.length, expected.length, "word count");
         for (uint256 i; i < expected.length; ++i) {
-            if (i == skip) continue;
+            if (i == skipA || i == skipB) continue;
             assertEq(actual[i], expected[i], string.concat("word ", vm.toString(i)));
         }
     }
@@ -321,37 +333,38 @@ contract LegalBodyStoragePreservationTest is LegalBodyUpgradeTestBase {
         BodyState memory before = _read(body);
 
         // Every field holds a non-default value, so a field lost or shifted by the upgrade shows.
-        assertEq(before.manager, address(factory));
+        assertEq(before.registrar, address(factory));
         assertEq(before.guardian, guardian);
         assertEq(before.amendmentDelay, DELAY);
-        assertEq(uint8(before.status), uint8(LegalManager.Status.WindingDown));
-        assertEq(before.ein, EIN);
-        assertEq(before.formationDate, FORMATION_DATE);
+        assertEq(uint8(before.status), uint8(ILegalBody.Status.WindingDown));
         assertEq(before.operatingAgreementHash, OA);
         assertEq(before.agentId, agentId);
         assertEq(before.pendingScheduledAt, block.timestamp + DELAY);
         assertTrue(before.vetoedFlag);
-        assertEq(before.dissolutionInitiator, guardian);
         assertEq(before.dissolutionExecutableAt, block.timestamp + DELAY);
+        assertEq(before.recordCount, 2, "creation and the dissolution");
+        assertEq(before.lastRecordBlock, block.number);
+        assertGt(before.lastRecordBlock, 0);
 
         LegalBodyV2Mock v2 = _publishV2();
+        vm.roll(block.number + 10);
         _upgrade(body, 2);
         assertEq(_implementationOf(body), address(v2));
 
         BodyState memory afterwards = _read(body);
-        assertEq(afterwards.manager, before.manager, "manager");
+        assertEq(afterwards.registrar, before.registrar, "registrar");
         assertEq(afterwards.guardian, before.guardian, "guardian");
         assertEq(afterwards.amendmentDelay, before.amendmentDelay, "amendmentDelay");
         assertEq(uint8(afterwards.status), uint8(before.status), "status");
-        assertEq(afterwards.ein, before.ein, "meta.ein");
-        assertEq(afterwards.formationDate, before.formationDate, "meta.formationDate");
-        assertEq(afterwards.operatingAgreementHash, before.operatingAgreementHash, "meta.operatingAgreementHash");
-        assertEq(afterwards.agentId, before.agentId, "meta.agentId");
+        assertEq(afterwards.operatingAgreementHash, before.operatingAgreementHash, "operatingAgreementHash");
+        assertEq(afterwards.agentId, before.agentId, "agentId");
         assertEq(afterwards.pendingScheduledAt, before.pendingScheduledAt, "scheduledAt");
         assertEq(afterwards.vetoedFlag, before.vetoedFlag, "vetoed");
-        assertEq(afterwards.dissolutionInitiator, before.dissolutionInitiator, "dissolutionInitiator");
         assertEq(afterwards.dissolutionExecutableAt, before.dissolutionExecutableAt, "dissolutionExecutableAt");
-        // The appended variable starts on a fresh slot, not on top of LegalManager's.
+        // The move is itself a recorded change, the one change the upgrade makes to these fields.
+        assertEq(afterwards.recordCount, before.recordCount + 1, "recordCount");
+        assertEq(afterwards.lastRecordBlock, block.number, "lastRecordBlock");
+        // The appended variable starts on a fresh slot, not on top of LegalBody's.
         assertEq(LegalBodyV2Mock(payable(body)).added(), 42);
     }
 
@@ -363,6 +376,9 @@ contract LegalBodyStoragePreservationTest is LegalBodyUpgradeTestBase {
         address body = _filledBody();
         LegalBodyV2Mock v2 = _publishV2();
         bytes32[] memory before = _rawState(body);
+        // The raw words are the body's own mapping entries, not empty slots.
+        assertEq(uint256(before[PENDING_WORD]), LegalBody(body).scheduledAt(PENDING_HASH));
+        assertEq(before[VETOED_WORD], bytes32(uint256(1)));
 
         _upgrade(body, 2);
         bytes32[] memory afterwards = _rawState(body);
@@ -370,9 +386,10 @@ contract LegalBodyStoragePreservationTest is LegalBodyUpgradeTestBase {
         bytes32[] memory expected = before;
         expected[ADDED_SLOT] = bytes32(uint256(42));
         expected[MIGRATIONS_SLOT] = bytes32(uint256(1));
-        expected[17] = bytes32(uint256(2)); // initialized at version 2
-        expected[19] = bytes32(uint256(uint160(address(v2))));
-        _assertWordsEq(afterwards, expected, type(uint256).max);
+        expected[RECORD_SLOT] = _nextRecord(before[RECORD_SLOT]); // the move is recorded
+        expected[INITIALIZED_WORD] = bytes32(uint256(2)); // initialized at version 2
+        expected[IMPLEMENTATION_WORD] = bytes32(uint256(uint160(address(v2))));
+        _assertWordsEq(afterwards, expected, NONE, NONE);
     }
 
     function test_route_twoToThree_writesOnlyTheNewVersionsState() public {
@@ -388,9 +405,10 @@ contract LegalBodyStoragePreservationTest is LegalBodyUpgradeTestBase {
         bytes32[] memory expected = before;
         expected[MIGRATIONS_SLOT] = bytes32(uint256(2));
         expected[ADDED_THREE_SLOT] = bytes32(uint256(7));
-        expected[17] = bytes32(uint256(3));
-        expected[19] = bytes32(uint256(uint160(address(v3))));
-        _assertWordsEq(afterwards, expected, type(uint256).max);
+        expected[RECORD_SLOT] = _nextRecord(before[RECORD_SLOT]);
+        expected[INITIALIZED_WORD] = bytes32(uint256(3));
+        expected[IMPLEMENTATION_WORD] = bytes32(uint256(uint160(address(v3))));
+        _assertWordsEq(afterwards, expected, NONE, NONE);
         // Version 2's step did not run again for a body that already took it.
         assertEq(LegalBodyV3Mock(payable(body)).added(), 42);
     }
@@ -399,6 +417,7 @@ contract LegalBodyStoragePreservationTest is LegalBodyUpgradeTestBase {
         address body = _filledBody();
         _publishV2();
         _publishV3();
+        bytes32 startRecord = _rawState(body)[RECORD_SLOT];
         uint256 snapshot = vm.snapshotState();
 
         _upgrade(body, 3);
@@ -411,8 +430,11 @@ contract LegalBodyStoragePreservationTest is LegalBodyUpgradeTestBase {
         bytes32[] memory stepwise = _rawState(body);
         assertEq(LegalBodyV3Mock(payable(body)).migrations(), 2);
 
-        // The migration counter records how many steps ran, so it is the one word that may differ.
-        _assertWordsEq(stepwise, direct, MIGRATIONS_SLOT);
+        // The migration counter and the record count the steps that ran, so they are the two
+        // words that may differ: the stepwise route has one more of each.
+        _assertWordsEq(stepwise, direct, MIGRATIONS_SLOT, RECORD_SLOT);
+        assertEq(direct[RECORD_SLOT], _nextRecord(startRecord), "one recorded move");
+        assertEq(stepwise[RECORD_SLOT], _nextRecord(_nextRecord(startRecord)), "two recorded moves");
         assertEq(direct[ADDED_SLOT], bytes32(uint256(42)));
         assertEq(direct[ADDED_THREE_SLOT], bytes32(uint256(7)));
     }
@@ -447,12 +469,15 @@ contract LegalBodyStoragePreservationTest is LegalBodyUpgradeTestBase {
         assertEq(LegalBodyNumberedMock(payable(body)).migrations(), 1);
     }
 
+    /// The factory refuses a move to the faulty version, so its step is run straight through the
+    /// body's own upgrade entry, called as the body's registrar: the comparison still sees what
+    /// the step wrote.
     function test_migration_comparisonCatchesTheFaultyVersion() public {
         address body = _filledBody();
         LegalBodyFaultyMock faulty = new LegalBodyFaultyMock();
-        _publish(address(faulty));
         Protected memory before = _protected(body);
-        _upgrade(body, 2);
+        vm.prank(address(factory));
+        LegalBody(body).upgradeToAndCall(address(faulty), abi.encodeCall(ILegalBodyVersion.migrate, (1)));
         Protected memory afterwards = _protected(body);
 
         bool[5] memory c = _changed(before, afterwards);

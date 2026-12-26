@@ -26,19 +26,29 @@ import {
 import { verifyPublicStatement } from "../../src/legalBody/publicStatement";
 import {
   type StatementOutcome,
+  activeLegalBodies,
   bodyCodeView,
   errorFactsOf,
   forgetCodeMismatchLines,
+  forgetGuardianDiffersLines,
   isCanonicalAgentId,
   pendingUpgradeState,
   statementForAddress,
   statementForAgent,
   statementForBodyAddress,
 } from "../../src/legalBody/statements";
+import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqliteWorldIdExceptionRepository } from "../../src/persistence/worldIdExceptionRepository";
 import { EXCEPTION_CREDENTIAL, newExceptionReference } from "../../src/persistence/worldStore";
-import { ACTION, CHAIN_ID, FACTORY, recordHuman } from "../helpers/customerCompanyFixtures";
+import {
+  ACTION,
+  CHAIN_ID,
+  FACTORY,
+  identityOver,
+  recordHuman,
+  recordIdentity,
+} from "../helpers/customerCompanyFixtures";
 import { H, OTHER_FACTORY, REGISTRY, appendCheck } from "../helpers/legalBodyFixtures";
 import {
   CLOCK_MS,
@@ -63,6 +73,10 @@ import {
 const WALLET = getAddress("0x00000000000000000000000000000000000a11e7");
 const OTHER_OWNER = getAddress("0x00000000000000000000000000000000000a0002");
 const STRAY_BODY = getAddress("0x00000000000000000000000000000000000ba5e1");
+/** Another wallet than the rows' guardian: the one a completed change of guardian names. */
+const NEW_GUARDIAN = getAddress("0x00000000000000000000000000000000000a0b01");
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 let s: StatementStores;
 let chain: FakeStatementChain;
@@ -70,6 +84,7 @@ let printed: string[];
 
 beforeEach(() => {
   forgetCodeMismatchLines();
+  forgetGuardianDiffersLines();
   s = openStatementStores();
   chain = new FakeStatementChain();
   printed = [];
@@ -590,6 +605,225 @@ describe("the facts", () => {
       declaration: 1,
       human: 1,
     });
+  });
+});
+
+describe("the guardian the factory records", () => {
+  /**
+   * A production deployment whose guardian, the tenant, is a verified human with a verified
+   * identity record of the same person, and a count of every read of the World row and of the
+   * identity record.
+   */
+  function verifiedOnProduction() {
+    const identityRepo = new SqliteIdentityRepository(s.db);
+    recordIdentity(identityRepo, TENANT, {
+      at: CLOCK_MS - 30 * DAY_MS,
+      expiresAt: CLOCK_MS + 3 * 365 * DAY_MS,
+      // The nullifier of the World row `readyCompany` records for the tenant.
+      nullifier: `nullifier-${TENANT.toLowerCase()}`,
+    });
+    const deps = statementDeps(s, chain, {
+      environment: "production",
+      identity: identityOver(identityRepo, () => CLOCK_MS),
+    });
+    const spies = {
+      world: vi.spyOn(s.store, "findByTenant"),
+      identityLatest: vi.spyOn(identityRepo, "latest"),
+      identityLatestPassed: vi.spyOn(identityRepo, "latestPassed"),
+      identityList: vi.spyOn(identityRepo, "list"),
+    };
+    const reads = () =>
+      Object.fromEntries(Object.entries(spies).map(([k, spy]) => [k, spy.mock.calls.length]));
+    return { deps, reads };
+  }
+
+  test("the factory's guardian is the row's, in any letter case: both flags read from the records, true for this verified guardian, and no line", async () => {
+    const row = linkedBody();
+    chain.addBody(row, { guardian: row.guardian.toLowerCase() as Address });
+    const { deps, reads } = verifiedOnProduction();
+
+    const out = expectStatement(await agent42(deps));
+    expect(out.statement.message.guardianHumanVerified).toBe(true);
+    expect(out.guardianIdentityVerified).toBe(true);
+    expect(reads().world).toBeGreaterThan(0);
+    expect(reads().identityLatest).toBeGreaterThan(0);
+    expect(opsLines("legal_body_guardian_differs")).toEqual([]);
+  });
+
+  test("the factory records another guardian: the standing reads inactive, both flags false though the tenant is a verified human with a verified identity, neither record is read, and one warn line holds the legal body's id only", async () => {
+    const row = linkedBody();
+    chain.addBody(row, { guardian: NEW_GUARDIAN });
+    const { deps, reads } = verifiedOnProduction();
+
+    const out = expectStatement(await agent42(deps));
+    expect(out.standing).toBe("inactive");
+    expect(out.statement.message.standing).toBe("inactive");
+    expect(out.statement.message.guardianHumanVerified).toBe(false);
+    expect(out.guardianIdentityVerified).toBe(false);
+    expect(reads()).toEqual({
+      world: 0,
+      identityLatest: 0,
+      identityLatestPassed: 0,
+      identityList: 0,
+    });
+    // Still a statement, signed and logged, the flags in its evidence.
+    await expect(
+      verifyPublicStatement(out.statement, {
+        attestor: TEST_ATTESTOR.address,
+        expectedChainId: CHAIN_ID,
+        nowSeconds: CLOCK_S,
+      }),
+    ).resolves.toBe(true);
+    expect(s.statements.latest(row.legalBodyId)?.evidence).toMatchObject({
+      humanVerified: false,
+      identityVerified: false,
+    });
+    expect(opsLines("legal_body_guardian_differs")).toEqual([
+      { level: "warn", legalBodyId: row.legalBodyId },
+    ]);
+    const all = printed.join("\n").toLowerCase();
+    for (const wallet of [NEW_GUARDIAN, TENANT])
+      expect(all).not.toContain(wallet.slice(2).toLowerCase());
+
+    // The same chain once the factory's guardian is the row's again, with no completed change
+    // noted on the order: the tenant is that verified human, and only the flags and the standing
+    // moved.
+    chain.addBody(row);
+    const same = expectStatement(await agent42(deps));
+    expect(same.statement.message.guardianHumanVerified).toBe(true);
+    expect(same.guardianIdentityVerified).toBe(true);
+    expect({ ...out.statement.message, guardianHumanVerified: true, standing: "active" }).toEqual(
+      same.statement.message,
+    );
+    expect(same.standing).toBe("active");
+    expect(same.bodyCode).toEqual(out.bodyCode);
+    expect(opsLines("legal_body_guardian_differs")).toHaveLength(1);
+  });
+
+  test("a lasting difference: the line at once, not again within the hour, again after it, and one of its own for another body; the flag false every time", async () => {
+    const row = linkedBody();
+    chain.addBody(row, { guardian: NEW_GUARDIAN });
+    let now = 1_900_000_000_000;
+    const deps = statementDeps(s, chain, { now: () => now });
+    for (const at of [0, 59 * 60_000, 61 * 60_000]) {
+      now = 1_900_000_000_000 + at;
+      const out = expectStatement(await agent42(deps));
+      expect(out.statement.message.guardianHumanVerified).toBe(false);
+    }
+    const other = linkedBody({ agentId: "7" });
+    chain.addBody(other, { guardian: NEW_GUARDIAN });
+    expectStatement(await statementForAgent(deps, "7"));
+
+    expect(opsLines("legal_body_statement")).toHaveLength(4);
+    expect(opsLines("legal_body_guardian_differs")).toEqual([
+      { level: "warn", legalBodyId: row.legalBodyId },
+      { level: "warn", legalBodyId: row.legalBodyId },
+      { level: "warn", legalBodyId: other.legalBodyId },
+    ]);
+  });
+
+  test("by address, the statement rests on the guardian of the agent's own snapshot", async () => {
+    const row = linkedBody();
+    chain.addBody(row, { guardian: NEW_GUARDIAN });
+    const out = expectStatement(await statementForAddress(statementDeps(s, chain), OWNER));
+    expect(out.legalBodyId).toBe(row.legalBodyId);
+    expect(out.statement.message.guardianHumanVerified).toBe(false);
+    expect(opsLines("legal_body_guardian_differs")).toEqual([
+      { level: "warn", legalBodyId: row.legalBodyId },
+    ]);
+  });
+
+  test("a linked body beyond the four candidates: the guardian of the snapshot of its own, read at that block", async () => {
+    const companyId = checkedCompany();
+    const rows = [1, 2, 3, 4, 5].map(() => bodyIn("linked", s, companyId));
+    for (const row of rows) chain.addBody(row);
+    const [first] = rows as [LegalBodyRecord];
+    chain.link(first);
+    // The change of guardian completes between the two snapshots: only the second holds the body.
+    chain.beforeSnapshot = (n) => {
+      if (n === 2) chain.addBody(first, { guardian: NEW_GUARDIAN });
+    };
+
+    const out = expectStatement(await agent42());
+    expect(out.legalBodyId).toBe(first.legalBodyId);
+    expect(chain.snapshots).toHaveLength(2);
+    expect(out.statement.message.guardianHumanVerified).toBe(false);
+    expect(opsLines("legal_body_guardian_differs")).toEqual([
+      { level: "warn", legalBodyId: first.legalBodyId },
+    ]);
+  });
+
+  test("/transparency: each row is read with the guardian of its own body in the one snapshot; another guardian makes the standing inactive, so the body is left out of the active list, writes its line, and reads no World row", async () => {
+    linkedBody();
+    const changed = linkedBody({ agentId: "7" });
+    chain.addBody(changed, { guardian: NEW_GUARDIAN });
+    const world = vi.spyOn(s.store, "findByTenant");
+
+    const listed = await activeLegalBodies(statementDeps(s, chain), 10);
+    if (listed === "unavailable") throw new Error("the listing was unavailable");
+    expect(listed.map((entry) => entry.agentId)).toEqual(["42"]);
+    expect(chain.snapshots).toHaveLength(1);
+    expect(opsLines("legal_body_guardian_differs")).toEqual([
+      { level: "warn", legalBodyId: changed.legalBodyId },
+    ]);
+    // Only the row whose guardian is the factory's had its World row read.
+    expect(world).toHaveBeenCalledTimes(1);
+  });
+
+  /** The note the reader of the factory's changes writes on an order for a change it found. */
+  function noteChainChange(row: LegalBodyRecord, kind: string): void {
+    s.repo.recordEvent(row.legalBodyId, "note", "system", null, {
+      act: "chain_change",
+      kind,
+      txHash: H("7"),
+    });
+  }
+
+  test("a completed change noted, the row's guardian back on the factory's record: the standing reads inactive and both flags false, for good; the note is read once, neither record is read, and no line says the guardian differs", async () => {
+    const row = linkedBody();
+    // Changed away and back: the factory records the row's guardian again.
+    chain.addBody(row, { guardian: row.guardian });
+    noteChainChange(row, "guardian_changed");
+    const { deps, reads } = verifiedOnProduction();
+    const noted = vi.spyOn(s.repo, "guardianChangeNoted");
+
+    const out = expectStatement(await agent42(deps));
+    expect(out.standing).toBe("inactive");
+    expect(out.statement.message).toMatchObject({
+      bindingState: "linked",
+      standing: "inactive",
+      guardianHumanVerified: false,
+    });
+    expect(out.guardianIdentityVerified).toBe(false);
+    expect(s.statements.latest(row.legalBodyId)?.evidence).toMatchObject({
+      humanVerified: false,
+      identityVerified: false,
+    });
+    expect(noted.mock.calls).toEqual([[row.legalBodyId]]);
+    expect(reads()).toEqual({
+      world: 0,
+      identityLatest: 0,
+      identityLatestPassed: 0,
+      identityList: 0,
+    });
+    expect(opsLines("legal_body_guardian_differs")).toEqual([]);
+
+    // /transparency reads the same note: the body is left out of the active list.
+    await expect(activeLegalBodies(deps, 10)).resolves.toEqual([]);
+    expect(noted).toHaveBeenCalledTimes(2);
+  });
+
+  test("a note of another change on chain, a scheduled change of guardian: the standing and both flags as before", async () => {
+    const row = linkedBody();
+    noteChainChange(row, "guardian_change_scheduled");
+    const { deps } = verifiedOnProduction();
+
+    const out = expectStatement(await agent42(deps));
+    expect(out.statement.message).toMatchObject({
+      standing: "active",
+      guardianHumanVerified: true,
+    });
+    expect(out.guardianIdentityVerified).toBe(true);
   });
 });
 
@@ -1311,14 +1545,27 @@ describe("the line of a failed read: the errors beneath its name", () => {
 });
 
 describe("a refusal for integrity", () => {
-  test("the factory recorded another creator for the body: not_ours", async () => {
+  test("after a re-link the factory records the identity's new owner: the statement is signed and names that owner, whose code is the one read", async () => {
     const row = linkedBody();
     chain.addBody(row, { creator: OTHER_OWNER });
-    await expectRefused(
-      (signer) => agent42(statementDeps(s, chain, { signer })),
-      row.legalBodyId,
-      "not_ours",
-    );
+    chain.codes.set(OTHER_OWNER.toLowerCase(), "contract");
+    const { signer, signed } = countingSigner();
+
+    const out = expectStatement(await agent42(statementDeps(s, chain, { signer })));
+    expect(out.legalBodyId).toBe(row.legalBodyId);
+    expect(out.standing).toBe("active");
+    expect(out.statement.message).toMatchObject({
+      legalBody: row.bodyAddress,
+      identityOwnerAtCreation: OTHER_OWNER,
+      identityOwnerIsContract: true,
+      bindingState: "linked",
+      standing: "active",
+    });
+    // The row still holds the owner the link was accepted from.
+    expect(s.repo.findById(row.legalBodyId)?.identityOwner).toBe(OWNER);
+    expect(chain.codeReads.map((r) => r.address)).toEqual([OTHER_OWNER, OWNER]);
+    expect(signed()).toBe(1);
+    expect(opsLines("legal_body_statement_integrity")).toEqual([]);
   });
 
   test("the factory recorded no creator for the body: not_ours, before any other read", async () => {
@@ -1336,7 +1583,7 @@ describe("a refusal for integrity", () => {
 
   test("the body names another agent: agent_mismatch", async () => {
     const row = linkedBody();
-    chain.addBody(row, { metaAgentId: 43n });
+    chain.addBody(row, { bodyAgentId: 43n });
     await expectRefused(
       (signer) => agent42(statementDeps(s, chain, { signer })),
       row.legalBodyId,
@@ -1857,7 +2104,7 @@ test("no ops line carries a name, a filing number, an address or an error's text
   // A body with no public row, a refusal, a failing log write, a failing chain.
   chain.linked.set("42", STRAY_BODY);
   await statementForAgent(deps, "42");
-  chain.link(row, { wallet: WALLET, creator: OTHER_OWNER });
+  chain.link(row, { wallet: WALLET, creator: undefined });
   await statementForAgent(deps, "42");
   chain.link(row, { wallet: WALLET });
   const append = vi.spyOn(s.statements, "appendIfChanged").mockImplementation(() => {
@@ -1865,6 +2112,10 @@ test("no ops line carries a name, a filing number, an address or an error's text
   });
   await statementForAgent(deps, "42");
   append.mockRestore();
+  // A guardian the factory records that is not the row's.
+  chain.link(row, { wallet: WALLET, guardian: NEW_GUARDIAN });
+  await statementForAgent(deps, "42");
+  chain.link(row, { wallet: WALLET });
   chain.beforeSnapshot = () => {
     throw new Error(`HTTP 429 from https://rpc.example/v2/key for ${row.bodyAddress}`);
   };
@@ -1879,6 +2130,7 @@ test("no ops line carries a name, a filing number, an address or an error's text
       "legal_body_statement_unlisted_body",
       "legal_body_statement_integrity",
       "legal_body_statement_log_failed",
+      "legal_body_guardian_differs",
       "legal_body_statement_unavailable",
     ]),
   );

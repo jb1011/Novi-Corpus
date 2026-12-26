@@ -26,8 +26,10 @@ import { ContractRevertError } from "../../src/adapters/arc/relay";
 import { type ApiDeps, buildApiApp } from "../../src/api/app";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import {
+  AgentKeyChangedError,
   CreateCapError,
   MAX_CREATE_SUBMISSIONS_PER_ORDER,
+  adoptionOfRow,
   linkOfRow,
   submitCreateFor,
 } from "../../src/legalBody/create";
@@ -41,6 +43,7 @@ import {
 } from "../../src/legalBody/linkDoor";
 import { type LegalBodyOrderDeps, createOrder } from "../../src/legalBody/orders";
 import { LEGAL_BODY_SENTENCES } from "../../src/legalBody/sentences";
+import { LEGAL_BODY_OPERATING_AGREEMENT } from "../../src/legalBody/texts/operatingAgreement";
 import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
@@ -55,11 +58,13 @@ import {
   recordHuman,
 } from "../helpers/customerCompanyFixtures";
 import {
+  AGENT_WALLET,
   H,
   IDENTITY_OWNER,
   JWT_SECRET,
   LINK_HEAD,
   type LegalBodyStores,
+  PLACEHOLDER_ADOPTION_SIGNATURE,
   REGISTRY,
   TransportFailure,
   adoptFor,
@@ -84,6 +89,8 @@ const otherTenant = ANVIL_ACCOUNT_3.address;
 const PREVIOUS_OWNER = getAddress("0x00000000000000000000000000000000000001d0");
 const EXECUTOR = getAddress("0x000000000000000000000000000000000000e0e0");
 const CONTROLLER = getAddress("0x000000000000000000000000000000000000c0de");
+/** A wallet of the agent's own other than the key the guardian adopted with: a placeholder. */
+const OTHER_WALLET = getAddress("0x00000000000000000000000000000000000000b2");
 
 /** What the signer hands back for a create: its hash, its bytes and its nonce. */
 const SIGNED = { txHash: H("7"), rawTx: `0x02${"ee".repeat(120)}` as Hex, nonce: 7 };
@@ -155,17 +162,31 @@ function rowOf(id: string): LegalBodyRecord {
   return row;
 }
 
-/** A draft of `who`, placed through the order door for a company of its own, its agreement
- *  adopted by its guardian, as every link requires. */
-function draft(who: Address = tenant): LegalBodyRecord {
+/** A draft of `who`, placed through the order door for a company of its own, not adopted yet. */
+function placed(who: Address = tenant): LegalBodyRecord {
   const companyId = customerCompany(s, who, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
   });
   const view = createOrder(deps({ maxOpenPerTenant: 50, maxOrdersPerTenantPerDay: 50 }), who, {
     companyId,
   });
-  adoptFor(s, rowOf(view.id));
   return rowOf(view.id);
+}
+
+/** A draft of `who`, placed through the order door for a company of its own, its agreement
+ *  adopted by its guardian for `agentId` (an identity no other test order holds unless one is
+ *  given), as every link requires. */
+function draft(who: Address = tenant, agentId: bigint = BigInt(++agents)): LegalBodyRecord {
+  const row = placed(who);
+  adoptFor(s, row, Date.now(), { agentId });
+  return rowOf(row.legalBodyId);
+}
+
+/** The agent the order's agreement was adopted for, which its link must name. */
+function adoptedAgent(row: LegalBodyRecord): bigint {
+  const agentId = s.adoptions.find(row.legalBodyId)?.factory?.agentId;
+  if (agentId === undefined) throw new Error(`order ${row.legalBodyId}: not adopted for an agent`);
+  return BigInt(agentId);
 }
 
 /** A placeholder body address no other row holds. */
@@ -204,18 +225,26 @@ function recordSubmissions(id: string, n: number): void {
     ).toBe(true);
 }
 
-/** Submits the order's link through the door's own path, signed by the identity's owner, for an
- *  identity no other test order holds unless a link is given. */
+/** Submits the order's link through the door's own path, signed by the identity's owner, for the
+ *  identity its agreement was adopted for unless a link is given. */
 async function submitFor(
   row: LegalBodyRecord,
   p: { deps?: LegalBodyOrderDeps; link?: Partial<LegalBodyLink> } = {},
 ): Promise<LinkSubmitResult> {
-  const signed = await signedLink({ ...linkFor(row, { agentId: BigInt(++agents) }), ...p.link });
+  const signed = await signedLink({ ...linkFor(row, { agentId: adoptedAgent(row) }), ...p.link });
   return submitLinkAndCreate(p.deps ?? deps(), row.tenantId, row.legalBodyId, signed);
 }
 
-/** The chain's answer for a create that made the body it was expected to make. */
-function createdAs(txHash: Hex, bodyAddress: Address): CreateOutcome {
+/** The digest of the order's stored adoption. */
+function storedDigestOf(row: LegalBodyRecord): Hex {
+  const digest = s.adoptions.find(row.legalBodyId)?.digest;
+  if (digest === undefined) throw new Error(`order ${row.legalBodyId} holds no adoption`);
+  return digest;
+}
+
+/** The chain's answer for a create that made the body it was expected to make, using up the
+ *  adoption whose digest is `adoptionDigest`. */
+function createdAs(txHash: Hex, bodyAddress: Address, adoptionDigest: Hex): CreateOutcome {
   return {
     status: "created",
     created: {
@@ -228,6 +257,7 @@ function createdAs(txHash: Hex, bodyAddress: Address): CreateOutcome {
       blockNumber: Number(LINK_HEAD.number) + 1,
       deployedAt: DEPLOYED_AT,
     },
+    adoptionDigest,
   };
 }
 
@@ -300,6 +330,8 @@ function realCreate(id: string, hooks: { onSign?: () => void } = {}) {
     identityRegistry: REGISTRY,
     // The factory's kind as the start checks prove it; these tests read no body's code.
     factoryListsVersions: true,
+    // The version offered to new legal bodies, as the setting gives it by default.
+    startVersion: 1n,
   });
   chain.submitCreate.mockImplementation((p) => real.submitCreate(p));
   return { seam, steps };
@@ -312,7 +344,7 @@ describe("the order of effects, through a real LegalBodyChain", () => {
     const row = draft();
     const { seam, steps } = realCreate(row.legalBodyId);
     chain.createOutcome.mockImplementation(async (txHash, expected) =>
-      createdAs(txHash, expected.bodyAddress),
+      createdAs(txHash, expected.bodyAddress, storedDigestOf(row)),
     );
 
     const result = await submitFor(row);
@@ -386,7 +418,9 @@ describe("the door's wait for the receipt", () => {
     const row = draft();
     chain.createOutcome
       .mockResolvedValueOnce({ status: "absent" })
-      .mockImplementationOnce(async (txHash, expected) => createdAs(txHash, expected.bodyAddress));
+      .mockImplementationOnce(async (txHash, expected) =>
+        createdAs(txHash, expected.bodyAddress, storedDigestOf(row)),
+      );
 
     const result = await submitFor(row);
 
@@ -403,6 +437,46 @@ describe("the door's wait for the receipt", () => {
     expect(chain.createOutcome).toHaveBeenCalledWith(SIGNED.txHash, {
       bodyAddress: after.bodyAddress,
     });
+  });
+
+  test("a receipt that names the stored adoption as the one the factory used up writes no line about it", async () => {
+    const row = draft();
+    chain.createOutcome.mockImplementationOnce(async (txHash, expected) =>
+      createdAs(txHash, expected.bodyAddress, storedDigestOf(row)),
+    );
+
+    expect(await submitFor(row)).toMatchObject({ status: "deployed" });
+
+    expect(opsLines().filter((l) => l.opslog === "legal_body_adoption_digest_differs")).toEqual([]);
+  });
+
+  test("a receipt that names another adoption than the stored one: the order is deployed all the same and its adoption stays as stored, with one error line naming the order and both digests", async () => {
+    const row = draft();
+    const stored = s.adoptions.find(row.legalBodyId);
+    const other = H("e");
+    chain.createOutcome.mockImplementationOnce(async (txHash, expected) =>
+      createdAs(txHash, expected.bodyAddress, other),
+    );
+
+    const result = await submitFor(row);
+
+    const after = rowOf(row.legalBodyId);
+    expect(after.bindingState).toBe("deployed");
+    expect(after.createTxHash).toBe(SIGNED.txHash);
+    expect(after.deployedAt).toBe(DEPLOYED_AT);
+    expect(after.nextBindingCheckAt).toBe(startedAt);
+    expect(result).toEqual({ status: "deployed", order: orderViewOf(deps(), after) });
+    expect(s.adoptions.find(row.legalBodyId)).toEqual(stored);
+    expect(opsLines().filter((l) => l.opslog === "legal_body_adoption_digest_differs")).toEqual([
+      {
+        opslog: "legal_body_adoption_digest_differs",
+        at: expect.any(String),
+        level: "error",
+        orderId: row.legalBodyId,
+        chainDigest: other,
+        storedDigest: storedDigestOf(row),
+      },
+    ]);
   });
 
   test("a create still absent after five reads leaves the order reserved, on its schedule, with its one submission", async () => {
@@ -501,6 +575,73 @@ describe("a refusal of the create before anything was sent", () => {
       expect(after.nextBindingCheckAt, what).toBeNull();
       expect(chain.createOutcome, what).not.toHaveBeenCalled();
     }
+  });
+
+  test.each<[string, string, Record<string, string>]>([
+    ["BadAdoptionSignature", "adoption_not_accepted", {}],
+    ["BadAdoptionTime", "adoption_expired", {}],
+    ["AdoptionAlreadyUsed", "adoption_already_used", {}],
+    ["BadAgentKey", "agent_wallet_required", {}],
+    ["BadStatement", "create_would_revert", { errorName: "BadStatement" }],
+    ["UnknownVersion", "start_version_not_offered", {}],
+    ["VersionIsWithdrawn", "start_version_not_offered", {}],
+    ["VersionTooYoung", "start_version_not_offered", {}],
+    ["VersionCodeChanged", "start_version_not_offered", {}],
+    ["VersionBrokeBody", "start_version_not_offered", {}],
+  ])(
+    "the factory's %s at the create lapses the order with refused_before_send, and is answered %s",
+    async (errorName, code, detail) => {
+      const row = draft();
+      chain.submitCreate.mockRejectedValueOnce(revert(errorName));
+
+      const result = await submitFor(row);
+
+      const after = rowOf(row.legalBodyId);
+      expect(after.bindingState).toBe("lapsed");
+      expect(result).toEqual({
+        status: "refused",
+        code,
+        order: orderViewOf(deps(), after),
+        detail,
+      });
+      expect(s.repo.listEvents(row.legalBodyId).filter((e) => e.kind === "lapsed")).toEqual([
+        expect.objectContaining({
+          detail: { reason: "refused_before_send", blockTime: Number(LINK_HEAD.timestamp) },
+        }),
+      ]);
+      expect(s.repo.listDeploySubmissions(row.legalBodyId)).toEqual([]);
+      expect(chain.createOutcome).not.toHaveBeenCalled();
+    },
+  );
+
+  test("a registry that names another wallet at the create than the key adopted with lapses the order with refused_before_send, and is answered agent_key_changed", async () => {
+    const row = reservedOrder();
+    chain.agentWallet.mockResolvedValue(OTHER_WALLET);
+
+    const result = await createAfterReserve(deps(), row, Number(LINK_HEAD.timestamp));
+
+    const after = rowOf(row.legalBodyId);
+    expect(result).toEqual({
+      status: "refused",
+      code: "agent_key_changed",
+      order: orderViewOf(deps(), after),
+      detail: {},
+    });
+    expect(s.repo.listEvents(row.legalBodyId).filter((e) => e.kind === "lapsed")).toEqual([
+      expect.objectContaining({
+        detail: { reason: "refused_before_send", blockTime: Number(LINK_HEAD.timestamp) },
+      }),
+    ]);
+    expect(opsLines()).toEqual([
+      expect.objectContaining({
+        opslog: "legal_body_create_refused",
+        orderId: row.legalBodyId,
+        code: "agent_key_changed",
+        errorName: "AgentKeyChangedError",
+        lapsed: true,
+      }),
+    ]);
+    expect(chain.submitCreate).not.toHaveBeenCalled();
   });
 
   test("a not_recorded on an order another order lapsed meanwhile is refused with order_lapsed", async () => {
@@ -606,7 +747,41 @@ describe("submitCreateFor", () => {
     expect(p.signature).toBe(row.linkSignature);
   });
 
-  test("each cap reached is a CreateCapError of its kind, before any chain call", async () => {
+  test("submits the guardian's adoption beside the link, as adoptionOfRow builds it from the stored one", async () => {
+    const row = reservedOrder();
+
+    await submitCreateFor(deps(), row);
+
+    const [p] = chain.submitCreate.mock.calls[0]!;
+    expect(p.adoption).toStrictEqual(adoptionOfRow(deps(), row));
+    expect(p.adoption.agentKey).toBe(AGENT_WALLET);
+  });
+
+  test("a registry that names another wallet than the key adopted with throws AgentKeyChangedError before any cap is counted: nothing is signed and nothing is recorded", async () => {
+    // One order with room under every cap, one whose own cap is reached: both throw the same.
+    const fresh = reservedOrder();
+    const full = reservedOrder();
+    recordSubmissions(full.legalBodyId, MAX_CREATE_SUBMISSIONS_PER_ORDER);
+    chain.agentWallet.mockResolvedValue(OTHER_WALLET);
+
+    for (const row of [fresh, full]) {
+      await expect(submitCreateFor(deps(), row)).rejects.toBeInstanceOf(AgentKeyChangedError);
+      // The registry is read for the reserved row's own agent, at the latest block.
+      expect(chain.agentWallet).toHaveBeenLastCalledWith(BigInt(row.agentId as string));
+    }
+    expect(chain.submitCreate).not.toHaveBeenCalled();
+    expect(s.repo.listDeploySubmissions(fresh.legalBodyId)).toEqual([]);
+    expect(rowOf(fresh.legalBodyId).bindingState).toBe("reserved");
+  });
+
+  test("the registry's wallet is the adopted key whatever its letter case", async () => {
+    const row = reservedOrder();
+    chain.agentWallet.mockResolvedValue(AGENT_WALLET.toLowerCase() as Address);
+
+    await expect(submitCreateFor(deps(), row)).resolves.toEqual({ status: "sent", ...SIGNED });
+  });
+
+  test("each cap reached is a CreateCapError of its kind, before the create is asked of the chain", async () => {
     expect(MAX_CREATE_SUBMISSIONS_PER_ORDER).toBe(3);
 
     // The tenant holds 3 creates in 24 hours, all on one order; the deployment 4, one of them
@@ -636,7 +811,7 @@ describe("submitCreateFor", () => {
 });
 
 describe("createAfterReserve: a cap reached at the create", () => {
-  test("each cap answers reserved, never a 429 or a 503: the order stays reserved on its schedule, and the chain is not called", async () => {
+  test("each cap answers reserved, never a 429 or a 503: the order stays reserved on its schedule, and no create is asked of the chain", async () => {
     const earlier = reservedOrder();
     recordSubmissions(earlier.legalBodyId, MAX_CREATE_SUBMISSIONS_PER_ORDER);
     const cases: [CreateCapError["kind"], LegalBodyRecord, Partial<LegalBodyOrderDeps>][] = [
@@ -667,9 +842,46 @@ describe("createAfterReserve: a cap reached at the create", () => {
   });
 });
 
+describe("adoptionOfRow", () => {
+  test("builds the adoption the create carries from the guardian's stored adoption in the factory's form", () => {
+    const row = draft();
+    const stored = s.adoptions.find(row.legalBodyId);
+    if (stored?.factory == null || stored.statement === null) throw new Error("not adopted");
+
+    expect(adoptionOfRow(deps(), row)).toStrictEqual({
+      statement: stored.statement,
+      agentKey: AGENT_WALLET,
+      version: BigInt(stored.factory.startVersion),
+      issuedAt: BigInt(stored.issuedAt),
+      signature: PLACEHOLDER_ADOPTION_SIGNATURE,
+    });
+  });
+
+  test("throws for an order with no adoption, and for an adoption in an earlier form, which the factory does not take", () => {
+    expect(() => adoptionOfRow(deps(), placed())).toThrow(/holds no adoption/);
+
+    const earlier = placed();
+    // The six-field form, as the doors stored it before they served the factory's: no agent.
+    s.adoptions.insert({
+      legalBodyId: earlier.legalBodyId,
+      manifestHash: earlier.oaManifestHash as Hex,
+      textId: LEGAL_BODY_OPERATING_AGREEMENT.id,
+      textVersion: LEGAL_BODY_OPERATING_AGREEMENT.version,
+      guardian: tenant,
+      issuedAt: Number(LINK_HEAD.timestamp),
+      signature: PLACEHOLDER_ADOPTION_SIGNATURE,
+      digest: H("d"),
+      adoptedAt: Math.floor(Date.now() / 1000),
+      statement: null,
+      factory: null,
+    });
+    expect(() => adoptionOfRow(deps(), earlier)).toThrow(/earlier form/);
+  });
+});
+
 describe("linkOfRow", () => {
   test("rebuilds the link the identity's owner signed from the reserved row; a draft holds none", async () => {
-    const row = draft();
+    const row = draft(tenant, 4_242n);
     const link = linkFor(row, { agentId: 4_242n });
     await submitLinkAndCreate(deps(), tenant, row.legalBodyId, await signedLink(link));
 
@@ -717,7 +929,7 @@ describe("the link door on REST, with the create", () => {
     const app = makeApp(deps());
     const row = draft();
     chain.createOutcome.mockImplementationOnce(async (txHash, expected) =>
-      createdAs(txHash, expected.bodyAddress),
+      createdAs(txHash, expected.bodyAddress, storedDigestOf(row)),
     );
 
     const res = await answerOf(
@@ -726,7 +938,7 @@ describe("the link door on REST, with the create", () => {
         "POST",
         linkPath(row.legalBodyId),
         await sessionOf(ANVIL_ACCOUNT_2),
-        await signedLink(linkFor(row)),
+        await signedLink(linkFor(row, { agentId: adoptedAgent(row) })),
       ),
     );
 
@@ -746,7 +958,7 @@ describe("the link door on REST, with the create", () => {
         "POST",
         linkPath(row.legalBodyId),
         await sessionOf(ANVIL_ACCOUNT_2),
-        await signedLink(linkFor(row)),
+        await signedLink(linkFor(row, { agentId: adoptedAgent(row) })),
       ),
     );
 
@@ -768,7 +980,7 @@ describe("the link door on REST, with the create", () => {
         "POST",
         linkPath(row.legalBodyId),
         await sessionOf(ANVIL_ACCOUNT_2),
-        await signedLink(linkFor(row)),
+        await signedLink(linkFor(row, { agentId: adoptedAgent(row) })),
       ),
     );
 
@@ -800,7 +1012,7 @@ describe("the link door on REST, with the create", () => {
           "POST",
           linkPath(row.legalBodyId),
           token,
-          await signedLink(linkFor(row, { agentId: BigInt(++agents) })),
+          await signedLink(linkFor(row, { agentId: adoptedAgent(row) })),
         ),
       );
 

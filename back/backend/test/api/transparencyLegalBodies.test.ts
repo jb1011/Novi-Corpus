@@ -170,7 +170,7 @@ function situations(): Record<string, LegalBodyRecord> {
 
   // A body that names another agent than its row's.
   rows.otherAgent = linkedBody("11");
-  chain.addBody(rows.otherAgent, { metaAgentId: 99n });
+  chain.addBody(rows.otherAgent, { bodyAgentId: 99n });
   return rows;
 }
 
@@ -335,13 +335,9 @@ describe("activeLegalBodies", () => {
   test("a row the chain or the records disagree with is skipped, with the statement's integrity ops line", async () => {
     const good = linkedBody("1");
     const otherAgent = linkedBody("2");
-    chain.addBody(otherAgent, { metaAgentId: 99n });
+    chain.addBody(otherAgent, { bodyAgentId: 99n });
     const noCreator = linkedBody("3");
     chain.addBody(noCreator, { creator: undefined });
-    const otherCreator = linkedBody("4");
-    chain.addBody(otherCreator, {
-      creator: getAddress("0x00000000000000000000000000000000000a0002"),
-    });
     const forAgents = linkedBody("5");
     const find = s.companies.find.bind(s.companies);
     vi.spyOn(s.companies, "find").mockImplementation((companyId: string) => {
@@ -354,10 +350,20 @@ describe("activeLegalBodies", () => {
     expect(agentIdsOf(await list())).toEqual([good.agentId]);
     expect(opsLines("legal_body_statement_integrity")).toEqual([
       { legalBodyId: forAgents.legalBodyId, problem: "unsupported_purpose" },
-      { legalBodyId: otherCreator.legalBodyId, problem: "not_ours" },
       { legalBodyId: noCreator.legalBodyId, problem: "not_ours" },
       { legalBodyId: otherAgent.legalBodyId, problem: "agent_mismatch" },
     ]);
+  });
+
+  test("a body the factory records under the identity's new owner, after a re-link, is listed like any other", async () => {
+    const good = linkedBody("1");
+    const relinked = linkedBody("4");
+    chain.addBody(relinked, {
+      creator: getAddress("0x00000000000000000000000000000000000a0002"),
+    });
+
+    expect(agentIdsOf(await list())).toEqual([relinked.agentId, good.agentId]);
+    expect(opsLines("legal_body_statement_integrity")).toEqual([]);
   });
 
   test("a row missing a field its state requires is skipped before the snapshot, with the ops line", async () => {
@@ -498,7 +504,7 @@ describe("activeLegalBodies", () => {
   test("no ops line carries a name, a filing number, an address or an error's text", async () => {
     linkedBody("1");
     const refused = linkedBody("2");
-    chain.addBody(refused, { metaAgentId: 99n });
+    chain.addBody(refused, { bodyAgentId: 99n });
     await list();
     chain.beforeSnapshot = () => {
       throw new TransportFailure();

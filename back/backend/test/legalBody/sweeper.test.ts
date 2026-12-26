@@ -1,9 +1,9 @@
 /**
  * The legal-body sweeper: the loop that, each tick, settles the due reserved orders, checks the due
- * bindings and, on the first tick and every 120th after it, abandons expired drafts and runs the
- * customer-company housekeeping. Each row is worked under its order's lock and in its own
- * try/catch; a row whose pass throws moves back in its listing instead of staying first; and the
- * loop takes no token from any budget.
+ * bindings, reads the factory's changes since the last tick and, on the first tick and every 120th
+ * after it, abandons expired drafts and runs the customer-company housekeeping. Each row is worked
+ * under its order's lock and in its own try/catch; a row whose pass throws moves back in its
+ * listing instead of staying first; and the loop takes no token from any budget.
  *
  * The database is real (in memory, or on disk for the restart). The chain is a fake whose answers
  * each test steers; any member it does not fake throws when read. The process clock is injected
@@ -17,8 +17,16 @@ import { join } from "node:path";
 import type Database from "better-sqlite3";
 import { type Address, type Hex, getAddress, keccak256, toHex } from "viem";
 import { type Mock, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { LegalBodyChainPort, LegalBodyCreated } from "../../src/adapters/arc/legalBodyChain";
+import type {
+  ChangeNoticeChainPort,
+  LegalBodyChainPort,
+  LegalBodyCreated,
+} from "../../src/adapters/arc/legalBodyChain";
 import { DEFAULT_LEGAL_BODY_SWEEP_INTERVAL_MS, loadConfig } from "../../src/config/env";
+import {
+  type ChangeNoticeDeps,
+  NOTICE_HEAD_MARGIN_BLOCKS,
+} from "../../src/legalBody/changeNotices";
 import { type LegalBodyOrderDeps, createOrder, orderLockKey } from "../../src/legalBody/orders";
 import {
   HOUSEKEEPING_BATCH,
@@ -33,8 +41,17 @@ import {
   GUARDIAN_EMAIL_PREVIOUS_SECONDS,
   SqliteGuardianEmailRepository,
 } from "../../src/persistence/guardianEmailRepository";
+import {
+  type LegalBodyNoticeCursorStore,
+  SqliteLegalBodyNoticeCursorRepository,
+} from "../../src/persistence/legalBodyNoticeCursorRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
-import { ANVIL_ACCOUNT_2, recordHuman } from "../helpers/customerCompanyFixtures";
+import {
+  ANVIL_ACCOUNT_2,
+  CHAIN_ID,
+  FACTORY,
+  recordHuman,
+} from "../helpers/customerCompanyFixtures";
 import {
   IDENTITY_OWNER,
   LINK_HEAD,
@@ -60,9 +77,10 @@ let filings = 0;
 let agents = 1_000;
 let links = 0;
 let submissions = 0;
-/** The bodies the fake factory has created (lower-case), and each create's record by its hash. */
+/** The bodies the fake factory has created (lower-case), and each create's record by its hash,
+ *  with the digest of the adoption it used up. */
 let createdBodies: Set<string>;
-let creations: Map<Hex, LegalBodyCreated>;
+let creations: Map<Hex, { created: LegalBodyCreated; adoptionDigest: Hex }>;
 /** The body each identity's pointer names, by agentId. */
 let pointers: Map<string, Address>;
 let expireEvidence: Mock<() => number>;
@@ -89,8 +107,8 @@ function fakeChain() {
       createdBodies.has(bodyAddress.toLowerCase()) ? "created" : "absent",
     ),
     createOutcome: vi.fn<LegalBodyChainPort["createOutcome"]>(async (txHash) => {
-      const created = creations.get(txHash);
-      return created ? { status: "created", created } : { status: "absent" };
+      const made = creations.get(txHash);
+      return made ? { status: "created", ...made } : { status: "absent" };
     }),
     findCreation: vi.fn<LegalBodyChainPort["findCreation"]>(async () => undefined),
     rebroadcastCreate: vi.fn<LegalBodyChainPort["rebroadcastCreate"]>(async () => {}),
@@ -207,20 +225,24 @@ function recordCreate(row: LegalBodyRecord, nonce: number): Hex {
 }
 
 /** The fake factory created the row's body with `txHash`: its state reads `created` and that
- *  hash's receipt names it. */
+ *  hash's receipt names it, with the adoption it used up. The orders here are reserved through the
+ *  repository and hold no stored adoption, so it is one of the row's own, a placeholder. */
 function createdOnChain(row: LegalBodyRecord, txHash: Hex): void {
   if (!row.bodyAddress || !row.agentId || !row.identityOwner || !row.linkDigest)
     throw new Error(`order ${row.legalBodyId} holds no link`);
   createdBodies.add(row.bodyAddress.toLowerCase());
   creations.set(txHash, {
-    legalBody: row.bodyAddress,
-    agentId: BigInt(row.agentId),
-    identityOwner: row.identityOwner,
-    guardian: row.guardian,
-    linkDigest: row.linkDigest,
-    txHash,
-    blockNumber: Number(LINK_HEAD.number) - 1,
-    deployedAt: nowSeconds() - 5,
+    created: {
+      legalBody: row.bodyAddress,
+      agentId: BigInt(row.agentId),
+      identityOwner: row.identityOwner,
+      guardian: row.guardian,
+      linkDigest: row.linkDigest,
+      txHash,
+      blockNumber: Number(LINK_HEAD.number) - 1,
+      deployedAt: nowSeconds() - 5,
+    },
+    adoptionDigest: keccak256(toHex(`sweeper-adoption-${row.legalBodyId}`)),
   });
 }
 
@@ -630,6 +652,99 @@ describe("housekeeping", () => {
     expect(linesNamed("legal_body_housekeeping")).toEqual([
       expect.objectContaining({ companiesAbandoned: 1, previousEmailsCleared: 0 }),
     ]);
+  });
+});
+
+// ── The factory's changes ───────────────────────────────────────────────────────────────────
+
+describe("the factory's changes", () => {
+  /** The reader's own chain, apart from the orders' fake, so its reads are told apart. */
+  function changeChain() {
+    return {
+      chainId: CHAIN_ID,
+      factory: FACTORY,
+      head: vi.fn<ChangeNoticeChainPort["head"]>(async () => ({
+        number: noticeHead,
+        timestamp: BigInt(nowSeconds()),
+      })),
+      factoryChanges: vi.fn<ChangeNoticeChainPort["factoryChanges"]>(async () => []),
+    } satisfies ChangeNoticeChainPort;
+  }
+  let noticeHead: bigint;
+
+  function changeNotices(
+    noticeChain: ReturnType<typeof changeChain>,
+    cursor: LegalBodyNoticeCursorStore,
+  ): ChangeNoticeDeps {
+    return {
+      repo: s.repo,
+      chain: noticeChain,
+      docStore: s.docStore,
+      cursor,
+      notice: undefined,
+      transaction: (fn) => s.repo.transaction(fn),
+      environment: "sandbox",
+    };
+  }
+
+  beforeEach(() => {
+    noticeHead = 9_000n;
+  });
+
+  test("every tick runs the reader after the binding checks and before the housekeeping: the first tick starts its cursor at the head plus one, the next reads the blocks since", async () => {
+    const due = deployedOrder(clock);
+    pointAt(due);
+    const noticeChain = changeChain();
+    const cursor = new SqliteLegalBodyNoticeCursorRepository(db);
+    const sw = sweeper({ changeNotices: changeNotices(noticeChain, cursor) });
+
+    await sw.tick();
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(9_001n);
+    expect(noticeChain.factoryChanges).not.toHaveBeenCalled();
+    const [bindingRead] = chain.linkedLegalBody.mock.invocationCallOrder;
+    const [noticeHeadRead] = noticeChain.head.mock.invocationCallOrder;
+    const [housekeepingRun] = expireEvidence.mock.invocationCallOrder;
+    expect(bindingRead).toBeLessThan(noticeHeadRead as number);
+    expect(noticeHeadRead).toBeLessThan(housekeepingRun as number);
+
+    // The reader stays the margin behind the head.
+    noticeHead = 9_040n + NOTICE_HEAD_MARGIN_BLOCKS;
+    await sw.tick();
+    expect(noticeChain.factoryChanges.mock.calls).toEqual([
+      [{ fromBlock: 9_001n, toBlock: 9_040n }],
+    ]);
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(9_041n);
+    expect(linesNamed("legal_body_sweep_failed")).toEqual([]);
+  });
+
+  test("a run of the reader that throws does not stop the tick: one line names the leg and the error, never its message; the housekeeping still runs, and the next tick runs the reader again", async () => {
+    const noticeChain = changeChain();
+    const cursor = new SqliteLegalBodyNoticeCursorRepository(db);
+    const get = vi.spyOn(cursor, "get").mockImplementationOnce(() => {
+      throw new DiskFault();
+    });
+    const sw = sweeper({ changeNotices: changeNotices(noticeChain, cursor) });
+
+    await sw.tick();
+    expect(linesNamed("legal_body_sweep_failed")).toEqual([
+      expect.objectContaining({ level: "warn", leg: "change_notices", errorName: "DiskFault" }),
+    ]);
+    expect(lines.join("\n")).not.toContain("hidden-location");
+    expect(expireEvidence).toHaveBeenCalledTimes(1);
+    expect(expireStaleCompanies).toHaveBeenCalledTimes(1);
+
+    await sw.tick();
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(cursor.get(CHAIN_ID, FACTORY)).toBe(9_001n);
+  });
+
+  test("a sweeper without the reader's dependencies runs no reader", async () => {
+    const sw = sweeper();
+    await sw.tick();
+    expect(linesNamed("legal_body_sweep_failed")).toEqual([]);
+    expect(
+      db.prepare("SELECT COUNT(*) AS n FROM legal_body_notice_cursor").get() as { n: number },
+    ).toEqual({ n: 0 });
   });
 });
 

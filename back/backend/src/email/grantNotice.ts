@@ -44,7 +44,9 @@ import {
  * none.
  *
  * The notice of a narrowing or a revocation (`grantChangeNotice.ts`) shares these deps and the
- * writer of a notice's emails and link (`writeNoticeEmails`).
+ * writer of a notice's emails and link (`writeNoticeEmails`). The notice of a change recorded on a
+ * legal body (`legalBodyChangeNotice.ts`) shares the deps and the writer of the emails alone
+ * (`enqueueNoticeEmails`): it carries no link.
  */
 
 export interface GrantNoticeDeps {
@@ -86,12 +88,11 @@ export function grantNoticeUrl(publicAppUrl: string, token: string): string {
 
 /**
  * Writes one notice, inside the caller's transaction, its key found free under that transaction's
- * lock: mints its link (`input.link`), then writes the email to the current address under
- * `keys.current` and, when there is one, the same email to the previous address under
- * `keys.previous`, both with the words `input.words` gives for the link. One notice, one link,
- * whatever the number of emails. Throws when the current key is taken: the row there is not this
- * call's, and the link would be no one's, so the caller's transaction takes the link back. Answers
- * the email to the current address as anyone may read it, and the other email's id.
+ * lock: mints its link (`input.link`), then writes its emails (`enqueueNoticeEmails`) with the words
+ * `input.words` gives for the link. One notice, one link, whatever the number of emails. Throws when
+ * the current key is taken: the row there is not this call's, and the link would be no one's, so
+ * the caller's transaction takes the link back. Answers the email to the current address as anyone
+ * may read it, and the other email's id.
  */
 export function writeNoticeEmails(
   deps: Pick<GrantNoticeDeps, "outbox" | "links" | "publicAppUrl">,
@@ -107,13 +108,44 @@ export function writeNoticeEmails(
   },
 ): { email: OutboxRow; previousEmailId: string | null } {
   const { token } = deps.links.mint(input.link);
-  const notice = {
+  return enqueueNoticeEmails(deps, {
     kind: input.kind,
     subjectRef: input.subjectRef,
-    ...input.words(grantNoticeUrl(deps.publicAppUrl, token)),
-  };
+    to: input.to,
+    keys: input.keys,
+    words: input.words(grantNoticeUrl(deps.publicAppUrl, token)),
+  });
+}
+
+/**
+ * Writes the emails of one notice to the Guardian, inside the caller's transaction: the email to
+ * the current address under `keys.current` and, when there is one, the email to the previous
+ * address under `keys.previous`, in `previousWords` when given and otherwise in the same words.
+ * The notices with a link reach it through `writeNoticeEmails`, with one set of words; the notice
+ * of a change recorded on a legal body, which carries no link, calls it directly, with a set of
+ * words for each address. Throws when the current key is taken: the row there is not this call's.
+ * Answers the email to the current address as anyone may read it, and the other email's id.
+ */
+export function enqueueNoticeEmails(
+  deps: Pick<GrantNoticeDeps, "outbox">,
+  input: {
+    kind: Extract<
+      OutboxKind,
+      "grant_signature_notice" | "grant_change_notice" | "legal_body_change_notice"
+    >;
+    /** The legal body's public id. */
+    subjectRef: string;
+    to: Pick<GuardianEmailRecipients, "current" | "previous">;
+    keys: { current: string; previous: string };
+    words: { subject: string; text: string; html: string };
+    /** The words of the email to the previous address; absent, they are `words`. */
+    previousWords?: { subject: string; text: string; html: string };
+  },
+): { email: OutboxRow; previousEmailId: string | null } {
+  const notice = { kind: input.kind, subjectRef: input.subjectRef };
   const current = deps.outbox.enqueue({
     ...notice,
+    ...input.words,
     idempotencyKey: input.keys.current,
     to: input.to.current,
   });
@@ -123,6 +155,7 @@ export function writeNoticeEmails(
       ? null
       : deps.outbox.enqueue({
           ...notice,
+          ...(input.previousWords ?? input.words),
           idempotencyKey: input.keys.previous,
           to: input.to.previous,
         });

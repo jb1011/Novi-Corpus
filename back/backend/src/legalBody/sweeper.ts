@@ -2,18 +2,23 @@ import { opsLog } from "../observability/opsLog";
 import { withKeyedLock } from "../payments/keyedMutex";
 import { type AbandonReason, isDraftExpired } from "../persistence/legalBodyRepository";
 import { checkBinding } from "./binding";
+import { type ChangeNoticeDeps, readChangeNotices } from "./changeNotices";
 import { type LegalBodyOrderDeps, orderLockKey } from "./orders";
 import { RESOLVE_FIRST_INTERVAL_MS, resolveOrder } from "./resolver";
 
 /**
- * THE LEGAL-BODY SWEEPER: the timer that settles reserved orders and watches bindings.
+ * THE LEGAL-BODY SWEEPER: the timer that settles reserved orders, watches bindings and tells the
+ * Guardians of the factory's changes.
  *
  * A door does what it can while its caller waits; the rest is this loop's. Each tick, in order:
  *  1. up to `maxPerTick` reserved orders whose resolve schedule is due (`listReserved`), each
  *     settled from the chain (`resolveOrder`);
  *  2. up to `maxPerTick` bodies whose binding check is due (`listBindingDue`), each checked
  *     (`checkBinding`);
- *  3. on the first tick and every `HOUSEKEEPING_EVERY_N_TICKS` after it, the housekeeping: the
+ *  3. the factory's changes since the last tick, each told to its body's Guardian
+ *     (`readChangeNotices`): at most `NOTICE_WINDOWS_PER_TICK` windows of blocks, read from where
+ *     the last run stopped;
+ *  4. on the first tick and every `HOUSEKEEPING_EVERY_N_TICKS` after it, the housekeeping: the
  *     drafts no longer linkable are abandoned, then the customer companies' evidence bytes and
  *     stale companies are expired, then the Guardians' previous email addresses whose seven days
  *     are over are cleared, at most `HOUSEKEEPING_BATCH` of each.
@@ -22,18 +27,20 @@ import { RESOLVE_FIRST_INTERVAL_MS, resolveOrder } from "./resolver";
  *
  * ONE WRITER PER ORDER: every row is worked under its order's lock (`orderLockKey`), the lock the
  * doors take, so a door and the sweeper never move one order at the same time. Neither the
- * resolver nor the binding check takes it: the lock is not re-entrant.
+ * resolver nor the binding check takes it: the lock is not re-entrant. The reader of the factory's
+ * changes takes no order lock: it writes no order state, only a note and the outbox.
  *
  * NOBODY CAN STOP IT. Both listings are deployment-scoped (a row of another factory or chain is
  * never listed) and scheduled, soonest first: every answer of the resolver and the binding check
  * that leaves a row in place moves its schedule, so a row that cannot be settled backs off instead
  * of staying due. A pass that throws (a fault that is not the chain's, which those two let
  * through) moves the row's schedule forward here, so it cannot stay first and starve the rows
- * behind it. Each row, each listing and each housekeeping call has its own try/catch and one log
- * line naming the error, never its message: one failure never stops the tick, and a tick that
- * throws all the same is followed by the next one. It takes no token from any budget, so a caller
- * that empties the doors' budget does not slow it: `maxPerTick` is its bound, at most ten rows a
- * tick, a handful of reads each.
+ * behind it. Each row, each listing, the reader of the changes and each housekeeping call has its
+ * own try/catch and one log line naming the error, never its message: one failure never stops the
+ * tick, and a tick that throws all the same is followed by the next one. It takes no token from
+ * any budget, so a caller that empties the doors' budget does not slow it: `maxPerTick` is its
+ * bound, at most ten rows a tick, a handful of reads each, and the reader of the changes reads at
+ * most `NOTICE_WINDOWS_PER_TICK` windows of blocks a tick.
  *
  * The loop is the formation sweeper's: a self-rescheduling `setTimeout` guarded against
  * overlapping ticks, unref'd so a pending tick never keeps a process alive.
@@ -61,6 +68,13 @@ export interface LegalBodySweeperDeps extends LegalBodyOrderDeps {
      *  sweeper's clock), cleared, bounded by its caller. Absent, none is cleared. */
     clearExpiredPreviousEmails?: (nowMs: number) => number;
   };
+  /** The reader of the factory's changes, run every tick after the binding checks, so the tick
+   *  (`intervalMs`) is part of how long after a completed change of guardian the doors that refuse
+   *  on its note start to refuse (`changeNotices.ts`). The composition root sets it wherever the
+   *  sweeper runs. Absent, no change is read: no notice is queued and no change of guardian is
+   *  noted, so those doors never refuse on one; the standing still compares the guardian the
+   *  factory records with the order's at each statement. */
+  changeNotices?: ChangeNoticeDeps;
 }
 
 /** The two legs that work scheduled rows. */
@@ -114,6 +128,9 @@ export class LegalBodySweeper {
     try {
       await this.guarded("resolve", () => this.workDue("resolve"));
       await this.guarded("binding", () => this.workDue("binding"));
+      const changeNotices = this.d.changeNotices;
+      if (changeNotices !== undefined)
+        await this.guarded("change_notices", () => readChangeNotices(changeNotices));
       if (housekeeping) await this.housekeep();
     } finally {
       this.ticks++;

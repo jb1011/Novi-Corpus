@@ -7,12 +7,14 @@
  * The real API app with its order doors, the statement by agent and the Charter record; the real
  * repositories over a database file and a file document store; the real sweeper; and the real
  * chain adapter over anvil, where the real NoviController relays the create to the real
- * LegalBodyFactory. The deployment serves the Charter pair (`2026-11-draft-6`): the Guardian's
- * company is declared under its declaration and checked as the operator records a passed check,
- * and the order carries grant `A` of the grant fixtures. The identity registry is the mock
- * registry the factory reads. The agent's wallet is a `MockERC1271Wallet` whose one signer is a
- * key made in this file: the identity's owner sets the wallet as the agent's with the signer's
- * signature, which the registry asks the wallet to accept under ERC-1271.
+ * LegalBodyFactory. The deployment serves the Charter pair of the changeable guardian
+ * (`2026-12-draft-8`), once the checks the server runs at start for that pair pass against this
+ * file's factory: the Guardian's company is declared under its declaration and checked as the
+ * operator records a passed check, and the order carries grant `A` of the grant fixtures. The
+ * identity registry is the mock registry the factory reads. The agent's wallet is a
+ * `MockERC1271Wallet` whose one signer is a key made in this file: the identity's owner sets the
+ * wallet as the agent's with the signer's signature, which the registry asks the wallet to accept
+ * under ERC-1271.
  *
  * The check runs as the script runs it (`runActCheck`): its reads of the record go to the app at
  * the record's base, every request from a client of its own, and the node of `--rpc` is the anvil
@@ -120,6 +122,7 @@ import {
   type Guardian,
   JWT_SECRET,
   type LinkedHarness,
+  assertServedAtStart,
   identityOfKey,
   keyAt,
   mined,
@@ -162,8 +165,9 @@ const STATEMENT_BASE = `${RECORD_BASE}/legal-bodies/by-agent/`;
 /** The form's address on the same base. */
 const ACT_FORM = `${RECORD_BASE}/legal-bodies/act-form/1`;
 
-/** The Charter pair, by its agreement's version, as a deployment names it. */
-const CHARTER_VERSION = "2026-11-draft-6";
+/** The Charter pair, by its agreement's version, as a deployment names it: the Charter of the
+ *  changeable guardian. */
+const CHARTER_VERSION = "2026-12-draft-8";
 const ORDERS = "/legal-body-orders";
 /** A wallet change's deadline, after the latest block: the identity registry takes at most 300
  *  seconds. */
@@ -418,20 +422,32 @@ async function door(method: "GET" | "POST", path: string, body?: object) {
 }
 
 /**
- * The Guardian's order on the Charter with grant `A`, adopted with the Guardian's own wallet (the
- * served adoption message, signed as it arrives), linked for the identity by the owner's signature
- * of the served link message as it arrives, then pointed at by the owner as the binding door's
- * intent describes: the sweeper's next tick sees it linked. The steps of the harness's
- * `linkedOrder`, with the grant the Charter requires on the order.
+ * The Guardian's order on the Charter with grant `A`, adopted with the Guardian's own wallet for
+ * the identity (the served adoption message, in the factory's form, naming the contract account as
+ * the agent's key, signed as it arrives), linked for the identity by the owner's signature of the
+ * served link message as it arrives, then pointed at by the owner as the binding door's intent
+ * describes: the sweeper's next tick sees it linked. The steps of the harness's `linkedOrder`, with
+ * the grant the Charter requires on the order.
  */
 async function linkedCharterOrder(): Promise<{ id: string; body: Address }> {
   const ordered = await door("POST", ORDERS, { companyId: g.companyId, grant: structuredClone(A) });
   expect(ordered.status).toBe(201);
   const id: string = ordered.body.id;
-  const adoption = await door("POST", `${ORDERS}/${id}/adoption-message`, {});
+  // A block after the order is placed, as the chain makes one every half second: the message door
+  // dates the adoption by the head, and takes no head from before the second the order was placed.
+  await node.mine({ blocks: 1 });
+  const adoption = await door("POST", `${ORDERS}/${id}/adoption-message`, {
+    agentId: agentId.toString(),
+  });
   expect(adoption.status).toBe(200);
-  expect(adoption.body.typedData.primaryType).toBe("LegalBodyCharterAdoption");
+  expect(adoption.body.typedData.primaryType).toBe("LegalBodyAdoption");
+  expect(adoption.body.typedData.message).toMatchObject({
+    agentId: agentId.toString(),
+    agentKey: wallet,
+    guardian: g.address,
+  });
   const adopted = await door("POST", `${ORDERS}/${id}/adoption`, {
+    agentId: agentId.toString(),
     issuedAt: adoption.body.issuedAt,
     signature: await g.account.signTypedData(adoption.body.typedData),
   });
@@ -604,6 +620,9 @@ beforeAll(async () => {
     pub,
     executor: executor.address,
   });
+  // Before any order: the checks the server runs at start for the pair it serves pass against
+  // this file's factory.
+  await assertServedAtStart(pub, { factory: stack.factory, agreementVersion: CHARTER_VERSION });
   const arc = new ArcAdapter({
     publicClient: pub,
     managerWallet: walletOf(rpcUrl, executor),
@@ -622,6 +641,8 @@ beforeAll(async () => {
     identityRegistry: stack.registry,
     // The stack deploys a factory that lists versions, proved so at start in production.
     factoryListsVersions: true,
+    // The version offered to new legal bodies, as the setting gives it by default.
+    startVersion: 1n,
     maxHeadAgeSeconds: 120,
   });
   dir = mkdtempSync(join(tmpdir(), "legal-body-contract-wallet-act-"));

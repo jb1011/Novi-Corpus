@@ -86,13 +86,24 @@ const PENDING = 7;
 /** The gas limit the caller decided on, from an estimate plus whatever headroom it applies. */
 const GAS = 300_000n;
 
+/** A create in the factory's shape: the link as one tuple, its signature, the adoption as one
+ *  tuple. */
 const CREATE_ARGS = [
-  42n,
-  GUARDIAN,
-  172_800n,
-  `0x${"ab".repeat(32)}` as Hex,
-  1_900_000_000n,
+  {
+    agentId: 42n,
+    guardian: GUARDIAN,
+    amendmentDelay: 172_800n,
+    operatingAgreementHash: `0x${"ab".repeat(32)}` as Hex,
+    deadline: 1_900_000_000n,
+  },
   `0x${"cd".repeat(65)}` as Hex,
+  {
+    statement: "Words of adoption, written for a test.",
+    agentKey: "0x00000000000000000000000000000000000000A1" as Address,
+    version: 1n,
+    issuedAt: 1_899_990_000n,
+    signature: `0x${"ef".repeat(65)}` as Hex,
+  },
 ] as const;
 
 const CALL: RelayedCall = {

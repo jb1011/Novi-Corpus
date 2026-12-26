@@ -300,13 +300,15 @@ export class FakeStatementChain implements StatementChainPort {
   }
 
   /** The row's body is on chain: created by the row's identity owner, for the row's agent, Active,
-   *  under the row's frozen agreement, unless told otherwise. */
+   *  under the row's frozen agreement, with the row's guardian as the factory's record of its
+   *  guardian, unless told otherwise. */
   addBody(row: LegalBodyRecord, over: Partial<FakeBody> = {}): void {
     const { bodyAddress, agentId, identityOwner, oaManifestHash } = bodyOf(row);
     this.bodies.set(bodyAddress.toLowerCase(), {
       creator: identityOwner,
+      guardian: row.guardian,
       status: "active",
-      metaAgentId: BigInt(agentId),
+      bodyAgentId: BigInt(agentId),
       oaHash: oaManifestHash,
       ...over,
     });

@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import Database from "better-sqlite3";
 import { isAddress } from "viem";
 import { EntityLookupError } from "./errors";
-import type { SeenLegalBody } from "./store";
+import type { LegalBodyGuardian, SeenLegalBody } from "./store";
 
 /**
  * READ-ONLY view of the main legalbody.db.
@@ -273,19 +273,34 @@ function lowerAddressOrNull(v: string | null | undefined): string | null {
  * `legal_bodies_seen`, keyed by lowercased body address. Either source alone would leave a gap:
  * the API's record misses a body created while it was down or on a factory it no longer names,
  * and the monitor's sightings miss a body created before it started. Where both know a body, the
- * API's row comes first and a sighting only fills in a factory the row lacks.
+ * API's row comes first, and a sighting only fills in a factory the row lacks or names off the
+ * watch list.
+ *
+ * Only the bodies of the watched factories (`factories`, lowercased) are in the set. The monitor
+ * reads a body with the ABI of this build's legal body, so a body of another factory is not
+ * watched, from either source. A body no source holds a valid factory for stays in the set: every
+ * rule that needs its factory then escalates, rather than the body going unwatched.
+ *
+ * `guardians`, the changes of guardian the monitor read on chain, name the guardian of a body in
+ * the set over both sources, which hold the guardian of its creation.
  */
 export function indexLegalBodies(
   recorded: readonly LegalBodyRecord[],
   seen: readonly SeenLegalBody[],
+  factories: ReadonlySet<string>,
+  guardians: readonly LegalBodyGuardian[] = [],
 ): Map<string, WatchedLegalBody> {
-  const out = new Map<string, WatchedLegalBody>();
+  const watchedFactory = (f: string | null): boolean => f !== null && factories.has(f);
+  const merged = new Map<string, WatchedLegalBody>();
   const add = (b: WatchedLegalBody | null) => {
     if (!b) return;
-    const existing = out.get(b.address);
-    if (!existing) out.set(b.address, b);
-    else if (existing.factory === null && b.factory !== null)
-      out.set(b.address, { ...existing, factory: b.factory });
+    const existing = merged.get(b.address);
+    if (!existing) merged.set(b.address, b);
+    else if (
+      (existing.factory === null && b.factory !== null) ||
+      (!watchedFactory(existing.factory) && watchedFactory(b.factory))
+    )
+      merged.set(b.address, { ...existing, factory: b.factory });
   };
   for (const r of recorded) {
     const address = lowerAddressOrNull(r.address);
@@ -312,6 +327,14 @@ export function indexLegalBodies(
           }
         : null,
     );
+  }
+  const out = new Map<string, WatchedLegalBody>();
+  for (const [address, b] of merged)
+    if (b.factory === null || watchedFactory(b.factory)) out.set(address, b);
+  for (const g of guardians) {
+    const address = lowerAddressOrNull(g.address);
+    const body = address ? out.get(address) : undefined;
+    if (body) out.set(body.address, { ...body, guardian: g.guardian });
   }
   return out;
 }

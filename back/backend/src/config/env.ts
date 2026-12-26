@@ -61,9 +61,10 @@ export const DEFAULT_FORMATION_FILING_WORKING_DAYS = 5;
 
 /** The legal-body flow's settings when unset: the amendment delay of every new legal body (48
  *  hours, in seconds), then the caps on a tenant's open orders, its orders and its creates per 24
- *  hours, the deployment's creates per 24 hours, and the greatest age of a signed adoption of an
- *  order's agreement (600 seconds, as the statement of authority's). Also the fallback for a
- *  config with no `legalBodyFlow` block. */
+ *  hours, the deployment's creates per 24 hours, the greatest age of a signed adoption of an
+ *  order's agreement (600 seconds, as the statement of authority's), and the version of the legal
+ *  body's code new legal bodies are offered (the factory's first). Also the fallback for a config
+ *  with no `legalBodyFlow` block. */
 export const LEGAL_BODY_FLOW_DEFAULTS = Object.freeze({
   amendmentDelaySeconds: 172_800,
   maxOpenPerTenant: 3,
@@ -71,6 +72,7 @@ export const LEGAL_BODY_FLOW_DEFAULTS = Object.freeze({
   maxCreatesPerTenantPerDay: 5,
   maxCreatesPerDay: 100,
   adoptionMaxAgeSeconds: 600,
+  startVersion: 1,
 });
 
 /** The longest an adoption message may wait for its signature: a draft is linkable for 24 hours
@@ -426,8 +428,11 @@ const EnvSchema = z.object({
   MONITOR_WATCH_BEACONS: z.string().optional(),
   MONITOR_WATCH_FACTORIES: z.string().optional(),
   /** Extra LegalBodyFactory addresses to watch, comma-separated. LEGAL_BODY_FACTORY_ADDRESS is
-   *  watched anyway; after a factory redeploy the old one goes here, so the bodies it created
-   *  stay watched. */
+   *  watched anyway; after a redeploy of the same contract the old one goes here, so the bodies
+   *  it created stay watched. A factory from before this contract must not stay here: the monitor
+   *  reads every factory listed, and each body it created, with this build's ABIs only, so it
+   *  would not see that factory's creations and would misread its bodies. Only the bodies of the
+   *  factories watched are watched. */
   MONITOR_WATCH_LEGAL_BODY_FACTORIES: z.string().optional(),
 
   // --- doola formation provider (docs/design/2026-08-19-doola-formation-provider-design.md §2).
@@ -869,6 +874,19 @@ const EnvSchema = z.object({
       })
       .default(LEGAL_BODY_FLOW_DEFAULTS.adoptionMaxAgeSeconds),
   ),
+  /** The version of the legal body's code new legal bodies are offered, by its number on the
+   *  factory's list: a whole number from 1 to 4294967295 (the factory numbers its versions in 32
+   *  bits). Set here, never read as the latest version the factory lists; checked at start against
+   *  the factory (`assertStartVersionOffered`). */
+  LEGAL_BODY_START_VERSION: z.preprocess(
+    blankAsUnset,
+    z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(4_294_967_295)
+      .default(LEGAL_BODY_FLOW_DEFAULTS.startVersion),
+  ),
   /** The pair of legal texts this deployment serves, named by its agreement's version. Unset or
    *  blank, the October pair. Read here as given; resolved at start, where any other name refuses
    *  boot. */
@@ -1146,6 +1164,9 @@ export interface Config {
     maxCreatesPerDay: number;
     /** Seconds: how long after it was issued a signed adoption is still accepted. */
     adoptionMaxAgeSeconds: number;
+    /** The version of the legal body's code new legal bodies are offered, by its number on the
+     *  factory's list (LEGAL_BODY_START_VERSION). */
+    startVersion: number;
   };
   /** Milliseconds between two ticks of the legal-body sweeper. Optional in the TYPE only, like
    *  `legalBodyFlow`: loadConfig always sets it, and a reader falls back to
@@ -2002,6 +2023,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       maxCreatesPerTenantPerDay: e.LEGAL_BODY_MAX_CREATES_PER_TENANT_PER_DAY,
       maxCreatesPerDay: e.LEGAL_BODY_MAX_CREATES_PER_DAY,
       adoptionMaxAgeSeconds: e.LEGAL_BODY_ADOPTION_MAX_AGE_SECONDS,
+      startVersion: e.LEGAL_BODY_START_VERSION,
     },
     legalBodySweepIntervalMs: e.LEGAL_BODY_SWEEP_INTERVAL_MS,
     legalBodyGasSeedUsdc: e.LEGAL_BODY_GAS_SEED_USDC,

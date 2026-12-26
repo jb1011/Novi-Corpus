@@ -19,7 +19,10 @@
  * legal-body sweeper; the real operator commands over the same database file; and the real chain
  * adapter over anvil, where the real NoviController relays each create to the real
  * LegalBodyFactory. The identity registry is the mock registry the factory reads. The deployment
- * is a sandbox that does not charge, with doola pinned to its sandbox and synthetic parties.
+ * is a sandbox that does not charge, with doola pinned to its sandbox and synthetic parties. It
+ * serves the Charter pair of the changeable guardian (`2026-12-draft-8`), once the checks the
+ * server runs at start for that pair pass against this file's factory. Its agreement has the words
+ * of adoption the factory's form signs, and each order carries grant `A` of the grant fixtures.
  *
  * One chain for the file. One database, document store, app and two sweepers per case, on one
  * clock: the wall clock, moved forward only together with the chain's, since the chain adapter
@@ -79,7 +82,7 @@ import {
   LEGAL_BODY_SWEEP_MAX_PER_TICK,
   LegalBodySweeper,
 } from "../../src/legalBody/sweeper";
-import { octoberLegalTexts } from "../../src/legalBody/texts/sets";
+import { legalTextsOf } from "../../src/legalBody/texts/sets";
 import { createLegalBodyResolver } from "../../src/payments/legalBody";
 import { SqliteCharterGrantChangeRepository } from "../../src/persistence/charterGrantChangeRepository";
 import { SqliteCharterGrantRepository } from "../../src/persistence/charterGrantRepository";
@@ -105,8 +108,17 @@ import { type AnvilHandle, startAnvil } from "../helpers/anvil";
 import { recordHuman, worldFor } from "../helpers/customerCompanyFixtures";
 import { type FakeDoola, fakeSandboxDoola } from "../helpers/formationFakes";
 import { paymentCfg } from "../helpers/formationPayment";
+import { A } from "../helpers/grantFixtures";
 import { type Json, answerOf, call } from "../helpers/legalBodyFixtures";
-import { JWT_SECRET, keyAt, mined, pointerFrom, walletOf } from "../helpers/legalBodyLinkedHarness";
+import {
+  CHARTER_VERSION,
+  JWT_SECRET,
+  assertServedAtStart,
+  keyAt,
+  mined,
+  pointerFrom,
+  walletOf,
+} from "../helpers/legalBodyLinkedHarness";
 import { type LegalBodyStack, deployLegalBodyStack } from "../helpers/legalBodyStack";
 
 /** This file's own port: 8545 to 8555 belong to the other anvil-based files. */
@@ -191,6 +203,9 @@ beforeAll(async () => {
     pub,
     executor: executor.address,
   });
+  // Before any order: the checks the server runs at start for the pair it serves pass against
+  // this file's factory.
+  await assertServedAtStart(pub, { factory: stack.factory, agreementVersion: CHARTER_VERSION });
   const arc = new ArcAdapter({
     publicClient: pub,
     managerWallet: walletOf(rpcUrl, executor),
@@ -209,6 +224,8 @@ beforeAll(async () => {
     identityRegistry: stack.registry,
     // The stack deploys a factory that lists versions, proved so at start in production.
     factoryListsVersions: true,
+    // The version offered to new legal bodies, as the setting gives it by default.
+    startVersion: 1n,
     maxHeadAgeSeconds: 120,
     now,
   });
@@ -285,8 +302,8 @@ function deploy(): Deployment {
     docStore,
     deployment,
     identityRegistry: stack.registry,
-    texts: octoberLegalTexts(),
-    // The agreement's wording is a draft, which only a sandbox serves.
+    texts: legalTextsOf(CHARTER_VERSION),
+    // The Charter's wording is a draft, which only a sandbox serves.
     environment: "sandbox",
     ...LEGAL_BODY_FLOW_DEFAULTS,
     doorBudget: open(),
@@ -622,17 +639,19 @@ async function companyView(g: Guardian, companyId: string): Promise<Json> {
 // ── The legal body, as the guardian and the identity's owner make it ──────────────────────────
 
 /**
- * Step 9: the guardian orders a legal body for its company, a draft, and reads the agreement the
- * link will anchor: it prints the filed name and the filing number. The guardian then adopts that
- * agreement with its own wallet, as the web app has it do before any link: the served adoption
- * message, signed as it arrives.
+ * Step 9: the guardian orders a legal body for its company on the Charter with grant `A`, a draft,
+ * and reads the agreement the link will anchor: it prints the filed name and the filing number.
+ * The guardian then adopts that agreement with its own wallet for `agentId`, as the web app has it
+ * do once the agent is chosen and before any link: the served adoption message, in the factory's
+ * form, signed as it arrives.
  */
 async function order(
   g: Guardian,
   companyId: string,
   filed: { legalName: string; filingNumber: string },
+  agentId: bigint,
 ): Promise<{ id: string; agreement: Json }> {
-  const ordered = await api("POST", ORDERS, g.token, { companyId });
+  const ordered = await api("POST", ORDERS, g.token, { companyId, grant: structuredClone(A) });
   expect(ordered.status).toBe(201);
   expect(ordered.body).toMatchObject({
     state: "draft",
@@ -646,10 +665,16 @@ async function order(
   expect(agreement.body.manifestHash).toBe(ordered.body.agreement.hash);
   expect(agreement.body.termsDoc).toContain(filed.legalName);
   expect(agreement.body.termsDoc).toContain(`with filing number "${filed.filingNumber}"`);
-  const served = await api("POST", `${orderPath(id)}/adoption-message`, g.token, {});
+  // A block after the order is placed, as the chain makes one every half second: the message door
+  // dates the adoption by the head, and takes no head from before the second the order was placed.
+  await node.mine({ blocks: 1 });
+  const served = await api("POST", `${orderPath(id)}/adoption-message`, g.token, {
+    agentId: agentId.toString(),
+  });
   expect(served.status).toBe(200);
-  expect(served.body.typedData.message.manifestHash).toBe(ordered.body.agreement.hash);
+  expect(served.body.typedData.message.operatingAgreementHash).toBe(ordered.body.agreement.hash);
   const adopted = await api("POST", `${orderPath(id)}/adoption`, g.token, {
+    agentId: agentId.toString(),
     issuedAt: served.body.issuedAt,
     signature: await g.account.signTypedData(served.body.typedData),
   });
@@ -657,10 +682,9 @@ async function order(
   return { id, agreement: agreement.body };
 }
 
-/** Step 10: an identity of the owner's key, the served link message signed by the owner, and the
- *  link door's answer: the body deployed. */
-async function link(g: Guardian, id: string): Promise<{ agentId: bigint; body: Address }> {
-  const agentId = await identityOfKey();
+/** Step 10: the served link message for the identity of the owner's key, signed by the owner, and
+ *  the link door's answer: the body deployed. */
+async function link(g: Guardian, id: string, agentId: bigint): Promise<Address> {
   const served = await api("POST", `${orderPath(id)}/link-message`, g.token, {
     agentId: agentId.toString(),
     ttlSeconds: 3_600,
@@ -674,7 +698,7 @@ async function link(g: Guardian, id: string): Promise<{ agentId: bigint; body: A
   });
   expect(linked.status).toBe(200);
   expect(linked.body).toMatchObject({ id, state: "deployed", agentId: agentId.toString() });
-  return { agentId, body: linked.body.bodyAddress };
+  return linked.body.bodyAddress;
 }
 
 /** Step 11: the owner writes the pointer the binding door's intent describes; the legal-body
@@ -699,8 +723,10 @@ async function standBehindLegalBody(
   companyId: string,
   filed: { legalName: string; filingNumber: string; filedOn: string },
 ): Promise<void> {
-  const { id, agreement } = await order(g, companyId, filed);
-  const { agentId, body } = await link(g, id);
+  // The agent first: an identity of the owner's key, which the adoption names.
+  const agentId = await identityOfKey();
+  const { id, agreement } = await order(g, companyId, filed, agentId);
+  const body = await link(g, id, agentId);
   await bind(g, id, agentId, body);
 
   const stated = await ask(`/legal-bodies/by-agent/${agentId}`);

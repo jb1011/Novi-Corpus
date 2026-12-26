@@ -203,6 +203,23 @@ describe("alertOf: which lines, and which fields leave", () => {
     expect(alertOf("legal_body_pot_off", { level: "warn", code: "setting" })).toBeUndefined();
     expect(alertOf("legal_body_pot_on", { level: "info", afterFailures: 1 })).toBeUndefined();
   });
+
+  test("the notice reader's stall line (changeNotices.ts): the lag in blocks leaves and never shapes the key, so a lag that grows is one alert; the blocks stay in the journal", () => {
+    const behind = (lagBlocks: number) =>
+      alertOf("legal_body_change_reader_behind", {
+        level: "error",
+        severity: "CRITICAL",
+        lagBlocks,
+        nextBlock: 1_000,
+        headBlock: 1_000 + lagBlocks - 1,
+      });
+    expect(behind(1_801)).toEqual({
+      rule: "legal_body_change_reader_behind",
+      key: "legal_body_change_reader_behind",
+      detail: { lagBlocks: 1_801 },
+    });
+    expect(behind(9_000)?.key).toBe(behind(1_801)?.key);
+  });
 });
 
 describe("buildCriticalAlerts: posting", () => {
@@ -271,6 +288,23 @@ describe("buildCriticalAlerts: posting", () => {
       detail: { sessionId: "ab12", ageHours: 7, repeats: 5 },
     });
     expect(REPEAT_AFTER_MS).toBe(60 * MINUTE);
+  });
+
+  test("the notice reader's stall, written every run of a sweep every 30 seconds for 90 minutes: two posts, the second saying how many runs were held back", async () => {
+    const alerts = build();
+    for (let run = 0; run < 180; run += 1) {
+      alerts.tap("legal_body_change_reader_behind", {
+        level: "error",
+        severity: "CRITICAL",
+        lagBlocks: 1_801 + 60 * run,
+      });
+      await alerts.idle();
+      clock.now += MINUTE / 2;
+    }
+    expect(posts.map((p) => p.body.detail)).toEqual([
+      { lagBlocks: 1_801 },
+      { lagBlocks: 1_801 + 60 * 120, repeats: 119 },
+    ]);
   });
 
   test("two keys are two alerts", async () => {

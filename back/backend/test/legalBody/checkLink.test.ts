@@ -12,6 +12,7 @@ import {
 import { privateKeyToAccount } from "viem/accounts";
 import { expect, test, vi } from "vitest";
 import {
+  type CreateAdoption,
   type LegalBodyChain,
   LegalBodyChainFaultError,
   LegalBodyGasTooHighError,
@@ -55,6 +56,14 @@ const link: LegalBodyLink = {
   deadline: HEAD.timestamp + 3_600n,
 };
 const expected = { tenant: TENANT, operatingAgreementHash: OA, amendmentDelay: 172_800n };
+/** The guardian's adoption the create carries beside the link: the simulation is its only judge. */
+const ADOPTION: CreateAdoption = {
+  statement: "Words of adoption, written for a test.",
+  agentKey: AGENT_WALLET,
+  version: 1n,
+  issuedAt: HEAD.timestamp - 60n,
+  signature: `0x${"6b".repeat(65)}`,
+};
 const DIGEST = offChainLinkDigest({ chainId: CHAIN_ID, factory: FACTORY, link });
 
 function sign(by = owner, l: LegalBodyLink = link): Promise<Hex> {
@@ -120,7 +129,7 @@ function realChainIsALinkChainPort(chain: LegalBodyChain): LinkChainPort {
 test("a valid link is accepted, with the signature, the block it was observed at and the gas limit", async () => {
   const chain = fakeChain();
   const signature = await sign();
-  const check = await checkLink(chain, { link, signature, expected });
+  const check = await checkLink(chain, { adoption: ADOPTION, link, signature, expected });
   expect(check).toStrictEqual({
     ok: true,
     identityOwner: owner.address,
@@ -132,7 +141,7 @@ test("a valid link is accepted, with the signature, the block it was observed at
     gasLimit: GAS_LIMIT,
   });
   expect(chain.estimateCreate).toHaveBeenCalledOnce();
-  expect(chain.estimateCreate).toHaveBeenCalledWith(link, signature);
+  expect(chain.estimateCreate).toHaveBeenCalledWith(link, signature, ADOPTION);
   expect(chain.hasCode).not.toHaveBeenCalled();
 });
 
@@ -174,7 +183,12 @@ test("the shape and the backend's own rules answer without a single chain call",
   ];
   for (const [what, l, sig, exp, code] of cases) {
     const chain = fakeChain();
-    const check = await checkLink(chain, { link: l, signature: sig, expected: exp });
+    const check = await checkLink(chain, {
+      adoption: ADOPTION,
+      link: l,
+      signature: sig,
+      expected: exp,
+    });
     expect(check, what).toStrictEqual({ ok: false, code });
     expect(chainCalls(chain), what).toBe(0);
   }
@@ -183,6 +197,7 @@ test("the shape and the backend's own rules answer without a single chain call",
 test("the agreement hash is compared whatever its letter case", async () => {
   const upper = `0x${"AB".repeat(32)}` as Hex;
   const upperExpected = await checkLink(fakeChain(), {
+    adoption: ADOPTION,
     link,
     signature: await sign(),
     expected: { ...expected, operatingAgreementHash: upper },
@@ -191,6 +206,7 @@ test("the agreement hash is compared whatever its letter case", async () => {
 
   const upperLink = { ...link, operatingAgreementHash: upper };
   const upperSigned = await checkLink(fakeChain(), {
+    adoption: ADOPTION,
     link: upperLink,
     signature: await sign(owner, upperLink),
     expected,
@@ -204,6 +220,7 @@ test("a guardian that is the tenant in another letter case is accepted", async (
 
   const lowerLink = { ...link, guardian: lower };
   const lowerGuardian = await checkLink(fakeChain(), {
+    adoption: ADOPTION,
     link: lowerLink,
     signature: await sign(owner, lowerLink),
     expected,
@@ -211,6 +228,7 @@ test("a guardian that is the tenant in another letter case is accepted", async (
   expect(lowerGuardian.ok).toBe(true);
 
   const lowerTenant = await checkLink(fakeChain(), {
+    adoption: ADOPTION,
     link,
     signature: await sign(),
     expected: { ...expected, tenant: lower },
@@ -226,7 +244,12 @@ test("the deadline is judged against the head's time: 299 s left, 24 h + 1 s and
   ] as const) {
     const chain = fakeChain();
     const l = { ...link, deadline };
-    const check = await checkLink(chain, { link: l, signature: await sign(owner, l), expected });
+    const check = await checkLink(chain, {
+      adoption: ADOPTION,
+      link: l,
+      signature: await sign(owner, l),
+      expected,
+    });
     expect(check, what).toStrictEqual({ ok: false, code: "deadline_out_of_window" });
     expect(chain.head, what).toHaveBeenCalledOnce();
     expect(chain.identityOwner, what).not.toHaveBeenCalled();
@@ -237,6 +260,7 @@ test("the deadline is judged against the head's time: 299 s left, 24 h + 1 s and
   ] as const) {
     const l = { ...link, deadline };
     const check = await checkLink(fakeChain(), {
+      adoption: ADOPTION,
       link: l,
       signature: await sign(owner, l),
       expected,
@@ -248,7 +272,12 @@ test("the deadline is judged against the head's time: 299 s left, 24 h + 1 s and
 test("an identity that does not exist is refused before the factory is asked anything", async () => {
   const chain = fakeChain();
   chain.identityOwner.mockResolvedValue(undefined);
-  const check = await checkLink(chain, { link, signature: await sign(), expected });
+  const check = await checkLink(chain, {
+    adoption: ADOPTION,
+    link,
+    signature: await sign(),
+    expected,
+  });
   expect(check).toStrictEqual({ ok: false, code: "identity_not_found" });
   expect(chain.agentWallet).not.toHaveBeenCalled();
   expect(chain.linkDigest).not.toHaveBeenCalled();
@@ -258,7 +287,12 @@ test("an identity that does not exist is refused before the factory is asked any
 test("refuses agent_wallet_required when the registry names no wallet", async () => {
   const chain = fakeChain();
   chain.agentWallet.mockResolvedValue(zeroAddress);
-  const check = await checkLink(chain, { link, signature: await sign(), expected });
+  const check = await checkLink(chain, {
+    adoption: ADOPTION,
+    link,
+    signature: await sign(),
+    expected,
+  });
   expect(check).toStrictEqual({
     ok: false,
     code: "agent_wallet_required",
@@ -274,7 +308,12 @@ test("refuses agent_wallet_required when the registry names the guardian's walle
   for (const wallet of [expected.tenant, expected.tenant.toLowerCase() as Address]) {
     const chain = fakeChain();
     chain.agentWallet.mockResolvedValue(wallet);
-    const check = await checkLink(chain, { link, signature: await sign(), expected });
+    const check = await checkLink(chain, {
+      adoption: ADOPTION,
+      link,
+      signature: await sign(),
+      expected,
+    });
     expect(check, wallet).toStrictEqual({
       ok: false,
       code: "agent_wallet_required",
@@ -288,7 +327,12 @@ test("refuses agent_wallet_required when the registry names the guardian's walle
 
 test("reads the wallet at the head every other read is pinned to", async () => {
   const chain = fakeChain();
-  const check = await checkLink(chain, { link, signature: await sign(), expected });
+  const check = await checkLink(chain, {
+    adoption: ADOPTION,
+    link,
+    signature: await sign(),
+    expected,
+  });
   expect(check.ok).toBe(true);
   expect(chain.agentWallet.mock.calls).toStrictEqual([[link.agentId, HEAD.number]]);
 });
@@ -297,7 +341,7 @@ test("accepts the identity owner's own address as the wallet when the owner is n
   const chain = fakeChain();
   chain.agentWallet.mockResolvedValue(owner.address);
   const signature = await sign();
-  const check = await checkLink(chain, { link, signature, expected });
+  const check = await checkLink(chain, { adoption: ADOPTION, link, signature, expected });
   expect(check).toStrictEqual({
     ok: true,
     identityOwner: owner.address,
@@ -315,9 +359,9 @@ test("a factory digest that differs from the one computed here throws, before an
   chain.linkDigest.mockResolvedValue(`0x${"00".repeat(32)}`);
   // Were the check to go on, the simulation would answer a signature verdict.
   chain.estimateCreate.mockRejectedValue(badSignature());
-  await expect(checkLink(chain, { link, signature: await sign(), expected })).rejects.toThrow(
-    /digest/,
-  );
+  await expect(
+    checkLink(chain, { adoption: ADOPTION, link, signature: await sign(), expected }),
+  ).rejects.toThrow(/digest/);
   expect(chain.predictLegalBody).not.toHaveBeenCalled();
   expect(chain.bodyCreator).not.toHaveBeenCalled();
   expect(chain.estimateCreate).not.toHaveBeenCalled();
@@ -327,14 +371,24 @@ test("a factory digest that differs from the one computed here throws, before an
 test("the factory's digest in upper-case hex is the same digest", async () => {
   const chain = fakeChain();
   chain.linkDigest.mockResolvedValue(`0x${DIGEST.slice(2).toUpperCase()}`);
-  const check = await checkLink(chain, { link, signature: await sign(), expected });
+  const check = await checkLink(chain, {
+    adoption: ADOPTION,
+    link,
+    signature: await sign(),
+    expected,
+  });
   expect(check.ok).toBe(true);
 });
 
 test("a body that already exists carries who it was created for, and the simulation is not called", async () => {
   const chain = fakeChain();
   chain.bodyCreator.mockResolvedValue(stranger.address);
-  const check = await checkLink(chain, { link, signature: await sign(), expected });
+  const check = await checkLink(chain, {
+    adoption: ADOPTION,
+    link,
+    signature: await sign(),
+    expected,
+  });
   expect(check).toStrictEqual({
     ok: false,
     code: "already_created",
@@ -353,16 +407,21 @@ test("the true owner's signature with v as 0 or 1 is accepted, and the 27/28 for
   const signature = await sign();
   const recoveryBitForm = withRecoveryBit(signature);
   expect(recoveryBitForm).not.toBe(signature);
-  const check = await checkLink(chain, { link, signature: recoveryBitForm, expected });
+  const check = await checkLink(chain, {
+    adoption: ADOPTION,
+    link,
+    signature: recoveryBitForm,
+    expected,
+  });
   expect(check).toMatchObject({ ok: true, signature });
-  expect(chain.estimateCreate).toHaveBeenCalledWith(link, signature);
+  expect(chain.estimateCreate).toHaveBeenCalledWith(link, signature, ADOPTION);
 });
 
 test("a signature from another key is simulated, and the contract's BadSignature answers bad_signature", async () => {
   const chain = fakeChain();
   chain.estimateCreate.mockRejectedValue(badSignature());
   const signature = await sign(stranger);
-  const check = await checkLink(chain, { link, signature, expected });
+  const check = await checkLink(chain, { adoption: ADOPTION, link, signature, expected });
   expect(check).toStrictEqual({
     ok: false,
     code: "bad_signature",
@@ -371,7 +430,7 @@ test("a signature from another key is simulated, and the contract's BadSignature
     bodyAddress: BODY,
   });
   expect(chain.estimateCreate).toHaveBeenCalledOnce();
-  expect(chain.estimateCreate).toHaveBeenCalledWith(link, signature);
+  expect(chain.estimateCreate).toHaveBeenCalledWith(link, signature, ADOPTION);
 });
 
 test("an owner reported with no code and a 100-byte signature the simulation accepts is accepted, without reading its code", async () => {
@@ -380,7 +439,12 @@ test("an owner reported with no code and a 100-byte signature the simulation acc
   const chain = fakeChain();
   chain.identityOwner.mockResolvedValue(WALLET);
   chain.hasCode.mockResolvedValue(false);
-  const check = await checkLink(chain, { link, signature: WALLET_SIGNATURE, expected });
+  const check = await checkLink(chain, {
+    adoption: ADOPTION,
+    link,
+    signature: WALLET_SIGNATURE,
+    expected,
+  });
   expect(check).toStrictEqual({
     ok: true,
     identityOwner: WALLET,
@@ -391,7 +455,7 @@ test("an owner reported with no code and a 100-byte signature the simulation acc
     observedAtBlock: 7_777,
     gasLimit: GAS_LIMIT,
   });
-  expect(chain.estimateCreate).toHaveBeenCalledWith(link, WALLET_SIGNATURE);
+  expect(chain.estimateCreate).toHaveBeenCalledWith(link, WALLET_SIGNATURE, ADOPTION);
   expect(chain.hasCode).not.toHaveBeenCalled();
 });
 
@@ -404,7 +468,7 @@ test("after a BadSignature, an ERC-6492 wrapped signature is an unsupported sign
     data: "0xdeadbeef",
     signature: await sign(),
   });
-  const check = await checkLink(chain, { link, signature: wrapped, expected });
+  const check = await checkLink(chain, { adoption: ADOPTION, link, signature: wrapped, expected });
   expect(check).toStrictEqual({
     ok: false,
     code: "unsupported_signer",
@@ -412,7 +476,7 @@ test("after a BadSignature, an ERC-6492 wrapped signature is an unsupported sign
     linkDigest: DIGEST,
     bodyAddress: BODY,
   });
-  expect(chain.estimateCreate).toHaveBeenCalledWith(link, wrapped);
+  expect(chain.estimateCreate).toHaveBeenCalledWith(link, wrapped, ADOPTION);
   expect(chain.hasCode).not.toHaveBeenCalled();
 });
 
@@ -425,7 +489,7 @@ test("after a BadSignature, an owner with no code and a signature neither 64 nor
     chain.identityOwner.mockResolvedValue(WALLET);
     chain.hasCode.mockResolvedValue(false);
     chain.estimateCreate.mockRejectedValue(badSignature());
-    const check = await checkLink(chain, { link, signature, expected });
+    const check = await checkLink(chain, { adoption: ADOPTION, link, signature, expected });
     expect(check, what).toStrictEqual({
       ok: false,
       code: "unsupported_signer",
@@ -442,7 +506,12 @@ test("after a BadSignature, an owner with code is a bad signature, and so is a c
   withCode.identityOwner.mockResolvedValue(WALLET);
   withCode.hasCode.mockResolvedValue(true);
   withCode.estimateCreate.mockRejectedValue(badSignature());
-  const check = await checkLink(withCode, { link, signature: WALLET_SIGNATURE, expected });
+  const check = await checkLink(withCode, {
+    adoption: ADOPTION,
+    link,
+    signature: WALLET_SIGNATURE,
+    expected,
+  });
   expect(check).toStrictEqual({
     ok: false,
     code: "bad_signature",
@@ -455,7 +524,12 @@ test("after a BadSignature, an owner with code is a bad signature, and so is a c
   const noCode = fakeChain();
   noCode.estimateCreate.mockRejectedValue(badSignature());
   const wrongKeyCompact = compact(await sign(stranger));
-  const compactCheck = await checkLink(noCode, { link, signature: wrongKeyCompact, expected });
+  const compactCheck = await checkLink(noCode, {
+    adoption: ADOPTION,
+    link,
+    signature: wrongKeyCompact,
+    expected,
+  });
   expect(compactCheck).toStrictEqual({
     ok: false,
     code: "bad_signature",
@@ -463,7 +537,7 @@ test("after a BadSignature, an owner with code is a bad signature, and so is a c
     linkDigest: DIGEST,
     bodyAddress: BODY,
   });
-  expect(noCode.estimateCreate).toHaveBeenCalledWith(link, wrongKeyCompact);
+  expect(noCode.estimateCreate).toHaveBeenCalledWith(link, wrongKeyCompact, ADOPTION);
 });
 
 test("a port method that could not answer makes checkLink throw", async () => {
@@ -487,7 +561,7 @@ test("a port method that could not answer makes checkLink throw", async () => {
       const err = failure();
       chain[method].mockRejectedValue(err);
       await expect(
-        checkLink(chain, { link, signature: WALLET_SIGNATURE, expected }),
+        checkLink(chain, { adoption: ADOPTION, link, signature: WALLET_SIGNATURE, expected }),
         method,
       ).rejects.toBe(err);
     }
@@ -500,7 +574,9 @@ test("a fault in the platform's setup throws and is never create_would_revert", 
     cause: new ContractRevertError("createLegalBody reverted: NotAuthorized()", "NotAuthorized"),
   });
   chain.estimateCreate.mockRejectedValue(fault);
-  await expect(checkLink(chain, { link, signature: await sign(), expected })).rejects.toBe(fault);
+  await expect(
+    checkLink(chain, { adoption: ADOPTION, link, signature: await sign(), expected }),
+  ).rejects.toBe(fault);
   expect(chain.hasCode).not.toHaveBeenCalled();
 });
 
@@ -541,7 +617,7 @@ test("the simulation's refusals are mapped by name, and gas_too_high carries the
     const chain = fakeChain();
     chain.estimateCreate.mockRejectedValue(err);
     await expect(
-      checkLink(chain, { link, signature, expected }),
+      checkLink(chain, { adoption: ADOPTION, link, signature, expected }),
       err.message,
     ).resolves.toStrictEqual(want);
     expect(chain.hasCode, err.message).not.toHaveBeenCalled();
@@ -552,7 +628,7 @@ test("every chain read after head() is pinned to the head's block number", async
   const chain = fakeChain();
   chain.identityOwner.mockResolvedValue(WALLET);
   chain.estimateCreate.mockRejectedValue(badSignature());
-  await checkLink(chain, { link, signature: WALLET_SIGNATURE, expected });
+  await checkLink(chain, { adoption: ADOPTION, link, signature: WALLET_SIGNATURE, expected });
   expect(chain.head).toHaveBeenCalledOnce();
   expect(chain.identityOwner.mock.calls).toStrictEqual([[link.agentId, HEAD.number]]);
   expect(chain.agentWallet.mock.calls).toStrictEqual([[link.agentId, HEAD.number]]);
@@ -561,3 +637,36 @@ test("every chain read after head() is pinned to the head's block number", async
   expect(chain.bodyCreator.mock.calls).toStrictEqual([[BODY, HEAD.number]]);
   expect(chain.hasCode.mock.calls).toStrictEqual([[WALLET, HEAD.number]]);
 });
+
+test.each<[string, object]>([
+  ["BadAdoptionSignature", { code: "adoption_not_accepted" }],
+  ["BadAdoptionTime", { code: "adoption_expired" }],
+  ["AdoptionAlreadyUsed", { code: "adoption_already_used" }],
+  ["BadAgentKey", { code: "agent_wallet_required" }],
+  ["BadStatement", { code: "create_would_revert", errorName: "BadStatement" }],
+  ["UnknownVersion", { code: "start_version_not_offered" }],
+  ["VersionIsWithdrawn", { code: "start_version_not_offered" }],
+  ["VersionTooYoung", { code: "start_version_not_offered" }],
+  ["VersionCodeChanged", { code: "start_version_not_offered" }],
+  ["VersionBrokeBody", { code: "start_version_not_offered" }],
+])(
+  "the factory's %s, refusing the adoption or the version it starts on, is a refusal of the link",
+  async (name, want) => {
+    const chain = fakeChain();
+    chain.estimateCreate.mockRejectedValue(new ContractRevertError(`reverted: ${name}()`, name));
+    const check = await checkLink(chain, {
+      adoption: ADOPTION,
+      link,
+      signature: await sign(),
+      expected,
+    });
+    expect(check).toStrictEqual({
+      ok: false,
+      identityOwner: owner.address,
+      linkDigest: DIGEST,
+      bodyAddress: BODY,
+      ...want,
+    });
+    expect(chain.hasCode).not.toHaveBeenCalled();
+  },
+);
