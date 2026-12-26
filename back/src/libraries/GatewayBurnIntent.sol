@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity 0.8.38;
 
 /// @title GatewayBurnIntent
 /// @notice Circle Gateway's request to take money out of a Gateway balance, a "burn intent", and

@@ -6,6 +6,7 @@ import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.s
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 import {ReentrancyGuardUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/ReentrancyGuardUpgradeable.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {LegalBody} from "../src/LegalBody.sol";
 import {ILegalBody} from "../src/interfaces/ILegalBody.sol";
 import {ILegalBodyVersion} from "../src/interfaces/ILegalBodyVersion.sol";
@@ -173,6 +174,51 @@ contract LegalBodyTest is Test {
         assertEq(body.recordCount(), records, "a sweep is not a recorded change");
     }
 
+    /// A token the body holds none of is passed over, as the NatSpec says: no transfer is called
+    /// on it and no `AssetsSwept` names it. So a token that refuses a transfer of 0 does not stop
+    /// the sweep of the others.
+    function test_sweep_passesOverATokenWithNoBalance() public {
+        MockUSDC empty = new MockUSDC();
+        MockUSDC funded = new MockUSDC();
+        funded.mint(address(body), 5);
+        address[] memory tokens = new address[](2);
+        tokens[0] = address(empty);
+        tokens[1] = address(funded);
+        // The empty token stands for one that refuses a transfer of 0.
+        vm.mockCallRevert(address(empty), abi.encodeCall(IERC20.transfer, (payout, 0)), "no transfer of 0");
+        vm.expectCall(address(empty), abi.encodeCall(IERC20.transfer, (payout, 0)), 0);
+
+        vm.recordLogs();
+        vm.prank(guardian);
+        body.sweep(tokens, payout);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        assertEq(funded.balanceOf(payout), 5);
+        assertEq(funded.balanceOf(address(body)), 0);
+        uint256 swept;
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter == address(body) && logs[i].topics[0] == LegalBody.AssetsSwept.selector) {
+                swept++;
+                assertEq(logs[i].topics[1], bytes32(uint256(uint160(address(funded)))), "only the funded token");
+            }
+        }
+        assertEq(swept, 1, "one AssetsSwept");
+    }
+
+    /// With no native balance, `sweepNative` sends nothing: it makes no call to the payee, so a
+    /// payee that refuses every payment does not make it revert, and it emits no `NativeSwept`.
+    function test_sweepNative_withNothingDoesNothing() public {
+        assertEq(address(body).balance, 0);
+        // The payee stands for a wallet that refuses every payment.
+        vm.mockCallRevert(payout, bytes(""), "refused");
+        vm.expectCall(payout, bytes(""), 0);
+
+        vm.recordLogs();
+        vm.prank(guardian);
+        body.sweepNative(payout);
+        assertEq(vm.getRecordedLogs().length, 0, "no event");
+    }
+
     /// The re-entrant caller is the guardian itself, so its inner call passes the role check and
     /// only the reentrancy guard can refuse it.
     function test_sweep_reentrancyGuarded() public {
@@ -253,6 +299,120 @@ contract LegalBodyTest is Test {
         assertEq(_status(), uint8(ILegalBody.Status.Dissolved));
     }
 
+    /// A dissolution starts only from Active. While WindingDown a second start would restart the
+    /// wait; once Dissolved a start would take the body back to WindingDown. Both are refused and
+    /// change nothing.
+    function test_initiateDissolution_onlyWhileActive() public {
+        vm.prank(guardian);
+        body.initiateDissolution();
+        uint256 executableAt = body.dissolutionExecutableAt();
+        uint64 records = body.recordCount();
+
+        // WindingDown, an hour later: a second start would move the end of the wait an hour on.
+        vm.warp(vm.getBlockTimestamp() + 1 hours);
+        vm.prank(guardian);
+        vm.expectRevert(LegalBody.NotActive.selector);
+        body.initiateDissolution();
+        assertEq(_status(), uint8(ILegalBody.Status.WindingDown));
+        assertEq(body.dissolutionExecutableAt(), executableAt, "the wait did not restart");
+        assertEq(body.recordCount(), records);
+
+        // Dissolved.
+        vm.warp(executableAt);
+        vm.prank(guardian);
+        body.finalizeDissolution();
+        records = body.recordCount();
+        vm.prank(guardian);
+        vm.expectRevert(LegalBody.NotActive.selector);
+        body.initiateDissolution();
+        assertEq(_status(), uint8(ILegalBody.Status.Dissolved), "dissolved is final");
+        assertEq(body.dissolutionExecutableAt(), executableAt);
+        assertEq(body.recordCount(), records);
+    }
+
+    /// A cancel needs a dissolution under way. On an Active body there is nothing to cancel; on a
+    /// Dissolved body a cancel would take it back to Active, and dissolved is final.
+    function test_cancelDissolution_onlyWhileWindingDown() public {
+        // Active.
+        uint64 records = body.recordCount();
+        vm.prank(guardian);
+        vm.expectRevert(LegalBody.NotWindingDown.selector);
+        body.cancelDissolution();
+        assertEq(_status(), uint8(ILegalBody.Status.Active));
+        assertEq(body.recordCount(), records);
+
+        // Dissolved.
+        vm.prank(guardian);
+        body.initiateDissolution();
+        uint256 executableAt = body.dissolutionExecutableAt();
+        vm.warp(executableAt);
+        vm.prank(guardian);
+        body.finalizeDissolution();
+        records = body.recordCount();
+        vm.prank(guardian);
+        vm.expectRevert(LegalBody.NotWindingDown.selector);
+        body.cancelDissolution();
+        assertEq(_status(), uint8(ILegalBody.Status.Dissolved), "dissolved is final");
+        assertEq(body.dissolutionExecutableAt(), executableAt);
+        assertEq(body.recordCount(), records);
+    }
+
+    /// A finalize needs a dissolution under way. On an Active body no wait was ever started
+    /// (`dissolutionExecutableAt` is zero, so the time check alone would pass) and the body would
+    /// be dissolved at once; on a Dissolved body the dissolution would be recorded a second time.
+    function test_finalizeDissolution_onlyWhileWindingDown() public {
+        // Active.
+        uint64 records = body.recordCount();
+        assertEq(body.dissolutionExecutableAt(), 0);
+        vm.prank(guardian);
+        vm.expectRevert(LegalBody.NotWindingDown.selector);
+        body.finalizeDissolution();
+        assertEq(_status(), uint8(ILegalBody.Status.Active), "an Active body is not dissolved at once");
+        assertEq(body.recordCount(), records);
+
+        // Dissolved.
+        vm.prank(guardian);
+        body.initiateDissolution();
+        vm.warp(body.dissolutionExecutableAt());
+        vm.prank(guardian);
+        body.finalizeDissolution();
+        records = body.recordCount();
+        vm.prank(guardian);
+        vm.expectRevert(LegalBody.NotWindingDown.selector);
+        body.finalizeDissolution();
+        assertEq(_status(), uint8(ILegalBody.Status.Dissolved));
+        assertEq(body.recordCount(), records, "the dissolution is recorded once");
+    }
+
+    /// A cancel and a finalize are each one recorded step, on the thread after the step before.
+    function test_cancelAndFinalizeDissolution_areRecorded() public {
+        // Creation is record 1, at block 100.
+        vm.roll(200);
+        vm.prank(guardian);
+        body.initiateDissolution(); // record 2, block 200
+
+        vm.roll(300);
+        vm.expectEmit(true, false, false, true, address(body));
+        emit LegalBody.Recorded(3, 200);
+        vm.prank(guardian);
+        body.cancelDissolution();
+        assertEq(body.recordCount(), 3, "the cancel is recorded");
+        assertEq(body.lastRecordBlock(), 300);
+
+        vm.roll(400);
+        vm.prank(guardian);
+        body.initiateDissolution(); // record 4, block 400
+        vm.warp(body.dissolutionExecutableAt());
+
+        vm.roll(500);
+        vm.expectEmit(true, false, false, true, address(body));
+        emit LegalBody.Recorded(5, 400);
+        vm.prank(guardian);
+        body.finalizeDissolution();
+        assertEq(body.recordCount(), 5, "the finalize is recorded");
+        assertEq(body.lastRecordBlock(), 500);
+    }
+
     // ------------------------------------------------------------------
     // The guardian wallet: set by the registrar
     // ------------------------------------------------------------------
@@ -327,13 +487,13 @@ contract LegalBodyTest is Test {
             body.scheduleOperatingAgreementUpdate(next);
         }
         vm.expectEmit(true, false, false, true, address(body));
-        emit LegalBody.AmendmentScheduled(next, block.timestamp + DELAY);
+        emit LegalBody.AmendmentScheduled(next, vm.getBlockTimestamp() + DELAY);
         vm.prank(registrar);
         body.scheduleOperatingAgreementUpdate(next);
-        assertEq(body.scheduledAt(next), block.timestamp + DELAY);
+        assertEq(body.scheduledAt(next), vm.getBlockTimestamp() + DELAY);
 
         // Not before the delay.
-        vm.warp(block.timestamp + DELAY - 1);
+        vm.warp(vm.getBlockTimestamp() + DELAY - 1);
         vm.prank(registrar);
         vm.expectRevert(LegalBody.TooEarly.selector);
         body.executeOperatingAgreementUpdate(next);
@@ -348,7 +508,7 @@ contract LegalBodyTest is Test {
         body.cancelOperatingAgreementUpdate(next);
         assertEq(body.scheduledAt(next), 0);
         assertTrue(body.vetoed(next));
-        vm.warp(block.timestamp + 1);
+        vm.warp(vm.getBlockTimestamp() + 1);
         vm.startPrank(registrar);
         vm.expectRevert(LegalBody.NotScheduled.selector);
         body.executeOperatingAgreementUpdate(next);
@@ -371,7 +531,7 @@ contract LegalBodyTest is Test {
         // Scheduled again, it executes after the full delay, by the registrar only.
         vm.prank(registrar);
         body.scheduleOperatingAgreementUpdate(next);
-        vm.warp(block.timestamp + DELAY);
+        vm.warp(vm.getBlockTimestamp() + DELAY);
         for (uint256 i; i < notRegistrar.length; i++) {
             vm.prank(notRegistrar[i]);
             vm.expectRevert(LegalBody.NotRegistrar.selector);
@@ -388,7 +548,7 @@ contract LegalBodyTest is Test {
         bytes32 third = keccak256("oa-3");
         vm.prank(registrar);
         body.scheduleOperatingAgreementUpdate(third);
-        vm.warp(block.timestamp + DELAY);
+        vm.warp(vm.getBlockTimestamp() + DELAY);
         vm.prank(guardian);
         body.initiateDissolution();
         vm.startPrank(registrar);

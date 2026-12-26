@@ -11,6 +11,7 @@ import {MockERC1271Wallet} from "./mocks/MockERC1271Wallet.sol";
 import {RevertingInitializer} from "./mocks/RevertingInitializer.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IERC1271} from "@openzeppelin/contracts/interfaces/IERC1271.sol";
+import {IERC721Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {Clones} from "@openzeppelin/contracts/proxy/Clones.sol";
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
@@ -327,10 +328,12 @@ contract LegalBodyFactoryConstructorRefusalTest is Test {
         new LegalBodyFactory(address(plain), address(registry), novi);
     }
 
-    /// @notice A locked target that already has a registrar is refused on the registrar check
-    ///         alone: an initialised beacon proxy passes the initialisation probe (a second
-    ///         `initialize` reverts with `InvalidInitialization`), so only the empty-registrar
-    ///         check refuses it.
+    /// @notice A locked target that already has a registrar is refused. An initialised beacon
+    ///         proxy passes the initialisation probe (a second `initialize` reverts with
+    ///         `InvalidInitialization`), but two checks refuse it: the empty-registrar check,
+    ///         and the `proxiableUUID()` check, since LegalBody's `proxiableUUID()` reverts when
+    ///         it is reached through a proxy. The registrar check alone is tested by
+    ///         `test_publish_refusesRegistrarSetAlone` (LegalBodyUpgrade.t.sol).
     function test_constructor_refusesLockedTargetWithRegistrarSet() public {
         UpgradeableBeacon beacon = new UpgradeableBeacon(address(impl), address(this));
         bytes memory init =
@@ -816,14 +819,14 @@ contract LegalBodyFactoryAmendmentTest is LegalBodyFactoryTestBase {
         _schedule(NEW);
         vm.prank(guardian);
         LegalBody(body).cancelOperatingAgreementUpdate(NEW);
-        vm.warp(block.timestamp + DELAY);
+        vm.warp(vm.getBlockTimestamp() + DELAY);
         vm.expectRevert(LegalBody.NotScheduled.selector);
         factory.executeOperatingAgreementUpdate(body, NEW);
 
         bytes32 other = keccak256("oa-manifest-v3");
         _schedule(other);
         assertEq(_pending(body), other);
-        vm.warp(block.timestamp + DELAY);
+        vm.warp(vm.getBlockTimestamp() + DELAY);
         factory.executeOperatingAgreementUpdate(body, other);
         assertEq(_oa(), other);
     }
@@ -1054,6 +1057,63 @@ contract LegalBodyFactoryPredicateTest is LegalBodyFactoryTestBase {
         vm.prank(idOwner);
         registry.setMetadata(otherId, "legalBody", pointer);
         assertEq(factory.linkedLegalBody(otherId), address(0), "body names a different agentId");
+    }
+
+    /// The same check the other way round: the owner writes, under this identity, the pointer of
+    /// the body of another identity it holds, one with a HIGHER id. That body names the other
+    /// agent, so it does not link here, though it links under its own identity.
+    function test_pointerOfAHigherAgentsBodyDoesNotLink() public {
+        vm.prank(idOwner);
+        uint256 otherId = registry.register("ipfs://other");
+        assertGt(otherId, agentId, "the other identity has the higher id");
+        LegalBodyFactory.Link memory link = _linkOf(otherId, guardian, DELAY, OA, block.timestamp + 2 hours);
+        address otherBody = _createFrom(link, _signLinkOf(ownerPk, link), guardianPk);
+        bytes memory pointer = factory.encodePointer(otherBody); // read before the prank, which the next call consumes
+
+        vm.prank(idOwner);
+        registry.setMetadata(otherId, "legalBody", pointer);
+        assertEq(factory.linkedLegalBody(otherId), otherBody, "linked under its own identity");
+
+        _point(pointer);
+        assertEq(factory.linkedLegalBody(agentId), address(0), "body names a different agentId");
+    }
+
+    /// A registry read that reverts means not linked: the view answers address(0) and does not
+    /// revert. The registry's `ownerOf` reverts for an identity that no longer exists; its
+    /// `getMetadata` is made to revert the same way. Once the registry answers again, the body
+    /// links again, so nothing but the failed read made the answer.
+    function test_registryReadThatRevertsMeansNotLinked() public {
+        _point(factory.encodePointer(body));
+        assertEq(factory.linkedLegalBody(agentId), body);
+
+        vm.mockCallRevert(
+            address(registry),
+            abi.encodeCall(registry.ownerOf, (agentId)),
+            abi.encodeWithSelector(IERC721Errors.ERC721NonexistentToken.selector, agentId)
+        );
+        assertEq(factory.linkedLegalBody(agentId), address(0), "ownerOf reverts");
+        vm.clearMockedCalls();
+        assertEq(factory.linkedLegalBody(agentId), body, "ownerOf answers again");
+
+        vm.mockCallRevert(address(registry), abi.encodeCall(registry.getMetadata, (agentId, "legalBody")), "");
+        assertEq(factory.linkedLegalBody(agentId), address(0), "getMetadata reverts");
+        vm.clearMockedCalls();
+        assertEq(factory.linkedLegalBody(agentId), body, "getMetadata answers again");
+    }
+
+    /// The version and the chain id are each compared as a whole word: a pointer whose version
+    /// word or chain-id word has a bit set above its low 128 bits is malformed, whatever its low
+    /// bits say.
+    function test_pointerWithAHighBitInTheVersionOrChainIdDoesNotLink() public {
+        uint256[2] memory highBits = [uint256(1) << 128, uint256(1) << 255];
+        for (uint256 i = 0; i < highBits.length; i++) {
+            _point(abi.encode(uint256(1) | highBits[i], block.chainid, body));
+            assertEq(factory.linkedLegalBody(agentId), address(0), "a high bit in the version word");
+            _point(abi.encode(uint256(1), block.chainid | highBits[i], body));
+            assertEq(factory.linkedLegalBody(agentId), address(0), "a high bit in the chain-id word");
+        }
+        _point(factory.encodePointer(body));
+        assertEq(factory.linkedLegalBody(agentId), body, "the well-formed pointer links");
     }
 
     function test_identityTransferBreaksLinkButPointerSurvives() public {

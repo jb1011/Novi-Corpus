@@ -361,6 +361,23 @@ contract TreasuryRecordGrantsTest is TreasuryTestBase {
         assertEq(record.textOf(text), bytes(GRANT_TEXT), "the words read back from the store");
     }
 
+    /// A block number past 32 bits is kept whole as the last block of the legal body's thread.
+    function test_setGrant_blockPastThirtyTwoBits() public {
+        address body = _bodyOf(guardianPk);
+        bytes32 text = _publish(GRANT_TEXT);
+        vm.roll(2 ** 32 + 5);
+        uint64 until = _at(_now() + 30 days);
+
+        vm.recordLogs();
+        _setGrantBy(guardianPk, body, 0, text, 0, until);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+
+        _assertRecorded(logs[0], body, 1, 0);
+        (uint64 count, uint64 lastBlock) = _thread(body);
+        assertEq(count, 1, "thread plus one");
+        assertEq(lastBlock, 2 ** 32 + 5, "the block, past 32 bits");
+    }
+
     function test_setGrant_byDirectCallOfGuardian() public {
         address body = _bodyOf(guardianPk);
         bytes32 text = _publish(GRANT_TEXT);

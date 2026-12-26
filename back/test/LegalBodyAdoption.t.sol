@@ -352,6 +352,20 @@ contract LegalBodyAdoptionTest is LegalBodyUpgradeTestBase {
         assertEq(factory.MAX_ADOPTION_AGE(), 7 days);
     }
 
+    /// An adoption signed long ago is refused with the age error, however long ago: signed at
+    /// time 0, at time 1, and at half the time now. The edges above only go one second past the
+    /// limit.
+    function test_create_adoptionSignedLongAgoRefused() public {
+        uint256 t = vm.getBlockTimestamp();
+        assertGt(t, 14 days);
+        bytes memory err = abi.encodeWithSelector(LegalBodyFactory.BadAdoptionTime.selector);
+        uint256[3] memory signedAt = [uint256(0), 1, t / 2];
+        for (uint256 i = 0; i < signedAt.length; i++) {
+            LegalBodyFactory.Link memory link = _link(t + 1 hours + i);
+            _expectRefused(link, _adoption(guardianPk, link, 1, signedAt[i]), err);
+        }
+    }
+
     /// The limit is in bytes: 1,024 two-byte characters are exactly the limit.
     function test_create_statementLimits() public {
         bytes memory err = abi.encodeWithSelector(LegalBodyFactory.BadStatement.selector);
@@ -588,6 +602,21 @@ contract LegalBodyAdoptionTest is LegalBodyUpgradeTestBase {
         address body = _send(link, _adoption(guardianPk, link, 2, t));
         assertEq(factory.versionOf(body), 2);
         assertEq(factory.MIN_VERSION_AGE(), 7 days);
+    }
+
+    /// A later version can be started on at any time once it is seven days old, not only in the
+    /// second it turns seven days old: one second after that, and on its thirtieth day.
+    function test_create_versionAgeAfterTheSeventhDay() public {
+        _publishV2();
+        uint256 publishedAt = factory.versionInfo(2).publishedAt;
+        uint256[2] memory times = [publishedAt + 7 days + 1, publishedAt + 30 days];
+        for (uint256 i = 0; i < times.length; i++) {
+            uint256 t = times[i];
+            vm.warp(t);
+            assertGt(t, publishedAt + factory.MIN_VERSION_AGE());
+            address body = _createSignedAt(t, t + 1 hours, 2);
+            assertEq(factory.versionOf(body), 2);
+        }
     }
 
     function test_create_onWithdrawnVersionRefused() public {

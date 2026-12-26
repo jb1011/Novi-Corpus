@@ -12,6 +12,7 @@ import {
   encodeErrorResult,
   encodeFunctionResult,
   isAddressEqual,
+  keccak256,
   toFunctionSelector,
   toHex,
   zeroAddress,
@@ -577,6 +578,8 @@ const factsOf = (v: Vector) => ({
   factory: v.factory,
   facts: "fixed_copy_cancellable_dissolution" as const,
   agreementVersion: "2026-11-draft-5",
+  // Read only by the proof of the upgradeable contract's facts.
+  start: { version: 1n, implementation: v.code },
 });
 
 test("the facts hold", async () => {
@@ -725,11 +728,17 @@ describe("assertStartVersionOffered", () => {
   const HEAD_TIME = 1_900_000_000n;
   /** Long enough ago for any version to be offered. */
   const LONG_AGO = HEAD_TIME - 30n * 86_400n;
+  /** The code at every address that holds code, and its hash. */
+  const RUNTIME: Hex = "0x6080604052";
+  const RUNTIME_HASH = keccak256(RUNTIME);
 
   interface Listed {
     implementation: Address;
     publishedAt: bigint;
     withdrawn: boolean;
+    /** The code hash the factory recorded for the version: by default, the hash of the code at its
+     *  implementation. */
+    codehash?: Hex;
   }
   interface StartWorld {
     /** What `versionCount()` answers: a count, or the node's answer as it goes on the wire. */
@@ -794,7 +803,7 @@ describe("assertStartVersionOffered", () => {
               result: encodeFunctionResult({
                 abi: legalBodyFactoryAbi,
                 functionName: "versionInfo",
-                result: { ...listed, codehash: `0x${"c0".repeat(32)}` },
+                result: { ...listed, codehash: listed.codehash ?? RUNTIME_HASH },
               }),
             };
           }
@@ -816,7 +825,7 @@ describe("assertStartVersionOffered", () => {
           return (
             w.code ?? {
               result: w.withCode.some((a) => isAddressEqual(a, params[0] as Address))
-                ? "0x6080604052"
+                ? RUNTIME
                 : "0x",
             }
           );
@@ -958,7 +967,63 @@ describe("assertStartVersionOffered", () => {
     );
   });
 
-  test("rule 6: a read the node could not answer is an outage, never a refusal", async () => {
+  test("rule 6: a version whose implementation holds other code than the factory recorded is refused, the code at its implementation no longer the code the factory recorded", async () => {
+    const node = startNode({
+      versions: {
+        ...WORLD.versions,
+        "2": {
+          implementation: V2_CODE,
+          publishedAt: LONG_AGO,
+          withdrawn: false,
+          codehash: `0x${"c0".repeat(32)}`,
+        },
+      },
+    });
+    const failed = await failureOf(node, 2n);
+    expect(failed.message).toBe(
+      `boot: LEGAL_BODY_START_VERSION 2 cannot be offered: the code at its implementation, 0x00000000000000000000000000000000000C0dE2, is no longer the code the factory recorded for it (the code there hashes to ${RUNTIME_HASH}, and the factory recorded 0x${"c0".repeat(32)})`,
+    );
+  });
+
+  test("rule 6: the code at the implementation of the version, hashed, is the hash the factory recorded: offered", async () => {
+    quietLog();
+    const node = startNode({
+      versions: {
+        ...WORLD.versions,
+        "2": {
+          implementation: V2_CODE,
+          publishedAt: LONG_AGO,
+          withdrawn: false,
+          codehash: keccak256(RUNTIME),
+        },
+      },
+    });
+    await expect(check(node, 2n)).resolves.toEqual({ version: 2n, implementation: V2_CODE });
+  });
+
+  test("rule 6: a code read the node could not answer is an outage, not a mismatch of the recorded hash", async () => {
+    for (const down of [{ httpStatus: 503, body: "busy" }, { hang: true }] satisfies NodeAnswer[]) {
+      const failed = await failureOf(
+        startNode({
+          code: down,
+          versions: {
+            ...WORLD.versions,
+            "2": {
+              implementation: V2_CODE,
+              publishedAt: LONG_AGO,
+              withdrawn: false,
+              codehash: `0x${"c0".repeat(32)}`,
+            },
+          },
+        }),
+        2n,
+      );
+      expect(failed.message).toMatch(/could not verify.*RPC read failed/s);
+      expect(failed.message).not.toContain("cannot be offered");
+    }
+  });
+
+  test("a read the node could not answer is an outage, never a refusal", async () => {
     const outages: NodeAnswer[] = [{ httpStatus: 503, body: "busy" }, { hang: true }];
     for (const down of outages)
       for (const over of [
@@ -984,7 +1049,7 @@ describe("assertStartVersionOffered", () => {
     expect(failed.message).not.toMatch(/could not verify|RPC read failed/);
   });
 
-  test("rule 7: a later version listed is said in one line, and is not a refusal", async () => {
+  test("a later version listed is said in one line, and is not a refusal", async () => {
     const said = quietLog();
     await expect(check(startNode({ versionCount: 3n }), 2n)).resolves.toEqual({
       version: 2n,
@@ -993,7 +1058,7 @@ describe("assertStartVersionOffered", () => {
     expect(said.mock.calls).toEqual([[laterListedLine(2n, 3n)]]);
   });
 
-  test("rule 7: no line when the start version is the last one listed", async () => {
+  test("no line when the start version is the last one listed", async () => {
     const said = quietLog();
     await expect(check(startNode({ versionCount: 2n }), 2n)).resolves.toEqual({
       version: 2n,

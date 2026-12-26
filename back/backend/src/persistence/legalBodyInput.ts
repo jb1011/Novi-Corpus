@@ -84,7 +84,8 @@ export const MAX_ADOPTION_STATEMENT_CHARACTERS = 2000;
 
 /** The length of `text` in characters as SQLite's `length()` counts a text: one for each code
  *  point, so a character outside the Basic Multilingual Plane, two units of a JavaScript string,
- *  counts once. */
+ *  counts once. For a text that holds a NUL, the count here is the higher one: SQLite's
+ *  `length()` stops at the first NUL, so the server's rule is the stricter. */
 export function characterLength(text: string): number {
   let n = 0;
   for (const _ of text) n++;
