@@ -54,40 +54,61 @@ interface Hit {
 
 /** The names an account id goes by in the code. */
 const NAMES = "(?:tenantId|ownerTenantId|accountId)";
-/** One of them, or a property access ending in one: `row.tenantId`, `p.caller?.accountId`. */
-const NAMED = `(?:[A-Za-z_$][\\w$]*\\??\\.)*${NAMES}\\b`;
+/**
+ * One of them, or a property access ending in one: `row.tenantId`, `p.caller?.accountId`,
+ * `row!.ownerTenantId`.
+ */
+const NAMED = `(?:[A-Za-z_$][\\w$]*[?!]?\\.)*${NAMES}\\b`;
 /** An argument before another: text with no comma at its own level, one level of calls in it. */
 const ARGUMENT = "(?:[^(),]|\\([^()]*\\))*";
+/** The keys under which an object holds a wallet. */
+const WALLET_KEYS = "(?:guardian|address|wallet|payer|from|authorizer|signer)";
 
 /** The shapes, each one global so that every place in a file is found. */
 const RULES: readonly { rule: string; pattern: RegExp }[] = [
   {
+    // `tenantId as Address`, `tenantId! as Address`, `(tenantId) as Address`, and through
+    // `unknown`, `any` or `string` first. A call's result ending in the name, `String(tenantId)
+    // as Address`, is found too.
     rule: "an account id cast to an address",
-    pattern: new RegExp(`\\b${NAMES}\\s+as\\s+(?:Address\\b|\`0x)`, "g"),
-  },
-  {
-    rule: "an account id checksummed as an address",
-    pattern: new RegExp(`\\bgetAddress\\(\\s*${NAMED}\\s*\\)`, "g"),
-  },
-  {
-    rule: "an account id compared as an address",
     pattern: new RegExp(
-      `\\bisAddressEqual\\(\\s*(?:${NAMED}\\s*,|${ARGUMENT},\\s*${NAMED}\\s*[,)])`,
+      `\\b${NAMES}!?(?:\\s*\\))?\\s+as\\s+(?:(?:unknown|any|string)\\s+as\\s+)?(?:Address\\b|\`0x)`,
       "g",
     ),
   },
   {
+    // The name as the first argument, with or without others after it, on one line or wrapped.
+    rule: "an account id checksummed as an address",
+    pattern: new RegExp(`\\bgetAddress\\(\\s*${NAMED}!?\\s*[,)]`, "g"),
+  },
+  {
+    rule: "an account id compared as an address",
+    pattern: new RegExp(
+      `\\bisAddressEqual\\(\\s*(?:${NAMED}!?\\s*,|${ARGUMENT},\\s*${NAMED}!?\\s*[,)])`,
+      "g",
+    ),
+  },
+  {
+    // The name in lower case against anything, or anything in lower case against the name,
+    // either side of `===`, `!==`, `==` or `!=`.
     rule: "an account id compared in lower case",
     pattern: new RegExp(
-      `\\b${NAMES}\\??\\.toLowerCase\\(\\)\\s*[!=]==|\\.toLowerCase\\(\\)\\s*[!=]==\\s*${NAMED}`,
+      [
+        `\\b${NAMES}[?!]?\\s*\\.toLowerCase\\(\\)\\s*[!=]==?`,
+        `[!=]==?\\s*${NAMED}[?!]?\\s*\\.toLowerCase\\(\\)`,
+        `\\.toLowerCase\\(\\)\\s*[!=]==?\\s*${NAMED}`,
+        `\\b${NAMED}!?\\s*[!=]==?\\s*[\\w$.?!()]*\\.toLowerCase\\(\\)`,
+      ].join("|"),
       "g",
     ),
   },
   { rule: "the mark of a place not yet rewritten", pattern: /\blegacyWalletOf\b/g },
   {
-    rule: "an account id given as a guardian or an address",
+    // A key of an object (after `{`, a comma or the start of a line, so not the `:` of a
+    // ternary) that holds a wallet, given the name, a property access ending in it, or `tenant`.
+    rule: "an account id given as a wallet",
     pattern: new RegExp(
-      `\\b(?:guardian|address)\\s*:\\s*(?:${NAMES}|tenant)\\b(?=\\s*(?:[,;})\\]]|$))`,
+      `(?:(?<=[{,]\\s*)|(?<=^\\s*))\\b${WALLET_KEYS}\\s*:\\s*(?:${NAMED}|tenant\\b)!?(?=\\s*(?:[,;})\\]]|$))`,
       "gm",
     ),
   },
@@ -163,16 +184,52 @@ describe("the scanner finds each shape, naming the file and the line", () => {
     ],
     ["const same = p.accountId?.toLowerCase() === x;", "an account id compared in lower case"],
     ["const wallet = legacyWalletOf(id);", "the mark of a place not yet rewritten"],
+    ["const roles = { guardian: tenantId, manager };", "an account id given as a wallet"],
+    ["const subject = { kind: 'wallet', address: tenant };", "an account id given as a wallet"],
+    ["const row = { guardian: ownerTenantId };", "an account id given as a wallet"],
+    ["const subject = { address: accountId }", "an account id given as a wallet"],
+    // A non-null mark, a double cast, a parenthesised name.
+    ["const guardian = tenantId! as Address;", "an account id cast to an address"],
+    ["const guardian = tenantId as unknown as Address;", "an account id cast to an address"],
+    ["const owner = row.ownerTenantId as any as Address;", "an account id cast to an address"],
+    ["const wallet = accountId as string as `0x${string}`;", "an account id cast to an address"],
+    ["const guardian = (tenantId) as Address;", "an account id cast to an address"],
+    ["const owner = (row.ownerTenantId!) as Address;", "an account id cast to an address"],
+    ["const wallet = String(accountId) as Address;", "an account id cast to an address"],
+    ["const tenant = getAddress(tenantId, chainId);", "an account id checksummed as an address"],
+    ["const tenant = getAddress(tenantId!);", "an account id checksummed as an address"],
+    ["const owner = getAddress(row!.ownerTenantId);", "an account id checksummed as an address"],
+    ["const owner = getAddress(p.caller!.accountId,);", "an account id checksummed as an address"],
+    ["const same = isAddressEqual(tenantId!, signer);", "an account id compared as an address"],
+    ["const same = isAddressEqual(signer, row.tenantId!);", "an account id compared as an address"],
     [
-      "const roles = { guardian: tenantId, manager };",
-      "an account id given as a guardian or an address",
+      "const same = isAddressEqual(signer, row!.accountId);",
+      "an account id compared as an address",
     ],
+    ["const same = tenantId!.toLowerCase() === signer;", "an account id compared in lower case"],
+    ["const same = w === tenantId.toLowerCase();", "an account id compared in lower case"],
     [
-      "const subject = { kind: 'wallet', address: tenant };",
-      "an account id given as a guardian or an address",
+      "const same = w !== row.ownerTenantId?.toLowerCase();",
+      "an account id compared in lower case",
     ],
-    ["const row = { guardian: ownerTenantId };", "an account id given as a guardian or an address"],
-    ["const subject = { address: accountId }", "an account id given as a guardian or an address"],
+    ["const same = tenantId == w.toLowerCase();", "an account id compared in lower case"],
+    [
+      "const same = row.accountId! != getAddress(w).toLowerCase();",
+      "an account id compared in lower case",
+    ],
+    ["const same = w.toLowerCase() != accountId;", "an account id compared in lower case"],
+    ["const same = w.toLowerCase() == row.tenantId!;", "an account id compared in lower case"],
+    ["const same = accountId.toLowerCase() == w;", "an account id compared in lower case"],
+    // A wallet's key given a property access, a non-null mark, or under another wallet key.
+    ["const roles = { guardian: row.tenantId, manager };", "an account id given as a wallet"],
+    ["const roles = { guardian: p.caller?.accountId };", "an account id given as a wallet"],
+    ["const roles = { guardian: tenantId! };", "an account id given as a wallet"],
+    ["const subject = { address: tenant! };", "an account id given as a wallet"],
+    ["const out = { wallet: accountId };", "an account id given as a wallet"],
+    ["const quote = { payer: row.ownerTenantId, amount };", "an account id given as a wallet"],
+    ["const transfer = { from: tenantId, to };", "an account id given as a wallet"],
+    ["const auth = { authorizer: caller.accountId };", "an account id given as a wallet"],
+    ["const sig = { signer: tenant, message };", "an account id given as a wallet"],
   ])("%s", (code, rule) => {
     expect(scanSource("src/example.ts", sourceWith(code))).toEqual([
       { file: "src/example.ts", line: 3, rule },
@@ -191,9 +248,34 @@ describe("the scanner finds each shape, naming the file and the line", () => {
       "const wallet = legacyWalletOf(id);",
     ].join("\n");
     expect(scanSource("src/two.ts", text)).toEqual([
-      { file: "src/two.ts", line: 2, rule: "an account id given as a guardian or an address" },
+      { file: "src/two.ts", line: 2, rule: "an account id given as a wallet" },
       { file: "src/two.ts", line: 4, rule: "an account id compared as an address" },
       { file: "src/two.ts", line: 8, rule: "the mark of a place not yet rewritten" },
+    ]);
+  });
+
+  test("a call, a cast, a comparison and a key wrapped over lines, as biome wraps a long line, are each found at the line its shape begins on", () => {
+    const text = [
+      "const owner = getAddress(",
+      "  row.ownerTenantId,",
+      ");",
+      "const guardian = (",
+      "  tenantId",
+      ") as unknown as Address;",
+      "const same =",
+      "  signer.toLowerCase() ===",
+      "  row.accountId;",
+      "const roles = {",
+      "  manager,",
+      "  payer:",
+      "    row.tenantId,",
+      "};",
+    ].join("\n");
+    expect(scanSource("src/wrapped.ts", text)).toEqual([
+      { file: "src/wrapped.ts", line: 1, rule: "an account id checksummed as an address" },
+      { file: "src/wrapped.ts", line: 5, rule: "an account id cast to an address" },
+      { file: "src/wrapped.ts", line: 8, rule: "an account id compared in lower case" },
+      { file: "src/wrapped.ts", line: 12, rule: "an account id given as a wallet" },
     ]);
   });
 });
@@ -208,8 +290,16 @@ describe("the scanner leaves a wallet read as a wallet alone", () => {
     ],
     ["the one function from a wallet to an account id", "const id = legacyAccountIdOf(wallet);"],
     [
-      "a guardian or an address",
+      "a wallet given as a wallet",
       "const roles = { guardian: caller.wallet, address: caller.wallet, tenantId, owner: tenant };",
+    ],
+    ["a guardian's wallet", "const roles = { guardian: caller.wallet };"],
+    ["a sender's wallet", "const transfer = { from: caller.wallet, to };"],
+    ["a payer's wallet", "const quote = { payer: row.quotePayer, amount };"],
+    ["a ternary", "const g = ok ? guardian : tenantId; const w = paid ? payer : row.accountId;"],
+    [
+      "a near cast, checksum and comparison",
+      "const id = raw as unknown as AccountId; const w = getAddress(caller.wallet, chainId); const same = w === row.guardian.toLowerCase() && tenantIdOf(x) === w.toLowerCase();",
     ],
   ])("%s", (_family, code) => {
     expect(scanSource("src/example.ts", sourceWith(code))).toEqual([]);
