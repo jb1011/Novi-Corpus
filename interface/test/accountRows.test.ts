@@ -1,5 +1,5 @@
 /**
- * "My agents": the legal bodies of the account, beside the agents with a treasury.
+ * "My agents": the legal bodies of the account.
  *
  * One row per legal body the account can still do something with or open: a live order (in
  * progress, or needing attention when its pointer was cleared), a linked body, another finished
@@ -14,9 +14,7 @@
  *
  * The section reads the orders and the companies: a 403 (an account the real-human check does
  * not accept) and a deployment that says it has no legal bodies show no section; any other error
- * shows one line with a retry. The page shows the treasury section where the person has such
- * agents, where the deployment says it offers the full product, or wherever their list could not
- * be read (one line with a retry), and the empty card only when both lists are known to be empty.
+ * shows one line with a retry.
  * On a sandbox deployment a row's standing carries the record's sandbox pill. A linked row whose
  * record was read and still names its order's guardian's own wallet, or none, says "Agent's wallet
  * not set" beside its standing (a revoked body never does). Every view is built from one fixed
@@ -29,7 +27,6 @@ import {
   ApiError,
   type Address,
   type CompanyView,
-  type EntityView,
   type LegalBodyByAgent,
   type LegalBodyConfig,
   type LegalBodyOrderView,
@@ -65,7 +62,6 @@ import { LegalBodiesSection } from "@/components/agents/LegalBodiesSection";
 import {
   STANDING_READS,
   accountLegalBodyRows,
-  agentsPageView,
   legalBodiesView,
   rowGuardians,
   type AccountRow,
@@ -187,7 +183,6 @@ describe("the exact values", () => {
   test("the account copy, word for word", () => {
     expect(A).toEqual({
       legalBodies: "Legal bodies",
-      treasuryAgents: "Agents with a treasury",
       add: "Add",
       states: { in_progress: "In progress", linked: "Linked", attention: "Needs attention" },
       actions: { continue: "Continue", open: "Open" },
@@ -196,12 +191,11 @@ describe("the exact values", () => {
       emptyTitle: "Nothing here yet",
       emptyBody: "Give your agent a legal body.",
       getStarted: "Get started",
-      treasuryNone: "No agent with a treasury yet.",
-      treasuryUnreadable: "Your agents with a treasury could not be read.",
       walletOwed: "Agent's wallet not set",
       formerWithPot:
         "An earlier legal body of this agent, for which a pot was noted. Its page shows what can still be done with the pot.",
     });
+    expect(JSON.stringify(A).toLowerCase()).not.toContain("treasury");
   });
 });
 
@@ -672,89 +666,6 @@ describe("legalBodiesView: what the section shows", () => {
     expect(legalBodiesView({ ...ok, companies: { data: undefined, error: null }, config: null, nowMs: NOW })).toEqual({
       kind: "loading",
     });
-  });
-});
-
-describe("agentsPageView: the treasury section and the empty card", () => {
-  const entity = { id: "ent_1" } as EntityView;
-  const none: LegalBodiesView = { kind: "rows", rows: [], guardians: NO_GUARDIANS };
-  const some: LegalBodiesView = {
-    kind: "rows",
-    rows: rows([company("co_a")], [order("ord_1", "co_a")]),
-    guardians: NO_GUARDIANS,
-  };
-  const entities = (data: EntityView[] | undefined, error: unknown = null) => ({ data, error });
-
-  test("an agent with a treasury shows the cards, wherever the full product is offered or not", () => {
-    for (const gate of ["offered", "not_offered", "unknown"] as const) {
-      expect(agentsPageView({ legalBodies: some, entities: entities([entity]), gate })).toEqual({
-        treasury: "cards",
-        empty: false,
-      });
-    }
-  });
-
-  test("with no such agent, the section shows only where the full product is offered", () => {
-    expect(agentsPageView({ legalBodies: some, entities: entities([]), gate: "offered" }).treasury).toBe("none");
-    expect(agentsPageView({ legalBodies: some, entities: entities([]), gate: "not_offered" }).treasury).toBe("hidden");
-    expect(agentsPageView({ legalBodies: some, entities: entities([]), gate: "unknown" }).treasury).toBe("hidden");
-  });
-
-  test("its loading shows only where the full product is offered", () => {
-    expect(agentsPageView({ legalBodies: some, entities: entities(undefined), gate: "offered" }).treasury).toBe(
-      "loading",
-    );
-    expect(agentsPageView({ legalBodies: some, entities: entities(undefined), gate: "not_offered" }).treasury).toBe(
-      "hidden",
-    );
-    expect(agentsPageView({ legalBodies: some, entities: entities(undefined), gate: "unknown" }).treasury).toBe(
-      "hidden",
-    );
-  });
-
-  test("a list that could not be read is said wherever, and never hides the legal bodies", () => {
-    // The person may have agents with a treasury on a deployment that no longer offers them.
-    const failed = entities(undefined, new Error("offline"));
-    for (const gate of ["offered", "not_offered", "unknown"] as const) {
-      for (const legalBodies of [some, none, { kind: "hidden" } as const, { kind: "unreadable" } as const]) {
-        expect(agentsPageView({ legalBodies, entities: failed, gate })).toEqual({
-          treasury: "unreadable",
-          empty: false,
-        });
-      }
-    }
-  });
-
-  test("a list already read stays on screen through a failed refresh", () => {
-    const stale = entities([entity], new Error("offline"));
-    expect(agentsPageView({ legalBodies: some, entities: stale, gate: "not_offered" }).treasury).toBe("cards");
-  });
-
-  test("no row and no entity: the empty card alone", () => {
-    for (const gate of ["offered", "not_offered", "unknown"] as const) {
-      expect(agentsPageView({ legalBodies: none, entities: entities([]), gate })).toEqual({
-        treasury: "hidden",
-        empty: true,
-      });
-      expect(agentsPageView({ legalBodies: { kind: "hidden" }, entities: entities([]), gate })).toEqual({
-        treasury: "hidden",
-        empty: true,
-      });
-    }
-  });
-
-  test("the empty card waits for both lists, and never stands on a list that could not be read", () => {
-    expect(agentsPageView({ legalBodies: { kind: "loading" }, entities: entities([]), gate: "unknown" }).empty).toBe(
-      false,
-    );
-    expect(agentsPageView({ legalBodies: { kind: "unreadable" }, entities: entities([]), gate: "unknown" }).empty).toBe(
-      false,
-    );
-    expect(agentsPageView({ legalBodies: none, entities: entities(undefined), gate: "unknown" }).empty).toBe(false);
-    expect(
-      agentsPageView({ legalBodies: none, entities: entities(undefined, new Error("x")), gate: "not_offered" }).empty,
-    ).toBe(false);
-    expect(agentsPageView({ legalBodies: some, entities: entities([]), gate: "unknown" }).empty).toBe(false);
   });
 });
 

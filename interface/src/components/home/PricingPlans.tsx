@@ -21,7 +21,7 @@ export function PricingPlans() {
         <ul>
           <li><Tick /><span>Wyoming DAO LLC filing and registered agent, year one</span></li>
           <li><Tick /><span>Operating agreement and guardian verification</span></li>
-          <li><Tick /><span>USDC treasury on Arc and public record</span></li>
+          <li><Tick /><span>Public record anyone can check</span></li>
           <li><Tick /><span>One agent linked, spending limits set</span></li>
         </ul>
         <Link className="btn primary" href="/start?path=form">Start formation</Link>
@@ -56,7 +56,7 @@ export function PricingPlans() {
           <li><Tick /><span>Bulk formation and agent linking</span></li>
           <li><Tick /><span>API and webhooks for records and standing</span></li>
           <li><Tick /><span>Named support and an SLA</span></li>
-          <li><Tick /><span>Custom custody and treasury setup</span></li>
+          <li><Tick /><span>Records and standing for every company</span></li>
         </ul>
         <Link className="btn" href="/demo">Talk to us</Link>
         <div className="fine">Priced per company, per year</div>

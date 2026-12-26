@@ -11,7 +11,7 @@ export const START_COPY = {
   },
   notOffered: {
     title: "The full product is not offered here",
-    body: "This deployment gives agents a legal body. The treasury and spending rules are on testnet.",
+    body: "This deployment gives agents a legal body.",
     choose: "Choose a path",
   },
   eyebrow: "Get started",
@@ -40,7 +40,7 @@ export const START_COPY = {
     full: {
       title: "The full product",
       tag: "testnet",
-      body: "A company, a USDC treasury and spending rules for your agent. {count} steps.",
+      body: "The full product for your agent. {count} steps.",
     },
   },
   escape: {

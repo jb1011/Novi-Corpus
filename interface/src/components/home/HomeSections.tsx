@@ -294,10 +294,10 @@ export function HomeSections() {
           <Panel id="money" tab={tab} accent="acc-blue">
             <MoneyViz />
             <div className="info">
-              <h3>Its own money, spent by rule.</h3>
+              <h3>The live product holds no money.</h3>
               <p className="sub">
-                The treasury belongs to the company. Payments settle in USDC and
-                are final.
+                A grant says what the agent may do. Novi Corpus holds no funds
+                and stops no payment.
               </p>
               <div className="ilist">
                 <Item
@@ -418,7 +418,7 @@ export function HomeSections() {
               <path d="M3 11h18M16 15h2" />
             </svg>
           </Act>
-          <Act delay="d1" title="Hold its money" text="Its own treasury">
+          <Act delay="d1" title="Name a grant" text="What the agent may do">
             <svg
               width="20"
               height="20"
@@ -531,7 +531,7 @@ export function HomeSections() {
               </div>
               <div className="bd">
                 <RecordLine label="Company formed" hash="0x4c…9a1" />
-                <RecordLine label="Treasury opened" hash="0x7d…02b" />
+                <RecordLine label="Guardian named" hash="0x7d…02b" />
                 <RecordLine label="Agent linked" hash="0x1f…e44" />
                 <RecordLine label="Standing checked today" hash="0x2b…77c" />
                 <div

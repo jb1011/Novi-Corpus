@@ -2,24 +2,18 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { AgentCards } from "@/components/agents/AgentCards";
 import { LoadingState } from "@/components/agents/RequireAuth";
 import { useAuth } from "@/components/onboarding/AuthProvider";
 import { shortAddress } from "@/components/onboarding/types";
 import {
   useCompaniesQuery,
-  useEntitiesQuery,
   usePasskeysQuery,
-  usePublicConfigQuery,
   useWorldIdMeQuery,
 } from "@/lib/api/hooks";
 import { useLegalBodyConfig, useLegalBodyOrdersQuery } from "@/lib/api/legalBodyHooks";
 import { dashboardCompanies, dashboardCounts } from "@/lib/dashboard/overview";
-import { agentsPageView } from "@/lib/legalBody/accountRows";
 import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
 import { flowNowMs } from "@/lib/legalBody/resume";
-import { legalBodiesView } from "@/lib/legalBody/accountRows";
-import { fullProductGate } from "@/lib/start/paths";
 
 const A = LEGAL_BODY_COPY.account;
 
@@ -33,10 +27,8 @@ export function DashboardOverview() {
   const address = session?.address;
   const companiesQuery = useCompaniesQuery();
   const ordersQuery = useLegalBodyOrdersQuery();
-  const entitiesQuery = useEntitiesQuery();
   const passkeysQuery = usePasskeysQuery();
   const { data: me } = useWorldIdMeQuery();
-  const { data: publicConfig } = usePublicConfigQuery();
   const { config } = useLegalBodyConfig();
   const [mountedAt] = useState(() => Date.now());
   const [open, setOpen] = useState<Record<string, boolean>>({});
@@ -62,17 +54,6 @@ export function DashboardOverview() {
         })
       : [];
   const counts = dashboardCounts(grouped);
-  const legalBodies = legalBodiesView({
-    orders: { data: ordersQuery.data, error: ordersQuery.error },
-    companies: { data: companiesQuery.data, error: companiesQuery.error },
-    config,
-    nowMs,
-  });
-  const page = agentsPageView({
-    legalBodies,
-    entities: { data: entitiesQuery.data, error: entitiesQuery.error },
-    gate: fullProductGate(publicConfig),
-  });
   const verified = me?.verified === true && me.realHuman !== false;
   const passkeys = passkeysQuery.data?.filter((p) => !p.revokedAt).length;
 
@@ -224,21 +205,6 @@ export function DashboardOverview() {
           <span>Open a company to see its agents</span>
         </div>
       </div>
-
-      {page.treasury !== "hidden" && (
-        <section style={{ marginTop: 26 }}>
-          <h2 style={{ margin: "0 0 12px", fontSize: 16, fontWeight: 500 }}>{A.treasuryAgents}</h2>
-          {page.treasury === "cards" ? (
-            <AgentCards entities={entitiesQuery.data ?? []} />
-          ) : page.treasury === "loading" ? (
-            <LoadingState label="Loading agents…" />
-          ) : page.treasury === "unreadable" ? (
-            <div className="note warn">{A.treasuryUnreadable}</div>
-          ) : (
-            <p className="note">{A.treasuryNone}</p>
-          )}
-        </section>
-      )}
     </>
   );
 }

@@ -1612,10 +1612,9 @@ export const LEGAL_BODY_COPY = {
     },
   },
 
-  /** "My agents": the account's legal bodies beside its agents with a treasury. */
+  /** "My agents": the account's legal bodies. */
   account: {
     legalBodies: "Legal bodies",
-    treasuryAgents: "Agents with a treasury",
     add: "Add",
     states: { in_progress: "In progress", linked: "Linked", attention: "Needs attention" },
     actions: { continue: "Continue", open: "Open" },
@@ -1624,8 +1623,6 @@ export const LEGAL_BODY_COPY = {
     emptyTitle: "Nothing here yet",
     emptyBody: "Give your agent a legal body.",
     getStarted: "Get started",
-    treasuryNone: "No agent with a treasury yet.",
-    treasuryUnreadable: "Your agents with a treasury could not be read.",
     /** Beside a linked row's standing, when its record still names the guardian's wallet or none. */
     walletOwed: "Agent's wallet not set",
     /** Under the title of a replaced or superseded body's row, when a pot was ever noted for it. */

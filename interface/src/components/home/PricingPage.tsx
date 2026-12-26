@@ -41,7 +41,6 @@ export function PricingPage() {
               <tr><td>Wyoming DAO LLC filing</td><td className="yes">✓</td><td className="yes">✓</td><td className="yes">✓</td></tr>
               <tr><td>Registered agent, year one</td><td className="yes">✓</td><td className="yes">✓</td><td className="yes">✓</td></tr>
               <tr><td>Guardian verification</td><td className="yes">✓</td><td className="yes">✓</td><td className="yes">✓</td></tr>
-              <tr><td>USDC treasury on Arc</td><td className="yes">✓</td><td className="yes">✓</td><td className="yes">✓</td></tr>
               <tr><td>Public record</td><td className="yes">✓</td><td className="yes">✓</td><td className="yes">✓</td></tr>
               <tr><td>Agents per company</td><td>1</td><td>3</td><td>Unlimited</td></tr>
               <tr><td>Custom agreement and spend rules</td><td className="no">—</td><td className="yes">✓</td><td className="yes">✓</td></tr>
@@ -57,7 +56,7 @@ export function PricingPage() {
           <div className="addon"><b>Extra agent</b><span>Link another agent to an existing company.</span><div className="pr">$29 each</div></div>
           <div className="addon"><b>Bring your own company</b><span>We check standing and link the agent.</span><div className="pr">From $199</div></div>
           <div className="addon"><b>Expedited filing</b><span>Same day where the state allows it.</span><div className="pr">$150</div></div>
-          <div className="addon"><b>Custom custody</b><span>Your own treasury setup, reviewed with you.</span><div className="pr">Quoted</div></div>
+          <div className="addon"><b>Bring your own agent</b><span>Link an agent you already run to the company.</span><div className="pr">Quoted</div></div>
         </div>
       </section>
 

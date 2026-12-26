@@ -78,7 +78,7 @@ export function Hero() {
                     <path d="M4 12h16M8 8V6h8v2" />
                   </svg>
                 </span>
-                <div><b>A treasury</b><span>its own money</span></div>
+                <div><b>An identity</b><span>bound on Arc</span></div>
               </div>
             </div>
             <div className="orbit o-left">
