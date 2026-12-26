@@ -384,6 +384,20 @@ contract LegalBodyTest is Test {
         assertEq(body.recordCount(), records, "the dissolution is recorded once");
     }
 
+    /// The end of the wait is a floor, not a single second: a guardian who comes back a day after
+    /// it still finalises.
+    function test_finalizeDissolution_worksLongAfterTheWait() public {
+        vm.prank(guardian);
+        body.initiateDissolution();
+        uint256 executableAt = body.dissolutionExecutableAt();
+        vm.warp(executableAt + 1 days);
+        vm.expectEmit(false, false, false, true, address(body));
+        emit LegalBody.Dissolved();
+        vm.prank(guardian);
+        body.finalizeDissolution();
+        assertEq(_status(), uint8(ILegalBody.Status.Dissolved));
+    }
+
     /// A cancel and a finalize are each one recorded step, on the thread after the step before.
     function test_cancelAndFinalizeDissolution_areRecorded() public {
         // Creation is record 1, at block 100.
