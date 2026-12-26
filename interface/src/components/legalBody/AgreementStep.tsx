@@ -72,6 +72,10 @@ import type { LegalBodyStepKit } from "./LegalBodyFlow";
 const A = LEGAL_BODY_COPY.agreement;
 /** No draft refused on this visit. */
 const NO_REFUSED: readonly string[] = [];
+/** One height for every button on the agreement action row. */
+const ACTION_BUTTON = "h-12 shrink-0 border px-6 py-0 text-[14.5px]";
+/** Ghost buttons sit on the light formation card, so their outline uses that card's line. */
+const GHOST_BORDER = { borderColor: "var(--line-2)" } as const;
 
 /**
  * The agreement: the order is placed, and its frozen operating agreement is read.
@@ -104,7 +108,8 @@ const NO_REFUSED: readonly string[] = [];
  * asked to change network and to sign only for an open gate. Where the agreement's answer serves
  * words of adoption (`adoptedInWords`), the step is framed for the Charter, the Charter's notice
  * stands above the terms and the words stand above the adopt button, each as served. Until such
- * an order is adopted, the Guardian may abandon it to choose the grant again, in two clicks. Each
+ * an order is adopted, the Guardian may abandon it to choose the grant again, in two clicks. The
+ * action area offers one primary click: Sign until the draft is adopted, then Continue. Each
  * side of the order renders the step's header, since only it knows what it has read.
  *
  * For such an order, where the server's steps ask for it, the notice of the grant is sent by email
@@ -476,6 +481,7 @@ export function CheckedAgreement({
   const [read, setRead] = useState(false);
   const [adopted, setAdopted] = useState(order.adoptedAt != null);
   const [adopting, setAdopting] = useState(false);
+  const [chooseConfirming, setChooseConfirming] = useState(false);
   // What the last adopt click came to, when it did not adopt: a sentence, and the gate's problem
   // after it where the gate refused.
   const [adoptSaid, setAdoptSaid] = useState<{ sentence: string; problem: string | null } | null>(
@@ -702,8 +708,8 @@ export function CheckedAgreement({
           )}
         </Callout>
       )}
-      <StepNav>
-        {noticePending ? (
+      {noticePending ? (
+        <StepNav>
           <Button
             onClick={() => {
               setNoticeRead(true);
@@ -712,25 +718,46 @@ export function CheckedAgreement({
           >
             {A.guardianNoticeContinue}
           </Button>
-        ) : (
-          <>
-            {!adoptedNow && (
-              <Button onClick={() => void signAdoption()} disabled={!gate.adopt} loading={adopting}>
-                {A.adopt}
-              </Button>
-            )}
-            <Button onClick={onContinue} disabled={!read || !canContinue || !adoptedNow}>
+        </StepNav>
+      ) : adoptedNow ? (
+        <>
+          <StepNav>
+            <Button onClick={onContinue} disabled={!read || !canContinue}>
               {A.continue}
             </Button>
-          </>
-        )}
-      </StepNav>
-      <p className="mt-3 text-right text-[12px] text-muted-2">
-        {inWords ? A.inWords.adoptSentence : A.adoptSentence}
-      </p>
-      {!canContinue && <p className="mt-3 text-right text-[12px] text-muted-2">{A.cannotContinue}</p>}
-      {canChooseAgain({ inWords, adopted: adoptedNow }) && (
-        <ChooseAgain orderId={order.id} onAbandoned={onAbandoned} />
+          </StepNav>
+          {!canContinue && (
+            <p className="mt-3 text-right text-[12px] text-muted-2">{A.cannotContinue}</p>
+          )}
+        </>
+      ) : (
+        <div className="mt-8">
+          <div className="flex flex-wrap items-center gap-3">
+            {canChooseAgain({ inWords, adopted: adoptedNow }) && (
+              <ChooseAgain
+                orderId={order.id}
+                onAbandoned={onAbandoned}
+                onConfirmingChange={setChooseConfirming}
+              />
+            )}
+            <Button
+              size="lg"
+              className={`${ACTION_BUTTON} ml-auto border-transparent`}
+              onClick={() => void signAdoption()}
+              disabled={!gate.adopt}
+              loading={adopting}
+            >
+              {A.adopt}
+            </Button>
+          </div>
+          <p className="mt-3 text-[13px] leading-[1.5] text-muted">
+            {chooseConfirming
+              ? A.grant.chooseAgainWarn
+              : inWords
+                ? A.inWords.adoptSentence
+                : A.adoptSentence}
+          </p>
+        </div>
       )}
     </>
   );
@@ -738,11 +765,20 @@ export function CheckedAgreement({
 
 /**
  * Abandon this draft to choose the grant again: its choices are frozen with it. Two clicks: the
- * first turns the button into its confirmation, the second abandons. A refusal shows the server's
- * sentence and changes nothing. On success the orders have been read again (the hook reads them
- * when it settles), so the abandoned draft is not offered back, and the step starts a new order.
+ * first asks to confirm, the second abandons. Keep this draft returns to the first click. A
+ * refusal shows the server's sentence and changes nothing. On success the orders have been read
+ * again (the hook reads them when it settles), so the abandoned draft is not offered back, and
+ * the step starts a new order.
  */
-function ChooseAgain({ orderId, onAbandoned }: { orderId: string; onAbandoned: () => void }) {
+function ChooseAgain({
+  orderId,
+  onAbandoned,
+  onConfirmingChange,
+}: {
+  orderId: string;
+  onAbandoned: () => void;
+  onConfirmingChange: (confirming: boolean) => void;
+}) {
   const abandon = useAbandonLegalBodyOrderMutation(orderId);
   const [confirming, setConfirming] = useState(false);
   const [abandoning, setAbandoning] = useState(false);
@@ -750,9 +786,14 @@ function ChooseAgain({ orderId, onAbandoned }: { orderId: string; onAbandoned: (
   // Set and cleared inside the click: a second click before the first settles sends nothing.
   const inFlight = useRef(false);
 
+  function setConfirm(next: boolean) {
+    setConfirming(next);
+    onConfirmingChange(next);
+  }
+
   async function onClick() {
     if (!confirming) {
-      setConfirming(true);
+      setConfirm(true);
       return;
     }
     if (inFlight.current) return;
@@ -773,22 +814,53 @@ function ChooseAgain({ orderId, onAbandoned }: { orderId: string; onAbandoned: (
     onAbandoned();
   }
 
+  if (!confirming) {
+    return (
+      <>
+        {said && (
+          <Callout tone="warn" className="basis-full">
+            {said}
+          </Callout>
+        )}
+        <Button
+          variant="ghost"
+          size="lg"
+          className={ACTION_BUTTON}
+          style={GHOST_BORDER}
+          onClick={() => void onClick()}
+        >
+          {A.grant.chooseAgain}
+        </Button>
+      </>
+    );
+  }
+
   return (
-    <div className="mt-8">
-      <p className="text-[13px] leading-[1.6] text-muted">{A.grant.chooseAgainIntro}</p>
+    <>
       {said && (
-        <Callout tone="warn" className="mt-4">
+        <Callout tone="warn" className="basis-full">
           {said}
         </Callout>
       )}
       <Button
-        variant={confirming ? "danger" : "ghost"}
-        className="mt-4"
+        variant="ghost"
+        size="lg"
+        className={ACTION_BUTTON}
+        style={GHOST_BORDER}
+        onClick={() => setConfirm(false)}
+        disabled={abandoning}
+      >
+        {A.grant.chooseAgainKeep}
+      </Button>
+      <Button
+        variant="danger"
+        size="lg"
+        className={ACTION_BUTTON}
         onClick={() => void onClick()}
         loading={abandoning}
       >
-        {confirming ? A.grant.chooseAgainConfirm : A.grant.chooseAgain}
+        {A.grant.chooseAgainConfirm}
       </Button>
-    </div>
+    </>
   );
 }

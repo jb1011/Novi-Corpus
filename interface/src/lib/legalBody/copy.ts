@@ -580,7 +580,11 @@ export const LEGAL_BODY_COPY = {
       "Placing the order freezes the operating agreement for it: the text, and the hash your link will sign. A draft order can be linked for 24 hours, and placing it sends nothing from your wallet.",
     introAfter:
       "This is the operating agreement of your order, frozen when the order was placed. Read it, then sign to adopt it for the company.",
-    adopt: "Adopt this agreement: sign",
+    adopt: "Sign to adopt",
+    /** Under the closed Sign button while the draft is unread. */
+    signNeedRead: "Tick I have read this draft first.",
+    /** Under the closed Sign button once the draft is read and the notice by email is still owed. */
+    signNeedNotice: "Finish the notice by email, then sign.",
     /** Above the Guardian's notice, where the agreement's answer carries it. The notice itself is
      *  the server's, shown as served. */
     guardianNoticeHeading: "The Guardian's notice",
@@ -635,7 +639,7 @@ export const LEGAL_BODY_COPY = {
       statementHeading: "The words you sign",
       /** Under the adopt button, in place of `adoptSentence`. */
       adoptSentence:
-        "Your wallet will show these words and this order's details. Signing sends nothing from your wallet.",
+        "Your wallet will show the words above. Signing sends nothing from your wallet.",
       /** Before the order, where the agreement takes a grant. */
       titleBefore: "Choose what the agent may do",
       introBefore:
@@ -698,12 +702,11 @@ export const LEGAL_BODY_COPY = {
           "This is what happens above the amounts you set: either the act is not allowed, or it is allowed only if you also sign.",
       },
       formUnreadable: "The form could not be read just now, so no order can be placed.",
-      /** Under the agreement of an order adopted in words and not yet adopted. */
-      chooseAgainIntro:
-        "These choices are frozen with the order. To change them, abandon this draft and choose again.",
-      chooseAgain: "Abandon this draft and choose again",
-      /** The same button after its first click: the second abandons the draft. */
-      chooseAgainConfirm: "Abandon it: this cannot be undone",
+      chooseAgain: "Change these choices",
+      /** After the first click: abandoning cannot be undone. */
+      chooseAgainConfirm: "Abandon this draft",
+      chooseAgainKeep: "Keep this draft",
+      chooseAgainWarn: "Abandoning this draft cannot be undone.",
       /** The preview's click, with no answer of the API's: nothing was written. */
       previewNoAnswer: "No answer came back for the preview. Try again.",
       /** The abandon's click, with no answer of the API's: the orders are read again as it
