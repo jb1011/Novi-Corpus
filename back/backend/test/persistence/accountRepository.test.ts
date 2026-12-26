@@ -1,0 +1,696 @@
+/**
+ * THE ACCOUNTS, THEIR WALLETS AND THEIR SESSIONS (`accounts`, `account_wallets`, `auth_sessions`):
+ * what the tables refuse on their own, whatever writes them, and what the repository answers.
+ *
+ * A wallet belongs to one account; a row of it only ends, once; a wallet ended because its empty
+ * account was closed is free again, one retired or replaced in a recovery is not; an account keeps
+ * one wallet that can sign in. A sign-in finds the account of its wallet or opens one; an operator
+ * finds the account of a wallet that ever held one.
+ *
+ * Over a real database. Every address is a placeholder; none is anybody's wallet.
+ */
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type Database from "better-sqlite3";
+import { type Address, getAddress } from "viem";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { type AccountId, NEW_ACCOUNT_ID, newAccountId } from "../../src/accounts/accountId";
+import { SqliteAccountRepository } from "../../src/persistence/accountRepository";
+import { migrate, openDatabase } from "../../src/persistence/db";
+
+/** A placeholder wallet with letters for the checksum to case, in EIP-55. */
+const wallet = (n: number): Address =>
+  getAddress(`0x${"ab".repeat(18)}${n.toString(16).padStart(4, "0")}`);
+const W1 = wallet(1);
+const W2 = wallet(2);
+const W3 = wallet(3);
+/** 20 December 2026 in unix milliseconds, and an hour. */
+const T = 1_797_000_000_000;
+const HOUR = 3_600_000;
+
+const ONE_ACCOUNT = "account_wallets: a wallet belongs to one account";
+const ONLY_ENDS = "account_wallets: a row only ends, once";
+const KEEPS_ONE = "account_wallets: an account keeps one wallet that can sign in";
+const NEVER_REMOVED = "account_wallets: a row is never removed";
+const WRITTEN_ONCE = "accounts: a row is written once";
+const NEVER_DELETED = "accounts: a row is never deleted";
+const SESSION_ONLY_ENDS = "auth_sessions: a session only ends, once";
+
+let db: Database.Database;
+let accounts: SqliteAccountRepository;
+
+beforeEach(() => {
+  db = openDatabase(":memory:");
+  migrate(db);
+  accounts = new SqliteAccountRepository(db);
+});
+afterEach(() => db.close());
+
+// ── Plain SQL, as anything other than the repository would write ──
+
+function addAccount(id: string, origin?: string, createdAt = T): void {
+  db.prepare("INSERT INTO accounts (account_id, origin, created_at) VALUES (?, ?, ?)").run(
+    id,
+    origin ?? (id.startsWith("0x") ? "backfill" : "sign_in"),
+    createdAt,
+  );
+}
+
+function addWallet(
+  accountId: string,
+  address: string,
+  over: { kind?: string; provenBy?: string; startedAt?: number } = {},
+): number {
+  return Number(
+    db
+      .prepare(
+        `INSERT INTO account_wallets (account_id, wallet, kind, proven_by, started_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(
+        accountId,
+        address,
+        over.kind ?? "key",
+        over.provenBy ?? "statement",
+        over.startedAt ?? T,
+      ).lastInsertRowid,
+  );
+}
+
+function endRow(rowId: number, reason: string, at = T + HOUR): void {
+  db.prepare("UPDATE account_wallets SET ended_at = ?, end_reason = ? WHERE wallet_row_id = ?").run(
+    at,
+    reason,
+    rowId,
+  );
+}
+
+/** The row of `address` under `accountId`. */
+function rowOf(accountId: string, address: string): number {
+  return db
+    .prepare("SELECT wallet_row_id FROM account_wallets WHERE account_id = ? AND wallet = ?")
+    .pluck()
+    .get(accountId, address) as number;
+}
+
+/** A new-style account with `first` as its first wallet. */
+function accountWith(first: Address): AccountId {
+  const id = newAccountId();
+  addAccount(id, "sign_in");
+  addWallet(id, first, { provenBy: "sign_in" });
+  return id;
+}
+
+/** A legacy account as the backfill writes one: its wallet's address as its id. */
+function legacyAccount(address: Address, createdAt = T): AccountId {
+  addAccount(address, "backfill", createdAt);
+  addWallet(address, address, { provenBy: "backfill", startedAt: createdAt });
+  return address as string as AccountId;
+}
+
+const count = (table: string) =>
+  db.prepare(`SELECT count(*) FROM ${table}`).pluck().get() as number;
+
+// ── 2.3: the table rules ──
+
+describe("accounts: the rows", () => {
+  test("an id of the address shape is a backfill's, and only a backfill's", () => {
+    expect(() => addAccount(W1, "sign_in")).toThrow(/CHECK constraint failed/);
+    expect(() => addAccount(W1, "operator")).toThrow(/CHECK constraint failed/);
+    expect(() => addAccount(newAccountId(), "backfill")).toThrow(/CHECK constraint failed/);
+    addAccount(W1, "backfill");
+    addAccount(newAccountId(), "sign_in");
+    addAccount(newAccountId(), "operator");
+    expect(count("accounts")).toBe(3);
+  });
+
+  test("an id of neither shape, an unknown origin and a time not in milliseconds are refused", () => {
+    for (const id of [
+      `acct_${"a".repeat(31)}`,
+      `acct_${"A".repeat(32)}`,
+      `ACCT_${"a".repeat(32)}`,
+      `0x${"a".repeat(39)}`,
+      `acct_${"a".repeat(31)}\u00e9`,
+      "",
+    ])
+      expect(() => addAccount(id, "sign_in"), id).toThrow(/CHECK constraint failed/);
+    expect(() =>
+      db
+        .prepare("INSERT INTO accounts (account_id, origin, created_at) VALUES (?, 'sign_in', ?)")
+        .run(Buffer.from(`acct_${"a".repeat(32)}`), T),
+    ).toThrow(/CHECK constraint failed/);
+    expect(() => addAccount(newAccountId(), "invited")).toThrow(/CHECK constraint failed/);
+    expect(() => addAccount(newAccountId(), "sign_in", 1_797_000_000)).toThrow(
+      /CHECK constraint failed/,
+    );
+    expect(count("accounts")).toBe(0);
+  });
+
+  test("a row is written once: no update, no delete, no insert over it", () => {
+    const id = accountWith(W1);
+    const rowid = db.prepare("SELECT rowid FROM accounts WHERE account_id = ?").pluck().get(id);
+    expect(() =>
+      db.prepare("UPDATE accounts SET created_at = created_at + 1 WHERE account_id = ?").run(id),
+    ).toThrow(WRITTEN_ONCE);
+    expect(() =>
+      db.prepare("UPDATE accounts SET created_at = created_at WHERE account_id = ?").run(id),
+    ).toThrow(WRITTEN_ONCE);
+    expect(() => db.prepare("DELETE FROM accounts WHERE account_id = ?").run(id)).toThrow(
+      NEVER_DELETED,
+    );
+    expect(() =>
+      db
+        .prepare(
+          "INSERT OR REPLACE INTO accounts (account_id, origin, created_at) VALUES (?, 'operator', ?)",
+        )
+        .run(id, T + 1),
+    ).toThrow(WRITTEN_ONCE);
+    expect(() =>
+      db
+        .prepare(
+          "INSERT OR REPLACE INTO accounts (rowid, account_id, origin, created_at) VALUES (?, ?, 'sign_in', ?)",
+        )
+        .run(rowid, newAccountId(), T),
+    ).toThrow(WRITTEN_ONCE);
+    expect(db.prepare("SELECT origin, created_at FROM accounts").all()).toEqual([
+      { origin: "sign_in", created_at: T },
+    ]);
+  });
+});
+
+describe("account_wallets: one account per wallet", () => {
+  test("a second row of one wallet under another account is refused, in any letter case", () => {
+    accountWith(W1);
+    const other = newAccountId();
+    addAccount(other, "sign_in");
+    for (const spelling of [W1, W1.toLowerCase(), `0x${W1.slice(2).toUpperCase()}`])
+      expect(() => addWallet(other, spelling), spelling).toThrow(ONE_ACCOUNT);
+    expect(count("account_wallets")).toBe(1);
+  });
+
+  test("the same wallet can start again in its own account after it ended", () => {
+    const id = accountWith(W1);
+    const second = addWallet(id, W2);
+    endRow(second, "retired");
+    addWallet(id, W2.toLowerCase(), { startedAt: T + 2 * HOUR });
+    expect(
+      db
+        .prepare(
+          "SELECT wallet, ended_at FROM account_wallets WHERE lower(wallet) = ? ORDER BY 1, 2",
+        )
+        .all(W2.toLowerCase()),
+    ).toHaveLength(2);
+  });
+
+  test("a wallet ended as account_closed is free for another account; retired or recovery is not", () => {
+    const closed = accountWith(W1);
+    endRow(rowOf(closed, W1), "account_closed");
+    const next = newAccountId();
+    addAccount(next, "sign_in");
+    addWallet(next, W1);
+    expect(accounts.findByCurrentWallet(W1)?.accountId).toBe(next);
+
+    for (const [reason, tied] of [
+      ["retired", W2],
+      ["recovery", W3],
+    ] as const) {
+      const holder = accountWith(wallet(reason === "retired" ? 10 : 11));
+      endRow(addWallet(holder, tied), reason);
+      const elsewhere = newAccountId();
+      addAccount(elsewhere, "sign_in");
+      for (const spelling of [tied, tied.toLowerCase()])
+        expect(() => addWallet(elsewhere, spelling), `${reason} ${spelling}`).toThrow(ONE_ACCOUNT);
+      expect(accounts.findByWalletEver(tied)?.accountId).toBe(holder);
+    }
+  });
+
+  test("a contract_claim proves only a contract wallet; a contract wallet may be chain-backed", () => {
+    const id = accountWith(W1);
+    expect(() => addWallet(id, W2, { kind: "key", provenBy: "contract_claim" })).toThrow(
+      /CHECK constraint failed/,
+    );
+    addWallet(id, W2, { kind: "contract", provenBy: "chain_backed" });
+    addWallet(id, W3, { kind: "contract", provenBy: "contract_claim" });
+    expect(() => addWallet(id, wallet(4), { kind: "safe" })).toThrow(/CHECK constraint failed/);
+    expect(() => addWallet(id, wallet(4), { provenBy: "guess" })).toThrow(
+      /CHECK constraint failed/,
+    );
+    expect(count("account_wallets")).toBe(3);
+  });
+
+  test("the zero address, a value that is not an address and a time in seconds are refused", () => {
+    const id = newAccountId();
+    addAccount(id, "sign_in");
+    for (const value of [
+      "0x0000000000000000000000000000000000000000",
+      `0x${"g".repeat(40)}`,
+      W1.slice(0, 41),
+      ` ${W1.slice(1)}`,
+    ])
+      expect(() => addWallet(id, value), value).toThrow(/CHECK constraint failed/);
+    expect(() => addWallet(id, W1, { startedAt: 1_797_000_000 })).toThrow(
+      /CHECK constraint failed/,
+    );
+    expect(() => addWallet(newAccountId(), W1)).toThrow(/FOREIGN KEY constraint failed/);
+    expect(count("account_wallets")).toBe(0);
+  });
+
+  test("an end has both its time and its reason, no earlier than the start", () => {
+    const id = accountWith(W1);
+    const row = addWallet(id, W2);
+    for (const [at, reason] of [
+      [T + HOUR, null],
+      [null, "retired"],
+      [T - 1, "retired"],
+      [T + HOUR, "lost"],
+    ] as const)
+      expect(
+        () =>
+          db
+            .prepare(
+              "UPDATE account_wallets SET ended_at = ?, end_reason = ? WHERE wallet_row_id = ?",
+            )
+            .run(at, reason, row),
+        `${at} ${reason}`,
+      ).toThrow(/CHECK constraint failed|a row only ends, once/);
+    expect(accounts.holdsCurrent(id, W2)).toBe(true);
+  });
+});
+
+describe("account_wallets: a row only ends, once, and is never removed", () => {
+  test("an update that changes anything but the end is refused", () => {
+    const id = accountWith(W1);
+    const other = accountWith(W3);
+    const row = addWallet(id, W2);
+    for (const [column, value] of [
+      ["account_id", other],
+      ["wallet", W2.toLowerCase()],
+      ["kind", "contract"],
+      ["proven_by", "recovery"],
+      ["started_at", T + 1],
+      ["wallet_row_id", 999],
+    ] as const) {
+      expect(
+        () =>
+          db
+            .prepare(
+              `UPDATE account_wallets SET ${column} = ?, ended_at = ?, end_reason = 'retired'
+                WHERE wallet_row_id = ?`,
+            )
+            .run(value, T + HOUR, row),
+        column,
+      ).toThrow(ONLY_ENDS);
+      expect(
+        () =>
+          db
+            .prepare(`UPDATE account_wallets SET ${column} = ? WHERE wallet_row_id = ?`)
+            .run(value, row),
+        column,
+      ).toThrow(ONLY_ENDS);
+    }
+    // No change at all is not an end either.
+    expect(() =>
+      db.prepare("UPDATE account_wallets SET wallet = wallet WHERE wallet_row_id = ?").run(row),
+    ).toThrow(ONLY_ENDS);
+    // On the account's only key wallet too: what is refused there is the change, not the end.
+    const only = rowOf(other, W3);
+    expect(() =>
+      db.prepare("UPDATE account_wallets SET kind = 'contract' WHERE wallet_row_id = ?").run(only),
+    ).toThrow(ONLY_ENDS);
+    endRow(row, "retired");
+    // An ended row does not end again, nor start again.
+    expect(() => endRow(row, "recovery", T + 2 * HOUR)).toThrow(ONLY_ENDS);
+    expect(() =>
+      db
+        .prepare(
+          "UPDATE account_wallets SET ended_at = NULL, end_reason = NULL WHERE wallet_row_id = ?",
+        )
+        .run(row),
+    ).toThrow(ONLY_ENDS);
+    expect(accounts.wallets(id).map((w) => [w.wallet, w.endReason])).toEqual([
+      [W1, null],
+      [W2, "retired"],
+    ]);
+  });
+
+  test("a delete is refused, and so is an insert that would replace a row", () => {
+    const id = accountWith(W1);
+    const row = addWallet(id, W2);
+    expect(() =>
+      db.prepare("DELETE FROM account_wallets WHERE wallet_row_id = ?").run(row),
+    ).toThrow(NEVER_REMOVED);
+    expect(() =>
+      db
+        .prepare(
+          `INSERT OR REPLACE INTO account_wallets
+             (wallet_row_id, account_id, wallet, kind, proven_by, started_at)
+           VALUES (?, ?, ?, 'key', 'statement', ?)`,
+        )
+        .run(row, id, W3, T),
+    ).toThrow(NEVER_REMOVED);
+    // The same wallet again in its own account, while its row is current: REPLACE would delete it.
+    expect(() =>
+      db
+        .prepare(
+          `INSERT OR REPLACE INTO account_wallets (account_id, wallet, kind, proven_by, started_at)
+           VALUES (?, ?, 'key', 'statement', ?)`,
+        )
+        .run(id, W2.toLowerCase(), T + 1),
+    ).toThrow(NEVER_REMOVED);
+    expect(accounts.wallets(id).map((w) => w.wallet)).toEqual([W1, W2]);
+  });
+
+  test("ending the only wallet that signs in is refused; closing the account is not", () => {
+    const id = accountWith(W1);
+    const first = rowOf(id, W1);
+    // A contract wallet does not sign in: it does not count as the one kept.
+    addWallet(id, W2, { kind: "contract", provenBy: "chain_backed" });
+    for (const reason of ["retired", "recovery"])
+      expect(() => endRow(first, reason), reason).toThrow(KEEPS_ONE);
+    // With a second key wallet current, the first may end.
+    const second = addWallet(id, W3);
+    endRow(first, "retired");
+    expect(() => endRow(second, "recovery")).toThrow(KEEPS_ONE);
+    endRow(second, "account_closed");
+    expect(accounts.currentWallets(id).map((w) => w.wallet)).toEqual([W2]);
+  });
+});
+
+describe("auth_sessions", () => {
+  const SID = "0123456789abcdef0123456789abcdef";
+  const S = 1_797_000_000;
+  const session = (accountId: string, over: Record<string, unknown> = {}) =>
+    db
+      .prepare(
+        `INSERT INTO auth_sessions (session_id, account_id, wallet, issued_at, expires_at)
+         VALUES (@sid, @account, @wallet, @issued, @expires)`,
+      )
+      .run({ sid: SID, account: accountId, wallet: W1, issued: S, expires: S + 3600, ...over });
+
+  test("a session names an account, a wallet and its times, and only ends, once", () => {
+    const id = accountWith(W1);
+    for (const over of [
+      { sid: SID.toUpperCase() },
+      { sid: SID.slice(1) },
+      { wallet: "not-a-wallet" },
+      { issued: S * 1000 },
+      { expires: S },
+    ])
+      expect(() => session(id, over), JSON.stringify(over)).toThrow(/CHECK constraint failed/);
+    expect(() => session(newAccountId())).toThrow(/FOREIGN KEY constraint failed/);
+    session(id);
+    const end = (at: number | null, reason: string | null) =>
+      db
+        .prepare("UPDATE auth_sessions SET ended_at = ?, end_reason = ? WHERE session_id = ?")
+        .run(at, reason, SID);
+    expect(() => end(S + 10, "expired")).toThrow(/CHECK constraint failed/);
+    expect(() =>
+      db
+        .prepare("UPDATE auth_sessions SET expires_at = expires_at + 1 WHERE session_id = ?")
+        .run(SID),
+    ).toThrow(SESSION_ONLY_ENDS);
+    expect(() =>
+      db
+        .prepare(
+          "UPDATE auth_sessions SET wallet = ?, ended_at = ?, end_reason = 'signed_out' WHERE session_id = ?",
+        )
+        .run(W2, S + 10, SID),
+    ).toThrow(SESSION_ONLY_ENDS);
+    end(S + 10, "signed_out");
+    expect(() => end(S + 20, "operator")).toThrow(SESSION_ONLY_ENDS);
+    expect(() => end(null, null)).toThrow(SESSION_ONLY_ENDS);
+    expect(db.prepare("SELECT ended_at, end_reason FROM auth_sessions").get()).toEqual({
+      ended_at: S + 10,
+      end_reason: "signed_out",
+    });
+  });
+});
+
+// ── 2.4: the methods ──
+
+describe("openForSignIn", () => {
+  test("a new wallet opens an account; the same wallet again finds it", () => {
+    const first = accounts.openForSignIn(W1, T);
+    if (!("account" in first)) throw new Error("refused");
+    expect(first.opened).toBe(true);
+    expect(first.account.accountId).toMatch(NEW_ACCOUNT_ID);
+    expect(first.account).toEqual({
+      accountId: first.account.accountId,
+      origin: "sign_in",
+      createdAt: T,
+    });
+    expect(accounts.currentWallets(first.account.accountId)).toEqual([
+      {
+        accountId: first.account.accountId,
+        wallet: W1,
+        kind: "key",
+        provenBy: "sign_in",
+        startedAt: T,
+        endedAt: null,
+        endReason: null,
+      },
+    ]);
+
+    const again = accounts.openForSignIn(W1.toLowerCase() as Address, T + HOUR);
+    expect(again).toEqual({ account: first.account, opened: false });
+    expect(count("accounts")).toBe(1);
+    expect(count("account_wallets")).toBe(1);
+  });
+
+  test("the wallet is stored checksummed, whatever spelling it came in", () => {
+    const opened = accounts.openForSignIn(W2.toLowerCase() as Address, T);
+    if (!("account" in opened)) throw new Error("refused");
+    expect(db.prepare("SELECT wallet FROM account_wallets").pluck().get()).toBe(W2);
+  });
+
+  test("a wallet of a legacy account finds that account", () => {
+    const legacy = legacyAccount(W1, T - HOUR);
+    const found = accounts.openForSignIn(W1, T);
+    expect(found).toEqual({
+      account: { accountId: legacy, origin: "backfill", createdAt: T - HOUR },
+      opened: false,
+    });
+    expect(count("accounts")).toBe(1);
+  });
+
+  test("a wallet ended as retired or recovery is refused, and still names its account", () => {
+    for (const [reason, retired] of [
+      ["retired", W2],
+      ["recovery", W3],
+    ] as const) {
+      const id = accountWith(retired === W2 ? W1 : wallet(9));
+      addWallet(id, retired);
+      expect(accounts.endWallet(id, retired, reason, T + HOUR)).toBe(true);
+
+      expect(accounts.openForSignIn(retired, T + 2 * HOUR), reason).toEqual({
+        refused: "wallet_retired",
+      });
+      expect(accounts.holdsCurrent(id, retired)).toBe(false);
+      expect(accounts.findByCurrentWallet(retired)).toBeUndefined();
+      expect(accounts.findByWalletEver(retired)?.accountId).toBe(id);
+      expect(accounts.wallets(id).at(-1)).toMatchObject({
+        wallet: retired,
+        endedAt: T + HOUR,
+        endReason: reason,
+      });
+    }
+    expect(count("accounts")).toBe(2);
+  });
+
+  test("a wallet whose only row ended as account_closed opens a NEW account", () => {
+    const closed = legacyAccount(W1);
+    db.prepare(
+      "UPDATE account_wallets SET ended_at = ?, end_reason = 'account_closed' WHERE account_id = ?",
+    ).run(T + HOUR, closed);
+
+    const opened = accounts.openForSignIn(W1, T + 2 * HOUR);
+    if (!("account" in opened)) throw new Error("refused");
+    expect(opened.opened).toBe(true);
+    expect(opened.account.accountId).not.toBe(closed);
+    expect(opened.account.accountId).toMatch(NEW_ACCOUNT_ID);
+    expect(accounts.findByWalletEver(W1)?.accountId).toBe(opened.account.accountId);
+    expect(accounts.findByCurrentWallet(W1)?.accountId).toBe(opened.account.accountId);
+    expect(accounts.wallets(closed).map((w) => w.endReason)).toEqual(["account_closed"]);
+  });
+
+  test("two connections that open one new wallet give one account", () => {
+    const dir = mkdtempSync(join(tmpdir(), "accounts-"));
+    const path = join(dir, "accounts.db");
+    const first = openDatabase(path);
+    try {
+      migrate(first);
+      const second = openDatabase(path);
+      try {
+        const one = new SqliteAccountRepository(first).openForSignIn(W1, T);
+        const two = new SqliteAccountRepository(second).openForSignIn(W1, T + 1);
+        if (!("account" in one) || !("account" in two)) throw new Error("refused");
+        expect(one.opened).toBe(true);
+        expect(two).toEqual({ account: one.account, opened: false });
+        expect(second.prepare("SELECT count(*) FROM accounts").pluck().get()).toBe(1);
+      } finally {
+        second.close();
+      }
+    } finally {
+      first.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("it reads the wallet under the write lock: no other connection writes in between", () => {
+    const dir = mkdtempSync(join(tmpdir(), "accounts-"));
+    const path = join(dir, "accounts.db");
+    const first = openDatabase(path);
+    try {
+      migrate(first);
+      first.pragma("busy_timeout = 0");
+      const second = openDatabase(path);
+      try {
+        // Each read the second connection makes of the wallet table, the first tries a write.
+        const attempts: string[] = [];
+        const prepare = second.prepare.bind(second);
+        vi.spyOn(second, "prepare").mockImplementation(((sql: string) => {
+          const stmt = prepare(sql);
+          if (!/FROM account_wallets/.test(sql)) return stmt;
+          const get = stmt.get.bind(stmt);
+          return Object.assign(stmt, {
+            get: (...args: unknown[]) => {
+              try {
+                first.exec("BEGIN IMMEDIATE; ROLLBACK;");
+                attempts.push("the other connection got the write lock");
+              } catch (e) {
+                attempts.push((e as { code?: string }).code ?? String(e));
+              }
+              return get(...args);
+            },
+          });
+        }) as typeof second.prepare);
+        const repo = new SqliteAccountRepository(second);
+        repo.openForSignIn(W1, T);
+        repo.openForOperator(W2, T);
+        expect(attempts.length).toBeGreaterThan(0);
+        expect(new Set(attempts)).toEqual(new Set(["SQLITE_BUSY"]));
+      } finally {
+        second.close();
+      }
+    } finally {
+      first.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("openForOperator", () => {
+  test("a new wallet opens an account marked as opened by an operator", () => {
+    const opened = accounts.openForOperator(W1, T);
+    expect(opened.opened).toBe(true);
+    expect(opened.account).toEqual({
+      accountId: opened.account.accountId,
+      origin: "operator",
+      createdAt: T,
+    });
+    expect(opened.account.accountId).toMatch(NEW_ACCOUNT_ID);
+    expect(accounts.wallets(opened.account.accountId)).toEqual([
+      {
+        accountId: opened.account.accountId,
+        wallet: W1,
+        kind: "key",
+        provenBy: "operator",
+        startedAt: T,
+        endedAt: null,
+        endReason: null,
+      },
+    ]);
+    expect(accounts.openForOperator(W1, T + 1)).toEqual({ account: opened.account, opened: false });
+    expect(accounts.openForSignIn(W1, T + 2)).toEqual({ account: opened.account, opened: false });
+  });
+
+  test("a retired wallet finds the account it was retired from; a closed one opens anew", () => {
+    const id = accountWith(W1);
+    addWallet(id, W2);
+    accounts.endWallet(id, W2, "retired", T + HOUR);
+    expect(accounts.openForOperator(W2, T + 2 * HOUR)).toEqual({
+      account: accounts.find(id),
+      opened: false,
+    });
+
+    const closed = legacyAccount(W3);
+    db.prepare(
+      "UPDATE account_wallets SET ended_at = ?, end_reason = 'account_closed' WHERE account_id = ?",
+    ).run(T + HOUR, closed);
+    const reopened = accounts.openForOperator(W3, T + 2 * HOUR);
+    expect(reopened.opened).toBe(true);
+    expect(reopened.account.origin).toBe("operator");
+    expect(reopened.account.accountId).not.toBe(closed);
+  });
+});
+
+describe("endWallet", () => {
+  test("ends a current wallet of the account once; anything else is false", () => {
+    const id = accountWith(W1);
+    addWallet(id, W2);
+    const other = accountWith(W3);
+    expect(accounts.endWallet(other, W2, "retired", T + HOUR)).toBe(false);
+    expect(accounts.endWallet(id, W3, "retired", T + HOUR)).toBe(false);
+    expect(accounts.endWallet(id, W2.toLowerCase() as Address, "retired", T + HOUR)).toBe(true);
+    expect(accounts.endWallet(id, W2, "recovery", T + 2 * HOUR)).toBe(false);
+    expect(() => accounts.endWallet(id, W1, "retired", T + HOUR)).toThrow(KEEPS_ONE);
+    expect(accounts.currentWallets(id).map((w) => w.wallet)).toEqual([W1]);
+  });
+});
+
+describe("the finders", () => {
+  test("an account is found by its id in any spelling the stored tables keep", () => {
+    const legacy = legacyAccount(W1);
+    const fresh = accountWith(W2);
+    expect(accounts.find(W1.toLowerCase())?.accountId).toBe(legacy);
+    expect(accounts.find(legacy)).toEqual({ accountId: legacy, origin: "backfill", createdAt: T });
+    expect(accounts.find(fresh)?.accountId).toBe(fresh);
+    expect(accounts.find(newAccountId())).toBeUndefined();
+    expect(accounts.wallets(W1.toLowerCase()).map((w) => w.wallet)).toEqual([W1]);
+    expect(accounts.holdsCurrent(W1.toLowerCase(), W1.toLowerCase())).toBe(true);
+    expect(accounts.holdsCurrent(fresh, W1)).toBe(false);
+  });
+
+  test("the wallets of an account, oldest first, and the current ones", () => {
+    const id = accountWith(W1);
+    addWallet(id, W2, { startedAt: T + 1 });
+    addWallet(id, W3, { kind: "contract", provenBy: "chain_backed", startedAt: T + 2 });
+    accounts.endWallet(id, W2, "retired", T + HOUR);
+    expect(accounts.wallets(id).map((w) => [w.wallet, w.kind, w.endReason])).toEqual([
+      [W1, "key", null],
+      [W2, "key", "retired"],
+      [W3, "contract", null],
+    ]);
+    expect(accounts.currentWallets(id).map((w) => w.wallet)).toEqual([W1, W3]);
+    expect(accounts.findByCurrentWallet(W3.toLowerCase())?.accountId).toBe(id);
+  });
+
+  test("a value that is not an address or an id is answered, never thrown", () => {
+    accountWith(W1);
+    for (const value of [
+      "",
+      "x",
+      "not-an-address",
+      `0x${"g".repeat(40)}`,
+      `acct_${"a".repeat(31)}`,
+    ])
+      expect(() => {
+        expect(accounts.find(value)).toBeUndefined();
+        expect(accounts.findByCurrentWallet(value)).toBeUndefined();
+        expect(accounts.findByWalletEver(value)).toBeUndefined();
+        expect(accounts.wallets(value)).toEqual([]);
+        expect(accounts.currentWallets(value)).toEqual([]);
+        expect(accounts.holdsCurrent(value, W1)).toBe(false);
+        expect(accounts.holdsCurrent(W1, value)).toBe(false);
+      }, value).not.toThrow();
+    for (const value of [42, null, undefined, { wallet: W1 }] as unknown as string[]) {
+      expect(accounts.find(value)).toBeUndefined();
+      expect(accounts.findByCurrentWallet(value)).toBeUndefined();
+      expect(accounts.findByWalletEver(value)).toBeUndefined();
+      expect(accounts.wallets(value)).toEqual([]);
+      expect(accounts.currentWallets(value)).toEqual([]);
+      expect(accounts.holdsCurrent(value, value)).toBe(false);
+    }
+  });
+});

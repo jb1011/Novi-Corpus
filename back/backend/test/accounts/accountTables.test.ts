@@ -1,0 +1,426 @@
+/**
+ * THE COLUMNS THAT HOLD AN ACCOUNT ID, AND THE ADDRESS COLUMNS THAT ARE WALLETS
+ * (`src/accounts/accountTables.ts`): the lists match the schema `migrate` makes, and each account
+ * column keeps the spelling its list entry says, as its own repository writes it.
+ *
+ * Over a real database. Every address is a placeholder and every name a made-up one.
+ */
+import { randomUUID } from "node:crypto";
+import type Database from "better-sqlite3";
+import { type Address, type Hex, getAddress } from "viem";
+import { beforeEach, describe, expect, test } from "vitest";
+import { ACCOUNT_TABLES, WALLET_COLUMNS } from "../../src/accounts/accountTables";
+import { SqliteJobRepository } from "../../src/jobs/jobRepository";
+import type { JobRecord } from "../../src/jobs/types";
+import { SqliteAgentBookRepository } from "../../src/persistence/agentBookRepository";
+import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
+import { SqliteChallengeStore } from "../../src/persistence/challengeStore";
+import { migrate, openDatabase } from "../../src/persistence/db";
+import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
+import { SqliteFormationPartyRepository } from "../../src/persistence/formationPartyRepository";
+import { SqliteGrantPresenceCheckRepository } from "../../src/persistence/grantPresenceCheckRepository";
+import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEmailRepository";
+import { SqliteGuardianWorldSessionRepository } from "../../src/persistence/guardianWorldSessionRepository";
+import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
+import { SqliteIdentitySessionRepository } from "../../src/persistence/identitySessionRepository";
+import { SqliteLinkCodeStore } from "../../src/persistence/linkCodeStore";
+import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
+import { SqlitePaymentIdempotencyStore } from "../../src/persistence/paymentIdempotencyStore";
+import { SqliteResidenceRepository } from "../../src/persistence/residenceRepository";
+import { SqliteScreeningRepository } from "../../src/persistence/screeningRepository";
+import { SqliteTenantFirstSeenRepository } from "../../src/persistence/tenantFirstSeenRepository";
+import { SqliteWorldStore } from "../../src/persistence/worldStore";
+import type { EntityRecord } from "../../src/types";
+import {
+  ACTION,
+  CHAIN_ID,
+  FACTORY,
+  recordHuman,
+  recordIdentity,
+} from "../helpers/customerCompanyFixtures";
+import { customerCompany, openLegalBodyStores } from "../helpers/legalBodyFixtures";
+import { decideResidence, declareResidence, recordException } from "../helpers/residenceFixtures";
+
+/**
+ * Columns of the two lists that a later step of `migrate` makes (the rebuilds of
+ * `tenant_first_seen`, whose `address` becomes `account_id`, and of `pot_declarations`, which
+ * gains its `guardian`). Until those rebuilds are in, they are not looked for in the schema; once
+ * they are, this list is empty.
+ */
+const PENDING_COLUMNS: readonly string[] = [
+  "tenant_first_seen.account_id",
+  "pot_declarations.guardian",
+];
+
+/** The three tables of the accounts themselves, which the lists describe rather than belong to. */
+const ACCOUNTS_OWN_TABLES = new Set(["accounts", "account_wallets", "auth_sessions"]);
+/** The names a column that holds an account id goes by. */
+const ACCOUNT_COLUMN_NAMES = new Set([
+  "tenant_id",
+  "owner_tenant",
+  "owner_tenant_id",
+  "redeemed_by",
+  "account_id",
+]);
+
+const nameOf = (e: { table: string; column: string }) => `${e.table}.${e.column}`;
+
+let db: Database.Database;
+beforeEach(() => {
+  db = openDatabase(":memory:");
+  migrate(db);
+  return () => db.close();
+});
+
+/** Every column of every table of the database, as `table.column`. */
+function schemaColumns(): Set<string> {
+  const tables = db
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
+    )
+    .pluck()
+    .all() as string[];
+  const out = new Set<string>();
+  for (const table of tables)
+    for (const c of db.prepare(`PRAGMA table_info("${table}")`).all() as { name: string }[])
+      out.add(`${table}.${c.name}`);
+  return out;
+}
+
+describe("the lists against the schema", () => {
+  test("every column named as an account's, outside the accounts' own tables, is in ACCOUNT_TABLES", () => {
+    const listed = new Set(ACCOUNT_TABLES.map(nameOf));
+    const found = [...schemaColumns()].filter((name) => {
+      const [table, column] = name.split(".") as [string, string];
+      return !ACCOUNTS_OWN_TABLES.has(table) && ACCOUNT_COLUMN_NAMES.has(column);
+    });
+    expect(found.length).toBeGreaterThan(20);
+    for (const name of found) expect(listed.has(name), name).toBe(true);
+  });
+
+  test("every entry of each list names a column that exists, the pending ones aside", () => {
+    const columns = schemaColumns();
+    for (const name of [...ACCOUNT_TABLES.map(nameOf), ...WALLET_COLUMNS.map(nameOf)])
+      if (!PENDING_COLUMNS.includes(name)) expect(columns.has(name), name).toBe(true);
+    // A pending column is pending only while the schema lacks it.
+    for (const name of PENDING_COLUMNS) expect(columns.has(name), name).toBe(false);
+  });
+
+  test("no column is in both lists, nor twice in one, and every spelling is one of the two", () => {
+    const accounts = ACCOUNT_TABLES.map(nameOf);
+    const wallets = WALLET_COLUMNS.map(nameOf);
+    expect(new Set(accounts).size).toBe(accounts.length);
+    expect(new Set(wallets).size).toBe(wallets.length);
+    for (const name of accounts) expect(wallets.includes(name), name).toBe(false);
+    for (const e of ACCOUNT_TABLES) expect(["session", "lower"], nameOf(e)).toContain(e.spelling);
+    expect(accounts).toHaveLength(26);
+    expect(wallets).toHaveLength(15);
+  });
+});
+
+// ── Each account column as its repository writes it ──
+
+/** A legacy account id, as the session gives it: an address in EIP-55, with letters to case. */
+const ID = getAddress(`0x${"ef".repeat(18)}a1b2`);
+/** Unix milliseconds and seconds of every write (20 December 2026). */
+const MS = 1_797_000_000_000;
+const SEC = MS / 1000;
+const DAY_MS = 86_400_000;
+const hex32 = (digit: string) => `0x${digit.repeat(64)}` as Hex;
+
+const entity = (tenantId: string): EntityRecord => ({
+  idempotencyKey: "entity-1",
+  name: "Example Agent",
+  status: "translating",
+  manager: "0x000000000000000000000000000000000000aAaa",
+  guardian: tenantId as Address,
+  operator: null,
+  ownerTenantId: tenantId,
+  amendmentDelay: "86400",
+  ein: "STUB-NOT-FILED",
+  formationDate: 0,
+  oaHash: null,
+  metadataURI: null,
+  docPath: null,
+  treasuryConfig: null,
+  agentId: null,
+  proxy: null,
+  treasury: null,
+  createTxHash: null,
+  bindTxHash: null,
+  fundTxHash: null,
+});
+
+const job = (tenantId: string): JobRecord => ({
+  jobKey: "job-1",
+  jobId: null,
+  entityKey: "entity-1",
+  ownerTenantId: tenantId,
+  status: "pending",
+  clientAddress: "0x000000000000000000000000000000000000c11e",
+  evaluatorAddress: "0x000000000000000000000000000000000000e7a1",
+  providerAddress: "0x0000000000000000000000000000000000009e0d",
+  budgetAmount: "500000",
+  description: "an example job",
+  deliverableHash: null,
+  deliverablePath: null,
+  createTxHash: null,
+  fundTxHash: null,
+  submitTxHash: null,
+  completeTxHash: null,
+  sweepTxHash: null,
+  reputationTxHash: null,
+  refundTxHash: null,
+  escrowState: null,
+  error: null,
+});
+
+/** A draft legal body of `tenantId`, under a customer company of its own. */
+function legalBody(tenantId: Address) {
+  const s = openLegalBodyStores(db);
+  return s.repo.create({
+    tenantId,
+    companyId: customerCompany(s, tenantId),
+    chainId: CHAIN_ID,
+    factory: FACTORY,
+    amendmentDelay: 172_800,
+  });
+}
+
+/** The one value `table.column` holds. */
+const stored = (table: string, column: string): unknown => {
+  const values = db.prepare(`SELECT "${column}" FROM "${table}"`).pluck().all();
+  expect(values, `${table}.${column}`).toHaveLength(1);
+  return values[0];
+};
+
+/**
+ * For each entry: write one row through the table's repository for the account `id`, as the
+ * session gives it, and answer what the column holds.
+ */
+const WRITERS: Record<string, (id: Address) => unknown> = {
+  "entities.owner_tenant_id": (id) => {
+    new SqliteEntityRepository(db).upsert(entity(id));
+    return stored("entities", "owner_tenant_id");
+  },
+  "companies.tenant_id": (id) => {
+    customerCompany(openLegalBodyStores(db), id);
+    return stored("companies", "tenant_id");
+  },
+  "legal_bodies.tenant_id": (id) => {
+    legalBody(id);
+    return stored("legal_bodies", "tenant_id");
+  },
+  "company_declarations.tenant_id": (id) => {
+    customerCompany(openLegalBodyStores(db), id);
+    return stored("company_declarations", "tenant_id");
+  },
+  "guardian_identity_checks.tenant_id": (id) => {
+    recordIdentity(new SqliteIdentityRepository(db), id, { at: MS, expiresAt: MS + 365 * DAY_MS });
+    return stored("guardian_identity_checks", "tenant_id");
+  },
+  "identity_sessions.tenant_id": (id) => {
+    new SqliteIdentitySessionRepository(db).insert({
+      sessionId: "0123456789abcdef0123456789abcdef",
+      tenantId: id,
+      nullifier: "0xnullifier",
+      provider: "stripe",
+      providerRef: "vs_example",
+      environment: "sandbox",
+      livemode: false,
+      returnPath: "/legal-body",
+      createdAt: MS,
+      startedCheckId: 1,
+      typedNames: {
+        first: { ciphertext: Buffer.alloc(24, 1), iv: Buffer.alloc(12, 1) },
+        last: { ciphertext: Buffer.alloc(24, 2), iv: Buffer.alloc(12, 2) },
+        keyId: "k1",
+      },
+    });
+    return stored("identity_sessions", "tenant_id");
+  },
+  "formation_parties.tenant_id": (id) => {
+    new SqliteFormationPartyRepository(db).create({
+      tenantId: id,
+      legalFirstName: "Ada",
+      legalLastName: "Example",
+      email: "ada@example.com",
+      phone: null,
+      line1: "1 Example Way",
+      line2: null,
+      city: "Cheyenne",
+      region: "WY",
+      postalCode: "82001",
+      country: "USA",
+      synthetic: true,
+    });
+    return stored("formation_parties", "tenant_id");
+  },
+  "jobs.owner_tenant_id": (id) => {
+    new SqliteEntityRepository(db).upsert(entity(id));
+    new SqliteJobRepository(db).upsert(job(id));
+    return stored("jobs", "owner_tenant_id");
+  },
+  "payment_idempotency.tenant_id": (id) => {
+    new SqlitePaymentIdempotencyStore(db).begin("idem-1", id, "entity-1");
+    return stored("payment_idempotency", "tenant_id");
+  },
+  "agentbook_registrations.tenant_id": (id) => {
+    new SqliteAgentBookRepository(db).createSession({
+      sessionId: "session-1",
+      entityKey: "entity-1",
+      tenantId: id,
+      address: "0x000000000000000000000000000000000000a9e1",
+      nonce: "1",
+      expiresAt: MS + DAY_MS,
+    });
+    return stored("agentbook_registrations", "tenant_id");
+  },
+  "guardian_verifications.tenant_id": (id) => {
+    recordHuman(new SqliteWorldStore(db), id, "nullifier-1", MS);
+    return stored("guardian_verifications", "tenant_id");
+  },
+  "guardian_attestations.tenant_id": (id) => {
+    new SqliteWorldStore(db).recordAttestation({
+      nullifier: "nullifier-1",
+      action: ACTION,
+      tenantId: id,
+      minAge: 18,
+      credential: null,
+      issuerSchemaId: null,
+      verifiedAt: MS,
+      expiresAtMin: null,
+    });
+    return stored("guardian_attestations", "tenant_id");
+  },
+  "guardian_waivers.redeemed_by": (id) => {
+    const store = new SqliteWorldStore(db);
+    store.createWaiver({ codeHash: "ab".repeat(32), note: "a made-up waiver", createdAt: MS });
+    expect(store.redeemWaiver("ab".repeat(32), id, MS + 1)).toBeDefined();
+    return stored("guardian_waivers", "redeemed_by");
+  },
+  "world_requests.tenant_id": (id) => {
+    new SqliteWorldStore(db).createRequest({
+      requestId: "request-1",
+      tenantId: id,
+      action: ACTION,
+      createdAt: MS,
+      expiresAt: MS + 300_000,
+    });
+    return stored("world_requests", "tenant_id");
+  },
+  "guardian_world_sessions.tenant_id": (id) => {
+    recordHuman(new SqliteWorldStore(db), id, "nullifier-1", MS);
+    expect(
+      new SqliteGuardianWorldSessionRepository(db).record({
+        nullifier: "nullifier-1",
+        action: ACTION,
+        tenantId: id,
+        sessionId: "world-session-1",
+        environment: "production",
+        createdAt: SEC,
+      }),
+    ).toBe(true);
+    return stored("guardian_world_sessions", "tenant_id");
+  },
+  "grant_presence_checks.tenant_id": (id) => {
+    const body = legalBody(id);
+    new SqliteGrantPresenceCheckRepository(db).open({
+      checkId: randomUUID(),
+      legalBodyId: body.legalBodyId,
+      tenantId: id,
+      manifestHash: hex32("5"),
+      grantNumber: 1,
+      grantVersion: 1,
+      grantDigest: hex32("7"),
+      nonce: hex32("1"),
+      signal: hex32("9"),
+      at: SEC,
+    });
+    return stored("grant_presence_checks", "tenant_id");
+  },
+  "api_keys.owner_tenant": (id) => {
+    new SqliteApiKeyStore(db).mint(id);
+    return stored("api_keys", "owner_tenant");
+  },
+  "passkeys.owner_tenant": (id) => {
+    new SqlitePasskeyStore(db).store(id, {
+      challenge: "Y2hhbGxlbmdl",
+      attestation: {
+        credentialId: "Y3JlZA",
+        clientDataJson: "e30",
+        attestationObject: "o2Nm",
+        transports: ["internal"],
+      },
+    });
+    return stored("passkeys", "owner_tenant");
+  },
+  "webauthn_challenges.owner_tenant": (id) => {
+    new SqliteChallengeStore(db).issue(id, MS, 300_000);
+    return stored("webauthn_challenges", "owner_tenant");
+  },
+  "link_codes.owner_tenant": (id) => {
+    new SqliteLinkCodeStore(db).issue(id, MS, 300_000);
+    return stored("link_codes", "owner_tenant");
+  },
+  "tenant_first_seen.account_id": (id) => {
+    new SqliteTenantFirstSeenRepository(db).recordFirstSeen(id, MS);
+    // The column's name before the table's rebuild, and after it.
+    const row = db.prepare("SELECT * FROM tenant_first_seen").get() as Record<string, unknown>;
+    return row.account_id ?? row.address;
+  },
+  "guardian_emails.tenant_id": (id) => {
+    new SqliteGuardianEmailRepository(db).record(id, "guardian@example.test", SEC);
+    return stored("guardian_emails", "tenant_id");
+  },
+  "guardian_residence_declarations.tenant_id": (id) => {
+    declareResidence(
+      new SqliteResidenceRepository(db),
+      id,
+      { country: "FRA" },
+      { nullifier: null, at: MS },
+    );
+    return stored("guardian_residence_declarations", "tenant_id");
+  },
+  "guardian_residence_decisions.tenant_id": (id) => {
+    const repo = new SqliteResidenceRepository(db);
+    declareResidence(repo, id, { country: "FRA" }, { nullifier: null, at: MS });
+    decideResidence(repo, id, "accepted", MS + 1);
+    return stored("guardian_residence_decisions", "tenant_id");
+  },
+  "guardian_residence_exceptions.tenant_id": (id) => {
+    recordException(new SqliteResidenceRepository(db), id, { country: "FRA" });
+    return stored("guardian_residence_exceptions", "tenant_id");
+  },
+  "screenings.tenant_id": (id) => {
+    new SqliteScreeningRepository(db).appendScreened({
+      tenantId: id,
+      kind: "wallet",
+      key: id.toLowerCase(),
+      moment: "door",
+      provider: "sandbox",
+      providerScope: null,
+      result: "clear",
+      matches: [],
+      partial: false,
+      environment: "production",
+      at: MS,
+    });
+    return stored("screenings", "tenant_id");
+  },
+};
+
+describe("each account column keeps the spelling its entry says", () => {
+  test("every entry has a writer here, and every writer an entry", () => {
+    expect(Object.keys(WRITERS).sort()).toEqual(ACCOUNT_TABLES.map(nameOf).sort());
+  });
+
+  test.each(ACCOUNT_TABLES.map((e) => [nameOf(e), e.spelling] as const))(
+    "%s, written for a legacy id, reads back in the %s spelling",
+    (name, spelling) => {
+      const write = WRITERS[name];
+      if (write === undefined) throw new Error(`no writer for ${name}`);
+      expect(write(ID)).toBe(spelling === "session" ? ID : ID.toLowerCase());
+    },
+  );
+});

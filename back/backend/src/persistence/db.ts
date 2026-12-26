@@ -3,6 +3,8 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import Database from "better-sqlite3";
 import { getAddress, isAddress } from "viem";
+import { legacyAccountIdOf } from "../accounts/accountId";
+import { ACCOUNT_TABLES } from "../accounts/accountTables";
 import { DEFAULT_DESCRIPTION, DEFAULT_INDUSTRY, companyNameOptions } from "../formation/intake";
 import { opsLog } from "../observability/opsLog";
 import { OUTBOX_KINDS } from "./emailOutboxRepository";
@@ -215,6 +217,17 @@ const COMPANIES_DDL = `
 const sqlIsAddress = (column: string) =>
   `typeof(${column}) = 'text' AND length(CAST(${column} AS BLOB)) = 42 AND length(${column}) = 42
       AND substr(${column}, 1, 2) = '0x' AND substr(${column}, 3) NOT GLOB '*[^0-9a-fA-F]*'`;
+/**
+ * An account id (`src/accounts/accountId.ts`) in either of its two shapes: an address, 42
+ * characters, `0x` and 40 hex digits in any letter case (a legacy id, which some tables keep in
+ * lower case); or a new id, 37 characters, `acct_` and 32 lower-case hex digits.
+ */
+const sqlIsAccountId = (column: string) =>
+  `typeof(${column}) = 'text' AND length(CAST(${column} AS BLOB)) = length(${column})
+      AND ((length(${column}) = 42 AND substr(${column}, 1, 2) = '0x'
+            AND substr(${column}, 3) NOT GLOB '*[^0-9a-fA-F]*')
+        OR (length(${column}) = 37 AND substr(${column}, 1, 5) = 'acct_'
+            AND substr(${column}, 6) NOT GLOB '*[^0-9a-f]*'))`;
 /** `0x` and 64 lower-case hex digits: one spelling per hash, so stored hashes compare as text. */
 const sqlIsHash = (column: string) =>
   `typeof(${column}) = 'text' AND length(CAST(${column} AS BLOB)) = 66 AND length(${column}) = 66
@@ -3056,8 +3069,159 @@ const GRANT_PRESENCE_CHECKS_DDL = `
   END;
 `;
 
+/**
+ * THE ACCOUNTS, THEIR WALLETS AND THEIR SESSIONS (see `accountRepository.ts`): an account is a row
+ * of its own, with an id that names it and never a wallet (`src/accounts/accountId.ts`), and each
+ * wallet it holds or held is a row with a start and an end.
+ *
+ *  - `accounts`: one row per account, written once, never deleted. Its id is of one of the two
+ *    shapes (`sqlIsAccountId`); an id of the address shape is a legacy account's, filled in from
+ *    the tables that knew it (`backfillAccounts`), and only such a row has the origin `backfill`.
+ *    A new account is opened by a sign-in (`sign_in`) or by an operator who names its wallet
+ *    (`operator`). `created_at` is unix MILLISECONDS.
+ *  - `account_wallets`: one row per time a wallet was held by an account. `kind` says whether it
+ *    signs as a key or as a contract, `proven_by` how it was shown to be the account's (a
+ *    `contract_claim` proves only a contract wallet). A row only ends, once: `ended_at` and
+ *    `end_reason` are set together and nothing else ever moves. A wallet is current in at most one
+ *    row (a unique index on its lower-case form), and belongs to one account: no row of it starts
+ *    under another account while a row of it is current there, or ended there as `retired` or
+ *    `recovery`. A row that ended as `account_closed`, because its empty account was closed, frees
+ *    the wallet. An account keeps a current wallet of kind `key`, one that can sign in, unless the
+ *    account itself is closed. A wallet is stored checksummed and compared in lower case; the zero
+ *    address is never one. Times are unix MILLISECONDS.
+ *  - `auth_sessions`: one row per session, naming its account and the wallet it was made with,
+ *    its id 32 lower-case hex digits; a session only ends, once (signed out, or by an operator).
+ *    Times are unix SECONDS, the unit of the session token's `exp`.
+ *
+ * No insert lands on a stored row, a REPLACE included: an account's id or rowid, a wallet's row
+ * id, or a current wallet of the same account (REPLACE would delete the row it collides with
+ * without firing the delete guard). A rowid is positive: for an automatic rowid SQLite shows a
+ * BEFORE INSERT trigger a placeholder (-1), which must never match a stored row.
+ *
+ * A wallet's screening is not a column: it is read from `screenings` under the account, the kind
+ * `wallet` and the address in lower case.
+ */
+const ACCOUNTS_DDL = `
+  CREATE TABLE IF NOT EXISTS accounts (
+    account_id TEXT PRIMARY KEY NOT NULL CHECK (${sqlIsAccountId("account_id")}),
+    origin     TEXT NOT NULL CHECK (origin IN ('backfill', 'sign_in', 'operator')),
+    created_at INTEGER NOT NULL CHECK (${sqlIsMillis("created_at")}),
+    CHECK (rowid > 0),
+    CHECK ((substr(account_id, 1, 2) = '0x') = (origin = 'backfill'))
+  );
+
+  CREATE TABLE IF NOT EXISTS account_wallets (
+    wallet_row_id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (wallet_row_id > 0),
+    account_id    TEXT NOT NULL REFERENCES accounts(account_id),
+    wallet        TEXT NOT NULL CHECK (${sqlIsAddress("wallet")}
+      AND lower(wallet) <> '0x0000000000000000000000000000000000000000'),
+    kind          TEXT NOT NULL CHECK (kind IN ('key', 'contract')),
+    proven_by     TEXT NOT NULL CHECK (proven_by IN ('backfill', 'sign_in', 'operator',
+                    'statement', 'chain_backed', 'recovery', 'contract_claim')),
+    started_at    INTEGER NOT NULL CHECK (${sqlIsMillis("started_at")}),
+    ended_at      INTEGER CHECK (ended_at IS NULL
+      OR (${sqlIsMillis("ended_at")} AND ended_at >= started_at)),
+    end_reason    TEXT CHECK (end_reason IS NULL
+      OR end_reason IN ('retired', 'recovery', 'account_closed')),
+    CHECK ((ended_at IS NULL) = (end_reason IS NULL)),
+    CHECK (proven_by <> 'contract_claim' OR kind = 'contract')
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_account_wallets_current
+    ON account_wallets(lower(wallet)) WHERE ended_at IS NULL;
+  CREATE INDEX IF NOT EXISTS idx_account_wallets_account ON account_wallets(account_id, wallet_row_id);
+  CREATE INDEX IF NOT EXISTS idx_account_wallets_wallet ON account_wallets(lower(wallet), wallet_row_id);
+
+  CREATE TABLE IF NOT EXISTS auth_sessions (
+    session_id     TEXT PRIMARY KEY NOT NULL CHECK (typeof(session_id) = 'text'
+      AND length(session_id) = 32 AND session_id NOT GLOB '*[^0-9a-f]*'),
+    account_id     TEXT NOT NULL REFERENCES accounts(account_id),
+    wallet         TEXT NOT NULL CHECK (${sqlIsAddress("wallet")}),
+    issued_at      INTEGER NOT NULL CHECK (${sqlIsSeconds("issued_at")}),
+    expires_at     INTEGER NOT NULL CHECK (${sqlIsSeconds("expires_at")} AND expires_at > issued_at),
+    ended_at       INTEGER CHECK (ended_at IS NULL OR (${sqlIsSeconds("ended_at")})),
+    end_reason     TEXT CHECK (end_reason IS NULL OR end_reason IN ('signed_out', 'operator')),
+    CHECK ((ended_at IS NULL) = (end_reason IS NULL))
+  ) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS idx_auth_sessions_account ON auth_sessions(account_id);
+  CREATE INDEX IF NOT EXISTS idx_auth_sessions_expiry ON auth_sessions(expires_at);
+
+  CREATE TRIGGER IF NOT EXISTS trg_accounts_written_once
+  BEFORE UPDATE ON accounts
+  BEGIN
+    SELECT RAISE(ABORT, 'accounts: a row is written once');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_accounts_no_delete
+  BEFORE DELETE ON accounts
+  BEGIN
+    SELECT RAISE(ABORT, 'accounts: a row is never deleted');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_accounts_no_replace
+  BEFORE INSERT ON accounts FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM accounts WHERE account_id = NEW.account_id OR rowid = NEW.rowid)
+  BEGIN
+    SELECT RAISE(ABORT, 'accounts: a row is written once');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS trg_account_wallets_one_account
+  BEFORE INSERT ON account_wallets FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM account_wallets
+                WHERE lower(wallet) = lower(NEW.wallet) AND account_id IS NOT NEW.account_id
+                  AND end_reason IS NOT 'account_closed')
+  BEGIN
+    SELECT RAISE(ABORT, 'account_wallets: a wallet belongs to one account');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_account_wallets_keeps_one
+  BEFORE UPDATE ON account_wallets FOR EACH ROW
+  WHEN NEW.end_reason IS NOT 'account_closed'
+    AND NOT EXISTS (SELECT 1 FROM account_wallets
+                     WHERE account_id = OLD.account_id AND wallet_row_id <> OLD.wallet_row_id
+                       AND kind = 'key' AND ended_at IS NULL)
+  BEGIN
+    SELECT RAISE(ABORT, 'account_wallets: an account keeps one wallet that can sign in');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_account_wallets_only_ends
+  BEFORE UPDATE ON account_wallets FOR EACH ROW
+  WHEN NOT (NEW.wallet_row_id IS OLD.wallet_row_id AND NEW.account_id IS OLD.account_id
+        AND NEW.wallet IS OLD.wallet AND NEW.kind IS OLD.kind
+        AND NEW.proven_by IS OLD.proven_by AND NEW.started_at IS OLD.started_at
+        AND OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL)
+  BEGIN
+    SELECT RAISE(ABORT, 'account_wallets: a row only ends, once');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_account_wallets_no_delete
+  BEFORE DELETE ON account_wallets
+  BEGIN
+    SELECT RAISE(ABORT, 'account_wallets: a row is never removed');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_account_wallets_no_replace
+  BEFORE INSERT ON account_wallets FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM account_wallets
+                WHERE wallet_row_id = NEW.wallet_row_id
+                   OR (NEW.ended_at IS NULL AND ended_at IS NULL AND account_id = NEW.account_id
+                       AND lower(wallet) = lower(NEW.wallet)))
+  BEGIN
+    SELECT RAISE(ABORT, 'account_wallets: a row is never removed');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS trg_auth_sessions_only_ends
+  BEFORE UPDATE ON auth_sessions FOR EACH ROW
+  WHEN NOT (NEW.session_id IS OLD.session_id AND NEW.account_id IS OLD.account_id
+        AND NEW.wallet IS OLD.wallet AND NEW.issued_at IS OLD.issued_at
+        AND NEW.expires_at IS OLD.expires_at
+        AND OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL)
+  BEGIN
+    SELECT RAISE(ABORT, 'auth_sessions: a session only ends, once');
+  END;
+`;
+
+/** What a run of `migrate` did that a rehearsal of it reports (`db:rehearse`). */
+export interface MigrationReport {
+  /** The counts of `backfillAccounts`; undefined when it had already run. */
+  accountsBackfill: AccountsBackfill | undefined;
+}
+
 /** Create tables if absent. Idempotent. */
-export function migrate(db: Database.Database): void {
+export function migrate(db: Database.Database): MigrationReport {
   db.exec(`
     CREATE TABLE IF NOT EXISTS entities (
       idempotency_key TEXT PRIMARY KEY,
@@ -3987,6 +4151,18 @@ export function migrate(db: Database.Database): void {
   // World's tables; the presence checks reference `legal_bodies`, as the links do.
   db.exec(GUARDIAN_WORLD_SESSIONS_DDL);
   db.exec(GRANT_PRESENCE_CHECKS_DDL);
+  // The accounts, their wallets and their sessions reference only one another. Then the wallet
+  // each credential was made with and the payer each quote was made for, one guarded ADD COLUMN
+  // each, as every other column is added; and the accounts the database already knows, once
+  // (`backfillAccounts`), which fills those columns too.
+  db.exec(ACCOUNTS_DDL);
+  for (const [table, column] of ACCOUNT_WALLET_COLUMNS) {
+    const names = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map(
+      (c) => c.name,
+    );
+    if (!names.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+  }
+  const accountsBackfill = backfillAccounts(db);
 
   // Founding 5 applications. Additive and independent of formation: a row is a person who asked
   // to be considered, not a company. Nothing here mints an invite or waives a filing fee. It lives
@@ -4016,6 +4192,7 @@ export function migrate(db: Database.Database): void {
   // consent, or an IP hash. CREATE TABLE IF NOT EXISTS will not change it, so the row is rebuilt
   // without them. Review scores are dropped with that rebuild: nothing reads them.
   slimFoundingApplications(db);
+  return { accountsBackfill };
 }
 
 /** Drop founding columns and the review table the form no longer uses. */
@@ -4162,6 +4339,177 @@ function backfillTenantFirstSeen(db: Database.Database): number | undefined {
     earliest = Math.min(earliest ?? t, t);
   }
   return earliest;
+}
+
+/**
+ * The columns that name the wallet a row was made with, each added by a guarded ADD COLUMN: the
+ * wallet of an API key, a passkey and a link code (the session's wallet at the time), and the
+ * payer a formation quote was made for, the one wallet that may sign it.
+ */
+const ACCOUNT_WALLET_COLUMNS = [
+  ["api_keys", "wallet"],
+  ["passkeys", "wallet"],
+  ["link_codes", "wallet"],
+  ["formation_payments", "quote_payer"],
+] as const;
+
+/** The `meta` key of the backfill of the accounts: set once it has run. */
+const ACCOUNTS_BACKFILL_KEY = "accounts_backfill_2026_12";
+
+/**
+ * The names an `ACCOUNT_TABLES` column had before a rebuild renamed it: the backfill reads the
+ * column under whichever of its names the table has.
+ */
+const EARLIER_ACCOUNT_COLUMN_NAMES: Readonly<Record<string, string>> = {
+  "tenant_first_seen.account_id": "address",
+};
+
+/** What `backfillAccounts` did. */
+export interface AccountsBackfill {
+  /** The accounts it opened, each with its first wallet. */
+  accounts: number;
+  /** The API keys, passkeys and link codes that hold no wallet once it has run. */
+  credentialsWithoutWallet: number;
+  /** The formation quotes that name no payer once it has run. */
+  quotesWithoutPayer: number;
+}
+
+/**
+ * EVERY ACCOUNT THE DATABASE ALREADY KNOWS GETS ITS ROW AND ITS FIRST WALLET. Run once, by
+ * `migrate`, under the `meta` key `accounts_backfill_2026_12`, in the house form: a look that takes
+ * no write lock, so a start that finds it done never waits for another process's write; then one
+ * IMMEDIATE transaction that looks again under the write lock, so a second process that started
+ * with the first waits, then finds it done and writes nothing. In that transaction:
+ *
+ *  1. every distinct value of every `ACCOUNT_TABLES` column, compared in lower case, that is an
+ *     address in any spelling gets one `accounts` row (its id the address in EIP-55, the id the
+ *     session gives it; origin `backfill`; created at its first sign-in's time where
+ *     `tenant_first_seen` has one, else the time of this run) and one `account_wallets` row (the
+ *     same address, a `key` proven by `backfill`, started at the same time);
+ *  2. each API key, passkey and link code with no wallet is given its owner's address,
+ *     checksummed, where the owner is an address;
+ *  3. each formation quote with no payer is given its company's account, checksummed, where that
+ *     is an address.
+ *
+ * Then one ops line, `accounts_backfilled`, with the three counts, unless all three are zero. A
+ * value that is not an address
+ * is left out, never refused: the start must not fail on an old row's shape. The zero address is
+ * left out with them, as no wallet row can hold it. Answers the counts, undefined when it had
+ * already run.
+ */
+export function backfillAccounts(db: Database.Database): AccountsBackfill | undefined {
+  const done = () =>
+    db.prepare("SELECT 1 FROM meta WHERE key = ?").get(ACCOUNTS_BACKFILL_KEY) !== undefined;
+  if (done()) return undefined;
+  const counts = db
+    .transaction((): AccountsBackfill | undefined => {
+      if (done()) return undefined;
+      const now = Date.now();
+      const columnsOf = (table: string): string[] =>
+        (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
+      /** The column's name in this database, or null where the table or the column is not here. */
+      const columnIn = (table: string, column: string): string | null => {
+        const names = columnsOf(table);
+        if (names.includes(column)) return column;
+        const earlier = EARLIER_ACCOUNT_COLUMN_NAMES[`${table}.${column}`];
+        return earlier !== undefined && names.includes(earlier) ? earlier : null;
+      };
+      /** An address the wallet table can hold, in lower case: SQL over the column `c`. */
+      const isWallet = (c: string) =>
+        `${sqlIsAddress(c)} AND lower(${c}) <> '0x0000000000000000000000000000000000000000'`;
+
+      // 1. The accounts, and their first wallets.
+      const selects: string[] = [];
+      for (const { table, column } of ACCOUNT_TABLES) {
+        const c = columnIn(table, column);
+        if (c !== null)
+          selects.push(`SELECT lower("${c}") AS a FROM ${table} WHERE ${isWallet(`"${c}"`)}`);
+      }
+      const known = (
+        selects.length === 0
+          ? []
+          : db
+              .prepare(`SELECT DISTINCT a FROM (${selects.join(" UNION ALL ")}) ORDER BY a`)
+              .pluck()
+              .all()
+      ) as string[];
+      const firstSeen = new Map<string, number>();
+      const seenColumn = columnIn("tenant_first_seen", "account_id");
+      if (seenColumn !== null)
+        for (const { a, t } of db
+          .prepare(
+            `SELECT lower("${seenColumn}") AS a, MIN(first_seen_at) AS t FROM tenant_first_seen
+              WHERE ${isWallet(`"${seenColumn}"`)} GROUP BY lower("${seenColumn}")`,
+          )
+          .all() as { a: string; t: number }[])
+          firstSeen.set(a, t);
+      const hasAccount = db.prepare("SELECT 1 FROM accounts WHERE lower(account_id) = ?");
+      const hasWallet = db.prepare("SELECT 1 FROM account_wallets WHERE lower(wallet) = ?");
+      const insertAccount = db.prepare(
+        "INSERT INTO accounts (account_id, origin, created_at) VALUES (?, 'backfill', ?)",
+      );
+      const insertWallet = db.prepare(
+        `INSERT INTO account_wallets (account_id, wallet, kind, proven_by, started_at)
+         VALUES (?, ?, 'key', 'backfill', ?)`,
+      );
+      let accounts = 0;
+      for (const address of known) {
+        if (hasAccount.get(address) !== undefined || hasWallet.get(address) !== undefined) continue;
+        const accountId = legacyAccountIdOf(getAddress(address));
+        const at = firstSeen.get(address) ?? now;
+        insertAccount.run(accountId, at);
+        insertWallet.run(accountId, getAddress(address), at);
+        accounts += 1;
+      }
+
+      // 2. The wallet each credential was made with.
+      let credentialsWithoutWallet = 0;
+      for (const table of ["api_keys", "passkeys", "link_codes"]) {
+        const set = db.prepare(`UPDATE ${table} SET wallet = ? WHERE rowid = ?`);
+        for (const { r, owner } of db
+          .prepare(
+            `SELECT rowid AS r, owner_tenant AS owner FROM ${table}
+              WHERE wallet IS NULL AND ${isWallet("owner_tenant")}`,
+          )
+          .all() as { r: number; owner: string }[])
+          set.run(getAddress(owner), r);
+        credentialsWithoutWallet += db
+          .prepare(`SELECT count(*) FROM ${table} WHERE wallet IS NULL`)
+          .pluck()
+          .get() as number;
+      }
+
+      // 3. The payer each quote was made for: its company's account.
+      const setPayer = db.prepare("UPDATE formation_payments SET quote_payer = ? WHERE rowid = ?");
+      for (const { r, tenant } of db
+        .prepare(
+          `SELECT p.rowid AS r, c.tenant_id AS tenant
+             FROM formation_payments p JOIN companies c ON c.company_id = p.company_id
+            WHERE p.quote_payer IS NULL AND ${isWallet("c.tenant_id")}`,
+        )
+        .all() as { r: number; tenant: string }[])
+        setPayer.run(getAddress(tenant), r);
+      const quotesWithoutPayer = db
+        .prepare("SELECT count(*) FROM formation_payments WHERE quote_payer IS NULL")
+        .pluck()
+        .get() as number;
+
+      db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)").run(
+        ACCOUNTS_BACKFILL_KEY,
+        String(now),
+      );
+      return { accounts, credentialsWithoutWallet, quotesWithoutPayer };
+    })
+    .immediate();
+  // The line reports what was committed, so it is written once the transaction is; and only when
+  // there is something to report: a database with no account, no credential and no quote (a new
+  // one) has nothing to say.
+  if (
+    counts !== undefined &&
+    (counts.accounts > 0 || counts.credentialsWithoutWallet > 0 || counts.quotesWithoutPayer > 0)
+  )
+    opsLog("accounts_backfilled", { ...counts });
+  return counts;
 }
 
 /** Marker for the one-shot 2026-08-26 re-key (design §2 steps 1-5). */

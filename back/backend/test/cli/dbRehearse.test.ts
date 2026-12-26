@@ -12,7 +12,11 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { LIVE_DATABASE_REFUSAL, type RehearsalReport } from "../../src/cli/dbRehearse";
+import {
+  LIVE_DATABASE_REFUSAL,
+  type RehearsalReport,
+  rehearsalFailed,
+} from "../../src/cli/dbRehearse";
 import { buildCli } from "../../src/cli/index";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import {
@@ -107,6 +111,9 @@ async function refusal(path: string): Promise<string> {
   throw new Error("the command did not refuse");
 }
 
+/** The accounts the backfill opens on a seeded shape: A, B and C, and E where the shape has it. */
+const accountsOf = (seeded: SeededShape): number => (seeded.worldNullifiers.E === null ? 3 : 4);
+
 describe.each(EARLIER_SHAPES)("on a copy of the shape at %s, seeded", (shape) => {
   test("it exits 0, every count kept, and the tables this build adds have no before", async () => {
     const copy = join(dir, "copy.db");
@@ -115,24 +122,92 @@ describe.each(EARLIER_SHAPES)("on a copy of the shape at %s, seeded", (shape) =>
     const report = await rehearsed(copy);
 
     expect(process.exitCode).toBeUndefined();
-    expect(Object.keys(report)).toEqual(["tables", "rebuilt", "foreignKeyCheck", "integrityCheck"]);
+    expect(Object.keys(report)).toEqual([
+      "tables",
+      "rebuilt",
+      "accountsBackfilled",
+      "credentialsWithoutWallet",
+      "quotesWithoutPayer",
+      "foreignKeyCheck",
+      "integrityCheck",
+    ]);
     expect(report.rebuilt).toEqual([]);
+    expect(report.accountsBackfilled).toBe(accountsOf(seeded));
+    expect(report.credentialsWithoutWallet).toBe(0);
+    expect(report.quotesWithoutPayer).toBe(0);
     expect(report.foreignKeyCheck).toEqual([]);
     expect(report.integrityCheck).toBe("ok");
+    // `meta` is reported, not compared: the backfill adds its key there.
+    const meta = report.tables.meta;
+    expect(meta?.after).toBe((meta?.before ?? Number.NaN) + 1);
     for (const [name, counts] of Object.entries(report.tables))
-      if (counts.before !== undefined) expect(counts.after, name).toBe(counts.before);
+      if (counts.before !== undefined && name !== "meta")
+        expect(counts.after, name).toBe(counts.before);
     const created = Object.entries(report.tables)
       .filter(([, counts]) => counts.before === undefined)
       .map(([name]) => name)
       .sort();
     expect(created).toEqual(tablesNewTo(shape));
-    for (const name of created) expect(report.tables[name], name).toEqual({ after: 0 });
+    // The accounts the copy already knew, each with its first wallet; no session yet.
+    const filled: Record<string, number> = {
+      accounts: accountsOf(seeded),
+      account_wallets: accountsOf(seeded),
+    };
+    for (const name of created)
+      expect(report.tables[name], name).toEqual({ after: filled[name] ?? 0 });
     for (const [table, n] of Object.entries(seeded.rows))
       expect(report.tables[table], table).toEqual({ before: n, after: n });
   });
 });
 
 describe("the exit rule", () => {
+  /** A report with every check passed and `tables` as given. */
+  const reportWith = (tables: RehearsalReport["tables"]): RehearsalReport => ({
+    tables,
+    rebuilt: [],
+    accountsBackfilled: 0,
+    credentialsWithoutWallet: 0,
+    quotesWithoutPayer: 0,
+    foreignKeyCheck: [],
+    integrityCheck: "ok",
+  });
+
+  test("the rows of meta are reported and not compared; any other count that moved fails", () => {
+    expect(rehearsalFailed(reportWith({ meta: { before: 5, after: 6 } }))).toBe(false);
+    expect(rehearsalFailed(reportWith({ meta: { before: 6, after: 5 } }))).toBe(false);
+    expect(
+      rehearsalFailed(
+        reportWith({ meta: { before: 5, after: 6 }, api_keys: { before: 2, after: 2 } }),
+      ),
+    ).toBe(false);
+    expect(
+      rehearsalFailed(
+        reportWith({ meta: { before: 5, after: 6 }, api_keys: { before: 2, after: 1 } }),
+      ),
+    ).toBe(true);
+    expect(rehearsalFailed(reportWith({ api_keys: { before: 2 } }))).toBe(true);
+    expect(rehearsalFailed(reportWith({ accounts: { after: 4 } }))).toBe(false);
+    expect(
+      rehearsalFailed({ ...reportWith({}), integrityCheck: ["row 1 missing from index"] }),
+    ).toBe(true);
+  });
+
+  test("a copy rehearsed twice: the second finds the accounts filled in and counts nothing", async () => {
+    const copy = join(dir, "copy.db");
+    seededFile("6470356c", copy);
+    await rehearsed(copy);
+    printed = [];
+
+    const again = await rehearsed(copy);
+
+    expect(process.exitCode).toBeUndefined();
+    expect(again.accountsBackfilled).toBeNull();
+    expect(again.credentialsWithoutWallet).toBeNull();
+    expect(again.quotesWithoutPayer).toBeNull();
+    expect(again.tables.meta?.after).toBe(again.tables.meta?.before);
+    expect(again.tables.accounts).toEqual({ before: 4, after: 4 });
+  });
+
   test("a dangling key in the copy exits 1, and the report still prints", async () => {
     const copy = join(dir, "copy.db");
     seededFile("6470356c", copy);
