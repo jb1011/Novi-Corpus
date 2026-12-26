@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
+import { getAddress } from "viem";
 import type { Address, Hex } from "../types";
 
 /**
@@ -184,7 +185,8 @@ export interface NewFormationPayment {
   ttlAt?: number;
   /** The payee, pinned now so nothing downstream ever reads it from live config. */
   payTo: Address;
-  /** The wallet the quote is made for, the one that may sign it: the asking caller's wallet. */
+  /** The wallet the quote is made for, the one that may sign it: the asking caller's wallet.
+   *  Stored checksummed, in whatever letter case it is given. */
   quotePayer: Address;
   /** The chain head, if this box knows it. Recorded so the log-based resolver has a floor. */
   quotedBlock?: number | null;
@@ -409,7 +411,8 @@ export class SqliteFormationPaymentRepository implements FormationPaymentReposit
       valid_before: input.validBefore,
       ttl_at: input.ttlAt ?? input.validBefore,
       pay_to: input.payTo,
-      quote_payer: input.quotePayer,
+      // One spelling, as the API keys keep a key's wallet: the payer checksummed.
+      quote_payer: getAddress(input.quotePayer),
       quoted_block: input.quotedBlock ?? null,
     });
     return paymentId;

@@ -31,8 +31,12 @@ import { finaliseFunded, sweepUnresolvedFunding } from "../../src/workflow/fundS
 import { runOnboarding } from "../../src/workflow/onboarding";
 import { publicErrorMessage } from "../../src/workflow/publicError";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { callerOfTenant } from "../helpers/accounts";
 
 const TENANT = "0x000000000000000000000000000000000000bBbb";
+/** The tenant as `start` takes it: that text, as it is, as the account id, and as the guardian's
+ *  wallet the runner read it as before (`callerOfTenant`). */
+const OWNER = callerOfTenant(TENANT);
 const USER_KEY = "Fund Agent";
 const KEY = `${TENANT}:${USER_KEY}`;
 const FIRST_TX = "0xfeed000000000000000000000000000000000000000000000000000000000001" as const;
@@ -212,7 +216,13 @@ function makeRunner(
 /** Drive a fresh agent to `bound` through the real runner, exactly as the wizard does. */
 async function onboard(arc: ArcAdapter) {
   const runner = makeRunner(arc);
-  runner.start({ spec, userKey: USER_KEY, tenantId: TENANT, guardianPasskey: passkey });
+  runner.start({
+    spec,
+    userKey: USER_KEY,
+    tenantId: OWNER.accountId,
+    guardian: OWNER.wallet,
+    guardianPasskey: passkey,
+  });
   await runner.settled();
   expect(repo.findByIdempotencyKey(KEY)?.status).toBe("bound");
 }

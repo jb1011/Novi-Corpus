@@ -1,4 +1,5 @@
 import { type Address, type Hex, getAddress, isAddress } from "viem";
+import { accountIdFromStored } from "../accounts/accountId";
 import type { SafePotChainPort } from "../adapters/arc/safePotChain";
 import { opsLog } from "../observability/opsLog";
 import type { CharterGrantChangeRepository } from "../persistence/charterGrantChangeRepository";
@@ -420,6 +421,16 @@ function viewOf(notes: readonly PotNote[], latest: PotNote): OrderPotView {
   };
 }
 
+/** The body the account owns, as `findOwned` reads it; a value that is no account id owns none. */
+function ownedBody(
+  bodies: Pick<LegalBodyRepository, "findOwned">,
+  tenantId: string,
+  legalBodyId: string,
+): LegalBodyRecord | undefined {
+  const account = accountIdFromStored(tenantId);
+  return account === null ? undefined : bodies.findOwned(account, legalBodyId);
+}
+
 /** The body's own row, linked, not revoked and with no completed change of its Guardian Wallet
  *  noted on its order, with its agent; else the refusal. One 404 for unknown and not yours. */
 function linkedBodyOf(
@@ -427,7 +438,7 @@ function linkedBodyOf(
   tenantId: string,
   legalBodyId: string,
 ): LegalBodyRecord & { agentId: string } {
-  const row = deps.bodies.findOwned(tenantId, legalBodyId);
+  const row = ownedBody(deps.bodies, tenantId, legalBodyId);
   if (row === undefined) throw refusal("not_found", 404);
   if (row.bindingState !== "linked") throw refusal("order_closed", 409);
   // A revocation is an event, and leaves the row linked: a revoked body takes no pot.
@@ -713,7 +724,7 @@ export function removePot(
   legalBodyId: string,
 ): OrderPotView {
   // 1.
-  const row = deps.bodies.findOwned(tenantId, legalBodyId);
+  const row = ownedBody(deps.bodies, tenantId, legalBodyId);
   if (row === undefined) throw refusal("not_found", 404);
   const id = row.legalBodyId;
 
@@ -764,7 +775,7 @@ function ownedPot(
   tenantId: string,
   legalBodyId: string,
 ): { row: LegalBodyRecord; notes: readonly PotNote[]; latest: PotNote | undefined } {
-  const row = deps.bodies.findOwned(tenantId, legalBodyId);
+  const row = ownedBody(deps.bodies, tenantId, legalBodyId);
   if (row === undefined) throw refusal("not_found", 404);
   const notes = deps.repo.list(row.legalBodyId);
   return { row, notes, latest: notes.at(-1) };

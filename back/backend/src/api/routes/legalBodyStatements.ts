@@ -1,4 +1,5 @@
 import type { Context, Hono } from "hono";
+import type { AccountId } from "../../accounts/accountId";
 import type { AuthVars } from "../../auth/middleware";
 import { verifySession } from "../../auth/session";
 import { type CharterBlock, charterOfStatement } from "../../legalBody/charterRecord";
@@ -283,7 +284,7 @@ type Memoised = MemoEntry<ByAgentAnswer>;
  * header is parsed as `requireAuth` parses it. A missing, malformed, expired or foreign bearer is
  * no session at all, and fails nothing.
  */
-async function sessionTenantOf(c: Context, secret: string): Promise<string | undefined> {
+async function sessionTenantOf(c: Context, secret: string): Promise<AccountId | undefined> {
   const header = c.req.header("authorization");
   if (header === undefined) return undefined;
   const [scheme, token] = header.split(" ");

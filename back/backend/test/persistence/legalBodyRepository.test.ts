@@ -102,8 +102,8 @@ test("create checksums the tenant", () => {
 
 test("findOwned is tenant-scoped: another tenant sees nothing", () => {
   const r = newBody();
-  expect(repo.findOwned(TENANT, r.legalBodyId)?.legalBodyId).toBe(r.legalBodyId);
-  expect(repo.findOwned(OTHER_TENANT, r.legalBodyId)).toBeUndefined();
+  expect(repo.findOwned(acct(TENANT), r.legalBodyId)?.legalBodyId).toBe(r.legalBodyId);
+  expect(repo.findOwned(acct(OTHER_TENANT), r.legalBodyId)).toBeUndefined();
 });
 
 test("freezeAgreement only once, only in draft", () => {

@@ -17,6 +17,7 @@ import { join } from "node:path";
 import type Database from "better-sqlite3";
 import { getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { newAccountId } from "../../src/accounts/accountId";
 import { buildCli } from "../../src/cli/index";
 import { osUser } from "../../src/cli/operator";
 import {
@@ -383,6 +384,26 @@ describe("screening:show", () => {
 
   test("an id that names no row is refused", () => {
     expect(() => showScreening(db, config(), 99)).toThrow(/^refusing: there is no screening 99$/);
+  });
+
+  test("show prints an account id that is not an address as it is, and a legacy one checksummed", () => {
+    const account = newAccountId();
+    const theirs = screened({ tenantId: account });
+    const legacy = screened();
+    // Both rows keep the account in lower case.
+    expect(db.prepare("SELECT tenant_id FROM screenings ORDER BY screening_id").all()).toEqual([
+      { tenant_id: account },
+      { tenant_id: T.toLowerCase() },
+    ]);
+
+    expect(showScreening(db, config(), theirs.screeningId)).toMatchObject({
+      tenantId: account,
+      subject: WALLET,
+    });
+    expect(showScreening(db, config(), legacy.screeningId)).toMatchObject({
+      tenantId: T,
+      subject: WALLET,
+    });
   });
 
   describe("--name: the name the customer says they tried, against a hit no company holds", () => {

@@ -215,9 +215,10 @@ export interface LegalBodyRepository {
     amendmentDelay: number;
   }): LegalBodyRecord;
   findById(legalBodyId: string): LegalBodyRecord | undefined;
-  /** A body the tenant owns. Undefined for unknown AND for not-yours, deliberately: telling them
-   *  apart would make a route an existence oracle over other tenants' ids. */
-  findOwned(tenantId: string, legalBodyId: string): LegalBodyRecord | undefined;
+  /** A body the account owns. Undefined for unknown AND for not-yours, deliberately: telling them
+   *  apart would make a route an existence oracle over other tenants' ids. The account is an
+   *  account id: the compiler refuses a wallet here. */
+  findOwned(tenantId: AccountId, legalBodyId: string): LegalBodyRecord | undefined;
   findByPublicId(publicId: string): LegalBodyRecord | undefined;
   /**
    * The order on its way (`reserved` or `deployed`) for `agentId` under this deployment: at most
@@ -1050,7 +1051,7 @@ export class SqliteLegalBodyRepository
     return r ? toRecord(r) : undefined;
   }
 
-  findOwned(tenantId: string, legalBodyId: string): LegalBodyRecord | undefined {
+  findOwned(tenantId: AccountId, legalBodyId: string): LegalBodyRecord | undefined {
     const tenant = accountIdFromStored(tenantId);
     if (tenant === null) return undefined;
     const r = this.stmts.findOwned.get(legalBodyId, tenant) as Row | undefined;

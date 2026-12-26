@@ -1,4 +1,5 @@
 import { type Address, type Hex, getAddress, isAddress } from "viem";
+import { accountIdFromStored } from "../accounts/accountId";
 import { opsLog } from "../observability/opsLog";
 import { ZERO_ADDRESS, lowerHash } from "../persistence/legalBodyInput";
 import type { LegalBodyRepository } from "../persistence/legalBodyRepository";
@@ -228,8 +229,9 @@ export async function declareTreasury(
   input: TreasuryInput,
   screen?: (subjects: readonly Subject[]) => Promise<void>,
 ): Promise<TreasuryDeclaration> {
-  // 1.
-  const row = deps.bodies.findOwned(tenantId, legalBodyId);
+  // 1. A value that is no account id owns no body.
+  const account = accountIdFromStored(tenantId);
+  const row = account === null ? undefined : deps.bodies.findOwned(account, legalBodyId);
   if (row === undefined) throw refusal("not_found", 404);
   if (row.bindingState !== "linked") throw refusal("order_closed", 409);
   // A revocation is an event, and leaves the row linked: a revoked body takes no declaration.

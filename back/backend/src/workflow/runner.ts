@@ -1,3 +1,4 @@
+import type { AccountId } from "../accounts/accountId";
 import type { GuardianPasskey } from "../adapters/turnkey/provisioner";
 import { ApiError } from "../errors";
 import {
@@ -70,7 +71,10 @@ export class OnboardingRunner {
   start(p: {
     spec: AgentSpec;
     userKey: string;
-    tenantId: string;
+    /** The account the entity belongs to: its owner, and the first half of its key. */
+    tenantId: AccountId;
+    /** The entity's Guardian Wallet: the wallet of the caller who starts it, never the account id. */
+    guardian: Address;
     guardianPasskey: GuardianPasskey;
     /** Tier-0 custody choice, resolved by the caller (route/tool applies the platform default).
      *  Recorded on the claim so a restart resumes the RIGHT provider path. */
@@ -95,7 +99,7 @@ export class OnboardingRunner {
       name: p.spec.name,
       status: "pending",
       manager: p.spec.roles.manager as Address,
-      guardian: p.tenantId as Address,
+      guardian: p.guardian,
       operator: null,
       amendmentDelay: "0",
       ein: "",

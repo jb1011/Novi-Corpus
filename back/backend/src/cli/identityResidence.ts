@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
 import type { Command } from "commander";
-import { getAddress } from "viem";
+import { accountIdFromStored } from "../accounts/accountId";
 import { type WorldIdDeps, buildWorldIdDeps } from "../api/routes/worldId";
 import { type Config, legalBodyEnvironment } from "../config/env";
 import {
@@ -404,8 +404,9 @@ function exceptedEntries(
   world: WorldIdDeps | undefined,
 ): Record<string, unknown>[] {
   return deps.repo.exceptedTenants(deps.environment).flatMap((stored) => {
-    // The rows keep the wallet in lower case; the World row is read under its checksummed spelling.
-    const tenantId = getAddress(stored);
+    // The rows keep the account id in lower case; the World row is read under its spelling of
+    // the session (a legacy id checksummed, a new id as it is).
+    const tenantId = accountIdFromStored(stored) ?? stored;
     const standing = residenceStanding(deps, world, tenantId);
     const covering =
       standing.state !== "none" && standing.excepted
@@ -448,8 +449,11 @@ export function listResidences(
     };
   const identity = new SqliteIdentityRepository(db);
   const parties = partyAddressesOf(db);
-  // The rows keep the wallet in lower case; the World row is read under its checksummed spelling.
-  const tenants = deps.repo.declaredTenants(deps.environment).map((t) => getAddress(t));
+  // The rows keep the account id in lower case; the World row is read under its spelling of the
+  // session (a legacy id checksummed, a new id as it is).
+  const tenants = deps.repo
+    .declaredTenants(deps.environment)
+    .map((t) => accountIdFromStored(t) ?? t);
   const listed =
     opts.flagged === true
       ? tenants.flatMap((tenantId) => {

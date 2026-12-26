@@ -4,7 +4,6 @@ import { type Address, type Hex, hexToString } from "viem";
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import { callerOfKey } from "../accounts/caller";
-import { legacyWalletOf } from "../accounts/legacyWallet";
 import { toJobView } from "../api/jobViews";
 import { assertGuardianAllowed, assertRealHuman } from "../api/routes/worldId";
 import {
@@ -1651,10 +1650,12 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
           // Mirror of the REST gate: when World enforcement is on, the guardian must be a
           // World-ID-verified unique human under the per-human entity cap.
           assertGuardianAllowed(deps.worldId, tenantId);
+          // The guardian is the wallet the key was minted with, never the account id.
+          const { wallet } = callerOfKey(scope);
           const raw = spec as Record<string, unknown>;
           const roles = {
             ...((raw.roles as object) ?? {}),
-            guardian: legacyWalletOf(tenantId),
+            guardian: wallet,
             manager: deps.platformManagerAddress,
           };
           const parsed = AgentSpecSchema.parse({ ...raw, roles });
@@ -1664,6 +1665,7 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
             spec: parsed,
             userKey,
             tenantId,
+            guardian: wallet,
             guardianPasskey: passkey,
             custody: resolvedCustody,
             companyId,

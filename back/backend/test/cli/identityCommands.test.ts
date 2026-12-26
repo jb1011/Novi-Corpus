@@ -21,6 +21,7 @@ import type Database from "better-sqlite3";
 import { Command } from "commander";
 import { getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { newAccountId } from "../../src/accounts/accountId";
 import { buildWorldIdDeps } from "../../src/api/routes/worldId";
 import {
   correctIdentityName,
@@ -3243,6 +3244,46 @@ describe("identity:residences", () => {
     });
     // Ids, times and the operator: never a place.
     expect(JSON.stringify(output)).not.toMatch(/ESP|FRA|USA|"NC"/);
+  });
+
+  test("--held and --flagged list an account id that is not an address as it is, and a legacy one checksummed", async () => {
+    const account = newAccountId();
+    const legacy = heldAnswer(guardian);
+    const theirs = heldAnswer(account);
+    // The rows keep the account in lower case.
+    expect(
+      db
+        .prepare(
+          "SELECT DISTINCT tenant_id FROM guardian_residence_declarations ORDER BY declaration_id",
+        )
+        .all(),
+    ).toEqual([{ tenant_id: guardian.toLowerCase() }, { tenant_id: account }]);
+
+    const held = await run<Listed>(["identity:residences", "--held"]);
+    expect(held.output.tenants).toEqual([
+      expect.objectContaining({ tenantId: guardian, declarationId: legacy.declarationId }),
+      expect.objectContaining({ tenantId: account, declarationId: theirs.declarationId }),
+    ]);
+    const flagged = await run<Listed>(["identity:residences", "--flagged"]);
+    expect(flagged.output.tenants).toEqual([
+      expect.objectContaining({ tenantId: guardian, flags: ["served_after_not_served"] }),
+      expect.objectContaining({ tenantId: account, flags: ["served_after_not_served"] }),
+    ]);
+  });
+
+  test("--excepted lists an account id that is not an address as it is, and a legacy one checksummed", async () => {
+    const sandbox = { environment: "sandbox" } as const;
+    const account = newAccountId();
+    declared(guardian, "ESP");
+    const a = recordException(residences, guardian, { country: "ESP" }, "granted", sandbox);
+    declared(account, "ESP");
+    const b = recordException(residences, account, { country: "ESP" }, "granted", sandbox);
+
+    const { output } = await run<Listed>(["identity:residences", "--excepted"]);
+    expect(output.tenants).toEqual([
+      expect.objectContaining({ tenantId: guardian, exceptionId: a.exceptionId, covers: true }),
+      expect.objectContaining({ tenantId: account, exceptionId: b.exceptionId, covers: true }),
+    ]);
   });
 
   test("it takes exactly one of --flagged, --held and --excepted", async () => {

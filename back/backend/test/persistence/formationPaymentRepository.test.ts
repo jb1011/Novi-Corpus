@@ -92,6 +92,24 @@ test("a quote round-trips with its amount as a bigint and its nonce intact", () 
   });
 });
 
+test("a payer given in lower case is stored in EIP-55, and read back so", () => {
+  const c = company();
+  const id = payments.create({
+    companyId: c,
+    product: "formation",
+    amountUsdc: 399_000_000n,
+    nonce: NONCE,
+    validBefore: 2_000_000_000,
+    payTo: PAY_TO,
+    quotePayer: PAYER.toLowerCase() as Address,
+  });
+  const checksummed = "0x00000000000000000000000000000000000000AB";
+  expect(
+    db.prepare("SELECT quote_payer FROM formation_payments WHERE payment_id = ?").get(id),
+  ).toEqual({ quote_payer: checksummed });
+  expect(payments.find(id)?.quotePayer).toBe(checksummed);
+});
+
 test("at most ONE live quote per (company, product) — the index, not a check in code", () => {
   const c = company();
   quote(c);

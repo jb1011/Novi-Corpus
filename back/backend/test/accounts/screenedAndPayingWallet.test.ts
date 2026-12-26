@@ -588,6 +588,24 @@ describe("6.3 the quote is settled by the wallet it names, sent by a caller of t
     });
   });
 
+  test("from W in lower case, for a quote that keeps W in EIP-55, by the caller of W: it goes on as the EIP-55 one does", async () => {
+    const company = agentCompany();
+    const row = quoteFor(company, W.address);
+    expect(row.quotePayer).toBe(W.address);
+    const chain = recordingChain();
+    const result = await settleFormationPayment(runner(chain), company, caller, {
+      signature: await signQuote(W, row),
+      from: W.address.toLowerCase() as Address,
+    });
+    expect(result).toMatchObject({ ok: true, status: "settled" });
+    expect(chain.sent).toHaveLength(1);
+    expect(payments.find(row.paymentId)).toMatchObject({
+      status: "settled",
+      payerAddress: W.address,
+      quotePayer: W.address,
+    });
+  });
+
   test("another from is refused with today's sentence, and nothing is broadcast", async () => {
     const company = agentCompany();
     const row = quoteFor(company, W.address);

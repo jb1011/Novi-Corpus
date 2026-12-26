@@ -7,7 +7,6 @@ import {
   isAddressEqual,
   zeroAddress,
 } from "viem";
-import { legacyWalletOf } from "../accounts/legacyWallet";
 import {
   type AgentSnapshot,
   type BodyCode,
@@ -895,11 +894,11 @@ function recordedFacts(
   if (guardianDiffers) guardianDiffersLine(row.legalBodyId, nowMs);
   const guardianKnown = !guardianDiffers && !guardianChangeNoted;
   // On the statement's own clock, so the fact is of the instant the statement is issued at. The
-  // record is keyed by the checksummed tenant id, and the repository refuses any other spelling:
-  // a row an older version stored unchecksummed must not make the answer throw. A record of
-  // another person than the account's current World row does not count (`agreesWithWorld`), nor
-  // a test record (written on a sandbox, or synthetic) on production.
-  const identityTenant = getAddress(legacyWalletOf(row.tenantId));
+  // record is keyed by the account id in its one spelling, which is the row's (a legacy one is
+  // read checksummed, whatever spelling an older version stored). A record of another person than
+  // the account's current World row does not count (`agreesWithWorld`), nor a test record
+  // (written on a sandbox, or synthetic) on production.
+  const identityTenant = row.tenantId;
   const record =
     guardianKnown && deps.environment === "production" && deps.identity !== undefined
       ? currentRecord(deps.identity.repo, identityTenant, nowMs, deps.environment)

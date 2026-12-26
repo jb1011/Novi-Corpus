@@ -1,4 +1,5 @@
-import { type Address, getAddress, zeroAddress } from "viem";
+import { type Address, zeroAddress } from "viem";
+import { accountIdFromStored } from "../accounts/accountId";
 import { type Config, screeningEnvironmentOf } from "../config/env";
 import { CUSTOMER_PROVIDER } from "../legalBody/provider";
 import { opsLog } from "../observability/opsLog";
@@ -32,8 +33,8 @@ import type { ScreeningDeps } from "./wiring";
  *   subject here: the Guardian's name is checked at the identity check and at each renewal of it.
  *   A registry read that fails is counted (`unread`) and the rest is still returned; so is an
  *   account whose read throws. The accounts are those with a row of this deployment in the table
- *   (`tenants`, in lower case); the source tables keep them checksummed, so every read goes
- *   through `getAddress`.
+ *   (`tenants`, in lower case); the source tables keep a legacy one checksummed, so every read
+ *   goes through `accountIdFromStored`.
  * - A run takes the subjects in use whose latest verdict is absent or not younger than their
  *   kind's period (`recheckMs`, names or wallets) and that are not held, the oldest first, at most
  *   `SCREENING_RECHECK_LIMIT`, and checks them at the moment `recheck`, account by account. It
@@ -120,13 +121,10 @@ export function screeningRecheckRuns(
   return enforced && cfg.legalBodyFactory !== undefined && cfg.controllerAddress !== undefined;
 }
 
-/** The account as the source tables keep it, checksummed; text that is no address, as it is. */
+/** The account as the source tables keep it: a new id as it is, a legacy one checksummed; text
+ *  that is no account id, as it is. */
 function sourceTenant(tenantId: string): string {
-  try {
-    return getAddress(tenantId);
-  } catch {
-    return tenantId;
-  }
+  return accountIdFromStored(tenantId) ?? tenantId;
 }
 
 const sameAddress = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();

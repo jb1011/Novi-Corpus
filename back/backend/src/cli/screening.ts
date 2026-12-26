@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 import type { Command } from "commander";
-import { getAddress } from "viem";
-import { sameAccount } from "../accounts/accountId";
+import { getAddress, isAddress } from "viem";
+import { accountIdFromStored, sameAccount } from "../accounts/accountId";
 import type { Config } from "../config/env";
 import { currentRecord } from "../identity/state";
 import { CUSTOMER_PROVIDER } from "../legalBody/provider";
@@ -134,16 +134,18 @@ function screeningIdOf(id: number): number {
 }
 
 /**
- * The account as the source tables keep it, checksummed: the screenings table keys it in lower
- * case, and the companies are found by the exact spelling. Text that is no address is kept as it
- * is, and then finds nothing.
+ * The account as the source tables keep it: a new id as it is, a legacy one checksummed. The
+ * screenings table keys it in lower case, and the companies are found by the exact spelling. Text
+ * that is no account id is kept as it is, and then finds nothing.
  */
 function sourceTenant(tenantId: string): string {
-  try {
-    return getAddress(tenantId);
-  } catch {
-    return tenantId;
-  }
+  return accountIdFromStored(tenantId) ?? tenantId;
+}
+
+/** A wallet row's key, checksummed: a wallet, never read as an account. A key that is no address
+ *  is kept as it is. */
+function walletOfKey(key: string): string {
+  return isAddress(key, { strict: false }) ? getAddress(key) : key;
 }
 
 /** A repository's refusal of a decision, as the operator's commands refuse: one prefix. */
@@ -277,7 +279,7 @@ function subjectOf(
 ): { subject: unknown; sealedName?: SealedNameState } {
   switch (row.kind) {
     case "wallet":
-      return { subject: sourceTenant(row.key) };
+      return { subject: walletOfKey(row.key) };
     case "company_name":
       return companyNameSubjectOf(db, cfg, repo, row, tenantId);
     case "person":

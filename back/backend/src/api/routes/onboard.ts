@@ -1,7 +1,5 @@
 import type { Hono } from "hono";
-import { getAddress } from "viem";
 import { callerOf } from "../../accounts/caller";
-import { legacyWalletOf } from "../../accounts/legacyWallet";
 import type { GuardianPasskey } from "../../adapters/turnkey/provisioner";
 import type { AuthVars } from "../../auth/middleware";
 import { custodyUnavailableMessage, fullProductUnavailableMessage } from "../../custody";
@@ -103,13 +101,15 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     // No-op when World isn't configured / WORLD_REQUIRE_GUARDIAN is false.
     assertGuardianAllowed(deps.worldId, tenantId);
 
-    // Server owns the guardian + manager: force guardian to the authenticated tenant and manager
-    // to the platform manager address before validation (audit fix C — the caller can't discover
-    // or misconfigure the on-chain manager, which must equal the wallet the saga signs txs as).
+    // Server owns the guardian + manager: force guardian to the wallet the session was made with
+    // and manager to the platform manager address before validation (audit fix C — the caller
+    // can't discover or misconfigure the on-chain manager, which must equal the wallet the saga
+    // signs txs as).
+    const caller = callerOf(c);
     const rawSpec = (body.spec ?? {}) as Record<string, unknown>;
     const roles = {
       ...((rawSpec.roles as object) ?? {}),
-      guardian: legacyWalletOf(tenantId),
+      guardian: caller.wallet,
       manager: deps.platformManagerAddress,
     };
     const spec = AgentSpecSchema.parse({ ...rawSpec, roles }); // throws ZodError → 400
@@ -121,7 +121,8 @@ export function mountProtectedRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
     const { id, status } = deps.runner.start({
       spec,
       userKey,
-      tenantId: getAddress(legacyWalletOf(tenantId)),
+      tenantId,
+      guardian: caller.wallet,
       guardianPasskey: body.guardianPasskey as GuardianPasskey,
       custody,
       companyId,

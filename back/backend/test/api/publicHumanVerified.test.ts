@@ -14,6 +14,7 @@
 import type Database from "better-sqlite3";
 import { getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { newAccountId } from "../../src/accounts/accountId";
 import {
   type WorldIdDeps,
   buildWorldIdDeps,
@@ -253,5 +254,27 @@ describe("automaticIdentityStands", () => {
 
   test("a tenant id that is not an address: false, and no throw", () => {
     expect(automaticIdentityStands(identity(), world(), "tenant-a", T0)).toBe(false);
+  });
+
+  test("an account whose id is not an address, with a verified record of its World row written by the adapter: true", () => {
+    const account = newAccountId();
+    const nullifier = "nullifier-new-account";
+    expect(
+      store.recordVerification({ ...row("proof_of_human", nullifier), tenantId: account }),
+    ).toBe(true);
+    const at = T0 - 30 * DAY;
+    identityRepo.append(
+      {
+        ...passedIdentityRow(account, { at, expiresAt: T0 + 365 * DAY, nullifier }),
+        operator: null,
+        operatorOsUser: null,
+      },
+      { kind: "recorded", at, actor: "system", actorOsUser: null, reasonCode: null, reason: null },
+    );
+    expect(automaticIdentityStands(identity(), world(), account, T0)).toBe(true);
+  });
+
+  test("a value that is not an account id: false, and no throw", () => {
+    expect(automaticIdentityStands(identity(), world(), "not-an-id", T0)).toBe(false);
   });
 });
