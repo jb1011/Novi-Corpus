@@ -591,6 +591,15 @@ test("create throws a LegalBodyInputError for a chain id or an address no row ma
     ["amendment delay as text", { amendmentDelay: "172800" }],
   ] as const)
     expect(() => repo.create(as({ ...valid, ...over })), label).toThrow(LegalBodyInputError);
+  // The guardian, with the sentence that names it.
+  for (const [label, over] of [
+    ["guardian not an address", { guardian: "nope" }],
+    ["guardian a short hex", { guardian: "0x123" }],
+    ["guardian missing", { guardian: undefined }],
+  ] as const)
+    expect(() => repo.create(as({ ...valid, ...over })), label).toThrow(
+      new LegalBodyInputError("guardian must be a 0x address"),
+    );
   expect(db.prepare("SELECT COUNT(*) AS n FROM legal_bodies").get()).toEqual({ n: 0 });
   expect(db.prepare("SELECT COUNT(*) AS n FROM legal_body_events").get()).toEqual({ n: 0 });
   expect(repo.create({ ...valid, chainId: 1 }).chainId).toBe(1);

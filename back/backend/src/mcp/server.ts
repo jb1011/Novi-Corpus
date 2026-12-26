@@ -3,6 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { type Address, type Hex, hexToString } from "viem";
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
+import { callerOfKey } from "../accounts/caller";
 import { legacyWalletOf } from "../accounts/legacyWallet";
 import { toJobView } from "../api/jobViews";
 import { assertGuardianAllowed, assertRealHuman } from "../api/routes/worldId";
@@ -30,7 +31,7 @@ import {
 } from "../formation/company";
 import { PURPOSE_MAX_LENGTH } from "../formation/intake";
 import { describeIndustryLabels } from "../formation/naicsLabels";
-import { FORMATION_PRODUCT, guardianOf, paymentView } from "../formation/payment";
+import { FORMATION_PRODUCT, paymentView } from "../formation/payment";
 import { deriveFormationStatus, hasLivePayment } from "../formation/status";
 import { type DecodedKey, decodeHederaKey } from "../hedera/keyDecode";
 import { mirrorTxId } from "../hedera/mirror";
@@ -1299,7 +1300,7 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
               transaction: (fn) => deps.repo.transaction(fn),
               fullProductAvailable: deps.fullProductAvailable,
             },
-            tenantId,
+            callerOfKey(scope),
             {
               partyId,
               names,
@@ -1380,7 +1381,7 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
           content: [
             {
               type: "text",
-              text: JSON.stringify(paymentView(row, guardianOf(company), payment, now)),
+              text: JSON.stringify(paymentView(row, payment, now)),
             },
           ],
         };
@@ -1407,7 +1408,7 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
         let result: Awaited<ReturnType<typeof settleFormationPayment>>;
         try {
           result = await withKeyedLock(`payment:${company.companyId}`, () =>
-            settleFormationPayment(runner, company, {
+            settleFormationPayment(runner, company, callerOfKey(scope), {
               signature: signature as `0x${string}`,
               from: from as `0x${string}`,
             }),
@@ -1452,7 +1453,7 @@ export function buildMcpServer(scope: VerifiedKey, deps: McpToolDeps): McpServer
         let result: ReturnType<typeof requoteFormationPayment>;
         try {
           result = await withKeyedLock(`payment:${company.companyId}`, async () =>
-            requoteFormationPayment(runner, company),
+            requoteFormationPayment(runner, company, callerOfKey(scope)),
           );
         } catch (err) {
           // The total cap (`formation_cap_reached`), or where the Guardian lives (the residence

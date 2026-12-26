@@ -2,6 +2,7 @@ import { type Address, getAddress, zeroAddress } from "viem";
 import { type Config, screeningEnvironmentOf } from "../config/env";
 import { CUSTOMER_PROVIDER } from "../legalBody/provider";
 import { opsLog } from "../observability/opsLog";
+import type { AccountRepository } from "../persistence/accountRepository";
 import type { CompanyDeclarationRepository } from "../persistence/companyDeclarationRepository";
 import type { CompanyRepository } from "../persistence/companyRepository";
 import type { LegalBodyPotRepository } from "../persistence/legalBodyPotRepository";
@@ -25,12 +26,14 @@ import type { ScreeningDeps } from "./wiring";
  *   environment, not abandoned; for each of its legal bodies of this deployment (its chain and its
  *   factory) that is reserved, deployed or linked and not revoked, the identity's owner, the
  *   agent's wallet as the registry names it now, and the pot while a declared note of it is the
- *   body's latest; and, while the account has one such company or body, the Guardian's wallet. No
- *   person is a subject here: the Guardian's name is checked at the identity check and at each
- *   renewal of it. A registry read that fails is counted (`unread`) and the rest is still
- *   returned; so is an account whose read throws. The accounts are those with a row of this
- *   deployment in the table (`tenants`, in lower case); the source tables keep them checksummed,
- *   so every read goes through `getAddress`.
+ *   body's latest; and, while the account has one such company or body, each wallet the account
+ *   holds now, read from the wallet table (`currentWallets`). An account with no wallet there
+ *   gets no wallet subject, and the run counts it (`accountsWithoutWallets`). No person is a
+ *   subject here: the Guardian's name is checked at the identity check and at each renewal of it.
+ *   A registry read that fails is counted (`unread`) and the rest is still returned; so is an
+ *   account whose read throws. The accounts are those with a row of this deployment in the table
+ *   (`tenants`, in lower case); the source tables keep them checksummed, so every read goes
+ *   through `getAddress`.
  * - A run takes the subjects in use whose latest verdict is absent or not younger than their
  *   kind's period (`recheckMs`, names or wallets) and that are not held, the oldest first, at most
  *   `SCREENING_RECHECK_LIMIT`, and checks them at the moment `recheck`, account by account. It
@@ -73,6 +76,8 @@ export interface RecheckDeps {
   deployment: Deployment;
   /** The wallet the registry names as the agent's, read now: the zero address when it has none. */
   agentWallet: (agentId: bigint) => Promise<Address>;
+  /** The wallets each account holds now: its Guardian's wallets. */
+  accounts: Pick<AccountRepository, "currentWallets">;
 }
 
 /** What a run did, for the `job_ran` line. */
@@ -93,6 +98,9 @@ export type RecheckCounts = {
   stale: number;
   staleNames: number;
   staleWallets: number;
+  /** The accounts in use read with no current wallet in the wallet table: none of their wallets
+   *  is a subject. */
+  accountsWithoutWallets: number;
 };
 
 /**
@@ -137,7 +145,9 @@ function distinct(subjects: readonly Subject[]): Subject[] {
 /**
  * The subjects in use of the account `tenantId` (any case), each once, and the number of reads
  * that failed (`readErrors`): the registry's (`unreadWallets`), the only read here that can fail.
- * The run's clock (`_nowMs`) is not read: what is in use does not depend on the hour.
+ * `withoutWallets`: the account is in use and holds no current wallet in the wallet table, so no
+ * wallet of its own is among the subjects. The run's clock (`_nowMs`) is not read: what is in use
+ * does not depend on the hour.
  */
 export async function subjectsInUse(
   deps: RecheckDeps,
@@ -147,6 +157,7 @@ export async function subjectsInUse(
   subjects: Subject[];
   readErrors: number;
   unreadWallets: number;
+  withoutWallets: boolean;
 }> {
   const tenant = sourceTenant(tenantId);
   const subjects: Subject[] = [];
@@ -192,8 +203,14 @@ export async function subjectsInUse(
     if (pot?.act === "declared") subjects.push({ kind: "wallet", address: pot.address });
   }
 
-  if (companies.length > 0 || bodies.length > 0) subjects.push({ kind: "wallet", address: tenant });
-  return { subjects: distinct(subjects), readErrors: unreadWallets, unreadWallets };
+  // The account's own wallets, while it has something in use: each wallet it holds now.
+  let withoutWallets = false;
+  if (companies.length > 0 || bodies.length > 0) {
+    const wallets = deps.accounts.currentWallets(tenant);
+    for (const w of wallets) subjects.push({ kind: "wallet", address: w.wallet });
+    withoutWallets = wallets.length === 0;
+  }
+  return { subjects: distinct(subjects), readErrors: unreadWallets, unreadWallets, withoutWallets };
 }
 
 interface InUse {
@@ -248,6 +265,7 @@ export async function recheckScreenings(
     stale: 0,
     staleNames: 0,
     staleWallets: 0,
+    accountsWithoutWallets: 0,
   };
   if (!deps.screening.enforce) return counts;
   // The run's one clock: the checks write their verdicts at it.
@@ -272,6 +290,7 @@ export async function recheckScreenings(
       counts.errors += read.readErrors;
       counts.unread += read.readErrors;
       unread.wallets += read.unreadWallets;
+      if (read.withoutWallets) counts.accountsWithoutWallets += 1;
       for (const subject of read.subjects)
         inUse.push({
           tenantId,

@@ -596,7 +596,7 @@ export function buildCli(
       const { SqliteFormationPaymentRepository } = await import(
         "../persistence/formationPaymentRepository"
       );
-      const { guardianOf } = await import("../formation/payment");
+      const { quotePayerOf } = await import("../formation/payment");
       const { opsLog } = await import("../observability/opsLog");
       loadDotenv();
       const cfg = loadConfig();
@@ -627,10 +627,11 @@ export function buildCli(
       for (const other of payments.listByCompany(row.companyId)) {
         if (other.paymentId === row.paymentId) continue;
         if (other.status !== "failed" && other.status !== "expired") continue;
+        // The wallet that signed, or, before a settle named one, the wallet the quote names.
         const spent = await readAuthorizationState(
           publicClient,
           cfg.usdc,
-          other.payerAddress ?? guardianOf(company),
+          other.payerAddress ?? quotePayerOf(other),
           other.nonce,
         );
         if (spent) spentWriteOffs.push(`${other.paymentId} (${other.status})`);
@@ -640,7 +641,7 @@ export function buildCli(
           `⚠ CRITICAL: this company has written-off payment(s) whose authorization IS SPENT on-chain: ${spentWriteOffs.join(", ")}. The money may already have moved. Read docs/runbooks/doola-deploy.md before settling anything here.`,
         );
 
-      const authorizer = row.payerAddress ?? guardianOf(company);
+      const authorizer = row.payerAddress ?? quotePayerOf(row);
       const outcome = await resolveAuthorizationOutcome({
         client: publicClient,
         usdc: cfg.usdc,

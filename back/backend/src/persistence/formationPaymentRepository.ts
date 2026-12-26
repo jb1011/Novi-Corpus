@@ -76,6 +76,15 @@ export interface FormationPaymentRecord {
    *  read THIS, never live config — a revenue-address change must not re-target a signature that
    *  has already been given. */
   payTo: Address;
+  /**
+   * The wallet the quote was made for: the one wallet that may sign it, and the authorizer of its
+   * authorization until a settle names one (`payerAddress`). Written at quote time from the wallet
+   * of the caller that asked for it, and never changed. NULL only on a row of before that the
+   * one-time fill of the accounts could not name (its company's account was not a wallet); such a
+   * quote is never served or settled.
+   */
+  quotePayer: Address | null;
+  /** The wallet that signed the settle, written with its signature: the quote's payer. */
   payerAddress: Address | null;
   /** The guardian's EIP-3009 signature, persisted BEFORE the first broadcast. The recovery
    *  artifact: a resume composes a fresh executor transaction around it. */
@@ -112,6 +121,7 @@ interface Row {
   ttl_at: number | null;
   quoted_block: number | null;
   pay_to: string | null;
+  quote_payer: string | null;
   payer_address: string | null;
   signature: string | null;
   tx_hash: string | null;
@@ -139,6 +149,7 @@ function toRecord(r: Row): FormationPaymentRecord {
     ttlAt: r.ttl_at ?? r.valid_before,
     quotedBlock: r.quoted_block ?? null,
     payTo: r.pay_to as Address,
+    quotePayer: (r.quote_payer as Address | null) ?? null,
     payerAddress: (r.payer_address as Address) ?? null,
     signature: (r.signature as Hex) ?? null,
     txHash: (r.tx_hash as Hex) ?? null,
@@ -173,6 +184,8 @@ export interface NewFormationPayment {
   ttlAt?: number;
   /** The payee, pinned now so nothing downstream ever reads it from live config. */
   payTo: Address;
+  /** The wallet the quote is made for, the one that may sign it: the asking caller's wallet. */
+  quotePayer: Address;
   /** The chain head, if this box knows it. Recorded so the log-based resolver has a floor. */
   quotedBlock?: number | null;
   paymentId?: string;
@@ -290,9 +303,9 @@ export class SqliteFormationPaymentRepository implements FormationPaymentReposit
       insert: db.prepare(
         `INSERT INTO formation_payments
            (payment_id, company_id, product, status, amount_usdc, nonce, valid_before, ttl_at,
-            pay_to, quoted_block)
+            pay_to, quote_payer, quoted_block)
          VALUES (@payment_id, @company_id, @product, 'quoted', @amount_usdc, @nonce,
-                 @valid_before, @ttl_at, @pay_to, @quoted_block)`,
+                 @valid_before, @ttl_at, @pay_to, @quote_payer, @quoted_block)`,
       ),
       find: db.prepare("SELECT * FROM formation_payments WHERE payment_id = ?"),
       findLive: db.prepare(
@@ -396,6 +409,7 @@ export class SqliteFormationPaymentRepository implements FormationPaymentReposit
       valid_before: input.validBefore,
       ttl_at: input.ttlAt ?? input.validBefore,
       pay_to: input.payTo,
+      quote_payer: input.quotePayer,
       quoted_block: input.quotedBlock ?? null,
     });
     return paymentId;

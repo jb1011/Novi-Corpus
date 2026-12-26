@@ -112,6 +112,7 @@ import { buildPocketFunding } from "../payments/pocketFunding";
 import { buildSellerTrust } from "../payments/sellerTrust";
 import { buildReadExposure } from "../payments/standingExposure";
 import { SqliteAccessListRepository } from "../persistence/accessListRepository";
+import { SqliteAccountRepository } from "../persistence/accountRepository";
 import { SqliteAgentBookRepository } from "../persistence/agentBookRepository";
 import { SqliteAgentRunStore } from "../persistence/agentRunStore";
 import { SqliteApiKeyStore } from "../persistence/apiKeyStore";
@@ -1387,9 +1388,9 @@ async function main() {
 
   // The daily re-check of names and wallets (`screening/recheck.ts`), where it runs
   // (`screeningRecheckRuns`: the checks enforce and the legal-body feature is configured): the
-  // door checks built above, the source tables the subjects in use are read from, this
-  // deployment, and each agent's wallet read now through the legal-body chain. `scheduler:list`
-  // names the job by the same predicate.
+  // door checks built above, the source tables the subjects in use are read from, the wallet
+  // table each account's own wallets are read from, this deployment, and each agent's wallet read
+  // now through the legal-body chain. `scheduler:list` names the job by the same predicate.
   const screeningRecheck: RecheckDeps | undefined =
     screeningRecheckRuns(cfg) && legalBodyOrders && legalBodyChain
       ? {
@@ -1400,6 +1401,7 @@ async function main() {
           pots: legalBodyOrders.pots,
           deployment: legalBodyOrders.deployment,
           agentWallet: (agentId: bigint) => legalBodyChain.agentWallet(agentId),
+          accounts: new SqliteAccountRepository(db),
         }
       : undefined;
   /**

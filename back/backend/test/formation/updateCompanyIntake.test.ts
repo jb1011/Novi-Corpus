@@ -30,6 +30,7 @@ import { SqliteCompanyRepository } from "../../src/persistence/companyRepository
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteFormationPartyRepository } from "../../src/persistence/formationPartyRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
+import { callerOfTenant, legacyCaller } from "../helpers/accounts";
 
 const TENANT = "0x000000000000000000000000000000000000000A";
 const OTHER = "0x000000000000000000000000000000000000000B";
@@ -84,7 +85,7 @@ function newParty(tenantId = TENANT): string {
 }
 
 function mint(tenantId = TENANT, ssn: string | undefined = SSN): string {
-  const r = createCompany(deps(), tenantId, {
+  const r = createCompany(deps(), callerOfTenant(tenantId), {
     partyId: newParty(tenantId),
     names: ["Acme One", "Acme Two", "Acme Three"],
     businessPurpose: "Original purpose.",
@@ -258,7 +259,7 @@ test("it runs the SAME validation as the create — one set of rules, two doors"
 
 test("a SANDBOX deployment refuses the ssn here too — the same gate, one field down", () => {
   const sandbox = deps({ pin: { provider: "doola", environment: "sandbox" } });
-  const r = createCompany(sandbox, TENANT, {
+  const r = createCompany(sandbox, legacyCaller(TENANT), {
     partyId: newParty(),
     names: ["Acme One", "Acme Two", "Acme Three"],
     businessPurpose: "p",

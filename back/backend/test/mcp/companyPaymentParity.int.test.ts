@@ -127,6 +127,7 @@ function seedCompanyWithQuote(): { companyId: string; nonce: Hex } {
     nonce,
     validBefore: Math.floor(Date.now() / 1000) + 1800,
     payTo: REVENUE,
+    quotePayer: OWNER,
   });
   return { companyId, nonce };
 }

@@ -41,6 +41,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationPartyRepository } from "../../src/persistence/formationPartyRepository";
 import { SqliteFormationRepository, parseDetail } from "../../src/persistence/formationRepository";
 import { runFormationCreateProvider } from "../../src/workflow/formationProvider";
+import { legacyCaller } from "../helpers/accounts";
 import {
   ENTITY_KEY,
   FAKE_DESCRIPTION_TOO_LONG_CODE,
@@ -101,7 +102,7 @@ function deps(): CreateCompanyDeps {
 
 /** A company the door minted, with an agent attached so the event trail has somewhere to go. */
 function mint(): string {
-  const r = createCompany(deps(), TENANT, {
+  const r = createCompany(deps(), legacyCaller(TENANT), {
     partyId: parties.create({
       tenantId: TENANT,
       legalFirstName: "Ada",

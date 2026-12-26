@@ -42,6 +42,7 @@ import { SqliteIdentityRepository } from "../../src/persistence/identityReposito
 import type { Address } from "../../src/types";
 import { formationPaymentDeps, requoteFormationPayment } from "../../src/workflow/formationPayment";
 import { OPEN_ACCESS } from "../helpers/accessFixtures";
+import { legacyCaller } from "../helpers/accounts";
 import {
   TEST_PII_RING,
   identityOver,
@@ -186,11 +187,11 @@ const intake = (partyId: string, purpose: "legal_body" | "agent" = "legal_body")
 
 /** A legal-body create for the guardian with a party of its own. */
 const formLegalBody = (deps: CreateCompanyDeps, g: Guardian): CreateCompanyResult =>
-  createCompany(deps, g.tenant, intake(newParty(g)));
+  createCompany(deps, legacyCaller(g.tenant), intake(newParty(g)));
 
 /** A company for agents for the guardian with a party of its own. */
 const formForAgents = (deps: CreateCompanyDeps, g: Guardian): CreateCompanyResult =>
-  createCompany(deps, g.tenant, intake(newParty(g), "agent"));
+  createCompany(deps, legacyCaller(g.tenant), intake(newParty(g), "agent"));
 
 /** The ApiError a call throws, or null when it returns. */
 function thrown(fn: () => unknown): ApiError | null {
@@ -405,12 +406,14 @@ describe("the total cap at the formed door on production", () => {
     expect(capLines()).toHaveLength(0);
 
     const partyId = newParty(CAL);
-    const refused = refusedCreate(() => createCompany(deps, CAL.tenant, intake(partyId)));
+    const refused = refusedCreate(() =>
+      createCompany(deps, legacyCaller(CAL.tenant), intake(partyId)),
+    );
     refusedWithNothingWritten(refused, CAL, partyId);
     oneCapLine(refused, "count", 2, CAL);
 
     // The same person, the same party, the same deps: a company for agents is not capped.
-    const agent = createCompany(deps, CAL.tenant, intake(partyId, "agent"));
+    const agent = createCompany(deps, legacyCaller(CAL.tenant), intake(partyId, "agent"));
     expect(companies.find(idOf(agent))!.purposeKind).toBe("agent");
     expect(companies.countChargeableFormedLegalBodies()).toBe(2);
     expect(capLines()).toHaveLength(1);
@@ -442,7 +445,9 @@ describe("the total cap at the formed door on production", () => {
     expect(companies.countChargeableFormedLegalBodies()).toBe(2);
 
     const partyId = newParty(CAL);
-    const refused = refusedCreate(() => createCompany(deps, CAL.tenant, intake(partyId)));
+    const refused = refusedCreate(() =>
+      createCompany(deps, legacyCaller(CAL.tenant), intake(partyId)),
+    );
     refusedWithNothingWritten(refused, CAL, partyId);
     oneCapLine(refused, "count", 2, CAL);
     expect(paymentRows()).toBe(2);
@@ -454,13 +459,13 @@ describe("the total cap at the formed door on production", () => {
     const first = idOf(formLegalBody(deps, ADA));
     idOf(formLegalBody(deps, BEA));
     const partyId = newParty(CAL);
-    expect(thrown(() => createCompany(deps, CAL.tenant, intake(partyId)))).toMatchObject(
-      CAP_REFUSAL,
-    );
+    expect(
+      thrown(() => createCompany(deps, legacyCaller(CAL.tenant), intake(partyId))),
+    ).toMatchObject(CAP_REFUSAL);
 
     expect(companies.setStatus(first, "ready", "abandoned")).toBe(true);
     expect(companies.countChargeableFormedLegalBodies()).toBe(1);
-    const created = createCompany(deps, CAL.tenant, intake(partyId));
+    const created = createCompany(deps, legacyCaller(CAL.tenant), intake(partyId));
     expect(companies.find(idOf(created))!.purposeKind).toBe("legal_body");
     expect(companies.countChargeableFormedLegalBodies()).toBe(2);
   });
@@ -485,7 +490,9 @@ describe("the total cap at the formed door on production", () => {
       },
     });
     const partyId = newParty(CAL);
-    const refused = refusedCreate(() => createCompany(deps, CAL.tenant, intake(partyId)));
+    const refused = refusedCreate(() =>
+      createCompany(deps, legacyCaller(CAL.tenant), intake(partyId)),
+    );
     // The mint was reached, so the first count let the create through.
     expect(interleaved).toBe(1);
     refusedWithNothingWritten(refused, CAL, partyId);
@@ -509,14 +516,14 @@ describe("the total cap at the formed door on production", () => {
     });
 
     // A tenant at its own quota hears the quota, not the cap.
-    expect(createCompany(prodDeps({ maxPerTenant: 1 }), ADA.tenant, intake(newParty(ADA)))).toEqual(
-      { error: formationQuotaExhaustedMessage(1) },
-    );
+    expect(
+      createCompany(prodDeps({ maxPerTenant: 1 }), legacyCaller(ADA.tenant), intake(newParty(ADA))),
+    ).toEqual({ error: formationQuotaExhaustedMessage(1) });
 
     // Past the quota, the cap: before the daily ceiling (exhausted here) and before the names.
     const partyId = newParty(CAL);
     const refused = refusedCreate(() =>
-      createCompany({ ...deps, dailyCeiling: 0 }, CAL.tenant, {
+      createCompany({ ...deps, dailyCeiling: 0 }, legacyCaller(CAL.tenant), {
         ...intake(partyId),
         names: ["", "", ""],
       }),
@@ -571,16 +578,16 @@ describe("the create door and /config.formedDoor read one rule", () => {
 
     expect(served()).toBe("cap_reached");
     const partyId = newParty(CAL);
-    expect(thrown(() => createCompany(deps, CAL.tenant, intake(partyId)))).toMatchObject(
-      CAP_REFUSAL,
-    );
+    expect(
+      thrown(() => createCompany(deps, legacyCaller(CAL.tenant), intake(partyId))),
+    ).toMatchObject(CAP_REFUSAL);
 
     // Ada's quote expires and her draft is abandoned: one place is free again, for both readers.
     const quote = payments.findLive(first, "formation")!;
     expect(payments.markExpired(quote.paymentId, "quoted")).toBe(true);
     expect(companies.setStatus(first, "draft", "abandoned")).toBe(true);
     expect(served()).toBe("offered");
-    idOf(createCompany(deps, CAL.tenant, intake(partyId)));
+    idOf(createCompany(deps, legacyCaller(CAL.tenant), intake(partyId)));
     expect(served()).toBe("cap_reached");
   });
 });
@@ -613,8 +620,14 @@ describe("a re-quote respects the cap", () => {
     expect(payments.markExpired(quote.paymentId, "quoted")).toBe(true);
   }
 
-  const requote = (companyDeps: CreateCompanyDeps, companyId: string) =>
-    requoteFormationPayment(paymentDoors(companyDeps), companies.find(companyId)!);
+  const requote = (companyDeps: CreateCompanyDeps, companyId: string) => {
+    const company = companies.find(companyId)!;
+    return requoteFormationPayment(
+      paymentDoors(companyDeps),
+      company,
+      legacyCaller(company.tenantId),
+    );
+  };
 
   test("at a cap of two: Ada's quote expires, Cal takes the place, and Ada's re-quote answers formation_cap_reached 409 with no quote written", () => {
     for (const g of [ADA, BEA, CAL]) verified(g);

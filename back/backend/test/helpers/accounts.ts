@@ -25,6 +25,17 @@ export function legacyCaller(wallet: string): Caller {
 }
 
 /**
+ * The caller a door of before read from a plain tenant: that text, as it is, both as the account
+ * id and as the wallet. Only for the tests that name their tenant in a spelling no session gives
+ * (an address not in EIP-55), whose stored values a door's new caller argument must not move;
+ * every other test names its caller with `legacyCaller`, which gives the same values for an
+ * EIP-55 address.
+ */
+export function callerOfTenant(tenantId: string): Caller {
+  return { accountId: tenantId as AccountId, wallet: tenantId as Address };
+}
+
+/**
  * The rows the backfill writes for one address that a table knows: its account, of origin
  * `backfill`, and its one wallet, of kind `key`, proven by `backfill`, current. Returns the id.
  */

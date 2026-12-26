@@ -233,6 +233,19 @@ describe("a declaration", () => {
     expect(rowsOf()).toEqual([]);
   });
 
+  test("a legacy id given in another letter case is written in its EIP-55 spelling", () => {
+    const input = declaration({ tenantId: TENANT_A.toLowerCase() as AccountId });
+    declarations.insert(input);
+    expect(rowsOf().map((r) => r.tenant_id)).toEqual([acct(TENANT_A)]);
+    expect(declarations.find("co_1")).toEqual({
+      ...input,
+      tenantId: acct(TENANT_A),
+      filingKey: "TEST0001",
+      piiErasedAt: null,
+      createdAt: expect.stringMatching(SQLITE_UTC),
+    });
+  });
+
   test("every spelling of one filing number is listed under its key, oldest first", () => {
     declarations.insert(declaration({ companyId: "co_1", filingNumber: "TEST-00-01" }));
     declarations.insert(

@@ -388,7 +388,7 @@ describe("the payment of a formed company", () => {
       intakeSynthesized: false,
       purposeKind: "legal_body",
     });
-    insertQuote(paymentCfg(payments), companyId, Date.now());
+    insertQuote(paymentCfg(payments), companyId, TENANT, Date.now());
     declare(NC);
     const app = buildTestApp({ charging: true });
 

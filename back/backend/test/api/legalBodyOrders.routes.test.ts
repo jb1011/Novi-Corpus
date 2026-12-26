@@ -37,7 +37,7 @@ import { SqliteLegalBodyRepository } from "../../src/persistence/legalBodyReposi
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
 import { formationPaymentDeps, requoteFormationPayment } from "../../src/workflow/formationPayment";
-import { acct } from "../helpers/accounts";
+import { acct, legacyCaller } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -695,9 +695,14 @@ describe("a customer company is quoted and settled only once one of its legal bo
 
     const company = companies.find(companyId);
     if (!company || !unwired || !wired) throw new Error("the fixture is incomplete");
-    expect(requoteFormationPayment(unwired, company)).toEqual({ ok: false, reason: NOT_LINKED });
+    expect(requoteFormationPayment(unwired, company, legacyCaller(owner.address))).toEqual({
+      ok: false,
+      reason: NOT_LINKED,
+    });
     expect(payments.findCurrent(companyId, "formation")).toBeUndefined();
-    expect(requoteFormationPayment(wired, company)).toMatchObject({ ok: true });
+    expect(requoteFormationPayment(wired, company, legacyCaller(owner.address))).toMatchObject({
+      ok: true,
+    });
   });
 });
 

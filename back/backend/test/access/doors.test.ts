@@ -405,11 +405,17 @@ describe("the formed company", () => {
     // No World row: without the list, the door's first gate answers guardian_not_verified.
     const partyId = newParty(UNLISTED);
     expect(
-      thrown(() => createCompany(formedDeps(undefined), UNLISTED, formedIntake(partyId))),
+      thrown(() =>
+        createCompany(formedDeps(undefined), legacyCaller(UNLISTED), formedIntake(partyId)),
+      ),
     ).toMatchObject({ code: "guardian_not_verified", status: 403 });
     expect(
       thrown(() =>
-        createCompany(formedDeps(listedOnly([LISTED])), UNLISTED, formedIntake(partyId)),
+        createCompany(
+          formedDeps(listedOnly([LISTED])),
+          legacyCaller(UNLISTED),
+          formedIntake(partyId),
+        ),
       ),
     ).toMatchObject(REFUSED);
     expect(count("companies")).toBe(0);
@@ -420,7 +426,7 @@ describe("the formed company", () => {
     verified(LISTED);
     const deps = formedDeps(listedOnly([LISTED]));
     const result = await withScreening(deps.screening, LISTED, () =>
-      createCompany(deps, LISTED, formedIntake(newParty(LISTED))),
+      createCompany(deps, legacyCaller(LISTED), formedIntake(newParty(LISTED))),
     );
     if (!("companyId" in result)) throw new Error(result.error);
     expect(s.companies.find(result.companyId)).toMatchObject({
@@ -435,7 +441,9 @@ describe("the formed company", () => {
     const partyId = newParty(LISTED);
     for (const access of [off, undefined])
       expect(
-        thrown(() => createCompany(formedDeps(access), LISTED, formedIntake(partyId))),
+        thrown(() =>
+          createCompany(formedDeps(access), legacyCaller(LISTED), formedIntake(partyId)),
+        ),
       ).toMatchObject({
         code: "formed_door_not_offered",
         status: 403,
@@ -509,7 +517,7 @@ test("the list is first at every door", async () => {
   ).rejects.toMatchObject(REFUSED);
   await expect(
     withScreening(screening, UNLISTED, () =>
-      createCompany(formed, UNLISTED, formedIntake(newParty(UNLISTED))),
+      createCompany(formed, legacyCaller(UNLISTED), formedIntake(newParty(UNLISTED))),
     ),
   ).rejects.toMatchObject(REFUSED);
   expect(
@@ -553,9 +561,15 @@ test("not required: none of the four doors reads the list", async () => {
 
   // The formed door: on production its placeholder answers, on a sandbox it creates.
   expect(
-    thrown(() => createCompany(formedDeps(off), LISTED, formedIntake(newParty(LISTED)))),
+    thrown(() =>
+      createCompany(formedDeps(off), legacyCaller(LISTED), formedIntake(newParty(LISTED))),
+    ),
   ).toMatchObject({ code: "formed_door_not_offered" });
-  const sandbox = createCompany(sandboxFormedDeps(off), LISTED, formedIntake(newParty(LISTED)));
+  const sandbox = createCompany(
+    sandboxFormedDeps(off),
+    legacyCaller(LISTED),
+    formedIntake(newParty(LISTED)),
+  );
   expect("companyId" in sandbox).toBe(true);
 
   const party = createFormationParty(formedDeps(off), LISTED, {
@@ -649,7 +663,7 @@ describe("a removed account", () => {
     });
     if (!("partyId" in party)) throw new Error(party.error);
     const formed = await withScreening(formedWhileListed.screening, LISTED, () =>
-      createCompany(formedWhileListed, LISTED, formedIntake(party.partyId)),
+      createCompany(formedWhileListed, legacyCaller(LISTED), formedIntake(party.partyId)),
     );
     if (!("companyId" in formed)) throw new Error(formed.error);
 
@@ -673,7 +687,9 @@ describe("a removed account", () => {
       ),
     ).toMatchObject(REFUSED);
     expect(
-      thrown(() => createCompany(formedDeps(removed), LISTED, formedIntake(newParty(LISTED)))),
+      thrown(() =>
+        createCompany(formedDeps(removed), legacyCaller(LISTED), formedIntake(newParty(LISTED))),
+      ),
     ).toMatchObject(REFUSED);
     expect(
       thrown(() =>

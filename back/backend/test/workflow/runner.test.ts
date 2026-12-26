@@ -12,6 +12,7 @@ import type { AgentSpec } from "../../src/policy/agentSpec";
 import { usdToUnits } from "../../src/policy/units";
 import type { EntityRecord } from "../../src/types";
 import { OnboardingRunner } from "../../src/workflow/runner";
+import { callerOfTenant } from "../helpers/accounts";
 import { TEST_FUND_CAPS } from "../helpers/fundCaps";
 
 const TENANT = "0x000000000000000000000000000000000000aAaa";
@@ -897,7 +898,7 @@ function newCompany(
       dailyCeiling: 10,
       transaction: (fn) => fn(),
     },
-    TENANT,
+    callerOfTenant(TENANT),
     {
       partyId,
       names: ["Demo Alpha LLC", "Demo Beta LLC", "Demo Gamma LLC"],

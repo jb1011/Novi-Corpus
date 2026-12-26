@@ -65,6 +65,7 @@ function quote(companyId: string, over: Partial<{ nonce: Hex; validBefore: numbe
     nonce: over.nonce ?? NONCE,
     validBefore: over.validBefore ?? 2_000_000_000,
     payTo: PAY_TO,
+    quotePayer: PAYER,
   });
 }
 
@@ -107,6 +108,7 @@ test("a maintenance_year quote is insertable BESIDE a live formation one (§2 fi
     nonce: NONCE2,
     validBefore: 2_000_000_000,
     payTo: PAY_TO,
+    quotePayer: PAYER,
   });
   expect(payments.find(maintenance)?.product).toBe("maintenance_year");
   expect(payments.findLive(c, "formation")?.product).toBe("formation");
@@ -237,6 +239,7 @@ test("the sweeper's readers: settling rows, and quotes whose clock has run out",
     nonce: NONCE2,
     validBefore: 1_000,
     payTo: PAY_TO,
+    quotePayer: PAYER,
   });
   expect(payments.listByStatus("settling").map((r) => r.paymentId)).toEqual([stalling]);
   expect(payments.listExpiredQuotes(2_000).map((r) => r.paymentId)).toEqual([stale]);

@@ -124,6 +124,7 @@ function quote(companyId: string, over: { validBefore?: number; nonce?: Hex } = 
     nonce: over.nonce ?? (`0x${"a1".repeat(32)}` as Hex),
     validBefore: over.validBefore ?? nowSec() + 1800,
     payTo: REVENUE,
+    quotePayer: TENANT,
   });
 }
 
@@ -294,6 +295,7 @@ test("a live maintenance_year quote does NOT hold up the formation filing", () =
     nonce: `0x${"c3".repeat(32)}` as Hex,
     validBefore: nowSec() + 1800,
     payTo: REVENUE,
+    quotePayer: TENANT,
   });
   const blocked = db
     .prepare(

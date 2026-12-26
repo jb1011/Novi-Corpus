@@ -296,7 +296,7 @@ function opsLines(): Record<string, unknown>[] {
 /** A legal-body company created through the door's two passes, with its quote. */
 async function formedCompany(): Promise<string> {
   const res = await withScreening(screening, T, () =>
-    createCompany(deps(), T, formedIntake(newParty())),
+    createCompany(deps(), legacyCaller(T), formedIntake(newParty())),
   );
   if (!("companyId" in res)) throw new Error(res.error);
   return res.companyId;
@@ -305,7 +305,7 @@ async function formedCompany(): Promise<string> {
 /** The Guardian's signature over the quote the company was served. */
 async function signServed(companyId: string): Promise<Hex> {
   const row = payments.findLive(companyId, FORMATION_PRODUCT)!;
-  const served = quoteOf(row, T, USDC_DOMAIN).typedData;
+  const served = quoteOf(row, USDC_DOMAIN).typedData;
   return (await guardian.signTypedData({
     domain: served.domain,
     types: served.types,
@@ -408,7 +408,7 @@ describe("the create", () => {
   test("the create checks the Guardian's wallet and the three names, then creates", async () => {
     everyGateMet();
     const res = await withScreening(screening, T, () =>
-      createCompany(deps(), T, formedIntake(newParty())),
+      createCompany(deps(), legacyCaller(T), formedIntake(newParty())),
     );
     expect("companyId" in res).toBe(true);
     expect(
@@ -427,7 +427,9 @@ describe("the create", () => {
     const partyId = newParty();
     fake.names.hitOn = "Acme Two";
     await expect(
-      withScreening(screening, T, () => createCompany(deps(), T, formedIntake(partyId))),
+      withScreening(screening, T, () =>
+        createCompany(deps(), legacyCaller(T), formedIntake(partyId)),
+      ),
     ).rejects.toMatchObject({
       code: "request_under_review",
       status: 409,
@@ -446,7 +448,9 @@ describe("the create", () => {
   test("the create called without its wrapper fails closed", () => {
     everyGateMet();
     const partyId = newParty();
-    expect(thrown(() => createCompany(deps(), T, formedIntake(partyId)))).toMatchObject({
+    expect(
+      thrown(() => createCompany(deps(), legacyCaller(T), formedIntake(partyId))),
+    ).toMatchObject({
       code: "request_check_pending",
       status: 503,
     });
@@ -458,7 +462,7 @@ describe("the create", () => {
     everyGateMet();
     await expect(
       withScreening(undefined, T, () =>
-        createCompany(deps({ screening: undefined }), T, formedIntake(newParty())),
+        createCompany(deps({ screening: undefined }), legacyCaller(T), formedIntake(newParty())),
       ),
     ).rejects.toMatchObject({ code: "request_check_pending", status: 503 });
     expect(companies.listByTenant(T)).toEqual([]);
@@ -468,7 +472,7 @@ describe("the create", () => {
   test("a company for agents is not checked", async () => {
     everyGateMet();
     const res = await withScreening(screening, T, () =>
-      createCompany(deps(), T, formedIntake(newParty(), { for: undefined })),
+      createCompany(deps(), legacyCaller(T), formedIntake(newParty(), { for: undefined })),
     );
     expect("companyId" in res).toBe(true);
     expect(screening.repo.list({ limit: 10 })).toEqual([]);
@@ -483,7 +487,7 @@ describe("the create", () => {
     expect(fake.wallets.calls).toBe(1);
     clock.now = NOW + 2 * DAY;
     const res = await withScreening(screening, T, () =>
-      createCompany(deps(), T, formedIntake(partyId)),
+      createCompany(deps(), legacyCaller(T), formedIntake(partyId)),
     );
     expect("companyId" in res).toBe(true);
     expect(fake.wallets.calls).toBe(2);
@@ -557,7 +561,9 @@ describe("the payment", () => {
       await ensureScreened(screening, T, [{ kind: "wallet", address: T }], "operator"),
     ).toEqual({ screened: 1, hits: 1, errors: 0 });
     const { runner, chain } = payer();
-    await expect(settleFormationPayment(runner, company, signed)).rejects.toMatchObject({
+    await expect(
+      settleFormationPayment(runner, company, legacyCaller(T), signed),
+    ).rejects.toMatchObject({
       code: "request_under_review",
       status: 409,
     });
@@ -570,10 +576,15 @@ describe("the payment", () => {
     const companyId = await formedCompany();
     const asked = fake.names.calls + fake.wallets.calls;
     const { runner, chain } = payer();
-    const result = await settleFormationPayment(runner, companies.find(companyId)!, {
-      signature: await signServed(companyId),
-      from: T,
-    });
+    const result = await settleFormationPayment(
+      runner,
+      companies.find(companyId)!,
+      legacyCaller(T),
+      {
+        signature: await signServed(companyId),
+        from: T,
+      },
+    );
     expect(result).toMatchObject({ ok: true, status: "settled" });
     expect(chain.sent).toHaveLength(1);
     // Nothing older than a day: nothing asked again.
@@ -586,10 +597,15 @@ describe("the payment", () => {
     const companyId = await formedCompany();
     clock.now = NOW + 2 * DAY;
     const { runner } = payer();
-    const result = await settleFormationPayment(runner, companies.find(companyId)!, {
-      signature: await signServed(companyId),
-      from: T,
-    });
+    const result = await settleFormationPayment(
+      runner,
+      companies.find(companyId)!,
+      legacyCaller(T),
+      {
+        signature: await signServed(companyId),
+        from: T,
+      },
+    );
     expect(result).toMatchObject({ ok: true, status: "settled" });
     expect(fake.wallets.calls).toBe(2);
     expect(fake.names.calls).toBe(6);
@@ -604,7 +620,7 @@ describe("the payment", () => {
     ]) {
       const { runner, chain } = payer(over);
       await expect(
-        settleFormationPayment(runner, companies.find(companyId)!, {
+        settleFormationPayment(runner, companies.find(companyId)!, legacyCaller(T), {
           signature: await signServed(companyId),
           from: T,
         }),
@@ -617,14 +633,19 @@ describe("the payment", () => {
   test("a company for agents pays without a check", async () => {
     everyGateMet();
     const res = await withScreening(screening, T, () =>
-      createCompany(deps(), T, formedIntake(newParty(), { for: undefined })),
+      createCompany(deps(), legacyCaller(T), formedIntake(newParty(), { for: undefined })),
     );
     if (!("companyId" in res)) throw new Error(res.error);
     const { runner } = payer({ companyDeps: deps({ screening: undefined }) });
-    const result = await settleFormationPayment(runner, companies.find(res.companyId)!, {
-      signature: await signServed(res.companyId),
-      from: T,
-    });
+    const result = await settleFormationPayment(
+      runner,
+      companies.find(res.companyId)!,
+      legacyCaller(T),
+      {
+        signature: await signServed(res.companyId),
+        from: T,
+      },
+    );
     expect(result).toMatchObject({ ok: true, status: "settled" });
     expect(fake.names.calls + fake.wallets.calls).toBe(0);
   });
