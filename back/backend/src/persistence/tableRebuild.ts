@@ -30,8 +30,9 @@ import { normalizeSchemaSql } from "./db";
  * back: the table holds the number of rows it started with; `PRAGMA foreign_key_check` finds no
  * row; and the table, its indexes and the triggers on it read back as `definedFor` gives the
  * spec's statements (a table and an index once normalised by `normalizeSchemaSql`, a trigger by
- * its exact text). Before anything is written, it refuses a call outside a transaction and a
- * table that is not stored under that exact name.
+ * its exact text). Before anything is written, it refuses a call outside a transaction, a
+ * table that is not stored under that exact name, and a table that a foreign key with an action
+ * (ON DELETE or ON UPDATE other than NO ACTION) points at, since the drop would fire it.
  */
 export interface TableRebuildSpec {
   /** The table, under its exact stored name. */
@@ -203,6 +204,31 @@ export function rebuildTable(db: Database.Database, spec: TableRebuildSpec): { r
     .prepare("SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = ?")
     .get(table);
   if (exists === undefined) throw new Error(`rebuildTable: no table ${table}`);
+
+  // The DROP TABLE deletes every row first, and that delete fires the actions of the foreign keys
+  // that point at the table: a CASCADE would delete the children, a SET NULL or a SET DEFAULT
+  // change them, and neither the row count of this table nor `foreign_key_check` would show it.
+  // So a foreign key onto the table with any action but NO ACTION refuses the rebuild, here,
+  // before anything is written. SQLite matches a parent's name without regard to case.
+  const actions = db
+    .prepare(
+      `SELECT m.name AS child, f.on_delete, f.on_update
+         FROM main.sqlite_master m, pragma_foreign_key_list(m.name, 'main') f
+        WHERE m.type = 'table' AND f."table" = ? COLLATE NOCASE
+          AND (f.on_delete <> 'NO ACTION' OR f.on_update <> 'NO ACTION')
+        ORDER BY m.name, f.id`,
+    )
+    .all(table) as { child: string; on_delete: string; on_update: string }[];
+  const [acting] = actions;
+  if (acting !== undefined) {
+    const action =
+      acting.on_delete !== "NO ACTION"
+        ? `ON DELETE ${acting.on_delete}`
+        : `ON UPDATE ${acting.on_update}`;
+    throw new Error(
+      `rebuildTable: ${acting.child} points at ${table} with ${action}; this rebuild would fire it`,
+    );
+  }
 
   // The definition, made in a scratch database before anything here is written: what the table
   // must read back as, and the columns the rows go back into.

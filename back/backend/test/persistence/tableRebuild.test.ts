@@ -10,7 +10,7 @@
  * writes there: a draft, a linked and an abandoned legal body, and the eleven kinds of rows that
  * point at a legal body.
  */
-import type Database from "better-sqlite3";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
   type TableRebuildSpec,
@@ -18,7 +18,12 @@ import {
   rebuildTable,
   storedAs,
 } from "../../src/persistence/tableRebuild";
-import { type SeededShape, earlierShapeDb, seedEarlierShape } from "../helpers/earlierShapeDb";
+import {
+  EARLIER_SHAPES,
+  type SeededShape,
+  earlierShapeDb,
+  seedEarlierShape,
+} from "../helpers/earlierShapeDb";
 
 /** The eleven tables whose rows point at a legal body. */
 const CHILDREN = [
@@ -304,6 +309,76 @@ describe("rebuildTable", () => {
     );
     expect(other).not.toBe(ddlOf(own));
     expect(storedAs(db, other, "legal_bodies")).toBe(false);
+  });
+
+  describe("1.10 a table that a foreign key with an action points at is refused", () => {
+    /** A scratch pair: `child` points at `parent` with `action`, one row each. */
+    function pair(action: string): Database.Database {
+      const scratch = new Database(":memory:");
+      scratch.pragma("foreign_keys = ON");
+      scratch.exec(`
+        CREATE TABLE parent (id INTEGER PRIMARY KEY, v TEXT NOT NULL);
+        CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id) ${action});
+        INSERT INTO parent (id, v) VALUES (1, 'p');
+        INSERT INTO child (id, parent_id) VALUES (10, 1);
+      `);
+      return scratch;
+    }
+    const contents = (scratch: Database.Database) => ({
+      schema: scratch.prepare("SELECT type, name, sql FROM sqlite_master ORDER BY name").all(),
+      parent: scratch.prepare("SELECT rowid, * FROM parent").all(),
+      child: scratch.prepare("SELECT rowid, * FROM child").all(),
+    });
+
+    test.each([
+      ["ON DELETE CASCADE", "ON DELETE CASCADE"],
+      ["ON DELETE SET NULL", "ON DELETE SET NULL"],
+      ["ON UPDATE CASCADE", "ON UPDATE CASCADE"],
+      ["ON DELETE RESTRICT", "ON DELETE RESTRICT"],
+    ])("%s: the rebuild throws, and both tables and their rows are as before", (action, named) => {
+      const scratch = pair(action);
+      try {
+        const before = contents(scratch);
+        const createTable = scratch
+          .prepare("SELECT sql FROM sqlite_master WHERE name = 'parent'")
+          .pluck()
+          .get() as string;
+
+        expect(() =>
+          scratch
+            .transaction(() =>
+              rebuildTable(scratch, { table: "parent", createTable, indexes: [], triggers: [] }),
+            )
+            .immediate(),
+        ).toThrow(`rebuildTable: child points at parent with ${named}; this rebuild would fire it`);
+
+        expect(scratch.inTransaction).toBe(false);
+        expect(contents(scratch)).toEqual(before);
+        expect(scratch.prepare("SELECT name FROM temp.sqlite_master").all()).toEqual([]);
+      } finally {
+        scratch.close();
+      }
+    });
+
+    test("no foreign key of the three earlier shapes has an action, so the guard refuses no rebuild of this plan", () => {
+      for (const shape of EARLIER_SHAPES) {
+        const earlier = earlierShapeDb(shape);
+        try {
+          const actions = (
+            earlier
+              .prepare(
+                `SELECT m.name AS child, f."table" AS parent, f.on_delete, f.on_update
+                   FROM sqlite_master m, pragma_foreign_key_list(m.name) f
+                  WHERE m.type = 'table'`,
+              )
+              .all() as { on_delete: string; on_update: string }[]
+          ).filter((f) => f.on_delete !== "NO ACTION" || f.on_update !== "NO ACTION");
+          expect(actions, shape).toEqual([]);
+        } finally {
+          earlier.close();
+        }
+      }
+    });
   });
 });
 
