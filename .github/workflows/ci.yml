@@ -10,7 +10,8 @@ on:
     # it here, none of these jobs runs on them and "CI green" would say nothing.
     branches: [main, hedera]
   push:
-    branches: [main]
+    # Throwaway: runs the whole CI on the 2.0 line's freeze-prep branch. Never merged.
+    branches: [main, ci/freeze-prep-treasury-check]
 
 # A newer push to the same branch/PR cancels the older in-flight run.
 concurrency:
