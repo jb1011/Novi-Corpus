@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Address, Hex } from "viem";
 import type { AccountId } from "../accounts/accountId";
-import { legacyWalletOf } from "../accounts/legacyWallet";
 import { assertRealHuman } from "../api/routes/worldId";
 import { opsLog } from "../observability/opsLog";
 import { withKeyedLock } from "../payments/keyedMutex";
@@ -245,7 +244,7 @@ function signalOf(
     grantNumber: grant.value.number,
     grantVersion: grant.value.version,
     grantDigest: grant.digest,
-    guardian: legacyWalletOf(row.tenantId),
+    guardian: row.guardian,
     nonce,
   });
 }

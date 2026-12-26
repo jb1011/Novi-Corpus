@@ -45,7 +45,7 @@ import { withKeyedLock } from "../../src/payments/keyedMutex";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { type LegalBodyRecord, isDraftExpired } from "../../src/persistence/legalBodyRepository";
 import { parseSqliteUtc } from "../../src/util/sqliteTime";
-import { acct } from "../helpers/accounts";
+import { acct, legacyCaller } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -132,7 +132,7 @@ function draft(who: Address = tenant, adopted: AdoptForOptions = {}): LegalBodyR
   });
   const view = createOrder(
     deps({ maxOpenPerTenant: 50, maxOrdersPerTenantPerDay: 50 }),
-    acct(who),
+    legacyCaller(who),
     {
       companyId,
     },
@@ -277,6 +277,7 @@ function draftOnText(text: LegalText<AgreementFields>): LegalBodyRecord {
   });
   const created = s.repo.create({
     tenantId: acct(tenant),
+    guardian: tenant,
     companyId,
     chainId: CHAIN_ID,
     factory: FACTORY,
@@ -487,6 +488,7 @@ describe("linkMessage", () => {
     expect(s.repo.abandon(abandoned.legalBodyId, "tenant_request", "tenant")).toBe(true);
     const unfrozen = s.repo.create({
       tenantId: acct(tenant),
+      guardian: tenant,
       companyId: abandoned.companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,
@@ -537,6 +539,7 @@ describe("rule 0: a real human, then the doors' throttles", () => {
     const companyId = customerCompany(s, WAIVED, { filingNumber: "TEST-0900" });
     const own = s.repo.create({
       tenantId: acct(WAIVED),
+      guardian: WAIVED,
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,

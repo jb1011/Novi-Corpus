@@ -172,6 +172,7 @@ export function bodyIn(
   const n = made;
   const legalBodyId = s.repo.create({
     tenantId: acct(o.tenant ?? TENANT),
+    guardian: o.tenant ?? TENANT,
     companyId,
     chainId: CHAIN_ID,
     factory: o.factory ?? FACTORY,

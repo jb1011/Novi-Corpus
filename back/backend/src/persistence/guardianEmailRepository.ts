@@ -3,8 +3,8 @@ import { accountIdFromStored, accountIdLower, requireAccountId } from "../accoun
 import { LegalBodyInputError, requireSeconds } from "./legalBodyInput";
 
 /**
- * THE GUARDIAN'S RECORDED EMAIL ADDRESS: one address per Guardian, the Guardian being the tenant's
- * wallet, stored in lower case. The notice sent before a grant is served for the Guardian Wallet's
+ * THE GUARDIAN'S RECORDED EMAIL ADDRESS: one address per account, kept under the account id, which
+ * is stored in lower case. The notice sent before a grant is served for the Guardian Wallet's
  * signature goes to it. The table, and the guards the database itself holds (a first row is
  * version 1, a change moves the version by one, a clear drops only the previous address, no row is
  * deleted), are `guardian_emails` in db.ts.

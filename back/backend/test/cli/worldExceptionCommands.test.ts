@@ -235,6 +235,7 @@ function twoLegalBodies(address: string): void {
   for (let i = 0; i < 2; i++)
     bodies.create({
       tenantId: acct(tenantId),
+      guardian: tenantId,
       companyId,
       chainId: 5_042_002,
       factory: getAddress("0x00000000000000000000000000000000000fac70"),

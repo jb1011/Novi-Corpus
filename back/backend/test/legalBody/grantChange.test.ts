@@ -60,7 +60,7 @@ import {
   SqliteCharterGrantChangeRepository,
 } from "../../src/persistence/charterGrantChangeRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
-import { acct } from "../helpers/accounts";
+import { legacyCaller } from "../helpers/accounts";
 import { CHAIN_ID, FACTORY, recordHuman } from "../helpers/customerCompanyFixtures";
 import { A } from "../helpers/grantFixtures";
 import {
@@ -140,7 +140,6 @@ function verify(
   return verifyGrantChange({
     chainId: CHAIN_ID,
     factory: FACTORY,
-    tenantId: acct(guardian.address),
     subject: subjectOf(),
     toDigest,
     issuedAt,
@@ -483,10 +482,13 @@ describe("verifyGrantChange", () => {
       const signature = await signedBy(stranger, messageOf(toDigest, BigInt(NOW)));
       await refused(() => verify(toDigest, String(NOW), signature), "grant_change_not_valid");
     }
-    // Nor is the Guardian's own signature checked for another tenant.
+    // Nor is the Guardian's own signature valid for a body whose Guardian is another wallet.
     const own = await signedBy(guardian, messageOf(v2.digest, BigInt(NOW)));
     await refused(
-      () => verify(v2.digest, String(NOW), own, { tenantId: acct(stranger.address) }),
+      () =>
+        verify(v2.digest, String(NOW), own, {
+          subject: subjectOf({ guardian: stranger.address }),
+        }),
       "grant_change_not_valid",
     );
   });
@@ -586,18 +588,26 @@ describe("verifyGrantChange", () => {
     );
   });
 
-  test("a change whose Guardian is not the tenant is not valid, before its signature is read", async () => {
-    const signature = await signedBy(
-      stranger,
-      messageOf(v2.digest, BigInt(NOW), { guardian: stranger.address }),
-    );
-    await refused(
-      () =>
-        verify(v2.digest, String(NOW), signature, {
-          subject: subjectOf({ guardian: stranger.address }),
-        }),
-      "grant_change_not_valid",
-    );
+  test("a change is checked against the subject's own guardian, whatever the account is", async () => {
+    // The subject's Guardian is another wallet than the account's (`guardian`, the wallet every
+    // other test here signs with): the check knows no account, only the subject's own Guardian.
+    for (const toDigest of [v2.digest, null]) {
+      const subject = subjectOf({ guardian: stranger.address });
+      const message = messageOf(toDigest, BigInt(NOW), { guardian: stranger.address });
+      const own = await signedBy(stranger, message);
+      expect(await verify(toDigest, String(NOW), own, { subject }), String(toDigest)).toEqual({
+        message,
+        digest: grantChangeDigest(CHAIN_ID, FACTORY, message),
+      });
+      // Signed by any other key it is not valid, the account's own wallet included.
+      for (const other of [guardian, privateKeyToAccount(generatePrivateKey())]) {
+        const signature = await signedBy(other, message);
+        await refused(
+          () => verify(toDigest, String(NOW), signature, { subject }),
+          "grant_change_not_valid",
+        );
+      }
+    }
   });
 });
 
@@ -613,7 +623,7 @@ describe("a stored change", () => {
     s = openLegalBodyStores(db);
     recordHuman(s.store, guardian.address, "3001", Date.now());
     const companyId = customerCompany(s, guardian.address);
-    const id = createOrder(legalBodyOrderDeps(s), acct(guardian.address), { companyId }).id;
+    const id = createOrder(legalBodyOrderDeps(s), legacyCaller(guardian.address), { companyId }).id;
     s.grants.insert(id, v1);
     changes = new SqliteCharterGrantChangeRepository(db);
     const order = s.repo.findById(id);
@@ -803,8 +813,6 @@ test("the module reads none of the doors, so the reader of a grant's versions ca
   );
   const imported = [...source.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1]).sort();
   expect(imported).toEqual([
-    "../accounts/accountId",
-    "../accounts/legacyWallet",
     "../persistence/charterGrantChangeRepository",
     "../persistence/legalBodyInput",
     "../persistence/legalBodyRepository",

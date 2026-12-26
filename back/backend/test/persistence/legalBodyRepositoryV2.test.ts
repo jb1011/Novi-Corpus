@@ -64,6 +64,7 @@ const nextBody = () => `0x${(0x100 + ++bodies).toString(16).padStart(40, "0")}` 
 const newBody = (w: Where = {}) =>
   repo.create({
     tenantId: acct((w.tenant ?? TENANT) as `0x${string}`),
+    guardian: (w.tenant ?? TENANT) as `0x${string}`,
     companyId: w.company ?? (w.tenant === OTHER_TENANT ? "co_2" : "co_1"),
     chainId: CHAIN,
     factory: (w.factory ?? FACTORY) as `0x${string}`,

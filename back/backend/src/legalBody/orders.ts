@@ -1,7 +1,7 @@
 import type { Address, Hex } from "viem";
 import { type AccessDeps, assertListed } from "../access/access";
 import type { AccountId } from "../accounts/accountId";
-import { legacyWalletOf } from "../accounts/legacyWallet";
+import type { Caller } from "../accounts/caller";
 import type { LegalBodyChainPort } from "../adapters/arc/legalBodyChain";
 import { type WorldIdDeps, assertRealHuman } from "../api/routes/worldId";
 import { ApiError } from "../errors";
@@ -412,7 +412,9 @@ export function companyNamesForOrder(
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
- * Orders a legal body for a company of the tenant, in this order:
+ * Orders a legal body for a company of the caller's account. The order's Guardian Wallet is the
+ * wallet the caller signed in with (`caller.wallet`): the agreement names it and the row stores it.
+ * Every rule below reads the account (`caller.accountId`). In this order:
  *  0. where the access list is required, the account is on it (`assertListed`), before anything
  *     else is read;
  *  1. a real human: a verified credential, never a waiver;
@@ -454,9 +456,10 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  */
 export function createOrder(
   deps: LegalBodyOrderDeps,
-  tenantId: AccountId,
+  caller: Caller,
   input: { companyId: string; grant?: unknown },
 ): LegalBodyOrderView {
+  const tenantId = caller.accountId;
   const nowMs = (deps.now ?? Date.now)();
 
   // 0.
@@ -518,7 +521,7 @@ export function createOrder(
     companyName: names.legalName,
     filingNumber: names.filingNumber,
     jurisdiction: "WY",
-    guardian: legacyWalletOf(tenantId),
+    guardian: caller.wallet,
     amendmentDelaySeconds: deps.amendmentDelaySeconds,
     chainId: deps.deployment.chainId,
     factory: deps.deployment.factory,
@@ -535,7 +538,7 @@ export function createOrder(
   // 4a. The checks, before anything is written: nothing above writes, so a second pass repeats
   //     nothing.
   assertScreeningClear(deps.screening, deps.environment, tenantId, [
-    { kind: "wallet", address: legacyWalletOf(tenantId) },
+    { kind: "wallet", address: caller.wallet },
     { kind: "company_name", name: names.legalName },
   ]);
 
@@ -560,6 +563,7 @@ export function createOrder(
       throw refusal("legal_body_orders", 429);
     const created = deps.repo.create({
       tenantId,
+      guardian: caller.wallet,
       companyId,
       chainId: deps.deployment.chainId,
       factory: deps.deployment.factory,

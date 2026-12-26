@@ -2061,6 +2061,7 @@ describe("the agent's pot: what is left (potForAgent) and a take to send (prepar
     const companyId = customerCompany(s, G, { filingNumber: "TEST-P9001" });
     const draft = s.repo.create({
       tenantId: acct(G),
+      guardian: G,
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,

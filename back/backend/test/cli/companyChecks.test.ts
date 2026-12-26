@@ -490,6 +490,7 @@ describe("without --yes", () => {
     const { companyId, control } = await ownerCompany();
     const body = legalBodies.create({
       tenantId: acct(owner.address),
+      guardian: owner.address,
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,
@@ -1025,6 +1026,7 @@ describe("legal-body:revoke", () => {
     const { companyId } = await ownerCompany();
     const body = legalBodies.create({
       tenantId: acct(owner.address),
+      guardian: owner.address,
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,
@@ -1067,6 +1069,7 @@ describe("personal data", () => {
     const { companyId, control } = await ownerCompany();
     const body = legalBodies.create({
       tenantId: acct(owner.address),
+      guardian: owner.address,
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,

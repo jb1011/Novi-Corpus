@@ -1,6 +1,4 @@
 import { type Address, type Hex, getAddress, hashTypedData, recoverAddress } from "viem";
-import type { AccountId } from "../accounts/accountId";
-import { legacyWalletOf } from "../accounts/legacyWallet";
 import type { CharterGrantChangeRow } from "../persistence/charterGrantChangeRepository";
 import { ECDSA_SIGNATURE } from "../persistence/legalBodyInput";
 import type { LegalBodyRecord } from "../persistence/legalBodyRepository";
@@ -94,7 +92,7 @@ export interface GrantChangeSubject {
   fromVersion: number;
   /** The digest of version `fromVersion`. */
   fromDigest: Hex;
-  /** The legal body's Guardian, always its tenant. */
+  /** The legal body's Guardian: the wallet its order was placed with. */
   guardian: Address;
 }
 
@@ -318,19 +316,18 @@ const CANONICAL_DECIMAL = /^(?:0|[1-9][0-9]{0,77})$/;
  * read and the time posted, and checks the signature over THAT, so a signature over any other kind,
  * legal body, public id, grant, version, digest, Guardian, time, chain or factory fails. In this
  * order:
- *  - `grant_change_not_valid` (400): the subject's Guardian is not the tenant; or `issuedAt` is
- *    not a whole number of seconds in canonical decimal;
+ *  - `grant_change_not_valid` (400): `issuedAt` is not a whole number of seconds in canonical
+ *    decimal;
  *  - `grant_change_expired` (400): `issuedAt` is more than `maxAgeSec` seconds before `nowSec`, or
  *    more than 60 after it;
  *  - `grant_change_not_valid` (400): the signature is not 65 bytes of hex (`ECDSA_SIGNATURE`), does
- *    not recover, or recovers, over the digest, to another address than the tenant (compared in
- *    lower case).
+ *    not recover, or recovers, over the digest, to another address than the subject's Guardian
+ *    (compared in lower case).
  * Answers the message the signature covers, and its digest: what the change's row stores.
  */
 export async function verifyGrantChange(input: {
   chainId: number;
   factory: Address;
-  tenantId: AccountId;
   subject: GrantChangeSubject;
   /** The digest of the version a narrowing makes, or null: a revocation. */
   toDigest: Hex | null;
@@ -339,9 +336,7 @@ export async function verifyGrantChange(input: {
   nowSec: number;
   maxAgeSec: number;
 }): Promise<{ message: GrantChangeMessage; digest: Hex }> {
-  const { subject, tenantId } = input;
-  if (subject.guardian.toLowerCase() !== legacyWalletOf(tenantId).toLowerCase())
-    throw refusal("grant_change_not_valid", 400);
+  const { subject } = input;
   if (typeof input.issuedAt !== "string" || !CANONICAL_DECIMAL.test(input.issuedAt))
     throw refusal("grant_change_not_valid", 400);
   const issuedAt = BigInt(input.issuedAt);
@@ -367,7 +362,7 @@ export async function verifyGrantChange(input: {
     // An r or s out of range, or a v that is no recovery bit.
     throw refusal("grant_change_not_valid", 400);
   }
-  if (signer.toLowerCase() !== legacyWalletOf(tenantId).toLowerCase())
+  if (signer.toLowerCase() !== subject.guardian.toLowerCase())
     throw refusal("grant_change_not_valid", 400);
   return { message, digest };
 }

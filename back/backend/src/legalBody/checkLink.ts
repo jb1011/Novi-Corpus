@@ -1,6 +1,4 @@
 import { type Address, type Hex, isAddressEqual } from "viem";
-import type { AccountId } from "../accounts/accountId";
-import { legacyWalletOf } from "../accounts/legacyWallet";
 import { type CreateAdoption, LegalBodyGasTooHighError } from "../adapters/arc/legalBodyChain";
 import { ContractRevertError } from "../adapters/arc/relay";
 import { ownAgentWallet } from "./agentWalletRule";
@@ -124,8 +122,8 @@ const ECDSA_SIGNATURE_BYTES: ReadonlySet<number> = new Set([64, 65]);
  *
  * In this order:
  *  1. the shape of the link and of its signature;
- *  2. the backend's own rules, with no chain call: the guardian is the tenant, and the agreement
- *     hash (whatever its letter case) and the delay are the ones on record;
+ *  2. the backend's own rules, with no chain call: the guardian is the order's guardian, and the
+ *     agreement hash (whatever its letter case) and the delay are the ones on record;
  *  3. the chain's head: every read below is pinned to it, so the facts describe one state;
  *  4. the deadline, against the head's time;
  *  5. the identity exists, and names a wallet of the agent's own: one that is set and is not the
@@ -154,14 +152,15 @@ export async function checkLink(
     signature: Hex;
     /** The guardian's stored adoption, as the create would carry it. */
     adoption: CreateAdoption;
-    expected: { tenant: AccountId; operatingAgreementHash: Hex; amendmentDelay: bigint };
+    /** The order's own facts: its guardian (the wallet it was placed with), agreement and delay. */
+    expected: { guardian: Address; operatingAgreementHash: Hex; amendmentDelay: bigint };
   },
 ): Promise<LinkCheck> {
   const { link, expected } = input;
 
   if (linkShapeProblem(link, input.signature) !== undefined)
     return { ok: false, code: "malformed_link" };
-  if (!isAddressEqual(link.guardian, legacyWalletOf(expected.tenant)))
+  if (!isAddressEqual(link.guardian, expected.guardian))
     return { ok: false, code: "guardian_mismatch" };
   if (link.operatingAgreementHash.toLowerCase() !== expected.operatingAgreementHash.toLowerCase())
     return { ok: false, code: "agreement_mismatch" };
@@ -175,7 +174,7 @@ export async function checkLink(
   const identityOwner = await chain.identityOwner(link.agentId, at);
   if (identityOwner === undefined) return { ok: false, code: "identity_not_found" };
   const agentWallet = await chain.agentWallet(link.agentId, at);
-  if (!ownAgentWallet(agentWallet, legacyWalletOf(expected.tenant)))
+  if (!ownAgentWallet(agentWallet, expected.guardian))
     return { ok: false, code: "agent_wallet_required", identityOwner, agentWallet };
 
   const linkDigest = await chain.linkDigest(link, at);

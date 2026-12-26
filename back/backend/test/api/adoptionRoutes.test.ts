@@ -54,7 +54,7 @@ import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository"
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteResidenceRepository } from "../../src/persistence/residenceRepository";
 import { parseSqliteUtc } from "../../src/util/sqliteTime";
-import { acct } from "../helpers/accounts";
+import { acct, legacyCaller } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -644,6 +644,20 @@ describe("the preconditions both doors share", () => {
       expectRefusal(await answerOf(await call(app, "POST", path, token, {})), "not_found", 404);
   });
 
+  test("an adoption of another account's order, signed by that order's own guardian, is the same 404 for the account that posts it, and nothing is stored", async () => {
+    // Account A is the guardian; account B is the stranger, a verified human signed in with its
+    // own wallet, who posts A's own signed adoption.
+    const app = makeApp();
+    const id = (await ordered(app)).legalBodyId;
+    const signed = await servedAndSigned(app, id);
+    const before = snapshot();
+    expectRefusal(await adopt(app, id, signed, stranger), "not_found", 404);
+    expect(snapshot()).toEqual(before);
+    expect(adoptionEvents(id)).toEqual([]);
+    // It is A's valid adoption: posted by A, it is accepted.
+    expect((await adopt(app, id, signed)).status).toBe(200);
+  });
+
   test("an order that is no longer a draft is a 409 order_closed on both doors", async () => {
     const app = makeApp();
     const id = (await ordered(app)).legalBodyId;
@@ -726,6 +740,7 @@ describe("the adoption doors accept no draft the link would refuse", () => {
     const companyId = customerCompany(s, guardian.address, { filingNumber: "TEST-0800" });
     const created = s.repo.create({
       tenantId: acct(guardian.address),
+      guardian: guardian.address,
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,
@@ -797,7 +812,7 @@ describe("the adoption doors accept no draft the link would refuse", () => {
       { chainId: CHAIN_ID, factory: OTHER_FACTORY },
       { chainId: CHAIN_ID + 1, factory: FACTORY },
     ]) {
-      const elsewhere = createOrder(orderDeps({ deployment }), acct(guardian.address), {
+      const elsewhere = createOrder(orderDeps({ deployment }), legacyCaller(guardian.address), {
         companyId,
         grant: structuredClone(A),
       });

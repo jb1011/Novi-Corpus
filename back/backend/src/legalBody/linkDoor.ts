@@ -1,7 +1,6 @@
 import { type Address, type Hex, getAddress, isAddressEqual, maxUint256 } from "viem";
 import { legalBodyFactoryAbi } from "../abis/generated";
 import type { AccountId } from "../accounts/accountId";
-import { legacyWalletOf } from "../accounts/legacyWallet";
 import {
   type CreateOutcome,
   LegalBodyGasTooHighError,
@@ -270,7 +269,7 @@ function servable(environment: LegalBodyOrderDeps["environment"], text: LegalTex
  *     seconds from `MIN_SERVED_LINK_TTL_SECONDS` to `MAX_SERVED_LINK_TTL_SECONDS`;
  *  3. the head, then the identity's owner at that head: none is a 422 `identity_not_found`, as at
  *     the adoption doors and in the link check; then the wallet the identity names at that head:
- *     none, or the guardian's own, is a 409 `agent_wallet_required` (`ownAgentWallet`), as
+ *     none, or the order's guardian's own, is a 409 `agent_wallet_required` (`ownAgentWallet`), as
  *     `checkLink` refuses it at the submit; then
  *     the link held to the adoption, with the deadline step 4 serves (`assertHeldToAdoption`: 409
  *     `agreement_not_adopted`, `agent_differs_from_adoption`, `agent_key_changed` or
@@ -279,7 +278,7 @@ function servable(environment: LegalBodyOrderDeps["environment"], text: LegalTex
  *     the guardian's account: a possible match is a 409 `request_under_review`, a confirmed one a
  *     403 `request_not_served`, a wallet with no verdict young enough a 503
  *     `request_check_pending`. Nothing to sign is served to a held account;
- *  4. the link: this agent, the tenant as guardian, the order's delay and agreement, and a
+ *  4. the link: this agent, the order's guardian, the order's delay and agreement, and a
  *     deadline counted from the CHAIN's time; a deadline from the first second of the grant's last
  *     day on is a 409 `link_outlasts_grant` (`assertLinkWithinGrant`).
  * Writes nothing but the checks' verdicts.
@@ -316,8 +315,7 @@ export async function linkMessage(
   const agentWallet = await chainCall(orderId, "agent_wallet", () =>
     deps.chain.agentWallet(agentId, head.number),
   );
-  if (!ownAgentWallet(agentWallet, legacyWalletOf(tenantId)))
-    throw refusal("agent_wallet_required", 409);
+  if (!ownAgentWallet(agentWallet, row.guardian)) throw refusal("agent_wallet_required", 409);
   const deadline = linkDeadline(head.timestamp, ttl);
   assertHeldToAdoption(row, adoption, agentId.toString(), agentWallet, deadline);
 
@@ -330,7 +328,7 @@ export async function linkMessage(
   // 4.
   const link: LegalBodyLink = {
     agentId,
-    guardian: getAddress(legacyWalletOf(tenantId)),
+    guardian: getAddress(row.guardian),
     amendmentDelay: BigInt(row.amendmentDelay),
     operatingAgreementHash: agreementHash,
     deadline,
@@ -384,8 +382,8 @@ class ReserveRefused extends Error {
  *     at most `MAX_LINK_SIGNATURE_BYTES` (400 `malformed_signature`; an empty `0x` is read); a
  *     deadline from the first second of the grant's last day on is a 409 `link_outlasts_grant`
  *     (`assertLinkWithinGrant`), before the identity's bucket is touched or the chain is read;
- *  4. one token from the identity's bucket, keyed `chainId:agentId:tenantId` so that a stranger
- *     cannot empty the bucket the owner's tenant needs;
+ *  4. one token from the identity's bucket, keyed `chainId:agentId:tenantId` (the account id as it
+ *     is) so that a stranger cannot empty the bucket the owner's tenant needs;
  *  5. the create caps, per tenant (429) and for the deployment (503), counted over 24 hours,
  *     reverted and re-sent creates included;
  *  6. the adoption is the order's own, in the factory's form, and for the link's agent (409
@@ -448,7 +446,7 @@ export async function submitLink(
     assertLinkWithinGrant(grant, link.deadline);
 
     // 4.
-    const identityKey = `${deps.deployment.chainId}:${link.agentId}:${getAddress(legacyWalletOf(tenantId))}`;
+    const identityKey = `${deps.deployment.chainId}:${link.agentId}:${tenantId}`;
     if (!deps.identityBucket(identityKey).take()) throw refusal("rate_limited", 429);
 
     // 5. A draft has no create of its own yet, so the cap of submissions per order cannot be
@@ -467,7 +465,7 @@ export async function submitLink(
         signature,
         adoption: createAdoption,
         expected: {
-          tenant: tenantId,
+          guardian: row.guardian,
           operatingAgreementHash: agreementHash,
           amendmentDelay: BigInt(row.amendmentDelay),
         },

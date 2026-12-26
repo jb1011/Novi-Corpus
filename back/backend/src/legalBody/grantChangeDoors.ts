@@ -433,7 +433,6 @@ function appliedChange(
  */
 async function signedForAnEarlierVersion(
   deps: LegalBodyOrderDeps,
-  tenantId: AccountId,
   body: CreatedBody,
   stored: StoredGrant,
   input: PostedChange,
@@ -445,7 +444,6 @@ async function signedForAnEarlierVersion(
       await verifyGrantChange({
         chainId: deps.deployment.chainId,
         factory: deps.deployment.factory,
-        tenantId,
         subject: subjectOf(body, version),
         toDigest: toDigestAt === null ? null : toDigestAt(version.row.version + 1),
         issuedAt: input.issuedAt as string,
@@ -469,7 +467,6 @@ async function signedForAnEarlierVersion(
  */
 async function verifiedChange(
   deps: LegalBodyOrderDeps,
-  tenantId: AccountId,
   body: CreatedBody,
   stored: StoredGrant,
   input: PostedChange,
@@ -480,7 +477,6 @@ async function verifiedChange(
     return await verifyGrantChange({
       chainId: deps.deployment.chainId,
       factory: deps.deployment.factory,
-      tenantId,
       subject: subjectOf(body, stored.current),
       toDigest: toDigestAt === null ? null : toDigestAt(stored.current.row.version + 1),
       issuedAt: input.issuedAt as string,
@@ -492,7 +488,7 @@ async function verifiedChange(
     if (
       err instanceof ApiError &&
       err.code === "grant_change_not_valid" &&
-      (await signedForAnEarlierVersion(deps, tenantId, body, stored, input, toDigestAt, nowSec))
+      (await signedForAnEarlierVersion(deps, body, stored, input, toDigestAt, nowSec))
     )
       throw refusal("grant_changed_meanwhile", 409);
     throw err;
@@ -608,15 +604,7 @@ export async function narrowGrant(
   const choices = grant.value.choices;
   const toDigestAt = (version: number) =>
     buildGrant(choices, { number: grant.value.number, version }).digest;
-  const { message, digest } = await verifiedChange(
-    deps,
-    tenantId,
-    body,
-    stored,
-    input,
-    toDigestAt,
-    nowSec,
-  );
+  const { message, digest } = await verifiedChange(deps, body, stored, input, toDigestAt, nowSec);
   // From here to the write nothing waits: the time read is the second the change is written.
   const act = actOf(message, digest, input.signature as Hex, writeTime(deps));
   const { answer, wrote } = written(
@@ -669,15 +657,7 @@ export async function revokeGrant(
   const applied = appliedChange(deps, body, stored, "revoked", input);
   if (applied !== null) return { revokedAt: applied.change.changedAt };
   assertNotRevoked(stored);
-  const { message, digest } = await verifiedChange(
-    deps,
-    tenantId,
-    body,
-    stored,
-    input,
-    null,
-    nowSec,
-  );
+  const { message, digest } = await verifiedChange(deps, body, stored, input, null, nowSec);
   // From here to the write nothing waits: the time read is the second the change is written.
   const act = actOf(message, digest, input.signature as Hex, writeTime(deps));
   const { answer, wrote } = written(

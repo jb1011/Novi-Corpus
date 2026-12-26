@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { type Hex, getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import {
   type NewCompanyDeclaration,
   SqliteCompanyDeclarationRepository,
@@ -221,6 +222,15 @@ describe("a declaration", () => {
     ).toThrow(/never replaced/);
     expect(declarations.find("co_1")).toEqual(stored);
     expect(declarations.find("co_unknown")).toBeUndefined();
+  });
+
+  test("a tenant that is not an account id is refused at the write, and nothing is written", () => {
+    for (const tenantId of ["0x1234", "tenant-1", "", "acct_0123", `acct_${"AB".repeat(16)}`])
+      expect(
+        () => declarations.insert(declaration({ tenantId: tenantId as AccountId })),
+        tenantId,
+      ).toThrow("tenantId must be an account id");
+    expect(rowsOf()).toEqual([]);
   });
 
   test("every spelling of one filing number is listed under its key, oldest first", () => {

@@ -56,7 +56,7 @@ import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEma
 import { SqliteLegalBodyPotRepository } from "../../src/persistence/legalBodyPotRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
-import { acct } from "../helpers/accounts";
+import { legacyCaller } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_3,
   ANVIL_ACCOUNT_4,
@@ -239,7 +239,7 @@ function draft(on: "charter" | "october"): LegalBodyRecord {
       texts: charter ? CHARTER_LEGAL_TEXTS : octoberLegalTexts(),
       now: () => nowMs,
     }),
-    acct(keyed.address),
+    legacyCaller(keyed.address),
     { companyId, ...(charter ? { grant: structuredClone(A) } : {}) },
   );
   const row = s.repo.findById(view.id);
@@ -1417,6 +1417,29 @@ describe("who may use the four doors", () => {
         refused(404, "not_found"),
       );
     expect(s.grantChanges.list(id)).toEqual([]);
+  });
+
+  test("a change of another account's legal body, signed by that body's own Guardian, is the same 404 at both acting doors, and nothing is stored", async () => {
+    // Account A is the Guardian `keyed`, with two legal bodies; account B is `stranger`, a
+    // verified human signed in with its own wallet, who posts A's own signed changes.
+    const app = makeApp();
+    const forNarrowing = created().legalBodyId;
+    const forRevocation = created().legalBodyId;
+    const narrowing = await servedNarrowing(app, forNarrowing, Y);
+    const revocation = await servedRevocation(app, forRevocation);
+    const before = snapshot();
+    expect(await post(app, narrowingPath(forNarrowing), narrowing.body, stranger)).toMatchObject(
+      refused(404, "not_found"),
+    );
+    expect(await post(app, revocationPath(forRevocation), revocation.body, stranger)).toMatchObject(
+      refused(404, "not_found"),
+    );
+    expect(snapshot()).toEqual(before);
+    expect(s.grantChanges.list(forNarrowing)).toEqual([]);
+    expect(s.grantChanges.list(forRevocation)).toEqual([]);
+    // Both are A's valid changes: posted by A, each is accepted.
+    expect((await post(app, narrowingPath(forNarrowing), narrowing.body)).status).toBe(200);
+    expect((await post(app, revocationPath(forRevocation), revocation.body)).status).toBe(200);
   });
 
   test("an order of another deployment is read-only here: 409 other_deployment", async () => {

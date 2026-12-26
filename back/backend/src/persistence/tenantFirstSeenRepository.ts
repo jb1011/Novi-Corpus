@@ -3,13 +3,13 @@ import { type AccountId, accountIdFromStored } from "../accounts/accountId";
 
 /**
  * AN ACCOUNT'S FIRST SIGN-IN: the funnel's "signed in" stage (`funnel:export`, design §6.14). One
- * row per wallet address, written by `POST /auth/verify` once the SIWE signature has been checked,
+ * row per account, written by `POST /auth/verify` once the SIWE signature has been checked,
  * with INSERT OR IGNORE: a later sign-in writes nothing, so the time is the first one for good.
  * `auth_nonces` holds no address and the sign-in's ops line lives only on the box, so without this
  * table the funnel has no first stage.
  *
- * The table is `tenant_first_seen` in db.ts, whose column `account_id` holds the address. Nothing
- * but the funnel reads it.
+ * The table is `tenant_first_seen` in db.ts, whose column `account_id` holds the account id.
+ * Nothing but the funnel reads it.
  */
 
 export interface TenantFirstSeen {

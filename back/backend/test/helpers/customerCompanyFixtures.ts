@@ -28,7 +28,7 @@ import type {
 } from "../../src/persistence/identityRepository";
 import type { SqliteWorldStore } from "../../src/persistence/worldStore";
 import { withScreening } from "../../src/screening/screen";
-import { acct } from "./accounts";
+import { legacyCaller } from "./accounts";
 import { clearScreening, runWithClearChecks } from "./screeningFixtures";
 
 /**
@@ -309,7 +309,7 @@ export function createThroughChecks(
   input: CustomerCompanyInput,
 ): Promise<{ companyId: string; created: boolean }> {
   return withScreening(deps.screening, tenantId, () =>
-    createCustomerCompany(deps, acct(tenantId), input),
+    createCustomerCompany(deps, legacyCaller(tenantId), input),
   );
 }
 
@@ -324,6 +324,6 @@ export function prepareThroughChecks(
   input: CustomerStatementInput,
 ): ReturnType<typeof prepareCustomerStatement> {
   return runWithClearChecks(deps.screening, tenantId, () =>
-    prepareCustomerStatement(deps, acct(tenantId), input),
+    prepareCustomerStatement(deps, legacyCaller(tenantId), input),
   );
 }

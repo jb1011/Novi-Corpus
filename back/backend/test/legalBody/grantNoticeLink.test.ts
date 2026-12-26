@@ -34,7 +34,7 @@ import {
 } from "../../src/persistence/grantNoticeLinkRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { parseSqliteUtc } from "../../src/util/sqliteTime";
-import { acct } from "../helpers/accounts";
+import { legacyCaller } from "../helpers/accounts";
 import { recordHuman } from "../helpers/customerCompanyFixtures";
 import { signedChange } from "../helpers/grantChangeFixtures";
 import { A } from "../helpers/grantFixtures";
@@ -102,7 +102,7 @@ function draft(): LegalBodyRecord {
     filingNumber: `TEST-N${String(made).padStart(4, "0")}`,
     wordingVersion: CHARTER_LEGAL_TEXTS.declaration.version,
   });
-  const view = createOrder(deps().orders, acct(guardian.address), {
+  const view = createOrder(deps().orders, legacyCaller(guardian.address), {
     companyId,
     grant: structuredClone(A),
   });

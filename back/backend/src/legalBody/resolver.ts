@@ -434,7 +434,7 @@ async function resubmit(
       signature,
       adoption,
       expected: {
-        tenant: row.tenantId,
+        guardian: row.guardian,
         operatingAgreementHash,
         amendmentDelay: BigInt(row.amendmentDelay),
       },

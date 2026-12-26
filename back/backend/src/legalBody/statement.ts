@@ -6,8 +6,6 @@ import {
   recoverAddress,
   stringToBytes,
 } from "viem";
-import type { AccountId } from "../accounts/accountId";
-import { legacyWalletOf } from "../accounts/legacyWallet";
 import type { LegalText } from "./texts/index";
 import type { StatementFields } from "./texts/statementOfAuthority";
 
@@ -169,15 +167,15 @@ const ECDSA_SIGNATURE_BYTES = 65;
  * signature over any other sentence, version, chain or factory therefore fails, whatever the
  * client says it signed.
  *
- * The checks, in order:
- *  - `wrong_wording`: the guardian named in the fields is not the tenant, spelled exactly as the
+ * `guardian` is the wallet the caller signed in with. The checks, in order:
+ *  - `wrong_wording`: the guardian named in the fields is not `guardian`, spelled exactly as the
  *    session spells it (checksummed), so a stored sentence names the wallet in one spelling only;
  *  - `stale`: `issuedAt` is more than 600 seconds before `nowSeconds` or more than 60 after it;
- *  - `unsupported_signer`: the signature is not 65 bytes. Sign-in is ECDSA only, so the tenant is
- *    always an address a key controls; a statement accepted on a contract's answer could not be
+ *  - `unsupported_signer`: the signature is not 65 bytes. Sign-in is ECDSA only, so the guardian
+ *    is always an address a key controls; a statement accepted on a contract's answer could not be
  *    checked again from the stored row later;
- *  - `bad_signature`: the signature is not hex, or does not recover, over the digest, to the
- *    tenant.
+ *  - `bad_signature`: the signature is not hex, or does not recover, over the digest, to
+ *    `guardian`.
  *
  * A refusal is a value, never a throw. Only a fault on the server's side (a factory that is not an
  * address, fields missing from the text) still throws.
@@ -185,7 +183,7 @@ const ECDSA_SIGNATURE_BYTES = 65;
 export async function verifyStatement(p: {
   chainId: number;
   factory: Address;
-  tenant: AccountId;
+  guardian: Address;
   text: LegalText<StatementFields>;
   fields: StatementFields;
   issuedAt: bigint;
@@ -194,8 +192,7 @@ export async function verifyStatement(p: {
 }): Promise<
   { ok: true; message: StatementMessage; digest: Hex } | { ok: false; problem: StatementProblem }
 > {
-  if (p.fields.guardian !== legacyWalletOf(p.tenant))
-    return { ok: false, problem: "wrong_wording" };
+  if (p.fields.guardian !== p.guardian) return { ok: false, problem: "wrong_wording" };
   if (
     p.issuedAt < p.nowSeconds - STATEMENT_MAX_AGE_SECONDS ||
     p.issuedAt > p.nowSeconds + STATEMENT_MAX_AHEAD_SECONDS
@@ -215,7 +212,7 @@ export async function verifyStatement(p: {
     // An r or s out of range, or a v that is no recovery bit.
     return { ok: false, problem: "bad_signature" };
   }
-  if (signer.toLowerCase() !== legacyWalletOf(p.tenant).toLowerCase())
+  if (signer.toLowerCase() !== p.guardian.toLowerCase())
     return { ok: false, problem: "bad_signature" };
   return { ok: true, message, digest };
 }

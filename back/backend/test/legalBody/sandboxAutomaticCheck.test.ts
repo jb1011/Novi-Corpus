@@ -45,7 +45,7 @@ import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteDocumentIndexRepository } from "../../src/persistence/documentIndexRepository";
 import { sqliteUtcTimestamp } from "../../src/util/sqliteTime";
 import { wyomingDate } from "../../src/util/wyomingCalendar";
-import { acct } from "../helpers/accounts";
+import { acct, legacyCaller } from "../helpers/accounts";
 import {
   ACTION,
   ANVIL_ACCOUNT_2,
@@ -319,7 +319,7 @@ describe("a sandbox company, checked from its creation", () => {
     const companyId = await declare(sandbox(), owner, SANDBOX_TYPED);
     const deps = legalBodyOrderDeps(s);
     expect(companyEligible(deps, companyId)).toBe(true);
-    expect(createOrder(deps, acct(owner.address), { companyId })).toMatchObject({
+    expect(createOrder(deps, legacyCaller(owner.address), { companyId })).toMatchObject({
       companyId,
       state: "draft",
       agreement: { version: 1 },
@@ -563,7 +563,7 @@ describe("the stale sweep reads the automatic check as no check", () => {
 
   test("a body that never deployed does not spare it: with only an order's draft, it is stale", async () => {
     const companyId = await declare(sandbox(), owner, SANDBOX_TYPED);
-    createOrder(legalBodyOrderDeps(s), acct(owner.address), { companyId });
+    createOrder(legalBodyOrderDeps(s), legacyCaller(owner.address), { companyId });
     expect(staleAt(companyId, cutoffAfterCreation())).toBe(true);
   });
 

@@ -38,7 +38,7 @@ import {
 } from "../../src/persistence/grantNoticeLinkRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
-import { acct } from "../helpers/accounts";
+import { legacyCaller } from "../helpers/accounts";
 import { ANVIL_ACCOUNT_2, CHAIN_ID, recordHuman } from "../helpers/customerCompanyFixtures";
 import { A } from "../helpers/grantFixtures";
 import {
@@ -143,7 +143,7 @@ function draft(): LegalBodyRecord {
     filingNumber: `TEST-R${String(made).padStart(4, "0")}`,
     wordingVersion: CHARTER_LEGAL_TEXTS.declaration.version,
   });
-  const view = createOrder(orderDeps(), acct(guardian.address), {
+  const view = createOrder(orderDeps(), legacyCaller(guardian.address), {
     companyId,
     grant: structuredClone(A),
   });

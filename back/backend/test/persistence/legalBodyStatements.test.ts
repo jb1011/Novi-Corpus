@@ -63,6 +63,7 @@ let otherBodyId: string;
 function newBody(over: Partial<Deployment> = {}): string {
   return stores.repo.create({
     tenantId: acct(ANVIL_ACCOUNT_2.address),
+    guardian: ANVIL_ACCOUNT_2.address,
     companyId,
     ...DEPLOYMENT,
     ...over,
@@ -75,6 +76,7 @@ function bodyIn(other: Database.Database): string {
   const s = openLegalBodyStores(other);
   return s.repo.create({
     tenantId: acct(ANVIL_ACCOUNT_2.address),
+    guardian: ANVIL_ACCOUNT_2.address,
     companyId: customerCompany(s, ANVIL_ACCOUNT_2.address),
     ...DEPLOYMENT,
     amendmentDelay: 172_800,

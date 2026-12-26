@@ -42,8 +42,7 @@ export function newAccountId(): AccountId {
 export function parseAccountId(value: unknown): AccountId | null {
   if (typeof value !== "string") return null;
   if (NEW_ACCOUNT_ID.test(value)) return value as AccountId;
-  if (hasAddressShape(value) && checksumAddress(value as Address) === value)
-    return value as AccountId;
+  if (hasAddressShape(value) && checksumAddress(value) === value) return value as AccountId;
   return null;
 }
 

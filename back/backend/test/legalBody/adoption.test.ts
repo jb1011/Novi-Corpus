@@ -82,7 +82,7 @@ import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository"
 import { SqliteResidenceRepository } from "../../src/persistence/residenceRepository";
 import { SqliteScreeningRepository } from "../../src/persistence/screeningRepository";
 import { parseSqliteUtc } from "../../src/util/sqliteTime";
-import { acct } from "../helpers/accounts";
+import { acct, legacyCaller } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -180,7 +180,9 @@ function draft(): LegalBodyRecord {
   const companyId = customerCompany(s, guardian.address, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
   });
-  return rowOf(createOrder(legalBodyOrderDeps(s), acct(guardian.address), { companyId }).id);
+  return rowOf(
+    createOrder(legalBodyOrderDeps(s), legacyCaller(guardian.address), { companyId }).id,
+  );
 }
 
 /** A draft of the guardian on the Charter pair, with fixture `A`, for a company declared under the
@@ -192,7 +194,8 @@ function charterOrder(): LegalBodyRecord {
   });
   const orderDoor = legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS, maxOpenPerTenant: 20 });
   return rowOf(
-    createOrder(orderDoor, acct(guardian.address), { companyId, grant: structuredClone(A) }).id,
+    createOrder(orderDoor, legacyCaller(guardian.address), { companyId, grant: structuredClone(A) })
+      .id,
   );
 }
 
@@ -229,7 +232,6 @@ function verify(
   return verifyAdoption({
     chainId: CHAIN_ID,
     factory: FACTORY,
-    tenantId: acct(guardian.address),
     order: row,
     terms: row.oaManifestHash === null ? { textId: "", textVersion: "" } : frozenOf(row),
     issuedAt,
@@ -341,10 +343,10 @@ describe("verifyAdoption", () => {
     const row = draft();
     const { signature } = await signed(row, BigInt(NOW), stranger);
     await refused(() => verify(row, String(NOW), signature), "adoption_not_valid");
-    // Nor is the guardian's own signature checked for another tenant.
+    // Nor is the guardian's own signature valid for an order whose guardian is another wallet.
     const own = await signed(row, BigInt(NOW));
     await refused(
-      () => verify(row, String(NOW), own.signature, { tenantId: acct(stranger.address) }),
+      () => verify({ ...row, guardian: stranger.address }, String(NOW), own.signature),
       "adoption_not_valid",
     );
   });
@@ -403,6 +405,7 @@ describe("verifyAdoption", () => {
     const companyId = customerCompany(s, guardian.address, { filingNumber: "TEST-0900" });
     const unfrozen = s.repo.create({
       tenantId: acct(guardian.address),
+      guardian: guardian.address,
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,
@@ -641,7 +644,7 @@ describe("the adoption doors serve the factory's form, for one agent and its key
     const ending = rowOf(
       createOrder(
         legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS, maxOpenPerTenant: 20 }),
-        acct(guardian.address),
+        legacyCaller(guardian.address),
         { companyId, grant: { ...structuredClone(A), endsOn: lastDay } },
       ).id,
     );
@@ -1357,8 +1360,10 @@ describe("the adoption in words", () => {
       wordingVersion: "2026-11-draft-3",
     });
     return rowOf(
-      createOrder(charterDeps(), acct(guardian.address), { companyId, grant: structuredClone(A) })
-        .id,
+      createOrder(charterDeps(), legacyCaller(guardian.address), {
+        companyId,
+        grant: structuredClone(A),
+      }).id,
     );
   }
 
@@ -1371,7 +1376,6 @@ describe("the adoption in words", () => {
     const { digest } = await verifyAdoption({
       chainId: CHAIN_ID,
       factory: FACTORY,
-      tenantId: acct(guardian.address),
       order: row,
       terms: frozenOf(row),
       issuedAt: String(nowSec),
@@ -2612,7 +2616,10 @@ describe("the notice before a grant is served for signature", () => {
     });
     const orderDoor = legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS, maxOpenPerTenant: 10 });
     const row = rowOf(
-      createOrder(orderDoor, acct(guardian.address), { companyId, grant: structuredClone(A) }).id,
+      createOrder(orderDoor, legacyCaller(guardian.address), {
+        companyId,
+        grant: structuredClone(A),
+      }).id,
     );
     passPresenceCheck(production(), row, seconds());
     return row;
@@ -3609,7 +3616,7 @@ describe("the notice before a grant is served for signature", () => {
       const ending = rowOf(
         createOrder(
           legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS, maxOpenPerTenant: 10 }),
-          acct(guardian.address),
+          legacyCaller(guardian.address),
           { companyId, grant: { ...structuredClone(A), endsOn: lastDay } },
         ).id,
       );

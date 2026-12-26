@@ -355,7 +355,7 @@ describe("on a sandbox, a test number is declared once", () => {
       verifyStatement({
         chainId: deps.chainId,
         factory: deps.factory,
-        tenant: acct(owner.address),
+        guardian: owner.address,
         text: deps.text,
         fields,
         issuedAt: BigInt(body.issuedAt),

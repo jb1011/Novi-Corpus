@@ -379,6 +379,7 @@ describe("the automatic operator's name", () => {
     const control = uploadControl(companyId);
     const body = legalBodies.create({
       tenantId: acct(owner.address),
+      guardian: owner.address,
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,

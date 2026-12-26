@@ -226,6 +226,7 @@ describe("legal bodies", () => {
     const draft = () =>
       repo.create({
         tenantId: acct(TENANT),
+        guardian: TENANT,
         companyId: "co_1",
         chainId: 5042002,
         factory: FACTORY,

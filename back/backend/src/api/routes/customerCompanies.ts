@@ -1,6 +1,7 @@
 import type { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { Hex } from "viem";
+import { callerOf } from "../../accounts/caller";
 import type { AuthVars } from "../../auth/middleware";
 import { formationUnavailableMessage } from "../../formation";
 import { abandonFormedCompany } from "../../formation/abandonFormed";
@@ -208,11 +209,13 @@ export function mountCustomerCompanyRoutes(
    */
   app.post("/companies/customer/statement-message", limit, async (c) => {
     const body = (await readJson(c)) as CustomerStatementInput;
-    const tenantId = c.get("tenantId");
+    const caller = callerOf(c);
     // Through the door checks' two passes (`withScreening`): a wallet or a declared name with no
     // verdict younger than a day is asked about, then the door runs again.
     const { fields } = await servingApprovedWording(() =>
-      withScreening(cc.screening, tenantId, () => prepareCustomerStatement(cc, tenantId, body)),
+      withScreening(cc.screening, caller.accountId, () =>
+        prepareCustomerStatement(cc, caller, body),
+      ),
     );
     // The server's clock, the one the create judges the statement's freshness by.
     const issuedAt = BigInt(Math.floor((cc.now ?? Date.now)() / 1000));
@@ -236,10 +239,10 @@ export function mountCustomerCompanyRoutes(
    */
   app.post("/companies/customer", limit, async (c) => {
     const body = (await readJson(c)) as CustomerCompanyInput;
-    const tenantId = c.get("tenantId");
+    const caller = callerOf(c);
     // Through the two passes, as the statement door: the create's checks come before any write.
     const { companyId, created } = await servingApprovedWording(() =>
-      withScreening(cc.screening, tenantId, () => createCustomerCompany(cc, tenantId, body)),
+      withScreening(cc.screening, caller.accountId, () => createCustomerCompany(cc, caller, body)),
     );
     return c.json({ companyId }, created ? 201 : 200);
   });

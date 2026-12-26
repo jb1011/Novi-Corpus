@@ -1,13 +1,5 @@
-import {
-  type Address,
-  type Hex,
-  getAddress,
-  hashTypedData,
-  isAddressEqual,
-  recoverAddress,
-} from "viem";
+import { type Address, type Hex, getAddress, hashTypedData, recoverAddress } from "viem";
 import type { AccountId } from "../accounts/accountId";
-import { legacyWalletOf } from "../accounts/legacyWallet";
 import { STATED_MIN_VERSION_AGE } from "../adapters/arc/bootVerify";
 import { assertRealHuman } from "../api/routes/worldId";
 import { withKeyedLock } from "../payments/keyedMutex";
@@ -131,7 +123,7 @@ export interface AdoptionMessage {
   manifestHash: Hex;
   textId: string;
   textVersion: string;
-  /** Checksummed: the order's guardian, always its tenant. */
+  /** Checksummed: the order's guardian, the wallet the order was placed with. */
   guardian: Address;
   /** Unix seconds, by the server's clock when the doors served this form. */
   issuedAt: bigint;
@@ -342,22 +334,21 @@ const CANONICAL_DECIMAL = /^(?:0|[1-9][0-9]{0,77})$/;
  * the order and the text its agreement was frozen with, and checks the signature over THAT, so a
  * signature over any other order, agreement, text, guardian, time, chain or factory fails. In this
  * order:
- *  - `adoption_not_valid` (400): the order has no frozen agreement, or names another guardian
- *    than the tenant; or `issuedAt` is not a whole number of seconds in canonical decimal;
+ *  - `adoption_not_valid` (400): the order has no frozen agreement; or `issuedAt` is not a whole
+ *    number of seconds in canonical decimal;
  *  - `adoption_stale` (400): `issuedAt` is more than `maxAgeSec` seconds before `nowSec`, or more
  *    than 60 after it, or before `notBeforeSec` when given (the later of the second the presence
  *    check before the grant passed and the second the notice before it was sent: a message dated
  *    before it, even one the client built itself, is refused);
  *  - `adoption_not_valid` (400): the signature is not 65 bytes of hex (`ECDSA_SIGNATURE`: sign-in
- *    is ECDSA only, so the tenant is always an address a key controls, and a stored adoption is
+ *    is ECDSA only, so the guardian is always an address a key controls, and a stored adoption is
  *    checked again from its row), does not recover, or recovers, over the digest, to another
- *    address than the tenant (compared in lower case).
+ *    address than the order's guardian (compared in lower case).
  * Answers the digest the signature covers.
  */
 export async function verifyAdoption(input: {
   chainId: number;
   factory: Address;
-  tenantId: AccountId;
   order: LegalBodyRecord;
   terms: FrozenAgreementText;
   issuedAt: string;
@@ -366,12 +357,8 @@ export async function verifyAdoption(input: {
   maxAgeSec: number;
   notBeforeSec?: number;
 }): Promise<{ digest: Hex }> {
-  const { order, tenantId } = input;
-  if (
-    order.oaManifestHash === null ||
-    order.guardian.toLowerCase() !== legacyWalletOf(tenantId).toLowerCase()
-  )
-    throw refusal("adoption_not_valid", 400);
+  const { order } = input;
+  if (order.oaManifestHash === null) throw refusal("adoption_not_valid", 400);
   if (typeof input.issuedAt !== "string" || !CANONICAL_DECIMAL.test(input.issuedAt))
     throw refusal("adoption_not_valid", 400);
   const issuedAt = BigInt(input.issuedAt);
@@ -398,7 +385,7 @@ export async function verifyAdoption(input: {
     // An r or s out of range, or a v that is no recovery bit.
     throw refusal("adoption_not_valid", 400);
   }
-  if (signer.toLowerCase() !== legacyWalletOf(tenantId).toLowerCase())
+  if (signer.toLowerCase() !== order.guardian.toLowerCase())
     throw refusal("adoption_not_valid", 400);
   return { digest };
 }
@@ -773,8 +760,8 @@ function storedAdoption(
  * if it is not yet), all before the signature is read. Then:
  *  - `input.agentId` is a uint256 in canonical decimal, else 400 `invalid_agent_id`;
  *  - the checks `verifyAdoption` made itself before the factory's form, each a 400
- *    `adoption_not_valid`: the order has a frozen agreement and its guardian is the tenant, and
- *    `input.issuedAt` is a whole number of seconds in canonical decimal;
+ *    `adoption_not_valid`: the order has a frozen agreement, and `input.issuedAt` is a whole number
+ *    of seconds in canonical decimal;
  *  - the chain at one head, and its rules, as the message door reads them (`readAdoptionFacts`);
  *  - the message built again from the order, the posted agent and time and what the chain answered,
  *    and the signature checked over it (`verifyFactoryAdoption`), on this deployment's chain and
@@ -822,8 +809,7 @@ export async function adoptAgreement(
 
   const agentId = canonicalAgentId(input?.agentId);
   if (agentId === undefined) throw refusal("invalid_agent_id", 400);
-  if (row.oaManifestHash === null || !isAddressEqual(row.guardian, legacyWalletOf(tenantId)))
-    throw refusal("adoption_not_valid", 400);
+  if (row.oaManifestHash === null) throw refusal("adoption_not_valid", 400);
   const issuedAt = input?.issuedAt;
   if (typeof issuedAt !== "string" || !CANONICAL_DECIMAL.test(issuedAt))
     throw refusal("adoption_not_valid", 400);

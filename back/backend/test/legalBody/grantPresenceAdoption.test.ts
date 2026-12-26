@@ -45,7 +45,7 @@ import { SqliteGuardianWorldSessionRepository } from "../../src/persistence/guar
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqliteWorldIdExceptionRepository } from "../../src/persistence/worldIdExceptionRepository";
 import { EXCEPTION_CREDENTIAL } from "../../src/persistence/worldStore";
-import { acct } from "../helpers/accounts";
+import { acct, legacyCaller } from "../helpers/accounts";
 import {
   ACTION,
   ANVIL_ACCOUNT_2,
@@ -175,7 +175,7 @@ function charterDraft(owner: Address = guardian.address): LegalBodyRecord {
     wordingVersion: "2026-11-draft-3",
   });
   const door = legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS, maxOpenPerTenant: 20 });
-  const id = createOrder(door, acct(owner), { companyId, grant: structuredClone(A) }).id;
+  const id = createOrder(door, legacyCaller(owner), { companyId, grant: structuredClone(A) }).id;
   return s.repo.findById(id) as LegalBodyRecord;
 }
 
@@ -668,7 +668,7 @@ describe("where the presence check is not required, the doors and the view do no
     });
     const id = createOrder(
       legalBodyOrderDeps(s, { maxOpenPerTenant: 20 }),
-      acct(guardian.address),
+      legacyCaller(guardian.address),
       {
         companyId,
       },

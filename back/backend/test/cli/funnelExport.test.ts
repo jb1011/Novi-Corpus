@@ -237,6 +237,7 @@ function payment(
 function body(tenant: Address, companyId: string, linkedOn: string[] = []): string {
   const { legalBodyId } = new SqliteLegalBodyRepository(db).create({
     tenantId: acct(tenant),
+    guardian: tenant,
     companyId,
     chainId: CHAIN_ID,
     factory: FACTORY,

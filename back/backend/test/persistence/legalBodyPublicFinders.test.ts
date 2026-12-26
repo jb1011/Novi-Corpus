@@ -73,6 +73,7 @@ function draftOf(p: Place): string {
   serial += 1;
   return repo.create({
     tenantId: acct(TENANT),
+    guardian: TENANT,
     companyId: "co_1",
     chainId: p.chainId ?? CHAIN,
     factory: p.factory ?? FACTORY,

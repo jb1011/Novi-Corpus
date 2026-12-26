@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { type Address, type Hex, getAddress, keccak256, toHex } from "viem";
 import { vi } from "vitest";
-import { legacyWalletOf } from "../../src/accounts/legacyWallet";
 import type { LegalBodyChainPort } from "../../src/adapters/arc/legalBodyChain";
 import { signSession } from "../../src/auth/session";
 import type { EmailOutbox } from "../../src/email/outbox";
@@ -307,7 +306,7 @@ export function openPresenceCheck(
       grantNumber: grant.value.number,
       grantVersion: grant.value.version,
       grantDigest,
-      guardian: legacyWalletOf(row.tenantId),
+      guardian: row.guardian,
       nonce,
     }),
     at: atSec,

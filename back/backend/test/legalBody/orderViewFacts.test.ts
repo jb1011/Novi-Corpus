@@ -141,6 +141,7 @@ function draft(): LegalBodyRecord {
   const { companyId } = company();
   const row = s.repo.create({
     tenantId: acct(tenant.address),
+    guardian: tenant.address,
     companyId,
     chainId: CHAIN_ID,
     factory: FACTORY,
@@ -673,7 +674,7 @@ describe("every door that answers a view carries the facts", () => {
     const deps = legalBodyOrderDeps(s, { chain: asChainPort(chain) });
     const app = makeApp(deps);
     const { companyId, companyName } = company();
-    const view = createOrder(deps, acct(tenant.address), { companyId });
+    const view = createOrder(deps, legacyCaller(tenant.address), { companyId });
     const adoptedAt = adoptFor(s, rowOf(view.id));
     const signed = await signedLink(linkFor(rowOf(view.id)));
 

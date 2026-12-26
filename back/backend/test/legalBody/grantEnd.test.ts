@@ -36,7 +36,7 @@ import type {
 } from "../../src/persistence/charterGrantRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
-import { acct } from "../helpers/accounts";
+import { acct, legacyCaller } from "../helpers/accounts";
 import { ANVIL_ACCOUNT_2, recordHuman } from "../helpers/customerCompanyFixtures";
 import { A, B } from "../helpers/grantFixtures";
 import {
@@ -131,13 +131,13 @@ const company = (opts: Parameters<typeof customerCompany>[2] = {}) =>
 function order(endsOn: string | null): LegalBodyRecord {
   const grant: GrantChoices = { ...structuredClone(A), endsOn };
   const companyId = company({ wordingVersion: "2026-11-draft-3" });
-  return rowOf(createOrder(deps(), acct(tenant), { companyId, grant }).id);
+  return rowOf(createOrder(deps(), legacyCaller(tenant), { companyId, grant }).id);
 }
 
 /** An order on the October pair, which takes no grant. */
 function octoberOrder(): LegalBodyRecord {
   return rowOf(
-    createOrder(legalBodyOrderDeps(s, { maxOpenPerTenant: 50 }), acct(tenant), {
+    createOrder(legalBodyOrderDeps(s, { maxOpenPerTenant: 50 }), legacyCaller(tenant), {
       companyId: company(),
     }).id,
   );

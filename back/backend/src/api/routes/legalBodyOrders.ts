@@ -2,6 +2,7 @@ import type { Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { Hex } from "viem";
 import { ZodError } from "zod";
+import { callerOf } from "../../accounts/caller";
 import type { AuthVars } from "../../auth/middleware";
 import { adoptAgreement, adoptionMessage, orderGuardianNotice } from "../../legalBody/adoption";
 import { agreementNotice, readVerifiedAgreement } from "../../legalBody/agreement";
@@ -363,9 +364,9 @@ export function mountLegalBodyOrderRoutes(
       // refused where it takes none.
       // Through the door checks' two passes (`withScreening`): a wallet or a name with no verdict
       // younger than a day is asked about, then the order runs again.
-      const tenantId = c.get("tenantId");
-      const view = await withScreening(deps.screening, tenantId, () =>
-        createOrder(deps, tenantId, body as { companyId: string; grant?: unknown }),
+      const caller = callerOf(c);
+      const view = await withScreening(deps.screening, caller.accountId, () =>
+        createOrder(deps, caller, body as { companyId: string; grant?: unknown }),
       );
       return c.json(view, 201);
     }),

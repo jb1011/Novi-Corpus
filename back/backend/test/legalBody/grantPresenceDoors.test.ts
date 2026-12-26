@@ -44,7 +44,7 @@ import { SqliteGuardianWorldSessionRepository } from "../../src/persistence/guar
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqliteScreeningRepository } from "../../src/persistence/screeningRepository";
 import { EXCEPTION_CREDENTIAL } from "../../src/persistence/worldStore";
-import { acct } from "../helpers/accounts";
+import { acct, legacyCaller } from "../helpers/accounts";
 import {
   ACTION,
   ANVIL_ACCOUNT_2,
@@ -191,7 +191,7 @@ function charterDraft(owner: Address = guardian.address): LegalBodyRecord {
     wordingVersion: "2026-11-draft-3",
   });
   const door = legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS, maxOpenPerTenant: 10 });
-  const id = createOrder(door, acct(owner), { companyId, grant: structuredClone(A) }).id;
+  const id = createOrder(door, legacyCaller(owner), { companyId, grant: structuredClone(A) }).id;
   return s.repo.findById(id) as LegalBodyRecord;
 }
 
@@ -201,7 +201,7 @@ function octoberDraft(owner: Address = guardian.address): LegalBodyRecord {
   const companyId = customerCompany(s, owner, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
   });
-  const id = createOrder(legalBodyOrderDeps(s, { maxOpenPerTenant: 10 }), acct(owner), {
+  const id = createOrder(legalBodyOrderDeps(s, { maxOpenPerTenant: 10 }), legacyCaller(owner), {
     companyId,
   }).id;
   return s.repo.findById(id) as LegalBodyRecord;

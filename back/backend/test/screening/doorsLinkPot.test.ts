@@ -37,7 +37,7 @@ import { ensureScreened, screenAtDoor } from "../../src/screening/screen";
 import type { NameScreener, WalletScreener } from "../../src/screening/screeners";
 import type { Subject } from "../../src/screening/subjects";
 import type { ScreeningDeps } from "../../src/screening/wiring";
-import { acct } from "../helpers/accounts";
+import { acct, legacyCaller } from "../helpers/accounts";
 import { ANVIL_ACCOUNT_2, recordHuman } from "../helpers/customerCompanyFixtures";
 import {
   AGENT_WALLET,
@@ -183,7 +183,7 @@ function adoptedDraft(): LegalBodyRecord {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
   });
   const orders = legalBodyOrderDeps(s, { chain: asChainPort(chain), texts: APPROVED });
-  const id = createOrder(orders, acct(T), { companyId }).id;
+  const id = createOrder(orders, legacyCaller(T), { companyId }).id;
   const row = s.repo.findById(id);
   if (row === undefined) throw new Error(`order ${id} is not stored`);
   adoptFor(s, row);

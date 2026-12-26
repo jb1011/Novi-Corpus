@@ -98,7 +98,6 @@ import {
 } from "../../../src/legalBody/link";
 import { legalTextsOf } from "../../../src/legalBody/texts/sets";
 import { publicBodyCodeReader } from "../../../src/monitor/bodyCode";
-import { acct } from "../../helpers/accounts";
 import { type AnvilHandle, startAnvil } from "../../helpers/anvil";
 import {
   LEGAL_BODY_FACTORY_SELECTORS,
@@ -141,7 +140,7 @@ const AGREEMENT_HASH = `0x${"ab".repeat(32)}` as Hex;
 /** 48 hours: the factory's shortest amendment delay. */
 const DELAY = 172_800n;
 const expected = {
-  tenant: acct(guardian),
+  guardian,
   operatingAgreementHash: AGREEMENT_HASH,
   amendmentDelay: DELAY,
 };

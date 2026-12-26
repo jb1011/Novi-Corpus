@@ -423,6 +423,7 @@ describe("an order's grant", () => {
     // Written through the repository: no door would make it, and its agreement is never frozen.
     const own = s.repo.create({
       tenantId: acct(guardian.address),
+      guardian: guardian.address,
       companyId: company(guardian),
       chainId: CHAIN_ID,
       factory: FACTORY,
@@ -684,6 +685,7 @@ describe("who may use the grant doors", () => {
         // Its order is written through the repository: no door would make it.
         const own = s.repo.create({
           tenantId: acct(who.address),
+          guardian: who.address,
           companyId: company(who),
           chainId: CHAIN_ID,
           factory: FACTORY,

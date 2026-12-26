@@ -186,6 +186,7 @@ function linkBody(companyId: string): void {
   linkedBodies += 1;
   const id = legalBodies.create({
     tenantId: acct(OWNER),
+    guardian: OWNER,
     companyId,
     chainId: 5042002,
     factory: LEGAL_BODY_FACTORY,

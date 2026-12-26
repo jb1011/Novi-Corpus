@@ -48,7 +48,7 @@ import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { SqliteScreeningRepository } from "../../src/persistence/screeningRepository";
 import type { NameScreener, WalletScreener } from "../../src/screening/screeners";
 import type { ScreeningDeps } from "../../src/screening/wiring";
-import { acct } from "../helpers/accounts";
+import { acct, legacyCaller } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -193,7 +193,7 @@ function draft(who: Address, orders: Partial<LegalBodyOrderDeps> = {}): LegalBod
   const companyId = customerCompany(s, who, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
   });
-  return rowOf(createOrder(orderDeps(orders), acct(who), { companyId }).id);
+  return rowOf(createOrder(orderDeps(orders), legacyCaller(who), { companyId }).id);
 }
 
 /** The draft reserved through the repository, for an identity of its own that `owner` holds. The
@@ -842,6 +842,7 @@ describe("the door, POST /legal-body-orders/:id/gas-seed", () => {
     // The waiver's own order is written through the repository: no door would make one.
     const own = s.repo.create({
       tenantId: acct(waived.address),
+      guardian: waived.address,
       companyId: customerCompany(s, waived.address, { filingNumber: "TEST-9001" }),
       chainId: CHAIN_ID,
       factory: FACTORY,

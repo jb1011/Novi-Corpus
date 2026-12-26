@@ -170,8 +170,8 @@ export class SqliteCompanyDeclarationRepository implements CompanyDeclarationRep
   insert(d: NewCompanyDeclaration): void {
     this.stmts.insert.run({
       company_id: d.companyId,
-      // Stored as it arrives from the session, already checksummed.
-      tenant_id: d.tenantId,
+      // An account id, in its one spelling: anything else is refused here, before the write.
+      tenant_id: requireAccountId("tenantId", d.tenantId),
       human_nullifier: d.humanNullifier,
       declarant_name: d.declarantName,
       declarant_title: d.declarantTitle,

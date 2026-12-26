@@ -112,7 +112,7 @@ function draft(): LegalBodyRecord {
   const companyId = customerCompany(s, tenant, {
     filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
   });
-  return rowOf(createOrder(deps(), acct(tenant), { companyId }).id);
+  return rowOf(createOrder(deps(), legacyCaller(tenant), { companyId }).id);
 }
 
 /** A create that is never reached: a test that gets past the reserve fails loudly. */
@@ -254,6 +254,7 @@ describe("agreement_not_adopted comes after every other check of rule 1", () => 
     const companyId = customerCompany(s, tenant, { filingNumber: "TEST-0900" });
     const created = s.repo.create({
       tenantId: acct(tenant),
+      guardian: tenant,
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,
@@ -542,7 +543,7 @@ describe("the guardian's whole path fits the doors' throttles", () => {
       wordingVersion: "2026-11-draft-3",
     });
     const row = rowOf(
-      createOrder(deps({ texts: CHARTER_LEGAL_TEXTS }), acct(tenant), {
+      createOrder(deps({ texts: CHARTER_LEGAL_TEXTS }), legacyCaller(tenant), {
         companyId,
         grant: structuredClone(A),
       }).id,

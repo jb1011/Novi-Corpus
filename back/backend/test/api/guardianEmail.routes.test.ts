@@ -226,6 +226,7 @@ function formedOrder(
   }
   const order = s.repo.create({
     tenantId: acct(who),
+    guardian: who,
     companyId,
     chainId: CHAIN_ID,
     factory: FACTORY,
@@ -239,6 +240,7 @@ function declaredOrder(who: Address): string {
   const companyId = customerCompany(s, who);
   return s.repo.create({
     tenantId: acct(who),
+    guardian: who,
     companyId,
     chainId: CHAIN_ID,
     factory: FACTORY,

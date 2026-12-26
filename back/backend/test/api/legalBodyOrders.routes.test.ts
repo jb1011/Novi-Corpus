@@ -472,6 +472,7 @@ describe("who may use the doors", () => {
     const companyId = checkedCompany(waived.address);
     const own = legalBodies.create({
       tenantId: acct(waived.address),
+      guardian: waived.address,
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,
@@ -669,6 +670,7 @@ describe("a customer company is quoted and settled only once one of its legal bo
     const companyId = checkedCompany(owner.address, "draft");
     const view = legalBodies.create({
       tenantId: acct(owner.address),
+      guardian: owner.address,
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,

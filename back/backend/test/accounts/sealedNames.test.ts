@@ -155,12 +155,12 @@ describe("a name sealed under one id does not open under another", () => {
     const b = newAccountId();
     // Sealed for A, kept on B's record; and sealed for the legacy account, kept on A's.
     const onB = recordSealedWith(b, { first: `identity|${a}|first`, last: `identity|${a}|last` });
-    expect(() => namesOfRecord(identity, onB)).toThrow();
+    expect(() => namesOfRecord(identity, onB)).toThrow(/unable to authenticate data/);
     const onA = recordSealedWith(a, {
       first: "identity|0x00000000000000000000000000000000000000A1|first",
       last: "identity|0x00000000000000000000000000000000000000A1|last",
     });
-    expect(() => namesOfRecord(identity, onA)).toThrow();
+    expect(() => namesOfRecord(identity, onA)).toThrow(/unable to authenticate data/);
   });
 
   test("the company name", () => {

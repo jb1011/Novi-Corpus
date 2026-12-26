@@ -181,6 +181,7 @@ function legalBody(tenantId: Address) {
   const s = openLegalBodyStores(db);
   return s.repo.create({
     tenantId: acct(tenantId),
+    guardian: tenantId,
     companyId: customerCompany(s, tenantId),
     chainId: CHAIN_ID,
     factory: FACTORY,

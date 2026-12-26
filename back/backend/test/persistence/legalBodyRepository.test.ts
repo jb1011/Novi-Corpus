@@ -57,6 +57,7 @@ beforeEach(() => {
 const newBody = (tenant = TENANT, company = "co_1") =>
   repo.create({
     tenantId: acct(tenant as `0x${string}`),
+    guardian: tenant as `0x${string}`,
     companyId: company,
     chainId: 5042002,
     factory: FACTORY,
@@ -84,7 +85,7 @@ const toDeployed = (agentId = "42", body = BODY_A) => {
   return id;
 };
 
-test("create: ids, guardian = tenant, draft, and a 'created' event in the same write", () => {
+test("create: ids, guardian = the wallet given, draft, and a 'created' event in the same write", () => {
   const r = newBody();
   expect(r.legalBodyId).toMatch(/^lb_[0-9a-f-]{36}$/);
   expect(r.publicId).toMatch(/^[0-9a-f-]{36}$/);
@@ -373,6 +374,7 @@ test("create refuses a fractional amendment delay before writing anything", () =
       () =>
         repo.create({
           tenantId: acct(TENANT),
+          guardian: TENANT,
           companyId: "co_1",
           chainId: 5042002,
           factory: FACTORY,
@@ -569,6 +571,7 @@ test("a deploy submission and a deploy throw a LegalBodyInputError for malformed
 test("create throws a LegalBodyInputError for a chain id or an address no row may hold, and writes nothing", () => {
   const valid = {
     tenantId: acct(TENANT),
+    guardian: TENANT as `0x${string}`,
     companyId: "co_1",
     chainId: 5042002,
     factory: FACTORY as `0x${string}`,
@@ -1001,6 +1004,7 @@ test("transaction() holds the write lock from its first statement: a unit that r
     const deployed = (agentId: string, body: string) => {
       const r = unit.create({
         tenantId: acct(TENANT),
+        guardian: TENANT,
         companyId: "co_1",
         chainId: 5042002,
         factory: FACTORY,

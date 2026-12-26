@@ -48,6 +48,7 @@ afterEach(() => {
 function body(): LegalBodyRecord {
   return s.repo.create({
     tenantId: acct(guardian),
+    guardian: guardian,
     companyId: customerCompany(s, guardian),
     chainId: CHAIN_ID,
     factory: FACTORY,

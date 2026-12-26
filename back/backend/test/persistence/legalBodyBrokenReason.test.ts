@@ -43,6 +43,7 @@ beforeEach(() => {
 const draft = () => {
   const id = repo.create({
     tenantId: acct(TENANT),
+    guardian: TENANT,
     companyId: "co_1",
     chainId: CHAIN,
     factory: FACTORY,

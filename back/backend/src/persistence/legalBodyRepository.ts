@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import type { Address, Hex } from "viem";
 import { type AccountId, accountIdFromStored, requireAccountId } from "../accounts/accountId";
-import { legacyWalletOf } from "../accounts/legacyWallet";
 import { redactPii } from "../formation/pii";
 import { sqliteUtcTimestamp } from "../util/sqliteTime";
 import {
@@ -99,7 +98,7 @@ export interface LegalBodyRecord {
   companyId: string;
   chainId: number;
   factory: Address;
-  /** Always the tenant: the human's signed-in wallet guards the body (a CHECK, not a convention). */
+  /** The Guardian Wallet: the wallet the order was placed with, written once at the order. */
   guardian: Address;
   /** Seconds, within the factory's bounds (48 hours .. 30 days). */
   amendmentDelay: number;
@@ -200,14 +199,16 @@ type MarkLinkedOutcome = { outcome: "linked"; replaced: string[] } | { outcome: 
 
 export interface LegalBodyRepository {
   /**
-   * A new `draft`, guarded by its tenant, with its `created` event, in one write. Throws a
-   * `LegalBodyInputError`, before writing, for an amendment delay that is not a whole number of
-   * seconds, a chain id that is not a positive whole number, or a tenant or factory that is not
-   * an address. Throws the database's own refusal for a delay outside the contract's bounds and
-   * for a company that is missing or belongs to another tenant.
+   * A new `draft` of the account `tenantId`, guarded by the wallet `guardian` (stored checksummed),
+   * with its `created` event, in one write. Throws a `LegalBodyInputError`, before writing, for an
+   * amendment delay that is not a whole number of seconds, a chain id that is not a positive whole
+   * number, a tenant that is not an account id, or a guardian or factory that is not an address.
+   * Throws the database's own refusal for a delay outside the contract's bounds and for a company
+   * that is missing or belongs to another tenant.
    */
   create(p: {
     tenantId: AccountId;
+    guardian: Address;
     companyId: string;
     chainId: number;
     factory: Address;
@@ -1005,6 +1006,7 @@ export class SqliteLegalBodyRepository
 
   create(p: {
     tenantId: AccountId;
+    guardian: Address;
     companyId: string;
     chainId: number;
     factory: Address;
@@ -1022,6 +1024,7 @@ export class SqliteLegalBodyRepository
         `chainId must be a positive whole number, got ${String(p.chainId)}`,
       );
     const tenantId = requireAccountId("tenantId", p.tenantId);
+    const guardian = requireAddress("guardian", p.guardian);
     const factory = requireAddress("factory", p.factory);
     const legalBodyId = `lb_${randomUUID()}`;
     return this.db.transaction(() => {
@@ -1032,7 +1035,7 @@ export class SqliteLegalBodyRepository
         company_id: p.companyId,
         chain_id: p.chainId,
         factory,
-        guardian: legacyWalletOf(tenantId),
+        guardian,
         amendment_delay: p.amendmentDelay,
       });
       this.recordEvent(legalBodyId, "created", "system", null, null);

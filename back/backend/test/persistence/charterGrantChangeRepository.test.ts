@@ -25,7 +25,7 @@ import {
 } from "../../src/persistence/charterGrantChangeRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { LegalBodyInputError } from "../../src/persistence/legalBodyInput";
-import { acct } from "../helpers/accounts";
+import { legacyCaller } from "../helpers/accounts";
 import { ANVIL_ACCOUNT_2, recordHuman } from "../helpers/customerCompanyFixtures";
 import { A } from "../helpers/grantFixtures";
 import {
@@ -76,7 +76,7 @@ beforeEach(() => {
   s = openLegalBodyStores(db);
   recordHuman(s.store, guardian.address, "3001", Date.now());
   const companyId = customerCompany(s, guardian.address);
-  id = createOrder(legalBodyOrderDeps(s), acct(guardian.address), { companyId }).id;
+  id = createOrder(legalBodyOrderDeps(s), legacyCaller(guardian.address), { companyId }).id;
   s.grants.insert(id, v1);
   changes = new SqliteCharterGrantChangeRepository(db);
 });

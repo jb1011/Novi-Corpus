@@ -309,6 +309,7 @@ describe("choosing the row", () => {
     const elsewhere = bodyIn("linked", s, companyId, { factory: OTHER_FACTORY });
     const reservedId = s.repo.create({
       tenantId: acct(TENANT),
+      guardian: TENANT,
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,
@@ -1986,6 +1987,7 @@ describe("by a legal body's own address", () => {
     // and is not public.
     const reservedId = s.repo.create({
       tenantId: acct(TENANT),
+      guardian: TENANT,
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,

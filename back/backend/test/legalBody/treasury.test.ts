@@ -103,6 +103,7 @@ function draft(): LegalBodyRecord {
   s.checks.append(passedCheck(companyId));
   return s.repo.create({
     tenantId: acct(TENANT),
+    guardian: TENANT,
     companyId,
     chainId: 31_337,
     factory: getAddress("0x00000000000000000000000000000000000fAc70"),

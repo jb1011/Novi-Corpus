@@ -50,7 +50,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
-import { acct } from "../helpers/accounts";
+import { acct, legacyCaller } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -170,7 +170,7 @@ function placed(who: Address = tenant): LegalBodyRecord {
   });
   const view = createOrder(
     deps({ maxOpenPerTenant: 50, maxOrdersPerTenantPerDay: 50 }),
-    acct(who),
+    legacyCaller(who),
     {
       companyId,
     },

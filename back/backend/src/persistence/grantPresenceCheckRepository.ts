@@ -155,7 +155,7 @@ export interface GrantPresenceCheckRepository {
 interface Row {
   check_id: string;
   legal_body_id: string;
-  tenant_id: AccountId;
+  tenant_id: string;
   manifest_hash: Hex;
   grant_number: number;
   grant_version: number;
@@ -178,7 +178,7 @@ function toCheck(r: Row): GrantPresenceCheck {
   return {
     checkId: r.check_id,
     legalBodyId: r.legal_body_id,
-    tenantId: r.tenant_id,
+    tenantId: requireAccountId("tenantId", r.tenant_id),
     manifestHash: r.manifest_hash,
     grantNumber: r.grant_number,
     grantVersion: r.grant_version,

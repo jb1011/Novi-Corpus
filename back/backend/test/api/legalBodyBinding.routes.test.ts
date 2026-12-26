@@ -539,6 +539,7 @@ describe("a refresh of the binding", () => {
     const companyId = customerCompany(s, guardian.address, { filingNumber: "TEST-0800" });
     const other = s.repo.create({
       tenantId: acct(guardian.address),
+      guardian: guardian.address,
       companyId,
       chainId: CHAIN_ID,
       factory: OTHER_FACTORY,
@@ -604,6 +605,7 @@ describe("when the chain cannot answer", () => {
     const companyId = customerCompany(s, guardian.address, { filingNumber: "TEST-0950" });
     const other = s.repo.create({
       tenantId: acct(guardian.address),
+      guardian: guardian.address,
       companyId,
       chainId: CHAIN_ID,
       factory: OTHER_FACTORY,
@@ -630,6 +632,7 @@ describe("who may use the binding doors", () => {
     const companyId = customerCompany(s, waived.address, { filingNumber: "TEST-0900" });
     const own = s.repo.create({
       tenantId: acct(waived.address),
+      guardian: waived.address,
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,

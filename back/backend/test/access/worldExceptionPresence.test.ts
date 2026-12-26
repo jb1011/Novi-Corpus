@@ -42,7 +42,7 @@ import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEma
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqliteWorldIdExceptionRepository } from "../../src/persistence/worldIdExceptionRepository";
 import { EXCEPTION_CREDENTIAL } from "../../src/persistence/worldStore";
-import { acct } from "../helpers/accounts";
+import { acct, legacyCaller } from "../helpers/accounts";
 import { ACTION, ANVIL_ACCOUNT_2, type Signer } from "../helpers/customerCompanyFixtures";
 import { A } from "../helpers/grantFixtures";
 import {
@@ -170,7 +170,7 @@ function charterDraft(): LegalBodyRecord {
     wordingVersion: "2026-11-draft-3",
   });
   const door = legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS });
-  const id = createOrder(door, acct(ADMITTED), { companyId, grant: structuredClone(A) }).id;
+  const id = createOrder(door, legacyCaller(ADMITTED), { companyId, grant: structuredClone(A) }).id;
   return s.repo.findById(id) as LegalBodyRecord;
 }
 

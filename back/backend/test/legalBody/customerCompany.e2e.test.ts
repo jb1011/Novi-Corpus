@@ -290,6 +290,7 @@ function linkBody(d: Deployment, companyId: string): void {
   const H = (c: string) => `0x${c.repeat(64)}` as Hex;
   const id = d.legalBodies.create({
     tenantId: acct(guardian.address),
+    guardian: guardian.address,
     companyId,
     chainId: CHAIN_ID,
     factory: FACTORY,

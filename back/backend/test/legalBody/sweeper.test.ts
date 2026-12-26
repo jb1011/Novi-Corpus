@@ -46,7 +46,7 @@ import {
   SqliteLegalBodyNoticeCursorRepository,
 } from "../../src/persistence/legalBodyNoticeCursorRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
-import { acct } from "../helpers/accounts";
+import { legacyCaller } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   CHAIN_ID,
@@ -184,7 +184,7 @@ function draft(): LegalBodyRecord {
   });
   const view = createOrder(
     orderDeps({ maxOpenPerTenant: 50, maxOrdersPerTenantPerDay: 50 }),
-    acct(tenant),
+    legacyCaller(tenant),
     {
       companyId,
     },

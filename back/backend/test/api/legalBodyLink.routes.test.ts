@@ -606,6 +606,7 @@ describe("who may use the link doors", () => {
     const companyId = customerCompany(s, waived.address, { filingNumber: "TEST-0900" });
     const own = s.repo.create({
       tenantId: acct(waived.address),
+      guardian: waived.address,
       companyId,
       chainId: CHAIN_ID,
       factory: FACTORY,
