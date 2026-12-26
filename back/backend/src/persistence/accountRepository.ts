@@ -1,6 +1,11 @@
 import type Database from "better-sqlite3";
 import { type Address, getAddress } from "viem";
-import { type AccountId, accountIdFromStored, newAccountId } from "../accounts/accountId";
+import {
+  type AccountId,
+  accountIdFromStored,
+  hasAddressShape,
+  newAccountId,
+} from "../accounts/accountId";
 
 /**
  * THE ACCOUNTS AND THEIR WALLETS (`accounts` and `account_wallets` in db.ts, whose triggers hold
@@ -98,11 +103,9 @@ const toWallet = (r: WalletRow): AccountWallet => ({
   endReason: r.end_reason,
 });
 
-const ADDRESS_SHAPE = /^0x[0-9a-fA-F]{40}$/;
-
 /** The lower-case form a wallet is compared in, or null for a value that is not an address. */
 const walletKey = (value: unknown): string | null =>
-  typeof value === "string" && ADDRESS_SHAPE.test(value) ? value.toLowerCase() : null;
+  hasAddressShape(value) ? value.toLowerCase() : null;
 
 /** The origin of a new account, and the proof of its first wallet: one word for both. */
 type Opener = "sign_in" | "operator";

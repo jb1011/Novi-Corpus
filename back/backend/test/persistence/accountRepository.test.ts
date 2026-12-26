@@ -109,6 +109,17 @@ function legacyAccount(address: Address, createdAt = T): AccountId {
   return address as string as AccountId;
 }
 
+/**
+ * `w` held twice by a new account beside a second key wallet, `other`: retired, started again
+ * there, then ended as `account_closed`. Its latest row frees it; an older row of it was retired.
+ */
+function closedAfterRetired(w: Address, other: Address): AccountId {
+  const id = accountWith(other);
+  endRow(addWallet(id, w), "retired");
+  endRow(addWallet(id, w, { startedAt: T + 2 * HOUR }), "account_closed", T + 3 * HOUR);
+  return id;
+}
+
 const count = (table: string) =>
   db.prepare(`SELECT count(*) FROM ${table}`).pluck().get() as number;
 
@@ -177,6 +188,31 @@ describe("accounts: the rows", () => {
       { origin: "sign_in", created_at: T },
     ]);
   });
+
+  test("an id has one spelling: the same legacy id in another letter case is refused", () => {
+    const legacy = legacyAccount(W1);
+    for (const spelling of [W1.toLowerCase(), `0x${W1.slice(2).toUpperCase()}`]) {
+      expect(() => addAccount(spelling, "backfill"), spelling).toThrow(WRITTEN_ONCE);
+      // REPLACE would delete the stored spelling to make room for the new one.
+      expect(
+        () =>
+          db
+            .prepare(
+              "INSERT OR REPLACE INTO accounts (account_id, origin, created_at) VALUES (?, 'backfill', ?)",
+            )
+            .run(spelling, T + 1),
+        spelling,
+      ).toThrow(WRITTEN_ONCE);
+    }
+    // Beneath the insert guard, the index refuses it on its own.
+    db.exec("DROP TRIGGER trg_accounts_no_replace");
+    expect(() => addAccount(W1.toLowerCase(), "backfill")).toThrow(
+      "UNIQUE constraint failed: index 'idx_accounts_one_spelling'",
+    );
+    expect(db.prepare("SELECT account_id, created_at FROM accounts").all()).toEqual([
+      { account_id: legacy, created_at: T },
+    ]);
+  });
 });
 
 describe("account_wallets: one account per wallet", () => {
@@ -221,6 +257,49 @@ describe("account_wallets: one account per wallet", () => {
       addAccount(elsewhere, "sign_in");
       for (const spelling of [tied, tied.toLowerCase()])
         expect(() => addWallet(elsewhere, spelling), `${reason} ${spelling}`).toThrow(ONE_ACCOUNT);
+      expect(accounts.findByWalletEver(tied)?.accountId).toBe(holder);
+    }
+  });
+
+  test("the latest row decides: closed after it was once retired, a wallet is free elsewhere", () => {
+    const held = closedAfterRetired(W1, W2);
+    const next = newAccountId();
+    addAccount(next, "sign_in");
+    addWallet(next, W1.toLowerCase(), { startedAt: T + 4 * HOUR });
+    expect(accounts.findByCurrentWallet(W1)?.accountId).toBe(next);
+    expect(accounts.findByWalletEver(W1)?.accountId).toBe(next);
+    expect(accounts.wallets(held).map((w) => [w.wallet, w.endReason])).toEqual([
+      [W2, null],
+      [W1, "retired"],
+      [W1, "account_closed"],
+    ]);
+  });
+
+  test("the latest row decides: retired or recovery after it was once closed, a wallet is not free", () => {
+    for (const [reason, tied, key] of [
+      ["retired", wallet(20), wallet(21)],
+      ["recovery", wallet(30), wallet(31)],
+    ] as const) {
+      const closed = accountWith(tied);
+      endRow(rowOf(closed, tied), "account_closed");
+      const holder = accountWith(key);
+      const row = addWallet(holder, tied, { startedAt: T + 2 * HOUR });
+      // Current there, it is refused under the account it was closed in, as under any other.
+      expect(() => addWallet(closed, tied, { startedAt: T + 2 * HOUR }), reason).toThrow(
+        ONE_ACCOUNT,
+      );
+      endRow(row, reason, T + 3 * HOUR);
+      const elsewhere = newAccountId();
+      addAccount(elsewhere, "sign_in");
+      for (const [into, spelling] of [
+        [elsewhere, tied],
+        [elsewhere, tied.toLowerCase()],
+        [closed, tied],
+      ] as const)
+        expect(
+          () => addWallet(into, spelling, { startedAt: T + 4 * HOUR }),
+          `${reason} ${spelling}`,
+        ).toThrow(ONE_ACCOUNT);
       expect(accounts.findByWalletEver(tied)?.accountId).toBe(holder);
     }
   });
@@ -359,6 +438,20 @@ describe("account_wallets: a row only ends, once, and is never removed", () => {
         .run(id, W2.toLowerCase(), T + 1),
     ).toThrow(NEVER_REMOVED);
     expect(accounts.wallets(id).map((w) => w.wallet)).toEqual([W1, W2]);
+  });
+
+  test("the one-wallet rule is read when a row ends, and only then", () => {
+    const id = accountWith(W1);
+    const only = rowOf(id, W1);
+    // With the rule that a row only ends set aside, a change that is not an end passes this one.
+    db.exec("DROP TRIGGER trg_account_wallets_only_ends");
+    db.prepare("UPDATE account_wallets SET proven_by = 'statement' WHERE wallet_row_id = ?").run(
+      only,
+    );
+    expect(() => endRow(only, "retired")).toThrow(KEEPS_ONE);
+    expect(accounts.currentWallets(id).map((w) => [w.wallet, w.provenBy])).toEqual([
+      [W1, "statement"],
+    ]);
   });
 
   test("ending the only wallet that signs in is refused; closing the account is not", () => {
@@ -514,6 +607,37 @@ describe("openForSignIn", () => {
     expect(accounts.wallets(closed).map((w) => w.endReason)).toEqual(["account_closed"]);
   });
 
+  test("the latest row decides: a wallet closed after it was once retired opens a NEW account", () => {
+    const held = closedAfterRetired(W1, W2);
+    const opened = accounts.openForSignIn(W1, T + 4 * HOUR);
+    if (!("account" in opened)) throw new Error("refused");
+    expect(opened.opened).toBe(true);
+    expect(opened.account.accountId).not.toBe(held);
+    expect(opened.account.accountId).toMatch(NEW_ACCOUNT_ID);
+    expect(accounts.findByWalletEver(W1)?.accountId).toBe(opened.account.accountId);
+    expect(accounts.findByCurrentWallet(W1)?.accountId).toBe(opened.account.accountId);
+    expect(accounts.wallets(held).map((w) => w.endReason)).toEqual([
+      null,
+      "retired",
+      "account_closed",
+    ]);
+  });
+
+  test("the latest row decides: a wallet retired after it was once closed is refused", () => {
+    const closed = legacyAccount(W1);
+    endRow(rowOf(closed, W1), "account_closed");
+    const holder = accountWith(W2);
+    addWallet(holder, W1, { startedAt: T + 2 * HOUR });
+    expect(accounts.endWallet(holder, W1, "retired", T + 3 * HOUR)).toBe(true);
+    expect(accounts.openForSignIn(W1, T + 4 * HOUR)).toEqual({ refused: "wallet_retired" });
+    expect(accounts.openForOperator(W1, T + 4 * HOUR)).toEqual({
+      account: accounts.find(holder),
+      opened: false,
+    });
+    expect(accounts.findByWalletEver(W1)?.accountId).toBe(holder);
+    expect(count("accounts")).toBe(2);
+  });
+
   test("two connections that open one new wallet give one account", () => {
     const dir = mkdtempSync(join(tmpdir(), "accounts-"));
     const path = join(dir, "accounts.db");
@@ -622,6 +746,17 @@ describe("openForOperator", () => {
     expect(reopened.opened).toBe(true);
     expect(reopened.account.origin).toBe("operator");
     expect(reopened.account.accountId).not.toBe(closed);
+  });
+
+  test("the latest row decides: a wallet closed after it was once retired opens a NEW account", () => {
+    const held = closedAfterRetired(W3, wallet(4));
+    const opened = accounts.openForOperator(W3, T + 4 * HOUR);
+    expect(opened.opened).toBe(true);
+    expect(opened.account.origin).toBe("operator");
+    expect(opened.account.accountId).not.toBe(held);
+    expect(opened.account.accountId).toMatch(NEW_ACCOUNT_ID);
+    expect(accounts.findByWalletEver(W3)?.accountId).toBe(opened.account.accountId);
+    expect(accounts.findByCurrentWallet(W3)?.accountId).toBe(opened.account.accountId);
   });
 });
 

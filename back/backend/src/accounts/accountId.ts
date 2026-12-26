@@ -23,8 +23,12 @@ export type AccountId = string & { readonly [accountIdBrand]: true };
 /** The shape of an id made from this build on. */
 export const NEW_ACCOUNT_ID = /^acct_[0-9a-f]{32}$/;
 
-/** `0x` and 40 hex digits in any letter case: an address before its checksum is looked at. */
 const ADDRESS_SHAPE = /^0x[0-9a-fA-F]{40}$/;
+
+/** `0x` and 40 hex digits in any letter case: an address before its checksum is looked at. */
+export function hasAddressShape(value: unknown): value is string {
+  return typeof value === "string" && ADDRESS_SHAPE.test(value);
+}
 
 /** A new account id: `acct_` and 16 random bytes as lower-case hex. */
 export function newAccountId(): AccountId {
@@ -38,7 +42,7 @@ export function newAccountId(): AccountId {
 export function parseAccountId(value: unknown): AccountId | null {
   if (typeof value !== "string") return null;
   if (NEW_ACCOUNT_ID.test(value)) return value as AccountId;
-  if (ADDRESS_SHAPE.test(value) && checksumAddress(value as Address) === value)
+  if (hasAddressShape(value) && checksumAddress(value as Address) === value)
     return value as AccountId;
   return null;
 }
@@ -51,7 +55,7 @@ export function parseAccountId(value: unknown): AccountId | null {
 export function accountIdFromStored(value: unknown): AccountId | null {
   if (typeof value !== "string") return null;
   if (NEW_ACCOUNT_ID.test(value)) return value as AccountId;
-  if (ADDRESS_SHAPE.test(value)) return getAddress(value) as string as AccountId;
+  if (hasAddressShape(value)) return getAddress(value) as string as AccountId;
   return null;
 }
 

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import Database from "better-sqlite3";
-import { getAddress, isAddress } from "viem";
+import { type Address, getAddress, isAddress } from "viem";
 import { legacyAccountIdOf } from "../accounts/accountId";
 import { ACCOUNT_TABLES } from "../accounts/accountTables";
 import { DEFAULT_DESCRIPTION, DEFAULT_INDUSTRY, companyNameOptions } from "../formation/intake";
@@ -3077,26 +3077,28 @@ const GRANT_PRESENCE_CHECKS_DDL = `
  *  - `accounts`: one row per account, written once, never deleted. Its id is of one of the two
  *    shapes (`sqlIsAccountId`); an id of the address shape is a legacy account's, filled in from
  *    the tables that knew it (`backfillAccounts`), and only such a row has the origin `backfill`.
- *    A new account is opened by a sign-in (`sign_in`) or by an operator who names its wallet
- *    (`operator`). `created_at` is unix MILLISECONDS.
+ *    An id has one spelling: no second row holds it in another letter case. A new account is
+ *    opened by a sign-in (`sign_in`) or by an operator who names its wallet (`operator`).
+ *    `created_at` is unix MILLISECONDS.
  *  - `account_wallets`: one row per time a wallet was held by an account. `kind` says whether it
  *    signs as a key or as a contract, `proven_by` how it was shown to be the account's (a
  *    `contract_claim` proves only a contract wallet). A row only ends, once: `ended_at` and
  *    `end_reason` are set together and nothing else ever moves. A wallet is current in at most one
- *    row (a unique index on its lower-case form), and belongs to one account: no row of it starts
- *    under another account while a row of it is current there, or ended there as `retired` or
- *    `recovery`. A row that ended as `account_closed`, because its empty account was closed, frees
- *    the wallet. An account keeps a current wallet of kind `key`, one that can sign in, unless the
- *    account itself is closed. A wallet is stored checksummed and compared in lower case; the zero
- *    address is never one. Times are unix MILLISECONDS.
+ *    row (a unique index on its lower-case form), and belongs to one account: its latest row (the
+ *    highest `wallet_row_id`) decides. No row of it starts under another account while that latest
+ *    row is current there, or ended there as `retired` or `recovery`; a latest row that ended as
+ *    `account_closed`, because its empty account was closed, frees the wallet. An account keeps a
+ *    current wallet of kind `key`, one that can sign in, unless the account itself is closed: the
+ *    rule is read when a row ends. A wallet is stored checksummed and compared in lower case; the
+ *    zero address is never one. Times are unix MILLISECONDS.
  *  - `auth_sessions`: one row per session, naming its account and the wallet it was made with,
  *    its id 32 lower-case hex digits; a session only ends, once (signed out, or by an operator).
  *    Times are unix SECONDS, the unit of the session token's `exp`.
  *
- * No insert lands on a stored row, a REPLACE included: an account's id or rowid, a wallet's row
- * id, or a current wallet of the same account (REPLACE would delete the row it collides with
- * without firing the delete guard). A rowid is positive: for an automatic rowid SQLite shows a
- * BEFORE INSERT trigger a placeholder (-1), which must never match a stored row.
+ * No insert lands on a stored row, a REPLACE included: an account's id in any letter case or its
+ * rowid, a wallet's row id, or a current wallet of the same account (REPLACE would delete the row
+ * it collides with without firing the delete guard). A rowid is positive: for an automatic rowid
+ * SQLite shows a BEFORE INSERT trigger a placeholder (-1), which must never match a stored row.
  *
  * A wallet's screening is not a column: it is read from `screenings` under the account, the kind
  * `wallet` and the address in lower case.
@@ -3109,6 +3111,8 @@ const ACCOUNTS_DDL = `
     CHECK (rowid > 0),
     CHECK ((substr(account_id, 1, 2) = '0x') = (origin = 'backfill'))
   );
+  -- One account, one spelling: a second letter case of a legacy id cannot be stored.
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_one_spelling ON accounts(lower(account_id));
 
   CREATE TABLE IF NOT EXISTS account_wallets (
     wallet_row_id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (wallet_row_id > 0),
@@ -3157,22 +3161,25 @@ const ACCOUNTS_DDL = `
   END;
   CREATE TRIGGER IF NOT EXISTS trg_accounts_no_replace
   BEFORE INSERT ON accounts FOR EACH ROW
-  WHEN EXISTS (SELECT 1 FROM accounts WHERE account_id = NEW.account_id OR rowid = NEW.rowid)
+  WHEN EXISTS (SELECT 1 FROM accounts
+                WHERE lower(account_id) = lower(NEW.account_id) OR rowid = NEW.rowid)
   BEGIN
     SELECT RAISE(ABORT, 'accounts: a row is written once');
   END;
 
   CREATE TRIGGER IF NOT EXISTS trg_account_wallets_one_account
   BEFORE INSERT ON account_wallets FOR EACH ROW
-  WHEN EXISTS (SELECT 1 FROM account_wallets
-                WHERE lower(wallet) = lower(NEW.wallet) AND account_id IS NOT NEW.account_id
-                  AND end_reason IS NOT 'account_closed')
+  WHEN EXISTS (SELECT 1 FROM (SELECT account_id, end_reason FROM account_wallets
+                              WHERE lower(wallet) = lower(NEW.wallet)
+                              ORDER BY wallet_row_id DESC LIMIT 1)
+                WHERE account_id IS NOT NEW.account_id AND end_reason IS NOT 'account_closed')
   BEGIN
     SELECT RAISE(ABORT, 'account_wallets: a wallet belongs to one account');
   END;
   CREATE TRIGGER IF NOT EXISTS trg_account_wallets_keeps_one
   BEFORE UPDATE ON account_wallets FOR EACH ROW
-  WHEN NEW.end_reason IS NOT 'account_closed'
+  WHEN OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL
+    AND NEW.end_reason IS NOT 'account_closed'
     AND NOT EXISTS (SELECT 1 FROM account_wallets
                      WHERE account_id = OLD.account_id AND wallet_row_id <> OLD.wallet_row_id
                        AND kind = 'key' AND ended_at IS NULL)
@@ -4392,10 +4399,9 @@ export interface AccountsBackfill {
  *     is an address.
  *
  * Then one ops line, `accounts_backfilled`, with the three counts, unless all three are zero. A
- * value that is not an address
- * is left out, never refused: the start must not fail on an old row's shape. The zero address is
- * left out with them, as no wallet row can hold it. Answers the counts, undefined when it had
- * already run.
+ * value that is not an address is left out, never refused: the start must not fail on an old row's
+ * shape. The zero address is left out with them, as no wallet row can hold it. Answers the counts,
+ * undefined when it had already run.
  */
 export function backfillAccounts(db: Database.Database): AccountsBackfill | undefined {
   const done = () =>
@@ -4455,10 +4461,11 @@ export function backfillAccounts(db: Database.Database): AccountsBackfill | unde
       let accounts = 0;
       for (const address of known) {
         if (hasAccount.get(address) !== undefined || hasWallet.get(address) !== undefined) continue;
-        const accountId = legacyAccountIdOf(getAddress(address));
+        // A legacy id is its wallet, checksummed: one checksum serves both rows.
+        const accountId = legacyAccountIdOf(address as Address);
         const at = firstSeen.get(address) ?? now;
         insertAccount.run(accountId, at);
-        insertWallet.run(accountId, getAddress(address), at);
+        insertWallet.run(accountId, accountId, at);
         accounts += 1;
       }
 
