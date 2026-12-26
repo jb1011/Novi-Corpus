@@ -648,7 +648,7 @@ describe("where the presence check is not required, the doors and the view do no
     expect(safetyNotes(row.legalBodyId)).toEqual([]);
   });
 
-  test("a production deployment on the October texts: no grant, no check, no note; the view needs nothing", async () => {
+  test("a production deployment on the October texts: no grant, so no presence step, no check used and no note, and the view needs nothing; the text has no words of adoption, so neither door adopts it on this factory", async () => {
     const companyId = customerCompany(s, guardian.address, {
       filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
     });
@@ -657,15 +657,16 @@ describe("where the presence check is not required, the doors and the view do no
     }).id;
     const row = s.repo.findById(id) as LegalBodyRecord;
     const october = production({ texts: legalTextsWithStatus({ agreement: "approved" }) });
-    const served = await adoptionMessage(october, guardian.address, id, { agentId: AGENT_ID });
-    const { signature } = await signedAt(row, Number(served.issuedAt));
+    // Past every step, both doors reach the text's words of adoption, and it has none.
     await expect(
-      adoptAgreement(october, guardian.address, id, {
-        agentId: AGENT_ID,
-        issuedAt: served.issuedAt,
-        signature,
-      }),
-    ).resolves.toEqual({ adoptedAt: seconds() });
+      adoptionMessage(october, guardian.address, id, { agentId: AGENT_ID }),
+    ).rejects.toThrow(/no words of adoption/);
+    const signedNow = await signedAt(row, seconds());
+    await expect(adoptAgreement(october, guardian.address, id, signedNow)).rejects.toThrow(
+      /no words of adoption/,
+    );
+    expect(s.adoptions.find(id)).toBeUndefined();
+    expect(db.prepare("SELECT COUNT(*) AS n FROM grant_presence_checks").get()).toEqual({ n: 0 });
     expect(safetyNotes(id)).toEqual([]);
     expect(grantSafetyView(october, guardian.address, id)).toMatchObject({
       needed: false,
