@@ -327,6 +327,20 @@ contract TreasuryRecordCheckTest is TreasuryTestBase {
         _assertPasses(rules, id);
     }
 
+    /// The rule is that the agent's key is not the guardian, whichever side of the guardian's
+    /// address the key is on: keys just below and just above the guardian's address both pass.
+    function test_check_keyBesideTheGuardianPasses() public {
+        (address body, bytes12 id, MockRolesCaller rules) = _paying();
+        address g = _guardianInFactory(body);
+        assertEq(g, guardian);
+        address[2] memory keys = [address(uint160(g) - 1), address(uint160(g) + 1)];
+        for (uint256 i; i < keys.length; ++i) {
+            _setKeyBy(guardianPk, body, keys[i]);
+            assertEq(record.agentKeyOf(body), keys[i]);
+            _assertPasses(rules, id);
+        }
+    }
+
     /// @dev Each rule is checked only once every rule before it holds. Every condition is stacked
     ///      on one body, from the last rule to the first, and each one added changes the answer to
     ///      its own reason.
