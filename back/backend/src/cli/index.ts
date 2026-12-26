@@ -18,6 +18,7 @@ import { OnboardingRunner } from "../workflow/runner";
 import { registerAccessCommands } from "./access";
 import { registerCompanyCheckCommands } from "./companyChecks";
 import { type CliContext, buildContext } from "./context";
+import { registerDbRehearseCommand } from "./dbRehearse";
 import { registerEmailCommands } from "./email";
 import { registerFormedCompanyCommands } from "./formedCompanies";
 import { registerFunnelCommands } from "./funnel";
@@ -832,6 +833,10 @@ export function buildCli(
   // ── funnel:export — the formed door's funnel per week, counts only; read-only ──────────────────
   // DB-only, like the identity commands: it opens the configured database itself, query-only.
   registerFunnelCommands(program);
+
+  // ── db:rehearse — this build's migrate on a COPY of a database file, with what it changed ──────
+  // DB-only: it opens the copy it is given, and refuses the configured database itself.
+  registerDbRehearseCommand(program);
 
   return program;
 }

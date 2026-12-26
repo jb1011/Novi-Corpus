@@ -1,0 +1,324 @@
+import Database from "better-sqlite3";
+import { normalizeSchemaSql } from "./db";
+
+/**
+ * A REBUILD IN PLACE: the one way to change a column's definition, a table-level CHECK or a list
+ * of allowed values on a table SQLite cannot ALTER, when other tables point at it and it carries
+ * triggers (the method `db.ts` writes down for `legal_bodies`, coded once for every table).
+ *
+ * A copy into a new table that is then renamed into place does not do: SQLite rewrites the
+ * references to a renamed table, and the rows that pointed at the old one are left pointing at a
+ * name that no longer exists. So the table is dropped and created again under its own name:
+ *
+ *  1. `PRAGMA defer_foreign_keys = ON`, which ends with the transaction. `PRAGMA foreign_keys`
+ *     does nothing inside a transaction, so the keys stay on and are checked at the commit.
+ *  2. The rows are copied to `temp.rebuild_<table>`, a table whose columns have no type, so no
+ *     value changes its storage class on the way. A table with a rowid gives the copy its rowid;
+ *     one without is copied in the order of its primary key.
+ *  3. `DROP TABLE`. With foreign keys on, SQLite first deletes every row without firing a trigger,
+ *     and each row that pointed at one of them raises a deferred violation.
+ *  4. `createTable`, under the table's own name.
+ *  5. The rows are copied back, rowid kept, in rowid order. Each row copied back settles the
+ *     violations its children raised at the drop. A new column takes its `fill` expression over
+ *     the old row (alias `o`), else the old column of the same name, else its DEFAULT. A
+ *     sequence of AUTOINCREMENT is set back to where it stood, so no id is given out twice.
+ *  6. The indexes, then the triggers: after the rows, so that a trigger that refuses a row not
+ *     born in its first state (`trg_legal_bodies_insert`) never sees the copy.
+ *  7. The copy is dropped.
+ *
+ * Then three checks, each a throw from inside the caller's transaction, which rolls everything
+ * back: the table holds the number of rows it started with; `PRAGMA foreign_key_check` finds no
+ * row; and the table, its indexes and the triggers on it read back as `definedFor` gives the
+ * spec's statements (a table and an index once normalised by `normalizeSchemaSql`, a trigger by
+ * its exact text). Before anything is written, it refuses a call outside a transaction and a
+ * table that is not stored under that exact name.
+ */
+export interface TableRebuildSpec {
+  /** The table, under its exact stored name. */
+  table: string;
+  /** The one CREATE TABLE statement of the new definition, for `table`. */
+  createTable: string;
+  indexes: readonly string[];
+  /** The triggers that stand ON `table`. Created after the rows are back. */
+  triggers: readonly string[];
+  /** New column -> SQL expression over the old row, whose alias is `o`. A new column with
+   *  no entry takes the old column of the same name, or its DEFAULT when there is none. */
+  fill?: Readonly<Record<string, string>>;
+}
+
+interface Named {
+  name: string;
+  sql: string;
+}
+
+/** What one database stores for one table. */
+interface TableSchema {
+  createTable: string | undefined;
+  indexes: Named[];
+  triggers: Named[];
+}
+
+/**
+ * The table under its exact name, its indexes and the triggers ON it, in the order they were
+ * made; the indexes SQLite makes by itself (no text) are left out. SQLite matches table names
+ * without regard to case and stores a trigger's table as the statement wrote it, so the indexes
+ * and triggers are found whatever the letter case.
+ */
+function schemaOf(db: Database.Database, table: string): TableSchema {
+  const createTable = db
+    .prepare("SELECT sql FROM main.sqlite_master WHERE type = 'table' AND name = ?")
+    .pluck()
+    .get(table) as string | undefined;
+  const of = (type: "index" | "trigger") =>
+    db
+      .prepare(
+        `SELECT name, sql FROM main.sqlite_master
+          WHERE type = ? AND tbl_name = ? COLLATE NOCASE AND sql IS NOT NULL ORDER BY rowid`,
+      )
+      .all(type, table) as Named[];
+  return { createTable, indexes: of("index"), triggers: of("trigger") };
+}
+
+/** What `ddl` makes for `table` in a scratch database, after `prelude`, with what the rebuild
+ *  needs to know of the new table. */
+function scratchSchema(
+  ddl: string,
+  table: string,
+  prelude?: string,
+): TableSchema & {
+  createTable: string;
+  columns: string[];
+  hasRowid: boolean;
+  autoincrement: boolean;
+} {
+  const scratch = new Database(":memory:");
+  try {
+    if (prelude !== undefined) scratch.exec(prelude);
+    scratch.exec(ddl);
+    const schema = schemaOf(scratch, table);
+    if (schema.createTable === undefined)
+      throw new Error(`definedFor: the DDL defines no table ${table}`);
+    return {
+      ...schema,
+      createTable: schema.createTable,
+      columns: columnsOf(scratch, table),
+      hasRowid: hasRowid(scratch, table),
+      // SQLite makes `sqlite_sequence` with the first AUTOINCREMENT table: in a scratch database
+      // that holds nothing but this definition, it exists only if this table is one.
+      autoincrement:
+        prelude === undefined &&
+        scratch
+          .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'")
+          .get() !== undefined,
+    };
+  } finally {
+    scratch.close();
+  }
+}
+
+/** The statements `ddl` defines for `table`: run in a scratch database, after `prelude`. */
+export function definedFor(
+  ddl: string,
+  table: string,
+  prelude?: string,
+): { createTable: string; indexes: string[]; triggers: string[] } {
+  const defined = scratchSchema(ddl, table, prelude);
+  return {
+    createTable: defined.createTable,
+    indexes: defined.indexes.map((i) => i.sql),
+    triggers: defined.triggers.map((t) => t.sql),
+  };
+}
+
+/** The objects that differ between a stored schema and a defined one, by name. */
+function differences(
+  stored: TableSchema,
+  defined: TableSchema & { createTable: string },
+): string[] {
+  const out: string[] = [];
+  if (
+    stored.createTable === undefined ||
+    normalizeSchemaSql(stored.createTable) !== normalizeSchemaSql(defined.createTable)
+  )
+    out.push("the table");
+  const compare = (
+    kind: string,
+    a: Named[],
+    b: Named[],
+    same: (x: string, y: string) => boolean,
+  ) => {
+    const byName = new Map(b.map((o) => [o.name, o.sql]));
+    for (const o of a) {
+      const other = byName.get(o.name);
+      if (other === undefined || !same(o.sql, other)) out.push(`${kind} ${o.name}`);
+      byName.delete(o.name);
+    }
+    for (const name of byName.keys()) out.push(`${kind} ${name}`);
+  };
+  compare(
+    "index",
+    stored.indexes,
+    defined.indexes,
+    (x, y) => normalizeSchemaSql(x) === normalizeSchemaSql(y),
+  );
+  compare("trigger", stored.triggers, defined.triggers, (x, y) => x === y);
+  return out;
+}
+
+/** True when what the database stores for `table` equals what `ddl` defines for it. */
+export function storedAs(
+  db: Database.Database,
+  ddl: string,
+  table: string,
+  prelude?: string,
+): boolean {
+  return differences(schemaOf(db, table), scratchSchema(ddl, table, prelude)).length === 0;
+}
+
+const quoted = (name: string) => `"${name.replaceAll('"', '""')}"`;
+
+function columnsOf(db: Database.Database, table: string): string[] {
+  return (db.prepare(`PRAGMA main.table_info(${quoted(table)})`).all() as { name: string }[]).map(
+    (c) => c.name,
+  );
+}
+
+function hasRowid(db: Database.Database, table: string): boolean {
+  const row = db
+    .prepare("SELECT wr FROM pragma_table_list WHERE schema = 'main' AND name = ?")
+    .get(table) as { wr: number } | undefined;
+  return row !== undefined && row.wr === 0;
+}
+
+/** A column under one of these names hides the rowid from every query that names it. */
+const ROWID_NAMES = new Set(["rowid", "oid", "_rowid_"]);
+
+/** Rebuilds `spec.table` in place, as the comment of `TableRebuildSpec` says, inside the caller's
+ *  transaction; answers the number of rows it copied back. */
+export function rebuildTable(db: Database.Database, spec: TableRebuildSpec): { rows: number } {
+  if (!db.inTransaction)
+    throw new Error("rebuildTable: call it inside the migration's transaction");
+  const { table } = spec;
+  const exists = db
+    .prepare("SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = ?")
+    .get(table);
+  if (exists === undefined) throw new Error(`rebuildTable: no table ${table}`);
+
+  // The definition, made in a scratch database before anything here is written: what the table
+  // must read back as, and the columns the rows go back into.
+  const defined = scratchSchema(
+    [spec.createTable, ...spec.indexes, ...spec.triggers].join("\n;\n"),
+    table,
+  );
+  const fill = spec.fill ?? {};
+  const newColumns = new Map(defined.columns.map((c) => [c.toLowerCase(), c]));
+  for (const column of Object.keys(fill))
+    if (!newColumns.has(column.toLowerCase()))
+      throw new Error(`rebuildTable: fill names ${column}, which the new ${table} does not have`);
+  const oldColumns = columnsOf(db, table);
+  const hidden = oldColumns.find((c) => ROWID_NAMES.has(c.toLowerCase()));
+  if (hidden !== undefined)
+    throw new Error(`rebuildTable: ${table} has a column named ${hidden}, which hides its rowid`);
+  const oldByName = new Map(oldColumns.map((c) => [c.toLowerCase(), c]));
+  const oldHasRowid = hasRowid(db, table);
+  const pk = (
+    db.prepare(`PRAGMA main.table_info(${quoted(table)})`).all() as { name: string; pk: number }[]
+  )
+    .filter((c) => c.pk > 0)
+    .sort((a, b) => a.pk - b.pk)
+    .map((c) => quoted(c.name));
+  const count = () =>
+    db
+      .prepare(`SELECT count(*) FROM main.${quoted(table)}`)
+      .pluck()
+      .get() as number;
+  const hasSequenceTable =
+    db
+      .prepare("SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'")
+      .get() !== undefined;
+  const sequence = () =>
+    hasSequenceTable
+      ? (db.prepare("SELECT seq FROM main.sqlite_sequence WHERE name = ?").pluck().get(table) as
+          | number
+          | undefined)
+      : undefined;
+
+  const aside = `temp.${quoted(`rebuild_${table}`)}`;
+  const main = `main.${quoted(table)}`;
+  const old = oldColumns.map(quoted).join(", ");
+
+  // 1. Every foreign key is checked at the commit, not at each statement.
+  db.pragma("defer_foreign_keys = ON");
+  const rows = count();
+  const sequenceBefore = sequence();
+
+  // 2. The rows aside, with their rowid, or in the order of their primary key.
+  db.exec(`CREATE TABLE ${aside} (${old})`);
+  if (oldHasRowid)
+    db.exec(
+      `INSERT INTO ${aside} (rowid, ${old}) SELECT rowid, ${old} FROM ${main} ORDER BY rowid`,
+    );
+  else
+    db.exec(
+      `INSERT INTO ${aside} (${old}) SELECT ${old} FROM ${main}${pk.length > 0 ? ` ORDER BY ${pk.join(", ")}` : ""}`,
+    );
+
+  // 3, 4. The table goes, and comes back under its own name.
+  db.exec(`DROP TABLE ${main}`);
+  db.prepare(spec.createTable).run();
+
+  // 5. The rows back. The rowid comes first in the list, so that a column that is the new rowid
+  //    (INTEGER PRIMARY KEY) is the one that decides it.
+  const fillByName = new Map(Object.entries(fill).map(([c, e]) => [c.toLowerCase(), e]));
+  const targets: string[] = [];
+  const values: string[] = [];
+  if (oldHasRowid && defined.hasRowid) {
+    targets.push("rowid");
+    values.push("o.rowid");
+  }
+  for (const column of defined.columns) {
+    const expression = fillByName.get(column.toLowerCase());
+    const same = oldByName.get(column.toLowerCase());
+    if (expression !== undefined) values.push(`(${expression})`);
+    else if (same !== undefined) values.push(`o.${quoted(same)}`);
+    else continue;
+    targets.push(quoted(column));
+  }
+  db.exec(
+    `INSERT INTO ${main} (${targets.join(", ")}) SELECT ${values.join(", ")} FROM ${aside} AS o ORDER BY o.rowid`,
+  );
+  if (defined.autoincrement && sequenceBefore !== undefined) {
+    const now = sequence();
+    if (now === undefined)
+      db.prepare("INSERT INTO main.sqlite_sequence (name, seq) VALUES (?, ?)").run(
+        table,
+        sequenceBefore,
+      );
+    else if (now < sequenceBefore)
+      db.prepare("UPDATE main.sqlite_sequence SET seq = ? WHERE name = ?").run(
+        sequenceBefore,
+        table,
+      );
+  }
+
+  // 6, 7. The indexes, the triggers, and the copy dropped.
+  for (const index of spec.indexes) db.prepare(index).run();
+  for (const trigger of spec.triggers) db.prepare(trigger).run();
+  db.exec(`DROP TABLE ${aside}`);
+
+  // The checks, inside the transaction: a throw rolls the caller's transaction back.
+  const after = count();
+  if (after !== rows)
+    throw new Error(`rebuildTable: ${table} holds ${after} rows after its rebuild, ${rows} before`);
+  const dangling = db.pragma("foreign_key_check") as unknown[];
+  if (dangling.length > 0)
+    throw new Error(
+      `rebuildTable: after the rebuild of ${table}, foreign_key_check finds ${dangling.length} rows: ${JSON.stringify(dangling.slice(0, 5))}`,
+    );
+  const differing = differences(schemaOf(db, table), defined);
+  if (differing.length > 0)
+    throw new Error(
+      `rebuildTable: ${table} does not read back as its definition: ${differing.join(", ")}`,
+    );
+  return { rows };
+}

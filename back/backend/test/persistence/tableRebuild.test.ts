@@ -1,0 +1,328 @@
+/**
+ * `rebuildTable`: a table that other tables point at, and that carries triggers, is rebuilt in
+ * place. Its rows are copied aside, the table is dropped and created again under its own name,
+ * the rows come back with their rowids, then its indexes, then its triggers. Then it checks: the
+ * same number of rows, no dangling foreign key, and every object of the definition read back as
+ * `definedFor` gives it. A failed check throws from inside the caller's transaction, so nothing
+ * stays. `storedAs` compares a stored table with a definition the same way.
+ *
+ * Every test runs on the schema of `6470356c` (`earlierShapeDb`), with the rows `seedEarlierShape`
+ * writes there: a draft, a linked and an abandoned legal body, and the eleven kinds of rows that
+ * point at a legal body.
+ */
+import type Database from "better-sqlite3";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import {
+  type TableRebuildSpec,
+  definedFor,
+  rebuildTable,
+  storedAs,
+} from "../../src/persistence/tableRebuild";
+import { type SeededShape, earlierShapeDb, seedEarlierShape } from "../helpers/earlierShapeDb";
+
+/** The eleven tables whose rows point at a legal body. */
+const CHILDREN = [
+  "statement_log",
+  "legal_body_events",
+  "agreement_adoptions",
+  "charter_grants",
+  "charter_publications",
+  "charter_grant_changes",
+  "statement_reads",
+  "treasury_declarations",
+  "pot_declarations",
+  "grant_notice_links",
+  "grant_presence_checks",
+] as const;
+
+let db: Database.Database;
+let seeded: SeededShape;
+beforeEach(() => {
+  db = earlierShapeDb("6470356c");
+  seeded = seedEarlierShape(db);
+});
+afterEach(() => db.close());
+
+interface Stored {
+  name: string;
+  type: string;
+  sql: string;
+}
+
+/** What the database stores for `table`: the table, its indexes and the triggers on it. */
+function storedObjects(table: string): Stored[] {
+  return db
+    .prepare(
+      `SELECT name, type, sql FROM sqlite_master
+        WHERE tbl_name = ? COLLATE NOCASE AND sql IS NOT NULL ORDER BY type, name`,
+    )
+    .all(table) as Stored[];
+}
+
+/** The table's definition as the database stores it, as a spec. */
+function ownSpec(table: string): TableRebuildSpec {
+  const objects = storedObjects(table);
+  const of = (type: string) => objects.filter((o) => o.type === type).map((o) => o.sql);
+  const [createTable] = of("table");
+  if (createTable === undefined) throw new Error(`no table ${table}`);
+  return { table, createTable, indexes: of("index"), triggers: of("trigger") };
+}
+
+/** The definition written as one DDL text, as a schema constant would hold it. */
+const ddlOf = (spec: TableRebuildSpec) =>
+  [spec.createTable, ...spec.indexes, ...spec.triggers].map((s) => `${s};`).join("\n");
+
+/** Every row of a table, its rowid first where it has one, in rowid or primary-key order. */
+function rowsOf(table: string): unknown[] {
+  const withoutRowid = (
+    db
+      .prepare("SELECT wr FROM pragma_table_list WHERE schema = 'main' AND name = ?")
+      .get(table) as {
+      wr: number;
+    }
+  ).wr;
+  return db
+    .prepare(
+      withoutRowid ? `SELECT * FROM "${table}"` : `SELECT rowid, * FROM "${table}" ORDER BY rowid`,
+    )
+    .all();
+}
+
+/** The storage class of every column of every row, in rowid or primary-key order. */
+function storageClassesOf(table: string): unknown[] {
+  const cols = (db.prepare(`PRAGMA table_info("${table}")`).all() as { name: string }[]).map(
+    (c) => `typeof("${c.name}")`,
+  );
+  return db
+    .prepare(`SELECT ${cols.join(", ")} FROM "${table}"`)
+    .raw()
+    .all();
+}
+
+const everyTable = () =>
+  Object.fromEntries(["legal_bodies", ...CHILDREN].map((t) => [t, rowsOf(t)]));
+
+const rebuildInTransaction = (spec: TableRebuildSpec) =>
+  db.transaction(() => rebuildTable(db, spec)).immediate();
+
+describe("rebuildTable", () => {
+  test("1.1 the rows go back under the table's own name, and every row that points at them stays", () => {
+    for (const child of CHILDREN) expect(rowsOf(child).length, child).toBeGreaterThan(0);
+    const before = everyTable();
+
+    const result = rebuildInTransaction(ownSpec("legal_bodies"));
+
+    expect(result).toEqual({ rows: 3 });
+    expect(db.inTransaction).toBe(false);
+    expect(db.pragma("foreign_key_check")).toEqual([]);
+    expect(everyTable()).toEqual(before);
+    // No copy is left behind.
+    expect(db.prepare("SELECT name FROM temp.sqlite_master WHERE type = 'table'").all()).toEqual(
+      [],
+    );
+  });
+
+  test("1.2 the triggers come back only after the copy", () => {
+    rebuildInTransaction(ownSpec("legal_bodies"));
+
+    const states = db
+      .prepare("SELECT legal_body_id, binding_state FROM legal_bodies ORDER BY rowid")
+      .all();
+    expect(states).toEqual([
+      { legal_body_id: seeded.legalBodies.draft, binding_state: "draft" },
+      { legal_body_id: seeded.legalBodies.linked, binding_state: "linked" },
+      { legal_body_id: seeded.legalBodies.abandoned, binding_state: "abandoned" },
+    ]);
+    expect(() =>
+      db
+        .prepare(
+          `INSERT INTO legal_bodies (legal_body_id, public_id, tenant_id, company_id, chain_id,
+             factory, guardian, amendment_delay, binding_state)
+           SELECT ?, ?, tenant_id, company_id, chain_id, factory, guardian, amendment_delay, 'linked'
+             FROM legal_bodies WHERE legal_body_id = ?`,
+        )
+        .run(`lb_${"9".repeat(36)}`, "9".repeat(36), seeded.legalBodies.linked),
+    ).toThrow("legal_bodies: rows are born draft and never replaced");
+  });
+
+  test("1.3 rowids are kept", () => {
+    const rowids = () =>
+      db.prepare("SELECT rowid, legal_body_id FROM legal_bodies ORDER BY rowid").all();
+    const before = rowids();
+    expect(before).toHaveLength(3);
+
+    rebuildInTransaction(ownSpec("legal_bodies"));
+
+    expect(rowids()).toEqual(before);
+  });
+
+  test("1.4 a table without rowid keeps its rows in order", () => {
+    const before = db.prepare("SELECT * FROM pot_declarations").all();
+    expect(before.map((r) => (r as { act: string }).act)).toEqual([
+      "declared",
+      "removed",
+      "declared",
+    ]);
+
+    expect(rebuildInTransaction(ownSpec("pot_declarations"))).toEqual({ rows: 3 });
+
+    expect(db.prepare("SELECT * FROM pot_declarations").all()).toEqual(before);
+    expect(db.pragma("foreign_key_check")).toEqual([]);
+  });
+
+  test("1.5 a failed check undoes everything", () => {
+    const own = ownSpec("legal_bodies");
+    const stricter: TableRebuildSpec = {
+      ...own,
+      createTable: own.createTable.replace(
+        /\)\s*$/,
+        ",\n    CHECK (binding_state != 'abandoned')\n  )",
+      ),
+    };
+    expect(stricter.createTable).not.toBe(own.createTable);
+    const objects = storedObjects("legal_bodies");
+    const before = everyTable();
+
+    expect(() => rebuildInTransaction(stricter)).toThrow();
+
+    expect(db.inTransaction).toBe(false);
+    expect(storedObjects("legal_bodies")).toEqual(objects);
+    expect(everyTable()).toEqual(before);
+    expect(db.prepare("SELECT name FROM temp.sqlite_master").all()).toEqual([]);
+  });
+
+  describe("1.6 fill", () => {
+    test("a new NOT NULL column takes the value of its expression over the old row", () => {
+      const own = ownSpec("pot_declarations");
+      const anchor = "    PRIMARY KEY (legal_body_id, declared_at)";
+      expect(own.createTable).toContain(anchor);
+      const before = db.prepare("SELECT * FROM pot_declarations").all();
+
+      rebuildInTransaction({
+        ...own,
+        createTable: own.createTable.replace(anchor, `    guardian TEXT NOT NULL,\n${anchor}`),
+        fill: {
+          guardian: "(SELECT guardian FROM legal_bodies b WHERE b.legal_body_id = o.legal_body_id)",
+        },
+      });
+
+      const after = db.prepare("SELECT * FROM pot_declarations").all() as Record<string, unknown>[];
+      expect(after).toEqual(
+        (before as Record<string, unknown>[]).map((r) => ({
+          ...r,
+          guardian: seeded.accounts.A.session,
+        })),
+      );
+    });
+
+    test("a renamed column takes the old column's values", () => {
+      const own = ownSpec("pot_declarations");
+      expect(own.createTable).toContain("salt_nonce");
+      const before = db
+        .prepare("SELECT legal_body_id, declared_at, salt_nonce FROM pot_declarations")
+        .all() as { legal_body_id: string; declared_at: number; salt_nonce: string | null }[];
+      expect(before.filter((r) => r.salt_nonce !== null)).toHaveLength(2);
+
+      rebuildInTransaction({
+        ...own,
+        createTable: own.createTable.replaceAll("salt_nonce", "pot_salt_nonce"),
+        fill: { pot_salt_nonce: "o.salt_nonce" },
+      });
+
+      const columns = (
+        db.prepare("PRAGMA table_info(pot_declarations)").all() as {
+          name: string;
+        }[]
+      ).map((c) => c.name);
+      expect(columns).toContain("pot_salt_nonce");
+      expect(columns).not.toContain("salt_nonce");
+      expect(
+        db
+          .prepare(
+            "SELECT legal_body_id, declared_at, pot_salt_nonce AS salt_nonce FROM pot_declarations",
+          )
+          .all(),
+      ).toEqual(before);
+    });
+  });
+
+  test("1.7 outside a transaction it throws and changes nothing", () => {
+    const objects = storedObjects("legal_bodies");
+    const before = everyTable();
+
+    expect(() => rebuildTable(db, ownSpec("legal_bodies"))).toThrow(
+      "rebuildTable: call it inside the migration's transaction",
+    );
+
+    expect(storedObjects("legal_bodies")).toEqual(objects);
+    expect(everyTable()).toEqual(before);
+  });
+
+  test("1.7 a table not stored under that exact name is refused, and nothing changes", () => {
+    const objects = storedObjects("legal_bodies");
+    const before = everyTable();
+
+    expect(() =>
+      rebuildInTransaction({ ...ownSpec("legal_bodies"), table: "Legal_Bodies" }),
+    ).toThrow("rebuildTable: no table Legal_Bodies");
+
+    expect(storedObjects("legal_bodies")).toEqual(objects);
+    expect(everyTable()).toEqual(before);
+  });
+
+  test("1.8 storage classes are kept", () => {
+    for (const table of ["legal_bodies", "pot_declarations", "legal_body_events"]) {
+      const before = storageClassesOf(table);
+      expect(before.length, table).toBeGreaterThan(0);
+
+      rebuildInTransaction(ownSpec(table));
+
+      expect(storageClassesOf(table), table).toEqual(before);
+    }
+  });
+
+  test("an AUTOINCREMENT table keeps its sequence, so no id is given out twice", () => {
+    const sequence = () =>
+      db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'legal_body_events'").pluck().get();
+    // The sequence stands above the last row, as after a row that was rolled back.
+    db.prepare("UPDATE sqlite_sequence SET seq = seq + 5 WHERE name = 'legal_body_events'").run();
+    const before = sequence();
+
+    rebuildInTransaction(ownSpec("legal_body_events"));
+
+    expect(sequence()).toBe(before);
+  });
+
+  test("1.9 storedAs is true after a rebuild from the same definition, false when one CHECK differs", () => {
+    const own = ownSpec("legal_bodies");
+    rebuildInTransaction(own);
+
+    expect(storedAs(db, ddlOf(own), "legal_bodies")).toBe(true);
+    const other = ddlOf(own).replace(
+      "amendment_delay BETWEEN 172800 AND 2592000",
+      "amendment_delay BETWEEN 172800 AND 2592001",
+    );
+    expect(other).not.toBe(ddlOf(own));
+    expect(storedAs(db, other, "legal_bodies")).toBe(false);
+  });
+});
+
+describe("definedFor", () => {
+  test("gives the table, its indexes and the triggers ON it, after the prelude", () => {
+    const own = ownSpec("charter_grant_changes");
+    const grants = ownSpec("charter_grants");
+    // The DDL of the grant changes holds a trigger on the grants: it needs them, and is not theirs.
+    const onGrants = grants.triggers.find((t) =>
+      t.includes("trg_charter_grants_not_after_revocation"),
+    );
+    expect(onGrants).toBeDefined();
+    const ddl = `${ddlOf(own)}\n${onGrants};`;
+
+    const defined = definedFor(ddl, "charter_grant_changes", `${grants.createTable};`);
+
+    expect(defined.createTable).toBe(own.createTable);
+    expect(defined.indexes).toEqual(own.indexes);
+    expect([...defined.triggers].sort()).toEqual([...own.triggers].sort());
+    expect(storedAs(db, ddl, "charter_grant_changes", `${grants.createTable};`)).toBe(true);
+  });
+});
