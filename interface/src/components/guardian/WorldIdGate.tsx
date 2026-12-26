@@ -18,6 +18,7 @@ import {
   type WorldIdGateState,
 } from "@/lib/legalBody/worldIdGate";
 import { CheckIcon, cx } from "@/components/onboarding/primitives";
+import { ADMITTED_LINE, isNoviException } from "@/lib/worldIdCredential";
 
 /**
  * The guardian's World ID record and the way to put one on it, for any flow that asks for a
@@ -146,6 +147,8 @@ export function useWorldIdGate({
 /**
  * The line that says what is on record: the check icon and one sentence. Emerald for a row the
  * gate accepts; amber for a waiver, accepted or not, and for any row the gate does not accept.
+ * An account Novi Corpus admits without World ID is not a waiver: accepted, it reads
+ * `ADMITTED_LINE`, never a World ID kind, whatever line the flow passes.
  * A flow that refuses rows (`requireRealHuman`) passes its own `notAcceptedSentence`; without
  * one, a refused row shows no record line at all, since the record line would read as a verified
  * human the gate just refused. Renders nothing when there is no row.
@@ -170,8 +173,11 @@ export function WorldIdStatusRow({
     ? waiverSentence
     : `Verified human — ${state.credential ?? "proof of personhood"}`;
   const notAccepted = state.kind === "not_accepted";
-  const shownLine =
-    !waiver && acceptedLine ? acceptedLine(state.credential ?? "proof of personhood") : recordLine;
+  const shownLine = isNoviException(state.credential)
+    ? ADMITTED_LINE
+    : !waiver && acceptedLine
+      ? acceptedLine(state.credential ?? "proof of personhood")
+      : recordLine;
 
   return (
     <div

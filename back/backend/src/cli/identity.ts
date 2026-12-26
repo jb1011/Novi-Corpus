@@ -41,7 +41,7 @@ import {
   validateIdentityCheck,
 } from "../persistence/identityRepository";
 import { SqliteIdentitySessionRepository } from "../persistence/identitySessionRepository";
-import { SqliteWorldStore } from "../persistence/worldStore";
+import { EXCEPTION_CREDENTIAL, SqliteWorldStore } from "../persistence/worldStore";
 import {
   assertResidenceRecordable,
   guardianScopeModeOf,
@@ -299,7 +299,9 @@ function writtenOf(row: GuardianIdentityCheck): Record<string, unknown> {
 /**
  * The guardian's World row for the guardian action, whose nullifier the record copies. On
  * production it must be a real human's (`realHumanState`: an accepted credential, recorded under
- * World's production environment); a sandbox deployment takes any row, a waiver among them.
+ * World's production environment); a sandbox deployment takes any row, a waiver among them. On
+ * production an account Novi Corpus admits without World ID (`EXCEPTION_CREDENTIAL`) is refused:
+ * its identity check must be the automatic one, so none of its checks is typed in by hand.
  */
 function guardianNullifier(
   world: WorldIdDeps | undefined,
@@ -309,6 +311,10 @@ function guardianNullifier(
   if (environment === "production") {
     const state = realHumanState(world, tenantId, environment);
     if (!state.ok) refuse("the account has no production World ID verification");
+    if (state.verification.credential === EXCEPTION_CREDENTIAL)
+      refuse(
+        "this account is admitted without World ID: its identity check must be the automatic one, so no check is recorded by hand for it",
+      );
     return state.verification.nullifier;
   }
   if (world === undefined)
@@ -557,6 +563,27 @@ export interface CorrectNameOptions extends DecisionOptions {
 /** What the search on a corrected name can find: a corrected name is searched, never `not_run`. */
 const CORRECTED_WATCHLIST = ["clear", "hit"] as const satisfies readonly Watchlist[];
 
+const EXCEPTION_DECISION_WARNING =
+  "This account is admitted without World ID. After this decision its legal bodies read guardianHumanVerified false: on production that flag counts an identity record only when the provider wrote it.";
+
+/**
+ * The warning `identity:accept` and `identity:correct-name` add to their output on a production
+ * deployment for an account Novi Corpus admits without World ID: the record the store serves it is
+ * of `EXCEPTION_CREDENTIAL`. The row a decision writes carries the operator, and on production the
+ * public "verified human" of such an account counts only a record the provider wrote
+ * (`automaticIdentityStands`). Read before the decision, so a failed read writes nothing. None on a
+ * sandbox, none for any other account.
+ */
+function exceptionDecisionWarning(
+  db: Database.Database,
+  cfg: Config,
+  tenantId: string,
+): { warning?: string } {
+  if (legalBodyEnvironment(cfg) !== "production" || cfg.world === undefined) return {};
+  const served = new SqliteWorldStore(db).findByTenant(tenantId, cfg.world.action);
+  return served?.credential === EXCEPTION_CREDENTIAL ? { warning: EXCEPTION_DECISION_WARNING } : {};
+}
+
 /** What a decision row carries over from the row it decides: everything but the status, the
  *  expiry, the names and the review reasons. */
 type Carried = Omit<
@@ -729,7 +756,8 @@ export function reviewIdentity(
     });
   const pii = requirePii(cfg);
   const fingerprintKey = requireNameHmacKey(cfg);
-  return decide(db, tenantId, opts, {
+  const warned = exceptionDecisionWarning(db, cfg, tenantId);
+  const accepted = decide(db, tenantId, opts, {
     kind: "accepted",
     opsEvent: "identity_accepted",
     codes: ACCEPT_DECISION_CODES,
@@ -767,6 +795,7 @@ export function reviewIdentity(
       };
     },
   });
+  return { ...accepted, ...warned };
 }
 
 /**
@@ -842,7 +871,8 @@ export function correctIdentityName(
     refuse(
       "on production identity:correct-name needs the sanctions search on the corrected name: --watchlist clear or hit",
     );
-  return decide(db, tenantId, opts, {
+  const warned = exceptionDecisionWarning(db, cfg, tenantId);
+  const corrected = decide(db, tenantId, opts, {
     kind: "name_corrected",
     opsEvent: "identity_name_corrected",
     codes: NAME_CORRECTION_CODES,
@@ -894,6 +924,7 @@ export function correctIdentityName(
       };
     },
   });
+  return { ...corrected, ...warned };
 }
 
 // ── identity:show ────────────────────────────────────────────────────────────────────────────

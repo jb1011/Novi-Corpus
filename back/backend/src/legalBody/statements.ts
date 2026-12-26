@@ -17,7 +17,13 @@ import {
   type StatementChainPort,
   type StatementSnapshot,
 } from "../adapters/arc/legalBodyChain";
-import { type WorldIdDeps, realHumanState } from "../api/routes/worldId";
+import {
+  type WorldIdDeps,
+  exceptionCountsInPublic,
+  humanBasisOf,
+  publicHumanVerified,
+  realHumanState,
+} from "../api/routes/worldId";
 import { redactPii } from "../formation/pii";
 import { companyFiled, einIssued } from "../formation/status";
 import { type IdentityDeps, agreesWithWorld, currentRecord } from "../identity/state";
@@ -827,13 +833,15 @@ interface RecordedFacts {
  *    back), the records below are not known to be about the wallet that guards the body: both
  *    flags are false, and neither the World row nor the identity record is read. Otherwise both
  *    are read as below;
- *  - whether the guardian is a verified human. A failed read of it throws: it says nothing about
- *    the guardian;
  *  - on production, whether the guardian's identity record is verified at the issue
  *    (`currentRecord`) and is the person of the account's current World row (`agreesWithWorld`):
  *    false when the tenant has no record, the record is another person's, or the record is not
  *    wired on this deployment. A sandbox never reads it, and states false. Not signed: the lookup
- *    by agent states it beside the statement.
+ *    by agent states it beside the statement;
+ *  - whether the guardian is a verified human (`publicHumanVerified`), where an account Novi
+ *    Corpus admits without World ID counts on production only while that identity record stands
+ *    and a provider's adapter wrote it. A failed read of it throws: it says nothing about the
+ *    guardian.
  * A database read that fails throws.
  */
 function recordedFacts(
@@ -885,8 +893,6 @@ function recordedFacts(
   const guardianDiffers = !isAddressEqual(chainGuardian, row.guardian);
   if (guardianDiffers) guardianDiffersLine(row.legalBodyId, nowMs);
   const guardianKnown = !guardianDiffers && !guardianChangeNoted;
-  const guardianHumanVerified =
-    guardianKnown && realHumanState(deps.world, row.tenantId, deps.environment).ok;
   // On the statement's own clock, so the fact is of the instant the statement is issued at. The
   // record is keyed by the checksummed tenant id, and the repository refuses any other spelling:
   // a row an older version stored unchecksummed must not make the answer throw. A record of
@@ -899,6 +905,21 @@ function recordedFacts(
       : undefined;
   const guardianIdentityVerified =
     record !== undefined && agreesWithWorld(record, deps.world, identityTenant);
+  // The one rule of every public "verified human" (`publicHumanVerified`): the record of an account
+  // Novi Corpus admits without World ID counts on production only while the record above stands
+  // and a provider's adapter wrote it (`exceptionCountsInPublic`). Read only while the guardian is
+  // known, as the record above is.
+  const human = guardianKnown
+    ? realHumanState(deps.world, row.tenantId, deps.environment)
+    : undefined;
+  const guardianHumanVerified =
+    human?.ok === true &&
+    publicHumanVerified(human.verification, () =>
+      exceptionCountsInPublic(
+        deps.environment,
+        guardianIdentityVerified && record?.operator === null,
+      ),
+    );
   return {
     provider: company.provider,
     attestation,
@@ -915,6 +936,10 @@ function recordedFacts(
       companyStatus: company.status,
       humanVerified: guardianHumanVerified,
       identityVerified: guardianIdentityVerified,
+      humanBasis: humanBasisOf(
+        human?.ok === true ? human.verification : undefined,
+        guardianHumanVerified,
+      ),
     },
   };
 }

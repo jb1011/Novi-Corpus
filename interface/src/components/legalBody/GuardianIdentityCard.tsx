@@ -30,6 +30,8 @@ type Names = { firstName: string; lastName: string };
 
 type CardProps = {
   view: Exclude<IdentityCardView, { kind: "hidden" }>;
+  /** The account is one Novi Corpus admits without World ID: the card says so in place of `why`. */
+  admitted?: boolean;
   busy: boolean;
   /** The start answered an address and the browser is leaving for it. */
   leaving: boolean;
@@ -116,6 +118,7 @@ const WARN_KINDS: readonly IdentityCardKind[] = [
 
 function AutomaticCard({
   view,
+  admitted = false,
   busy,
   leaving,
   problem,
@@ -133,7 +136,7 @@ function AutomaticCard({
       <div className="flex flex-col gap-4">
         <div className="flex flex-col gap-2">
           <p className="text-[15px] text-ink">{G.title}</p>
-          <p className="text-[13px] leading-[1.6] text-muted">{A.why}</p>
+          <p className="text-[13px] leading-[1.6] text-muted">{admitted ? A.whyAdmitted : A.why}</p>
         </div>
 
         {text.record && (

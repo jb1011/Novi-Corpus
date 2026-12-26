@@ -5,8 +5,9 @@
  * the two types, their domain and the words, and the sentences the record serves beside a change.
  * And for the page of an agent's signed act: the form's type, its domain, its words, its fields,
  * its rules and its time, the check's reasons and sentences, what a check does not tell, and the
- * worked example with its digest. A change to any of them, in the code or on a page, fails here
- * until the two agree again.
+ * worked example with its digest. And for what `guardianHumanVerified` means: the summary, the
+ * row and the sandbox note. A change to any of them, in the code or on a page, fails here until the
+ * two agree again.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -42,6 +43,9 @@ import {
 } from "../../src/legalBody/grantChange";
 import type { PotBlock } from "../../src/legalBody/pot";
 import {
+  GUARDIAN_HUMAN_VERIFIED_MEANING,
+  GUARDIAN_HUMAN_VERIFIED_SANDBOX,
+  GUARDIAN_HUMAN_VERIFIED_SUMMARY,
   LEGAL_BODY_STATEMENT_TYPE_STRING,
   PUBLIC_STATEMENT_CLOCK_SKEW_SECONDS,
   PUBLIC_STATEMENT_DOMAIN_NAME,
@@ -301,4 +305,15 @@ test("the statement page shows the two new keys of the Charter block, the record
   expect(text).toContain(`> ${CHARTER_RECORD_NOTES.actFormPublished}\n`);
   expect(text).toContain("(/identity/agent-act/)");
   expect(text).toContain("the address is the agent's wallet or the legal body's own address");
+});
+
+test("the statement page says what guardianHumanVerified means in the code's words: in its summary, its row and its sandbox note, and none of the earlier words", () => {
+  const text = page();
+  expect(text).toContain(`\n* ${GUARDIAN_HUMAN_VERIFIED_SUMMARY}\n`);
+  expect(text).toContain(
+    `\n| \`guardianHumanVerified\` | ${GUARDIAN_HUMAN_VERIFIED_MEANING} | \`false\` |\n`,
+  );
+  expect(text).toContain(`\n${GUARDIAN_HUMAN_VERIFIED_SANDBOX}\n`);
+  expect(text).not.toContain("(a waiver does not count). It never says who.");
+  expect(text).not.toContain("whether the guardian completed World ID verification;");
 });

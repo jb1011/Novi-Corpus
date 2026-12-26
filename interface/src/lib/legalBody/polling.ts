@@ -11,6 +11,7 @@ import {
   type BindingState,
   type CompanyState,
   type GrantSafetyView,
+  type PresenceCheckStatus,
 } from "@/lib/api/types";
 import type { CompanyStep } from "@/lib/legalBody/flow";
 
@@ -119,4 +120,38 @@ export function noticePollInterval(
   if (view?.ready === true) return false;
   if (view?.notice.status === "failed") return false;
   return NOTICE_POLL_MS;
+}
+
+/* ── The wait for the presence check in World App ──────────────────────────────────────────── */
+
+/** A presence check's request is open for 300 seconds: its status is read every 2 seconds. */
+export const PRESENCE_POLL_MS = 2_000;
+/** How long after the request's end its status is still read while no read settled it. The status
+ *  door says `expired` from the end on, and settles an answer World App gave before it, so this
+ *  covers only reads that failed around the end. */
+export const PRESENCE_GRACE_MS = 30_000;
+
+/** The wait for one check is over by the screen's clock: the request's end (unix seconds) and the
+ *  grace after it are behind `nowMs`. */
+export function presenceWaitOver(expiresAt: number, nowMs: number): boolean {
+  return nowMs >= expiresAt * 1000 + PRESENCE_GRACE_MS;
+}
+
+/**
+ * The interval at which one presence check's status is read again: while it is `pending` or not
+ * read yet, until its wait is over (`presenceWaitOver`, judged by the query's own last read, the
+ * clock the screen judges the wait by). Never once the check is settled (passed, failed, expired),
+ * and never after a refusal (a 4xx: the check is not this order's, the session ended): the server
+ * said its last word on it. A read that got no answer or a 5xx is asked again on the same timer.
+ */
+export function presencePollInterval(p: {
+  status: PresenceCheckStatus | undefined;
+  error: unknown;
+  expiresAt: number;
+  readAtMs: number;
+}): number | false {
+  if (p.status !== undefined && p.status.status !== "pending") return false;
+  if (p.error instanceof ApiError && p.error.status >= 400 && p.error.status < 500) return false;
+  if (presenceWaitOver(p.expiresAt, p.readAtMs)) return false;
+  return PRESENCE_POLL_MS;
 }

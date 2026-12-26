@@ -48,6 +48,7 @@ import { SqliteApiKeyStore } from "../../src/persistence/apiKeyStore";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteFormationRepository } from "../../src/persistence/formationRepository";
+import { SqliteGrantPresenceCheckRepository } from "../../src/persistence/grantPresenceCheckRepository";
 import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEmailRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
@@ -90,6 +91,7 @@ import {
   legalTextsWithStatus,
   linkFor,
   openLegalBodyStores,
+  passPresenceCheck,
   sessionOf,
   signedLink,
 } from "../helpers/legalBodyFixtures";
@@ -966,7 +968,11 @@ describe("the notice before a grant is served for signature", () => {
   const SHOWN = { guardianNoticeVersion: GUARDIAN_PRIVACY_NOTICE.version };
 
   /** A draft of the guardian on the Charter pair with grant `A`, placed through the order door of a
-   *  test deployment (the production door needs the identity record). */
+   *  test deployment (the production door needs the identity record). The Guardian confirms in
+   *  World App that they are present as it is placed (`passPresenceCheck`, at this test's clock):
+   *  where the presence check is required, the doors find it in time; where it is not, they do not
+   *  look. The presence check's own rules at these doors are
+   *  test/legalBody/grantPresenceAdoption.test.ts's. */
   async function charterOrdered(): Promise<string> {
     const app = makeApp(orderDeps({ texts: CHARTER_LEGAL_TEXTS }));
     const companyId = customerCompany(s, guardian.address, {
@@ -980,8 +986,27 @@ describe("the notice before a grant is served for signature", () => {
       }),
     );
     expect(placed.status).toBe(201);
-    return placed.body.id as string;
+    const id = placed.body.id as string;
+    passPresenceCheck(
+      orderDeps({ texts: CHARTER_LEGAL_TEXTS, grantSafety: grantSafetyDepsOf(db, outbox) }),
+      s.repo.findById(id) as LegalBodyRecord,
+      seconds(),
+    );
+    return id;
   }
+  /** The view's presence block on a production deployment for the draft `id`: required, and the
+   *  check `charterOrdered` passed, in time. */
+  const presencePassed = (id: string) => {
+    const passedAt = new SqliteGrantPresenceCheckRepository(db).newestOf(id)?.passedAt as number;
+    return {
+      required: true,
+      enrolled: false,
+      admitted: false,
+      status: "passed",
+      passedAt,
+      validUntil: passedAt + 900,
+    };
+  };
 
   /** Both doors' answers, with their Retry-After: the acting door with a body of the right shape,
    *  since each of these refusals comes before the signature is read; both with the version of the
@@ -1009,6 +1034,7 @@ describe("the notice before a grant is served for signature", () => {
   const PRESENCE = {
     required: false,
     enrolled: false,
+    admitted: false,
     status: "none",
     passedAt: null,
     validUntil: null,
@@ -1304,7 +1330,7 @@ describe("the notice before a grant is served for signature", () => {
     expect(unrecorded.status).toBe(200);
     expect(unrecorded.body).toStrictEqual({
       needed: true,
-      presence: PRESENCE,
+      presence: presencePassed(id),
       notice: notice({ address: "missing" }),
       ready: false,
     });
@@ -1312,7 +1338,7 @@ describe("the notice before a grant is served for signature", () => {
     record();
     expect((await view(app, id)).body).toStrictEqual({
       needed: true,
-      presence: PRESENCE,
+      presence: presencePassed(id),
       notice: notice({}),
       ready: false,
     });
@@ -1332,7 +1358,7 @@ describe("the notice before a grant is served for signature", () => {
     const sentAt = seconds();
     expect((await view(app, id)).body).toStrictEqual({
       needed: true,
-      presence: PRESENCE,
+      presence: presencePassed(id),
       notice: notice({ status: "sent", sentAt }),
       ready: true,
     });

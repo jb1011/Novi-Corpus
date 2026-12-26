@@ -6,6 +6,7 @@ import type { PublicEntityRow } from "../../persistence/entityRepository";
 import type { ApiDeps } from "../app";
 import { FRESH_CACHE_CONTROL, NO_STORE } from "./legalBodies";
 import { metadataBaseOf } from "./metadata";
+import { publicHumanVerified } from "./worldId";
 
 /** A job is "settled" once escrowed USDC has paid out on-chain. `reputed` is a settled job that
  *  also earned reputation — same canonical definition as routes/reputation.ts. */
@@ -183,8 +184,12 @@ export function mountTransparencyRoutes(app: Hono<{ Variables: AuthVars }>, deps
         walletProvider: e.walletProvider ?? "turnkey",
         // A waiver grants access, not personhood: it is on record (credential "waiver") but
         // never human-verified — the same rule GET /metadata/:publicId applies, so the two
-        // public surfaces cannot disagree about the same guardian.
-        humanVerified: Boolean(gv) && gv?.credential !== "waiver",
+        // public surfaces cannot disagree about the same guardian (`publicHumanVerified`).
+        humanVerified: publicHumanVerified(
+          gv,
+          () =>
+            e.ownerTenantId !== null && deps.worldId?.exceptionBacked?.(e.ownerTenantId) === true,
+        ),
         credential: gv?.credential ?? null,
         createdAt: e.createdAt,
         // Formation (design §8). Present only for an entity actually pinned to a provider;

@@ -9,6 +9,10 @@
  * Statement v3, after Demo Day, signs the fact and removes this key. On a sandbox the key is absent
  * and the record is never read. The statement log's evidence records the fact as `identityVerified`.
  *
+ * For a guardian Novi Corpus admits without World ID, the signed `guardianHumanVerified` is true on
+ * production only while the automatic identity check stands: a verified record its adapter wrote,
+ * of the account's current World row, at the statement's issue.
+ *
  * The statement service over a real in-memory database and a fake chain, on a fixed clock. Every
  * key is one of anvil's published test accounts, every other address a placeholder, every name and
  * filing number an invention, and the PII key a constant test key.
@@ -30,7 +34,10 @@ import {
   SqliteIdentityRepository,
 } from "../../src/persistence/identityRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
+import { SqliteWorldIdExceptionRepository } from "../../src/persistence/worldIdExceptionRepository";
+import { EXCEPTION_CREDENTIAL, newExceptionReference } from "../../src/persistence/worldStore";
 import {
+  ACTION,
   CHAIN_ID,
   TEST_PII_RING,
   identityOver,
@@ -264,6 +271,120 @@ describe("on production the body answer states guardianIdentityVerified, unsigne
     const body = await answerOf(production(), "7");
     expect(body).toMatchObject({ agentId: "7", legalBody: false });
     expect("guardianIdentityVerified" in body).toBe(false);
+  });
+});
+
+describe("on production, a guardian Novi Corpus admits without World ID", () => {
+  const list = () => new SqliteWorldIdExceptionRepository(s.db);
+  let reference: string;
+  let row: LegalBodyRecord;
+
+  beforeEach(() => {
+    // The tenant's only World row is the exception's: no World ID verification is recorded.
+    const companyId = readyCompany(s, { human: false });
+    s.checks.append(passedCheck(companyId));
+    row = bodyIn("linked", s, companyId);
+    chain.link(row);
+    reference = newExceptionReference();
+    const recorded = s.store.recordVerification({
+      nullifier: reference,
+      action: ACTION,
+      tenantId: TENANT,
+      issuerSchemaId: null,
+      credential: EXCEPTION_CREDENTIAL,
+      environment: "production",
+      verifiedAt: CLOCK_MS - 60 * DAY_MS,
+      expiresAtMin: null,
+    });
+    expect(recorded).toBe(true);
+    const added = list().add({
+      address: TENANT,
+      reference,
+      environment: "production",
+      label: "entry-a",
+      reason: "no World ID path",
+      at: CLOCK_MS - 60 * DAY_MS,
+      operator: "op-a",
+      osUser: "deploy",
+    });
+    expect(added.written).toBe(true);
+  });
+
+  /** The guardian's passed identity record, completed a month before the clock and due at
+   *  `expiresAt`, copying the exception's reference, as the automatic check's adapter writes one:
+   *  no operator. */
+  function automaticRecord(expiresAt: number): void {
+    const at = CLOCK_MS - 30 * DAY_MS;
+    identityRepo.append(
+      {
+        ...passedIdentityRow(TENANT, { at, expiresAt, nullifier: reference }),
+        operator: null,
+        operatorOsUser: null,
+      },
+      { kind: "recorded", at, actor: "system", actorOsUser: null, reasonCode: null, reason: null },
+    );
+  }
+
+  /** The statement about agent 42 under `deps`. */
+  async function statementOf(deps: LegalBodyStatementDeps = production()) {
+    const out = await statementForAgent(deps, "42");
+    if (out.kind !== "statement") throw new Error(`expected a statement, got ${out.kind}`);
+    return out;
+  }
+
+  test("no identity record: guardianHumanVerified false, resting on nothing", async () => {
+    const out = await statementOf();
+    expect(out.statement.message.guardianHumanVerified).toBe(false);
+    expect(out.guardianIdentityVerified).toBe(false);
+    expect(s.statements.latest(row.legalBodyId)?.evidence).toMatchObject({
+      humanVerified: false,
+      humanBasis: "none",
+    });
+  });
+
+  test("a verified record written by the automatic check: guardianHumanVerified true, resting on the exception, and guardianIdentityVerified true", async () => {
+    automaticRecord(CLOCK_MS + 3 * 365 * DAY_MS);
+    const out = await statementOf();
+    expect(out.statement.message.guardianHumanVerified).toBe(true);
+    expect(out.guardianIdentityVerified).toBe(true);
+    expect(s.statements.latest(row.legalBodyId)?.evidence).toMatchObject({
+      humanVerified: true,
+      identityVerified: true,
+      humanBasis: "exception",
+    });
+  });
+
+  test("the same record written by an operator's hand: guardianHumanVerified false, while guardianIdentityVerified is true", async () => {
+    recordIdentity(identityRepo, TENANT, {
+      at: CLOCK_MS - 30 * DAY_MS,
+      expiresAt: CLOCK_MS + 3 * 365 * DAY_MS,
+      nullifier: reference,
+    });
+    const out = await statementOf();
+    expect(out.statement.message.guardianHumanVerified).toBe(false);
+    expect(out.guardianIdentityVerified).toBe(true);
+  });
+
+  test("the automatic record expired at the statement's clock: false, though the identity deps' own clock would read it verified", async () => {
+    automaticRecord(CLOCK_MS - DAY_MS);
+    const earlier = identityOver(identityRepo, () => CLOCK_MS - 2 * DAY_MS);
+    const out = await statementOf(production({ identity: earlier }));
+    expect(out.statement.message.guardianHumanVerified).toBe(false);
+    expect(out.guardianIdentityVerified).toBe(false);
+  });
+
+  test("the entry removed while the record is still verified: false", async () => {
+    automaticRecord(CLOCK_MS + 3 * 365 * DAY_MS);
+    expect((await statementOf()).statement.message.guardianHumanVerified).toBe(true);
+    const removed = list().remove({
+      address: TENANT,
+      reason: "entry closed",
+      at: CLOCK_MS - DAY_MS,
+      operator: "op-b",
+      osUser: "root",
+    });
+    expect(removed.written).toBe(true);
+    expect((await statementOf()).statement.message.guardianHumanVerified).toBe(false);
   });
 });
 

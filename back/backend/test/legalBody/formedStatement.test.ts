@@ -273,8 +273,10 @@ describe("a declared company is stated exactly as before", () => {
       "0xafe4ea51e4230b430e867ab96c72e418159185c89badcaedd4e3087814d65c0f4cc03a3902129965032d0c7fcdd49bce5aff82546d2e27d9e85023e04634f2c21b",
   };
   const CLAIMS_BEFORE = "0x25513078d4cbb1f068ca7a33f0e70b6b68c4f366d46518ee31bfee8ac2248ecb";
+  // The evidence is not signed: since the capture it also says what the verified human rested on
+  // (`humanBasis`), and the claims hash above is unmoved.
   const EVIDENCE_BEFORE =
-    '{"checkId":1,"revocationEventId":null,"companyStatus":"ready","humanVerified":true,"identityVerified":false}';
+    '{"checkId":1,"revocationEventId":null,"companyStatus":"ready","humanVerified":true,"identityVerified":false,"humanBasis":"world_id"}';
   const MANIFEST_HASH_BEFORE = "0x29f92ddd41cdc9ee1222a405fcfe04e59043359b37b88fc533c10cf8c4fa15e0";
   const MANIFEST_BEFORE =
     '{"amendmentDelay":172800,"chain":{"chainId":31337,"factory":"0x00000000000000000000000000000000000fAc70","identityRegistry":"0x0000000000000000000000000000000000008004"},"company":{"entityType":"LLC","jurisdiction":"WY","source":"customer"},"guardian":"0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC","schema":"novi.legal-body-manifest/1","terms":{"hash":"0x35ceb02b75ae7814f48de8e07567bdf51e3c2f1be705f0714a4b37eaeefc18de","textId":"legal-body-operating-agreement","textStatus":"draft","textVersion":"2026-10-draft-1"},"version":1}\n';
@@ -381,7 +383,7 @@ describe("a company Novi formed, filed, paid and linked", () => {
         standing: "active",
         claims_hash: claimsHash(statementFromJson(out.statement.message)),
         evidence:
-          '{"checkId":null,"revocationEventId":null,"companyStatus":"ready","humanVerified":true,"identityVerified":false}',
+          '{"checkId":null,"revocationEventId":null,"companyStatus":"ready","humanVerified":true,"identityVerified":false,"humanBasis":"world_id"}',
       },
     ]);
     // A usable filing date writes no line.

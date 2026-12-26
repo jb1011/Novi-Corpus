@@ -70,6 +70,7 @@ import {
   migrate,
   openDatabase,
 } from "../../src/persistence/db";
+import type { GrantPresenceCheck } from "../../src/persistence/grantPresenceCheckRepository";
 import { SqliteGuardianEmailRepository } from "../../src/persistence/guardianEmailRepository";
 import {
   type AgreementAdoption,
@@ -113,6 +114,7 @@ import {
   legalTextsWithStatus,
   noChain,
   openLegalBodyStores,
+  passPresenceCheck,
 } from "../helpers/legalBodyFixtures";
 import { clearScreening } from "../helpers/screeningFixtures";
 
@@ -2588,17 +2590,25 @@ describe("the notice before a grant is served for signature", () => {
 
   /** A draft of the guardian on the Charter pair with grant `A`, placed through the order door of
    *  a test deployment (the production door needs the identity record), for its own company, with
-   *  room for a few open orders. */
+   *  room for a few open orders. The Guardian confirms in World App that they are present as it is
+   *  placed (`passPresenceCheck`, at this test's clock): where the presence check is required, the
+   *  doors find it in time; where it is not, they do not look. The presence check's own rules at
+   *  these doors are test/legalBody/grantPresenceAdoption.test.ts's. */
   function charterDraft(): LegalBodyRecord {
     const companyId = customerCompany(s, guardian.address, {
       filingNumber: `TEST-${String(++filings).padStart(4, "0")}`,
       wordingVersion: "2026-11-draft-3",
     });
     const orderDoor = legalBodyOrderDeps(s, { texts: CHARTER_LEGAL_TEXTS, maxOpenPerTenant: 10 });
-    return rowOf(
+    const row = rowOf(
       createOrder(orderDoor, guardian.address, { companyId, grant: structuredClone(A) }).id,
     );
+    passPresenceCheck(production(), row, seconds());
+    return row;
   }
+  /** The presence check `charterDraft` passed for `row`, as stored now. */
+  const presenceOf = (row: LegalBodyRecord) =>
+    safety.presence.checks.newestOf(row.legalBodyId) as GrantPresenceCheck;
 
   const record = (email = ADDRESS) => emails.record(guardian.address, email, seconds());
   /** One run of the delivery job at this test's clock. */
@@ -2756,8 +2766,8 @@ describe("the notice before a grant is served for signature", () => {
     expect(answer).toEqual({ adoptedAt: seconds() });
     expect(s.adoptions.find(row.legalBodyId)?.adoptedAt).toBe(seconds());
 
-    // The adoption's event keeps its one field; the note beside it names the notice's row and
-    // the second the provider took it.
+    // The adoption's event keeps its one field; the note beside it names the presence check and
+    // the second it passed, the notice's row and the second the provider took it.
     const adopted = s.repo
       .listEvents(row.legalBodyId)
       .filter((e) => e.kind === "agreement_adopted");
@@ -2768,6 +2778,8 @@ describe("the notice before a grant is served for signature", () => {
     expect(notes[0]).toMatchObject({ actor: "system", txHash: null });
     expect(notes[0]?.detail).toStrictEqual({
       act: "grant_safety",
+      presenceCheckId: presenceOf(row).checkId,
+      presencePassedAt: presenceOf(row).passedAt,
       noticeEmailId: sentRow.emailId,
       noticeSentAt: sentAt,
     });
@@ -2877,7 +2889,13 @@ describe("the notice before a grant is served for signature", () => {
       ),
     ).resolves.toEqual({ adoptedAt: seconds() });
     expect(safetyNotes(row.legalBodyId).map((e) => e.detail)).toEqual([
-      { act: "grant_safety", noticeEmailId: sentRow.emailId, noticeSentAt: sentAt },
+      {
+        act: "grant_safety",
+        presenceCheckId: presenceOf(row).checkId,
+        presencePassedAt: presenceOf(row).passedAt,
+        noticeEmailId: sentRow.emailId,
+        noticeSentAt: sentAt,
+      },
     ]);
   });
 
@@ -2961,7 +2979,13 @@ describe("the notice before a grant is served for signature", () => {
     ).resolves.toEqual({ adoptedAt: seconds() });
     expect(s.adoptions.find(row.legalBodyId)?.issuedAt).toBe(laterAt);
     expect(safetyNotes(row.legalBodyId).map((e) => e.detail)).toEqual([
-      { act: "grant_safety", noticeEmailId: first.emailId, noticeSentAt: laterAt },
+      {
+        act: "grant_safety",
+        presenceCheckId: presenceOf(row).checkId,
+        presencePassedAt: presenceOf(row).passedAt,
+        noticeEmailId: first.emailId,
+        noticeSentAt: laterAt,
+      },
     ]);
   });
 
@@ -3000,7 +3024,13 @@ describe("the notice before a grant is served for signature", () => {
     expect(answer).toEqual({ adoptedAt: seconds() });
     expect(s.adoptions.find(row.legalBodyId)?.issuedAt).toBe(sentAt);
     expect(safetyNotes(row.legalBodyId).map((e) => e.detail)).toEqual([
-      { act: "grant_safety", noticeEmailId: sentRow.emailId, noticeSentAt: sentAt },
+      {
+        act: "grant_safety",
+        presenceCheckId: presenceOf(row).checkId,
+        presencePassedAt: presenceOf(row).passedAt,
+        noticeEmailId: sentRow.emailId,
+        noticeSentAt: sentAt,
+      },
     ]);
   });
 
@@ -3097,6 +3127,8 @@ describe("the notice before a grant is served for signature", () => {
       grantSafetyView(production({ adoptions: otherHash }), guardian.address, row.legalBodyId)
         .ready,
     ).toBe(false);
+    // The adoption used the draft's presence check: the Guardian confirms again in World App.
+    passPresenceCheck(production(), row, seconds());
     await refusedAs(
       () =>
         adoptionMessage(production({ adoptions: otherHash }), guardian.address, row.legalBodyId, {

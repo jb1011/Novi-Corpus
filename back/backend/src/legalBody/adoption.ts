@@ -26,7 +26,7 @@ import {
   verifyFactoryAdoption,
 } from "./factoryAdoption";
 import type { Grant } from "./grant";
-import { type GrantNoticeSent, assertGrantSafety } from "./grantSafetyDoors";
+import { type GrantSafetyTaken, assertGrantSafety, grantSafetyNotBefore } from "./grantSafetyDoors";
 import {
   type ServedGuardianNotice,
   guardianScopeMode,
@@ -343,8 +343,9 @@ const CANONICAL_DECIMAL = /^(?:0|[1-9][0-9]{0,77})$/;
  *  - `adoption_not_valid` (400): the order has no frozen agreement, or names another guardian
  *    than the tenant; or `issuedAt` is not a whole number of seconds in canonical decimal;
  *  - `adoption_stale` (400): `issuedAt` is more than `maxAgeSec` seconds before `nowSec`, or more
- *    than 60 after it, or before `notBeforeSec` when given (the second the notice before the grant
- *    was sent: a message dated before it, even one the client built itself, is refused);
+ *    than 60 after it, or before `notBeforeSec` when given (the later of the second the presence
+ *    check before the grant passed and the second the notice before it was sent: a message dated
+ *    before it, even one the client built itself, is refused);
  *  - `adoption_not_valid` (400): the signature is not 65 bytes of hex (`ECDSA_SIGNATURE`: sign-in
  *    is ECDSA only, so the tenant is always an address a key controls, and a stored adoption is
  *    checked again from its row), does not recover, or recovers, over the digest, to another
@@ -418,9 +419,10 @@ export function orderGuardianNotice(
  * deployment shows no notice, null, whatever was posted. Where it shows one, in this order: on
  * production a draft notice is 503 `legal_text_not_approved`; anything but a string is 409
  * `guardian_notice_required`; a string other than the version served, 409
- * `guardian_notice_outdated`. Answers the version the adoption's row keeps.
+ * `guardian_notice_outdated`. Answers the version the adoption's row keeps. The presence check's
+ * request door takes it back too, before it queues the notice (`grantPresenceDoors.ts`).
  */
-function assertGuardianNoticeShown(deps: LegalBodyOrderDeps, given: unknown): string | null {
+export function assertGuardianNoticeShown(deps: LegalBodyOrderDeps, given: unknown): string | null {
   const notice = orderGuardianNotice(deps);
   if (notice === null) return null;
   if (typeof given !== "string") throw refusal("guardian_notice_required", 409);
@@ -431,15 +433,19 @@ function assertGuardianNoticeShown(deps: LegalBodyOrderDeps, given: unknown): st
 /**
  * Stores the adoption and its `agreement_adopted` event in one transaction, and answers its time
  * in unix seconds. An order already adopted keeps its first adoption: nothing is written, and the
- * stored time is answered. The event's detail is the digest alone. Given the notice the acting door
- * found sent (`assertGrantSafety`), one note beside it, in the same transaction, names the steps
- * taken before the grant was served: `{ act: "grant_safety", noticeEmailId, noticeSentAt }`, the
- * notice's outbox row and the second the provider took it.
+ * stored time is answered. The event's detail is the digest alone. Given the steps the acting door
+ * found taken (`assertGrantSafety`), in the same transaction: the presence check is marked used at
+ * the adoption's second, once (a check found used or gone meanwhile is 409 `presence_required`, and
+ * nothing is written; no door reaches that, since an order adopts once and a check is its order's
+ * own); then one note names the steps taken before the grant was served:
+ * `{ act: "grant_safety", presenceCheckId, presencePassedAt, noticeEmailId, noticeSentAt }`, the
+ * check and the second it passed, the notice's outbox row and the second the provider took it
+ * (null for a step the deployment did not require).
  */
 export function recordAdoption(
-  deps: Pick<LegalBodyOrderDeps, "adoptions" | "repo" | "transaction">,
+  deps: Pick<LegalBodyOrderDeps, "adoptions" | "repo" | "transaction" | "grantSafety">,
   adoption: NewAgreementAdoption,
-  notice: GrantNoticeSent | null = null,
+  taken: GrantSafetyTaken | null = null,
 ): number {
   return deps.transaction(() => {
     const stored = deps.adoptions.find(adoption.legalBodyId);
@@ -448,12 +454,20 @@ export function recordAdoption(
     deps.repo.recordEvent(adoption.legalBodyId, "agreement_adopted", "tenant", null, {
       digest: adoption.digest,
     });
-    if (notice !== null)
-      deps.repo.recordEvent(adoption.legalBodyId, "note", "system", null, {
-        act: "grant_safety",
-        noticeEmailId: notice.emailId,
-        noticeSentAt: notice.sentAt,
-      });
+    if (taken === null) return adoption.adoptedAt;
+    const { presence, notice } = taken;
+    if (
+      presence !== null &&
+      deps.grantSafety?.presence.checks.markUsed(presence.checkId, adoption.adoptedAt) !== true
+    )
+      throw refusal("presence_required", 409);
+    deps.repo.recordEvent(adoption.legalBodyId, "note", "system", null, {
+      act: "grant_safety",
+      presenceCheckId: presence?.checkId ?? null,
+      presencePassedAt: presence?.passedAt ?? null,
+      noticeEmailId: notice?.emailId ?? null,
+      noticeSentAt: notice?.sentAt ?? null,
+    });
     return adoption.adoptedAt;
   });
 }
@@ -490,15 +504,16 @@ interface AdoptionFacts {
 
 /**
  * The second before which the acting door takes no adoption of `row` (`verifyFactoryAdoption`'s
- * `notBeforeSec`): the second the order was placed, or, where the notice to the Guardian was
- * required, the later of that and the second the notice was sent. The one reckoning of it, for
- * both doors: the message door dates no message before it (`assertHeadDatesAdoption`). An
- * unreadable creation time reads as 0, which holds nothing back: the notice's second, the window
- * and the signature still hold.
+ * `notBeforeSec`): the second the order was placed, or, where the steps before a grant were
+ * required, the latest of that, the second the presence check passed and the second the notice was
+ * sent (`grantSafetyNotBefore`). The one reckoning of it, for both doors: the message door dates
+ * no message before it (`assertHeadDatesAdoption`). An unreadable creation time reads as 0, which
+ * holds nothing back: the steps' seconds, the window and the signature still hold.
  */
-function adoptionNotBefore(row: LegalBodyRecord, notice: GrantNoticeSent | null): number {
+function adoptionNotBefore(row: LegalBodyRecord, taken: GrantSafetyTaken | null): number {
   const placedAt = Math.floor(parseSqliteUtc(row.createdAt) / 1000);
-  return notice === null ? placedAt : Math.max(placedAt, notice.sentAt);
+  const steps = grantSafetyNotBefore(taken);
+  return steps === undefined ? placedAt : Math.max(placedAt, steps);
 }
 
 /** The head's time outside what the acting door takes: thrown inside `chainCall`, so it is the
@@ -520,12 +535,13 @@ class AdoptionHeadTimeError extends Error {
  *  - where the notice was required, a head before the second it was sent: 409
  *    `grant_notice_pending`, as while the notice is on its way: the head catches up in a block or
  *    two, and the screen asks again;
- *  - a head before the second the order was placed: the chain fault, as above.
+ *  - a head before the second the order was placed or, where the presence check was required,
+ *    the second it passed: the chain fault, as above.
  */
 async function assertHeadDatesAdoption(
   deps: LegalBodyOrderDeps,
   row: LegalBodyRecord,
-  notice: GrantNoticeSent | null,
+  taken: GrantSafetyTaken | null,
   nowSec: number,
   headTime: bigint,
 ): Promise<void> {
@@ -539,9 +555,10 @@ async function assertHeadDatesAdoption(
     headTime > now + BigInt(ADOPTION_MAX_AHEAD_SECONDS)
   )
     await fault();
+  const notice = taken?.notice ?? null;
   if (notice !== null && headTime < BigInt(notice.sentAt))
     throw refusal("grant_notice_pending", 409);
-  if (headTime < BigInt(adoptionNotBefore(row, notice))) await fault();
+  if (headTime < BigInt(adoptionNotBefore(row, taken))) await fault();
 }
 
 /**
@@ -613,19 +630,25 @@ async function readAdoptionFacts(
  *     that skipped the notice is stopped before the wallet is asked to sign; then the steps before
  *     a grant is served for signature (`assertGrantSafety`): where the grant needs them, the
  *     account's hold of the door checks first (409 `request_under_review`, 403
- *     `request_not_served`, nothing queued); then, where the notice is required, it is served only
- *     once the notice to the Guardian's recorded email address was sent. A draft already adopted
- *     (its stored adoption over its own frozen agreement) skips the version and those steps: its
- *     grant was signed once the notice was sent, and a new notice, after a change of address,
- *     would tell of a grant already signed;
+ *     `request_not_served`, nothing queued); then, where the steps are required, it is served only
+ *     to a Guardian whose address is recorded, who passed a presence check of this grant in World
+ *     App no more than 900 seconds ago (409 `presence_required`, `presence_expired`; for an
+ *     account Novi Corpus admits without World ID, the check its request door passed with no
+ *     World App, while its human record is still that exception and was last written no later
+ *     than the check's second, the record read once here and handed down), and once the notice to
+ *     the Guardian's recorded email address was sent. A draft already adopted (its stored adoption
+ *     over its own frozen agreement) skips the version and those steps: its grant was signed once
+ *     they were taken, and a new notice, after a change of address, would tell of a grant already
+ *     signed;
  *  2. `input.agentId` is a uint256 in canonical decimal, else 400 `invalid_agent_id`; a draft
  *     already adopted in the factory's form is served the message for the agent it was adopted
  *     for, and another agentId is a 409 `agent_differs_from_adoption`, before the chain is read;
  *  3. the tenant's bucket and the doors' budget, as the link message door takes them
  *     (`takeDoorTokens`, 429 `rate_limited`), then the chain at one head, and its rules
  *     (`readAdoptionFacts`), the head's time first held to what the acting door takes
- *     (`assertHeadDatesAdoption`: 503 `chain_unavailable`, or 409 `grant_notice_pending` for a
- *     head before the notice's sending second). The token is taken here, after every answer
+ *     (`assertHeadDatesAdoption`: 503 `chain_unavailable`, for a head before the second the
+ *     presence check passed too, or 409 `grant_notice_pending` for a head before the notice's
+ *     sending second). The token is taken here, after every answer
  *     the chain is not read for: a screen that asks again while the notice of step 1 is pending
  *     costs none;
  *  4. the message: the words, the agent and its wallet, the order's guardian, delay and agreement,
@@ -646,16 +669,16 @@ export async function adoptionMessage(
   const nowMs = (deps.now ?? Date.now)();
   const nowSec = Math.floor(nowMs / 1000);
   // 1.
-  assertRealHuman(deps.world, tenantId, deps.environment);
+  const human = assertRealHuman(deps.world, tenantId, deps.environment);
   const { row, frozen, grant, termsDoc } = adoptableDraft(deps, tenantId, id, nowMs);
   assertGrantOutlasts(grant, BigInt(nowSec));
   const stored = storedAdoption(deps, row);
-  // The notice sent, where it was required: the acting door holds the adoption's time to it.
-  let notice: GrantNoticeSent | null = null;
+  // The steps taken, where they were required: the acting door holds the adoption's time to them.
+  let taken: GrantSafetyTaken | null = null;
   if (stored === undefined) {
     // Before the steps, which queue an email: a screen that did not show the notice causes none.
     assertGuardianNoticeShown(deps, input?.guardianNoticeVersion);
-    notice = assertGrantSafety(deps, "message", { row, termsDoc, grant }, nowSec);
+    taken = assertGrantSafety(deps, "message", { row, termsDoc, grant }, nowSec, human);
   }
 
   // 2.
@@ -668,7 +691,7 @@ export async function adoptionMessage(
   // that asks while the notice is pending (step 1) costs none.
   takeDoorTokens(deps, tenantId);
   const facts = await readAdoptionFacts(deps, row, frozen, agentId, (head) =>
-    assertHeadDatesAdoption(deps, row, notice, nowSec, head.timestamp),
+    assertHeadDatesAdoption(deps, row, taken, nowSec, head.timestamp),
   );
 
   // 4.
@@ -740,8 +763,8 @@ function storedAdoption(
  * the steps so a screen that forgot the notice causes no email; then the steps before a grant is
  * served for signature (`assertGrantSafety`, which first reads the account's hold of the door
  * checks where the grant needs the steps, 409 `request_under_review` or 403 `request_not_served`,
- * then queues the notice where it is required and not queued yet), all before the signature is
- * read. Then:
+ * then, where they are required, the address, the presence check, and the notice, which it queues
+ * if it is not yet), all before the signature is read. Then:
  *  - `input.agentId` is a uint256 in canonical decimal, else 400 `invalid_agent_id`;
  *  - the checks `verifyAdoption` made itself before the factory's form, each a 400
  *    `adoption_not_valid`: the order has a frozen agreement and its guardian is the tenant, and
@@ -750,12 +773,12 @@ function storedAdoption(
  *  - the message built again from the order, the posted agent and time and what the chain answered,
  *    and the signature checked over it (`verifyFactoryAdoption`), on this deployment's chain and
  *    factory, by the server's clock and within its `adoptionMaxAgeSeconds`, and no earlier than the
- *    second the order was placed or, where the notice was required, the second it was sent
- *    (`adoptionNotBefore`, which the message door holds the head to as well): 400
- *    `adoption_stale` or `adoption_not_valid`;
+ *    second the order was placed or, where the steps were required, the later of the second the
+ *    presence check passed and the second the notice was sent (`adoptionNotBefore`, which the
+ *    message door holds the head to as well): 400 `adoption_stale` or `adoption_not_valid`;
  *  - under the order's lock and in one transaction, the order read again (one abandoned since is 409
- *    `order_closed`) and `recordAdoption`, which keeps a first adoption stored in between and writes
- *    the note of the notice beside a new one.
+ *    `order_closed`) and `recordAdoption`, which keeps a first adoption stored in between, and
+ *    beside a new one marks the presence check used and writes the note of the steps.
  * The row holds the words, the factory's five fields (the agent, its key, the version, its
  * implementation and the order's amendment delay, as the message signed them), the digest and the
  * signature in the one form the factory's check takes; the version of the Guardian's notice where
@@ -774,7 +797,7 @@ export async function adoptAgreement(
 ): Promise<AdoptionResult> {
   const nowMs = (deps.now ?? Date.now)();
   const nowSec = Math.floor(nowMs / 1000);
-  assertRealHuman(deps.world, tenantId, deps.environment);
+  const human = assertRealHuman(deps.world, tenantId, deps.environment);
   takeDoorTokens(deps, tenantId);
   const row = requireOwnedOrder(deps, tenantId, id);
   if (LINK_ACCEPTED.has(row.bindingState)) {
@@ -789,7 +812,7 @@ export async function adoptAgreement(
   assertGrantOutlasts(grant, BigInt(nowSec));
   // Before the steps, which queue an email: a screen that did not show the notice causes none.
   const guardianNoticeVersion = assertGuardianNoticeShown(deps, input?.guardianNoticeVersion);
-  const notice = assertGrantSafety(deps, "adoption", { row, termsDoc, grant }, nowSec);
+  const taken = assertGrantSafety(deps, "adoption", { row, termsDoc, grant }, nowSec, human);
 
   const agentId = canonicalAgentId(input?.agentId);
   if (agentId === undefined) throw refusal("invalid_agent_id", 400);
@@ -815,7 +838,7 @@ export async function adoptAgreement(
     signature: input?.signature,
     nowSec,
     maxAgeSeconds: deps.adoptionMaxAgeSeconds,
-    notBeforeSec: adoptionNotBefore(row, notice),
+    notBeforeSec: adoptionNotBefore(row, taken),
   });
   const adoption: NewAgreementAdoption = {
     legalBodyId: row.legalBodyId,
@@ -845,7 +868,7 @@ export async function adoptAgreement(
       const current = requireOwnedOrder(deps, tenantId, row.legalBodyId);
       if (current.bindingState !== "draft" || current.oaManifestHash !== row.oaManifestHash)
         throw refusal("order_closed", 409);
-      return { adoptedAt: recordAdoption(deps, adoption, notice) };
+      return { adoptedAt: recordAdoption(deps, adoption, taken) };
     }),
   );
 }

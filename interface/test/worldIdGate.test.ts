@@ -22,6 +22,7 @@ import {
   type WorldIdGateState,
 } from "@/lib/legalBody/worldIdGate";
 import { ApiError, type WorldIdMe } from "@/lib/api/types";
+import { ADMITTED_LINE } from "@/lib/worldIdCredential";
 
 const row = (over: Partial<WorldIdMe> = {}): WorldIdMe => ({
   verified: true,
@@ -90,6 +91,22 @@ describe("worldIdGateState", () => {
       "a real credential the real-human check refuses",
       input({ me: row({ credential: "passport", realHuman: false }), requireRealHuman: true }),
       { kind: "not_accepted", credential: "passport" },
+    ],
+    [
+      "an account Novi Corpus admits without World ID, under requireRealHuman: accepted",
+      input({
+        me: row({ verified: true, realHuman: true, credential: "novi_exception" }),
+        requireRealHuman: true,
+      }),
+      { kind: "accepted", credential: "novi_exception" },
+    ],
+    [
+      "an admitted account the real-human check refuses: not accepted",
+      input({
+        me: row({ verified: true, realHuman: false, credential: "novi_exception" }),
+        requireRealHuman: true,
+      }),
+      { kind: "not_accepted", credential: "novi_exception" },
     ],
     [
       "realHuman absent (an older backend) under requireRealHuman: not accepted",
@@ -181,6 +198,22 @@ describe("WorldIdStatusRow", () => {
     expect(out).not.toContain("text-emerald-300");
     expect(out).toContain("Guardian waiver on record");
     expect(out).not.toContain("Verified human ");
+  });
+
+  test("an accepted account Novi Corpus admits without World ID: emerald, the admitted line, with or without the flow's line", () => {
+    const state: WorldIdGateState = { kind: "accepted", credential: "novi_exception" };
+    for (const out of [
+      html(state),
+      renderToString(
+        createElement(WorldIdStatusRow, { state, acceptedLine: (c: string) => `Verified human: ${c}` }),
+      ),
+    ]) {
+      expect(out).toContain("text-emerald-300");
+      expect(out).not.toContain("text-amber-300");
+      expect(out).toContain(`${ADMITTED_LINE}</div>`);
+      expect(out).not.toContain("Verified human");
+      expect(out).not.toContain("novi_exception");
+    }
   });
 
   test("a row the gate refuses: amber, with the flow's own sentence", () => {

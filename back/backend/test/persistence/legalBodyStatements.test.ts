@@ -44,7 +44,11 @@ const EVIDENCE: StatementEvidence = {
   companyStatus: "ready",
   humanVerified: true,
   identityVerified: true,
+  humanBasis: "world_id",
 };
+
+/** The one refusal of a `humanBasis` outside its three values. */
+const HUMAN_BASIS_REFUSAL = "evidence.humanBasis must be one of world_id, exception, none";
 
 let db: Database.Database;
 let stores: LegalBodyStores;
@@ -184,9 +188,10 @@ describe("appendIfChanged", () => {
     });
   });
 
-  test("the evidence round-trips with numbers as numbers, stored as exactly its five fields", () => {
-    // A wider object, its keys in another order: only the five fields are stored, in one order.
+  test("the evidence round-trips with numbers as numbers, stored as exactly its six fields", () => {
+    // A wider object, its keys in another order: only the six fields are stored, in one order.
     const wider = {
+      humanBasis: "none",
       identityVerified: true,
       humanVerified: false,
       companyName: "Example Holdings LLC",
@@ -199,7 +204,7 @@ describe("appendIfChanged", () => {
       true,
     );
     expect(db.prepare("SELECT evidence FROM statement_log").pluck().get()).toBe(
-      '{"checkId":12,"revocationEventId":3,"companyStatus":"draft","humanVerified":false,"identityVerified":true}',
+      '{"checkId":12,"revocationEventId":3,"companyStatus":"draft","humanVerified":false,"identityVerified":true,"humanBasis":"none"}',
     );
     const evidence = log.latest(bodyId)?.evidence;
     expect(evidence).toEqual({
@@ -208,6 +213,7 @@ describe("appendIfChanged", () => {
       companyStatus: "draft",
       humanVerified: false,
       identityVerified: true,
+      humanBasis: "none",
     });
     expect(typeof evidence?.checkId).toBe("number");
     expect(typeof evidence?.revocationEventId).toBe("number");
@@ -219,9 +225,30 @@ describe("appendIfChanged", () => {
       companyStatus: "abandoned",
       humanVerified: true,
       identityVerified: false,
+      humanBasis: "exception",
     };
     expect(log.appendIfChanged(record({ legalBodyId: otherBodyId, evidence: none }))).toBe(true);
     expect(log.latest(otherBodyId)?.evidence).toEqual(none);
+  });
+
+  test("each of the three values of humanBasis round-trips", () => {
+    for (const [i, humanBasis] of (["world_id", "exception", "none"] as const).entries()) {
+      const evidence: StatementEvidence = { ...EVIDENCE, humanBasis };
+      expect(log.appendIfChanged(record({ claimsHash: H(String(i)), evidence })), humanBasis).toBe(
+        true,
+      );
+      expect(log.latest(bodyId)?.evidence, humanBasis).toEqual(evidence);
+    }
+  });
+
+  test("a humanBasis outside the three is refused, by name and with the three, before anything is written", () => {
+    for (const humanBasis of ["World_id", "orb", "waiver", "", null, undefined, true]) {
+      const evidence = { ...EVIDENCE, humanBasis } as unknown as StatementEvidence;
+      const attempt = () => log.appendIfChanged(record({ evidence }));
+      expect(attempt, String(humanBasis)).toThrow(LegalBodyInputError);
+      expect(attempt, String(humanBasis)).toThrow(HUMAN_BASIS_REFUSAL);
+    }
+    expect(rowCount()).toBe(0);
   });
 
   test("evidence that is not ids, enums and booleans is refused before anything is written", () => {
@@ -360,6 +387,22 @@ describe("the database guards the log against raw SQL", () => {
       boolean | undefined
     >();
     expectTypeOf<StatementEvidence["identityVerified"]>().toEqualTypeOf<boolean>();
+  });
+
+  test("a row logged before humanBasis was added reads without it, and the type says it may be absent", () => {
+    const { humanBasis: _absent, ...logged } = EVIDENCE;
+    expect(rawInsert({ evidence: JSON.stringify(logged) }).changes).toBe(1);
+
+    const evidence = log.latest(bodyId)?.evidence;
+    expect(evidence).toEqual(logged);
+    expect(evidence).not.toHaveProperty("humanBasis");
+    // What is read may lack the key; what is written must hold it.
+    expectTypeOf<StatementRecord["evidence"]["humanBasis"]>().toEqualTypeOf<
+      "world_id" | "exception" | "none" | undefined
+    >();
+    expectTypeOf<StatementEvidence["humanBasis"]>().toEqualTypeOf<
+      "world_id" | "exception" | "none"
+    >();
   });
 
   test("UPDATE, DELETE and an INSERT over an existing row abort", () => {

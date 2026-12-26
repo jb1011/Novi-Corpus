@@ -14,6 +14,7 @@ import {
   revokeGrant,
 } from "../../legalBody/grantChangeDoors";
 import { grantForm, orderGrant, previewGrant } from "../../legalBody/grantDoors";
+import { presenceCheckStatus, requestPresenceCheck } from "../../legalBody/grantPresenceDoors";
 import {
   GRANT_NOTICE_RETRY_AFTER_SECONDS,
   grantSafetyView,
@@ -95,7 +96,8 @@ import { assertRealHuman } from "./worldId";
  *    409 `start_version_not_offered`. A chain that cannot answer is the 503 `chain_unavailable`,
  *    with `Retry-After: 2` as at every door here; so is a head whose time the acting door would
  *    refuse (older than the deployment's window, more than a minute ahead of the server's clock,
- *    or before the second the order was placed: the stage `head_time`), and where the notice was
+ *    or before the second the order was placed or, where the presence check was required, the
+ *    second it passed: the stage `head_time`), and where the notice was
  *    required, a head before the second it was sent is 409 `grant_notice_pending`, with
  *    `Retry-After: 5` as below. It writes nothing but the notice to the Guardian's recorded
  *    email address, which it queues where the order's grant needs one
@@ -113,7 +115,8 @@ import { assertRealHuman } from "./worldId";
  *    `start_version_not_offered` and 503 `chain_unavailable`; then, over the message it builds
  *    again, 400 `adoption_stale` for a time older than the deployment's window, more than a
  *    minute ahead of the server's clock, or before the second the order was placed or, where the
- *    notice was required, the second it was sent, and 400 `adoption_not_valid` for a signature
+ *    steps were required, the second the presence check passed or the notice was sent, and 400
+ *    `adoption_not_valid` for a signature
  *    that is malformed, of another message or of another signer; and 409 `order_closed` for a
  *    draft abandoned meanwhile. Both link doors refuse 409 `agreement_not_adopted` until it is
  *    stored, and then hold the link to it: 409 `agent_differs_from_adoption`, `agent_key_changed`
@@ -124,13 +127,29 @@ import { assertRealHuman } from "./worldId";
  *    `guardian_notice_outdated`; on production a draft notice is
  *    503 `legal_text_not_approved`), and the adoption's row keeps it. Then, where the grant needs the
  *    steps, both answer the account's hold of the door checks (409 `request_under_review`, 403
- *    `request_not_served`); where the notice to the recorded address is required, they answer 409
- *    `guardian_email_missing` until an address is recorded, 409 `grant_notice_pending` with
+ *    `request_not_served`); where the steps are required, they answer 409
+ *    `guardian_email_missing` until an address is recorded, 409 `presence_required` until the
+ *    Guardian passed a presence check of this grant in World App that no adoption used, and 409
+ *    `presence_expired` once it passed more than 900 seconds ago, 409 `grant_notice_pending` with
  *    `Retry-After: 5` until the provider took the notice, and 409 `grant_notice_failed` when it
- *    failed for good;
+ *    failed for good. The acting door takes no `issuedAt` before the second the check passed or
+ *    the notice was sent (400 `adoption_stale`), and marks the check used with the adoption;
  *  - `GET /legal-body-orders/:id/grant-safety` reads the steps before the draft's grant is served
  *    for signature, as they stand: `{ needed, presence, notice, ready }` (`grantSafetyView`). It
  *    writes nothing, never names the address, and takes no token;
+ *  - `POST /legal-body-orders/:id/presence` with `{ guardianNoticeVersion? }`, or no body, opens
+ *    the presence check of the draft's grant with World, in World App: 200 with
+ *    `{ checkId, connectorURI, expiresAt, admitted }`, the link World App opens and the check's
+ *    end, `admitted` false. For an account Novi Corpus admits without World ID it passes the check
+ *    at once, with no World App: `connectorURI` null, `admitted` true. While the order's check is
+ *    open, it answers that same check. An order with no grant to sign, or
+ *    adopted, is 409 `presence_not_needed`; a Guardian whose World ID check holds no session, 409
+ *    `presence_not_enrolled`; World not reachable, 503 `presence_unavailable`. Where the notice to
+ *    the recorded address is required, it queues the notice first, as the adoption doors do
+ *    (`legalBody/grantPresenceDoors.ts`);
+ *  - `GET /legal-body-orders/:id/presence/:checkId` reads that check, settled once World answered:
+ *    `{ status, code, message, passedAt, validUntil }`, `status` one of pending, passed, failed and
+ *    expired, `message` the sentence of a failed check's `code`. It takes no token;
  *  - `POST /legal-body-orders/:id/grant/narrowing-message` with `{ grant }` serves
  *    `{ typedData, issuedAt, from, to, narrower }`: the EIP-712 message by which the Guardian of a
  *    created legal body narrows its grant into those choices (section 5.8 of the Charter), issued
@@ -187,15 +206,16 @@ import { assertRealHuman } from "./worldId";
  *    a: a guardian may always withdraw a claim).
  *
  * Every rule lives in the domain (`legalBody/orders.ts`, `legalBody/grantDoors.ts`,
- * `legalBody/adoption.ts`, `legalBody/grantSafetyDoors.ts`, `legalBody/grantChangeDoors.ts`,
- * `legalBody/linkDoor.ts`, `legalBody/resolver.ts`, `legalBody/binding.ts`, `legalBody/gasSeed.ts`,
- * `legalBody/treasury.ts`, `legalBody/pot.ts`); these handlers decide only what is a well-formed
- * request, the refresh which of the domain's two passes to run, and the `Retry-After` of a
- * refusal a caller simply asks again (`orderDoor`). Every door starts with the real-human check (a
- * verified credential, never a waiver), the reads included; the domain functions of the order
- * door, the three grant doors, the two adoption doors and the view of their steps, the four doors
- * of a grant's changes, the two link doors and the binding door (`readBinding`, which the
- * `get_binding` tool calls too) make that check first themselves.
+ * `legalBody/adoption.ts`, `legalBody/grantSafetyDoors.ts`, `legalBody/grantPresenceDoors.ts`,
+ * `legalBody/grantChangeDoors.ts`, `legalBody/linkDoor.ts`, `legalBody/resolver.ts`,
+ * `legalBody/binding.ts`, `legalBody/gasSeed.ts`, `legalBody/treasury.ts`, `legalBody/pot.ts`);
+ * these handlers decide only what is a well-formed request, the refresh which of the domain's two
+ * passes to run, and the `Retry-After` of a refusal a caller simply asks again (`orderDoor`).
+ * Every door starts with the real-human check (a verified credential, never a waiver), the reads
+ * included; the domain functions of the order door, the three grant doors, the two adoption doors
+ * and the view of their steps, the presence check's two doors, the four doors of a grant's
+ * changes, the two link doors and the binding door (`readBinding`, which the `get_binding` tool
+ * calls too) make that check first themselves.
  * The exceptions are the gas seed and the pot's note door: while either is off, it answers before
  * that check, reading nothing and spending no token; on, `requestGasSeed` makes the check first,
  * and the note door makes it right after the off check. The pot's read and its off-record door
@@ -480,6 +500,33 @@ export function mountLegalBodyOrderRoutes(
   app.get("/legal-body-orders/:id/grant-safety", (c) =>
     orderDoor(c, "grant_safety", () =>
       c.json(grantSafetyView(deps, c.get("tenantId"), c.req.param("id"))),
+    ),
+  );
+
+  // The presence check's two doors check the real human first themselves. The request door reads
+  // anything but the version of the Guardian's notice, and its body may be absent (a screen that
+  // shows no notice posts none). The status door takes no token: the screen asks every few seconds.
+  app.post("/legal-body-orders/:id/presence", limit, (c) =>
+    orderDoor(c, "grant_presence", async () => {
+      const body = (await readOptionalJson(c)) as { guardianNoticeVersion?: unknown } | null;
+      return c.json(
+        await requestPresenceCheck(deps, c.get("tenantId"), c.req.param("id"), {
+          guardianNoticeVersion: body?.guardianNoticeVersion,
+        }),
+      );
+    }),
+  );
+
+  app.get("/legal-body-orders/:id/presence/:checkId", (c) =>
+    orderDoor(c, "grant_presence_status", async () =>
+      c.json(
+        await presenceCheckStatus(
+          deps,
+          c.get("tenantId"),
+          c.req.param("id"),
+          c.req.param("checkId"),
+        ),
+      ),
     ),
   );
 

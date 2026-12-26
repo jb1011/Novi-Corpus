@@ -39,7 +39,10 @@ import {
 } from "../../src/legalBody/statements";
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
 import type { LegalBodyRecord } from "../../src/persistence/legalBodyRepository";
+import { SqliteWorldIdExceptionRepository } from "../../src/persistence/worldIdExceptionRepository";
+import { EXCEPTION_CREDENTIAL, newExceptionReference } from "../../src/persistence/worldStore";
 import {
+  ACTION,
   CHAIN_ID,
   FACTORY,
   identityOver,
@@ -941,6 +944,7 @@ describe("the log", () => {
       companyStatus: "draft",
       humanVerified: false,
       identityVerified: false,
+      humanBasis: "none",
     });
   });
 
@@ -959,6 +963,67 @@ describe("the log", () => {
     ]);
     expect(opsLines("legal_body_statement")).toHaveLength(1);
     expect(printed.join("\n")).not.toContain("database is locked");
+  });
+});
+
+describe("on a sandbox, what the guardian's verified human rests on", () => {
+  /** The tenant admitted without World ID on this sandbox deployment: its human record and its
+   *  active entry on the list, under one reference. */
+  function admitted(): void {
+    const reference = newExceptionReference();
+    const recorded = s.store.recordVerification({
+      nullifier: reference,
+      action: ACTION,
+      tenantId: TENANT,
+      issuerSchemaId: null,
+      credential: EXCEPTION_CREDENTIAL,
+      environment: "sandbox",
+      verifiedAt: CLOCK_MS - 60_000,
+      expiresAtMin: null,
+    });
+    expect(recorded).toBe(true);
+    const added = new SqliteWorldIdExceptionRepository(s.db).add({
+      address: TENANT,
+      reference,
+      environment: "sandbox",
+      label: "entry-a",
+      reason: "no World ID path",
+      at: CLOCK_MS - 60_000,
+      operator: "op-a",
+      osUser: "deploy",
+    });
+    expect(added.written).toBe(true);
+  }
+
+  test("a guardian with an active exception: verified, and the evidence says it rested on the exception", async () => {
+    const row = bodyIn("linked", s, checkedCompany({ human: false }));
+    chain.link(row);
+    admitted();
+    const out = expectStatement(await agent42());
+    expect(out.statement.message.guardianHumanVerified).toBe(true);
+    expect(s.statements.latest(row.legalBodyId)?.evidence).toMatchObject({
+      humanVerified: true,
+      humanBasis: "exception",
+    });
+  });
+
+  test("a World ID guardian: the evidence says world_id", async () => {
+    const row = linkedBody();
+    expect(expectStatement(await agent42()).statement.message.guardianHumanVerified).toBe(true);
+    expect(s.statements.latest(row.legalBodyId)?.evidence).toMatchObject({
+      humanVerified: true,
+      humanBasis: "world_id",
+    });
+  });
+
+  test("a guardian with no record: not verified, and the evidence says none", async () => {
+    const row = bodyIn("linked", s, checkedCompany({ human: false }));
+    chain.link(row);
+    expect(expectStatement(await agent42()).statement.message.guardianHumanVerified).toBe(false);
+    expect(s.statements.latest(row.legalBodyId)?.evidence).toMatchObject({
+      humanVerified: false,
+      humanBasis: "none",
+    });
   });
 });
 

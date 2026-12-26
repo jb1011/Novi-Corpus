@@ -12,6 +12,7 @@ import { hederaTransparencyLinks } from "@/lib/hedera/identity";
 import { LegalBodiesSection } from "@/components/transparency/LegalBodiesSection";
 import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
 import { legalBodiesStatValue } from "@/lib/legalBody/transparency";
+import { credentialKindLabel } from "@/lib/worldIdCredential";
 
 /** Atomic USDC (6 decimals) -> "1,234.56". Display-only, so float precision is fine. */
 function formatAtomicUsdc(atomic: string): string {
@@ -48,10 +49,12 @@ function HumanChip({ entity }: { entity: TransparencyEntity }) {
     );
   }
   if (entity.humanVerified) {
+    // An account Novi Corpus admits without World ID never shows its stored kind as a World ID one.
+    const kind = credentialKindLabel(entity.credential, "");
     return (
       <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/35 bg-accent/[0.08] px-2.5 py-1 text-[12px] text-accent-soft">
         <span className="h-1.5 w-1.5 rounded-full bg-accent" />
-        Human-verified{entity.credential ? ` · ${entity.credential}` : ""}
+        Human-verified{kind ? ` · ${kind}` : ""}
       </span>
     );
   }
@@ -180,7 +183,8 @@ export default function TransparencyPage() {
               (governance) plus an immutable AgentTreasury (spending rules), and
               registered in the ERC-8004 identity registry. A human-verified
               badge means the guardian behind the entity proved unique
-              personhood with World ID.
+              personhood with World ID, or was admitted by Novi Corpus without
+              World ID, as the badge then says.
             </p>
 
             {view && view.entities.length > 0 && (

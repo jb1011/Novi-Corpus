@@ -12,6 +12,7 @@ import { LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
 import { humanErrorSentence, humanStepView, identityBlocksGate } from "@/lib/legalBody/gates";
 import { identityCardOffersStart, type IdentityReturnPath } from "@/lib/legalBody/identityCheck";
 import { residenceBlocksGate } from "@/lib/legalBody/residence";
+import { isNoviException } from "@/lib/worldIdCredential";
 import { GuardianIdentityCard } from "./GuardianIdentityCard";
 import { ResidenceStep } from "./ResidenceStep";
 import { useIdentityCheck } from "./useIdentityCheck";
@@ -63,6 +64,8 @@ export function HumanStep({
   });
   const view = humanStepView(state, me?.identity, me?.access, residenceAhead);
   const accepted = view.title === "accepted";
+  /** An account Novi Corpus admits without World ID, accepted: said so, never as World ID. */
+  const admitted = accepted && isNoviException(me?.credential);
   const problem = humanErrorSentence(error);
   const residence = useGuardianResidenceQuery();
   const residenceHolds = residenceAhead && residenceBlocksGate(residence.data);
@@ -88,7 +91,7 @@ export function HumanStep({
       <StepHeader
         eyebrow={LEGAL_BODY_COPY.rail.labels.human}
         title={accepted ? H.titleAccepted : H.titleAsk}
-        intro={accepted ? H.introAccepted : H.product}
+        intro={accepted ? (admitted ? H.introAdmitted : H.introAccepted) : H.product}
       />
 
       <Card className="p-6">
@@ -145,6 +148,7 @@ export function HumanStep({
         <div className="mt-4">
           <GuardianIdentityCard
             view={identityCard}
+            admitted={admitted}
             busy={identityCheck.busy}
             leaving={identityCheck.leaving}
             problem={identityCheck.problem}

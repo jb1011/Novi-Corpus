@@ -25,6 +25,7 @@ import { registerIdentityCommands } from "./identity";
 import { registerPilotCommands } from "./pilot";
 import { registerSchedulerCommands } from "./scheduler";
 import { registerScreeningCommands } from "./screening";
+import { registerWorldExceptionCommands } from "./worldException";
 
 /** Deps that can be injected for testing — bypasses live Anthropic + chain calls. */
 export interface AgentDeps {
@@ -812,6 +813,10 @@ export function buildCli(
   // ── access:*, the access list: add a sign-in wallet, remove one, list them ────────────────────
   // DB-only, like the screening commands: each opens the configured database itself.
   registerAccessCommands(program);
+
+  // ── world-exception:*, the accounts Novi Corpus admits without World ID: add, remove, list ────
+  // DB-only, like the access commands: each opens the configured database itself.
+  registerWorldExceptionCommands(program);
 
   // pilot:agent: the Kleros pilot test agents' commands; two of them (register, point) send transactions.
   registerPilotCommands(program);
