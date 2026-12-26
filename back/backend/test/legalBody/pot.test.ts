@@ -226,6 +226,7 @@ describe("a pot noted", () => {
         address: V3_ADDRESS,
         birth: BIRTH_V3,
         declarationVersion: "pot-declaration-1",
+        guardian: G,
         declaredBy: "guardian",
         declaredAt: NOW_S,
       },
@@ -632,6 +633,7 @@ describe("one pot for life", () => {
       address: V3_ADDRESS,
       birth: null,
       declarationVersion: null,
+      guardian: null,
       at: Math.floor(clock / 1000),
     });
     // The agent has a new key on the same pot.
@@ -668,6 +670,7 @@ describe("one pot for life", () => {
       address: V3_ADDRESS,
       birth: null,
       declarationVersion: null,
+      guardian: null,
       at: Math.floor(clock / 1000),
     });
     clock += 60_000;
@@ -733,6 +736,7 @@ describe("one pot for life", () => {
         address,
         birth: null,
         declarationVersion: null,
+        guardian: null,
         at: Math.floor(clock / 1000),
       });
     };
@@ -901,6 +905,7 @@ describe("an address belongs to one legal body (Ruling R13)", () => {
       address: V3_ADDRESS,
       birth: null,
       declarationVersion: null,
+      guardian: null,
       at: Math.floor(clock / 1000),
     });
     clock += 60_000;
@@ -919,6 +924,7 @@ describe("an address belongs to one legal body (Ruling R13)", () => {
       address: V3_ADDRESS,
       birth: null,
       declarationVersion: null,
+      guardian: null,
       at: Math.floor(clock / 1000),
     });
     // A note of the same address on another guardian's body, written around the door, in a record
@@ -931,6 +937,7 @@ describe("an address belongs to one legal body (Ruling R13)", () => {
         address: V3_ADDRESS,
         birth: BIRTH_V3,
         declarationVersion: "pot-declaration-1",
+        guardian: elsewhere.guardian,
         at: Math.floor(clock / 1000),
       }),
     );
@@ -952,6 +959,7 @@ describe("an address belongs to one legal body (Ruling R13)", () => {
         address: V3_ADDRESS,
         birth: BIRTH_V3,
         declarationVersion: "pot-declaration-1",
+        guardian: body.guardian,
         at: Math.floor(clock / 1000),
       }),
     );
@@ -1058,6 +1066,7 @@ describe("orderPot", () => {
       address: V3_ADDRESS,
       birth: null,
       declarationVersion: null,
+      guardian: null,
       at: Math.floor(clock / 1000),
     });
     expect(orderPot(deps(), G, body.legalBodyId)).toEqual({
@@ -1114,6 +1123,7 @@ describe("taking the pot off the public record", () => {
         address: V3_ADDRESS,
         birth: BIRTH_V3,
         declarationVersion: "pot-declaration-1",
+        guardian: G,
         declaredBy: "guardian",
         declaredAt: NOW_S,
       },
@@ -1123,6 +1133,7 @@ describe("taking the pot off the public record", () => {
         address: V3_ADDRESS,
         birth: null,
         declarationVersion: null,
+        guardian: null,
         declaredBy: "guardian",
         declaredAt: NOW_S + 60,
       },

@@ -262,12 +262,12 @@ test("the version-1 fixture is the text version 1 recorded, and the code's DDL h
   expect(LEGAL_BODIES_DDL).not.toBe(LEGAL_BODIES_DDL_V1);
 });
 
-test("a fresh database gets version 2: an empty signature fits, and both agentId indexes include the factory", () => {
-  expect(LEGAL_BODIES_SCHEMA_VERSION).toBe(2);
+test("a fresh database gets version 3: an empty signature fits, and both agentId indexes include the factory", () => {
+  expect(LEGAL_BODIES_SCHEMA_VERSION).toBe(3);
   const db = new Database(":memory:");
   db.pragma("foreign_keys = ON");
   migrate(db);
-  expect(storedVersion(db)).toBe("2");
+  expect(storedVersion(db)).toBe("3");
   expect(objectsOf(db)).toEqual(definedByTheCode());
   const indexes = indexNamesOf(db);
   expect(indexes).toContain("idx_legal_bodies_inflight_agent");
@@ -279,14 +279,14 @@ test("a fresh database gets version 2: an empty signature fits, and both agentId
     );
 });
 
-test("a version-1 database with empty tables is upgraded to version 2", () => {
+test("a version-1 database with empty tables is upgraded to version 3", () => {
   const db = versionOneDatabase();
   expect(objectsOf(db)).not.toEqual(definedByTheCode());
   expect(indexNamesOf(db)).toContain("idx_legal_bodies_live_agent");
   migrate(db);
   expect(objectsOf(db)).toEqual(definedByTheCode());
   expect(indexNamesOf(db)).not.toContain("idx_legal_bodies_live_agent");
-  expect(storedVersion(db)).toBe("2");
+  expect(storedVersion(db)).toBe("3");
   expect(db.inTransaction).toBe(false);
 });
 

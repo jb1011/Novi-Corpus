@@ -308,7 +308,8 @@ export function statedPotBody(
 }
 
 /** A note of the body's pot written straight into the record, as the doors write one: declared
- *  (with `birth`, V3's unless told) or removed, of `address` (V3 unless told), at `at`. */
+ *  (with `birth`, V3's unless told, and the body's guardian) or removed, of `address` (V3 unless
+ *  told), at `at`. */
 export function notePot(
   pots: LegalBodyPotRepository,
   row: LegalBodyRecord,
@@ -321,6 +322,7 @@ export function notePot(
     address: o.address ?? V3_ADDRESS,
     birth: act === "declared" ? (o.birth ?? BIRTH_V3) : null,
     declarationVersion: act === "declared" ? "pot-declaration-1" : null,
+    guardian: act === "declared" ? row.guardian : null,
     at: o.at,
   });
 }

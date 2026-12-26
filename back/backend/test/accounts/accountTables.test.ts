@@ -42,15 +42,12 @@ import { customerCompany, openLegalBodyStores } from "../helpers/legalBodyFixtur
 import { decideResidence, declareResidence, recordException } from "../helpers/residenceFixtures";
 
 /**
- * Columns of the two lists that a later step of `migrate` makes (the rebuilds of
- * `tenant_first_seen`, whose `address` becomes `account_id`, and of `pot_declarations`, which
- * gains its `guardian`). Until those rebuilds are in, they are not looked for in the schema; once
- * they are, this list is empty.
+ * Columns of the two lists that a later step of `migrate` makes. While one is pending, it is not
+ * looked for in the schema. The two that were (`tenant_first_seen.account_id`, renamed from
+ * `address`, and `pot_declarations.guardian`) are made by the rebuilds that are now in, so the
+ * list is empty.
  */
-const PENDING_COLUMNS: readonly string[] = [
-  "tenant_first_seen.account_id",
-  "pot_declarations.guardian",
-];
+const PENDING_COLUMNS: readonly string[] = [];
 
 /** The three tables of the accounts themselves, which the lists describe rather than belong to. */
 const ACCOUNTS_OWN_TABLES = new Set(["accounts", "account_wallets", "auth_sessions"]);

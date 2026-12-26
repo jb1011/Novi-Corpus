@@ -19,8 +19,10 @@ import {
  * `pot_declarations` in db.ts.
  *
  * A note says what the guardian DECLARED and what Novi recomputed: the address is the one a Safe
- * created with these birth details would have, the guardian its only owner. Whether it was created,
- * and what it holds, is read from the chain, never from a note.
+ * created with these birth details would have, the guardian its only owner. A declared note keeps
+ * that guardian, the wallet that declared it, so the address can be recomputed from the note alone
+ * once the order's guardian is another wallet. Whether it was created, and what it holds, is read
+ * from the chain, never from a note.
  *
  * Like the legal-body repository, and by the same rules (`legalBodyInput.ts`), it throws a
  * `LegalBodyInputError`, before anything is written, for a value no note may hold: that is a bug
@@ -50,6 +52,9 @@ export interface PotNote {
   birth: PotBirthNote | null;
   /** The declaration's version the guardian ticked. Present iff declared. */
   declarationVersion: string | null;
+  /** The guardian that declared it, the pot's only owner at its birth. Checksummed, never the zero
+   *  address. Present iff declared. */
+  guardian: Address | null;
   declaredBy: "guardian";
   /** Unix seconds. Strictly greater than the body's previous note's. */
   declaredAt: number;
@@ -62,6 +67,8 @@ export interface NewPotNote {
   address: Address;
   birth: PotBirthNote | null;
   declarationVersion: string | null;
+  /** The order's guardian, for a declared note; null for a removed one. */
+  guardian: Address | null;
   /** Unix seconds: the clock when the note was made. */
   at: number;
 }
@@ -115,6 +122,7 @@ interface Row {
   birth_agent_wallet: string | null;
   birth_ceiling_units: string | null;
   declaration_version: string | null;
+  guardian: string | null;
   declared_by: "guardian";
   declared_at: number;
 }
@@ -134,6 +142,7 @@ function toNote(r: Row): PotNote {
     address: r.address as Address,
     birth,
     declarationVersion: r.declaration_version,
+    guardian: r.guardian as Address | null,
     declaredBy: r.declared_by,
     declaredAt: r.declared_at,
   };
@@ -153,6 +162,7 @@ function toNewRow(n: NewPotNote): Omit<Row, "declared_at" | "declared_by"> {
   if (n.act === "removed") {
     if (n.birth !== null || n.declarationVersion !== null)
       throw new LegalBodyInputError("a removed note holds no birth details and no version");
+    if (n.guardian !== null) throw new LegalBodyInputError("a removed note holds no guardian");
     return {
       legal_body_id: n.legalBodyId,
       act: "removed",
@@ -161,6 +171,7 @@ function toNewRow(n: NewPotNote): Omit<Row, "declared_at" | "declared_by"> {
       birth_agent_wallet: null,
       birth_ceiling_units: null,
       declaration_version: null,
+      guardian: null,
     };
   }
   const birth = n.birth;
@@ -178,6 +189,9 @@ function toNewRow(n: NewPotNote): Omit<Row, "declared_at" | "declared_by"> {
     throw new LegalBodyInputError(
       `declarationVersion must be 1 to ${MAX_POT_DECLARATION_VERSION_LENGTH} characters for a declared note`,
     );
+  const guardian = requireAddress("guardian", n.guardian);
+  if (guardian.toLowerCase() === ZERO_ADDRESS)
+    throw new LegalBodyInputError("guardian must not be the zero address");
   return {
     legal_body_id: n.legalBodyId,
     act: "declared",
@@ -186,6 +200,7 @@ function toNewRow(n: NewPotNote): Omit<Row, "declared_at" | "declared_by"> {
     birth_agent_wallet: agentWallet,
     birth_ceiling_units: requireDecimal("birth.ceilingUnits", birth.ceilingUnits, 1n),
     declaration_version: version,
+    guardian,
   };
 }
 
@@ -212,9 +227,9 @@ export class SqliteLegalBodyPotRepository implements LegalBodyPotRepository {
       insert: db.prepare(
         `INSERT INTO pot_declarations
            (legal_body_id, act, address, salt_nonce, birth_agent_wallet, birth_ceiling_units,
-            declaration_version, declared_at)
+            declaration_version, guardian, declared_at)
          VALUES (@legal_body_id, @act, @address, @salt_nonce, @birth_agent_wallet,
-                 @birth_ceiling_units, @declaration_version, @declared_at)`,
+                 @birth_ceiling_units, @declaration_version, @guardian, @declared_at)`,
       ),
     };
   }

@@ -296,7 +296,7 @@ export function funnelExport(
     signed_in: signInsCounted
       ? times(
           `SELECT first_seen_at AS t FROM tenant_first_seen
-            WHERE ${inWindow("first_seen_at")} AND ${notExcluded("address")}`,
+            WHERE ${inWindow("first_seen_at")} AND ${notExcluded("account_id")}`,
         )
       : [],
     world_verified: times(

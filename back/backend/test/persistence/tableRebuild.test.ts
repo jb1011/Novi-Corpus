@@ -311,6 +311,73 @@ describe("rebuildTable", () => {
     expect(storedAs(db, other, "legal_bodies")).toBe(false);
   });
 
+  test("1.11 a trigger that stands on the table and is not in the spec refuses the rebuild, and nothing changes", () => {
+    // DROP TABLE drops every trigger on the table, and the read-back compares only what the spec
+    // names: a trigger left out of the spec would be gone without a word.
+    const own = ownSpec("legal_bodies");
+    const left = own.triggers.find((t) => t.includes("trg_legal_bodies_no_delete"));
+    expect(left).toBeDefined();
+    const objects = storedObjects("legal_bodies");
+    const before = everyTable();
+
+    expect(() =>
+      rebuildInTransaction({ ...own, triggers: own.triggers.filter((t) => t !== left) }),
+    ).toThrow(
+      "rebuildTable: the trigger trg_legal_bodies_no_delete stands on legal_bodies and is not in the spec; the rebuild would drop it",
+    );
+
+    expect(db.inTransaction).toBe(false);
+    expect(storedObjects("legal_bodies")).toEqual(objects);
+    expect(everyTable()).toEqual(before);
+    expect(db.prepare("SELECT name FROM temp.sqlite_master").all()).toEqual([]);
+  });
+
+  describe("1.12 the key check reads the rows of the table and the rows that point at it", () => {
+    /** One row put in with the keys off, as an old database may hold it. */
+    const putInDangling = (sql: string, ...values: unknown[]) => {
+      db.pragma("foreign_keys = OFF");
+      db.prepare(sql).run(...values);
+      db.pragma("foreign_keys = ON");
+    };
+
+    test("a row elsewhere that points at nothing does not stop the rebuild", () => {
+      putInDangling(
+        "INSERT INTO events (idempotency_key, step, status) VALUES ('no-such-entity', 'x', 'y')",
+      );
+      expect(db.pragma("foreign_key_check")).toEqual([
+        expect.objectContaining({ table: "events", parent: "entities" }),
+      ]);
+      const before = everyTable();
+
+      expect(rebuildInTransaction(ownSpec("legal_bodies"))).toEqual({ rows: 3 });
+
+      expect(everyTable()).toEqual(before);
+      expect(db.pragma("foreign_key_check")).toEqual([
+        expect.objectContaining({ table: "events", parent: "entities" }),
+      ]);
+    });
+
+    test("a row that already points at the table and finds nothing there stops it before any write, and nothing changes", () => {
+      putInDangling(
+        `INSERT INTO statement_reads (legal_body_id, day, caller_kind, caller_day_hash,
+           first_read_at) VALUES (?, '2026-09-22', 'owner', ?, ?)`,
+        `lb_${"9".repeat(36)}`,
+        `0x${"5f".repeat(32)}`,
+        1_790_000_000_000,
+      );
+      const objects = storedObjects("legal_bodies");
+      const before = everyTable();
+
+      expect(() => rebuildInTransaction(ownSpec("legal_bodies"))).toThrow(
+        /^rebuildTable: legal_bodies already has 1 broken foreign keys; repair them before the rebuild: \[\{"table":"statement_reads",.*"parent":"legal_bodies"/,
+      );
+
+      expect(db.inTransaction).toBe(false);
+      expect(storedObjects("legal_bodies")).toEqual(objects);
+      expect(everyTable()).toEqual(before);
+    });
+  });
+
   describe("1.10 a table that a foreign key with an action points at is refused", () => {
     /** A scratch pair: `child` points at `parent` with `action`, one row each. */
     function pair(action: string): Database.Database {

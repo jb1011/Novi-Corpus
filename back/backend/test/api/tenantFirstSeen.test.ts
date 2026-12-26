@@ -92,8 +92,9 @@ async function signIn(a: App, o: { badSignature?: boolean } = {}) {
   });
 }
 
+// The column is `account_id` (it holds an account id of either form); a sign-in writes an address.
 const rows = () =>
-  db.prepare("SELECT address, first_seen_at FROM tenant_first_seen").all() as {
+  db.prepare("SELECT account_id AS address, first_seen_at FROM tenant_first_seen").all() as {
     address: string;
     first_seen_at: number;
   }[];

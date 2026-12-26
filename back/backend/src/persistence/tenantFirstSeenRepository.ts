@@ -8,7 +8,8 @@ import { type Address, getAddress, isAddress } from "viem";
  * `auth_nonces` holds no address and the sign-in's ops line lives only on the box, so without this
  * table the funnel has no first stage.
  *
- * The table is `tenant_first_seen` in db.ts. Nothing but the funnel reads it.
+ * The table is `tenant_first_seen` in db.ts, whose column `account_id` holds the address. Nothing
+ * but the funnel reads it.
  */
 
 export interface TenantFirstSeen {
@@ -43,9 +44,11 @@ export class SqliteTenantFirstSeenRepository implements TenantFirstSeenRepositor
   constructor(db: Database.Database) {
     this.stmts = {
       insert: db.prepare(
-        "INSERT OR IGNORE INTO tenant_first_seen (address, first_seen_at) VALUES (?, ?)",
+        "INSERT OR IGNORE INTO tenant_first_seen (account_id, first_seen_at) VALUES (?, ?)",
       ),
-      find: db.prepare("SELECT address, first_seen_at FROM tenant_first_seen WHERE address = ?"),
+      find: db.prepare(
+        "SELECT account_id AS address, first_seen_at FROM tenant_first_seen WHERE account_id = ?",
+      ),
     };
   }
 

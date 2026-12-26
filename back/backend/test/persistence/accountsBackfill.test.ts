@@ -255,7 +255,16 @@ describe.each(EARLIER_SHAPES)("on the shape at %s, seeded, after migrate", (shap
   });
 
   test("no row of any account table changed a byte, the new columns aside", () => {
-    expect(accountTableRows(db, before.columns)).toEqual(before);
+    // `tenant_first_seen.address` is `account_id` once migrated (`migrateFirstSeenAccountId`):
+    // the same values, under the new name.
+    const columns = new Map(
+      [...before.columns].map(([table, cols]) => [
+        table,
+        cols.map((c) => (table === "tenant_first_seen" && c === "address" ? "account_id" : c)),
+      ]),
+    );
+    expect(columns.get("tenant_first_seen")).toEqual(["account_id", "first_seen_at"]);
+    expect(accountTableRows(db, columns)).toEqual({ columns, rows: before.rows });
     expect(Object.keys(before.rows).length).toBeGreaterThan(20);
   });
 

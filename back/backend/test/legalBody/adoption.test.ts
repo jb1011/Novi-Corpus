@@ -91,6 +91,7 @@ import {
   type Signer,
   recordHuman,
 } from "../helpers/customerCompanyFixtures";
+import { earlierShapeDb } from "../helpers/earlierShapeDb";
 import { A } from "../helpers/grantFixtures";
 import {
   AGENT_WALLET,
@@ -1268,7 +1269,7 @@ describe("the stored adoption is written once", () => {
     expect(() =>
       db
         .prepare(
-          "INSERT INTO agreement_adoptions VALUES (?, ?, 't', 'v', ?, 1, '0x01', ?, 1, 'x', NULL, NULL, NULL, NULL, NULL, NULL, NULL)",
+          "INSERT INTO agreement_adoptions VALUES (?, ?, 't', 'v', ?, 1, '0x01', ?, 1, 'x', NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'key', NULL)",
         )
         .run(draft().legalBodyId, H("a"), guardian.address, H("b")),
     ).toThrow(/CHECK/);
@@ -1880,8 +1881,8 @@ describe("the version of the Guardian's notice in the adoption's row", () => {
       )
       .run(id, H("a"), guardian.address, NOW, PLACEHOLDER_ADOPTION_SIGNATURE, H("b"), NOW, version);
 
-  test("a database made fresh holds the column after the words, and the factory's five after it, in their order", () => {
-    expect(columnsOf(db).slice(-7)).toEqual([
+  test("a database made fresh holds the column after the words, and the factory's five after it, in their order, then the signer's two", () => {
+    expect(columnsOf(db).slice(-9)).toEqual([
       "statement",
       "guardian_notice_version",
       "agent_id",
@@ -1889,6 +1890,8 @@ describe("the version of the Guardian's notice in the adoption's row", () => {
       "start_version",
       "implementation",
       "amendment_delay",
+      "signer_kind",
+      "signature_checked_block",
     ]);
   });
 
@@ -2206,17 +2209,21 @@ describe("the adoption in the factory's form, in the adoption's row", () => {
   });
 
   test("migrate adds the factory's five, in its order, to a database that lacks them", () => {
-    const handle = openDatabase(":memory:");
+    // The shape at fd12acea, made before the five. Not a fresh database with the five dropped: the
+    // signer's two columns of a fresh one stand after them, and a table-level CHECK names both, so
+    // neither can be dropped to make the shape by hand.
+    const handle = earlierShapeDb("fd12acea");
     try {
-      migrate(handle);
-      for (const name of [...FACTORY_COLUMNS].reverse())
-        handle.exec(`ALTER TABLE agreement_adoptions DROP COLUMN ${name}`);
       expect(columnsOf(handle).slice(-2)).toEqual(["statement", "guardian_notice_version"]);
       migrate(handle);
-      expect(columnsOf(handle).slice(-7)).toEqual([
+      // The rebuild that follows the five (`migrateAdoptionSignerKind`) puts the signer's two
+      // after them, as a fresh database holds them.
+      expect(columnsOf(handle).slice(-9)).toEqual([
         "statement",
         "guardian_notice_version",
         ...FACTORY_COLUMNS,
+        "signer_kind",
+        "signature_checked_block",
       ]);
     } finally {
       handle.close();

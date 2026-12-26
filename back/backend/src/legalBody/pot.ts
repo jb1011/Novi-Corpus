@@ -668,6 +668,7 @@ export async function declarePot(
         address,
         birth,
         declarationVersion: POT_DECLARATION.version,
+        guardian: row.guardian,
         at: Math.floor(deps.now() / 1000),
       });
       deps.bodies.recordEvent(id, "note", "tenant", null, {
@@ -728,6 +729,7 @@ export function removePot(
       address: latest.address,
       birth: null,
       declarationVersion: null,
+      guardian: null,
       at: Math.floor(deps.now() / 1000),
     });
     deps.bodies.recordEvent(id, "note", "tenant", null, { act: "pot_removed" });

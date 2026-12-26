@@ -13,7 +13,8 @@ import { operatorConfig, print, refuse } from "./operator";
  *
  *  - `tables`: per table, the rows it held `before` and holds `after`; a table `migrate` created
  *    has no `before`, one it dropped no `after`;
- *  - `rebuilt`: the tables `migrate` rebuilt in place (`tableRebuild.ts`);
+ *  - `rebuilt`: the tables `migrate` rebuilt in place (`tableRebuild.ts`), in the order it rebuilt
+ *    them; empty when the copy was in this build's shape already;
  *  - `accountsBackfilled`, `credentialsWithoutWallet` and `quotesWithoutPayer`: the counts of the
  *    backfill of the accounts (`backfillAccounts`): the accounts it opened, the API keys, passkeys
  *    and link codes left with no wallet, and the formation quotes left with no payer. Null when the
@@ -76,7 +77,7 @@ function rowCounts(db: Database.Database): Map<string, number> {
 /** `migrate` on `db`, with what it changed and what it left. */
 export function rehearse(db: Database.Database): RehearsalReport {
   const before = rowCounts(db);
-  const { accountsBackfill } = migrate(db);
+  const { accountsBackfill, rebuilt } = migrate(db);
   const after = rowCounts(db);
   const tables: RehearsalReport["tables"] = {};
   for (const name of [...new Set([...before.keys(), ...after.keys()])].sort()) {
@@ -93,7 +94,7 @@ export function rehearse(db: Database.Database): RehearsalReport {
   const messages = integrity.map((r) => r.integrity_check);
   return {
     tables,
-    rebuilt: [],
+    rebuilt,
     accountsBackfilled: accountsBackfill?.accounts ?? null,
     credentialsWithoutWallet: accountsBackfill?.credentialsWithoutWallet ?? null,
     quotesWithoutPayer: accountsBackfill?.quotesWithoutPayer ?? null,

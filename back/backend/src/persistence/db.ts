@@ -8,7 +8,12 @@ import { ACCOUNT_TABLES } from "../accounts/accountTables";
 import { DEFAULT_DESCRIPTION, DEFAULT_INDUSTRY, companyNameOptions } from "../formation/intake";
 import { opsLog } from "../observability/opsLog";
 import { OUTBOX_KINDS } from "./emailOutboxRepository";
+import { normalizeSchemaSql } from "./schemaSql";
+import { type TableRebuildSpec, definedFor, rebuildTable, storedAs } from "./tableRebuild";
 import { EXCEPTION_CREDENTIAL } from "./worldStore";
+
+/** Kept here for the modules and tests that import it from this file; it lives in `schemaSql.ts`. */
+export { normalizeSchemaSql };
 
 /** Open (and create dirs for) a SQLite db. Use ":memory:" in tests. */
 export function openDatabase(path: string): Database.Database {
@@ -244,9 +249,11 @@ const sqlIsSeconds = (column: string) =>
  * The tables enforce their own invariants rather than trusting callers. The foreign keys below
  * hold on a connection with foreign keys on, and foreign keys are on for every connection the
  * application opens.
- *  - The guardian IS the tenant (the human's signed-in wallet), structurally (a CHECK), and a body
- *    can only be created under a company of that same tenant (checked on INSERT, by a trigger; a
- *    company that does not exist is refused by the foreign key).
+ *  - The tenant is an account id (`src/accounts/accountId.ts`), of either of its two shapes, and a
+ *    body can only be created under a company of that same tenant (checked on INSERT, by a
+ *    trigger; a company that does not exist is refused by the foreign key). The guardian is the
+ *    wallet the order was placed with, an address, kept apart from the account: an account's id is
+ *    never read as its wallet. Both are written once, with the row.
  *  - The amendment delay is within the factory contract's bounds, 48 hours to 30 days inclusive.
  *  - Every number column holds an integer: anything else (a fraction, text such as 'v1', a BLOB)
  *    is refused rather than stored as REAL or TEXT. A chain id is positive.
@@ -256,7 +263,7 @@ const sqlIsSeconds = (column: string) =>
  *    except '0' itself, at most 78 digits (the width of a uint256). The agentId indexes compare
  *    full bytes and storage class, so '042', a BLOB '42' or '42' followed by a NUL would otherwise
  *    each be a second order, or a second linked body, for agent 42.
- *  - An address (the tenant, the factory, the identity owner, the body) is TEXT with no hidden
+ *  - An address (the guardian, the factory, the identity owner, the body) is TEXT with no hidden
  *    bytes: `0x`, then exactly 40 hex digits. A body address is never the zero address, nor the
  *    row's own factory, in any casing.
  *  - A hash (the agreement hash, the link digest, the deploy transaction hash) is `0x` and 64
@@ -337,11 +344,11 @@ export const LEGAL_BODIES_DDL = `
       AND substr(legal_body_id, 1, 3) = 'lb_'),
     public_id TEXT NOT NULL UNIQUE CHECK (typeof(public_id) = 'text'
       AND length(CAST(public_id AS BLOB)) = 36 AND length(public_id) = 36),
-    tenant_id TEXT NOT NULL CHECK (${sqlIsAddress("tenant_id")}),
+    tenant_id TEXT NOT NULL CHECK (${sqlIsAccountId("tenant_id")}),
     company_id TEXT NOT NULL REFERENCES companies(company_id),
     chain_id INTEGER NOT NULL CHECK (typeof(chain_id) = 'integer' AND chain_id > 0),
     factory TEXT NOT NULL CHECK (${sqlIsAddress("factory")}),
-    guardian TEXT NOT NULL,
+    guardian TEXT NOT NULL CHECK (${sqlIsAddress("guardian")}),
     amendment_delay INTEGER NOT NULL CHECK (typeof(amendment_delay) = 'integer')
       CHECK (amendment_delay BETWEEN 172800 AND 2592000),
     oa_manifest_hash TEXT CHECK (oa_manifest_hash IS NULL OR (${sqlIsHash("oa_manifest_hash")})),
@@ -371,7 +378,6 @@ export const LEGAL_BODIES_DDL = `
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CHECK (rowid > 0),
-    CHECK (guardian = tenant_id),
     CHECK ((oa_manifest_hash IS NULL) = (oa_manifest_version IS NULL)),
     CHECK ((next_binding_check_at IS NULL) = (binding_check_interval_ms IS NULL)),
     CHECK (body_address IS NULL
@@ -521,15 +527,16 @@ export const LEGAL_BODIES_DDL = `
  *    again from the DDL.
  *  - A changed trigger needs nothing but that bump, rows or not: triggers hold no data and are
  *    created again from the DDL.
- *  - Once a row exists, a changed TABLE or INDEX needs a written migration. There is no hook for
- *    one yet. It goes inside `applyLegalBodySchema`, in the step's own immediate transaction: an
- *    upgrade with rows present becomes a plan that writes, and that transaction runs the migration
- *    from the stored version, then compares again. So the migration holds the write lock, and it
- *    commits together with the new version or not at all. The step checks its result: the
- *    definitions must match the DDL's once normalised, and until they do it refuses to start. That
- *    refusal must be thrown INSIDE the transaction, so that it rolls the migration back; a plan
- *    that refuses is thrown today only after its transaction has ended, which is right only while
- *    that transaction has written nothing. By change:
+ *  - Once a row exists, a changed TABLE or INDEX needs a written migration. The hook is the plan
+ *    `{ action: "migrate", from }` of `planLegalBodySchema`, which an upgrade with rows present
+ *    from a stored version that has a written migration becomes, and the case of that action in
+ *    `applyLegalBodySchema`'s `carryOut`, which runs inside the step's own immediate transaction:
+ *    it runs the migration from the stored version, then compares again. So the migration holds
+ *    the write lock, and it commits together with the new version or not at all. The step checks
+ *    its result: the definitions must match the DDL's once normalised, and until they do it throws,
+ *    INSIDE the transaction, so that the migration is rolled back (a plan that refuses is thrown
+ *    only after its transaction has ended, which is right only while that transaction has written
+ *    nothing). A migration from another version is a new `from` there. By change:
  *      - A new nullable column: one `ALTER TABLE ... ADD COLUMN`. The DDL declares the column LAST
  *        among the columns, before the table constraints, writes its CHECK on the column (such a
  *        CHECK may name other columns), and words it as the ALTER statement does, line breaks and
@@ -550,7 +557,8 @@ export const LEGAL_BODIES_DDL = `
  *        DDL writes them. The step then creates again the triggers that went with the old table.
  *        Under its own name, because each row copied back settles the deferred violations that its
  *        events raised when the table was dropped; a new table renamed into place settles none of
- *        them, and the commit fails.
+ *        them, and the commit fails. `rebuildTable` (`tableRebuild.ts`) does all of this, and the
+ *        migration from version 2 is one call of it.
  *  - A rebuild of `companies` reaches this schema too. SQLite rewrites the references to a table
  *    that is renamed, so renaming `companies` re-points the foreign key of `legal_bodies` and its
  *    company trigger at the new name. That migration must leave both naming `companies` again.
@@ -561,8 +569,13 @@ export const LEGAL_BODIES_DDL = `
  * on live agentIds) has no written migration: nothing but tests created a legal-body row at version
  * 1. Empty tables are created again; a version-1 database with a row is refused, naming what
  * differs.
+ *
+ * Version 3: the tenant is an account id of either shape, the guardian an address of its own, and
+ * the rule that the guardian is the tenant is gone. A database at version 2 with rows takes the
+ * written migration from version 2: `legal_bodies` is rebuilt in place from this DDL, every row
+ * kept as it was (each one already holds an address in both columns).
  */
-export const LEGAL_BODIES_SCHEMA_VERSION = 2;
+export const LEGAL_BODIES_SCHEMA_VERSION = 3;
 
 /** Where the version of the schema a database holds is stored, in the `meta` table. */
 const LEGAL_BODIES_SCHEMA_VERSION_KEY = "legal_bodies_schema_version";
@@ -608,98 +621,6 @@ function expectedLegalBodySchema(): SchemaObject[] {
   }
 }
 
-const PLAIN_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const IDENTIFIER_CHARACTER = /[A-Za-z0-9_]/;
-const WHITESPACE = /\s/;
-/** A bracket or a comma: SQL never needs whitespace beside one to read it. */
-const SPACING_FREE_PUNCTUATION = /[(),]/;
-
-/**
- * The stored text of a table or an index, without what may differ between two texts of the same
- * definition:
- *  - whitespace beside a bracket or a comma goes: `a , b` reads `a,b`, and `( x )` reads `(x)`;
- *  - every other run of whitespace becomes one space, and the ends are trimmed;
- *  - identifier quoting is removed, whichever of the three styles it uses (`"name"`, `[name]` or
- *    backticks). A name that is only a name inside its quotes keeps them, as `"name"`.
- *
- * SQLite itself rewrites a table's stored text when the table is renamed: it puts the name in
- * double quotes. So a table rebuilt from the same definition does not read back byte for byte.
- * And it lays out a column added by `ALTER TABLE ... ADD COLUMN` its own way: on a table with no
- * table constraint, the column goes just before the closing bracket, after the line break that
- * preceded it (`CURRENT_TIMESTAMP\n  , note TEXT)`), where a DDL declares it after the comma
- * (`CURRENT_TIMESTAMP,\n    note TEXT\n  )`). With the whitespace beside brackets and commas gone,
- * the two read the same.
- *
- * A string and a comment are copied exactly as written. A string is data: `'a  b'` and `'a b'` are
- * two values, and so are `'a , b'` and `'a, b'`; a bracket or a quote inside one (`GLOB '*[^0-9]*'`)
- * is not identifier quoting. A comment may hold a quote of its own, which must not be read as the
- * start of a string.
- */
-export function normalizeSchemaSql(sql: string): string {
-  let out = "";
-  let i = 0;
-  /** Copies `sql[i..end)` exactly, and moves past it. */
-  const copyTo = (end: number) => {
-    out += sql.slice(i, end);
-    i = end;
-  };
-  while (i < sql.length) {
-    const c = sql.charAt(i);
-    if (c === "'") {
-      // A string, to its closing quote; a doubled quote inside it is one quote of the text.
-      let j = i + 1;
-      while (j < sql.length && (sql.charAt(j) !== "'" || sql.charAt(j + 1) === "'"))
-        j += sql.charAt(j) === "'" ? 2 : 1;
-      copyTo(Math.min(j + 1, sql.length));
-    } else if (c === "-" && sql.charAt(i + 1) === "-") {
-      // A line comment, with the line end that closes it. That line end is the only whitespace
-      // that must stay, so the run after it is dropped.
-      const lineEnd = sql.indexOf("\n", i);
-      copyTo(lineEnd === -1 ? sql.length : lineEnd + 1);
-      while (i < sql.length && WHITESPACE.test(sql.charAt(i))) i += 1;
-    } else if (c === "/" && sql.charAt(i + 1) === "*") {
-      const close = sql.indexOf("*/", i + 2);
-      copyTo(close === -1 ? sql.length : close + 2);
-    } else if (c === '"' || c === "`" || c === "[") {
-      // A quoted identifier, to its closing quote; `"` and the backtick are doubled to stand for
-      // themselves inside the name.
-      const close = c === "[" ? "]" : c;
-      let name = "";
-      let j = i + 1;
-      while (j < sql.length) {
-        const d = sql.charAt(j);
-        if (d === close) {
-          if (close === "]" || sql.charAt(j + 1) !== close) break;
-          j += 1;
-        }
-        name += d;
-        j += 1;
-      }
-      const after = sql.charAt(j + 1);
-      if (PLAIN_IDENTIFIER.test(name)) {
-        // The bare name, kept apart from a word it touched only through its quotes.
-        const before = out.slice(-1);
-        out += `${IDENTIFIER_CHARACTER.test(before) ? " " : ""}${name}${IDENTIFIER_CHARACTER.test(after) ? " " : ""}`;
-      } else out += `"${name.replaceAll('"', '""')}"`;
-      i = Math.min(j + 1, sql.length);
-    } else if (WHITESPACE.test(c)) {
-      while (i < sql.length && WHITESPACE.test(sql.charAt(i))) i += 1;
-      // Beside a bracket or a comma the run goes entirely. The next character is read where the
-      // scan stands, outside any string, comment or quoted name. So was the last one written when
-      // it is a bracket or a comma: a string ends with its quote, a comment with `*/` or a line
-      // end, and a quoted name with a quote or a name character.
-      const besidePunctuation =
-        SPACING_FREE_PUNCTUATION.test(out.slice(-1)) ||
-        SPACING_FREE_PUNCTUATION.test(sql.charAt(i));
-      if (!besidePunctuation) out += " ";
-    } else {
-      out += c;
-      i += 1;
-    }
-  }
-  return out.trim();
-}
-
 /**
  * What one run of `applyLegalBodySchema` has to do, decided from what the database holds. Deciding
  * only reads; `none`, `report_newer` and `refuse` write nothing.
@@ -710,6 +631,8 @@ type LegalBodySchemaPlan =
   | { action: "refuse"; message: string }
   | { action: "create" }
   | { action: "store_version" }
+  /** An upgrade with rows present, from a stored version that has a written migration. */
+  | { action: "migrate"; from: 2 }
   | {
       action: "recreate";
       /**
@@ -728,6 +651,26 @@ type LegalBodySchemaPlan =
       create: string[];
       atSameVersion: boolean;
     };
+
+/**
+ * The objects that differ between what the database holds and what the DDL defines: missing, not
+ * defined by the DDL, or defined differently, by name. A trigger is compared by its exact text; a
+ * table or an index after normalising.
+ */
+function differingLegalBodyObjects(
+  actual: SchemaObject[],
+  expected: SchemaObject[],
+): SchemaObject[] {
+  const keyOf = (o: SchemaObject) => `${o.type} ${o.name}`;
+  const textOf = (o: SchemaObject) => (o.type === "trigger" ? o.sql : normalizeSchemaSql(o.sql));
+  const expectedText = new Map(expected.map((o) => [keyOf(o), textOf(o)]));
+  const actualText = new Map(actual.map((o) => [keyOf(o), textOf(o)]));
+  return [...expected, ...actual.filter((o) => !expectedText.has(keyOf(o)))]
+    .filter((o) => expectedText.get(keyOf(o)) !== actualText.get(keyOf(o)))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+const namesOf = (objects: SchemaObject[]) => objects.map((o) => o.name).join(", ");
 
 function planLegalBodySchema(db: Database.Database, expected: SchemaObject[]): LegalBodySchemaPlan {
   const actual = legalBodySchemaObjects(db);
@@ -755,16 +698,10 @@ function planLegalBodySchema(db: Database.Database, expected: SchemaObject[]): L
     };
   const storedVersion = stored === undefined ? null : Number(stored.value);
 
-  // A trigger is compared by its exact text; a table or an index after normalising.
+  const differing = differingLegalBodyObjects(actual, expected);
+  const names = namesOf;
   const keyOf = (o: SchemaObject) => `${o.type} ${o.name}`;
-  const textOf = (o: SchemaObject) => (o.type === "trigger" ? o.sql : normalizeSchemaSql(o.sql));
-  const expectedText = new Map(expected.map((o) => [keyOf(o), textOf(o)]));
-  const actualText = new Map(actual.map((o) => [keyOf(o), textOf(o)]));
-  // Missing, not defined by the DDL, or defined differently.
-  const differing = [...expected, ...actual.filter((o) => !expectedText.has(keyOf(o)))]
-    .filter((o) => expectedText.get(keyOf(o)) !== actualText.get(keyOf(o)))
-    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  const names = (objects: SchemaObject[]) => objects.map((o) => o.name).join(", ");
+  const actualKeys = new Set(actual.map(keyOf));
 
   if (differing.length === 0)
     return storedVersion === null || storedVersion < LEGAL_BODIES_SCHEMA_VERSION
@@ -791,16 +728,20 @@ function planLegalBodySchema(db: Database.Database, expected: SchemaObject[]): L
     );
     if (!holdsRows) return { action: "recreate", drop: tablesFound };
     if (tablesAndIndexes.length > 0)
-      return {
-        action: "refuse",
-        message: `legal-body schema needs a written migration: ${names(tablesAndIndexes)}`,
-      };
+      // Only version 2 has a written migration; any other version with rows is refused, until one
+      // is written for it.
+      return storedVersion === 2
+        ? { action: "migrate", from: 2 }
+        : {
+            action: "refuse",
+            message: `legal-body schema needs a written migration: ${names(tablesAndIndexes)}`,
+          };
   }
   // Only triggers differ, and every table they stand on is as the DDL defines it.
   return {
     action: "restore_triggers",
     triggers: names(differing),
-    drop: differing.filter((o) => actualText.has(keyOf(o))).map((o) => o.name),
+    drop: differing.filter((o) => actualKeys.has(keyOf(o))).map((o) => o.name),
     create: expected.filter((o) => differing.some((d) => d.name === o.name)).map((o) => o.sql),
     atSameVersion,
   };
@@ -826,14 +767,20 @@ function planLegalBodySchema(db: Database.Database, expected: SchemaObject[]): L
  *  - Different definitions, the stored version is lower or missing (an upgrade), and both tables
  *    are empty: they are dropped and created again from the DDL, and the version is stored.
  *  - Different definitions otherwise: at the SAME version, or in an upgrade with a row present.
- *      - A TABLE or an INDEX differs. It is never corrected in place, and the process does not
- *        start.
+ *      - A TABLE or an INDEX differs. It is never corrected in place but by a written migration,
+ *        and otherwise the process does not start.
  *          - At the SAME version: the DDL was edited without raising
  *            `LEGAL_BODIES_SCHEMA_VERSION`, or the schema was changed by hand. It throws, naming
  *            everything that differs.
- *          - In an upgrade: it throws `legal-body schema needs a written migration: <names>`,
- *            until that migration is written (`LEGAL_BODIES_SCHEMA_VERSION` says what it must do,
- *            and where it goes).
+ *          - In an upgrade from version 2: the written migration from version 2 runs, in the
+ *            immediate transaction (`legal_bodies` rebuilt in place by `rebuildTable`, every row,
+ *            rowid, index and trigger kept). Then it compares again, and when anything still
+ *            differs it throws `legal-body schema: the migration from version 2 left it different
+ *            from its definition: <names>` inside the transaction, which rolls the migration back;
+ *            else it stores the version.
+ *          - In an upgrade from any other version, or with no stored version: it throws
+ *            `legal-body schema needs a written migration: <names>`, until that migration is
+ *            written (`LEGAL_BODIES_SCHEMA_VERSION` says what it must do, and where it goes).
  *      - Only TRIGGERS differ. They are brought back to the DDL's: one that is missing or whose
  *        text differs is dropped and created again from the DDL, and one the DDL does not define
  *        is dropped. A trigger holds no data, so this loses nothing, and a difference in triggers
@@ -848,9 +795,10 @@ function planLegalBodySchema(db: Database.Database, expected: SchemaObject[]): L
  * starting together therefore cannot interleave, and a failure part-way leaves the schema exactly
  * as it was: never a table without its triggers. A refusal writes nothing.
  *
- * `migrate` runs it last, once the `meta` and `companies` tables exist.
+ * `migrate` runs it last, once the `meta` and `companies` tables exist. Answers true when this run
+ * rebuilt `legal_bodies` (the migration from version 2), false otherwise.
  */
-export function applyLegalBodySchema(db: Database.Database): void {
+export function applyLegalBodySchema(db: Database.Database): boolean {
   const expected = expectedLegalBodySchema();
   const storeVersion = () =>
     db
@@ -878,6 +826,30 @@ export function applyLegalBodySchema(db: Database.Database): void {
         for (const sql of plan.create) db.exec(sql);
         if (!plan.atSameVersion) storeVersion();
         break;
+      case "migrate": {
+        // The written migration from version 2: `legal_bodies` rebuilt in place from this DDL, with
+        // its indexes and the triggers on it. Version 3 changes nothing else.
+        const own = (type: string) =>
+          expected
+            .filter((o) => o.type === type && o.tbl_name === "legal_bodies")
+            .map((o) => o.sql);
+        const [createTable] = own("table");
+        if (createTable === undefined) throw new Error("LEGAL_BODIES_DDL defines no legal_bodies");
+        rebuildTable(db, {
+          table: "legal_bodies",
+          createTable,
+          indexes: own("index"),
+          triggers: own("trigger"),
+        });
+        // Planned again: nothing may differ, or the throw rolls the migration back.
+        const left = differingLegalBodyObjects(legalBodySchemaObjects(db), expected);
+        if (left.length > 0)
+          throw new Error(
+            `legal-body schema: the migration from version ${plan.from} left it different from its definition: ${namesOf(left)}`,
+          );
+        storeVersion();
+        break;
+      }
     }
   };
   const writes = (plan: LegalBodySchemaPlan) =>
@@ -907,6 +879,7 @@ export function applyLegalBodySchema(db: Database.Database): void {
       version: LEGAL_BODIES_SCHEMA_VERSION,
       triggers: plan.triggers,
     });
+  return plan.action === "migrate";
 }
 
 /**
@@ -1944,15 +1917,23 @@ const AGREEMENT_ADOPTION_AMENDMENT_DELAY_COLUMN =
  * INSERT trigger a placeholder (-1), which must never match a stored row.
  *
  * The shapes are those of the legal-body tables: hashes `0x` and 64 LOWER-CASE hex digits, the
- * guardian an address, the times unix SECONDS, and the signature 65 bytes of lower-case hex (r, s
- * and v: the only form the adoption accepts). `statement` holds the words, when the adoption was
- * signed in the form that carries them, and is null otherwise. `guardian_notice_version` holds the
- * version of the Guardian's notice the screen named at the adoption, where the deployment shows
- * that notice, and is null otherwise. `agent_id`, `agent_key`, `start_version`, `implementation`
- * and `amendment_delay` hold what an adoption in the factory's own form signs beyond the earlier
- * forms, and are null in a row of an earlier form; the repository writes the five or none, and with
- * them always the words, so the row is evidence on its own. All seven came after the table's first
- * rows were written, so a table made before them gains each by its own step, in this order.
+ * guardian an address, the times unix SECONDS. The signature is `0x` and lower-case hex, a whole
+ * number of bytes from 65 to 2,048, and `signer_kind` says who made it: a `key` (r, s and v, 65
+ * bytes, the only form the adoption accepts today), or a `contract`, a wallet that is a contract
+ * and signs by its own rule, whose signature was checked on chain at `signature_checked_block`.
+ * That block is set exactly on a contract's row (CHECKs). Nothing in this build writes a
+ * contract's row, and every row written before the column was a key's.
+ *
+ * `statement` holds the words, when the adoption was signed in the form that carries them, and is
+ * null otherwise. `guardian_notice_version` holds the version of the Guardian's notice the screen
+ * named at the adoption, where the deployment shows that notice, and is null otherwise. `agent_id`,
+ * `agent_key`, `start_version`, `implementation` and `amendment_delay` hold what an adoption in the
+ * factory's own form signs beyond the earlier forms, and are null in a row of an earlier form; the
+ * repository writes the five or none, and with them always the words, so the row is evidence on its
+ * own. All seven came after the table's first rows were written, so a table made before them gains
+ * each by its own step, in this order. The signer's kind and its block came last, with the wider
+ * signature: a table made before them is rebuilt in place to this definition
+ * (`migrateAdoptionSignerKind`), every row a key's.
  */
 const AGREEMENT_ADOPTIONS_DDL = `
   CREATE TABLE IF NOT EXISTS agreement_adoptions (
@@ -1963,7 +1944,8 @@ const AGREEMENT_ADOPTIONS_DDL = `
     guardian      TEXT NOT NULL CHECK (${sqlIsAddress("guardian")}),
     issued_at     INTEGER NOT NULL CHECK (${sqlIsSeconds("issued_at")}),
     signature     TEXT NOT NULL CHECK (typeof(signature) = 'text' AND signature GLOB '0x*'
-      AND length(CAST(signature AS BLOB)) = 132 AND length(signature) = 132
+      AND length(CAST(signature AS BLOB)) = length(signature)
+      AND length(signature) BETWEEN 132 AND 4098 AND length(signature) % 2 = 0
       AND substr(signature, 3) NOT GLOB '*[^0-9a-f]*'),
     digest        TEXT NOT NULL CHECK (${sqlIsHash("digest")}),
     adopted_at    INTEGER NOT NULL CHECK (${sqlIsSeconds("adopted_at")}),
@@ -1975,7 +1957,12 @@ const AGREEMENT_ADOPTIONS_DDL = `
     ${AGREEMENT_ADOPTION_START_VERSION_COLUMN},
     ${AGREEMENT_ADOPTION_IMPLEMENTATION_COLUMN},
     ${AGREEMENT_ADOPTION_AMENDMENT_DELAY_COLUMN},
-    CHECK (rowid > 0)
+    signer_kind   TEXT NOT NULL DEFAULT 'key' CHECK (signer_kind IN ('key', 'contract')),
+    signature_checked_block INTEGER CHECK (signature_checked_block IS NULL
+      OR (typeof(signature_checked_block) = 'integer' AND signature_checked_block > 0)),
+    CHECK (rowid > 0),
+    CHECK ((signer_kind = 'contract') = (signature_checked_block IS NOT NULL)),
+    CHECK (signer_kind = 'contract' OR length(signature) = 132)
   );
 
   CREATE TRIGGER IF NOT EXISTS trg_agreement_adoptions_no_update
@@ -2206,9 +2193,12 @@ const CHARTER_PUBLICATIONS_DDL = `
  *
  * The shapes. The number and the version are whole numbers from 1. The hashes are `0x` and 64
  * LOWER-CASE hex digits; `to_digest` is one for a narrowing and NULL for a revocation. The
- * Guardian is an address in lower case. The times are unix SECONDS. The signature is 65 bytes of
- * lower-case hex, as `agreement_adoptions.signature`. The words are ASCII (their length in bytes is
- * their length in characters), of 1 to 2000 characters.
+ * Guardian is an address in lower case. The times are unix SECONDS. The signature, its signer's
+ * kind and the block a contract's was checked at are held as `agreement_adoptions` holds them: 65
+ * bytes for a key, 65 to 2,048 for a contract, which carries its block. The words are ASCII (their
+ * length in bytes is their length in characters), of 1 to 2000 characters. A table made before the
+ * signer's kind is rebuilt in place to this definition (`migrateGrantChangeSignerKind`), every row
+ * a key's.
  */
 const CHARTER_GRANT_CHANGES_DDL = `
   CREATE TABLE IF NOT EXISTS charter_grant_changes (
@@ -2222,14 +2212,20 @@ const CHARTER_GRANT_CHANGES_DDL = `
       AND substr(guardian, 3) NOT GLOB '*[^0-9a-f]*'),
     issued_at     INTEGER NOT NULL CHECK (${sqlIsSeconds("issued_at")}),
     signature     TEXT NOT NULL CHECK (typeof(signature) = 'text' AND signature GLOB '0x*'
-      AND length(CAST(signature AS BLOB)) = 132 AND length(signature) = 132
+      AND length(CAST(signature AS BLOB)) = length(signature)
+      AND length(signature) BETWEEN 132 AND 4098 AND length(signature) % 2 = 0
       AND substr(signature, 3) NOT GLOB '*[^0-9a-f]*'),
     signed_digest TEXT NOT NULL CHECK (${sqlIsHash("signed_digest")}),
     statement     TEXT NOT NULL CHECK (typeof(statement) = 'text'
       AND length(CAST(statement AS BLOB)) = length(statement) AND length(statement) BETWEEN 1 AND 2000),
     changed_at    INTEGER NOT NULL CHECK (${sqlIsSeconds("changed_at")}),
+    signer_kind   TEXT NOT NULL DEFAULT 'key' CHECK (signer_kind IN ('key', 'contract')),
+    signature_checked_block INTEGER CHECK (signature_checked_block IS NULL
+      OR (typeof(signature_checked_block) = 'integer' AND signature_checked_block > 0)),
     CHECK ((kind = 'narrowed' AND to_digest IS NOT NULL AND (${sqlIsHash("to_digest")}))
         OR (kind = 'revoked' AND to_digest IS NULL)),
+    CHECK ((signer_kind = 'contract') = (signature_checked_block IS NOT NULL)),
+    CHECK (signer_kind = 'contract' OR length(signature) = 132),
     PRIMARY KEY (legal_body_id, grant_number, from_version)
   ) WITHOUT ROWID;
 
@@ -2308,9 +2304,12 @@ const sqlIsMillis = (column: string) =>
 /**
  * THE FUNNEL'S TWO TABLES (`funnel:export`, design §6.14), which nothing else reads:
  *
- *  - `tenant_first_seen`: an account's first sign-in, one row per address, written by
+ *  - `tenant_first_seen`: an account's first sign-in, one row per account, written by
  *    `POST /auth/verify` with INSERT OR IGNORE, so the time never moves
- *    (`tenantFirstSeenRepository.ts`). The address is checksummed: one spelling per account.
+ *    (`tenantFirstSeenRepository.ts`). `account_id` is the account's id, of either shape
+ *    (`sqlIsAccountId`), in the session's spelling: a legacy id checksummed, one spelling per
+ *    account. The column was `address`, and held an address only: a table made before is rebuilt
+ *    in place with the column renamed (`migrateFirstSeenAccountId`).
  *  - `statement_reads`: the reads of a legal body's public statement, one row per body, UTC day,
  *    caller kind and caller, written by the by-agent route with INSERT OR IGNORE
  *    (`statementReadRepository.ts`). The caller is stored only as sha256 of the limiter's key, the
@@ -2335,7 +2334,7 @@ const sqlIsMillis = (column: string) =>
  */
 const FUNNEL_DDL = `
   CREATE TABLE IF NOT EXISTS tenant_first_seen (
-    address       TEXT PRIMARY KEY NOT NULL CHECK (${sqlIsAddress("address")}),
+    account_id    TEXT PRIMARY KEY NOT NULL CHECK (${sqlIsAccountId("account_id")}),
     first_seen_at INTEGER NOT NULL CHECK (${sqlIsMillis("first_seen_at")})
   );
 
@@ -2422,8 +2421,11 @@ const sqlIsCanonicalDecimal = (column: string) => sqlIsAgentId(column);
  * THE COMPANY'S POT (see `legalBodyPotRepository.ts`): what the guardian of a legal body noted
  * about the company's pot, one row per note, append-only. A `declared` row notes the pot's address
  * with the birth details the server recomputed it from (the salt number, the agent's key it was
- * set up for, its first ceiling) and the version of the declaration the guardian ticked; a
- * `removed` row takes the pot of that address off the public record and holds none of the four.
+ * set up for, its first ceiling), the version of the declaration the guardian ticked, and the
+ * Guardian Wallet the pot was made for, its only owner (`guardian`); a `removed` row takes the pot
+ * of that address off the public record and holds none of the five. A table made before the
+ * guardian's column is rebuilt in place to this definition (`migratePotGuardian`), each declared
+ * row given its order's guardian, the wallet its address was computed from.
  * It is the pot's whole history: the body's latest row, by `declared_at`, says what is on the
  * record; earlier `declared` rows are former pots.
  *
@@ -2445,10 +2447,11 @@ const sqlIsCanonicalDecimal = (column: string) => sqlIsAgentId(column);
  * others: a database made before it gains it at the next boot, and the rows it already holds are
  * left as they are.
  *
- * The shapes. The address and the first key are `0x` and 40 hex digits, never the zero address in
- * any casing. The salt number and the ceiling are whole numbers in canonical decimal, of at most
- * 78 digits; a ceiling is never 0. The declaration's version is 1 to 40 characters. `declared_at`
- * is unix SECONDS. Only the guardian notes. The index finds the bodies that declared an address.
+ * The shapes. The address, the first key and the guardian are `0x` and 40 hex digits, never the
+ * zero address in any casing. The salt number and the ceiling are whole numbers in canonical
+ * decimal, of at most 78 digits; a ceiling is never 0. The declaration's version is 1 to 40
+ * characters. `declared_at` is unix SECONDS. Only the guardian notes. The index finds the bodies
+ * that declared an address.
  */
 const POT_DECLARATIONS_DDL = `
   CREATE TABLE IF NOT EXISTS pot_declarations (
@@ -2466,11 +2469,15 @@ const POT_DECLARATIONS_DDL = `
     declared_by         TEXT NOT NULL DEFAULT 'guardian' CHECK (declared_by = 'guardian'),
     declared_at         INTEGER NOT NULL CHECK (${sqlIsSeconds("declared_at")}),
     created_at          TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    guardian            TEXT CHECK (guardian IS NULL OR (${sqlIsAddress("guardian")}
+      AND lower(guardian) <> '0x0000000000000000000000000000000000000000')),
     PRIMARY KEY (legal_body_id, declared_at),
     CHECK ((act = 'declared' AND salt_nonce IS NOT NULL AND birth_agent_wallet IS NOT NULL
-             AND birth_ceiling_units IS NOT NULL AND declaration_version IS NOT NULL)
+             AND birth_ceiling_units IS NOT NULL AND declaration_version IS NOT NULL
+             AND guardian IS NOT NULL)
         OR (act = 'removed' AND salt_nonce IS NULL AND birth_agent_wallet IS NULL
-             AND birth_ceiling_units IS NULL AND declaration_version IS NULL))
+             AND birth_ceiling_units IS NULL AND declaration_version IS NULL
+             AND guardian IS NULL))
   ) WITHOUT ROWID;
   CREATE INDEX IF NOT EXISTS idx_pot_declarations_declared_address
     ON pot_declarations(address, declared_at) WHERE act = 'declared';
@@ -2961,17 +2968,19 @@ const GUARDIAN_WORLD_SESSIONS_DDL = `
  * World environment. `exception_reference` is set exactly on such a row, never changes, and no
  * other row holds that credential.
  *
- * The guards. The shapes: the check id a UUID's 36 characters; the tenant an address; the
- * manifest hash, the grant's digest, the nonce and the signal `0x` and 64 lower-case hex digits;
- * the grant's number and version whole numbers from 1; a failure's code lower-case letters and
- * underscores; the session nullifier a whole number in canonical decimal; the times unix SECONDS,
- * the end after the start, a pass no earlier than the start, a use no earlier than the pass. The
- * columns of a pass are set exactly when the row is passed, a failure's code exactly when it is
- * failed, a use only on a passed row (CHECKs). The session nullifier is UNIQUE: a proof passes one
- * check, ever. Two triggers hold the moves: a row is born pending, or passed by the exception and
- * not used, once (no INSERT lands on a stored check id or nonce, so a REPLACE never reaches its
- * conflict resolution); and an UPDATE either settles a pending row once, to passed or failed, or
- * sets a passed row's `used_at` once, and changes nothing else, `exception_reference` included.
+ * The guards. The shapes: the check id a UUID's 36 characters; the tenant an account id of either
+ * shape (`sqlIsAccountId`; it was an address only, and a table made before is rebuilt in place to
+ * this definition by `migratePresenceAccountId`); the manifest hash, the grant's digest, the nonce
+ * and the signal `0x` and 64 lower-case hex digits; the grant's number and version whole numbers
+ * from 1; a failure's code lower-case letters and underscores; the session nullifier a whole number
+ * in canonical decimal; the times unix SECONDS, the end after the start, a pass no earlier than the
+ * start, a use no earlier than the pass. The columns of a pass are set exactly when the row is
+ * passed, a failure's code exactly when it is failed, a use only on a passed row (CHECKs). The
+ * session nullifier is UNIQUE: a proof passes one check, ever. Two triggers hold the moves: a row
+ * is born pending, or passed by the exception and not used, once (no INSERT lands on a stored check
+ * id or nonce, so a REPLACE never reaches its conflict resolution); and an UPDATE either settles a
+ * pending row once, to passed or failed, or sets a passed row's `used_at` once, and changes nothing
+ * else, `exception_reference` included.
  * WITHOUT ROWID, so no INSERT can name a rowid either. No trigger refuses a deletion: how long a
  * check's row is kept is decided with the erasure of a Guardian's records.
  *
@@ -3005,7 +3014,7 @@ const GRANT_PRESENCE_CHECKS_DDL = `
     used_at           INTEGER,                         -- the adoption's time; only a passed row, once
     CHECK (typeof(check_id) = 'text' AND length(CAST(check_id AS BLOB)) = 36
       AND length(check_id) = 36),
-    CHECK (${sqlIsAddress("tenant_id")}),
+    CHECK (${sqlIsAccountId("tenant_id")}),
     CHECK (${sqlIsHash("manifest_hash")}),
     CHECK (typeof(grant_number) = 'integer' AND grant_number >= 1),
     CHECK (typeof(grant_version) = 'integer' AND grant_version >= 1),
@@ -3087,10 +3096,13 @@ const GRANT_PRESENCE_CHECKS_DDL = `
  *    row (a unique index on its lower-case form), and belongs to one account: its latest row (the
  *    highest `wallet_row_id`) decides. No row of it starts under another account while that latest
  *    row is current there, or ended there as `retired` or `recovery`; a latest row that ended as
- *    `account_closed`, because its empty account was closed, frees the wallet. An account keeps a
- *    current wallet of kind `key`, one that can sign in, unless the account itself is closed: the
- *    rule is read when a row ends. A wallet is stored checksummed and compared in lower case; the
- *    zero address is never one. Times are unix MILLISECONDS.
+ *    `account_closed`, because its empty account was closed, frees the wallet. A wallet's rows are
+ *    written in order: no row of it is put in below a row of it that exists (a row id written out
+ *    by hand), so its latest row is always the last one written. The rule is read AFTER the insert,
+ *    where the row's id is its real one. An account keeps a current wallet of kind `key`, one that
+ *    can sign in, unless the account itself is closed: the rule is read when a row ends. A wallet
+ *    is stored checksummed and compared in lower case; the zero address is never one. Times are
+ *    unix MILLISECONDS.
  *  - `auth_sessions`: one row per session, naming its account and the wallet it was made with,
  *    its id 32 lower-case hex digits; a session only ends, once (signed out, or by an operator).
  *    Times are unix SECONDS, the unit of the session token's `exp`.
@@ -3176,6 +3188,13 @@ const ACCOUNTS_DDL = `
   BEGIN
     SELECT RAISE(ABORT, 'account_wallets: a wallet belongs to one account');
   END;
+  CREATE TRIGGER IF NOT EXISTS trg_account_wallets_in_order
+  AFTER INSERT ON account_wallets FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM account_wallets
+                WHERE lower(wallet) = lower(NEW.wallet) AND wallet_row_id > NEW.wallet_row_id)
+  BEGIN
+    SELECT RAISE(ABORT, 'account_wallets: a wallet''s rows are written in order');
+  END;
   CREATE TRIGGER IF NOT EXISTS trg_account_wallets_keeps_one
   BEFORE UPDATE ON account_wallets FOR EACH ROW
   WHEN OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL
@@ -3221,10 +3240,135 @@ const ACCOUNTS_DDL = `
   END;
 `;
 
+/**
+ * ONE TABLE OF AN EARLIER SHAPE, REBUILT TO ITS DEFINITION (`rebuildTable`), in the house form: a
+ * look first, `needed`, which takes no write lock, so a start that finds the table in its shape
+ * never waits for another process's write; then one IMMEDIATE transaction that looks again under
+ * the write lock, so a second process that started with the first waits, then finds the table
+ * rebuilt and writes nothing. The rebuild takes the table, its indexes and the triggers on it from
+ * `ddl`, run in a scratch database after `prelude`, and fills a new column with `fill`. Inside
+ * the same transaction the table must then read back as `ddl` defines it (`storedAs`), or the
+ * whole move is undone. A fresh database is made in the shape and has nothing to do here. Answers
+ * whether it rebuilt the table.
+ */
+function rebuildEarlierShape(
+  db: Database.Database,
+  needed: () => boolean,
+  ddl: string,
+  table: string,
+  options: { prelude?: string; fill?: Readonly<Record<string, string>> } = {},
+): boolean {
+  if (!needed()) return false;
+  return db
+    .transaction((): boolean => {
+      if (!needed()) return false;
+      const defined = definedFor(ddl, table, options.prelude);
+      const spec: TableRebuildSpec =
+        options.fill === undefined
+          ? { table, ...defined }
+          : { table, ...defined, fill: options.fill };
+      rebuildTable(db, spec);
+      if (!storedAs(db, ddl, table, options.prelude))
+        throw new Error(`${table}: the rebuild left it different from its definition`);
+      return true;
+    })
+    .immediate();
+}
+
+/** True when `table` has a column under exactly this name. */
+const hasColumn = (db: Database.Database, table: string, column: string): boolean =>
+  (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some(
+    (c) => c.name === column,
+  );
+
+/**
+ * The adoptions made before the signer's kind was kept, rebuilt to `AGREEMENT_ADOPTIONS_DDL`
+ * (`rebuildEarlierShape`): each row comes back as a key's signature with no block, as every row
+ * stored before was (65 bytes, the only length the table took). Run after every
+ * `addAdoption...Column` step, so the table holds each column the definition has before it.
+ */
+export function migrateAdoptionSignerKind(db: Database.Database): boolean {
+  return rebuildEarlierShape(
+    db,
+    () => !hasColumn(db, "agreement_adoptions", "signer_kind"),
+    AGREEMENT_ADOPTIONS_DDL,
+    "agreement_adoptions",
+  );
+}
+
+/**
+ * The changes of grants made before the signer's kind was kept, rebuilt to
+ * `CHARTER_GRANT_CHANGES_DDL` (`rebuildEarlierShape`), each row a `key` signature with no block.
+ * The definition is read after `CHARTER_GRANTS_DDL`, whose table its triggers name; only the
+ * triggers on `charter_grant_changes` are made again, the one it adds on `charter_grants` stays.
+ */
+export function migrateGrantChangeSignerKind(db: Database.Database): boolean {
+  return rebuildEarlierShape(
+    db,
+    () => !hasColumn(db, "charter_grant_changes", "signer_kind"),
+    CHARTER_GRANT_CHANGES_DDL,
+    "charter_grant_changes",
+    { prelude: CHARTER_GRANTS_DDL },
+  );
+}
+
+/**
+ * The first sign-ins kept under `address`, rebuilt to `FUNNEL_DDL` (`rebuildEarlierShape`): the
+ * column is `account_id`, which holds an account id of either form, and every row keeps its value
+ * there.
+ */
+export function migrateFirstSeenAccountId(db: Database.Database): boolean {
+  return rebuildEarlierShape(
+    db,
+    () => hasColumn(db, "tenant_first_seen", "address"),
+    FUNNEL_DDL,
+    "tenant_first_seen",
+    { fill: { account_id: "o.address" } },
+  );
+}
+
+/**
+ * The pot's notes made before a note kept its guardian, rebuilt to `POT_DECLARATIONS_DDL`
+ * (`rebuildEarlierShape`): a declared note takes the guardian its order holds, the wallet that
+ * declared it (every pot was declared by its order's guardian), a removed note none.
+ */
+export function migratePotGuardian(db: Database.Database): boolean {
+  return rebuildEarlierShape(
+    db,
+    () => !hasColumn(db, "pot_declarations", "guardian"),
+    POT_DECLARATIONS_DDL,
+    "pot_declarations",
+    {
+      fill: {
+        guardian: `CASE WHEN o.act = 'declared' THEN
+          (SELECT b.guardian FROM legal_bodies b WHERE b.legal_body_id = o.legal_body_id) END`,
+      },
+    },
+  );
+}
+
+/**
+ * The presence checks made while an account was an address only, rebuilt to
+ * `GRANT_PRESENCE_CHECKS_DDL` (`rebuildEarlierShape`): the account may be an id of either form.
+ * The only change is that one CHECK, so the look compares the whole stored table with its
+ * definition.
+ */
+export function migratePresenceAccountId(db: Database.Database): boolean {
+  return rebuildEarlierShape(
+    db,
+    () => !storedAs(db, GRANT_PRESENCE_CHECKS_DDL, "grant_presence_checks"),
+    GRANT_PRESENCE_CHECKS_DDL,
+    "grant_presence_checks",
+  );
+}
+
 /** What a run of `migrate` did that a rehearsal of it reports (`db:rehearse`). */
 export interface MigrationReport {
   /** The counts of `backfillAccounts`; undefined when it had already run. */
   accountsBackfill: AccountsBackfill | undefined;
+  /** The tables this run rebuilt to their definitions, in the order it rebuilt them; empty when
+   *  every table was already in its shape. */
+  rebuilt: string[];
 }
 
 /** Create tables if absent. Idempotent. */
@@ -4069,7 +4213,11 @@ export function migrate(db: Database.Database): MigrationReport {
   // Legal bodies: their own tables (see LEGAL_BODIES_DDL), created late so the companies table
   // their foreign key points at exists on every database shape. Not a bare exec of the DDL: a
   // database that ran an earlier version of it is brought up to this one, or refused.
-  applyLegalBodySchema(db);
+  const rebuilt: string[] = [];
+  const rebuiltWhen = (table: string, done: boolean) => {
+    if (done) rebuilt.push(table);
+  };
+  rebuiltWhen("legal_bodies", applyLegalBodySchema(db));
   // The statement log references `legal_bodies`, so it comes once they exist. Outside the
   // legal-body schema step, which compares and recreates only its own two tables.
   db.exec(STATEMENT_LOG_DDL);
@@ -4082,6 +4230,9 @@ export function migrate(db: Database.Database): MigrationReport {
   addAdoptionStartVersionColumn(db);
   addAdoptionImplementationColumn(db);
   addAdoptionAmendmentDelayColumn(db);
+  // An adoption keeps its signer's kind: the table is rebuilt once to its definition, with every
+  // column the steps above added.
+  rebuiltWhen("agreement_adoptions", migrateAdoptionSignerKind(db));
   // The grants of an order reference `legal_bodies` as well, and stand outside that step alike.
   db.exec(CHARTER_GRANTS_DDL);
   // The first publications of a Charter reference `legal_bodies` too, and stand outside that step
@@ -4091,6 +4242,8 @@ export function migrate(db: Database.Database): MigrationReport {
   // alike. After `charter_grants`, whose rows their triggers read and one of whose triggers they
   // add.
   db.exec(CHARTER_GRANT_CHANGES_DDL);
+  // …and so does a change of a grant, rebuilt once to its definition likewise.
+  rebuiltWhen("charter_grant_changes", migrateGrantChangeSignerKind(db));
   // The funnel's tables: the statement reads reference `legal_bodies` as well. The sign-ins are
   // recorded from the moment their table is created, and that moment is kept with it; the
   // accounts the database already knows are filled in with it (`backfillTenantFirstSeen`).
@@ -4133,10 +4286,15 @@ export function migrate(db: Database.Database): MigrationReport {
         keep.run("funnel_first_seen_recorded_since", String(now));
       }
     }).immediate();
+  // A first sign-in made under `address` is kept under `account_id`, once.
+  rebuiltWhen("tenant_first_seen", migrateFirstSeenAccountId(db));
   // The treasury of record references `legal_bodies` too, and stands outside that step likewise.
   db.exec(TREASURY_DECLARATIONS_DDL);
   // …and so do the notes of the company's pot.
   db.exec(POT_DECLARATIONS_DDL);
+  // A note of the pot keeps its guardian: the table is rebuilt once to its definition, after the
+  // legal bodies whose guardians it reads.
+  rebuiltWhen("pot_declarations", migratePotGuardian(db));
   // The screenings reference only their own rows.
   db.exec(SCREENINGS_DDL);
   // The access list references nothing.
@@ -4158,6 +4316,8 @@ export function migrate(db: Database.Database): MigrationReport {
   // World's tables; the presence checks reference `legal_bodies`, as the links do.
   db.exec(GUARDIAN_WORLD_SESSIONS_DDL);
   db.exec(GRANT_PRESENCE_CHECKS_DDL);
+  // A presence check's account may be an id of either form: rebuilt once to its definition.
+  rebuiltWhen("grant_presence_checks", migratePresenceAccountId(db));
   // The accounts, their wallets and their sessions reference only one another. Then the wallet
   // each credential was made with and the payer each quote was made for, one guarded ADD COLUMN
   // each, as every other column is added; and the accounts the database already knows, once
@@ -4199,7 +4359,7 @@ export function migrate(db: Database.Database): MigrationReport {
   // consent, or an IP hash. CREATE TABLE IF NOT EXISTS will not change it, so the row is rebuilt
   // without them. Review scores are dropped with that rebuild: nothing reads them.
   slimFoundingApplications(db);
-  return { accountsBackfill };
+  return { accountsBackfill, rebuilt };
 }
 
 /** Drop founding columns and the review table the form no longer uses. */
@@ -4337,7 +4497,7 @@ function backfillTenantFirstSeen(db: Database.Database): number | undefined {
     )
     .all() as { account: string; t: number }[];
   const insert = db.prepare(
-    "INSERT OR IGNORE INTO tenant_first_seen (address, first_seen_at) VALUES (?, ?)",
+    "INSERT OR IGNORE INTO tenant_first_seen (account_id, first_seen_at) VALUES (?, ?)",
   );
   let earliest: number | undefined;
   for (const { account, t } of known) {

@@ -656,7 +656,7 @@ describe("beside the legal-body schema step", () => {
       migrate(v1);
 
       expect(v1.prepare(LEGAL_BODY_OBJECTS).all()).toEqual(definedLegalBodies);
-      expect(storedVersion(v1)).toBe("2");
+      expect(storedVersion(v1)).toBe("3");
       expect(v1.prepare(LOG_OBJECTS).all()).toEqual(definedLog);
       expect(v1.inTransaction).toBe(false);
       // The log works against the tables created again: its foreign key holds them.

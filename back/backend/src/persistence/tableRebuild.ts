@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { normalizeSchemaSql } from "./db";
+import { normalizeSchemaSql } from "./schemaSql";
 
 /**
  * A REBUILD IN PLACE: the one way to change a column's definition, a table-level CHECK or a list
@@ -28,11 +28,17 @@ import { normalizeSchemaSql } from "./db";
  *
  * Then three checks, each a throw from inside the caller's transaction, which rolls everything
  * back: the table holds the number of rows it started with; `PRAGMA foreign_key_check` finds no
- * row; and the table, its indexes and the triggers on it read back as `definedFor` gives the
- * spec's statements (a table and an index once normalised by `normalizeSchemaSql`, a trigger by
- * its exact text). Before anything is written, it refuses a call outside a transaction, a
- * table that is not stored under that exact name, and a table that a foreign key with an action
- * (ON DELETE or ON UPDATE other than NO ACTION) points at, since the drop would fire it.
+ * row of the table that points at nothing, and no row of another table that points at the table
+ * and finds nothing there; and the table, its indexes and the triggers on it read back as
+ * `definedFor` gives the spec's statements (a table and an index once normalised by
+ * `normalizeSchemaSql`, a trigger by its exact text). Before anything is written, it refuses a
+ * call outside a transaction, a table that is not stored under that exact name, a table that a
+ * foreign key with an action (ON DELETE or ON UPDATE other than NO ACTION) points at, since the
+ * drop would fire it, a table that already has such a broken key (its rows, or the rows that point
+ * at it: they are to be repaired first, and the check after the rebuild then speaks only of what
+ * the rebuild did), and a table that carries a trigger the spec does not name, since the drop
+ * would take it and nothing would make it again. A row elsewhere that points at nothing is no work
+ * of this rebuild, and stops it neither before nor after.
  */
 export interface TableRebuildSpec {
   /** The table, under its exact stored name. */
@@ -230,12 +236,36 @@ export function rebuildTable(db: Database.Database, spec: TableRebuildSpec): { r
     );
   }
 
+  // The foreign keys of the table's rows, and of the rows that point at it, that find nothing:
+  // SQLite matches both names without regard to case. A row elsewhere that points at nothing is
+  // no work of this rebuild, and is left to the check of its own table.
+  const ofThisTable = (name: string) => name.toLowerCase() === table.toLowerCase();
+  const brokenKeys = () =>
+    (db.pragma("foreign_key_check") as { table: string; parent: string }[]).filter(
+      (row) => ofThisTable(row.table) || ofThisTable(row.parent),
+    );
+  // Read before anything is written, so that the check after the rebuild can only mean the
+  // rebuild itself broke a key.
+  const brokenBefore = brokenKeys();
+  if (brokenBefore.length > 0)
+    throw new Error(
+      `rebuildTable: ${table} already has ${brokenBefore.length} broken foreign keys; repair them before the rebuild: ${JSON.stringify(brokenBefore.slice(0, 5))}`,
+    );
+
   // The definition, made in a scratch database before anything here is written: what the table
   // must read back as, and the columns the rows go back into.
   const defined = scratchSchema(
     [spec.createTable, ...spec.indexes, ...spec.triggers].join("\n;\n"),
     table,
   );
+  // The drop takes every trigger on the table, and only the spec's are made again: one it does not
+  // name would be gone without a word. SQLite matches trigger names without regard to case.
+  const specified = new Set(defined.triggers.map((t) => t.name.toLowerCase()));
+  const unnamed = schemaOf(db, table).triggers.find((t) => !specified.has(t.name.toLowerCase()));
+  if (unnamed !== undefined)
+    throw new Error(
+      `rebuildTable: the trigger ${unnamed.name} stands on ${table} and is not in the spec; the rebuild would drop it`,
+    );
   const fill = spec.fill ?? {};
   const newColumns = new Map(defined.columns.map((c) => [c.toLowerCase(), c]));
   for (const column of Object.keys(fill))
@@ -336,7 +366,7 @@ export function rebuildTable(db: Database.Database, spec: TableRebuildSpec): { r
   const after = count();
   if (after !== rows)
     throw new Error(`rebuildTable: ${table} holds ${after} rows after its rebuild, ${rows} before`);
-  const dangling = db.pragma("foreign_key_check") as unknown[];
+  const dangling = brokenKeys();
   if (dangling.length > 0)
     throw new Error(
       `rebuildTable: after the rebuild of ${table}, foreign_key_check finds ${dangling.length} rows: ${JSON.stringify(dangling.slice(0, 5))}`,

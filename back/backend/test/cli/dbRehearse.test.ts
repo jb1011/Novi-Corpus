@@ -111,6 +111,16 @@ async function refusal(path: string): Promise<string> {
   throw new Error("the command did not refuse");
 }
 
+/** The tables `migrate` rebuilds in place, in its order, where a database holds them. */
+const REBUILT = [
+  "legal_bodies",
+  "agreement_adoptions",
+  "charter_grant_changes",
+  "tenant_first_seen",
+  "pot_declarations",
+  "grant_presence_checks",
+];
+
 /** The accounts the backfill opens on a seeded shape: A, B and C, and E where the shape has it. */
 const accountsOf = (seeded: SeededShape): number => (seeded.worldNullifiers.E === null ? 3 : 4);
 
@@ -131,7 +141,9 @@ describe.each(EARLIER_SHAPES)("on a copy of the shape at %s, seeded", (shape) =>
       "foreignKeyCheck",
       "integrityCheck",
     ]);
-    expect(report.rebuilt).toEqual([]);
+    // The six tables this build rebuilds, in the order `migrate` rebuilds them: those the shape
+    // holds. A shape without the presence checks gets that table new, in its lasting shape.
+    expect(report.rebuilt).toEqual(REBUILT.filter((t) => !tablesNewTo(shape).includes(t)));
     expect(report.accountsBackfilled).toBe(accountsOf(seeded));
     expect(report.credentialsWithoutWallet).toBe(0);
     expect(report.quotesWithoutPayer).toBe(0);
@@ -201,6 +213,7 @@ describe("the exit rule", () => {
     const again = await rehearsed(copy);
 
     expect(process.exitCode).toBeUndefined();
+    expect(again.rebuilt).toEqual([]);
     expect(again.accountsBackfilled).toBeNull();
     expect(again.credentialsWithoutWallet).toBeNull();
     expect(again.quotesWithoutPayer).toBeNull();

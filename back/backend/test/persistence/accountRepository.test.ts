@@ -36,6 +36,7 @@ const NEVER_REMOVED = "account_wallets: a row is never removed";
 const WRITTEN_ONCE = "accounts: a row is written once";
 const NEVER_DELETED = "accounts: a row is never deleted";
 const SESSION_ONLY_ENDS = "auth_sessions: a session only ends, once";
+const IN_ORDER = "account_wallets: a wallet's rows are written in order";
 
 let db: Database.Database;
 let accounts: SqliteAccountRepository;
@@ -467,6 +468,66 @@ describe("account_wallets: a row only ends, once, and is never removed", () => {
     expect(() => endRow(second, "recovery")).toThrow(KEEPS_ONE);
     endRow(second, "account_closed");
     expect(accounts.currentWallets(id).map((w) => w.wallet)).toEqual([W2]);
+  });
+});
+
+describe("account_wallets: a wallet's rows are written in order", () => {
+  /** A row of `address` under `accountId` with the row id `rowId`, as plain SQL can name one. */
+  function addWalletAt(rowId: number, accountId: string, address: string, startedAt = T): void {
+    db.prepare(
+      `INSERT INTO account_wallets (wallet_row_id, account_id, wallet, kind, proven_by, started_at)
+       VALUES (?, ?, ?, 'key', 'statement', ?)`,
+    ).run(rowId, accountId, address, startedAt);
+  }
+  const rowIdsOf = (address: string) =>
+    db
+      .prepare("SELECT wallet_row_id FROM account_wallets WHERE lower(wallet) = ? ORDER BY 1")
+      .pluck()
+      .all(address.toLowerCase());
+
+  test("a row below a row of the same wallet is refused, under the same account and under another", () => {
+    // Under the same account: W2 at row 10, retired, then a row of it below 10.
+    const id = accountWith(W1);
+    addWalletAt(10, id, W2);
+    endRow(10, "retired");
+    for (const spelling of [W2, W2.toLowerCase()])
+      expect(() => addWalletAt(5, id, spelling, T + 2 * HOUR), spelling).toThrow(IN_ORDER);
+    expect(rowIdsOf(W2)).toEqual([10]);
+
+    // Under another account: W3 at row 20, freed when its empty account was closed, so the rule of
+    // one account lets a row of it start elsewhere; below 20 it is still refused.
+    const closed = accountWith(wallet(4));
+    addWalletAt(20, closed, W3);
+    endRow(20, "account_closed");
+    const next = accountWith(wallet(5));
+    expect(() => addWalletAt(15, next, W3, T + 2 * HOUR)).toThrow(IN_ORDER);
+    expect(rowIdsOf(W3)).toEqual([20]);
+    // Above it, the same row is taken.
+    addWallet(next, W3, { startedAt: T + 2 * HOUR });
+    expect(accounts.findByCurrentWallet(W3)?.accountId).toBe(next);
+  });
+
+  test("a row id below the table's highest is taken for a wallet with no higher row", () => {
+    const id = accountWith(W1);
+    addWalletAt(10, id, W2);
+    addWalletAt(7, id, W3);
+    expect(rowIdsOf(W3)).toEqual([7]);
+    expect(accounts.currentWallets(id).map((w) => w.wallet)).toEqual([W1, W3, W2]);
+  });
+
+  test("the repository's own rows are written as before", () => {
+    const id = accountWith(W1);
+    addWalletAt(10, id, W2);
+    endRow(10, "account_closed");
+    // A wallet freed at row 10 opens a new account at the next row; a new wallet opens one too.
+    const reopened = accounts.openForSignIn(W2, T + 2 * HOUR);
+    if (!("account" in reopened)) throw new Error("refused");
+    expect(reopened.opened).toBe(true);
+    expect(rowIdsOf(W2)).toEqual([10, 11]);
+    expect(accounts.openForOperator(W3, T + 2 * HOUR).opened).toBe(true);
+    const fresh = accounts.openForSignIn(wallet(6), T + 3 * HOUR);
+    expect("account" in fresh && fresh.opened).toBe(true);
+    expect(count("account_wallets")).toBe(5);
   });
 });
 
