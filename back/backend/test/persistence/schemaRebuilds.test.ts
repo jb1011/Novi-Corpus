@@ -303,6 +303,29 @@ describe("3.2 a database at legal-body version 2 with rows", () => {
       db.close();
     }
   });
+
+  test("a column added to legal_bodies by hand stops the migration, and the database is exactly as it was, version 2 included", () => {
+    const db = earlierShapeDb("6470356c");
+    try {
+      const seeded = seedEarlierShape(db);
+      db.exec("ALTER TABLE legal_bodies ADD COLUMN note TEXT");
+      db.prepare("UPDATE legal_bodies SET note = 'kept by hand' WHERE legal_body_id = ?").run(
+        seeded.legalBodies.draft,
+      );
+      const before = everything(db);
+      expect(versionOf(db)).toBe("2");
+
+      expect(() => quiet(() => migrate(db))).toThrow(
+        "rebuildTable: the column note of legal_bodies has no place in the new definition and is not listed as dropped",
+      );
+
+      expect(db.inTransaction).toBe(false);
+      expect(everything(db)).toEqual(before);
+      expect(versionOf(db)).toBe("2");
+    } finally {
+      db.close();
+    }
+  });
 });
 
 // ── 3.4, 3.5, 3.6: the new rules, on a fresh database ──────────────────────────────────────────

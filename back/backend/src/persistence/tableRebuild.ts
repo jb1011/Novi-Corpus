@@ -36,9 +36,11 @@ import { normalizeSchemaSql } from "./schemaSql";
  * foreign key with an action (ON DELETE or ON UPDATE other than NO ACTION) points at, since the
  * drop would fire it, a table that already has such a broken key (its rows, or the rows that point
  * at it: they are to be repaired first, and the check after the rebuild then speaks only of what
- * the rebuild did), and a table that carries a trigger the spec does not name, since the drop
- * would take it and nothing would make it again. A row elsewhere that points at nothing is no work
- * of this rebuild, and stops it neither before nor after.
+ * the rebuild did), a table that carries an index or a trigger the spec does not name, since the
+ * drop would take it and nothing would make it again, and an old column that has no place in the
+ * new definition under its own name and is not in `dropColumns`, since its values would be lost.
+ * A row elsewhere that points at nothing is no work of this rebuild, and stops it neither before
+ * nor after.
  */
 export interface TableRebuildSpec {
   /** The table, under its exact stored name. */
@@ -51,6 +53,10 @@ export interface TableRebuildSpec {
   /** New column -> SQL expression over the old row, whose alias is `o`. A new column with
    *  no entry takes the old column of the same name, or its DEFAULT when there is none. */
   fill?: Readonly<Record<string, string>>;
+  /** The old columns this rebuild leaves behind on purpose (a renamed column's old name). Any
+   *  other old column must have a place in the new definition under its own name. A name the
+   *  stored table does not have is ignored: another shape, or a second run. */
+  dropColumns?: readonly string[];
 }
 
 interface Named {
@@ -258,10 +264,24 @@ export function rebuildTable(db: Database.Database, spec: TableRebuildSpec): { r
     [spec.createTable, ...spec.indexes, ...spec.triggers].join("\n;\n"),
     table,
   );
-  // The drop takes every trigger on the table, and only the spec's are made again: one it does not
-  // name would be gone without a word. SQLite matches trigger names without regard to case.
-  const specified = new Set(defined.triggers.map((t) => t.name.toLowerCase()));
-  const unnamed = schemaOf(db, table).triggers.find((t) => !specified.has(t.name.toLowerCase()));
+  // The drop takes every index and every trigger on the table, and only the spec's are made
+  // again: one it does not name would be gone without a word. The indexes SQLite makes by itself
+  // (`sqlite_autoindex_`, with no text) come back with the table. SQLite matches index and trigger
+  // names without regard to case.
+  const stored = schemaOf(db, table);
+  const namedIn = (objects: Named[]) => new Set(objects.map((o) => o.name.toLowerCase()));
+  const specifiedIndexes = namedIn(defined.indexes);
+  const unnamedIndex = stored.indexes.find(
+    (i) =>
+      !i.name.toLowerCase().startsWith("sqlite_autoindex_") &&
+      !specifiedIndexes.has(i.name.toLowerCase()),
+  );
+  if (unnamedIndex !== undefined)
+    throw new Error(
+      `rebuildTable: the index ${unnamedIndex.name} stands on ${table} and is not in the spec; the rebuild would drop it`,
+    );
+  const specifiedTriggers = namedIn(defined.triggers);
+  const unnamed = stored.triggers.find((t) => !specifiedTriggers.has(t.name.toLowerCase()));
   if (unnamed !== undefined)
     throw new Error(
       `rebuildTable: the trigger ${unnamed.name} stands on ${table} and is not in the spec; the rebuild would drop it`,
@@ -272,6 +292,17 @@ export function rebuildTable(db: Database.Database, spec: TableRebuildSpec): { r
     if (!newColumns.has(column.toLowerCase()))
       throw new Error(`rebuildTable: fill names ${column}, which the new ${table} does not have`);
   const oldColumns = columnsOf(db, table);
+  // Only the new definition's columns are copied back: an old column with no place there would
+  // lose its values without a word, unless the spec says it is left behind on purpose. SQLite
+  // matches column names without regard to case.
+  const dropped = new Set((spec.dropColumns ?? []).map((c) => c.toLowerCase()));
+  const homeless = oldColumns.find(
+    (c) => !newColumns.has(c.toLowerCase()) && !dropped.has(c.toLowerCase()),
+  );
+  if (homeless !== undefined)
+    throw new Error(
+      `rebuildTable: the column ${homeless} of ${table} has no place in the new definition and is not listed as dropped`,
+    );
   const hidden = oldColumns.find((c) => ROWID_NAMES.has(c.toLowerCase()));
   if (hidden !== undefined)
     throw new Error(`rebuildTable: ${table} has a column named ${hidden}, which hides its rowid`);

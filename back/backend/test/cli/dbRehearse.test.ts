@@ -144,6 +144,7 @@ describe.each(EARLIER_SHAPES)("on a copy of the shape at %s, seeded", (shape) =>
     // The six tables this build rebuilds, in the order `migrate` rebuilds them: those the shape
     // holds. A shape without the presence checks gets that table new, in its lasting shape.
     expect(report.rebuilt).toEqual(REBUILT.filter((t) => !tablesNewTo(shape).includes(t)));
+    expect(report.rebuilt).toHaveLength(shape === "6470356c" ? 6 : 5);
     expect(report.accountsBackfilled).toBe(accountsOf(seeded));
     expect(report.credentialsWithoutWallet).toBe(0);
     expect(report.quotesWithoutPayer).toBe(0);

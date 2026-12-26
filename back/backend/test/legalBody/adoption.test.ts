@@ -2216,8 +2216,10 @@ describe("the adoption in the factory's form, in the adoption's row", () => {
     try {
       expect(columnsOf(handle).slice(-2)).toEqual(["statement", "guardian_notice_version"]);
       migrate(handle);
-      // The rebuild that follows the five (`migrateAdoptionSignerKind`) puts the signer's two
-      // after them, as a fresh database holds them.
+      // The final order comes from the rebuild that follows the five (`migrateAdoptionSignerKind`),
+      // which makes the table again from its definition and puts the signer's two after them, as a
+      // fresh database holds them. The order each ALTER step adds its column in is still pinned by
+      // "a database made before the factory's five gains each once, in order", above.
       expect(columnsOf(handle).slice(-9)).toEqual([
         "statement",
         "guardian_notice_version",

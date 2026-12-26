@@ -232,6 +232,8 @@ describe("rebuildTable", () => {
         ...own,
         createTable: own.createTable.replaceAll("salt_nonce", "pot_salt_nonce"),
         fill: { pot_salt_nonce: "o.salt_nonce" },
+        // The old name has no place in the new definition: left behind on purpose (1.13).
+        dropColumns: ["salt_nonce"],
       });
 
       const columns = (
@@ -376,6 +378,72 @@ describe("rebuildTable", () => {
       expect(storedObjects("legal_bodies")).toEqual(objects);
       expect(everyTable()).toEqual(before);
     });
+  });
+
+  describe("1.13 a column of the stored table that the new definition has no place for", () => {
+    const COLUMN_LEFT =
+      "rebuildTable: the column note of legal_bodies has no place in the new definition and is not listed as dropped";
+    /** The table's own definition, then a column added by hand with a value in one row. */
+    function withNote(): TableRebuildSpec {
+      const own = ownSpec("legal_bodies");
+      db.exec("ALTER TABLE legal_bodies ADD COLUMN note TEXT");
+      db.prepare("UPDATE legal_bodies SET note = 'kept by hand' WHERE legal_body_id = ?").run(
+        seeded.legalBodies.draft,
+      );
+      return own;
+    }
+
+    test("refuses the rebuild, and nothing changes", () => {
+      const own = withNote();
+      const objects = storedObjects("legal_bodies");
+      const before = everyTable();
+      expect(
+        db.prepare("SELECT count(*) FROM legal_bodies WHERE note IS NOT NULL").pluck().get(),
+      ).toBe(1);
+
+      expect(() => rebuildInTransaction(own)).toThrow(COLUMN_LEFT);
+
+      expect(db.inTransaction).toBe(false);
+      expect(storedObjects("legal_bodies")).toEqual(objects);
+      expect(everyTable()).toEqual(before);
+      expect(db.prepare("SELECT name FROM temp.sqlite_master").all()).toEqual([]);
+    });
+
+    test("listed in dropColumns, it goes, and every other value stays", () => {
+      const own = withNote();
+      const before = (rowsOf("legal_bodies") as Record<string, unknown>[]).map(
+        ({ note: _, ...rest }) => rest,
+      );
+
+      // A name the table does not have is no harm: another shape, or a second run.
+      expect(rebuildInTransaction({ ...own, dropColumns: ["note", "no_such_column"] })).toEqual({
+        rows: 3,
+      });
+
+      const columns = (
+        db.prepare("PRAGMA table_info(legal_bodies)").all() as { name: string }[]
+      ).map((c) => c.name);
+      expect(columns).not.toContain("note");
+      expect(rowsOf("legal_bodies")).toEqual(before);
+      expect(db.pragma("foreign_key_check")).toEqual([]);
+    });
+  });
+
+  test("1.14 an index that stands on the table and is not in the spec refuses the rebuild, and nothing changes", () => {
+    // DROP TABLE drops every index on the table, and only the spec's are made again.
+    const own = ownSpec("legal_bodies");
+    db.exec("CREATE INDEX idx_legal_bodies_by_hand ON legal_bodies(chain_id)");
+    const objects = storedObjects("legal_bodies");
+    const before = everyTable();
+
+    expect(() => rebuildInTransaction(own)).toThrow(
+      "rebuildTable: the index idx_legal_bodies_by_hand stands on legal_bodies and is not in the spec; the rebuild would drop it",
+    );
+
+    expect(db.inTransaction).toBe(false);
+    expect(storedObjects("legal_bodies")).toEqual(objects);
+    expect(everyTable()).toEqual(before);
+    expect(db.prepare("SELECT name FROM temp.sqlite_master").all()).toEqual([]);
   });
 
   describe("1.10 a table that a foreign key with an action points at is refused", () => {

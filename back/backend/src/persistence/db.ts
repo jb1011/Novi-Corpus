@@ -699,7 +699,6 @@ function planLegalBodySchema(db: Database.Database, expected: SchemaObject[]): L
   const storedVersion = stored === undefined ? null : Number(stored.value);
 
   const differing = differingLegalBodyObjects(actual, expected);
-  const names = namesOf;
   const keyOf = (o: SchemaObject) => `${o.type} ${o.name}`;
   const actualKeys = new Set(actual.map(keyOf));
 
@@ -708,14 +707,14 @@ function planLegalBodySchema(db: Database.Database, expected: SchemaObject[]): L
       ? { action: "store_version" }
       : { action: "none" };
   if (storedVersion !== null && storedVersion > LEGAL_BODIES_SCHEMA_VERSION)
-    return { action: "report_newer", storedVersion, differing: names(differing) };
+    return { action: "report_newer", storedVersion, differing: namesOf(differing) };
 
   const tablesAndIndexes = differing.filter((o) => o.type !== "trigger");
   const atSameVersion = storedVersion === LEGAL_BODIES_SCHEMA_VERSION;
   if (atSameVersion && tablesAndIndexes.length > 0)
     return {
       action: "refuse",
-      message: `legal-body schema differs from its definition at version ${LEGAL_BODIES_SCHEMA_VERSION}: ${names(differing)}. Either LEGAL_BODIES_DDL was edited without raising LEGAL_BODIES_SCHEMA_VERSION, or the schema was changed by hand.`,
+      message: `legal-body schema differs from its definition at version ${LEGAL_BODIES_SCHEMA_VERSION}: ${namesOf(differing)}. Either LEGAL_BODIES_DDL was edited without raising LEGAL_BODIES_SCHEMA_VERSION, or the schema was changed by hand.`,
     };
   if (!atSameVersion) {
     // An upgrade: the stored version is lower, or was never stored. Every table found is stored
@@ -734,13 +733,13 @@ function planLegalBodySchema(db: Database.Database, expected: SchemaObject[]): L
         ? { action: "migrate", from: 2 }
         : {
             action: "refuse",
-            message: `legal-body schema needs a written migration: ${names(tablesAndIndexes)}`,
+            message: `legal-body schema needs a written migration: ${namesOf(tablesAndIndexes)}`,
           };
   }
   // Only triggers differ, and every table they stand on is as the DDL defines it.
   return {
     action: "restore_triggers",
-    triggers: names(differing),
+    triggers: namesOf(differing),
     drop: differing.filter((o) => actualKeys.has(keyOf(o))).map((o) => o.name),
     create: expected.filter((o) => differing.some((d) => d.name === o.name)).map((o) => o.sql),
     atSameVersion,
@@ -3246,7 +3245,8 @@ const ACCOUNTS_DDL = `
  * never waits for another process's write; then one IMMEDIATE transaction that looks again under
  * the write lock, so a second process that started with the first waits, then finds the table
  * rebuilt and writes nothing. The rebuild takes the table, its indexes and the triggers on it from
- * `ddl`, run in a scratch database after `prelude`, and fills a new column with `fill`. Inside
+ * `ddl`, run in a scratch database after `prelude`, fills a new column with `fill`, and leaves
+ * behind the old columns named in `dropColumns` (any other must have a place in `ddl`). Inside
  * the same transaction the table must then read back as `ddl` defines it (`storedAs`), or the
  * whole move is undone. A fresh database is made in the shape and has nothing to do here. Answers
  * whether it rebuilt the table.
@@ -3256,17 +3256,19 @@ function rebuildEarlierShape(
   needed: () => boolean,
   ddl: string,
   table: string,
-  options: { prelude?: string; fill?: Readonly<Record<string, string>> } = {},
+  options: {
+    prelude?: string;
+    fill?: Readonly<Record<string, string>>;
+    dropColumns?: readonly string[];
+  } = {},
 ): boolean {
   if (!needed()) return false;
   return db
     .transaction((): boolean => {
       if (!needed()) return false;
-      const defined = definedFor(ddl, table, options.prelude);
-      const spec: TableRebuildSpec =
-        options.fill === undefined
-          ? { table, ...defined }
-          : { table, ...defined, fill: options.fill };
+      const spec: TableRebuildSpec = { table, ...definedFor(ddl, table, options.prelude) };
+      if (options.fill !== undefined) spec.fill = options.fill;
+      if (options.dropColumns !== undefined) spec.dropColumns = options.dropColumns;
       rebuildTable(db, spec);
       if (!storedAs(db, ddl, table, options.prelude))
         throw new Error(`${table}: the rebuild left it different from its definition`);
@@ -3315,7 +3317,7 @@ export function migrateGrantChangeSignerKind(db: Database.Database): boolean {
 /**
  * The first sign-ins kept under `address`, rebuilt to `FUNNEL_DDL` (`rebuildEarlierShape`): the
  * column is `account_id`, which holds an account id of either form, and every row keeps its value
- * there.
+ * there; `address` is left behind, on purpose.
  */
 export function migrateFirstSeenAccountId(db: Database.Database): boolean {
   return rebuildEarlierShape(
@@ -3323,7 +3325,7 @@ export function migrateFirstSeenAccountId(db: Database.Database): boolean {
     () => hasColumn(db, "tenant_first_seen", "address"),
     FUNNEL_DDL,
     "tenant_first_seen",
-    { fill: { account_id: "o.address" } },
+    { fill: { account_id: "o.address" }, dropColumns: ["address"] },
   );
 }
 
