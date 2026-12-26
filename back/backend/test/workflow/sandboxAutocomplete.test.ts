@@ -4,9 +4,9 @@
  * doola's test environment never files with the State: a sandbox filing stays `SUBMITTED` until
  * somebody calls its playground. A local or testnet box gets no webhook either, and the next poll
  * of a row that was never polled is a day away. So on a sandbox deployment the sweeper calls the
- * playground for a legal-body company five minutes after its filing opened, then advances the
+ * playground for a legal-body company 30 seconds after its filing opened, then advances the
  * company at once: the filing, the documents and the filed name land in the same tick, read back
- * through the ordinary processor. Five minutes after the filing, the EIN follows the same way.
+ * through the ordinary processor. 30 seconds after the filing, the EIN follows the same way.
  *
  * The fake answers as doola's sandbox does: the name is on the list item only, and the filing
  * carries no number, so the company holds the sandbox stand-in for its doola id.
@@ -35,6 +35,7 @@ import {
   FormationSweeper,
   type FormationSweeperDeps,
   SANDBOX_AUTOCOMPLETE_DELAY_MS,
+  SANDBOX_AUTOCOMPLETE_SPACING_MS,
 } from "../../src/workflow/formationSweeper";
 import {
   COMPANY_ID,
@@ -46,6 +47,7 @@ import {
   seedCompany,
 } from "../helpers/formationFakes";
 
+const SECOND = 1_000;
 const MINUTE = 60_000;
 /** The stand-in filing number of doola's company `cmp-1`: doola's sandbox files with none. */
 const STAND_IN = "TEST-STANDIN-D36A9A6177333DB7";
@@ -83,7 +85,7 @@ function deps(over: Partial<FormationSweeperDeps> = {}): FormationSweeperDeps {
 const sweeper = (over: Partial<FormationSweeperDeps> = {}) => new FormationSweeper(deps(over));
 
 /** Pin every row to the INJECTED clock: SQLite stamps CURRENT_TIMESTAMP from the wall clock, and
- *  the five-minute delay is a comparison between the two. */
+ *  the 30-second delay is a comparison between the two. */
 function stampRows(at: number) {
   db.prepare(
     "UPDATE formation_requests SET created_at = ?, updated_at = ?, facts_updated_at = ? WHERE company_id = ?",
@@ -147,17 +149,18 @@ beforeEach(() => {
 });
 afterEach(() => db.close());
 
-test("four minutes after the filing opened, the playground is not called", async () => {
+test("29 seconds after the filing opened, the playground is not called", async () => {
   await openFiling();
-  now += 4 * MINUTE;
+  now += 29 * SECOND;
   await sweeper().tick();
   expect(callsOf("playgroundCompleteFormation")).toEqual([]);
   expect(companyFiled(steps())).toBe(false);
 });
 
-test("six minutes after: one playground call, and the filing, documents and name land in the same tick", async () => {
+test("30 seconds after: one playground call, and the filing, documents and name land in the same tick", async () => {
+  expect(SANDBOX_AUTOCOMPLETE_DELAY_MS).toBe(30 * SECOND);
   await openFiling();
-  now += 6 * MINUTE;
+  now += 30 * SECOND;
   const lines = await tickLogged(sweeper());
 
   expect(callsOf("playgroundCompleteFormation")).toEqual([
@@ -174,7 +177,7 @@ test("six minutes after: one playground call, and the filing, documents and name
   // The name came from doola's list, read once, under the company's customer.
   expect(callsOf("listCompanies")).toEqual(["listCompanies:cus-1"]);
   expect(company.filedAt).toBe(filingDateToUnix(wyomingDate(Math.floor(now / 1000))));
-  // The EIN waits for its own five minutes.
+  // The EIN waits for its own 30 seconds.
   expect(callsOf("playgroundCompleteEin")).toEqual([]);
   expect(einIssued(steps())).toBe(false);
 
@@ -196,11 +199,11 @@ test("six minutes after: one playground call, and the filing, documents and name
 });
 
 test("at 03:00 UTC the playground files under Wyoming's date, the day before, and the statement's facts read the filing as verified", async () => {
-  // 02:54 UTC on 21 August, so the call is at 03:00 UTC: 21:00 on 20 August in Cheyenne. doola
+  // 02:59:30 UTC on 21 August, so the call is at 03:00 UTC: 21:00 on 20 August in Cheyenne. doola
   // reports the State's date, and the State's day is still the 20th.
-  now = Date.parse("2026-08-21T02:54:00Z");
+  now = Date.parse("2026-08-21T02:59:30Z");
   await openFiling();
-  now += 6 * MINUTE;
+  now += SANDBOX_AUTOCOMPLETE_DELAY_MS;
   await sweeper().tick();
 
   expect(companyFiled(steps())).toBe(true);
@@ -224,7 +227,7 @@ test("at 03:00 UTC the playground files under Wyoming's date, the day before, an
 
 test("a second tick makes no second playground call", async () => {
   await openFiling();
-  now += 6 * MINUTE;
+  now += SANDBOX_AUTOCOMPLETE_DELAY_MS;
   await sweeper().tick();
   now += MINUTE;
   await sweeper().tick();
@@ -251,7 +254,7 @@ test("doola shows the filing late: no second playground call, and a read after t
     return { triggeredEvents: [] };
   };
   const s = sweeper();
-  now += 6 * MINUTE;
+  now += SANDBOX_AUTOCOMPLETE_DELAY_MS;
   await s.tick();
   expect(requested).toBe(1);
   expect(companyFiled(steps())).toBe(false);
@@ -277,7 +280,7 @@ test("the read right after the call fails: one playground call, and the read fiv
   await openFiling();
   doola.state.failNext = { getCompany: true };
   const s = sweeper();
-  now += 6 * MINUTE;
+  now += SANDBOX_AUTOCOMPLETE_DELAY_MS;
   await s.tick();
   expect(callsOf("playgroundCompleteFormation")).toHaveLength(1);
   expect(callsOf("getCompany")).toHaveLength(1);
@@ -303,7 +306,7 @@ test("the reads after a call stop once the call is thirty minutes old", async ()
   // doola never shows the filing.
   doola.api.playgroundCompleteFormation = async () => ({ triggeredEvents: [] });
   const s = sweeper();
-  now += 6 * MINUTE;
+  now += SANDBOX_AUTOCOMPLETE_DELAY_MS;
   await s.tick();
   for (let i = 0; i < 9; i++) {
     now += 5 * MINUTE;
@@ -320,7 +323,7 @@ test("an advance that throws after the call logs its own line, and the marker st
   vi.spyOn(documents, "storedTypes").mockImplementationOnce(() => {
     throw new Error("index unavailable");
   });
-  now += 6 * MINUTE;
+  now += SANDBOX_AUTOCOMPLETE_DELAY_MS;
   const lines = await tickLogged(sweeper());
   expect(marks().autocompletedAt).toBe(now);
   expect(lines.find((l) => l.opslog === "sandbox_autocomplete_advance_failed")).toMatchObject({
@@ -342,7 +345,7 @@ test.each([
 ] as const)("an %s row that is %s is never completed by the playground", async (step, state) => {
   await openFiling();
   if (step === "await_ein") {
-    now += 6 * MINUTE;
+    now += SANDBOX_AUTOCOMPLETE_DELAY_MS;
     await sweeper().tick();
     expect(companyFiled(steps())).toBe(true);
     stampRows(now);
@@ -352,26 +355,26 @@ test.each([
   db.prepare(
     "UPDATE formation_requests SET state = ?, attempt = 5, updated_at = ? WHERE company_id = ? AND step = ?",
   ).run(state, sqliteUtcTimestamp(now), COMPANY_KEY, step);
-  now += 6 * MINUTE;
+  now += SANDBOX_AUTOCOMPLETE_DELAY_MS;
   await sweeper().tick();
   const method = step === "await_filing" ? "playgroundCompleteFormation" : "playgroundCompleteEin";
   expect(callsOf(method)).toEqual([]);
   expect(rowOf(step)?.state).toBe(state);
 });
 
-test("six minutes after the filing, one EIN playground call, and the EIN is issued in the same tick", async () => {
+test("30 seconds after the filing, one EIN playground call, and the EIN is issued in the same tick", async () => {
   await openFiling();
-  now += 6 * MINUTE;
+  now += SANDBOX_AUTOCOMPLETE_DELAY_MS;
   await sweeper().tick();
   expect(companyFiled(steps())).toBe(true);
   // The filing confirmed on the wall clock; pin it to the injected one.
   stampRows(now);
 
-  now += 4 * MINUTE;
+  now += 29 * SECOND;
   await sweeper().tick();
   expect(callsOf("playgroundCompleteEin")).toEqual([]);
 
-  now += 2 * MINUTE;
+  now += SECOND;
   const lines = await tickLogged(sweeper());
   expect(callsOf("playgroundCompleteEin")).toEqual([`playgroundCompleteEin:${COMPANY_ID}`]);
   expect(einIssued(steps())).toBe(true);
@@ -394,7 +397,7 @@ test("six minutes after the filing, one EIN playground call, and the EIN is issu
 
 test("an agent company is never completed by the playground", async () => {
   await openFiling({ purposeKind: "agent" });
-  now += 6 * MINUTE;
+  now += SANDBOX_AUTOCOMPLETE_DELAY_MS;
   await sweeper().tick();
   now += 60 * MINUTE;
   await sweeper().tick();
@@ -405,7 +408,7 @@ test("an agent company is never completed by the playground", async () => {
 
 test("a production deployment never calls the playground", async () => {
   await openFiling();
-  now += 6 * MINUTE;
+  now += SANDBOX_AUTOCOMPLETE_DELAY_MS;
   await sweeper({ environment: "production" }).tick();
   now += 60 * MINUTE;
   await sweeper({ environment: "production" }).tick();
@@ -419,7 +422,7 @@ test("a company pinned to production is never completed, even on a sandbox deplo
   db.prepare("UPDATE companies SET environment = 'production' WHERE company_id = ?").run(
     COMPANY_KEY,
   );
-  now += 6 * MINUTE;
+  now += SANDBOX_AUTOCOMPLETE_DELAY_MS;
   await sweeper().tick();
   expect(callsOf("playgroundCompleteFormation")).toEqual([]);
   expect(marks().autocompletedAt).toBeUndefined();
@@ -436,7 +439,7 @@ test("a throwing playground call writes no marker, and is made again once the de
   };
 
   const s = sweeper();
-  now += 6 * MINUTE;
+  now += SANDBOX_AUTOCOMPLETE_DELAY_MS;
   const lines = await tickLogged(s);
   expect(attempts).toBe(1);
   expect(marks().autocompletedAt).toBeUndefined();
@@ -475,11 +478,11 @@ test("a playground call that keeps failing gives up after six failures with one 
 
   const s = sweeper();
   const lines: Record<string, unknown>[] = [];
-  now += 6 * MINUTE;
+  now += SANDBOX_AUTOCOMPLETE_DELAY_MS;
   lines.push(...(await tickLogged(s)));
-  // Five more failing calls, each one the delay after the last.
+  // Five more failing calls, each one the spacing after the last.
   for (let i = 0; i < 5; i++) {
-    now += SANDBOX_AUTOCOMPLETE_DELAY_MS;
+    now += SANDBOX_AUTOCOMPLETE_SPACING_MS;
     lines.push(...(await tickLogged(s)));
   }
   expect(attempts).toBe(6);
@@ -495,8 +498,8 @@ test("a playground call that keeps failing gives up after six failures with one 
     failures: 6,
   });
 
-  // The seventh tick, the delay later: no call, and no second line.
-  now += SANDBOX_AUTOCOMPLETE_DELAY_MS;
+  // The seventh tick, the spacing later: no call, and no second line.
+  now += SANDBOX_AUTOCOMPLETE_SPACING_MS;
   const seventh = await tickLogged(s);
   expect(attempts).toBe(6);
   expect(

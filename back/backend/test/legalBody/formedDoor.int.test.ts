@@ -24,7 +24,7 @@
  * One chain for the file. One database, document store, app and two sweepers per case, on one
  * clock: the wall clock, moved forward only together with the chain's, since the chain adapter
  * does not believe a head more than 120 seconds old. SQLite stamps the formation rows from the
- * wall clock, so a move of the shared clock by five minutes is five minutes past every row.
+ * wall clock, so a move of the shared clock by 30 seconds is 30 seconds past every row.
  *
  * WHAT IT DOES NOT PROVE: doola's real sandbox (the request bodies it accepts, its playground, its
  * webhooks, the second-option name it reports); the payment path (a sandbox never charges); the
@@ -141,7 +141,9 @@ const ORDERS = "/legal-body-orders";
 const orderPath = (id: string) => `${ORDERS}/${id}`;
 const companyPath = (id: string) => `/companies/${id}`;
 
-/** What the sandbox leg waits after each step it completes: five minutes, in seconds. */
+/** What the sandbox leg waits after each step it completes: 30 seconds. */
+const THIRTY_SECONDS = 30;
+/** A wait long enough to show a hand-recorded filing is left alone. */
 const FIVE_MINUTES = 5 * 60;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** The company's own purpose, as the guardian writes it. */
@@ -803,12 +805,12 @@ test("the formed door end to end: a company filed by the saga on the fake doola 
     state: "in_progress",
     providerRef: lanternRef,
   });
-  // Nothing is completed before its five minutes.
+  // Nothing is completed before its 30 seconds.
   expect(callsOf("playgroundCompleteFormation")).toEqual([]);
 
-  // 7. Five minutes on: the playground files it, and the same tick reads the filing, the
+  // 7. 30 seconds on: the playground files it, and the same tick reads the filing, the
   //    documents and the filed name back through the processor.
-  await moveTime(FIVE_MINUTES);
+  await moveTime(THIRTY_SECONDS);
   await d.formationTick();
   // The State's date, as doola reports it and the fake files it: Wyoming's day, not UTC's.
   const lanternFiledOn = wyomingDate(Math.floor(now() / 1000));
@@ -833,8 +835,8 @@ test("the formed door end to end: a company filed by the saga on the fake doola 
     ["OperatingAgreement", "provider"],
   ]);
 
-  // 8. Five minutes more: the playground issues the EIN, and the company is complete.
-  await moveTime(FIVE_MINUTES);
+  // 8. 30 seconds more: the playground issues the EIN, and the company is complete.
+  await moveTime(THIRTY_SECONDS);
   await d.formationTick();
   expect(callsOf("playgroundCompleteEin")).toEqual([`playgroundCompleteEin:${lanternRef}`]);
   expect(callsOf("playgroundCompleteFormation")).toHaveLength(1);

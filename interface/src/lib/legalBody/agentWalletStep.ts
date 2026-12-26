@@ -137,7 +137,7 @@ export function agentWalletPrepare(p: {
   if (p.ownerOf === "unreadable") return { ok: false, line: AW.unreadable };
   if (p.domain === null) return { ok: false, line: AW.domainMismatch };
   if (p.choice === "provider" && walletKindOf(p.code) === "key")
-    return { ok: false, line: walletSignatureSentence("not_on_chain", p.environment) };
+    return { ok: false, line: fillCopy(AW.providerPlainKey, { network: networkName(p.environment) }) };
   const deadline = walletSetDeadline(p.headTimestamp);
   // A fresh deadline cannot be expired: only the identity and the wallet are asked here.
   const owner = agentWalletSendPreflight({
@@ -321,6 +321,18 @@ export type AgentWalletStepView = {
   } | null;
   /** The ways to sign the prepared message, while it can still be sent. */
   sign: { intro: string; heading: string; ask: string; commandIntro: string; command: string } | null;
+  /** Switch to the agent's wallet, sign with the connected account, then switch back. Plain keys
+   *  only, while the message can still be sent. */
+  browserSign: {
+    title: string;
+    body: string;
+    button: string;
+    switchButton: string;
+    ready: boolean;
+    declined: string | null;
+    switchDeclined: string | null;
+    switchBack: string | null;
+  } | null;
   countdown: string | null;
   signatureField: boolean;
   /** Where the step is, when it says so: the other key's part, the wallet open, the registry
@@ -368,12 +380,70 @@ const NOTHING = {
   addressField: false,
   otherAccounts: null,
   sign: null,
+  browserSign: null,
   countdown: null,
   signatureField: false,
   status: null,
   button: null,
   secondButton: null,
 } as const satisfies Omit<AgentWalletStepView, "title" | "lines" | "panel">;
+
+/** The switch, sign, switch back path, for a plain key while the message can still be sent. */
+function browserSignView(p: {
+  choice: AgentWalletChoice;
+  newWallet: Address;
+  guardian: Address;
+  connected: Address | null;
+  declined: boolean;
+  switchDeclined: boolean;
+  signatureFilled: boolean;
+}): AgentWalletStepView["browserSign"] {
+  if (p.choice === "provider") return null;
+  const ready = sameAddress(p.connected, p.newWallet);
+  return {
+    title: AW.browserSignTitle,
+    body: ready
+      ? fillCopy(AW.browserSignReady, { guardian: p.guardian })
+      : fillCopy(AW.browserSignSwitch, { address: p.newWallet, guardian: p.guardian }),
+    button: AW.browserSignAction,
+    switchButton: AW.browserSignSwitchAction,
+    ready,
+    declined: p.declined ? AW.browserSignDeclined : null,
+    switchDeclined: p.switchDeclined ? AW.browserSignSwitchDeclined : null,
+    switchBack:
+      p.signatureFilled && p.connected !== null && !sameAddress(p.connected, p.guardian)
+        ? fillCopy(AW.browserSignBack, { guardian: p.guardian })
+        : null,
+  };
+}
+
+function walletErrorCode(e: unknown): unknown {
+  if (!e || typeof e !== "object") return undefined;
+  if ("code" in e && (e as { code: unknown }).code !== undefined) return (e as { code: unknown }).code;
+  if ("cause" in e) return walletErrorCode((e as { cause: unknown }).cause);
+  return undefined;
+}
+
+export type WalletAccountSwitch = "switched" | "declined" | "unsupported";
+
+/**
+ * Opens the wallet's account picker. MetaMask and wallets that follow EIP-2255 re-prompt for
+ * `eth_accounts` on `wallet_requestPermissions`, even when this site is already connected, so the
+ * person can pick the agent's wallet or their own. A wallet that does not offer that method is
+ * `unsupported`: the person switches in the wallet itself.
+ */
+export async function requestWalletAccountSwitch(
+  request: (args: { method: string; params?: unknown }) => Promise<unknown>,
+): Promise<WalletAccountSwitch> {
+  try {
+    await request({ method: "wallet_requestPermissions", params: [{ eth_accounts: {} }] });
+    return "switched";
+  } catch (e) {
+    const code = walletErrorCode(e);
+    // EIP-1193 method not found, and EIP-1474 unsupported method.
+    return code === -32601 || code === 4200 ? "unsupported" : "declined";
+  }
+}
 
 /** The one-click way's words: a button per account, or how to connect one; the decline, if any. */
 function otherAccountsView(
@@ -416,6 +486,9 @@ export function agentWalletStepView(p: {
   choice?: AgentWalletChoice | null;
   browserAccounts?: readonly Address[];
   accountDeclined?: boolean;
+  connected?: Address | null;
+  signatureFilled?: boolean;
+  switchDeclined?: boolean;
 }): AgentWalletStepView {
   const title = AW.title;
   if (p.walletStep === "checking") return { ...NOTHING, title, lines: [AW.checking], panel: "checking" };
@@ -495,6 +568,15 @@ export function agentWalletStepView(p: {
           commandIntro: AW.signCommandIntro,
           command: AW.signCommand,
         },
+        browserSign: browserSignView({
+          choice: chosen,
+          newWallet: stage.message.newWallet,
+          guardian: p.guardian,
+          connected: p.connected ?? null,
+          declined: p.accountDeclined === true,
+          switchDeclined: p.switchDeclined === true,
+          signatureFilled: p.signatureFilled === true,
+        }),
         countdown: fillCopy(AW.countdown, { seconds: String(left) }),
         signatureField: true,
         button: "send",

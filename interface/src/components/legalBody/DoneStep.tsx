@@ -1,8 +1,9 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { StepNav } from "@/components/onboarding/OnboardingFlow";
-import { Button, Callout, Card, StepHeader } from "@/components/onboarding/primitives";
+import { Callout, Card, StepHeader } from "@/components/onboarding/primitives";
 import type { PublicRead } from "@/lib/api/legalBodyClient";
 import {
   useLegalBodyByAgentQuery,
@@ -55,8 +56,7 @@ const CARD_LINES: Record<DoneWalletCard, string> = {
  *
  * The public by-agent answer is read only for a linked order (`publicReadAllowed`): there is no
  * public link before it. It is never polled and never retried on its own; Try again reads it once
- * more, on a click. The two ways on set the shell's intents: a new order on the same company, or a
- * new declaration. Nothing on this page writes; the wallet step below, once opened, sends its one
+ * more, on a click. The way on is the dashboard. Nothing on this page writes; the wallet step below, once opened, sends its one
  * transaction through the allowlist on its own click, and the grant card's revocation asks its one
  * signature and sends it on its own clicks.
  *
@@ -153,10 +153,12 @@ export function DoneStep({ kit }: { kit: LegalBodyStepKit }) {
         />
       )}
       <StepNav>
-        <Button onClick={() => kit.startAnother("new_order")}>{D.anotherAgent}</Button>
-        <Button variant="ghost" onClick={() => kit.startAnother("new_company")}>
-          {formed ? D.anotherFormed : D.anotherCompany}
-        </Button>
+        <Link
+          href="/agents"
+          className="inline-flex items-center justify-center gap-2 rounded-full bg-ink px-5 py-2.5 text-[13.5px] font-medium text-paper transition-colors hover:bg-ink-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
+        >
+          {D.dashboard}
+        </Link>
       </StepNav>
     </div>
   );

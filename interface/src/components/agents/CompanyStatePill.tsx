@@ -23,11 +23,24 @@ import { AmberPill, cx } from "@/components/onboarding/primitives";
 export function CompanyStatePill({
   state,
   environment,
+  look = "app",
 }: {
   state: CompanyState | string;
   environment: string;
+  look?: "app" | "dash";
 }) {
   const { tone, label, note } = companyPill(state, environment);
+  const text = `${label}${note}`;
+
+  if (look === "dash") {
+    const kind =
+      tone === "failed"
+        ? "attention"
+        : mayRenderConfirmed(tone) && (state === "filed" || state === "complete")
+          ? "ok"
+          : "pending";
+    return <span className={`badge ${kind}`}>{text}</span>;
+  }
 
   // RED first, and independent of the environment: a filing that failed says so whether it was a
   // demo or not. Dressing it as amber-but-fine would hide the one state that needs a human, and a

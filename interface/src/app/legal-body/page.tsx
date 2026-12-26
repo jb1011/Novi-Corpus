@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { LegalBodyFlow } from "@/components/legalBody/LegalBodyFlow";
 import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
+import "../formation.css";
 
 export const metadata: Metadata = {
   title: LEGAL_BODY_COPY.page.title,

@@ -26,7 +26,6 @@ const BANNER = "Arc testnet. The company is a test, the wording is a draft, and 
 const SANDBOX_STATEMENT =
   "sandbox: this statement is a test about a test company, and nothing in it is a filing";
 const MONEY = "There is no payment step on this testnet deployment.";
-const NEVER_APPROVE = "Never approve or transfer anything to Novi Corpus.";
 
 /** Every string reachable from a value, depth first. */
 function stringsOf(value: unknown): string[] {
@@ -149,7 +148,6 @@ describe("the sentences carried verbatim", () => {
     ["the sandbox banner", BANNER],
     ["the done page's sandbox statement line", SANDBOX_STATEMENT],
     ["the money sentence", MONEY],
-    ["the never-approve sentence", NEVER_APPROVE],
     ["the deployment gate", "This deployment does not offer legal bodies on your own identity."],
     ["the declarations-off sentence", "This deployment does not take new declarations."],
     [
@@ -160,12 +158,15 @@ describe("the sentences carried verbatim", () => {
       "the smart-account sentence",
       "This wallet is a smart account. The declaration needs a plain wallet signature, so a smart account cannot be the guardian here.",
     ],
-    [
-      "the rail's footer",
-      "Two signatures and one or two transactions from your wallet to get a legal body. Never an approval or a transfer.",
-    ],
   ])("%s", (_name, sentence) => {
     expect(ALL).toContain(sentence);
+  });
+
+  test("the rail has no footer warning", () => {
+    expect(LEGAL_BODY_COPY.rail).not.toHaveProperty("footer");
+    expect(ALL.join("\n")).not.toContain("Never an approval or a transfer");
+    expect(ALL.join("\n")).not.toContain("approves nothing");
+    expect(ALL.join("\n")).not.toContain("moves no funds");
   });
 
   test("the testnet banner and the statement line are true on both doors: a formed company is no declaration", () => {
@@ -180,9 +181,10 @@ describe("the sentences carried verbatim", () => {
     expect(LEGAL_BODY_COPY.done.sandboxStatement).toBe(SANDBOX_STATEMENT);
   });
 
-  test("registering says it moves no funds, never that it transfers nothing: it mints a token and spends gas", () => {
-    expect(LEGAL_BODY_COPY.identity.registerBody).toContain("It approves nothing and moves no funds.");
-    expect(LEGAL_BODY_COPY.identity.registerBody).not.toContain("transfers nothing");
+  test("registering names the one transaction and the agent id, with no scare line", () => {
+    expect(LEGAL_BODY_COPY.identity.registerBody).toBe(
+      "This page registers a new identity that this wallet owns. Your wallet sends one transaction, and the registry then gives the agent id.",
+    );
   });
 
   test("the page and the rail are headed the same way", () => {
@@ -254,21 +256,33 @@ describe("the agent's wallet step", () => {
     [
       "why",
       AW.why,
-      "Your agent needs a wallet of its own: the key it signs and pays with. Anyone it pays can then find its company. It must not be your wallet.",
+      "Your agent needs a wallet that is not yours. That wallet is the key the agent signs and pays with. Once it is written on the identity, a person who looks up the agent can find the company behind it.",
     ],
     ["checking", AW.checking, "Reading the agent's wallet on the registry."],
     ["unreadable", AW.unreadable, "The registry could not be read just now. Nothing was changed."],
-    ["todayGuardian", AW.todayGuardian, "Today the registry names your own wallet as this agent's wallet."],
-    ["todayNone", AW.todayNone, "Today the registry names no wallet for this agent."],
+    [
+      "todayGuardian",
+      AW.todayGuardian,
+      "The registry still lists your own wallet as this agent's wallet. Pick the agent's own wallet below. It must be a different wallet from yours.",
+    ],
+    ["todayNone", AW.todayNone, "The registry lists no wallet for this agent yet. Pick the agent's own wallet below."],
     ["hasKeyTitle", AW.hasKeyTitle, "My agent has its own key"],
-    ["hasKeyLine", AW.hasKeyLine, "Give the key's address. The key signs one message to prove itself."],
+    [
+      "hasKeyLine",
+      AW.hasKeyLine,
+      "Choose this if the agent already has its own wallet address. Paste that address. The key then signs one message to prove it holds the wallet.",
+    ],
     ["noKeyTitle", AW.noKeyTitle, "My agent has no key yet"],
-    ["noKeyLine", AW.noKeyLine, "Create one where your agent runs. The key never passes through this site."],
+    [
+      "noKeyLine",
+      AW.noKeyLine,
+      "Choose this if the agent has no wallet yet. Create a key where the agent runs, then paste only the address here. The private key never comes to this site.",
+    ],
     ["providerTitle", AW.providerTitle, "My agent has a wallet with a provider"],
     [
       "providerLine",
       AW.providerLine,
-      "Give the wallet's address. The wallet signs one message through its provider. It must already exist on {network}.",
+      "Choose this only if Circle, Turnkey, or another provider holds the agent's wallet. Paste that address. The wallet must already exist on {network}, and it signs through the provider.",
     ],
     [
       "noKeyAsk",
@@ -319,7 +333,12 @@ describe("the agent's wallet step", () => {
     [
       "signatureProblems.not_on_chain",
       AW.signatureProblems.not_on_chain,
-      "No wallet exists at this address on {network} yet. A provider's wallet must exist on the chain before it can sign.",
+      "This signature is not the usual form a plain wallet makes. If a provider holds this wallet, choose that card instead.",
+    ],
+    [
+      "providerPlainKey",
+      AW.providerPlainKey,
+      "This address is a plain wallet on {network}, not a provider wallet. Choose My agent has its own key, or My agent has no key yet.",
     ],
     [
       "signatureProblems.contract_refused",
@@ -372,6 +391,39 @@ describe("the agent's wallet step", () => {
       "otherAccountDeclined",
       AW.otherAccountDeclined,
       "Your wallet did not sign with that account. You can paste the signature instead.",
+    ],
+    ["browserSignTitle", AW.browserSignTitle, "Or sign with this browser wallet"],
+    [
+      "browserSignSwitch",
+      AW.browserSignSwitch,
+      "Click Switch wallet and pick the agent's wallet, {address}. Then sign with it. After it signs, switch back to your own wallet, {guardian}.",
+    ],
+    [
+      "browserSignReady",
+      AW.browserSignReady,
+      "This browser is on the agent's wallet. Sign the message, then click Switch wallet and pick your own wallet, {guardian}.",
+    ],
+    ["browserSignAction", AW.browserSignAction, "Sign with this wallet"],
+    ["browserSignSwitchAction", AW.browserSignSwitchAction, "Switch wallet"],
+    [
+      "browserSignBack",
+      AW.browserSignBack,
+      "Switch back to your own wallet, {guardian}, before writing the wallet on the identity.",
+    ],
+    [
+      "browserSignDeclined",
+      AW.browserSignDeclined,
+      "Your wallet did not sign. You can paste the signature instead.",
+    ],
+    [
+      "browserSignSwitchDeclined",
+      AW.browserSignSwitchDeclined,
+      "Your wallet did not switch. You can paste the signature instead.",
+    ],
+    [
+      "browserSignSwitchInWallet",
+      AW.browserSignSwitchInWallet,
+      "Switch the account in your wallet, then return here.",
     ],
     ["doneTitle", AW.doneTitle, "Set your agent's wallet"],
     [

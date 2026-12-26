@@ -1,0 +1,32 @@
+.home2 main:has(.demo){min-width:0;flex:1 1 auto}
+.home2 .demo{max-width:1120px;margin:0 auto;padding:72px 32px 88px;display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,440px);gap:64px;align-items:center;min-width:0;box-sizing:border-box}
+.home2 .demo-copy{min-width:0}
+.home2 .demo h1{margin-top:18px;font-size:clamp(42px,5vw,64px);letter-spacing:-.04em;line-height:1.02}
+.home2 .demo .lead{margin-top:18px;max-width:460px;font-size:17px}
+.home2 .demo .checks{margin-top:32px}
+.home2 .demo .check b{color:var(--ink);font-weight:500}
+.home2 .demo-card{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:28px 26px;box-shadow:var(--shadow)}
+.home2 .demo-card h2{font-size:28px}
+.home2 .demo-card .lead{margin-top:10px;font-size:16px}
+.home2 .demo-form{display:grid;gap:14px}
+.home2 .demo-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}
+.home2 .demo-form .field{margin-top:0;min-width:0}
+.home2 .demo-form label{letter-spacing:0;text-transform:none;font-size:13px;font-weight:500;color:var(--muted)}
+.home2 .demo-form .input{width:100%;font:inherit}
+.home2 .demo-form select.input{appearance:none;background-image:linear-gradient(45deg,transparent 50%,var(--dim) 50%),linear-gradient(135deg,var(--dim) 50%,transparent 50%);background-position:calc(100% - 18px) 55%,calc(100% - 12px) 55%;background-size:6px 6px,6px 6px;background-repeat:no-repeat}
+.home2 .demo-form .input:focus{border-color:var(--blue);box-shadow:0 0 0 3px color-mix(in srgb,var(--blue) 18%,transparent);outline:none}
+.home2 .demo-form textarea.input{min-height:104px;resize:vertical;line-height:1.45}
+.home2 .demo-form .optional{margin-left:6px;font-weight:400;color:var(--dim)}
+.home2 .demo-form .btn{width:100%;justify-content:center;border-radius:12px;padding:14px 18px;margin-top:4px}
+.home2 .demo-form .btn:disabled{opacity:.6;cursor:default;transform:none}
+.home2 .demo-note{font-size:12.5px;line-height:1.5;color:var(--dim)}
+.home2 .demo-error{font-size:13.5px;line-height:1.45;color:var(--red)}
+.home2 .hp{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
+
+@media(max-width:900px){
+  .home2 .demo{grid-template-columns:minmax(0,1fr);gap:36px;padding:48px 20px 64px}
+}
+@media(max-width:520px){
+  .home2 .demo h1{font-size:36px}
+  .home2 .demo-grid{grid-template-columns:minmax(0,1fr)}
+}

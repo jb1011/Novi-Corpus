@@ -363,6 +363,9 @@ describe("the step's source", () => {
     // One call site, and it names the account: never the guardian's selected account by default.
     expect(code.match(/signTypedDataAsync\(/g)).toHaveLength(1);
     expect(code).toMatch(/signTypedDataAsync\(\{\s*\.\.\.walletSetTypedData\([^)]*\),\s*account\s*\}\)/);
+    // Switch wallet opens the account picker; Sign still waits until that account is the agent's.
+    expect(code).toContain("requestWalletAccountSwitch(");
+    expect(code).toContain("connector.getProvider()");
     // The offered accounts never include the guardian or the identity's owner.
     expect(code).toContain("browserAgentAccounts(");
     // The browser's signature fills the field: the send parses and checks it as a pasted one,

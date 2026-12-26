@@ -57,7 +57,7 @@ const nowMs = () => Date.now();
  * chain reads: the factory's own encoding of the pointer for this body, which must be the same 96
  * bytes (a mismatch is a stop), and the identity's owner now and at the body's creation, which
  * must both be the owner the order recorded (`pastePointerState`). Then the call, its calldata to
- * copy, the gas note, "send this from the owner key", and the never-approve sentence.
+ * copy, the gas note, and "send this from the owner key".
  *
  * Once shown, the identity's pointer is read every 30 seconds for two minutes, or until "I sent
  * it" is clicked: reads only. The click asks Novi Corpus to check the pointer once
@@ -355,7 +355,6 @@ function SendFromOwner({
       <div className="mt-6 flex flex-col gap-3 text-[12.5px] leading-[1.6] text-muted">
         <p>{config.environment === "sandbox" ? P.gasSandbox : P.gasProduction}</p>
         <p>{POINTER.sevenDays}</p>
-        <p>{LEGAL_BODY_COPY.wallet.neverApprove}</p>
       </div>
 
       {watchLine && (

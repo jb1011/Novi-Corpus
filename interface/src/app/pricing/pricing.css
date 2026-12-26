@@ -1,0 +1,59 @@
+.home2 .nav-link.on{color:var(--ink)}
+
+.home2 .p-hero{padding:88px 0 36px;text-align:center}
+.home2 .p-hero h1{margin-top:18px;font-size:clamp(42px,5.4vw,68px);letter-spacing:-.04em;line-height:1.02}
+.home2 .p-hero .lead{max-width:640px;margin:18px auto 0}
+.home2 .sample{display:inline-flex;align-items:center;gap:8px;margin-top:22px;padding:6px 12px;border:1px solid var(--line);border-radius:999px;background:var(--panel);font-size:13px;color:var(--dim)}
+
+.home2 .p-body{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;padding-bottom:72px}
+.home2 .p-body>*{min-width:0}
+.home2 #pricing.sec.wrap{padding-left:32px;padding-right:32px}
+.home2 .plans{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:stretch}
+.home2 .plan{min-width:0}
+.home2 .plan{position:relative;display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:28px 26px 22px}
+.home2 .plan.featured{border-color:color-mix(in srgb,var(--blue) 42%,var(--line));background:linear-gradient(180deg,color-mix(in srgb,var(--blue) 10%,var(--panel)),var(--panel) 46%);box-shadow:var(--shadow)}
+.home2 .plan .flag{position:absolute;top:-11px;left:22px;padding:4px 10px;border-radius:999px;border:1px solid color-mix(in srgb,var(--blue) 40%,transparent);background:var(--panel);color:var(--blue-hi);font-size:11px;letter-spacing:.14em;text-transform:uppercase}
+.home2 .plan .desc{margin-top:8px;min-height:4.4em;font-size:14.5px;line-height:1.5;color:var(--muted)}
+.home2 .plan .amount{display:flex;align-items:baseline;gap:10px;margin-top:18px}
+.home2 .plan .amount b{font-size:48px;font-weight:500;letter-spacing:-.035em}
+.home2 .plan .amount span{font-size:14px;color:var(--dim)}
+.home2 .plan ul{list-style:none;margin:22px 0 26px;padding:0;display:grid;gap:12px}
+.home2 .plan li{display:flex;gap:10px;font-size:14px;line-height:1.45;color:var(--muted)}
+.home2 .plan li svg{flex:none;margin-top:3px;color:var(--mint)}
+.home2 .plan .btn{justify-content:center;margin-top:8px}
+.home2 .plan .fine{margin-top:12px;text-align:center;font-size:12.5px;color:var(--dim)}
+
+.home2 .compare{min-width:0;margin-top:28px;border:1px solid var(--line);border-radius:20px;background:var(--panel);overflow:auto}
+.home2 .compare table{width:100%;min-width:640px;border-collapse:collapse}
+.home2 .compare th,.home2 .compare td{padding:14px 18px;border-bottom:1px solid var(--line);font-size:14px;text-align:center}
+.home2 .compare th{font-size:12px;font-weight:500;letter-spacing:.08em;text-transform:uppercase;color:var(--dim)}
+.home2 .compare th:first-child,.home2 .compare td:first-child{text-align:left}
+.home2 .compare tr:last-child td{border-bottom:0}
+.home2 .compare .yes{color:var(--mint)}
+.home2 .compare .no{color:var(--dim)}
+
+.home2 .addons{margin-top:16px;display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.home2 .addon{display:grid;grid-template-columns:1fr auto;column-gap:18px;row-gap:4px;align-items:center;padding:18px 20px;border:1px solid var(--line);border-radius:16px;background:var(--panel)}
+.home2 .addon b{font-weight:500}
+.home2 .addon span{color:var(--muted);font-size:13.5px;line-height:1.45}
+.home2 .addon .pr{grid-row:1 / span 2;font-size:15px;font-weight:500}
+
+.home2 .faq{max-width:760px;margin:44px auto 0}
+.home2 .faq details{border-bottom:1px solid var(--line)}
+.home2 .faq summary{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:18px 0;font-size:17px;font-weight:500;cursor:pointer;list-style:none}
+.home2 .faq summary::-webkit-details-marker{display:none}
+.home2 .faq summary:after{content:"+";color:var(--dim);font-weight:400;font-size:22px;line-height:1}
+.home2 .faq details[open] summary:after{content:"–"}
+.home2 .faq p{max-width:640px;padding:0 0 18px;font-size:15px;line-height:1.6;color:var(--muted)}
+
+@media(max-width:900px){
+  .home2 .plans{grid-template-columns:minmax(0,1fr)}
+  .home2 .plan .desc{min-height:0}
+}
+@media(max-width:720px){
+  .home2 .p-hero{padding:56px 0 28px}
+  .home2 .p-hero h1{font-size:38px}
+  .home2 .addons{grid-template-columns:1fr}
+  .home2 .p-body{padding-bottom:48px}
+  .home2 #pricing.sec.wrap{padding-left:20px;padding-right:20px}
+}

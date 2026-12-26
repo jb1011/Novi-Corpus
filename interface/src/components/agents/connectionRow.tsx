@@ -11,7 +11,17 @@ const CAP_STYLE: Record<Capability, string> = {
 };
 
 /** A read/earn/spend chip, tiered by privilege. */
-export function CapabilityBadge({ capability }: { capability: Capability }) {
+export function CapabilityBadge({
+  capability,
+  look = "app",
+}: {
+  capability: Capability;
+  look?: "app" | "dash";
+}) {
+  if (look === "dash") {
+    const kind = capability === "spend" || capability === "provision" ? "attention" : capability === "earn" ? "ok" : "";
+    return <span className={kind ? `badge ${kind}` : "badge"}>{capability}</span>;
+  }
   return (
     <span
       className={cx(
@@ -29,10 +39,12 @@ export function RevokeButton({
   onRevoke,
   disabled,
   confirmMessage,
+  look = "app",
 }: {
   onRevoke: () => void;
   disabled?: boolean;
   confirmMessage?: string;
+  look?: "app" | "dash";
 }) {
   return (
     <button
@@ -42,7 +54,11 @@ export function RevokeButton({
         if (confirmMessage && !window.confirm(confirmMessage)) return;
         onRevoke();
       }}
-      className="shrink-0 text-[11.5px] text-[#ff8a84] underline-offset-2 hover:underline disabled:opacity-50"
+      className={
+        look === "dash"
+          ? "revoke"
+          : "shrink-0 text-[11.5px] text-[#ff8a84] underline-offset-2 hover:underline disabled:opacity-50"
+      }
     >
       Revoke
     </button>

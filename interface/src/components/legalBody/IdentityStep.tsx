@@ -65,15 +65,15 @@ export type IdentityStepEvent = Extract<
 /**
  * Your agent's identity: which on-chain identity the legal body will stand behind.
  *
- * Three cards. "This wallet owns the identity" and "The identity is owned by another key" take an
- * agent id, read its owner on the chain (`ownerOf` through the public client, with the pinned ABI;
- * a revert means no identity with this id), read the tenant's orders again, and let
- * `identityCardOutcome` decide: an identity that already has a body is refused, this wallet's
- * identity is picked as this wallet's, and another key's is shown with its owner before the
- * person continues with it. "Register a new identity for this wallet" sends one `register`
+ * Three cards, register first. "Register a new identity for this wallet" sends one `register`
  * transaction through the one allowlist (`useAllowedWrite`), waits up to three minutes for its
  * receipt, and takes the minted id from it; when the receipt names no id, the transaction's link
- * and a field for the id by hand.
+ * and a field for the id by hand. "This wallet owns the identity" and "The identity is owned by
+ * another key" take an agent id, read its owner on the chain (`ownerOf` through the public client,
+ * with the pinned ABI; a revert means no identity with this id), read the tenant's orders again,
+ * and let `identityCardOutcome` decide: an identity that already has a body is refused, this
+ * wallet's identity is picked as this wallet's, and another key's is shown with its owner before
+ * the person continues with it.
  *
  * When the shell offers the identity already chosen on this visit (`suggestedAgentId`: picked or
  * registered, then left by a jump back on the rail), it comes first, with "Continue with" and
@@ -325,7 +325,7 @@ export function IdentityStep({
     }
   }
 
-  const idForm = (action: string, card: IdentityCard) => (
+  const idForm = (action: string, card: IdentityCard, offerRegister = false) => (
     <AgentIdForm
       value={idInput}
       problem={idProblem}
@@ -333,6 +333,7 @@ export function IdentityStep({
       action={action}
       onChange={editId}
       onSubmit={() => void onCheck(card)}
+      onRegisterInstead={offerRegister ? () => choose("register") : undefined}
     />
   );
 
@@ -378,17 +379,6 @@ export function IdentityStep({
             </>
           )}
           <ChoiceCard
-            title={I.ownCard}
-            body={I.ownBody}
-            chosen={choice === "this-wallet"}
-            disabled={busy !== null}
-            onChoose={() => choose("this-wallet")}
-          >
-            {idForm(I.useIdentity, "this-wallet")}
-            {result}
-          </ChoiceCard>
-
-          <ChoiceCard
             title={I.registerCard}
             body={I.registerBody}
             chosen={choice === "register"}
@@ -422,9 +412,6 @@ export function IdentityStep({
                   disabled={busy !== null}
                 />
               </Field>
-              <p className="text-[12.5px] leading-[1.6] text-muted">
-                {LEGAL_BODY_COPY.wallet.neverApprove}
-              </p>
               {canRegister && (
                 <div>
                   <Button type="submit" loading={busy === "sending"} disabled={busy !== null}>
@@ -453,6 +440,17 @@ export function IdentityStep({
               </Callout>
             )}
             {shownRegistration?.manualEntry && idForm(I.useIdentity, "this-wallet")}
+            {result}
+          </ChoiceCard>
+
+          <ChoiceCard
+            title={I.ownCard}
+            body={I.ownBody}
+            chosen={choice === "this-wallet"}
+            disabled={busy !== null}
+            onChoose={() => choose("this-wallet")}
+          >
+            {idForm(I.useIdentity, "this-wallet", true)}
             {result}
           </ChoiceCard>
 
@@ -563,6 +561,7 @@ function AgentIdForm({
   action,
   onChange,
   onSubmit,
+  onRegisterInstead,
 }: {
   value: string;
   problem: string | null;
@@ -570,6 +569,7 @@ function AgentIdForm({
   action: string;
   onChange: (value: string) => void;
   onSubmit: () => void;
+  onRegisterInstead?: () => void;
 }) {
   return (
     <form
@@ -581,7 +581,6 @@ function AgentIdForm({
     >
       <Field
         label={I.agentIdLabel}
-        hint={I.agentIdHint}
         error={problem ?? undefined}
         htmlFor="legal-body-agent-id"
       >
@@ -596,10 +595,16 @@ function AgentIdForm({
           disabled={busy}
         />
       </Field>
-      <div>
+      <p className="text-[12.5px] leading-[1.6] text-muted">{I.agentIdHint}</p>
+      <div className="flex flex-wrap items-center gap-3">
         <Button type="submit" loading={busy} disabled={busy}>
           {action}
         </Button>
+        {onRegisterInstead && (
+          <Button type="button" variant="subtle" onClick={onRegisterInstead} disabled={busy}>
+            {I.registerInstead}
+          </Button>
+        )}
       </div>
     </form>
   );

@@ -704,7 +704,7 @@ describe("before the order, the grant's form as served", () => {
     for (const label of formLabels) expect(page).not.toContain(label);
   });
 
-  test("a served form: the Charter's notice, the form, the preview, and an order button that is closed", () => {
+  test("a served form: the Charter's notice, the form, the preview, and no order button yet", () => {
     grantForm.current = { data: SERVED_FORM, error: null, isPending: false };
     const html = markup(kit(null));
     const page = text(kit(null));
@@ -713,10 +713,10 @@ describe("before the order, the grant's form as served", () => {
     expect(page).not.toContain(A.title);
     expect(page).not.toContain(A.introBefore);
     expect(html).toContain(`>${escaped(FORM_NOTICE)}<`);
-    expect(page).toContain("acts.buy");
+    expect(page).toContain("Acts.buy");
     expect(page).toContain(G.allowed);
     expect(buttonAttributes(html, G.preview)).not.toMatch(/\sdisabled=""/);
-    expect(buttonAttributes(html, G.place)).toMatch(/\sdisabled=""/);
+    expect(buttonAttributes(html, G.place)).toBeNull();
     expect(buttonAttributes(html, A.placeOrder)).toBeNull();
     expect(page).not.toContain(G.scheduleAHeading);
   });

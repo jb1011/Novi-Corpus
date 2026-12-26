@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Novi Corpus · Dashboard mockup</title>
+<link rel="stylesheet" href="mock.css?v=20261210c">
+<style>
+.guard-card{display:flex;align-items:center;gap:18px;padding:26px 22px;border-bottom:1px solid var(--line-2);
+  background:radial-gradient(70% 130% at 0% 0%,color-mix(in srgb,var(--blue) 8%,transparent),transparent 60%),var(--panel)}
+.guard-card .av{width:54px;height:54px;border-radius:16px;display:grid;place-items:center;background:var(--panel-3);border:1px solid var(--line-2);font-size:15px;color:var(--muted)}
+.gc-name b{display:block;font-size:20px;font-weight:500;letter-spacing:-.02em}
+.gc-name span{display:block;font-size:12.5px;color:var(--dim);margin-top:4px}
+.gc-facts{margin-left:auto;display:flex;gap:22px;font-size:11px;color:var(--dim)}
+.gc-facts>span{white-space:nowrap}
+.gc-facts b{display:block;font-size:17px;color:var(--ink);font-weight:500;letter-spacing:-.01em;margin-bottom:2px}
+.acc-item{border-top:1px solid var(--line)}
+.acc-item:first-child{border-top:0}
+.acc-btn{display:flex;align-items:center;gap:14px;width:100%;padding:15px 20px;background:transparent;border:0;text-align:left;color:inherit;cursor:pointer;font-family:inherit;text-decoration:none}
+.acc-btn:hover{background:var(--panel-2)}
+.chev{width:16px;color:var(--dim);font-size:14px;transition:transform .2s;flex:none}
+.acc-item.open .chev{transform:rotate(90deg)}
+.acc-name{flex:1;min-width:0}
+.acc-name b{display:block;font-size:13.5px;font-weight:500}
+.acc-name span{display:block;font-size:11.5px;color:var(--dim);margin-top:2px}
+.row-open{font-size:11.5px;color:var(--dim);text-decoration:none;padding:5px 9px;border-radius:7px;white-space:nowrap;transition:.15s}
+.add-row{display:flex;align-items:center;gap:9px;padding:12px 20px 14px 46px;font-size:12.5px;color:var(--dim);text-decoration:none;border-top:1px solid var(--line);transition:.15s}
+.add-row .plus{width:20px;height:20px;border:1px dashed var(--line-2);border-radius:50%;display:grid;place-items:center;font-size:12px;color:var(--dim);flex:none}
+.add-row:hover{color:var(--ink);background:var(--panel-2)}
+.add-row:hover .plus{color:var(--blue-hi);border-color:var(--blue)}
+.new-co{display:flex;align-items:center;gap:13px;padding:16px 20px;border-top:1px solid var(--line-2);text-decoration:none;color:var(--muted);transition:.15s}
+.new-co:hover{background:var(--panel-2);color:var(--ink)}
+.new-co .plus{width:30px;height:30px;border:1px dashed var(--line-2);border-radius:50%;display:grid;place-items:center;font-size:14px;flex:none}
+.new-co:hover .plus{color:var(--blue-hi);border-color:var(--blue)}
+.nc-text{flex:1;min-width:0}
+.nc-text b{display:block;font-size:13.5px;font-weight:500}
+.nc-text span{display:block;font-size:11.5px;color:var(--dim);margin-top:2px}
+.nc-go{color:var(--dim)}
+.panel-foot{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:13px 20px;font-size:11.5px;color:var(--dim);border-top:1px solid var(--line);flex-wrap:wrap}
+.panel-foot b{color:var(--muted);font-weight:500}
+@media(max-width:760px){.add-row{padding-left:40px}.nc-text span{display:none}}
+.row-open:hover{color:var(--ink);background:var(--panel-3)}
+.gc-open{margin-left:14px;font-size:11.5px;color:var(--muted);text-decoration:none;padding:6px 10px;border:1px solid var(--line-2);border-radius:8px;white-space:nowrap;transition:.15s}
+.gc-open span{color:var(--dim)}
+.gc-open:hover{color:var(--ink);border-color:var(--blue)}
+.acc-panel{border-top:1px solid var(--line);background:color-mix(in srgb,var(--panel-2) 55%,transparent);padding:6px 0 8px;animation:accIn .22s ease}
+@keyframes accIn{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+.ag-row{display:flex;align-items:center;gap:12px;padding:10px 20px 10px 46px;color:inherit;text-decoration:none;position:relative}
+.ag-row:hover{background:var(--panel-3)}
+.ag-row:before{content:"";position:absolute;left:28px;top:0;bottom:0;width:1px;background:var(--line-2)}
+.ag-row .av{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;border:1px solid var(--line-2);background:var(--panel-2);font-size:11px;color:var(--muted);flex:none;position:relative;z-index:1}
+.ag-name{flex:1;min-width:0}
+.ag-name b{display:block;font-size:13px;font-weight:500}
+.ag-name em{font-style:normal;color:var(--dim);font-size:11.5px}
+.ag-name .sub{display:block;font-size:11px;color:var(--dim);margin-top:2px}
+.ag-row .sp{white-space:nowrap;font-size:12px;color:var(--muted)}
+.ag-row .go{color:var(--dim);font-size:12px}
+.ag-empty{padding:12px 20px 14px 46px;font-size:11.5px;color:var(--dim);position:relative}
+.ag-empty:before{content:"";position:absolute;left:28px;top:0;bottom:8px;width:1px;background:var(--line-2)}
+.ag-empty a{color:var(--blue-hi);margin-left:8px}
+.guardian-strip{display:flex;align-items:center;gap:12px;padding:14px 20px;border-bottom:1px solid var(--line);background:var(--panel-2)}
+.guardian-strip .av{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;background:var(--panel-3);border:1px solid var(--line-2);font-size:11px;color:var(--muted)}
+.gs-text b{display:block;font-size:13px;font-weight:500}
+.gs-text span{display:block;font-size:11px;color:var(--dim);margin-top:2px}
+.gs-facts{margin-left:auto;display:flex;gap:18px;font-size:11px;color:var(--dim)}
+.gs-facts b{color:var(--ink);font-weight:500}
+tr.grp td{background:var(--panel-2);border-top:1px solid var(--line-2);padding:11px 20px}
+.grp-name{font-size:12.5px;font-weight:500}
+.grp-meta{font-size:11px;color:var(--dim);margin-left:8px}
+tr.grp .badge{margin-left:10px}
+tr.agent td:first-child{position:relative;padding-left:38px}
+tr.agent td:first-child:before{content:"";position:absolute;left:22px;top:0;bottom:0;width:1px;background:var(--line-2)}
+tr.agent td:first-child:after{content:"";position:absolute;left:22px;top:50%;width:10px;height:1px;background:var(--line-2)}
+tr.empty-row td{padding:12px 20px 16px 38px;font-size:11.5px;color:var(--dim);position:relative}
+tr.empty-row td:before{content:"";position:absolute;left:22px;top:0;bottom:8px;width:1px;background:var(--line-2)}
+.an span{color:var(--dim);font-size:11.5px}
+.tbl .co>div>div:last-child{font-size:11px}
+@media(max-width:760px){
+  .stats{grid-template-columns:1fr 1fr}
+  .appbar .switch{display:none}
+  .appbar{gap:8px;padding:10px 12px}
+  .appbar .btn{font-size:11px;padding:6px 9px}
+  .content{padding:16px 12px}
+  .guard-card{flex-wrap:wrap;padding:14px}
+  .gc-facts{margin-left:0;width:100%;gap:16px;flex-wrap:wrap}
+  .ag-row{flex-wrap:wrap;gap:6px 10px;padding:10px 14px 10px 40px}
+  .ag-name{flex:1 1 140px}
+  .ag-row .go{display:none}
+  .ag-row .badge{margin-left:auto}
+  .ag-row:before{left:24px}
+}
+</style>
+</head>
+<body>
+
+<div class="app">
+  <aside class="side">
+    <a class="brand" href="index.html?v=20261210c"><img src="assets/lockup.svg" alt="Novi Corpus"></a>
+    <div class="badge" style="align-self:flex-start;letter-spacing:.14em">Mockup</div>
+    <div class="ws"><div class="av">NP</div><div><div style="color:var(--ink)">Novi Pilot</div><div style="font-size:11px;color:var(--dim)">Testnet workspace</div></div></div>
+    <nav class="snav">
+      <a href="app.html?v=20261210c" class="on"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 12l8-8 8 8M6 10v9h12v-9"/></svg>Overview</a>
+      <a href="app-flow.html?v=20261210c#guardian"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="8" r="3.5"/><path d="M5 20c0-4 3.1-6 7-6s7 2 7 6"/></svg>Guardian</a>
+      <a href="map.html?v=20261210c"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="6" cy="6" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="12" cy="18" r="2"/><path d="M8 6h8M7 8l4 8M17 8l-4 8"/></svg>Map</a>
+      <a href="alerts.html?v=20261210c"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M6 9a6 6 0 1112 0c0 5 2 6 2 6H4s2-1 2-6"/><path d="M10 19a2 2 0 004 0"/></svg>Alerts<span class="count">6</span></a>
+      <a href="payments.html?v=20261210c"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 7h16v10H4z"/><path d="M4 11h16"/></svg>Payments</a>
+      <a href="record.html?v=20261210c"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M6 3h12v18l-2-1.4-2 1.4-2-1.4-2 1.4-2-1.4L6 21z"/><path d="M9 8h6M9 12h6"/></svg>Records</a>
+      <a href="#"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>Settings</a>
+    </nav>
+    <div class="grow"></div>
+    <div class="pill live" style="justify-content:center"><i></i>Arc testnet</div>
+    <div class="me"><div class="av">MB</div><div><div style="color:var(--ink)">Martin Barral</div><div style="font-size:11px;color:var(--dim)">Owner · guardian</div></div></div>
+  </aside>
+
+  <div class="main">
+    <div class="appbar">
+      <div class="crumb">Workspace <span style="margin:0 8px">/</span> <b>Overview</b></div>
+      <div class="search">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        Search companies, agents, hashes
+        <span style="margin-left:auto;font-size:11px;border:1px solid var(--line);border-radius:4px;padding:1px 5px">Ctrl K</span>
+      </div>
+      <div class="switch" data-switch><button data-theme-set="dark" class="on">Dark</button><button data-theme-set="light">Light</button></div>
+      <a class="btn sm" href="app-flow.html?v=20261210c">Guardian view</a>
+      <a class="btn sm primary" href="formation.html?v=20261210c">Link an agent</a>
+    </div>
+
+    <div class="content">
+      <div class="page-head">
+        <div>
+          <h1>Overview</h1>
+          <p>Every agent under your guardian, grouped by the company it acts for.</p>
+        </div>
+        <div style="display:flex;gap:8px">
+          <button class="btn sm">Export</button>
+          <button class="btn sm">Filter</button>
+        </div>
+      </div>
+
+      <div class="right-col">
+        <div class="panel">
+          <div class="guard-card">
+            <div class="av">MB</div>
+            <div class="gc-name"><b>Martin Barral</b><span>Guardian · verified · signs for everything below</span></div>
+            <div class="gc-facts"><span><b>5</b> companies</span><span><b>8</b> agents</span><span><b>2</b> passkeys</span></div>
+            <a class="gc-open" href="app-flow.html?v=20261210c#guardian">Open guardian view <span>↗</span></a>
+          </div>
+
+          <div class="acc">
+          <div class="acc-item">
+            <div class="acc-btn" role="button" tabindex="0" aria-expanded="false">
+              <span class="chev">›</span>
+              <span class="acc-name"><b>Relay Trading DAO LLC</b><span>Wyoming DAO LLC · 2 agents</span></span>
+              <span class="badge ok">Active</span>
+              <a class="row-open" href="app-flow.html?v=20261210c#company=relay">Open ↗</a>
+            </div>
+            <div class="acc-panel" hidden>
+              <a class="ag-row" href="app-flow.html?v=20261210c#agent=relay/0">
+                <span class="av">C</span>
+                <span class="ag-name"><b>Courier <em>#8812</em></b><span class="sub">Legal body active · ERC-8004</span></span>
+                <span class="sp mono">0.52 USDC</span>
+                <span class="badge ok">Active</span>
+                <span class="go">→</span>
+              </a>
+              <a class="ag-row" href="app-flow.html?v=20261210c#agent=relay/1">
+                <span class="av">L</span>
+                <span class="ag-name"><b>Ledger <em>#8813</em></b><span class="sub">Legal body active · ERC-8004</span></span>
+                <span class="sp mono">1.00 USDC</span>
+                <span class="badge pending">Paused</span>
+                <span class="go">→</span>
+              </a>
+              <a class="add-row" href="formation.html?v=20261210c&link=relay"><span class="plus">+</span> Link an agent to this company</a>
+            </div>
+          </div>
+          <div class="acc-item">
+            <div class="acc-btn" role="button" tabindex="0" aria-expanded="false">
+              <span class="chev">›</span>
+              <span class="acc-name"><b>Northwind Research DAO LLC</b><span>Wyoming DAO LLC · 2 agents</span></span>
+              <span class="badge ok">Active</span>
+              <a class="row-open" href="app-flow.html?v=20261210c#company=northwind">Open ↗</a>
+            </div>
+            <div class="acc-panel" hidden>
+              <a class="ag-row" href="app-flow.html?v=20261210c#agent=northwind/0">
+                <span class="av">A</span>
+                <span class="ag-name"><b>Atlas <em>#897410</em></b><span class="sub">Legal body active · ERC-8004</span></span>
+                <span class="sp mono">0.18 USDC</span>
+                <span class="badge ok">Active</span>
+                <span class="go">→</span>
+              </a>
+              <a class="ag-row" href="app-flow.html?v=20261210c#agent=northwind/1">
+                <span class="av">B</span>
+                <span class="ag-name"><b>Beacon <em>#897411</em></b><span class="sub">Legal body active · ERC-8004</span></span>
+                <span class="sp mono">0.00 USDC</span>
+                <span class="badge ok">Active</span>
+                <span class="go">→</span>
+              </a>
+              <a class="add-row" href="formation.html?v=20261210c&link=northwind"><span class="plus">+</span> Link an agent to this company</a>
+            </div>
+          </div>
+          <div class="acc-item">
+            <div class="acc-btn" role="button" tabindex="0" aria-expanded="false">
+              <span class="chev">›</span>
+              <span class="acc-name"><b>Harbor Logistics DAO LLC</b><span>Wyoming DAO LLC · 3 agents</span></span>
+              <span class="badge ok">Active</span>
+              <a class="row-open" href="app-flow.html?v=20261210c#company=harbor">Open ↗</a>
+            </div>
+            <div class="acc-panel" hidden>
+              <a class="ag-row" href="app-flow.html?v=20261210c#agent=harbor/0">
+                <span class="av">P</span>
+                <span class="ag-name"><b>Pilot <em>#897401</em></b><span class="sub">Legal body active · ERC-8004</span></span>
+                <span class="sp mono">0.44 USDC</span>
+                <span class="badge ok">Active</span>
+                <span class="go">→</span>
+              </a>
+              <a class="ag-row" href="app-flow.html?v=20261210c#agent=harbor/1">
+                <span class="av">Q</span>
+                <span class="ag-name"><b>Quill <em>#897402</em></b><span class="sub">Legal body active · ERC-8004</span></span>
+                <span class="sp mono">0.40 USDC</span>
+                <span class="badge ok">Active</span>
+                <span class="go">→</span>
+              </a>
+              <a class="ag-row" href="app-flow.html?v=20261210c#agent=harbor/2">
+                <span class="av">R</span>
+                <span class="ag-name"><b>Rook <em>#897403</em></b><span class="sub">Legal body active · ERC-8004</span></span>
+                <span class="sp mono">0.07 USDC</span>
+                <span class="badge ok">Active</span>
+                <span class="go">→</span>
+              </a>
+              <a class="add-row" href="formation.html?v=20261210c&link=harbor"><span class="plus">+</span> Link an agent to this company</a>
+            </div>
+          </div>
+          <div class="acc-item">
+            <div class="acc-btn" role="button" tabindex="0" aria-expanded="false">
+              <span class="chev">›</span>
+              <span class="acc-name"><b>Novi Corpus Preview Test DAO LLC</b><span>Test company · 1 agent</span></span>
+              <span class="badge ok">Checked</span>
+              <a class="row-open" href="app-flow.html?v=20261210c#company=novi">Open ↗</a>
+            </div>
+            <div class="acc-panel" hidden>
+              <a class="ag-row" href="app-flow.html?v=20261210c#agent=novi/0">
+                <span class="av">S</span>
+                <span class="ag-name"><b>Scout <em>#897353</em></b><span class="sub">Legal body active · ERC-8004</span></span>
+                <span class="sp mono">0.00 USDC</span>
+                <span class="badge ok">Active</span>
+                <span class="go">→</span>
+              </a>
+              <a class="add-row" href="formation.html?v=20261210c&link=novi"><span class="plus">+</span> Link an agent to this company</a>
+            </div>
+          </div>
+          <div class="acc-item">
+            <div class="acc-btn" role="button" tabindex="0" aria-expanded="false">
+              <span class="chev">›</span>
+              <span class="acc-name"><b>Fix Property Services DAO LLC</b><span>Being formed · no agent yet</span></span>
+              <span class="badge pending">Forming</span>
+              <a class="row-open" href="app-flow.html?v=20261210c#company=fix">Open ↗</a>
+            </div>
+            <div class="acc-panel" hidden>
+              <div class="ag-empty">No agent linked yet. A company can carry several.<a href="formation.html?v=20261210c">Link an agent</a></div>
+              <a class="add-row" href="formation.html?v=20261210c&link=fix"><span class="plus">+</span> Link an agent to this company</a>
+            </div>
+          </div>
+          </div>
+
+          <a class="new-co" href="formation.html?v=20261210c">
+            <span class="plus">+</span>
+            <span class="nc-text"><b>Form a new company</b><span>A filed entity, or one you already have. An agent gets its legal body from it.</span></span>
+            <span class="nc-go">→</span>
+          </a>
+
+          <div class="panel-foot">
+            <span><b>8</b> agents · <b>5</b> companies · <b>7</b> legal bodies active · <b>2.65 USDC</b> treasury · <b>7</b> jobs settled</span>
+            <span>Open a company to see its agents</span>
+          </div>
+        </div>
+
+        <div style="display:grid;gap:16px">
+          <div class="panel">
+            <div class="panel-head"><h2>Selected</h2><span class="badge ok">Active</span></div>
+            <div style="padding:6px 20px 4px">
+              <div style="font-size:17px;font-weight:500">Courier #8812</div>
+              <div style="font-size:12px;color:var(--dim);margin-top:4px">Relay Trading DAO LLC · legal body active</div>
+              <div class="kv" style="margin-top:14px">
+                <div class="row"><span class="k">Grant</span><span class="v">Version 3 · in force</span></div>
+                <div class="row"><span class="k">Guardian</span><span class="v">Martin Barral</span></div>
+                <div class="row"><span class="k">Spent this month</span><span class="v mono">0.52 / 1.00 USDC</span></div>
+                <div class="row"><span class="k">Last action</span><span class="v">2 Dec, 08:41</span></div>
+              </div>
+            </div>
+            <div class="actions">
+              <a class="btn sm primary" href="app-flow.html?v=20261210c#agent=relay/0" style="justify-content:center">Open agent dashboard</a>
+              <a class="btn sm" href="app-flow.html?v=20261210c#grant=relay/0" style="justify-content:center">View grant</a>
+              <button class="btn sm" style="justify-content:center;color:var(--dim)">Pause activity</button>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head"><h2>Recent activity</h2></div>
+            <div style="padding:4px 20px 16px">
+              <div class="event"><div class="when">2 Dec, 09:14</div><div class="what"><b>Payment settled</b><span>Courier → Predge · 0.40 USDC</span></div></div>
+              <div class="event"><div class="when">1 Dec, 17:02</div><div class="what"><b>Record updated</b><span>Standing re-attested by Novi</span></div></div>
+              <div class="event"><div class="when">28 Nov, 11:30</div><div class="what"><b>Agent added</b><span>Courier linked to Relay Trading DAO LLC</span></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+document.querySelectorAll('.acc-btn').forEach(function(b){
+  function toggle(){
+    var item = b.closest('.acc-item');
+    var panel = item.querySelector('.acc-panel');
+    var open = item.classList.toggle('open');
+    panel.hidden = !open;
+    b.setAttribute('aria-expanded', String(open));
+  }
+  b.addEventListener('click', function(e){
+    if (e.target.closest('.row-open')) return;
+    toggle();
+  });
+  b.addEventListener('keydown', function(e){
+    if (e.key === 'Enter' || e.key === ' '){ e.preventDefault(); toggle(); }
+  });
+});
+</script>
+<script src="mock.js?v=20261210c"></script>
+</body>
+</html>

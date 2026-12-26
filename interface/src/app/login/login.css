@@ -1,0 +1,20 @@
+.home2 .login-wrap{
+  flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  padding:72px 20px 96px;min-width:0
+}
+.home2 .login-access{width:100%;max-width:440px;margin-bottom:18px}
+.home2 .login-card{
+  width:100%;max-width:440px;background:var(--panel);border:1px solid var(--line);
+  border-radius:20px;padding:32px 28px;text-align:center;box-shadow:var(--shadow)
+}
+.home2 .login-card h1{margin:0;font-size:32px;font-weight:500;letter-spacing:-.03em}
+.home2 .login-card p{margin:12px 0 0;font-size:15px;line-height:1.55;color:var(--muted)}
+.home2 .login-card .btn{width:100%;justify-content:center;margin-top:24px}
+.home2 .login-card .btn:disabled{opacity:.6;cursor:wait;transform:none}
+.home2 .login-error{margin:14px 0 0;font-size:13px;color:var(--red);text-align:left}
+.home2 .login-wait{margin:0;font-size:14px;color:var(--muted)}
+@media(max-width:760px){
+  .home2 .login-wrap{padding:48px 18px 72px}
+  .home2 .login-card{padding:26px 20px}
+  .home2 .login-card h1{font-size:28px}
+}

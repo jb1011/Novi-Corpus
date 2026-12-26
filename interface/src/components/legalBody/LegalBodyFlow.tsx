@@ -11,6 +11,8 @@ import {
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useBytecode, useReadContract } from "wagmi";
+import { FormationShell } from "@/components/formation/FormationShell";
+import { FormationSummary } from "@/components/formation/FormationSummary";
 import { AuthProvider, useAuth } from "@/components/onboarding/AuthProvider";
 import { StepNav } from "@/components/onboarding/OnboardingFlow";
 import { Button, Callout, Card, Spinner, StepHeader } from "@/components/onboarding/primitives";
@@ -37,6 +39,7 @@ import type {
   LegalBodyOrderView,
 } from "@/lib/api/types";
 import { arcTestnet } from "@/lib/chain";
+import { RAIL_PREVIEW } from "@/lib/formation/railPreview";
 import { agentWalletReadOf, type AgentWalletRead } from "@/lib/legalBody/agentWallet";
 import {
   agreementReadAfterJump,
@@ -51,6 +54,7 @@ import {
   deriveLegalBodyPhase,
   selectLegalBodyThread,
   type LegalBodyDerivation,
+  type LegalBodyPhase,
   type LegalBodyThreadRef,
 } from "@/lib/legalBody/flow";
 import {
@@ -64,6 +68,7 @@ import {
   isSignInRequired,
   legalBodyDoor,
   legalBodyGate,
+  ordersRefusedForWorldId,
   reviewBannerLines,
   signInStepState,
   type CodeRead,
@@ -75,6 +80,7 @@ import { afterOrderRefused, linkScreen, type LinkSendBack } from "@/lib/legalBod
 import { closedSentence, noticeSentence } from "@/lib/legalBody/notice";
 import { pointerScreen } from "@/lib/legalBody/paste";
 import { residenceBlocksGate, residenceDoorAhead } from "@/lib/legalBody/residence";
+import { useWorldIdSkipped } from "@/lib/legalBody/worldIdSkip";
 import {
   canJumpTo,
   phaseLabel,
@@ -104,6 +110,7 @@ import {
   type IdentitySuggestionEvent,
 } from "@/lib/legalBody/resume";
 import {
+  buildLegalBodyMemory,
   readLegalBodyMemory,
   writeLegalBodyMemory,
   type LegalBodyMemory,
@@ -120,7 +127,7 @@ import { ClosedNotice } from "./ClosedNotice";
 import { CompanyStep } from "./CompanyStep";
 import { DoneStep, PotBesideTheFlow } from "./DoneStep";
 import { FilingStep } from "./FilingStep";
-import { Blank, FlowBackground, FlowHeader } from "./FlowFrame";
+import { Blank } from "./FlowFrame";
 import { HumanStep } from "./HumanStep";
 import { IdentityStep } from "./IdentityStep";
 import { LegalBodyRail } from "./LegalBodyRail";
@@ -233,15 +240,13 @@ export function LegalBodyFrame() {
   const door = legalBodyDoor(useLegalBodyConfig());
   const { refetch } = usePublicConfigQuery();
   return (
-    <div className="min-h-screen bg-paper font-mono text-ink">
-      <FlowBackground />
-      <FlowHeader />
+    <FormationShell>
       {door.kind === "open" ? (
         <LegalBodyOpen config={door.config} />
       ) : (
         <DoorScreen door={door} onRetry={() => void refetch()} />
       )}
-    </div>
+    </FormationShell>
   );
 }
 
@@ -252,28 +257,71 @@ function LegalBodyOpen({ config }: { config: AvailableConfig }) {
   // Whether the person acted on the sign-in card here: if so, the sign-in step stays on screen
   // after the session appears, with its Continue.
   const [engaged, setEngaged] = useState(false);
+  const [previewPhase, setPreviewPhase] = useState<LegalBodyRailPhase | null>(null);
+  const shown = RAIL_PREVIEW && previewPhase ? previewPhase : "signin";
+  const { data: publicConfig } = usePublicConfigQuery();
+  const previewDoor = config.formedDoor === "offered" || config.formedDoor === "cap_reached" ? "form" : "declare";
 
   if (!session) {
     return (
       <FlowLayout
         config={config}
         rail={showRail("signin", null)}
-        current="signin"
-        done={railDoneOf(visibleLegalBodyPhases(config), "signin", null)}
-        onJump={() => {}}
+        current={shown}
+        done={railDoneOf(visibleLegalBodyPhases(config, previewDoor), "signin", null)}
+        onJump={(target) => {
+          if (!RAIL_PREVIEW) return;
+          setPreviewPhase(target === "signin" ? null : target);
+        }}
         access={accessBannerLines({
           configRequired: config.accessListRequired === true,
           signedIn: false,
           access: null,
         })}
+        signedIn={false}
+        door={previewDoor}
       >
-        <SignInStep
-          code={NO_CODE}
-          expired={false}
-          onEngage={() => setEngaged(true)}
-          onContinue={() => {}}
-          onRetryCheck={() => {}}
-        />
+        {shown === "signin" ? (
+          <SignInStep
+            code={NO_CODE}
+            expired={false}
+            onEngage={() => setEngaged(true)}
+            onContinue={() => {}}
+            onRetryCheck={() => {}}
+          />
+        ) : shown === "human" ? (
+          <HumanStep
+            onEngage={() => {}}
+            onContinue={() => setPreviewPhase(null)}
+            onBack={() => setPreviewPhase(null)}
+            returnPath="/legal-body"
+          />
+        ) : (
+          legalBodyPhaseScreen({
+            derivation: previewDerivation(shown),
+            kit: previewKit(config, shown),
+            publicConfig,
+            memory: buildLegalBodyMemory({ tenant: PREVIEW_TENANT, door: previewDoor }),
+            companies: [],
+            orders: [],
+            company: null,
+            door: previewDoor,
+            choices: { ownerChoice: null, agentId: shown === "wallet" || shown === "link" ? "0" : null },
+            router: { push: () => {} },
+            companyQuery: { refetch: () => {} },
+            companiesQuery: { refetch: () => {} },
+            jump: () => {},
+            startAnother: () => {},
+            remember: () => {},
+            agreementRead: () => {},
+            backToCompany: () => {},
+            refusedDraftIds: [],
+            identitySuggestion: null,
+            noteIdentity: () => {},
+            sendBack: async () => {},
+            preview: true,
+          })
+        )}
       </FlowLayout>
     );
   }
@@ -310,6 +358,8 @@ function LegalBodySession({
   // that means sign in) goes back to the thread, not to the human step.
   const [returned, setReturned] = useState(() => returnedFromCheck(searchParams));
   const [view, setView] = useState<GateView>(() => arrivalGateView({ engaged, returned }));
+  const [previewPhase, setPreviewPhase] = useState<LegalBodyRailPhase | null>(null);
+  const [previewFor, setPreviewFor] = useState<LegalBodyRailPhase | null>(null);
   // The token a step's request was refused under: that session is over, whatever it still says.
   const [refusedToken, setRefusedToken] = useState<string | null>(null);
   // An order or a company named in the address, read as this session mounts: the memory it hands
@@ -348,10 +398,16 @@ function LegalBodySession({
   const residenceQuery = useGuardianResidenceQuery();
   const companiesQuery = useCompaniesQuery();
   const ordersQuery = useLegalBodyOrdersQuery();
+  const worldIdSkipped = useWorldIdSkipped(tenant);
 
   const companies = companiesQuery.data?.companies ?? NO_COMPANIES;
   const orders = ordersQuery.data?.orders ?? NO_ORDERS;
-  const listsRead = companiesQuery.data !== undefined && ordersQuery.data !== undefined;
+  // A skip lets the screens ahead open. The orders list still answers 403 until World ID is on
+  // record, so that refusal is read as an empty list while the skip is on.
+  const ordersHeldForSkip = worldIdSkipped && ordersRefusedForWorldId(ordersQuery.error);
+  const listsRead =
+    companiesQuery.data !== undefined &&
+    (ordersQuery.data !== undefined || ordersHeldForSkip);
   const listNow = flowNowMs(mountedAt, [companiesQuery.dataUpdatedAt, ordersQuery.dataUpdatedAt]);
 
   const thread = listsRead
@@ -445,6 +501,7 @@ function LegalBodySession({
       listsRead &&
       residenceStillAhead &&
       (identityBlocksGate(me?.identity) || residenceBlocksGate(residenceQuery.data)),
+    worldIdSkipped,
   });
 
   // The address's arrival, once the gates are passed, so the session really used takes it (a
@@ -487,7 +544,7 @@ function LegalBodySession({
         : (thread?.kind ?? "loading");
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: "smooth" });
-  }, [screen]);
+  }, [screen, previewPhase]);
 
   /** A click's change to the memory: written to the store and to this visit's snapshot. A click
    *  that names the thread ends any intent. */
@@ -536,8 +593,20 @@ function LegalBodySession({
   const door = threadDoor(company, memory?.door ?? null);
   const phases = visibleLegalBodyPhases(config, door);
   const current = railCurrentOf(gate, derivation);
+  // A live step change drops the preview. Done during render, so the rail never keeps a stale
+  // screen after the thread moves, and the hooks rule against setState in an effect stays clean.
+  if (previewFor !== current) {
+    setPreviewFor(current);
+    setPreviewPhase(null);
+  }
+  const shownCurrent = RAIL_PREVIEW && previewPhase ? previewPhase : current;
 
   function jump(target: LegalBodyRailPhase) {
+    if (RAIL_PREVIEW) {
+      setCarried(null);
+      setPreviewPhase(target === current ? null : target);
+      return;
+    }
     if (!canJumpTo(phases, current, target)) return;
     setCarried(null);
     setAgreementReadFor((readFor) => agreementReadAfterJump(target, readFor));
@@ -605,7 +674,75 @@ function LegalBodySession({
     remember({ companyId: ref.companyId, orderId: ref.kind === "order" ? ref.orderId : null });
   }
 
+  function previewBody(phase: LegalBodyRailPhase): ReactNode {
+    if (phase === "signin")
+      return (
+        <SignInStep
+          code={codeRead}
+          expired={expired}
+          onEngage={() => setView("signin")}
+          onContinue={() => setPreviewPhase(null)}
+          onRetryCheck={() => void code.refetch()}
+        />
+      );
+    if (phase === "human")
+      return (
+        <HumanStep
+          residenceAhead={residenceStillAhead}
+          onEngage={() => setView("human")}
+          onContinue={() => setPreviewPhase(null)}
+          onBack={() => setPreviewPhase("signin")}
+          returnPath="/legal-body"
+        />
+      );
+    const shownDerivation = previewDerivation(phase, derivation);
+    const kit: LegalBodyStepKit = {
+      config,
+      tenant,
+      derivation: shownDerivation,
+      companyId: refs?.companyId ?? null,
+      orderId: refs?.orderId ?? null,
+      company,
+      order,
+      orders,
+      remember: () => {},
+      startAnother: () => {},
+      routeSignIn,
+      door,
+      agentWallet,
+      refreshAgentWallet,
+    };
+    return legalBodyPhaseScreen({
+      derivation: shownDerivation,
+      kit,
+      publicConfig,
+      memory,
+      companies,
+      orders,
+      company,
+      door,
+      choices: {
+        ...choices,
+        agentId: choices.agentId ?? (phase === "wallet" || phase === "link" ? "0" : null),
+      },
+      router: { push: () => {} },
+      companyQuery,
+      companiesQuery,
+      jump,
+      startAnother: () => {},
+      remember: () => {},
+      agreementRead: () => {},
+      backToCompany: () => {},
+      refusedDraftIds,
+      identitySuggestion,
+      noteIdentity: () => {},
+      sendBack: async () => {},
+      preview: true,
+    });
+  }
+
   function body(): ReactNode {
+    if (RAIL_PREVIEW && previewPhase) return previewBody(previewPhase);
     if (gate === "signin")
       return (
         <SignInStep
@@ -640,7 +777,9 @@ function LegalBodySession({
       );
 
     if (!thread) {
-      const failed = [companiesQuery.error, ordersQuery.error].some((e) => e && !isSignInRequired(e));
+      const failed = [companiesQuery.error, ordersHeldForSkip ? null : ordersQuery.error].some(
+        (e) => e && !isSignInRequired(e),
+      );
       return failed ? (
         <ThreadUnreadable
           onRetry={() => {
@@ -701,7 +840,7 @@ function LegalBodySession({
     <FlowLayout
       config={config}
       rail={showRail(gate, derivation)}
-      current={current}
+      current={shownCurrent}
       done={railDoneOf(phases, gate, derivation)}
       onJump={jump}
       access={accessBannerLines({
@@ -711,7 +850,17 @@ function LegalBodySession({
       })}
       door={door}
       review={reviewBannerLines(me?.review)}
+      company={company}
+      order={order}
+      agentId={choices.agentId ?? order?.agentId ?? null}
+      agentWallet={agentWallet}
+      signedIn
     >
+      {worldIdSkipped && gate === "flow" && (
+        <Callout tone="warn" className="mb-6">
+          {LEGAL_BODY_COPY.human.skipAhead}
+        </Callout>
+      )}
       {arrival && (
         <Callout tone="warn" className="mb-6">
           {arrival}
@@ -747,6 +896,8 @@ export type LegalBodyPhaseScreenInput = {
   identitySuggestion: string | null;
   noteIdentity: (event: IdentitySuggestionEvent) => void;
   sendBack: (to: LinkSendBack, sentence: string) => Promise<void>;
+  /** A rail preview: missing facts still open the screen, and nothing is written. */
+  preview?: boolean;
 };
 
 /**
@@ -778,6 +929,7 @@ export function legalBodyPhaseScreen(input: LegalBodyPhaseScreenInput): ReactNod
     identitySuggestion,
     noteIdentity,
     sendBack,
+    preview = false,
   } = input;
   const { config } = kit;
   const label = LEGAL_BODY_COPY.rail.labels;
@@ -812,7 +964,7 @@ export function legalBodyPhaseScreen(input: LegalBodyPhaseScreenInput): ReactNod
       // In front of a new company with no door chosen, the choice of paths, in place: a door
       // picked here is remembered, the full product opens the wizard. `companyStepScreen`
       // decides, closed doors included; this renders its answer.
-      const cards = pathCards(publicConfig);
+      const cards = pathCards(publicConfig).filter((card) => card.id !== "full");
       const opening = companyStepScreen({
         companyId: kit.companyId,
         company,
@@ -870,7 +1022,10 @@ export function legalBodyPhaseScreen(input: LegalBodyPhaseScreenInput): ReactNod
     case "wallet":
       // One step per order: a click's state never carries over to another order. The registry's
       // answer, read again after the transaction, moves the flow on to the link.
-      if (choices.agentId === null) return <StepPlaceholder kit={kit} />;
+      if (choices.agentId === null) {
+        if (!preview) return <StepPlaceholder kit={kit} />;
+        return <AgentWalletStep key={kit.orderId ?? "none"} kit={kit} agentId="0" />;
+      }
       return <AgentWalletStep key={kit.orderId ?? "none"} kit={kit} agentId={choices.agentId} />;
     case "link":
       // One step per order: a click's state never carries over to another order. Another key
@@ -898,7 +1053,18 @@ export function legalBodyPhaseScreen(input: LegalBodyPhaseScreenInput): ReactNod
       // pot of a body whose pointer was cleared: its exit card, or its take off, when it has one.
       return (
         <>
-          {pointerScreen(derivation) === "paste" ? (
+          {!kit.order ? (
+            preview ? (
+              <div>
+                <StepHeader
+                  eyebrow={label.pointer}
+                  title={LEGAL_BODY_COPY.pointer.title}
+                />
+              </div>
+            ) : (
+              <StepPlaceholder kit={kit} />
+            )
+          ) : pointerScreen(derivation) === "paste" ? (
             <PastePointerPanel key={kit.orderId ?? "none"} kit={kit} />
           ) : (
             <PointerStep key={kit.orderId ?? "none"} kit={kit} />
@@ -953,6 +1119,41 @@ function useStoredThread(next: LegalBodyMemory | null) {
 
 /* ── The frame ─────────────────────────────────────────────────────────────────────────────── */
 
+const PREVIEW_TENANT = "0x0000000000000000000000000000000000000001" as Address;
+
+function previewDerivation(
+  phase: LegalBodyRailPhase,
+  live: LegalBodyDerivation | null = null,
+): LegalBodyDerivation {
+  const threadPhase: LegalBodyPhase = phase === "signin" || phase === "human" ? "company" : phase;
+  return {
+    phase: threadPhase,
+    branch: live?.branch ?? "browser",
+    walletStep: threadPhase === "wallet" ? (live?.walletStep ?? "needed") : live?.walletStep,
+    companyStep: threadPhase === "company" ? (live?.companyStep ?? "form") : live?.companyStep,
+    notice: live?.notice,
+  };
+}
+
+function previewKit(config: AvailableConfig, phase: LegalBodyRailPhase): LegalBodyStepKit {
+  return {
+    config,
+    tenant: PREVIEW_TENANT,
+    derivation: previewDerivation(phase),
+    companyId: null,
+    orderId: null,
+    company: null,
+    order: null,
+    orders: [],
+    remember: () => {},
+    startAnother: () => {},
+    routeSignIn: () => false,
+    door: config.formedDoor === "offered" || config.formedDoor === "cap_reached" ? "form" : "declare",
+    agentWallet: null,
+    refreshAgentWallet: async () => {},
+  };
+}
+
 function FlowLayout({
   config,
   rail,
@@ -962,6 +1163,11 @@ function FlowLayout({
   access,
   door = "declare",
   review,
+  company = null,
+  order = null,
+  agentId = null,
+  agentWallet = null,
+  signedIn = false,
   children,
 }: {
   config: AvailableConfig;
@@ -977,14 +1183,23 @@ function FlowLayout({
   door?: "declare" | "form";
   /** `reviewBannerLines`' answer for the account: none while signed out or with no hold open. */
   review?: string[];
+  company?: CompanyView | null;
+  order?: LegalBodyOrderView | null;
+  agentId?: string | null;
+  agentWallet?: AgentWalletRead | null;
+  signedIn?: boolean;
   children: ReactNode;
 }) {
   const phases = visibleLegalBodyPhases(config, door ?? "declare");
-  const content = (
-    <div className="min-w-0">
+  const banners = (
+    <div className="fbanners">
       <SandboxBanner lines={bannerLines(config)} />
       <AccessBanner lines={access ?? []} />
       <ReviewBanner lines={review ?? []} />
+    </div>
+  );
+  const step = (
+    <div className="fcard">
       <div key={current} className="anim-line" style={{ animationDuration: "0.4s" }}>
         {children}
       </div>
@@ -992,15 +1207,26 @@ function FlowLayout({
   );
   if (!rail) {
     return (
-      <main className="mx-auto max-w-[820px] px-5 pb-24 pt-10 lg:px-8 lg:pt-14">{content}</main>
+      <main className="fwrap fwrap-plain">
+        {banners}
+        {step}
+      </main>
     );
   }
   return (
-    <main className="mx-auto grid max-w-[1180px] grid-cols-1 gap-10 px-5 pb-24 pt-10 lg:grid-cols-[230px_1fr] lg:gap-14 lg:px-8 lg:pt-14">
-      <div className="lg:sticky lg:top-24 lg:self-start">
-        <LegalBodyRail phases={phases} current={current} done={done} onJump={onJump} />
-      </div>
-      {content}
+    <main className="fwrap">
+      {banners}
+      <LegalBodyRail phases={phases} current={current} done={done} onJump={onJump} />
+      {step}
+      <FormationSummary
+        company={company}
+        order={order}
+        agentId={agentId}
+        agentWallet={agentWallet}
+        signedIn={signedIn}
+        current={current}
+        paymentRequired={config.paymentRequired}
+      />
     </main>
   );
 }
@@ -1014,10 +1240,10 @@ function DoorScreen({
 }) {
   if (door.kind === "loading") return <main className="min-h-[60vh]" aria-busy />;
   return (
-    <main className="mx-auto max-w-[720px] px-5 pb-24 pt-16 lg:px-8">
-      <Card className="p-6">
+    <main className="fwrap fwrap-plain">
+      <div className="fcard">
         <p className="text-[14px] leading-[1.6] text-ink">{door.sentence}</p>
-      </Card>
+      </div>
       <StepNav>
         {door.kind === "error" ? (
           <Button onClick={onRetry}>{LEGAL_BODY_COPY.door.retry}</Button>

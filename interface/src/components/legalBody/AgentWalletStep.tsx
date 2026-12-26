@@ -30,6 +30,7 @@ import {
   chainNowSeconds,
   erc1271Abi,
   linkedWalletState,
+  requestWalletAccountSwitch,
   stageSecondsLeft,
   walletAddressSentence,
   walletCallRefusalSentence,
@@ -43,6 +44,7 @@ import {
 } from "@/lib/legalBody/agentWalletStep";
 import { agentWalletCall, identityRegistryAbi } from "@/lib/legalBody/chain";
 import { LEGAL_BODY_COPY } from "@/lib/legalBody/copy";
+import { sameAddress } from "@/lib/legalBody/flow";
 import { REGISTER_RECEIPT_TIMEOUT_MS, isRevert, readOwnerOf } from "@/lib/legalBody/identity";
 import { stepLifetime } from "@/lib/legalBody/lifetime";
 import type { SignatureProblem } from "@/lib/legalBody/paste";
@@ -131,7 +133,7 @@ export function AgentWalletStep({
   const { config, tenant, derivation } = kit;
   const environment = config.environment;
   const publicClient = usePublicClient({ chainId: config.chainId });
-  const { address, addresses } = useConnection();
+  const { address, addresses, connector } = useConnection();
   const connected = (address ?? null) as Address | null;
   const send = useAllowedWrite();
   // Only ever called with the agent's account named, over the step's own message.
@@ -195,12 +197,16 @@ export function AgentWalletStep({
   const [stage, setStage] = useState<AgentWalletStage>({ at: "choose" });
   // The card chosen, kept once the stage moves past the address.
   const [choice, setChoice] = useState<AgentWalletChoice | null>(null);
+  // The guide stays on the current task until that task is done, or the person closes it.
+  const [guideOpen, setGuideOpen] = useState(false);
   const [addressDraft, setAddressDraft] = useState("");
   const [addressProblem, setAddressProblem] = useState<string | null>(null);
   const [signatureDraft, setSignatureDraft] = useState("");
   const [signatureProblem, setSignatureProblem] = useState<string | null>(null);
   // The browser wallet did not sign with the account asked: said, and the field stays for a paste.
   const [accountDeclined, setAccountDeclined] = useState(false);
+  // The wallet did not open its account picker, or the person closed it: said, Sign still waits.
+  const [switchDeclined, setSwitchDeclined] = useState(false);
   // The sentences of the last click that did not move the step.
   const [lines, setLines] = useState<string[]>([]);
   // The head's timestamp read at preparation, and this browser's monotonic clock then
@@ -256,6 +262,9 @@ export function AgentWalletStep({
     choice,
     browserAccounts,
     accountDeclined,
+    connected,
+    signatureFilled: signatureDraft.trim() !== "",
+    switchDeclined,
   });
 
   /** The prepared message is dropped, with its clock and any signature. */
@@ -264,6 +273,7 @@ export function AgentWalletStep({
     setSignatureDraft("");
     setSignatureProblem(null);
     setAccountDeclined(false);
+    setSwitchDeclined(false);
   }
 
   /** Back to the address of the card chosen: the prepared message, if any, is dropped. */
@@ -278,6 +288,12 @@ export function AgentWalletStep({
     setLines([]);
     setAddressProblem(null);
     toAddress(next);
+    setGuideOpen(true);
+  }
+
+  function closeGuide() {
+    if (busy) return;
+    setGuideOpen(false);
   }
 
   function editAddress(value: string) {
@@ -292,6 +308,7 @@ export function AgentWalletStep({
   async function prepareFor(raw: string, chosen: AgentWalletChoice): Promise<Prepared | null> {
     setLines([]);
     setAccountDeclined(false);
+    setSwitchDeclined(false);
     const newWallet = parseAgentWalletAddress(raw, tenant);
     if (typeof newWallet === "object") {
       setAddressProblem(walletAddressSentence(newWallet.problem));
@@ -369,23 +386,57 @@ export function AgentWalletStep({
   }
 
   /**
-   * "Sign with {address}": that account as the address, the message prepared for it, then the
-   * browser wallet asked to sign it with that account. The signature only fills the field: the send
-   * parses and checks it as it would a pasted one. A refusal or an error of the wallet is said, and
-   * the field stays for a paste.
+   * "Switch wallet": opens the wallet's account picker so the person can select the agent's wallet
+   * to sign, or their own wallet to write. wagmi then updates the connected account, and Sign
+   * enables once that account is the agent's wallet the message names.
    */
-  async function onSignWith(account: Address) {
-    if (inFlight.current || choice !== "has_key") return;
-    // As if typed: a message prepared for another wallet is dropped first.
-    editAddress(account);
+  async function onSwitchWallet() {
+    if (inFlight.current || stage.at !== "message" || choice === "provider" || choice === null) return;
+    inFlight.current = true;
+    setBusy(true);
+    setLines([]);
+    try {
+      const provider = connector ? await connector.getProvider() : undefined;
+      const request =
+        provider && typeof provider === "object" && "request" in provider && typeof provider.request === "function"
+          ? (provider.request as (args: { method: string; params?: unknown }) => Promise<unknown>).bind(provider)
+          : null;
+      if (!request) {
+        if (life.alive()) setLines([AW.browserSignSwitchInWallet]);
+        return;
+      }
+      const outcome = await requestWalletAccountSwitch(request);
+      if (!life.alive()) return;
+      if (outcome === "unsupported") {
+        setSwitchDeclined(false);
+        setLines([AW.browserSignSwitchInWallet]);
+        return;
+      }
+      setSwitchDeclined(outcome === "declined");
+    } catch {
+      if (life.alive()) setLines([AW.browserSignSwitchInWallet]);
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }
+
+  /**
+   * "Sign with this wallet": the prepared message, signed by the account connected now. That
+   * account must be the agent's wallet the message names. The signature only fills the field: the
+   * send parses and checks it as it would a pasted one. A refusal is said, and the field stays
+   * for a paste. The person then switches back to the guardian before the write.
+   */
+  async function onSignConnected() {
+    if (inFlight.current || stage.at !== "message" || choice === "provider" || choice === null) return;
+    if (!connected || !sameAddress(connected, stage.message.newWallet)) return;
+    const account = connected;
     inFlight.current = true;
     setBusy(true);
     try {
-      const prepared = await prepareFor(account, choice);
-      if (prepared === null || !life.alive()) return;
       let signed: Hex;
       try {
-        signed = await signTypedDataAsync({ ...walletSetTypedData(prepared.domain, prepared.message), account });
+        signed = await signTypedDataAsync({ ...walletSetTypedData(stage.domain, stage.message), account });
       } catch {
         if (life.alive()) setAccountDeclined(true);
         return;
@@ -393,6 +444,7 @@ export function AgentWalletStep({
       if (!life.alive()) return;
       setSignatureDraft(signed);
       setSignatureProblem(null);
+      setAccountDeclined(false);
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -642,7 +694,10 @@ export function AgentWalletStep({
           view={view}
           busy={busy}
           choose={choose}
-          signWith={(account) => void onSignWith(account)}
+          closeGuide={closeGuide}
+          guideOpen={guideOpen || stage.at === "sending" || stage.at === "waiting"}
+          signConnected={() => void onSignConnected()}
+          switchWallet={() => void onSwitchWallet()}
           address={
             <AddressForm
               value={addressDraft}
@@ -675,10 +730,31 @@ export function AgentWalletStep({
                 ? txHash
                 : null
           }
+          stageAt={stage.at}
+          lines={lines}
+          footer={
+            button ? (
+              <>
+                {secondButton && (
+                  <Button
+                    variant="ghost"
+                    onClick={() => onButton(secondButton)}
+                    loading={secondLoading}
+                    disabled={busy || rereading}
+                  >
+                    {BUTTON_LABELS[secondButton]}
+                  </Button>
+                )}
+                <Button onClick={() => onButton(button)} loading={buttonLoading}>
+                  {BUTTON_LABELS[button]}
+                </Button>
+              </>
+            ) : null
+          }
         />
       )}
 
-      {lines.length > 0 && (
+      {view.panel !== "browser" && lines.length > 0 && (
         <Callout tone="warn" className="mt-6">
           <span className="flex flex-col gap-2">
             {lines.map((line) => (
@@ -688,7 +764,7 @@ export function AgentWalletStep({
         </Callout>
       )}
 
-      {button && (
+      {view.panel !== "browser" && button && (
         <StepNav>
           {secondButton && (
             <Button

@@ -37,6 +37,7 @@ import {
   isSignInRequired,
   legalBodyDoor,
   legalBodyGate,
+  ordersRefusedForWorldId,
   reviewBannerLines,
   signInStepState,
   type CodeRead,
@@ -184,6 +185,49 @@ describe("legalBodyGate", () => {
 
   test("both passed: the flow, so a reload lands on the thread's own step", () => {
     expect(legalBodyGate({ signIn: "ready", human: accepted, view: null })).toBe("flow");
+  });
+
+  test("an orders list refused for World ID is the 403 of a missing or waived record", () => {
+    expect(
+      ordersRefusedForWorldId(
+        new ApiError(403, {
+          code: "guardian_not_verified",
+          message: "the guardian must complete World ID verification first",
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      ordersRefusedForWorldId(
+        new ApiError(403, {
+          code: "waiver_not_accepted",
+          message: "a waiver does not count",
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      ordersRefusedForWorldId(new ApiError(401, { code: "unauthorized", message: "sign in" })),
+    ).toBe(false);
+    expect(ordersRefusedForWorldId(new Error("network"))).toBe(false);
+  });
+
+  test("a World ID skip for now lets the person on, and an identity record still holds", () => {
+    expect(
+      legalBodyGate({
+        signIn: "ready",
+        human: { kind: "verify", required: true },
+        view: null,
+        worldIdSkipped: true,
+      }),
+    ).toBe("flow");
+    expect(
+      legalBodyGate({
+        signIn: "ready",
+        human: { kind: "verify", required: true },
+        view: null,
+        worldIdSkipped: true,
+        identityBlocks: true,
+      }),
+    ).toBe("human");
   });
 
   test("a person who went back to a gate stays on it until Continue", () => {

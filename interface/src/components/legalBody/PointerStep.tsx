@@ -527,10 +527,7 @@ function PointerStepForOrder({ kit, order }: { kit: PointerStepKit; order: Legal
                 </Callout>
               )}
 
-              <div className="mt-6 flex flex-col gap-3 text-[12.5px] leading-[1.6] text-muted">
-                <p>{PT.sevenDays}</p>
-                <p>{LEGAL_BODY_COPY.wallet.neverApprove}</p>
-              </div>
+              <p className="mt-6 text-[12.5px] leading-[1.6] text-muted">{PT.sevenDays}</p>
 
               {tx && (
                 <Callout tone={pointerTxView(tx.stage).tone} className="mt-6">
@@ -623,10 +620,7 @@ function SentPanel({
         </Callout>
       )}
 
-      <div className="mt-6 flex flex-col gap-3 text-[12.5px] leading-[1.6] text-muted">
-        <p>{PT.sevenDays}</p>
-        <p>{LEGAL_BODY_COPY.wallet.neverApprove}</p>
-      </div>
+      <p className="mt-6 text-[12.5px] leading-[1.6] text-muted">{PT.sevenDays}</p>
     </>
   );
 }

@@ -21,6 +21,7 @@ export function GetWorldIdHelp({
   defaultOpen = false,
   showWaiver = true,
   comeBackSentence = COME_BACK,
+  look = "app",
 }: {
   className?: string;
   defaultOpen?: boolean;
@@ -29,8 +30,44 @@ export function GetWorldIdHelp({
   /** A flow's own words for the line under the two routes. Without it, the line reads as it always
    *  has. */
   comeBackSentence?: string;
+  look?: "app" | "dash";
 }) {
   const [open, setOpen] = useState(defaultOpen);
+
+  if (look === "dash") {
+    return (
+      <div className={cx("world-help", className)}>
+        <button type="button" className="world-help-toggle" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+          Don&apos;t have a World ID?
+        </button>
+        {open ? (
+          <div className="world-help-body">
+            <p>Two ways to get one:</p>
+            <p>
+              <b>Tap your passport in World App</b>
+              <span>No Orb needed. Install World App, open World ID, and add a passport credential by tapping your phone to your passport.</span>
+              <a href="https://support.world.org/hc/en-us/articles/34408020222099-What-are-World-ID-Credentials-and-how-do-I-use-them" target="_blank" rel="noreferrer">
+                Supported passports
+              </a>
+            </p>
+            <p>
+              <b>Or verify at an Orb</b>
+              <span>A one time in person scan. Orbs are in most major cities.</span>
+              <a href="https://world.org/find-orb" target="_blank" rel="noreferrer">
+                Find an Orb
+              </a>
+            </p>
+            <p>
+              {comeBackSentence.includes("\u2014")
+                ? "Come back to this page once World App shows your World ID and tap Verify. We keep your place."
+                : comeBackSentence}
+            </p>
+            {showWaiver ? <WaiverRedeem look="dash" /> : null}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
 
   return (
     <div className={cx("flex flex-col gap-3", className)}>
@@ -77,7 +114,7 @@ export function GetWorldIdHelp({
   );
 }
 
-function WaiverRedeem() {
+function WaiverRedeem({ look = "app" }: { look?: "app" | "dash" }) {
   const waiverMutation = useWorldIdWaiverMutation();
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -89,6 +126,36 @@ function WaiverRedeem() {
     } catch (e) {
       setError((e as Error).message || "This code cannot be redeemed.");
     }
+  }
+
+  if (look === "dash") {
+    return (
+      <div className="world-help-waiver">
+        <b>Neither works where you live?</b>
+        <span>
+          Ask the team for a one time waiver code. Your agents will show a waiver on record instead
+          of a verified human until you can verify for real.
+        </span>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void redeem();
+          }}
+        >
+          <input
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            placeholder="nvw_…"
+            spellCheck={false}
+            autoComplete="off"
+          />
+          <button type="submit" className="btn sm" disabled={!code.trim() || waiverMutation.isPending}>
+            {waiverMutation.isPending ? "Redeeming…" : "Redeem"}
+          </button>
+        </form>
+        {error ? <span className="note warn">{error}</span> : null}
+      </div>
+    );
   }
 
   return (

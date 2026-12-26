@@ -21,7 +21,8 @@ export default function AccountPage() {
 }
 
 function AccountBody() {
-  const { session, address } = useAuth();
+  const { session } = useAuth();
+  const address = session?.address;
   const { data: me = null } = useWorldIdMeQuery({ enabled: !!session?.token });
   const { data: entities = [] } = useEntitiesQuery();
   const [ensName, setEnsName] = useState<string | null>(null);
@@ -42,9 +43,9 @@ function AccountBody() {
       me={me}
       entityCount={entities.length}
       connections={
-        <ActiveConnectionsPanel filter={{ mode: "tenant" }} hideHeader />
+        <ActiveConnectionsPanel filter={{ mode: "tenant" }} hideHeader look="dash" />
       }
-      passkeys={<GuardianPasskeysPanel hideHeader />}
+      passkeys={<GuardianPasskeysPanel hideHeader look="dash" />}
     />
   );
 }

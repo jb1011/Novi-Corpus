@@ -6,6 +6,7 @@ import { useOrderGrantQuery } from "@/lib/api/legalBodyHooks";
 import { utcMinute } from "@/lib/legalBody/agreement";
 import { LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
 import { type GrantOnRecord, grantOnRecord } from "@/lib/legalBody/grantForm";
+import { shortenHexInText } from "@/lib/legalBody/shortHex";
 import { GrantRevokePanel, type GrantRevokeContext } from "./GrantRevokePanel";
 import { LegalText } from "./LegalText";
 
@@ -26,7 +27,7 @@ function stateLine(shown: Extract<GrantOnRecord, { kind: "grant" }>): string | n
 
 /**
  * The done page's grant on record: what the agent may do in the company's name, in the words of
- * the order's frozen agreement (its Schedule A, as served), with one line under the title where the
+ * the order's frozen agreement (its Schedule A, with a long hex shortened), with one line under the title where the
  * grant was revoked or its last day has passed, and under a grant in force the link to the page
  * where the Guardian signs an act beside the agent. The order's grant is read once, as the page shows
  * it (the pot's card reads the same answer). Nothing shows while the read is out, when it failed,
@@ -54,7 +55,7 @@ export function GrantOnRecordCard({
     <Card className="mb-6 p-6">
       <SectionTitle>{G.title}</SectionTitle>
       {line !== null && <p className="mt-3 text-[13px] leading-[1.6] text-[#f3cd72]">{line}</p>}
-      <LegalText text={shown.scheduleA} className="mt-4" />
+      <LegalText text={shortenHexInText(shown.scheduleA)} className="mt-4" />
       {shown.state === "in_force" && (
         <Link
           href={SIGN_ACT_PAGE}
