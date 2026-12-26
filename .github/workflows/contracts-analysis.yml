@@ -23,7 +23,7 @@ env:
   FORGE_STD_VERSION: v1.16.1
   OZ_VERSION: v5.1.0
   FOUNDRY_VERSION: v1.5.1
-  SOLC_VERSION: 0.8.24
+  SOLC_VERSION: 0.8.38
   PYTHONUNBUFFERED: "1"
   # first: one file's mutants and a sample of every other file's. full: every mutant runs.
   MUTATION_MODE: full

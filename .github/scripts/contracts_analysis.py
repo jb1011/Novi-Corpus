@@ -69,7 +69,7 @@ TREASURY = [
     "test/TreasurySurface.t.sol",
     "test/DeployTreasury.t.sol",
     "test/AgentReceiver*.t.sol",
-    "test/CompanyRecord.t.sol",
+    "test/CompanyRecord*.t.sol",
 ]
 CONTROLLER = [
     "test/NoviController.t.sol",
@@ -81,15 +81,19 @@ CONTROLLER = [
 LEGAL_BODY = ["test/LegalBody*.t.sol", "test/DeployMinimal.t.sol"]
 
 # first: the suites run first for each mutant; the file's other suites run only when these
-# pass. sec: expected wall seconds per mutant for one forge slot; slots: forge runs expected at
-# once in one job (the runner caps them by measured memory). Both only size the shards. The
-# values come from the 8-mutant samples of run 51404443432 (step-2 share taken as at least a
-# quarter where the sample had none), with a margin of about a quarter.
+# pass. A list of lists is several steps, run in order, each only when the ones before pass;
+# the file's remaining suites are the last step. sec: expected wall seconds per mutant for one
+# forge slot; slots: forge runs expected at once in one job (the runner caps them by measured
+# memory). Both only size the shards. The values come from the 8-mutant samples of run
+# 51404443432 (step-2 share taken as at least a quarter where the sample had none), with a
+# margin of about a quarter; the factory's from the full run 51445618727, where a mutant took
+# about 320 s on average and the second step (14 suites, 18 files to compile, 10.8 GB) caught
+# 654 mutants, 403 of them in the three suites that are now a step of their own.
 PLAN = {
     "src/AgentReceiverFactory.sol": {"tests": RECEIVER, "first": ["test/AgentReceiverFactory.t.sol"], "sec": 100, "slots": 3},
     "src/AgentReceiver.sol": {"tests": RECEIVER, "first": ["test/AgentReceiver.t.sol"], "sec": 240, "slots": 3},
     "src/libraries/GatewayBurnIntent.sol": {"tests": RECEIVER, "first": ["test/AgentReceiver.t.sol"], "sec": 240, "slots": 3},
-    "src/CompanyRecord.sol": {"tests": ["test/CompanyRecord.t.sol", "test/DeployTreasury.t.sol",
+    "src/CompanyRecord.sol": {"tests": ["test/CompanyRecord*.t.sol", "test/DeployTreasury.t.sol",
                                         "test/TreasurySurface.t.sol"],
                               "first": ["test/CompanyRecord.t.sol"], "sec": 120, "slots": 3},
     "src/TreasuryRecord.sol": {"tests": TREASURY, "first": ["test/TreasuryRecord*.t.sol"], "sec": 300, "slots": 3},
@@ -99,7 +103,11 @@ PLAN = {
     "src/libraries/ControllerSelectors.sol": {"tests": CONTROLLER, "first": ["test/NoviController.t.sol"], "sec": 400, "slots": 3},
     "src/BreakGlassOneShot.sol": {"tests": CONTROLLER, "first": ["test/NoviController.t.sol"], "sec": 150, "slots": 3},
     "src/LegalBody.sol": {"tests": LEGAL_BODY, "first": ["test/LegalBody.t.sol"], "sec": 130, "slots": 1},
-    "src/LegalBodyFactory.sol": {"tests": LEGAL_BODY, "first": ["test/LegalBodyFactory.t.sol"], "sec": 250, "slots": 1},
+    "src/LegalBodyFactory.sol": {"tests": LEGAL_BODY,
+                                 "first": [["test/LegalBodyFactory.t.sol"],
+                                           ["test/LegalBodyUpgrade.t.sol", "test/LegalBodyGuardianChange.t.sol",
+                                            "test/LegalBodyDisavow.t.sol"]],
+                                 "sec": 330, "slots": 1},
 }
 
 # Test settings of every mutant run, and of the unmutated runs before them.
@@ -195,6 +203,98 @@ def cmd_suites(a: argparse.Namespace) -> None:
 # ---------------------------------------------------------------------------------------------
 
 
+
+# ---------------------------------------------------------------------------------------------
+# Text helpers of this script's own mutators (no Slither import, so they can be tested alone)
+# ---------------------------------------------------------------------------------------------
+
+# One comparison operator standing alone: not part of <<, >>, =>, <=, >=, ==, != or a longer one.
+REL_OP_RE = {
+    "<": r"(?<![<=>!])<(?![<=])",
+    ">": r"(?<![<=>!-])>(?![>=])",
+    "<=": r"(?<![<])<=(?!=)",
+    ">=": r"(?<![>])>=(?!=)",
+    "==": r"(?<![=!<>])==(?!=)",
+    "!=": r"!=(?!=)",
+}
+
+
+def _byte_offset(text: str, pos: int) -> int:
+    return len(text[:pos].encode("utf8"))
+
+
+def operator_span(src: bytes, exp: tuple[int, int], left_end: int | None, right_start: int | None,
+                  op: str) -> tuple[int, int] | None:
+    """Byte span of the operator `op` of one comparison whose text is src[exp[0]:exp[1]].
+    First between its two operands, where only whitespace and parentheses may stand beside it;
+    else the one standalone `op` in the comparison's text; else None (the comparison is skipped
+    and reported, never guessed)."""
+    if left_end is not None and right_start is not None and exp[0] <= left_end <= right_start <= exp[1]:
+        gap = src[left_end:right_start].decode("utf8", errors="replace")
+        m = re.fullmatch(r"([\s()]*)" + re.escape(op) + r"[\s()]*", gap)
+        if m:
+            start = left_end + _byte_offset(gap, len(m.group(1)))
+            return start, start + len(op.encode("utf8"))
+    text = src[exp[0]:exp[1]].decode("utf8", errors="replace")
+    hits = list(re.finditer(REL_OP_RE[op], text))
+    if len(hits) == 1:
+        start = exp[0] + _byte_offset(text, hits[0].start())
+        return start, start + len(op.encode("utf8"))
+    return None
+
+
+def modifier_spans(src: bytes, fn: tuple[int, int], names: list[str]) -> list[tuple[int, int]]:
+    """Byte spans of each invocation of the modifiers `names` in the header of the function
+    whose text is src[fn[0]:fn[1]]: the name and its arguments, if any. The header is the text
+    after the parameter list and before the body's opening brace (or the ';' of no body)."""
+    text = src[fn[0]:fn[1]].decode("utf8", errors="replace")
+    i = text.find("(")
+    if i < 0:
+        return []
+    depth, j = 0, i
+    while j < len(text):
+        if text[j] == "(":
+            depth += 1
+        elif text[j] == ")":
+            depth -= 1
+            if depth == 0:
+                break
+        j += 1
+    head0, depth, k = j + 1, 0, j + 1
+    while k < len(text):
+        ch = text[k]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif ch in "{;" and depth == 0:
+            break
+        k += 1
+    header = text[head0:k]
+    spans = []
+    for name in names:
+        for m in re.finditer(r"\b" + re.escape(name) + r"\b\s*(\((?:[^()]|\([^()]*\))*\))?", header):
+            a = fn[0] + _byte_offset(text, head0 + m.start())
+            b = fn[0] + _byte_offset(text, head0 + m.start() + len(m.group(0).rstrip()))
+            spans.append((a, b))
+    return sorted(set(spans))
+
+
+class _OnePart:
+    """A view of a contract that shows a mutator one function, or one state variable, of it:
+    for a mutator that fails on the whole contract, so one bad part loses only its own
+    mutants."""
+
+    def __init__(self, contract, functions: list, variables: list) -> None:
+        self.__dict__["_contract"] = contract
+        self.__dict__["functions_and_modifiers_declared"] = functions
+        self.__dict__["functions_declared"] = [f for f in functions if f in contract.functions_declared]
+        self.__dict__["state_variables_declared"] = variables
+
+    def __getattr__(self, name):
+        return getattr(self.__dict__["_contract"], name)
+
+
 def cmd_gen(a: argparse.Namespace) -> None:
     import inspect
     import tempfile
@@ -212,10 +312,125 @@ def cmd_gen(a: argparse.Namespace) -> None:
     except Exception:  # pragma: no cover
         slither_version = "unknown"
 
+
+    from slither.core.declarations import Modifier
+    from slither.core.expressions import Literal
+    from slither.slithir.operations import Binary, BinaryType
+    from slither.tools.mutator.utils.patch import create_patch_with_line
+
+    def span_of(e) -> tuple[int, int] | None:
+        sm = getattr(e, "source_mapping", None)
+        if sm is None or sm.start is None or sm.length is None:
+            return None
+        return sm.start, sm.start + sm.length
+
+    rel_types = [BinaryType.LESS, BinaryType.GREATER, BinaryType.LESS_EQUAL, BinaryType.GREATER_EQUAL,
+                 BinaryType.EQUAL, BinaryType.NOT_EQUAL]
+    notes: list[str] = []
+
+    class OwnROR(AbstractMutator):
+        """Slither 0.11.6's ROR builds the new text from the whole statement and writes it over
+        the comparison alone: in run 51445618727 that made 90 mutants that cannot compile and
+        others that were not the intended change, and on TreasuryRecord it raised
+        'list index out of range' and made none. This one replaces the operator alone, on any
+        operand type (Slither's skips an address on the left)."""
+
+        NAME = "ROR"
+        HELP = "Relational Operator Replacement (this script's: the operator alone is replaced)"
+
+        def _mutate(self) -> dict:
+            result: dict = {}
+            src = Path(self.in_file).read_bytes()
+            for function in self.contract.functions_and_modifiers_declared:
+                for node in function.nodes:
+                    if not self.should_mutate_node(node):
+                        continue
+                    for ir in node.irs:
+                        if not (isinstance(ir, Binary) and ir.type in rel_types):
+                            continue
+                        e = ir.expression
+                        span = None
+                        exp = span_of(e)
+                        if exp is not None:
+                            left = getattr(e, "expression_left", None)
+                            right = getattr(e, "expression_right", None)
+                            if left is None and len(getattr(e, "expressions", []) or []) == 2:
+                                left, right = e.expressions
+                            ls, rs = span_of(left), span_of(right)
+                            span = operator_span(src, exp, ls[1] if ls else None, rs[0] if rs else None,
+                                                 ir.type.value)
+                        if span is None:
+                            notes.append(f"ROR skipped a comparison in {self.contract.name}.{function.name} "
+                                         f"line {node.source_mapping.lines[0]}: {e}")
+                            continue
+                        start, end = span
+                        line = src[:start].count(b"\n") + 1
+                        for op in rel_types:
+                            if op != ir.type:
+                                create_patch_with_line(result, self.in_file, start, end,
+                                                       ir.type.value, op.value, line)
+            return result
+
+    class OwnMVIE(AbstractMutator):
+        """Slither 0.11.6's MVIE with two guards: a variable with no expression of its own (one
+        of a tuple declaration, as `(bool ok, uint256 x) = f();`) is skipped, which raised
+        "'NoneType' object has no attribute 'source_mapping'" on LegalBodyFactory; and a state
+        variable with no initialisation node takes its own line."""
+
+        NAME = "MVIE"
+        HELP = "variable initialization using an expression (this script's: tuple declarations skipped)"
+
+        def _mutate(self) -> dict:
+            result: dict = {}
+
+            def add(v, line: int) -> None:
+                e = v.expression
+                if e is None or isinstance(e, Literal) or line in self.dont_mutate_line:
+                    return
+                old = v.source_mapping.content
+                eq = old.find("=")
+                if eq < 0:
+                    return
+                create_patch_with_line(result, self.in_file, v.source_mapping.start,
+                                       e.source_mapping.start + e.source_mapping.length, old, old[:eq], line)
+
+            for v in self.contract.state_variables_declared:
+                if v.initialized and not v.is_constant:
+                    node = getattr(v, "node_initialization", None)
+                    add(v, (node.source_mapping if node is not None else v.source_mapping).lines[0])
+            for function in self.contract.functions_and_modifiers_declared:
+                for v in function.local_variables:
+                    if v.initialized:
+                        add(v, v.source_mapping.lines[0])
+            return result
+
+    class OwnMR(AbstractMutator):
+        """Slither's CR comments a modifier out to the end of its line, and with the brace on
+        that line the file no longer compiles (26 of 29 in run 51445618727). This one removes
+        one modifier invocation, name and arguments, from one function."""
+
+        NAME = "MR"
+        HELP = "Modifier Removal (this script's: one modifier removed from one function)"
+
+        def _mutate(self) -> dict:
+            result: dict = {}
+            src = Path(self.in_file).read_bytes()
+            for function in self.contract.functions_declared:
+                names = sorted({m.name for m in function.modifiers if isinstance(m, Modifier)})
+                fn = span_of(function)
+                if not names or fn is None or function.source_mapping.filename.absolute != self.in_file:
+                    continue
+                for start, end in modifier_spans(src, fn, names):
+                    create_patch_with_line(result, self.in_file, start, end, src[start:end], "",
+                                           src[:start].count(b"\n") + 1)
+            return result
+
     print("AbstractMutator.__init__" + str(inspect.signature(AbstractMutator.__init__)))
+    mine = {M.NAME: M for M in (OwnROR, OwnMVIE, OwnMR)}
     mutators = sorted(
-        (c for c in (getattr(all_mutators, n) for n in dir(all_mutators))
-         if inspect.isclass(c) and issubclass(c, AbstractMutator) and c is not AbstractMutator),
+        [c for c in (getattr(all_mutators, n) for n in dir(all_mutators))
+         if inspect.isclass(c) and issubclass(c, AbstractMutator) and c is not AbstractMutator
+         and c.NAME not in mine] + list(mine.values()),
         key=lambda c: c.NAME,
     )
     print("mutators: " + ", ".join(f"{m.NAME} ({m.HELP})" for m in mutators))
@@ -251,9 +466,22 @@ def cmd_gen(a: argparse.Namespace) -> None:
                 try:
                     result = m._mutate()
                 except Exception as e:  # a mutator that fails is reported, not hidden
-                    print(f"::warning::{M.NAME} failed on {contract.name}: {e}")
+                    print(f"::warning::{M.NAME} failed on {contract.name}: {e}; retried part by part")
                     files[rel].setdefault("mutator_errors", []).append(f"{M.NAME}: {e}")
-                    continue
+                    result = {"patches": defaultdict(list)}
+                    parts = ([([], [v]) for v in contract.state_variables_declared]
+                             + [([f], []) for f in contract.functions_and_modifiers_declared])
+                    for fs, vs in parts:
+                        piece = M(cu, 0, "", "", _OnePart(contract, fs, vs), None, False, scratch, [])
+                        try:
+                            got = piece._mutate()
+                        except Exception as e2:
+                            what = (fs or vs)[0].name
+                            print(f"::warning::{M.NAME} failed on {contract.name}.{what}: {e2}")
+                            files[rel].setdefault("parts_lost", []).append(f"{M.NAME} {contract.name}.{what}: {e2}")
+                            continue
+                        for pf, ps in got.get("patches", {}).items():
+                            result["patches"][pf].extend(ps)
                 for pfile, patches in result.get("patches", {}).items():
                     prel = os.path.relpath(pfile, root)
                     if prel != rel:
@@ -295,7 +523,11 @@ def cmd_gen(a: argparse.Namespace) -> None:
 
     out = {"slither_version": slither_version,
            "mutators": {m.NAME: m.HELP for m in mutators},
+           "own_mutators": sorted(mine),
+           "own_mutator_notes": sorted(set(notes)),
            "files": files}
+    for n in sorted(set(notes)):
+        print(f"::notice::{n}")
     Path(a.out).write_text(json.dumps(out, indent=1), encoding="utf8")
     print(f"slither-analyzer {slither_version}")
     for rel, fd in files.items():
@@ -307,6 +539,13 @@ def cmd_gen(a: argparse.Namespace) -> None:
 # ---------------------------------------------------------------------------------------------
 # Matrix
 # ---------------------------------------------------------------------------------------------
+
+
+def first_steps(first: list) -> str:
+    """PLAN's "first" as the run command's --first: suites of one step separated by spaces,
+    steps by ';'."""
+    groups = first if first and isinstance(first[0], list) else [first]
+    return ";".join(" ".join(g) for g in groups if g)
 
 
 def cmd_plan(a: argparse.Namespace) -> None:
@@ -321,11 +560,12 @@ def cmd_plan(a: argparse.Namespace) -> None:
     def add(name, f, shard, shards, max_mutants):
         p = PLAN[f]
         workers = max(p["slots"], a.workers)
+        first = first_steps(p["first"])
         include.append({"name": name, "file": f, "shard": shard, "shards": shards, "workers": workers,
-                        "tests": " ".join(p["tests"]), "first": " ".join(p["first"]),
+                        "tests": " ".join(p["tests"]), "first": first,
                         "max_mutants": max_mutants})
         rows.append(f"| {name} | `{f}` | {len(data['files'][f]['mutants'])} | {shard + 1}/{shards} | "
-                    f"{'all' if max_mutants < 0 else max_mutants} | {workers} | {' '.join(p['first'])} | "
+                    f"{'all' if max_mutants < 0 else max_mutants} | {workers} | {first} | "
                     f"{' '.join(p['tests'])} |")
 
     # The longest files first, so their shards start in the first wave.
@@ -496,11 +736,20 @@ def cmd_run(a: argparse.Namespace) -> None:
     # The file's suites, in two steps: its own suites first, then the others only for a
     # mutant the first step did not catch. A mutant is caught when any of its suites fails.
     suites = expand_suites(root, a.tests.split(), a.file)
-    first = expand_suites(root, a.first.split(), a.file) if a.first else []
-    if not set(first) <= set(suites):
-        raise SystemExit(f"first-step suites {first} are not all in {suites}")
-    rest = [s for s in suites if s not in first]
-    steps = [first, rest] if first and rest else [suites]
+    groups = [expand_suites(root, g.split(), a.file) for g in a.first.split(";") if g.strip()]
+    steps, taken = [], set()
+    for g in groups:
+        if not set(g) <= set(suites):
+            raise SystemExit(f"first-step suites {g} are not all in {suites}")
+        g = [x for x in g if x not in taken]
+        if g:
+            steps.append(g)
+            taken.update(g)
+    rest = [s for s in suites if s not in taken]
+    if rest:
+        steps.append(rest)
+    if not steps:
+        steps = [suites]
     cmds = [forge_test(x) for x in steps]
     full = forge_test(suites)
     env = dict(os.environ, **TEST_ENV)
@@ -631,9 +880,15 @@ def cmd_run(a: argparse.Namespace) -> None:
             status, detail = "not_caught", ""
             try:
                 for k, c in enumerate(cmds):
-                    limit = min(timeouts[k], max(1, hard_deadline - time.time()))
                     budget.acquire(need_mb[k])
                     try:
+                        # Set once the memory is ours: a run that waited for memory gets only
+                        # the time left before the job's stop (run 51445618727 lost five shards
+                        # to a limit set before the wait).
+                        limit = min(timeouts[k], hard_deadline - time.time())
+                        if limit < 5:
+                            cut = True
+                            break
                         r = run_forge(c, w, env, limit)
                     finally:
                         budget.release(need_mb[k])
@@ -949,7 +1204,8 @@ def main() -> None:
     s.add_argument("--mutants", required=True)
     s.add_argument("--file", required=True)
     s.add_argument("--tests", required=True)
-    s.add_argument("--first", default="", help="suites run first; the others only if they pass")
+    s.add_argument("--first", default="",
+                   help="suites run first, steps separated by ';'; each step only if the ones before pass")
     s.add_argument("--shard", type=int, required=True)
     s.add_argument("--shards", type=int, required=True)
     s.add_argument("--workers", type=int, default=2)
