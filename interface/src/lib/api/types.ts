@@ -322,7 +322,8 @@ export type TransparencyEntity = {
   treasury: string | null;
   walletProvider: "turnkey" | "circle";
   humanVerified: boolean;
-  /** World ID credential tier backing the guardian (e.g. "orb"), null when unverified. */
+  /** The kind of the guardian's record: a World ID credential tier (e.g. "orb"), or
+   *  "novi_exception". Null when unverified. */
   credential: string | null;
   createdAt: string | null;
   jobsSettled: number;
@@ -1763,6 +1764,19 @@ export const CHARTER_ADOPTION_FIELDS = [
   { name: "issuedAt", type: "uint256" },
 ] as const;
 
+/** The revocation of a grant, in the order of its type string: the words, the legal body, the
+ *  grant as it stands, the Guardian and the time. `issuedAt` is a uint256. */
+export const GRANT_REVOCATION_FIELDS = [
+  { name: "statement", type: "string" },
+  { name: "legalBody", type: "address" },
+  { name: "publicId", type: "string" },
+  { name: "grantNumber", type: "uint256" },
+  { name: "fromVersion", type: "uint256" },
+  { name: "fromDigest", type: "bytes32" },
+  { name: "guardian", type: "address" },
+  { name: "issuedAt", type: "uint256" },
+] as const;
+
 /** The adoption typed data as served, in one of its two forms under one domain, told apart by
  *  `primaryType`: `OperatingAgreementAdoption`, the six fields alone, or
  *  `LegalBodyCharterAdoption`, the words of adoption first and then the same six. `issuedAt` is a
@@ -1810,6 +1824,48 @@ export type AdoptionMessageResult = {
 
 /** `POST /legal-body-orders/:id/adoption`. `adoptedAt` is unix seconds. */
 export type AdoptionResult = { adoptedAt: number };
+
+/** The revocation typed data as served, under the domain of a change to a grant: the grant's
+ *  number and version are JSON numbers, `issuedAt` is a decimal string. */
+export type GrantRevocationTypedDataWire = {
+  domain: { name: string; version: string; chainId: number; verifyingContract: Address };
+  types: {
+    EIP712Domain: typeof EIP712_DOMAIN_FIELDS;
+    GrantRevocation: typeof GRANT_REVOCATION_FIELDS;
+  };
+  primaryType: "GrantRevocation";
+  message: {
+    statement: string;
+    legalBody: Address;
+    publicId: string;
+    grantNumber: number;
+    fromVersion: number;
+    fromDigest: Hex;
+    guardian: Address;
+    issuedAt: string;
+  };
+};
+
+/** `POST /legal-body-orders/:id/grant/revocation-message`: the revocation to sign, the time it was
+ *  issued as the decimal string the revocation door takes back, and the grant as it stands. Writes
+ *  nothing. */
+export type GrantRevocationMessageResult = {
+  typedData: GrantRevocationTypedDataWire;
+  issuedAt: string;
+  from: GrantView;
+};
+export const GRANT_REVOCATION_MESSAGE_KEYS = [
+  "typedData",
+  "issuedAt",
+  "from",
+] as const satisfies readonly (keyof GrantRevocationMessageResult)[];
+
+/** `POST /legal-body-orders/:id/grant/revocation`. `revokedAt` is unix seconds; the same signed
+ *  revocation posted again answers the stored time. */
+export type GrantRevocationResult = { revokedAt: number };
+export const GRANT_REVOCATION_RESULT_KEYS = [
+  "revokedAt",
+] as const satisfies readonly (keyof GrantRevocationResult)[];
 
 /** The link door's flat 422, not the house error envelope: before the reservation the order is
  *  still `draft`, after it `lapsed`. `detail` holds hex values and the factory's error names. */
@@ -2304,6 +2360,8 @@ export type LegalBodyKeyListsAreExhaustive = [
   Exhaustive<Exclude<keyof PotBirthNote, (typeof POT_BIRTH_NOTE_KEYS)[number]>>,
   Exhaustive<Exclude<keyof OrderPotView, (typeof ORDER_POT_VIEW_KEYS)[number]>>,
   Exhaustive<Exclude<keyof OrderGrantView, (typeof ORDER_GRANT_VIEW_KEYS)[number]>>,
+  Exhaustive<Exclude<keyof GrantRevocationMessageResult, (typeof GRANT_REVOCATION_MESSAGE_KEYS)[number]>>,
+  Exhaustive<Exclude<keyof GrantRevocationResult, (typeof GRANT_REVOCATION_RESULT_KEYS)[number]>>,
   Exhaustive<Exclude<keyof PotBirth, (typeof POT_BIRTH_KEYS)[number]>>,
   Exhaustive<Exclude<PotBlock["state"], (typeof POT_BLOCK_STATES)[number]>>,
   Exhaustive<Exclude<keyof GrantNoticeView, (typeof GRANT_NOTICE_VIEW_KEYS)[number]>>,

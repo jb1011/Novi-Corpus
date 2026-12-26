@@ -44,6 +44,7 @@ import { arcBatchingConfig } from "../adapters/x402/pocket";
 import { derivePocketKey } from "../adapters/x402/pocketDerivation";
 import { SqliteNonceStore } from "../auth/nonceStore";
 import { MULTICALL3_BY_CHAIN } from "../chains";
+import { worldExceptionBootLine } from "../cli/worldException";
 import {
   DEFAULT_BYO_MAX_OPEN_PER_TENANT,
   DEFAULT_LEGAL_BODY_SWEEP_INTERVAL_MS,
@@ -67,6 +68,7 @@ import { foundingFromEnv, foundingLimiter } from "../founding/config";
 import { HederaMirror } from "../hedera/mirror";
 import type { GuardianResidenceDoorDeps } from "../identity/residenceDoors";
 import type { IdentityGuardianScopeDeps } from "../identity/sessions";
+import { automaticIdentityStands } from "../identity/state";
 import { identityCheckBootLine, identityWiringOf } from "../identity/wiring";
 import { buildJobDeps } from "../jobs/composition";
 import type { CharterRecordDeps } from "../legalBody/charterRecord";
@@ -147,6 +149,7 @@ import {
   assertTurnkeyCoverage,
   backfillPocketAddresses,
 } from "../persistence/tier0";
+import { SqliteWorldIdExceptionRepository } from "../persistence/worldIdExceptionRepository";
 import { SqliteWorldStore } from "../persistence/worldStore";
 import { SqlitePilotCaseRepository } from "../pilot/casesRepository";
 import { pilotExplorerBase, pilotLookupBase } from "../pilot/views";
@@ -172,7 +175,7 @@ import type { GrantNoticeDoorDeps } from "./routes/legalBodyNotices";
 import { bucketsByKey } from "./routes/legalBodyOrders";
 import { StatementReadLines } from "./routes/legalBodyStatements";
 import type { PilotCaseDeps } from "./routes/pilotCases";
-import { buildWorldIdDeps } from "./routes/worldId";
+import { type WorldIdDeps, buildWorldIdDeps, exceptionCountsInPublic } from "./routes/worldId";
 import { buildX402DemoDeps } from "./routes/x402Demo";
 import { installShutdownHandlers, shouldInstallSignalHandlers } from "./shutdown";
 
@@ -560,7 +563,18 @@ async function main() {
   // ONE builder (§6.7). Spelled out inline here, this object silently dropped
   // `maxCompaniesPerHuman` — so the company ceiling the boot invariant demands for production
   // formation had no production caller at all.
-  const worldId = cfg.world ? buildWorldIdDeps(cfg.world, worldStore) : undefined;
+  // The public surfaces that read these deps (the metadata, the transparency list, the paid
+  // attestation) call an account Novi Corpus admits without World ID a verified human only where
+  // `exceptionBacked` says so: on production, while its automatic identity check stands. It runs
+  // at request time, so it may name the identity record built below.
+  const worldId: WorldIdDeps | undefined = cfg.world
+    ? buildWorldIdDeps(cfg.world, worldStore, (tenantId) =>
+        exceptionCountsInPublic(
+          legalBodyEnvironment(cfg),
+          automaticIdentityStands(identity, worldId, tenantId, Date.now()),
+        ),
+      )
+    : undefined;
   if (worldId)
     console.warn(
       `⚠ World ID guardian gate ENABLED (action ${worldId.cfg.action}, env ${worldId.cfg.environment}, enforce=${worldId.requireGuardian})`,
@@ -577,6 +591,12 @@ async function main() {
   opsLog("access_list_configured", { required: access.required });
   const accessWarning = accessListBootWarning(legalBodyEnvironment(cfg), access.required);
   if (accessWarning) console.warn(accessWarning);
+  // The accounts Novi Corpus admits without World ID, counted on production (world-exception:list).
+  const exceptionLine = worldExceptionBootLine(
+    legalBodyEnvironment(cfg),
+    new SqliteWorldIdExceptionRepository(db).countActive(),
+  );
+  if (exceptionLine) console.warn(exceptionLine);
   // The guardian identity record: World ID proves one real person; the identity check says who.
   // Built wherever the PII key is set, since the names of record are encrypted under it. A box
   // whose doola block is in sandbox may hold the key only with the Stripe Identity block

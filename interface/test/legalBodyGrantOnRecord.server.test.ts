@@ -1,7 +1,7 @@
 /**
  * The done page's grant on record, as the server renders it: what the agent may do in the
- * company's name, in the words of the order's frozen agreement (its Schedule A, as served, every
- * word of it), with one line where the grant was revoked or its last day has passed, and under a
+ * company's name, in the words of the order's frozen agreement (its Schedule A, every word of it,
+ * with a long hex shortened), with one line where the grant was revoked or its last day has passed, and under a
  * grant in force the link to the page where the Guardian signs an act beside the agent. Nothing shows
  * for an order whose agreement takes no grant (today's kind), while the read is out, when it
  * failed, or for an answer that does not read as a grant.
@@ -20,6 +20,8 @@ const calls = vi.hoisted(() => ({
   grantReads: [] as { id: unknown; enabled: boolean }[],
   grant: undefined as unknown,
   grantError: false,
+  /** Anything the revocation's panel asked: a message, a post, a read, the wallet. */
+  revocationCalls: 0,
 }));
 
 vi.mock("@/lib/api/legalBodyHooks", async (importOriginal) => ({
@@ -38,6 +40,39 @@ vi.mock("@/lib/api/legalBodyHooks", async (importOriginal) => ({
   useLegalBodyByAgentQuery: () => ({ data: undefined, isFetching: false, refetch: async () => ({}) }),
   useOrderPotQuery: () => ({ data: { pot: null }, isError: false, isFetching: false, refetch: async () => ({}) }),
   usePotRawQuery: () => ({ data: undefined, isError: false, isFetching: false, dataUpdatedAt: 0, refetch: async () => ({}) }),
+  // The revocation's panel on the card: none of it is asked by a render.
+  useGrantRevocationMessageMutation: () => ({
+    mutateAsync: async () => {
+      calls.revocationCalls += 1;
+    },
+  }),
+  useRevokeOrderGrantMutation: () => ({
+    mutateAsync: async () => {
+      calls.revocationCalls += 1;
+    },
+  }),
+  useReadOrderGrantNow: () => async () => {
+    calls.revocationCalls += 1;
+    return null;
+  },
+  useWalletNow: () => () => {
+    calls.revocationCalls += 1;
+    return { address: null, chainId: undefined };
+  },
+}));
+
+vi.mock("wagmi", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("wagmi")>()),
+  useSwitchChain: () => ({
+    switchChainAsync: async () => {
+      calls.revocationCalls += 1;
+    },
+  }),
+  useSignTypedData: () => ({
+    signTypedDataAsync: async () => {
+      calls.revocationCalls += 1;
+    },
+  }),
 }));
 
 import { DoneStep } from "@/components/legalBody/DoneStep";
@@ -61,8 +96,13 @@ const SCHEDULE_A = [
   'A made-up closing line, with <angle brackets> & "quotes".',
 ].join("\n");
 
-/** Schedule A's lines as the screen shows them: every word, each list line without its mark. */
-const SHOWN_LINES = SCHEDULE_A.split("\n")
+const FULL_DIGEST = `0x${"5e".repeat(32)}`;
+const SHORT_DIGEST = "0x5e5e…5e5e";
+
+/** Schedule A's lines as the screen shows them: every word, the digest shortened, each list line
+ *  without its mark. */
+const SHOWN_LINES = SCHEDULE_A.replace(FULL_DIGEST, SHORT_DIGEST)
+  .split("\n")
   .filter((line) => line !== "")
   .map((line) => (line.startsWith("- ") ? line.slice(2) : line));
 
@@ -112,16 +152,48 @@ beforeEach(() => {
   calls.grantReads = [];
   calls.grant = undefined;
   calls.grantError = false;
+  calls.revocationCalls = 0;
 });
 
 describe("the words of ours", () => {
-  test("the card's title, its three lines and its link, word for word", () => {
+  test("the card's title, its three lines, its link and the revocation's words, word for word", () => {
     expect(D.grant).toEqual({
       title: "What this agent may do in the company's name",
       revoked: "This grant was revoked on {time}.",
       revokedNoTime: "This grant was revoked.",
       ended: "This grant's last day has passed.",
       signAct: "Sign an act beside the agent",
+      revoke: {
+        open: "Revoke this grant",
+        grantLine: "Legal body {legalBody}. Grant {number}, version {version}.",
+        digestLabel: "Digest of this version",
+        wordsHeading: "The words you sign",
+        beforeHeading: "Before you sign",
+        final:
+          "This is final. It takes effect as soon as Novi Corpus writes it in its record: from then the public record shows this grant as revoked, and it gives your agent no authority.",
+        noUndoing: "It does not undo anything your agent did within the grant before then.",
+        noWayBack:
+          "It cannot be undone on this website. Giving your agent authority again is an amendment of the Charter, and that is not offered yet.",
+        pot: "Revoking the grant does not stop the pot's allowance. Stop the allowance too.",
+        wallet:
+          "Your wallet will ask you to sign a message of the type GrantRevocation. It is a signature, not a transaction: no money moves and there is no fee. The wallet shows the words above, the legal body's address, the grant's number, version and digest, and your own address.",
+        sign: "Sign the revocation",
+        keep: "Keep the grant",
+        refused:
+          "The revocation message could not be checked against this legal body and the grant shown here, so your wallet was not asked to sign it.",
+        grantMoved:
+          "The grant shown here is not the grant as it stands now, so your wallet was not asked to sign. It is read again now: check what it shows, then try again.",
+        wordsMoved:
+          "The words to sign changed since you read them, so your wallet was not asked to sign. Read them again.",
+        notRead:
+          "The revocation could not be prepared just now. Nothing was signed and nothing was sent. Try again.",
+        noAnswer:
+          "No answer came back, so this page does not know whether the revocation was written. Send it again: your signature is kept on this page, your wallet is not asked again, and a revocation already written is not written twice.",
+        sendAgain: "Send it again",
+        done: "The grant is revoked. The public record shows it from {time}.",
+        doneNoTime: "The grant is revoked. The public record shows it from now.",
+        tell: "If you know someone who is dealing with your agent under this grant, tell them directly too: the public record does not replace that.",
+      },
     });
   });
 });
@@ -136,10 +208,12 @@ const links = (html: string) =>
   }));
 
 describe("the grant on record", () => {
-  test("in force: the title, then Schedule A with every word, then the link to sign an act beside the agent; read once, for this order", () => {
+  test("in force: the title, then Schedule A with every word and the digest shortened, then the link to sign an act beside the agent; read once, for this order", () => {
     calls.grant = onRecord();
     const html = card();
     expect(textLines(html)).toEqual([D.grant.title, ...SHOWN_LINES, D.grant.signAct]);
+    expect(textLines(html).join("\n")).toContain(SHORT_DIGEST);
+    expect(textLines(html).join("\n")).not.toContain(FULL_DIGEST);
     expect(links(html)).toEqual([{ words: D.grant.signAct, href: SIGN_ACT }]);
     // The list is a list: one item per line, and no line keeps its mark.
     expect(html.match(/<li\b/g)).toHaveLength(2);
@@ -283,12 +357,23 @@ describe("on the done page", () => {
     }
   });
 
+  test("the session is the order's Guardian: the card's link, then the button to revoke the grant; the render asks nothing", () => {
+    calls.grant = onRecord();
+    const lines = textLines(done(false));
+    const at = lines.indexOf(D.grant.title);
+    expect(lines.slice(at + 1 + SHOWN_LINES.length, at + 3 + SHOWN_LINES.length)).toEqual([
+      D.grant.signAct,
+      D.grant.revoke.open,
+    ]);
+    expect(calls.revocationCalls).toBe(0);
+  });
+
   test("the card stands under the agent's wallet card and above the pot (the wallet card's state is a click's, so its place is pinned in the source)", () => {
     const code = readFileSync(
       fileURLToPath(new URL("../src/components/legalBody/DoneStep.tsx", import.meta.url)),
       "utf8",
     );
-    const at = code.indexOf("<GrantOnRecordCard orderId={order.id} />");
+    const at = code.indexOf("<GrantOnRecordCard\n          orderId={order.id}\n          revoke={{");
     expect(at).toBeGreaterThan(code.indexOf("<WalletCard card={walletCard}"));
     expect(at).toBeLessThan(code.indexOf("<DonePot"));
     expect(code.match(/<GrantOnRecordCard\b/g)).toHaveLength(1);

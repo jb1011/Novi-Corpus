@@ -7,6 +7,11 @@ import { PersonhoodSeal } from "@/components/guardian/PersonhoodSeal";
 import { WorldErrorNote } from "@/components/guardian/WorldErrorNote";
 import { formatDate } from "@/lib/format";
 import { shortAddress } from "@/components/onboarding/types";
+import {
+  ADMITTED_KIND,
+  credentialKindLabel,
+  isNoviException,
+} from "@/lib/worldIdCredential";
 
 /**
  * The guardian record, presentation only. The page owns session state and World's widget.
@@ -36,6 +41,7 @@ export function GuardianRecord({
 }) {
   const verified = me?.verified ?? false;
   const waived = me?.credential === "waiver";
+  const admitted = isNoviException(me?.credential);
   const formationReady = me?.formationReady ?? false;
   const seed = me?.nullifier ?? address ?? "novi-corpus";
 
@@ -44,7 +50,10 @@ export function GuardianRecord({
       <div className="page-head">
         <div>
           <h1>Guardian</h1>
-          <p>The human on record for this wallet. Wyoming asks for a natural person behind every DAO LLC.</p>
+          <p>
+            The human on record for this wallet. Wyoming asks for a natural
+            person behind every DAO LLC.
+          </p>
         </div>
       </div>
 
@@ -62,17 +71,37 @@ export function GuardianRecord({
                   : "No human is on record"}
             </b>
             <span>
-              World ID proves one unique human is here, and tells us nothing else about them.
+              World ID proves one unique human is here, and tells us nothing
+              else about them.
             </span>
           </div>
-          <span className={verified ? (waived ? "badge pending" : "badge ok") : "badge"}>
-            {loading ? "Reading" : verified ? (waived ? "Waiver" : "In force") : "Not on record"}
+          <span
+            className={
+              verified ? (waived ? "badge pending" : "badge ok") : "badge"
+            }
+          >
+            {loading
+              ? "Reading"
+              : verified
+                ? waived
+                  ? "Waiver"
+                  : "In force"
+                : "Not on record"}
           </span>
         </div>
 
         <div className="guard-actions">
-          <button type="button" className={verified ? "btn sm" : "btn sm primary"} onClick={onVerify} disabled={busy || loading}>
-            {busy ? "Starting…" : verified ? "Verify again" : "Verify with World ID"}
+          <button
+            type="button"
+            className={verified ? "btn sm" : "btn sm primary"}
+            onClick={onVerify}
+            disabled={busy || loading}
+          >
+            {busy
+              ? "Starting…"
+              : verified
+                ? "Verify again"
+                : "Verify with World ID"}
           </button>
           <dl className="guard-meta">
             {address ? (
@@ -99,11 +128,18 @@ export function GuardianRecord({
         <div className={formationReady ? "guard-facts four" : "guard-facts"}>
           <Fact label="Standing">
             <span className={verified ? (waived ? "warn" : "ok") : undefined}>
-              {verified ? (waived ? "Waiver on record" : "Accountable human") : "Not on record"}
+              {verified
+                ? waived
+                  ? "Waiver on record"
+                  : "Accountable human"
+                : "Not on record"}
             </span>
           </Fact>
-          <Fact label="Credential" hint="Orb or document grade">
-            {verified ? (me?.credential ?? "verified") : "None"}
+          <Fact
+            label="Credential"
+            hint={admitted ? undefined : "Orb or document grade"}
+          >
+            {verified ? credentialKindLabel(me?.credential, "verified") : "None"}
           </Fact>
           <Fact
             label="Legal entities"
@@ -134,15 +170,20 @@ export function GuardianRecord({
           </div>
           <div className="panel-body">
             <p>
-              Your record proves a unique human. Filing a real Wyoming LLC also takes an adult.
-              Prove age with a document and we learn exactly one thing more about you: that you
-              are over 18.
+              Your record proves a unique human. Filing a real Wyoming LLC also
+              takes an adult. Prove age with a document and we learn exactly one
+              thing more about you: that you are over 18.
             </p>
             <p className="quiet">
-              Needs an NFC passport in World App, available in about a dozen countries. An Orb
-              alone cannot do this.
+              Needs an NFC passport in World App, available in about a dozen
+              countries. An Orb alone cannot do this.
             </p>
-            <button type="button" className="btn sm" onClick={onAttest} disabled={attestBusy}>
+            <button
+              type="button"
+              className="btn sm"
+              onClick={onAttest}
+              disabled={attestBusy}
+            >
               {attestBusy ? "Starting…" : "Prove age"}
             </button>
           </div>
@@ -153,7 +194,9 @@ export function GuardianRecord({
         <div className="panel">
           <div className="panel-head">
             <h2>What we hold on you</h2>
-            {verified && me?.nullifier ? <CopyLine value={me.nullifier} /> : null}
+            {verified && me?.nullifier ? (
+              <CopyLine value={me.nullifier} />
+            ) : null}
           </div>
           <div className="panel-body">
             {verified && me?.nullifier ? (
@@ -162,9 +205,9 @@ export function GuardianRecord({
               <p className="quiet">Nothing on file</p>
             )}
             <p>
-              A nullifier: one value, unique to you inside Novi Corpus and meaningless anywhere
-              else. It is the whole of your identity here. No name, no document, no wallet
-              linkage.
+              A nullifier: one value, unique to you inside Novi Corpus and
+              meaningless anywhere else. It is the whole of your identity here.
+              No name, no document, no wallet linkage.
             </p>
             <div className="guard-mark">
               <div className="seal sm">
@@ -187,22 +230,22 @@ export function GuardianRecord({
             <div>
               <b>Control</b>
               <p>
-                Every agent under this account inherits a named controller who can pause it, claw
-                back its funds, and dissolve the company.
+                Every agent under this account inherits a named controller who
+                can pause it, claw back its funds, and dissolve the company.
               </p>
             </div>
             <div>
               <b>Uniqueness</b>
               <p>
-                One person cannot quietly run many accounts. The same human is refused a second
-                guardianship.
+                One person cannot quietly run many accounts. The same human is
+                refused a second guardianship.
               </p>
             </div>
             <div>
               <b>Privacy</b>
               <p>
-                The proof travels without you. We learn that a unique human verified, never which
-                one.
+                The proof travels without you. We learn that a unique human
+                verified, never which one.
               </p>
             </div>
           </div>
@@ -210,9 +253,13 @@ export function GuardianRecord({
       </div>
 
       <p className="guard-world">
-        <a href="https://world.org/world-id" target="_blank" rel="noreferrer">
-          Personhood verified by World ID
-        </a>
+        {admitted ? (
+          ADMITTED_KIND.charAt(0).toUpperCase() + ADMITTED_KIND.slice(1)
+        ) : (
+          <a href="https://world.org/world-id" target="_blank" rel="noreferrer">
+            Personhood verified by World ID
+          </a>
+        )}
       </p>
 
       {error ? (

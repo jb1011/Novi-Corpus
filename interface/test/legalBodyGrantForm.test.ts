@@ -487,12 +487,14 @@ describe("a grant as a door shows it", () => {
 describe("the grant on record, for the done page", () => {
   /** A made-up Schedule A, in the shape the server writes one. */
   const SCHEDULE_A = "Grant 3, version 2.\n\nActs of section 5.2:\n\n- (a) a made-up act: not allowed.";
+  /** A made-up digest, as the server writes one. */
+  const DIGEST = `0x${"cd".repeat(32)}` as const;
   /** An order's grant door's answer: the grant as a door shows it, in force. */
   const onRecord = (over: Partial<OrderGrantView> = {}): OrderGrantView => ({
     grant: {
       number: 3,
       version: 2,
-      digest: `0x${"cd".repeat(32)}`,
+      digest: DIGEST,
       wording: "wording-for-tests",
       choices: {
         acts: { buy: { allowed: false }, pay: { allowed: false }, engageContractor: { allowed: false } },
@@ -514,9 +516,12 @@ describe("the grant on record, for the done page", () => {
     });
   });
 
-  test("a grant in force: its Schedule A as served, character for character", () => {
+  test("a grant in force: its number, version and digest, and its Schedule A as served, character for character", () => {
     expect(grantOnRecord(onRecord())).toEqual({
       kind: "grant",
+      number: 3,
+      version: 2,
+      digest: DIGEST,
       scheduleA: SCHEDULE_A,
       state: "in_force",
       revokedAt: null,
@@ -527,6 +532,9 @@ describe("the grant on record, for the done page", () => {
     for (const ended of [false, true])
       expect(grantOnRecord(onRecord({ revokedAt: 1_796_472_180, ended }))).toEqual({
         kind: "grant",
+        number: 3,
+        version: 2,
+        digest: DIGEST,
         scheduleA: SCHEDULE_A,
         state: "revoked",
         revokedAt: 1_796_472_180,
@@ -536,6 +544,9 @@ describe("the grant on record, for the done page", () => {
   test("ended, once the server says its last day has passed", () => {
     expect(grantOnRecord(onRecord({ ended: true }))).toEqual({
       kind: "grant",
+      number: 3,
+      version: 2,
+      digest: DIGEST,
       scheduleA: SCHEDULE_A,
       state: "ended",
       revokedAt: null,

@@ -40,7 +40,9 @@ import { sameAddress } from "./flow";
 export const LINK_DOMAIN_NAME = "Novi LegalBodyFactory";
 export const STATEMENT_DOMAIN_NAME = "Novi Corpus Statement of Authority";
 export const ADOPTION_DOMAIN_NAME = "Novi Corpus Operating Agreement Adoption";
-/** The three domains' version. */
+/** The domain a change to a grant is signed under: its revocation. */
+export const GRANT_CHANGE_DOMAIN_NAME = "Novi Corpus Grant Change";
+/** The four domains' version. */
 export const DOMAIN_VERSION = "1";
 
 /** The nine fields of the `StatementOfAuthority` type string, in its order. */

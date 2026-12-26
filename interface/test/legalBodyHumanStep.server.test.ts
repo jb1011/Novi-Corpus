@@ -55,6 +55,7 @@ import { GetWorldIdHelp } from "@/components/guardian/GetWorldIdHelp";
 import { WorldIdStatusRow } from "@/components/guardian/WorldIdGate";
 import { HumanStep } from "@/components/legalBody/HumanStep";
 import { LEGAL_BODY_COPY, PERSON_SENTENCES, fillCopy } from "@/lib/legalBody/copy";
+import { ADMITTED_LINE } from "@/lib/worldIdCredential";
 
 const H = LEGAL_BODY_COPY.human;
 const G = H.guardianIdentity;
@@ -225,6 +226,40 @@ describe("HumanStep: the identity check card", () => {
   });
 });
 
+describe("HumanStep: an account Novi Corpus admits without World ID", () => {
+  const admitted = (over: Partial<WorldIdMe> = {}) =>
+    record({ verified: true, realHuman: true, credential: "novi_exception", ...over });
+
+  test("accepted: the admitted line and intro, never a World ID kind, no Verify, no World ID help", () => {
+    const out = step(admitted());
+    expect(out).toContain(H.titleAccepted);
+    expect(out).toContain(ADMITTED_LINE);
+    expect(out).toContain(H.introAdmitted);
+    expect(out).not.toContain(H.introAccepted);
+    expect(out).not.toContain("Verified human:");
+    expect(out).not.toContain("novi_exception");
+    expect(out).not.toContain("Verify with World ID");
+    expect(out).not.toContain("have a World ID?");
+    expect(out).not.toContain(H.comeBack);
+  });
+
+  test("Continue is offered on a sandbox view, with or without the identity card", () => {
+    session.current = { status: "none" } satisfies IdentitySessionView;
+    expect(step(admitted())).toMatch(button(H.continue));
+    expect(
+      step(admitted({ identity: { required: false, automatic: true, state: "none" } })),
+    ).toMatch(button(H.continue));
+  });
+
+  test("the identity card says the account was admitted, not that World ID proved a person", () => {
+    session.current = { status: "none" } satisfies IdentitySessionView;
+    const out = step(admitted({ identity: { required: false, automatic: true, state: "none" } }));
+    expect(out).toContain(G.title);
+    expect(out).toContain(A.whyAdmitted);
+    expect(out).not.toContain(A.why);
+  });
+});
+
 /** U+2014, written as an escape. */
 const EM_DASH = "\u2014";
 
@@ -239,6 +274,7 @@ describe("the flow's human step reads without a dash", () => {
     ["accepted with the Orb", record()],
     ["accepted with a passport", record({ credential: "passport" })],
     ["accepted, the credential not named", record({ credential: undefined })],
+    ["admitted by Novi Corpus without World ID", record({ credential: "novi_exception" })],
     ["a waiver on record", record({ credential: "waiver", realHuman: false })],
     ["a credential the check refuses", record({ realHuman: false })],
     ["nobody on record", record({ verified: false, credential: undefined, realHuman: false })],

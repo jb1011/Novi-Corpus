@@ -104,9 +104,9 @@ export function GetWorldIdHelp({
 
           <p className="text-[11.5px] text-muted-2">{comeBackSentence}</p>
 
-          {/* Neither route exists everywhere (no Orb in France; ~12 countries of passports).
-              The waiver is the honest fallback: admin-issued, single-use, and recorded as a
-              waiver — never presented as proof of personhood. */}
+          {/* Neither route exists everywhere: Orbs are not in every country, and the passport
+              route covers only some. The waiver is the honest fallback: admin-issued,
+              single-use, and recorded as a waiver, never presented as proof of personhood. */}
           {showWaiver && <WaiverRedeem />}
         </div>
       )}

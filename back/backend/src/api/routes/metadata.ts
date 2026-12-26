@@ -8,6 +8,7 @@ import type { EntityRecord } from "../../types";
 import { usesManifestScheme } from "../../workflow/onboarding";
 import type { ApiDeps } from "../app";
 import { ApiError } from "../errors";
+import { publicHumanVerified } from "./worldId";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -144,8 +145,15 @@ export function mountMetadataRoutes(app: Hono<{ Variables: AuthVars }>, deps: Ap
       if (gv) {
         meta.worldId = {
           // A waiver is admin-granted ACCESS, not proof of personhood — claiming otherwise
-          // here would be exactly the fabricated-trust problem the frontend audit flagged.
-          humanVerified: gv.credential !== "waiver",
+          // here would be exactly the fabricated-trust problem the frontend audit flagged. An
+          // account Novi Corpus admits without World ID counts only where `exceptionBacked` says
+          // so: the one rule of every public "verified human" (`publicHumanVerified`).
+          humanVerified: publicHumanVerified(
+            gv,
+            () =>
+              ent.ownerTenantId !== undefined &&
+              deps.worldId?.exceptionBacked?.(ent.ownerTenantId) === true,
+          ),
           credential: gv.credential,
           humanRef: createHash("sha256").update(gv.nullifier).digest("hex"),
           verifiedAt: gv.verifiedAt,

@@ -64,8 +64,6 @@ export const LEGAL_BODY_COPY = {
 
   rail: {
     heading: "A legal body for your agent",
-    footer:
-      "Two signatures and one or two transactions from your wallet to get a legal body. Never an approval or a transfer.",
     /** Under the current phase; the done page has none. */
     inProgress: "In progress",
     labels: {
@@ -134,15 +132,11 @@ export const LEGAL_BODY_COPY = {
       "We cannot offer this service for this account. If you think this is a mistake, write to us at support@novicorpus.com.",
   },
 
-  wallet: {
-    neverApprove: "Never approve or transfer anything to Novi Corpus.",
-  },
-
   signIn: {
     title: "Sign in with the wallet that will answer for the legal body.",
     intro:
       "This wallet becomes the guardian: it signs the company's declaration and the link, and it is the wallet that answers for the legal body.",
-    body: "Connect the wallet you want as the guardian, then sign in with it. Signing in asks for a signature only: it sends nothing and approves nothing.",
+    body: "Connect the wallet you want as the guardian, then sign in with it. Signing in asks for a signature only.",
     checking: "Reading this wallet on the chain…",
     checkFailedTitle: "This wallet could not be read",
     checkFailed:
@@ -162,6 +156,9 @@ export const LEGAL_BODY_COPY = {
     titleAsk: "Who answers for this agent?",
     titleAccepted: "A person is on record.",
     introAccepted: PERSON_ON_RECORD,
+    /** The intro for an account Novi Corpus admits without World ID. */
+    introAdmitted:
+      "Novi Corpus admitted this account without World ID; every legal body on it relies on that record.",
     product:
       "A legal body for your agent needs a real person on record; a waiver is not accepted for this product.",
     points: [
@@ -213,6 +210,8 @@ export const LEGAL_BODY_COPY = {
        *  named here; the guardian's privacy notice names them. */
       automatic: {
         why: "World ID proves one real person. The identity check says who.",
+        /** `why`, for an account Novi Corpus admits without World ID. */
+        whyAdmitted: "Novi Corpus admitted this account without World ID. The identity check says who.",
         required: "Required before a legal body is created.",
         optional:
           "Optional on the testnet. On Arc mainnet this check is required before a legal body is created.",
@@ -658,9 +657,46 @@ export const LEGAL_BODY_COPY = {
       untilDay: "Until the end of this day (UTC)",
       /** `{max}` is the served greatest amount, its digits grouped in threes. */
       amounts: "Amounts are whole US dollars, up to {max}.",
-      preview: "Show Schedule A for these choices",
-      scheduleAHeading: "Schedule A, as the agreement would state it",
+      preview: "See how these choices will be written",
+      previewHint:
+        "The order stays closed until you see how these choices will be written in the agreement. Nothing is placed yet.",
+      scheduleAHeading: "How these choices will be written",
       place: "Place the order and read the Charter",
+      /** Hover text for each title on the grant form. Plain words for what the choice is for. */
+      infoAbout: "What this is for",
+      help: {
+        "acts.provideServices":
+          "This is whether the agent may sign deals where the company does work for someone. If you allow it, you also set how large a deal it may make on its own.",
+        "acts.acceptEngagement":
+          "This is whether the agent may take on a job or project for the company. If you allow it, you set the largest job it may accept alone.",
+        "acts.issueInvoice":
+          "This is whether the agent may send bills in the company's name. Those bills can only ask for payment to the wallet named in Schedule B.",
+        "acts.receivePayment":
+          "This is whether the agent may take in money for the company, into the wallet named in Schedule B. If invoices are allowed, this must be allowed too.",
+        "acts.buy":
+          "This is whether the agent may buy goods or services for the company. If you allow it, you set a limit for one purchase and a limit for any thirty days.",
+        "acts.pay":
+          "This is whether the agent may pay money out for the company. If you allow it, you set a limit for one payment and a limit for any thirty days.",
+        "acts.engageContractor":
+          "This is whether the agent may hire an outside contractor for a piece of work. This is not hiring an employee. If you allow it, you set spending limits.",
+        "heavyActs.employ":
+          "This is whether the agent may hire someone as an employee. That binds the company for a long time, so it starts as not allowed.",
+        "heavyActs.borrow":
+          "This is whether the agent may borrow money in the company's name. You can forbid it, require your own signature, or let the agent do it alone up to an amount.",
+        "heavyActs.guarantee":
+          "This is whether the agent may promise that the company will pay or perform if someone else does not.",
+        "heavyActs.transferProperty":
+          "This is whether the agent may sell, give away, or put a claim on the company's property, other than paying as this grant already allows.",
+        counterparties:
+          "This is who the agent may make these deals with: anyone, or only a party whose own legal body reads active in Novi Corpus at the time of the act.",
+        endsOn:
+          "This is how long these permissions last: until you revoke them, or until the end of a day you pick, counted in UTC.",
+        perAct: "This is the largest amount the agent may handle alone in one act of this kind.",
+        per30Days:
+          "This is the largest total the agent may handle alone for this kind of act across any thirty days, counted back from the act.",
+        above:
+          "This is what happens above the amounts you set: either the act is not allowed, or it is allowed only if you also sign.",
+      },
       formUnreadable: "The form could not be read just now, so no order can be placed.",
       /** Under the agreement of an order adopted in words and not yet adopted. */
       chooseAgainIntro:
@@ -712,17 +748,17 @@ export const LEGAL_BODY_COPY = {
     intro:
       "Your agent's identity on the ERC-8004 identity registry of {network}. The key that owns it signs the link; this wallet stays the guardian either way.",
     ownBody:
-      "Enter its agent id. This page reads the identity's owner on the chain, and it must be this wallet.",
+      "Use this only if this wallet already owns an identity. The agent id is the number the identity registry gave when that identity was registered. If this wallet has none yet, register a new identity on the first card.",
     registerBody:
-      "This wallet sends one transaction that registers a new identity it owns. It approves nothing and moves no funds.",
+      "This page registers a new identity that this wallet owns. Your wallet sends one transaction, and the registry then gives the agent id.",
     elsewhereBody:
-      "Enter its agent id. This page reads the identity's owner; that key signs the link wherever it lives, and you paste the signature back here.",
+      "Use this if another key owns the identity. The agent id is the number the identity registry gave when that identity was registered. That key signs the link wherever it lives, and you paste the signature back here.",
     chosen: "Chosen",
     choose: "Choose",
     agentIdLabel: "Agent id",
-    agentIdHint: "the number the identity registry gave your agent",
-    agentIdProblem:
-      "must be a whole number as the registry gave it: digits only, no sign, no leading zero, within uint256",
+    agentIdHint: "The number the identity registry gave when the identity was registered.",
+    agentIdProblem: "Enter the whole number the registry gave, digits only and no leading zero.",
+    registerInstead: "Register a new identity instead",
     useIdentity: "Use this identity",
     readOwner: "Read the owner",
     reading: "Reading the identity's owner on the chain…",
@@ -733,10 +769,10 @@ export const LEGAL_BODY_COPY = {
     ownedHere:
       "Identity {agentId} is owned by this wallet, so this wallet signs the link and writes the pointer here.",
     notThisWallet:
-      "Identity {agentId} is owned by {owner}, not by this wallet. If that key signs for it, use the third card: the identity is owned by another key.",
+      "Identity {agentId} is owned by {owner}, not by this wallet. If that key signs for it, use the card for an identity owned by another key.",
     ownedElsewhere:
       "Identity {agentId} is owned by {owner}. That key signs the link wherever it lives and writes the pointer; this wallet stays the guardian.",
-    toThirdCard: "Use the third card",
+    toThirdCard: "Use the card for another key",
     continueHere: "Continue with this wallet",
     continueElsewhere: "Continue with that key",
     otherChain:
@@ -760,7 +796,7 @@ export const LEGAL_BODY_COPY = {
     rejected: "Your wallet did not send the registration, so nothing was registered. It said: {message}",
     rejectedNoWords: "Your wallet did not send the registration, so nothing was registered.",
     cannotSendWayOut:
-      "If another key that can send owns your agent's identity, use the third card.",
+      "If another key that can send owns your agent's identity, use the card for another key.",
     otherNetwork:
       "Your wallet is on another network than {network}. Switch it there and register again; nothing was sent.",
     refusedBeforeWallet:
@@ -778,23 +814,38 @@ export const LEGAL_BODY_COPY = {
    *  never makes a key: it takes an address, and the signature that wallet made. */
   agentWallet: {
     title: "Your agent's wallet",
-    why: "Your agent needs a wallet of its own: the key it signs and pays with. Anyone it pays can then find its company. It must not be your wallet.",
+    why: "Your agent needs a wallet that is not yours. That wallet is the key the agent signs and pays with. Once it is written on the identity, a person who looks up the agent can find the company behind it.",
     checking: "Reading the agent's wallet on the registry.",
     unreadable: "The registry could not be read just now. Nothing was changed.",
     retry: "Try again",
-    todayGuardian: "Today the registry names your own wallet as this agent's wallet.",
-    todayNone: "Today the registry names no wallet for this agent.",
+    todayGuardian:
+      "The registry still lists your own wallet as this agent's wallet. Pick the agent's own wallet below. It must be a different wallet from yours.",
+    todayNone: "The registry lists no wallet for this agent yet. Pick the agent's own wallet below.",
     hasKeyTitle: "My agent has its own key",
-    hasKeyLine: "Give the key's address. The key signs one message to prove itself.",
+    hasKeyLine:
+      "Choose this if the agent already has its own wallet address. Paste that address. The key then signs one message to prove it holds the wallet.",
     noKeyTitle: "My agent has no key yet",
-    noKeyLine: "Create one where your agent runs. The key never passes through this site.",
+    noKeyLine:
+      "Choose this if the agent has no wallet yet. Create a key where the agent runs, then paste only the address here. The private key never comes to this site.",
     providerTitle: "My agent has a wallet with a provider",
     providerLine:
-      "Give the wallet's address. The wallet signs one message through its provider. It must already exist on {network}.",
+      "Choose this only if Circle, Turnkey, or another provider holds the agent's wallet. Paste that address. The wallet must already exist on {network}, and it signs through the provider.",
     noKeyAsk:
       'Ask your agent: "Create an Ethereum key for yourself. Keep the private key in your own secret storage and never show it. Tell me only the address."',
     noKeyCommandIntro: "Or, with Foundry installed where the agent runs:",
     noKeyCommand: "cast wallet new ~/.foundry/keystores agent-key",
+    guideClose: "Close",
+    guideContinue: "Continue",
+    guideStep: "Step {n} of 3",
+    guideAddressTitle: "Give the agent's wallet address",
+    guideAddressBody:
+      "Paste the address of the wallet the agent will use. It must not be your own wallet. This page then prepares a message for that wallet to sign.",
+    guideSignTitle: "Have the agent's wallet sign",
+    guideSignBody:
+      "Copy the message and paste the signature, or click Switch wallet, pick the agent's wallet, sign with it, then switch back to your own wallet. The next step writes the wallet on the identity.",
+    guideWriteTitle: "Write the wallet on the identity",
+    guideWriteBody:
+      "Your wallet sends one transaction. This page waits until the registry shows the new wallet.",
     addressLabel: "The agent's wallet address",
     /** Under the address field. An empty field is not an address either. */
     addressProblems: {
@@ -821,9 +872,12 @@ export const LEGAL_BODY_COPY = {
       wrapped:
         "This signature is made for a wallet that does not exist on {network} yet. The wallet must exist on the chain first.",
       not_on_chain:
-        "No wallet exists at this address on {network} yet. A provider's wallet must exist on the chain before it can sign.",
+        "This signature is not the usual form a plain wallet makes. If a provider holds this wallet, choose that card instead.",
       contract_refused: "The wallet did not accept this signature.",
     },
+    /** Prepare refused: the provider card was chosen, but the address has no contract code. */
+    providerPlainKey:
+      "This address is a plain wallet on {network}, not a provider wallet. Choose My agent has its own key, or My agent has no key yet.",
     send: "Write the wallet on the identity",
     sending: "Waiting for your wallet.",
     waiting: "Waiting for the registry to show the wallet.",
@@ -849,6 +903,18 @@ export const LEGAL_BODY_COPY = {
     otherAccountSign: "Sign with {address}",
     otherAccountDeclined:
       "Your wallet did not sign with that account. You can paste the signature instead.",
+    browserSignTitle: "Or sign with this browser wallet",
+    browserSignSwitch:
+      "Click Switch wallet and pick the agent's wallet, {address}. Then sign with it. After it signs, switch back to your own wallet, {guardian}.",
+    browserSignReady:
+      "This browser is on the agent's wallet. Sign the message, then click Switch wallet and pick your own wallet, {guardian}.",
+    browserSignAction: "Sign with this wallet",
+    browserSignSwitchAction: "Switch wallet",
+    browserSignBack:
+      "Switch back to your own wallet, {guardian}, before writing the wallet on the identity.",
+    browserSignDeclined: "Your wallet did not sign. You can paste the signature instead.",
+    browserSignSwitchDeclined: "Your wallet did not switch. You can paste the signature instead.",
+    browserSignSwitchInWallet: "Switch the account in your wallet, then return here.",
     elsewhere:
       "This identity is owned by another key. That key must write the agent's wallet on the registry (setAgentWallet), with a signature of the new wallet that is at most five minutes old. This page checks again by itself.",
     checkAgain: "Check again",
@@ -1235,7 +1301,7 @@ export const LEGAL_BODY_COPY = {
       "Something went wrong building the link on this page, so the link door could not read it, and nothing was created. Sign again; if this repeats, reload the page.",
     title: "Sign the link with this wallet",
     intro:
-      "Your wallet signs one message, the link, which binds identity {agentId} to the legal body of this order. Signing sends nothing and approves nothing.",
+      "Your wallet signs one message, the link, which binds identity {agentId} to the legal body of this order. Signing sends nothing.",
     howItWorks:
       "When you click Sign, this page asks for the link, checks every field of it against your order, your identity, the agreement you read and this wallet, and only then opens your wallet.",
     fieldsHeading: "The link you sign",
@@ -1360,7 +1426,7 @@ export const LEGAL_BODY_COPY = {
 
   pointer: {
     sentence:
-      "Your wallet will write a pointer from identity {agentId} to body {body} on {network}; this is the only transaction, and it approves nothing.",
+      "Your wallet will write a pointer from identity {agentId} to body {body} on {network}; this is the only transaction.",
     networkSandbox: "Arc testnet",
     networkProduction: "Arc",
     factoryMismatch: "the pointer could not be checked against the factory",
@@ -1372,7 +1438,7 @@ export const LEGAL_BODY_COPY = {
       "Your wallet can sign but it cannot send a transaction on Arc, so it cannot write the pointer. The identity's owner must be a key that can send, or its sponsor must pay.",
     chainUnread: "could not read the chain just now",
     sevenDays:
-      "Novi Corpus stops watching an unpointed body after 7 days and the order no longer counts against your open orders; the body stays where it is, and a refresh from this page links it.",
+      "You have 7 days to point the agent's identity at this company. After that, Novi Corpus stops checking on its own, and this order no longer counts toward the unfinished orders you may have at once. The company stays on the chain. You can still write the pointer later, then return to this page to finish the link.",
 
     /* The browser branch's step: this wallet owns the identity and writes the pointer. */
     title: "Write the pointer with this wallet",
@@ -1434,9 +1500,7 @@ export const LEGAL_BODY_COPY = {
     checkNotStanding: "the operator's check is no longer standing",
     chainUnread: "the chain could not be read just now",
     filingFactsMissing: "the filing facts are not recorded",
-    anotherAgent: "Get a legal body for another agent",
-    anotherCompany: "Declare another company",
-    anotherFormed: "Get a company for another agent",
+    dashboard: "Go to dashboard",
     formedBy: "Formed by Novi Corpus through doola on {date}, filing number {number}.",
     formedByNoNumber: "Formed by Novi Corpus through doola on {date}.",
     /** Counsel has not signed off on this sentence. Shown only once a supplement is recorded. */
@@ -1510,6 +1574,41 @@ export const LEGAL_BODY_COPY = {
       /** Under Schedule A of a grant in force: the page where the Guardian signs an act beside
        *  the agent (`/legal-body/sign-act`). */
       signAct: "Sign an act beside the agent",
+      /** The Guardian's revocation of the grant, on the card (`GrantRevokePanel`). The words the
+       *  Guardian signs are the server's, shown as served; these are the page's own around them.
+       *  `{legalBody}` is the contract, `{number}` and `{version}` the grant's, all from the checked
+       *  message; `{time}` is `utcMinute`'s. */
+      revoke: {
+        open: "Revoke this grant",
+        grantLine: "Legal body {legalBody}. Grant {number}, version {version}.",
+        digestLabel: "Digest of this version",
+        wordsHeading: "The words you sign",
+        beforeHeading: "Before you sign",
+        final:
+          "This is final. It takes effect as soon as Novi Corpus writes it in its record: from then the public record shows this grant as revoked, and it gives your agent no authority.",
+        noUndoing: "It does not undo anything your agent did within the grant before then.",
+        noWayBack:
+          "It cannot be undone on this website. Giving your agent authority again is an amendment of the Charter, and that is not offered yet.",
+        pot: "Revoking the grant does not stop the pot's allowance. Stop the allowance too.",
+        wallet:
+          "Your wallet will ask you to sign a message of the type GrantRevocation. It is a signature, not a transaction: no money moves and there is no fee. The wallet shows the words above, the legal body's address, the grant's number, version and digest, and your own address.",
+        sign: "Sign the revocation",
+        keep: "Keep the grant",
+        refused:
+          "The revocation message could not be checked against this legal body and the grant shown here, so your wallet was not asked to sign it.",
+        grantMoved:
+          "The grant shown here is not the grant as it stands now, so your wallet was not asked to sign. It is read again now: check what it shows, then try again.",
+        wordsMoved:
+          "The words to sign changed since you read them, so your wallet was not asked to sign. Read them again.",
+        notRead:
+          "The revocation could not be prepared just now. Nothing was signed and nothing was sent. Try again.",
+        noAnswer:
+          "No answer came back, so this page does not know whether the revocation was written. Send it again: your signature is kept on this page, your wallet is not asked again, and a revocation already written is not written twice.",
+        sendAgain: "Send it again",
+        done: "The grant is revoked. The public record shows it from {time}.",
+        doneNoTime: "The grant is revoked. The public record shows it from now.",
+        tell: "If you know someone who is dealing with your agent under this grant, tell them directly too: the public record does not replace that.",
+      },
     },
   },
 

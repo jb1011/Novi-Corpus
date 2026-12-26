@@ -97,7 +97,8 @@ describe("the flow's rail", () => {
     const m = flowRail("identity");
     expect(m.split(LEGAL_BODY_COPY.rail.inProgress).length - 1).toBe(1);
     expect(m).toContain(LEGAL_BODY_COPY.rail.heading);
-    expect(m).toContain(LEGAL_BODY_COPY.rail.footer);
+    expect(m).not.toContain("frail-foot");
+    expect(m).not.toContain("Never an approval or a transfer");
   });
 
   test("on the done page: Done is ticked, and nothing reads In progress", () => {

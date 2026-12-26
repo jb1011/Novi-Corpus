@@ -653,14 +653,14 @@ export function CheckedAgreement({
         </div>
       </Card>
 
-      <label className="mt-6 flex cursor-pointer items-start gap-3 text-[13px] text-ink">
+      <label className="grant-read">
         <input
           type="checkbox"
           checked={read}
           onChange={(e) => setRead(e.target.checked)}
-          className="mt-0.5 h-4 w-4 shrink-0 rounded border bg-paper-2 accent-[var(--accent)]"
+          className="grant-box mt-0.5 shrink-0"
         />
-        <span className="text-muted">{A.readCheckbox}</span>
+        <span>{A.readCheckbox}</span>
       </label>
 
       {notice && (
@@ -774,7 +774,7 @@ function ChooseAgain({ orderId, onAbandoned }: { orderId: string; onAbandoned: (
   }
 
   return (
-    <div className="mt-10 border-t hairline pt-6">
+    <div className="mt-8">
       <p className="text-[13px] leading-[1.6] text-muted">{A.grant.chooseAgainIntro}</p>
       {said && (
         <Callout tone="warn" className="mt-4">
