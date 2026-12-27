@@ -1063,7 +1063,7 @@ describe("after the transaction", () => {
     const m = renderToString(createElement(PotCreatedPanel, { ok: false, lines: [POT.stoppedLine] }));
     expect(text(m)).toContain(POT.stoppedLine);
     // The warning's tone: amber, never the calm one.
-    expect(m).toContain("text-[#f3cd72]");
+    expect(m).toContain("text-amber-ink");
     expect(text(m)).not.toContain(POT.created);
     expect(button(m, POT.create)).toBeNull();
     expect(buttons(m)).toHaveLength(0);

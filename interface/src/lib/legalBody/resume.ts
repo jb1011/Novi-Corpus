@@ -37,6 +37,7 @@ const EMPTY: Memo = {
   ownerChoice: null,
   agentId: null,
   door: null,
+  formMode: null,
   startAnother: null,
 };
 
@@ -71,6 +72,7 @@ export function mergeLegalBodyMemory(
     ownerChoice: b.ownerChoice,
     agentId: b.agentId,
     door: b.door,
+    formMode: b.formMode,
     startAnother: b.startAnother,
   };
   return { ...kept, ...patch, tenant };
@@ -89,6 +91,7 @@ export function newCompanyHandover(
 ): LegalBodyMemory {
   return mergeLegalBodyMemory(tenant, stored, {
     door,
+    formMode: null,
     startAnother: { kind: "another-company", known: companies.map((c) => c.companyId) },
   });
 }
@@ -223,6 +226,7 @@ export function memoryAfterThread(p: {
     ownerChoice: sameOrder ? base.ownerChoice : null,
     agentId: sameOrder ? base.agentId : null,
     door: base.door,
+    formMode: base.formMode,
     startAnother: p.intent,
   };
   const unchanged =
@@ -232,6 +236,7 @@ export function memoryAfterThread(p: {
     base.ownerChoice === next.ownerChoice &&
     base.agentId === next.agentId &&
     base.door === next.door &&
+    base.formMode === next.formMode &&
     sameIntent(base.startAnother, next.startAnother);
   return unchanged ? null : next;
 }
@@ -366,6 +371,7 @@ export function startAnotherPatch(
   if (kind === "new_company")
     return {
       door: null,
+      formMode: null,
       startAnother: { kind: "another-company", known: p.companies.map((c) => c.companyId) },
     };
   if (!p.companyId) return {};

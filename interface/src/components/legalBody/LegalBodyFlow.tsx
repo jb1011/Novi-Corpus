@@ -19,6 +19,7 @@ import { Button, Callout, Card, Spinner, StepHeader } from "@/components/onboard
 import { PaymentStep } from "@/components/onboarding/steps/PaymentStep";
 import { Web3Provider } from "@/components/providers/Web3Provider";
 import { PathChoice } from "@/components/start/PathChoice";
+import { FormModeChoice } from "./FormModeChoice";
 import {
   useCompaniesQuery,
   useCompanyQuery,
@@ -78,6 +79,7 @@ import {
 import { returnedFromCheck } from "@/lib/legalBody/identityCheck";
 import { afterOrderRefused, linkScreen, type LinkSendBack } from "@/lib/legalBody/link";
 import { closedSentence, noticeSentence } from "@/lib/legalBody/notice";
+import { askFormModeBeforeGrant, resolvedFormMode } from "@/lib/legalBody/formMode";
 import { pointerScreen } from "@/lib/legalBody/paste";
 import { residenceBlocksGate, residenceDoorAhead } from "@/lib/legalBody/residence";
 import { useWorldIdSkipped } from "@/lib/legalBody/worldIdSkip";
@@ -113,6 +115,7 @@ import {
   buildLegalBodyMemory,
   readLegalBodyMemory,
   writeLegalBodyMemory,
+  type FormMode,
   type LegalBodyMemory,
   type StoredIntent,
 } from "@/lib/legalBody/storage";
@@ -197,6 +200,8 @@ export type LegalBodyStepKit = {
   routeSignIn: (e: unknown) => boolean;
   /** Which company door this thread is on. */
   door: "declare" | "form";
+  /** Simplified or Pro on the form door; Pro on the declare door and until a pick. */
+  formMode?: FormMode;
   /** The registry's answer for the draft's identity (`getAgentWallet`), as last read: null while
    *  it is being read, or when there is no identity yet. */
   agentWallet: AgentWalletRead | null;
@@ -258,9 +263,18 @@ function LegalBodyOpen({ config }: { config: AvailableConfig }) {
   // after the session appears, with its Continue.
   const [engaged, setEngaged] = useState(false);
   const [previewPhase, setPreviewPhase] = useState<LegalBodyRailPhase | null>(null);
+  const [previewFormMode, setPreviewFormMode] = useState<FormMode | null>(null);
   const shown = RAIL_PREVIEW && previewPhase ? previewPhase : "signin";
   const { data: publicConfig } = usePublicConfigQuery();
   const previewDoor = config.formedDoor === "offered" || config.formedDoor === "cap_reached" ? "form" : "declare";
+  const previewRemember = (patch: MemoryPatch) => {
+    if (patch.formMode !== undefined) setPreviewFormMode(patch.formMode);
+  };
+  const previewMode = resolvedFormMode({
+    door: previewDoor,
+    formMode: previewFormMode,
+    companyId: null,
+  });
 
   if (!session) {
     return (
@@ -299,9 +313,13 @@ function LegalBodyOpen({ config }: { config: AvailableConfig }) {
         ) : (
           legalBodyPhaseScreen({
             derivation: previewDerivation(shown),
-            kit: previewKit(config, shown),
+            kit: previewKit(config, shown, previewRemember, previewMode === "ask" ? "pro" : previewMode),
             publicConfig,
-            memory: buildLegalBodyMemory({ tenant: PREVIEW_TENANT, door: previewDoor }),
+            memory: buildLegalBodyMemory({
+              tenant: PREVIEW_TENANT,
+              door: previewDoor,
+              formMode: previewFormMode,
+            }),
             companies: [],
             orders: [],
             company: null,
@@ -312,7 +330,7 @@ function LegalBodyOpen({ config }: { config: AvailableConfig }) {
             companiesQuery: { refetch: () => {} },
             jump: () => {},
             startAnother: () => {},
-            remember: () => {},
+            remember: previewRemember,
             agreementRead: () => {},
             backToCompany: () => {},
             refusedDraftIds: [],
@@ -360,6 +378,7 @@ function LegalBodySession({
   const [view, setView] = useState<GateView>(() => arrivalGateView({ engaged, returned }));
   const [previewPhase, setPreviewPhase] = useState<LegalBodyRailPhase | null>(null);
   const [previewFor, setPreviewFor] = useState<LegalBodyRailPhase | null>(null);
+  const [previewFormMode, setPreviewFormMode] = useState<FormMode | null>(null);
   // The token a step's request was refused under: that session is over, whatever it still says.
   const [refusedToken, setRefusedToken] = useState<string | null>(null);
   // An order or a company named in the address, read as this session mounts: the memory it hands
@@ -705,10 +724,20 @@ function LegalBodySession({
       company,
       order,
       orders,
-      remember: () => {},
+      remember: (patch) => {
+        if (patch.formMode !== undefined) setPreviewFormMode(patch.formMode);
+      },
       startAnother: () => {},
       routeSignIn,
       door,
+      formMode: (() => {
+        const mode = resolvedFormMode({
+          door,
+          formMode: previewFormMode ?? memory?.formMode ?? null,
+          companyId: refs?.companyId ?? null,
+        });
+        return mode === "ask" ? "pro" : mode;
+      })(),
       agentWallet,
       refreshAgentWallet,
     };
@@ -716,7 +745,9 @@ function LegalBodySession({
       derivation: shownDerivation,
       kit,
       publicConfig,
-      memory,
+      memory: memory
+        ? { ...memory, formMode: previewFormMode ?? memory.formMode }
+        : buildLegalBodyMemory({ tenant, door, formMode: previewFormMode }),
       companies,
       orders,
       company,
@@ -730,7 +761,9 @@ function LegalBodySession({
       companiesQuery,
       jump,
       startAnother: () => {},
-      remember: () => {},
+      remember: (patch) => {
+        if (patch.formMode !== undefined) setPreviewFormMode(patch.formMode);
+      },
       agreementRead: () => {},
       backToCompany: () => {},
       refusedDraftIds,
@@ -808,6 +841,14 @@ function LegalBodySession({
       startAnother,
       routeSignIn,
       door,
+      formMode: (() => {
+        const mode = resolvedFormMode({
+          door,
+          formMode: memory?.formMode ?? null,
+          companyId: refs?.companyId ?? null,
+        });
+        return mode === "ask" ? "pro" : mode;
+      })(),
       agentWallet,
       refreshAgentWallet,
     };
@@ -990,18 +1031,45 @@ export function legalBodyPhaseScreen(input: LegalBodyPhaseScreenInput): ReactNod
             }}
           />
         );
-      return opening === "closed" ? (
-        <StepPlaceholder kit={kit} sentence={LEGAL_BODY_COPY.company.declarationsOff} />
-      ) : (
+      if (opening === "closed")
+        return <StepPlaceholder kit={kit} sentence={LEGAL_BODY_COPY.company.declarationsOff} />;
+      const mode = resolvedFormMode({
+        door,
+        formMode: memory?.formMode ?? null,
+        companyId: kit.companyId,
+      });
+      if (mode === "ask")
+        return (
+          <FormModeChoice
+            initial={null}
+            onContinue={(formMode) => remember({ formMode })}
+          />
+        );
+      return (
         // One form per thread: a new declaration never inherits another thread's typing.
-        <CompanyStep key={kit.companyId ?? "new"} kit={kit} />
+        <CompanyStep key={kit.companyId ?? "new"} kit={{ ...kit, formMode: mode }} />
       );
     }
     case "agreement":
+      // A company already formed, with no pick and no order yet: ask Simplified or Pro before
+      // the grant. A thread that already placed an order keeps the full forms.
+      if (
+        askFormModeBeforeGrant({
+          door,
+          formMode: memory?.formMode ?? null,
+          orderId: kit.orderId,
+        })
+      )
+        return (
+          <FormModeChoice
+            initial={null}
+            onContinue={(formMode) => remember({ formMode })}
+          />
+        );
       return (
         // One step per company: a placed order is held across the moment the list names it.
         <AgreementStep
-          key={kit.companyId ?? "none"}
+          key={`${kit.companyId ?? "none"}:${kit.formMode ?? "pro"}`}
           kit={kit}
           onRead={agreementRead}
           onBackToCompany={backToCompany}
@@ -1024,9 +1092,23 @@ export function legalBodyPhaseScreen(input: LegalBodyPhaseScreenInput): ReactNod
       // answer, read again after the transaction, moves the flow on to the link.
       if (choices.agentId === null) {
         if (!preview) return <StepPlaceholder kit={kit} />;
-        return <AgentWalletStep key={kit.orderId ?? "none"} kit={kit} agentId="0" />;
+        return (
+          <AgentWalletStep
+            key={kit.orderId ?? "none"}
+            kit={kit}
+            agentId="0"
+            onSwitchToPro={kit.formMode === "simplified" ? () => kit.remember({ formMode: "pro" }) : undefined}
+          />
+        );
       }
-      return <AgentWalletStep key={kit.orderId ?? "none"} kit={kit} agentId={choices.agentId} />;
+      return (
+        <AgentWalletStep
+          key={kit.orderId ?? "none"}
+          kit={kit}
+          agentId={choices.agentId}
+          onSwitchToPro={kit.formMode === "simplified" ? () => kit.remember({ formMode: "pro" }) : undefined}
+        />
+      );
     case "link":
       // One step per order: a click's state never carries over to another order. Another key
       // signs on its own panel, which never opens this browser's wallet.
@@ -1093,6 +1175,7 @@ function useStoredThread(next: LegalBodyMemory | null) {
   const ownerChoice = next?.ownerChoice ?? null;
   const agentId = next?.agentId ?? null;
   const door = next?.door ?? null;
+  const formMode = next?.formMode ?? null;
   // The intent by its value: a re-render that rebuilds the same intent writes nothing.
   const startAnother = next?.startAnother ? JSON.stringify(next.startAnother) : null;
   useEffect(() => {
@@ -1104,6 +1187,7 @@ function useStoredThread(next: LegalBodyMemory | null) {
       ownerChoice,
       agentId,
       door,
+      formMode,
       startAnother: startAnother === null ? null : (JSON.parse(startAnother) as StoredIntent),
     });
   }, [
@@ -1113,6 +1197,7 @@ function useStoredThread(next: LegalBodyMemory | null) {
     ownerChoice,
     agentId,
     door,
+    formMode,
     startAnother,
   ]);
 }
@@ -1135,7 +1220,12 @@ function previewDerivation(
   };
 }
 
-function previewKit(config: AvailableConfig, phase: LegalBodyRailPhase): LegalBodyStepKit {
+function previewKit(
+  config: AvailableConfig,
+  phase: LegalBodyRailPhase,
+  remember: (patch: MemoryPatch) => void = () => {},
+  formMode: FormMode = "pro",
+): LegalBodyStepKit {
   return {
     config,
     tenant: PREVIEW_TENANT,
@@ -1145,10 +1235,11 @@ function previewKit(config: AvailableConfig, phase: LegalBodyRailPhase): LegalBo
     company: null,
     order: null,
     orders: [],
-    remember: () => {},
+    remember,
     startAnother: () => {},
     routeSignIn: () => false,
     door: config.formedDoor === "offered" || config.formedDoor === "cap_reached" ? "form" : "declare",
+    formMode,
     agentWallet: null,
     refreshAgentWallet: async () => {},
   };

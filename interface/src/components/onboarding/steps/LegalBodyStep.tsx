@@ -625,7 +625,7 @@ function UnresolvedPanel({
  *  Rendered only for a CONFIRMED sandbox — an unreported environment gets `UnresolvedPanel`. */
 function SandboxPanel() {
   return (
-    <Card className="border-[#febc2e]/30 bg-[#febc2e]/[0.05] p-6">
+    <Card className="border-amber-edge bg-amber-wash p-6">
       <div className="flex flex-wrap items-center gap-2.5">
         <AmberPill size="label">Demo formation (sandbox)</AmberPill>
       </div>

@@ -165,7 +165,7 @@ export function Callout({
     // where "info" would read as a fourth severity rather than the absence of one. Same pixels,
     // and deliberately so: one visual language, two names for the quiet end of it.
     muted: "border-line-strong bg-paper-2/70 text-muted",
-    warn: "border-[#febc2e]/30 bg-[#febc2e]/[0.07] text-[#f3cd72]",
+    warn: "border-amber-edge bg-amber-wash text-amber-ink",
     // Louder than `warn` on purpose, and reserved for the one thing that earns it: the platform's
     // record disagreeing with the chain. Spending it on anything routine is how a guardian learns
     // to ignore it.
@@ -230,7 +230,7 @@ export function AmberPill({
     <span
       title={title}
       className={cx(
-        "inline-flex items-center gap-1.5 rounded-full border border-[#febc2e]/40 bg-[#febc2e]/10 text-[#f3cd72]",
+        "inline-flex items-center gap-1.5 rounded-full border border-amber-edge bg-amber-wash text-amber-ink",
         sizes[size],
         className,
       )}
@@ -239,7 +239,7 @@ export function AmberPill({
         <span
           aria-hidden
           className={cx(
-            "shrink-0 rounded-full bg-[#febc2e]",
+            "shrink-0 rounded-full bg-amber-mark",
             size === "sm" ? "h-1 w-1" : "h-1.5 w-1.5",
           )}
         />

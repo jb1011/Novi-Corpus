@@ -340,7 +340,7 @@ export function AmendmentVetoCard({ entity }: { entity: EntityView }) {
             key={a.hash}
             className={cx(
               "mt-4 rounded-xl border px-4 py-3.5",
-              matchesApi ? "border-[#febc2e]/30 bg-[#febc2e]/[0.06]" : "border-[#ff5f57]/40 bg-[#ff5f57]/[0.07]",
+              matchesApi ? "border-amber-edge bg-amber-wash" : "border-[#ff5f57]/40 bg-[#ff5f57]/[0.07]",
             )}
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -353,7 +353,7 @@ export function AmendmentVetoCard({ entity }: { entity: EntityView }) {
                   "rounded-full border px-2.5 py-0.5 text-[10.5px] uppercase tracking-[0.14em]",
                   elapsed
                     ? "border-[#ff5f57]/40 bg-[#ff5f57]/10 text-[#ff8a84]"
-                    : "border-[#febc2e]/40 bg-[#febc2e]/10 text-[#f3cd72]",
+                    : "border-amber-edge bg-amber-wash text-amber-ink",
                 )}
               >
                 {elapsed ? "executable now" : "in timelock"}

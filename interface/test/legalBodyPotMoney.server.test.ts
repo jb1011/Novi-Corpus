@@ -367,7 +367,7 @@ describe("Add money and Send fee money", () => {
     expect(t).toContain(HELD("0.001"));
     expect(count(t, POT.feeMoneyLow)).toBe(1);
     expect(t.indexOf(POT.feeMoneyLow)).toBeGreaterThan(t.indexOf(POT.feeMoneyTitle));
-    expect(m).toContain("text-[#f3cd72]");
+    expect(m).toContain("text-amber-ink");
     nothingSent();
   });
 

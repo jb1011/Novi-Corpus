@@ -752,7 +752,7 @@ describe("an action's result", () => {
     const warning = result({ at: "done", action: "change", ok: false, lines: [POT.stoppedLine], hash: HASH });
     expect(text(warning)).not.toContain(POT.done);
     expect(text(warning)).toContain(POT.stoppedLine);
-    expect(warning).toContain("text-[#f3cd72]");
+    expect(warning).toContain("text-amber-ink");
   });
 
   test("a problem: its sentence, the transaction's link when there is one, and Check again only when the chain may still show it", () => {

@@ -44,6 +44,7 @@ import {
 import { noticeSentence } from "@/lib/legalBody/notice";
 import type { IdentitySuggestionEvent } from "@/lib/legalBody/resume";
 import type { OwnerChoice } from "@/lib/legalBody/storage";
+import { SwitchToPro } from "./FormModeChoice";
 import type { LegalBodyStepKit } from "./LegalBodyFlow";
 
 const I = LEGAL_BODY_COPY.identity;
@@ -129,7 +130,8 @@ export function IdentityStep({
     ? noticeSentence({ kind: "identity_taken", agentId: takenShown }, environment)
     : null;
 
-  const [choice, setChoice] = useState<Choice | null>(null);
+  const simplified = kit.formMode === "simplified";
+  const [choice, setChoice] = useState<Choice | null>(simplified ? "register" : null);
   const [idInput, setIdInput] = useState("");
   const [idProblem, setIdProblem] = useState<string | null>(null);
   const [uriInput, setUriInput] = useState("");
@@ -474,6 +476,7 @@ export function IdentityStep({
           </Button>
         </StepNav>
       )}
+      {simplified && <SwitchToPro onSwitch={() => kit.remember({ formMode: "pro" })} />}
     </div>
   );
 }

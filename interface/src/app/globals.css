@@ -30,8 +30,21 @@
   --accent-deep: #1e3a8a;
   --highlight: #6366f1;
 
+  /* Light is the first paint. Dark redefines these on html[data-theme="dark"]. */
+  --amber-ink: #7a5814;
+  --amber-wash: #f8f1de;
+  --amber-edge: #d7c08a;
+  --amber-mark: #a97b22;
+
   --background: var(--paper);
   --foreground: var(--ink);
+}
+
+html[data-theme="dark"] {
+  --amber-ink: #f3cd72;
+  --amber-wash: color-mix(in srgb, #febc2e 7%, transparent);
+  --amber-edge: color-mix(in srgb, #febc2e 30%, transparent);
+  --amber-mark: #febc2e;
 }
 
 @theme inline {
@@ -57,6 +70,10 @@
   --color-accent-soft: var(--accent-soft);
   --color-accent-deep: var(--accent-deep);
   --color-highlight: var(--highlight);
+  --color-amber-ink: var(--amber-ink);
+  --color-amber-wash: var(--amber-wash);
+  --color-amber-edge: var(--amber-edge);
+  --color-amber-mark: var(--amber-mark);
   --font-sans: var(--font-archivo);
   --font-mono: var(--font-archivo);
   --font-serif: var(--font-archivo);

@@ -79,8 +79,9 @@ html:not([data-theme="dark"]) .fsetup .switch [data-theme-set="light"]{backgroun
 .fsetup [class*="text-ink"]{color:var(--ink)}
 .fsetup [class*="text-muted"]{color:var(--muted)}
 .fsetup [class*="bg-paper"]{background:transparent}
-.fsetup [class*="rounded-2xl"],.fsetup [class*="rounded-xl"]{background:var(--panel-2);border-color:var(--line);box-shadow:none}
-.fsetup .fcard [class*="rounded-2xl"]{background:transparent;border-color:var(--line-2);border-radius:14px}
+.fsetup [class*="rounded-2xl"]:not([class*="amber-wash"]),.fsetup [class*="rounded-xl"]:not([class*="amber-wash"]){background:var(--panel-2);border-color:var(--line);box-shadow:none}
+.fsetup .text-amber-ink{color:var(--amber-ink)}
+.fsetup .fcard [class*="rounded-2xl"]:not([class*="amber-wash"]){background:transparent;border-color:var(--line-2);border-radius:14px}
 .fsetup header.mb-8{margin-bottom:22px}
 .fsetup header.mb-8 h1,.fsetup h1{font-size:32px;letter-spacing:-.03em}
 .fsetup header.mb-8 > div:first-child{font-size:12px;letter-spacing:.18em;text-transform:uppercase;color:var(--dim)}
@@ -164,10 +165,10 @@ html[data-theme="dark"] .fsetup input.grant-box[type="checkbox"]:checked{
 }
 .fsetup label,.fsetup li{min-width:0}
 .fsetup .fcard .items-baseline.justify-between{flex-direction:column;align-items:flex-start;gap:2px}
-.fsetup [role="note"]{margin:0;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--muted);font-size:14px}
-.fsetup [role="note"] p{color:var(--muted)}
-.fsetup [role="status"]{margin:0;border:1px solid color-mix(in srgb,var(--gold) 40%,var(--line));border-radius:12px;background:color-mix(in srgb,var(--gold) 10%,var(--panel));color:var(--ink);font-size:14px}
-.fsetup [role="status"] p{color:var(--ink)}
+.fsetup [role="note"]{margin:0;border:1px solid var(--amber-edge);border-radius:12px;background:var(--amber-wash);color:var(--amber-ink);font-size:14px}
+.fsetup [role="note"] p{color:var(--amber-ink)}
+.fsetup [role="status"]{margin:0;border:1px solid var(--amber-edge);border-radius:12px;background:var(--amber-wash);color:var(--amber-ink);font-size:14px}
+.fsetup [role="status"] p{color:var(--amber-ink)}
 .fsetup .step-nav{margin-top:28px}
 .fsetup dialog.wallet-guide{
   width:min(560px,calc(100vw - 32px));max-height:calc(100vh - 32px);margin:auto;padding:0;

@@ -69,7 +69,7 @@ const CHIP_SHAPE =
 const LEGAL_BODY_CHIP_CLASS: Record<LegalBodyChipKind, string> = {
   active:
     "border-accent/30 bg-accent/[0.07] text-accent-soft hover:bg-accent/[0.14] hover:text-ink",
-  inactive: "border-[#febc2e]/40 bg-[#febc2e]/10 text-[#f3cd72] hover:text-ink",
+  inactive: "border-amber-edge bg-amber-wash text-amber-ink hover:text-ink",
   unknown: "hairline-strong bg-paper-3/60 text-muted-2 hover:text-ink",
 };
 
@@ -251,14 +251,14 @@ export function AgentDashboard({
               className={cx(
                 "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11.5px] font-normal tracking-normal",
                 paused
-                  ? "border-[#febc2e]/40 bg-[#febc2e]/10 text-[#f3cd72]"
+                  ? "border-amber-edge bg-amber-wash text-amber-ink"
                   : "border-accent/30 bg-accent/10 text-accent-soft",
               )}
             >
               <span
                 className={cx(
                   "h-1.5 w-1.5 rounded-full",
-                  paused ? "bg-[#febc2e]" : "bg-accent animate-pulse",
+                  paused ? "bg-amber-mark" : "bg-accent animate-pulse",
                 )}
               />
               {paused ? "Paused" : "Operational"}
@@ -315,7 +315,7 @@ export function AgentDashboard({
             <span
               className={cx(
                 "relative h-5 w-9 shrink-0 rounded-full transition-colors",
-                paused ? "bg-[#febc2e]/40" : "bg-accent/50",
+                paused ? "bg-amber-mark/40" : "bg-accent/50",
               )}
             >
               <span

@@ -52,6 +52,7 @@ const memory = (over: Partial<LegalBodyMemory> = {}): LegalBodyMemory => ({
   ownerChoice: null,
   agentId: null,
   door: null,
+  formMode: null,
   startAnother: null,
   ...over,
 });
@@ -658,10 +659,12 @@ describe("startAnotherPatch: what a start-another click remembers", () => {
   test("a new company: no door chosen yet, and the companies there are at the click", () => {
     expect(startAnotherPatch("new_company", { companyId: "co_1", companies, orders })).toEqual({
       door: null,
+      formMode: null,
       startAnother: { kind: "another-company", known: ["co_1", "co_2"] },
     });
     expect(startAnotherPatch("new_company", { companyId: null, companies: [], orders: [] })).toEqual({
       door: null,
+      formMode: null,
       startAnother: { kind: "another-company", known: [] },
     });
   });

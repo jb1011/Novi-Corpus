@@ -675,8 +675,8 @@ describe("LegalBodyRecord, rendered", () => {
     const html = render();
     const standingCard = html.slice(0, html.indexOf(D.factsHeading));
     expect(standingCard).toContain(D.sandboxPill);
-    expect(standingCard).toContain("#febc2e");
-    expect(standingCard).toMatch(new RegExp(`text-\\[#f3cd72\\][^>]*>${D.sandboxStatement.slice(0, 20)}`));
+    expect(standingCard).toContain("amber-mark");
+    expect(standingCard).toMatch(new RegExp(`text-amber-ink[^>]*>${D.sandboxStatement.slice(0, 20)}`));
   });
 
   test("an active sandbox statement shows the sandbox wording before the yes sentence", () => {
@@ -692,7 +692,8 @@ describe("LegalBodyRecord, rendered", () => {
       environment: "production",
       read: answer(stated("active", { environment: "production" })),
     });
-    expect(html).not.toContain("#febc2e");
+    expect(html).not.toContain("amber-mark");
+    expect(html).not.toContain("amber-ink");
     expect(html).not.toContain(D.sandboxPill + "<");
     expect(html).toContain(D.sayLabel);
     expect(html).toContain(YES);

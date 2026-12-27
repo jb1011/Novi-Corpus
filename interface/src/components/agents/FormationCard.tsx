@@ -75,7 +75,7 @@ export function FormationCard({ formation }: { formation: Formation }) {
   const requiredActions = formation.requiredActions ?? [];
 
   return (
-    <Card className={cx("p-4", !confirmedReal && "border-[#febc2e]/25 bg-[#febc2e]/[0.04]")}>
+    <Card className={cx("p-4", !confirmedReal && "border-amber-edge bg-amber-wash")}>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-[20px] font-medium leading-tight tracking-[-0.02em] text-ink">
           Legal formation
@@ -129,13 +129,13 @@ export function FormationCard({ formation }: { formation: Formation }) {
           it links rather than duplicating the forms: an identity edited in two places is an
           identity edited in the wrong one. */}
       {parked.length > 0 && companyId && (
-        <div className="mt-5 rounded-xl border border-[#febc2e]/30 bg-[#febc2e]/[0.07] px-4 py-3">
+        <div className="mt-5 rounded-xl border border-amber-edge bg-amber-wash px-4 py-3">
           <div className="text-[12px] font-medium text-ink">
             This filing has stopped and is waiting on you
           </div>
           <ul className="mt-2 flex flex-col gap-1.5">
             {parked.map((k) => (
-              <li key={k} className="text-[11.5px] leading-[1.5] text-[#f3cd72]">
+              <li key={k} className="text-[11.5px] leading-[1.5] text-amber-ink">
                 {parkSummary(copy, k)}
               </li>
             ))}
@@ -150,11 +150,11 @@ export function FormationCard({ formation }: { formation: Formation }) {
       )}
 
       {requiredActions.length > 0 && (
-        <div className="mt-5 rounded-xl border border-[#febc2e]/30 bg-[#febc2e]/[0.07] px-4 py-3">
+        <div className="mt-5 rounded-xl border border-amber-edge bg-amber-wash px-4 py-3">
           <div className="text-[12px] font-medium text-ink">Action needed before this can file</div>
           <ul className="mt-2 flex flex-col gap-2">
             {requiredActions.map((code) => (
-              <li key={code} className="text-[11.5px] leading-[1.5] text-[#f3cd72]">
+              <li key={code} className="text-[11.5px] leading-[1.5] text-amber-ink">
                 {requiredActionCopy(code)}
                 <span className="ml-1.5 font-mono text-[10.5px] text-muted-2">{code}</span>
               </li>
@@ -196,7 +196,7 @@ export function FormationCard({ formation }: { formation: Formation }) {
 function statusTone(status: FormationStatus, environment: FormationEnvironment): string {
   const tone = filingTone(environment, status);
   if (tone === "failed") return "text-[#ff8a84]";
-  if (!mayRenderConfirmed(tone)) return "text-[#f3cd72]";
+  if (!mayRenderConfirmed(tone)) return "text-amber-ink";
   if (status === "filed" || status === "complete") return "text-emerald-300";
   return "text-muted";
 }

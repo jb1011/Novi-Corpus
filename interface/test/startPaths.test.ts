@@ -166,6 +166,7 @@ describe("startContinue: the one write the start makes, on Continue", () => {
     ownerChoice: null,
     agentId: null,
     door: null,
+    formMode: null,
     startAnother: null,
     ...over,
   });

@@ -188,7 +188,7 @@ function WalletCard({ card, onOpen }: { card: DoneWalletCard; onOpen: () => void
         className="block w-full cursor-pointer px-6 py-5 text-left transition-colors hover:bg-paper-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/60"
       >
         <span className="block text-[14px] font-medium text-ink">{AW.doneTitle}</span>
-        <span className="mt-1 block text-[13px] leading-[1.6] text-[#f3cd72]">{CARD_LINES[card]}</span>
+        <span className="mt-1 block text-[13px] leading-[1.6] text-amber-ink">{CARD_LINES[card]}</span>
       </button>
     </Card>
   );

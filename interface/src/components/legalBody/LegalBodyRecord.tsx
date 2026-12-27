@@ -26,7 +26,7 @@ function potSentence(read: PublicRead<LegalBodyByAgent> | null): string | null {
 /** The standing's tones. There is no green: `active` takes the accent. */
 const TONE_CLASS: Record<StandingPresentation["tone"], string> = {
   accent: "border-accent/30 bg-accent/10 text-accent-soft",
-  amber: "border-[#febc2e]/40 bg-[#febc2e]/10 text-[#f3cd72]",
+  amber: "border-amber-edge bg-amber-wash text-amber-ink",
   neutral: "border-line-strong bg-paper-2/70 text-muted",
 };
 
@@ -59,7 +59,7 @@ export function SandboxPill() {
 }
 
 /** Amber words: the sandbox said out loud. */
-const AMBER_TEXT = "text-[#f3cd72]";
+const AMBER_TEXT = "text-amber-ink";
 
 /**
  * A legal body's public record, as a stranger reads it: the standing in a few words, the facts of

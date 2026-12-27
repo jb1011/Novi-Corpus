@@ -9,7 +9,7 @@ export function ReviewBanner({ lines }: { lines: string[] }) {
   return (
     <div
       role="status"
-      className="mb-6 flex flex-col gap-1 rounded-xl border border-[#febc2e]/30 bg-[#febc2e]/[0.07] px-4 py-3 text-[12.5px] leading-[1.5] text-[#f3cd72]"
+      className="mb-6 flex flex-col gap-1 rounded-xl border border-amber-edge bg-amber-wash px-4 py-3 text-[12.5px] leading-[1.5] text-amber-ink"
     >
       {lines.map((line) => (
         <p key={line}>{line}</p>

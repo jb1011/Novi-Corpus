@@ -64,6 +64,7 @@ import {
 import { NOTICE_WAIT_MS, lastReadAtMs, noticeWaiting } from "@/lib/legalBody/polling";
 import { flowNowMs } from "@/lib/legalBody/resume";
 import { GrantOrderPanel, type HeldProblems } from "./GrantFormCard";
+import { SimplifiedGrantPanel } from "./SimplifiedGrantPanel";
 import { GuardianNoticeBox } from "./GuardianNoticeBox";
 import { LegalText } from "./LegalText";
 import { NoticeEmailCard } from "./NoticeEmailCard";
@@ -268,17 +269,33 @@ function PlaceOrder({
   }
 
   if (entry.kind === "grant") {
+    const simplified = kit.formMode === "simplified";
     return (
       <>
-        <AgreementHeader title={A.inWords.titleBefore} intro={A.inWords.introBefore} />
-        <GrantOrderPanel
-          form={entry.form}
-          companyId={companyId}
-          busy={submitting}
-          problems={grantProblems}
-          onPlace={(grant) => void onPlace(grant)}
-          routeSignIn={kit.routeSignIn}
+        <AgreementHeader
+          title={simplified ? LEGAL_BODY_COPY.formMode.grantTitle : A.inWords.titleBefore}
+          intro={simplified ? LEGAL_BODY_COPY.formMode.grantIntro : A.inWords.introBefore}
         />
+        {simplified ? (
+          <SimplifiedGrantPanel
+            form={entry.form}
+            companyId={companyId}
+            busy={submitting}
+            problems={grantProblems}
+            onPlace={(grant) => void onPlace(grant)}
+            routeSignIn={kit.routeSignIn}
+            onSwitchToPro={() => kit.remember({ formMode: "pro" })}
+          />
+        ) : (
+          <GrantOrderPanel
+            form={entry.form}
+            companyId={companyId}
+            busy={submitting}
+            problems={grantProblems}
+            onPlace={(grant) => void onPlace(grant)}
+            routeSignIn={kit.routeSignIn}
+          />
+        )}
         {said && (
           <Callout tone="warn" className="mt-6">
             {said}

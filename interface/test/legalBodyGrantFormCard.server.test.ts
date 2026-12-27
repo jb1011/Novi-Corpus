@@ -35,6 +35,7 @@ import {
   previewOnScreen,
   previewRefusalOf,
 } from "@/components/legalBody/GrantFormCard";
+import { SimplifiedGrantPanel } from "@/components/legalBody/SimplifiedGrantPanel";
 import { ApiError } from "@/lib/api/types";
 import { LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
 import {
@@ -477,5 +478,25 @@ describe("the panel, first rendered", () => {
     expect(buttons(html).map((b) => b.label).filter((label) => label === G.preview || label === G.place)).toEqual([
       G.preview,
     ]);
+  });
+
+  test("simplified: the preset is on screen, one cap is asked, and the full form is offered", () => {
+    const html = renderToString(
+      createElement(SimplifiedGrantPanel, {
+        form: served(),
+        companyId: "co_test",
+        busy: false,
+        problems: null,
+        onPlace: vi.fn(),
+        routeSignIn: vi.fn(() => false),
+        onSwitchToPro: vi.fn(),
+      }),
+    );
+    const page = textOf(html);
+    for (const line of LEGAL_BODY_COPY.formMode.grantLines) expect(page).toContain(line);
+    expect(page).toContain(LEGAL_BODY_COPY.formMode.grantCap);
+    expect(page).toContain(LEGAL_BODY_COPY.formMode.switchToPro);
+    expect(html).toContain('id="simplified-grant-cap"');
+    expect(page).not.toContain(G.allowed);
   });
 });

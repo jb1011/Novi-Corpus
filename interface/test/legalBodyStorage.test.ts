@@ -3,7 +3,7 @@
  *
  * The flow handles a company name, a filing number, a declarant's name and title, a signed
  * statement, the typed data behind it and a signature. None of that belongs in a browser store:
- * what survives a reload is five opaque values, and the memory is an ALLOWLIST so a field nobody
+ * what survives a reload is a handful of opaque values, and the memory is an ALLOWLIST so a field nobody
  * thought about is not persisted. The cases below call the functions and inspect the bytes they
  * produce, because a list of names can only say what the source looks like.
  *
@@ -39,6 +39,7 @@ function fullMemory(over: Partial<LegalBodyMemory> = {}): LegalBodyMemory {
     ownerChoice: "this-wallet",
     agentId: "42",
     door: "declare",
+    formMode: null,
     startAnother: null,
     ...over,
   };
@@ -116,6 +117,7 @@ describe("the allowlist", () => {
       "ownerChoice",
       "agentId",
       "door",
+      "formMode",
       "startAnother",
     ]);
     // The built memory carries exactly those names: none missing, none added.
@@ -157,6 +159,7 @@ describe("the allowlist", () => {
       ownerChoice: null,
       agentId: null,
       door: null,
+      formMode: null,
       startAnother: null,
     });
     const bytes = JSON.stringify(memory);

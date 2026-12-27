@@ -219,7 +219,7 @@ function PasskeyVisual({ state }: { state: PasskeyState }) {
                 state === "registered"
                   ? "bg-accent"
                   : state === "pending"
-                    ? "bg-[#febc2e] animate-pulse"
+                    ? "bg-amber-mark animate-pulse"
                     : state === "error"
                       ? "bg-[#ff5f57]"
                       : "bg-muted-2",

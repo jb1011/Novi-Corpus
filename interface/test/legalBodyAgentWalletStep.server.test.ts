@@ -208,6 +208,21 @@ describe("the browser branch, before any click", () => {
     expect(page).toContain(`${LEGAL_BODY_COPY.identity.yourIdentity} ${AGENT_ID}`);
   });
 
+  test("simplified: the usual wallet card is already chosen, and the full form is offered", () => {
+    const page = text(
+      renderToString(
+        createElement(AgentWalletStep, {
+          kit: { ...kit(NEEDED), formMode: "simplified" },
+          agentId: AGENT_ID,
+          onSwitchToPro: vi.fn(),
+        }),
+      ),
+    );
+    expect(page).toContain(AW.hasKeyTitle);
+    expect(page).toContain(AW.addressLabel);
+    expect(page).toContain(LEGAL_BODY_COPY.formMode.switchToPro);
+  });
+
   test("a registry naming no wallet says so", () => {
     const page = text(markup(kit(NEEDED, "none")));
     expect(page).toContain(AW.todayNone);

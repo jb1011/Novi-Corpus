@@ -169,6 +169,17 @@ describe("the render", () => {
     markup("production");
     expect(calls.requests).toBe(0);
   });
+
+  test("simplified: the purpose is filled in, the intro says so, and the full form is offered", () => {
+    const html = renderToString(
+      createElement(FormCompanyStep, { kit: { ...kit("sandbox"), formMode: "simplified" } }),
+    );
+    const page = text(html);
+    expect(page).toContain(LEGAL_BODY_COPY.formMode.companyIntro);
+    expect(html).toContain("Operating autonomous software agents.");
+    expect(page).toContain(LEGAL_BODY_COPY.formMode.switchToPro);
+    expect(page).not.toContain(C.sandboxIntro);
+  });
 });
 
 describe("the sources", () => {

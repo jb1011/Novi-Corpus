@@ -6,7 +6,7 @@ import type { Address } from "@/lib/api/types";
  * The flow handles a company name, a filing number, a declarant's name and title, a statement,
  * the typed data behind it and a signature. None of that is written to a browser store. What
  * survives a reload is which wallet the memory belongs to, the backend's handles for the company
- * and the order, the two draft-only choices, the company door, and a "start another" click with the
+ * and the order, the two draft-only choices, the company door, Simplified or Pro, and a "start another" click with the
  * handles there were when it was made; everything else is read back from the server.
  *
  * Persistence is an ALLOWLIST, and each value is checked against its shape on the way in and on
@@ -26,11 +26,14 @@ export const PERSISTED_LEGAL_BODY_KEYS = [
   "ownerChoice",
   "agentId",
   "door",
+  "formMode",
   "startAnother",
 ] as const satisfies readonly (keyof LegalBodyMemory)[];
 
 export type OwnerChoice = "this-wallet" | "elsewhere";
 export type DoorChoice = "declare" | "form";
+/** Simplified or Pro, picked on the form a company path. */
+export type FormMode = "simplified" | "pro";
 
 /**
  * A "start another" click, kept until what it starts exists: handles only.
@@ -56,6 +59,8 @@ export type LegalBodyMemory = {
   agentId: string | null;
   /** The company door, picked on the choice of paths. Null until the person picks one. */
   door: DoorChoice | null;
+  /** Simplified or Pro, picked on the form a company path. Null until the person picks one. */
+  formMode: FormMode | null;
   /** A "start another" click, until what it starts exists. */
   startAnother: StoredIntent | null;
 };
@@ -67,6 +72,7 @@ const HANDLE = /^[A-Za-z0-9_-]{1,80}$/;
 const AGENT_ID = /^(?:0|[1-9][0-9]{0,77})$/;
 const OWNER_CHOICES: readonly OwnerChoice[] = ["this-wallet", "elsewhere"];
 const DOORS: readonly DoorChoice[] = ["declare", "form"];
+const FORM_MODES: readonly FormMode[] = ["simplified", "pro"];
 
 /** Whether a value has the shape of the backend's handles, the one the store keeps them in. */
 export function isHandle(value: string): boolean {
@@ -87,6 +93,10 @@ function ownerChoiceOf(value: unknown): OwnerChoice | null {
 
 function doorOf(value: unknown): DoorChoice | null {
   return DOORS.find((door) => door === value) ?? null;
+}
+
+function formModeOf(value: unknown): FormMode | null {
+  return FORM_MODES.find((mode) => mode === value) ?? null;
 }
 
 /** An own property only: nothing inherited is picked. */
@@ -137,6 +147,7 @@ export function buildLegalBodyMemory(
     ownerChoice: ownerChoiceOf(own(state, "ownerChoice")),
     agentId: matching(own(state, "agentId"), AGENT_ID),
     door: doorOf(own(state, "door")),
+    formMode: formModeOf(own(state, "formMode")),
     startAnother: intentOf(own(state, "startAnother")),
   };
 }

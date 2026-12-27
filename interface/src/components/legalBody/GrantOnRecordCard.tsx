@@ -54,7 +54,7 @@ export function GrantOnRecordCard({
   return (
     <Card className="mb-6 p-6">
       <SectionTitle>{G.title}</SectionTitle>
-      {line !== null && <p className="mt-3 text-[13px] leading-[1.6] text-[#f3cd72]">{line}</p>}
+      {line !== null && <p className="mt-3 text-[13px] leading-[1.6] text-amber-ink">{line}</p>}
       <LegalText text={shortenHexInText(shown.scheduleA)} className="mt-4" />
       {shown.state === "in_force" && (
         <Link

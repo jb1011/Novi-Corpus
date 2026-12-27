@@ -259,7 +259,7 @@ export function FundStep({
               {waitingForWallet && (
                 <p
                   role="status"
-                  className="flex items-center gap-2 text-[11.5px] text-[#f3cd72]"
+                  className="flex items-center gap-2 text-[11.5px] text-amber-ink"
                 >
                   {/* `Spinner` is already `aria-hidden` (primitives.tsx), so the live region
                       announces the sentence and not the decoration. */}

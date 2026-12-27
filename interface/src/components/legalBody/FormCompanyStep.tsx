@@ -37,6 +37,12 @@ import {
 } from "@/lib/formation/companyIntake";
 import { LEGAL_BODY_COPY, fillCopy } from "@/lib/legalBody/copy";
 import {
+  SIMPLIFIED_INDUSTRY,
+  simplifiedCompanyIntake,
+  withSimplifiedFirstName,
+} from "@/lib/legalBody/formMode";
+import { SwitchToPro } from "./FormModeChoice";
+import {
   formedCreateControls,
   runFormedCreate,
   type FormedCreateAttempt,
@@ -64,7 +70,13 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
   const createParty = useCreateFormationPartyMutation();
   const createCompany = useCreateCompanyMutation({ rereadCompanies: true });
   const [party, setParty] = useState<FormationParty>(emptyParty);
-  const [intake, setIntake] = useState<CompanyIntakeForm>(emptyCompanyIntake);
+  const simplified = kit.formMode === "simplified";
+  const [intake, setIntake] = useState<CompanyIntakeForm>(() =>
+    kit.formMode === "simplified"
+      ? simplifiedCompanyIntake(emptyCompanyIntake(), new Set())
+      : emptyCompanyIntake(),
+  );
+  const [industryTouched, setIndustryTouched] = useState(false);
   const [ssn, setSsn] = useState("");
   const [marketing, setMarketing] = useState(false);
   const [showErrors, setShowErrors] = useState(false);
@@ -79,7 +91,18 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
     [rulesQuery.data?.industries],
   );
   const partyErrors = validateParty(party, { names: !production });
-  const intakeErrors = validateCompanyIntake(intake, rules, industries.known);
+  const intakeShown: CompanyIntakeForm = simplified
+    ? {
+        ...intake,
+        industryLabel:
+          industryTouched || intake.industryLabel.trim() !== ""
+            ? intake.industryLabel
+            : industries.known.has(SIMPLIFIED_INDUSTRY)
+              ? SIMPLIFIED_INDUSTRY
+              : "",
+      }
+    : intake;
+  const intakeErrors = validateCompanyIntake(intakeShown, rules, industries.known);
   const copy = formationCopyOf(configQuery.data);
   const controls = formedCreateControls({
     created,
@@ -93,6 +116,25 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
     setParty((current) => ({ ...current, [key]: value }));
   }
 
+  function onIntake(next: CompanyIntakeForm) {
+    if (!simplified) {
+      setIntake(next);
+      return;
+    }
+    if (next.industryLabel !== intakeShown.industryLabel) setIndustryTouched(true);
+    if ((next.names[0] ?? "") !== (intake.names[0] ?? "")) {
+      setIntake(
+        withSimplifiedFirstName(
+          { ...next, names: [intake.names[0] ?? "", next.names[1] ?? "", next.names[2] ?? ""] },
+          next.names[0] ?? "",
+          rules,
+        ),
+      );
+      return;
+    }
+    setIntake(next);
+  }
+
   function create() {
     return runFormedCreate(attempt, createOnce);
   }
@@ -101,7 +143,7 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
   async function createOnce(hold: () => void) {
     setShowErrors(true);
     setSaid(null);
-    if (!isCompanyIntakeValid(intake, rules, industries.known)) return;
+    if (!isCompanyIntakeValid(intakeShown, rules, industries.known)) return;
     if (production && !names) {
       setSaid(C.identity);
       return;
@@ -119,9 +161,9 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
       );
       ({ companyId } = await createCompany.mutateAsync({
         partyId,
-        names: intake.names.map((name) => name.trim()),
-        businessPurpose: intake.businessPurpose.trim(),
-        industryLabel: intake.industryLabel,
+        names: intakeShown.names.map((name) => name.trim()),
+        businessPurpose: intakeShown.businessPurpose.trim(),
+        industryLabel: intakeShown.industryLabel,
         for: "legal_body",
         ...(production && usa && ssn.trim() ? { ssn: ssn.trim() } : {}),
         ...(!production ? { synthetic: true as const } : {}),
@@ -143,7 +185,13 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
       <StepHeader
         eyebrow={LEGAL_BODY_COPY.rail.labels.company}
         title={C.title}
-        intro={production ? C.intro : C.sandboxIntro}
+        intro={
+          simplified
+            ? LEGAL_BODY_COPY.formMode.companyIntro
+            : production
+              ? C.intro
+              : C.sandboxIntro
+        }
       />
       {!production && (
         <div className="mb-5">
@@ -153,14 +201,15 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
       <fieldset disabled={controls.fieldsDisabled} className="m-0 min-w-0 border-0 p-0">
         <Card className="flex flex-col gap-5 p-6">
           <CompanyIntakeFields
-            form={intake}
+            key={simplified ? intakeShown.industryLabel || "simplified-industry" : "formed-intake"}
+            form={intakeShown}
             errors={intakeErrors}
             showErrors={showErrors}
             industries={industries}
             loading={rulesQuery.isPending}
             idPrefix="formed-company"
             nameHint="DAO LLC is added at filing"
-            onChange={setIntake}
+            onChange={onIntake}
           />
         </Card>
         {production && (
@@ -214,6 +263,7 @@ export function FormCompanyStep({ kit }: { kit: LegalBodyStepKit }) {
           {C.create}
         </Button>
       </StepNav>
+      {simplified && <SwitchToPro onSwitch={() => kit.remember({ formMode: "pro" })} />}
     </div>
   );
 }

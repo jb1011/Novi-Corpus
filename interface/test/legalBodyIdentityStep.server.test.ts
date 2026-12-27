@@ -141,6 +141,12 @@ describe("the three cards", () => {
     );
   });
 
+  test("simplified: register is already chosen, and the full form is offered", () => {
+    const page = text({ ...kit(), formMode: "simplified" });
+    expect(page).toContain(I.uriLabel);
+    expect(page).toContain(LEGAL_BODY_COPY.formMode.switchToPro);
+  });
+
   test("rendering, effects included, reads nothing, sends nothing and remembers nothing", () => {
     const k = kit();
     text(k);

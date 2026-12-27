@@ -427,7 +427,7 @@ export function GrantRevokePanelView({
         <li>{R.noUndoing}</li>
         <li>{R.noWayBack}</li>
       </ul>
-      <p className="mt-4 text-[13px] leading-[1.6] text-[#f3cd72]">{R.pot}</p>
+      <p className="mt-4 text-[13px] leading-[1.6] text-amber-ink">{R.pot}</p>
       <p className="mt-4 text-[13px] leading-[1.6] text-muted">{R.wallet}</p>
 
       <div className="mt-5 flex flex-wrap gap-3">

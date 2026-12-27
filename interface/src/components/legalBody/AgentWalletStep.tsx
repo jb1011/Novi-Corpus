@@ -50,6 +50,7 @@ import { stepLifetime } from "@/lib/legalBody/lifetime";
 import type { SignatureProblem } from "@/lib/legalBody/paste";
 import { pointerTxStage } from "@/lib/legalBody/pointer";
 import { AddressForm, BrowserPanel, ElsewherePanel, MessagePanel } from "./AgentWalletPanels";
+import { SwitchToPro } from "./FormModeChoice";
 import { IdentityLine } from "./IdentityLine";
 import type { LegalBodyStepKit } from "./LegalBodyFlow";
 
@@ -121,6 +122,7 @@ export function AgentWalletStep({
   agentId,
   mode = "draft",
   onWalletSet,
+  onSwitchToPro,
 }: {
   kit: LegalBodyStepKit;
   agentId: string;
@@ -129,6 +131,8 @@ export function AgentWalletStep({
    *  own set (the opening read, a click, the paste branch's timed reads, the read after the
    *  receipt), so the done page asks its record again (`useRecordAfterWallet`). */
   onWalletSet?: (wallet: Address) => void;
+  /** Draft simplified only: the flow remembers Pro. This step never writes a browser store. */
+  onSwitchToPro?: () => void;
 }) {
   const { config, tenant, derivation } = kit;
   const environment = config.environment;
@@ -194,11 +198,14 @@ export function AgentWalletStep({
     void openingRead.current();
   }, [mode]);
 
-  const [stage, setStage] = useState<AgentWalletStage>({ at: "choose" });
+  const simplified = kit.formMode === "simplified" && mode === "draft";
+  const [stage, setStage] = useState<AgentWalletStage>(
+    simplified ? { at: "address", choice: "has_key" } : { at: "choose" },
+  );
   // The card chosen, kept once the stage moves past the address.
-  const [choice, setChoice] = useState<AgentWalletChoice | null>(null);
+  const [choice, setChoice] = useState<AgentWalletChoice | null>(simplified ? "has_key" : null);
   // The guide stays on the current task until that task is done, or the person closes it.
-  const [guideOpen, setGuideOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(simplified);
   const [addressDraft, setAddressDraft] = useState("");
   const [addressProblem, setAddressProblem] = useState<string | null>(null);
   const [signatureDraft, setSignatureDraft] = useState("");
@@ -781,6 +788,7 @@ export function AgentWalletStep({
           </Button>
         </StepNav>
       )}
+      {simplified && onSwitchToPro && <SwitchToPro onSwitch={onSwitchToPro} />}
     </div>
   );
 }

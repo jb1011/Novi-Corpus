@@ -309,7 +309,7 @@ function actPart(act: ActOnScreen) {
         : null;
   return (
     <div className="flex flex-col gap-5">
-      {act.testRecord && <p className="text-[13px] leading-[1.6] text-[#f3cd72]">{W.testRecord}</p>}
+      {act.testRecord && <p className="text-[13px] leading-[1.6] text-amber-ink">{W.testRecord}</p>}
       <dl className="flex flex-col gap-2">
         {fields.map(([label, value]) => (
           <div key={label} className="grid gap-1 sm:grid-cols-[180px_1fr] sm:gap-3">

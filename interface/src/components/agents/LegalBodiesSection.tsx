@@ -29,7 +29,7 @@ const NOTE: Record<NonNullable<AccountRow["note"]>, string> = {
 const STATE_CLASS: Record<AccountRow["state"], string> = {
   in_progress: "text-muted",
   linked: "text-ink",
-  attention: "text-[#f3cd72]",
+  attention: "text-amber-ink",
 };
 
 /**

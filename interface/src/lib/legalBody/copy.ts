@@ -474,6 +474,37 @@ export const LEGAL_BODY_COPY = {
     actions: "What the filing needs",
   },
 
+  /** Simplified or Pro, asked once on the form a company path, before the company form. */
+  formMode: {
+    eyebrow: "Form a company",
+    title: "How do you want to fill this in?",
+    continue: "Continue",
+    switchToPro: "Use the full form",
+    simplified: {
+      title: "Simplified",
+      body: "We fill in the usual choices. You still give the company name, your details, and one spending cap. You can switch to the full form at any step.",
+    },
+    pro: {
+      title: "Pro",
+      body: "You make every choice yourself: the names, the industry, what the agent may do, and the later steps.",
+    },
+    companyIntro:
+      "Give the company a name and your details. The purpose, the industry and the two alternate names are filled in. You can change them.",
+    grantTitle: "What the agent may do",
+    grantIntro:
+      "The usual grant for an agent that does work, takes on jobs, sends invoices and takes payment. Set one cap. Above that amount, your signature is needed. Hiring, borrowing and moving property stay not allowed.",
+    grantCap: "Largest amount the agent may handle alone (USD)",
+    grantCapHint: "This cap applies to a deal, a job and an invoice.",
+    capProblem: "Enter a whole number of US dollars, at least 1.",
+    capMax: "Keep this at most {max} US dollars.",
+    grantLines: [
+      "The agent may provide services, accept a job, send invoices and take payment.",
+      "Buying, paying and hiring a contractor stay not allowed.",
+      "The agent may deal with anyone.",
+      "The grant lasts until you revoke it.",
+    ],
+  },
+
   company: {
     declarationsOff: "This deployment does not take new declarations.",
     nameHintSandbox: "On this deployment the company name must say it is a test.",

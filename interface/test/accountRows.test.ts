@@ -671,7 +671,7 @@ describe("legalBodiesView: what the section shows", () => {
 
 describe("LegalBodiesSection, as the server renders it", () => {
   /** The amber pill's markup ending in the record's sandbox word. */
-  const SANDBOX_PILL = new RegExp(`#febc2e[^>]*>(?:<span[^>]*></span>)?${LEGAL_BODY_COPY.done.sandboxPill}</span>`);
+  const SANDBOX_PILL = new RegExp(`bg-amber-mark[^>]*></span>${LEGAL_BODY_COPY.done.sandboxPill}</span>`);
   const legalBodyConfig = (environment: "sandbox" | "production"): LegalBodyConfig => ({
     available: true,
     declarations: true,

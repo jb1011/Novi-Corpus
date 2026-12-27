@@ -94,12 +94,22 @@ describe("the registry's answer for the draft's identity", () => {
   });
 });
 
+describe("the agreement phase", () => {
+  test("a formed company with no pick asks Simplified or Pro before the grant", () => {
+    const agreement = between('case "agreement":', 'case "identity":', code.indexOf("function body()"));
+    expect(agreement).toContain("askFormModeBeforeGrant(");
+    expect(agreement).toContain("<FormModeChoice");
+    expect(agreement).toContain("remember({ formMode })");
+  });
+});
+
 describe("the wallet phase", () => {
   test('case "wallet" renders the agent\'s wallet step, in its draft mode, one per order', () => {
     const wallet = between('case "wallet":', 'case "link":', code.indexOf("function body()"));
-    expect(wallet).toContain(
-      '<AgentWalletStep key={kit.orderId ?? "none"} kit={kit} agentId={choices.agentId} />',
-    );
+    expect(wallet).toContain('key={kit.orderId ?? "none"}');
+    expect(wallet).toContain("kit={kit}");
+    expect(wallet).toContain("agentId={choices.agentId}");
+    expect(wallet).toContain("onSwitchToPro=");
     // The draft is the step's default mode: the shell's read and the derivation drive it.
     expect(wallet).not.toContain("mode=");
   });
@@ -127,7 +137,9 @@ describe("the account's review line", () => {
 
 describe("the rail preview", () => {
   test("the signed out preview hands the screen a full memory, and a live step change drops the preview without an effect", () => {
-    expect(code).toContain("buildLegalBodyMemory({ tenant: PREVIEW_TENANT, door: previewDoor })");
+    expect(code).toContain("tenant: PREVIEW_TENANT");
+    expect(code).toContain("door: previewDoor");
+    expect(code).toContain("formMode: previewFormMode");
     expect(code).not.toContain("memory: { tenant: PREVIEW_TENANT, door: previewDoor }");
     expect(code).not.toMatch(/useEffect\(\(\) => \{\s*setPreviewPhase\(null\);\s*\}, \[current\]\)/);
     expect(code).toContain("if (previewFor !== current)");
