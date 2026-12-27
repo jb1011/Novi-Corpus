@@ -22,6 +22,7 @@ import { SYSTEM_ACTOR } from "../identity/sweep";
 import { type GuardianScopeMode, guardianScopeMode } from "../legalBody/guardianScope";
 import { legalTextsOf } from "../legalBody/texts/sets";
 import { opsLog } from "../observability/opsLog";
+import { SqliteAccountRepository } from "../persistence/accountRepository";
 import {
   type FormationPartyRepository,
   SqliteFormationPartyRepository,
@@ -37,13 +38,13 @@ import {
   validateResidenceException,
 } from "../persistence/residenceRepository";
 import { SqliteWorldStore } from "../persistence/worldStore";
+import { ACCOUNT_ARG_HELP, resolveAccountArg } from "./accountArg";
 import {
   OPERATOR_NAME,
   hasTables,
   osUser,
   parseOperator,
   parseReason,
-  parseTenant,
   print,
   refuse,
   withDatabase,
@@ -72,7 +73,6 @@ import {
  * is kept for ever: it holds no personal data, as the screening's reasons hold none.
  */
 
-const TENANT_HELP = "the guardian's account: its wallet address";
 const REASON_HELP =
   "why, at most 300 characters; kept for ever, so no personal data, never a name or a place";
 const EXPECT_LATEST_HELP = "the tenant's latest declaration id, as identity:show prints it";
@@ -546,7 +546,7 @@ export function decideResidence(
   tenantArg: string,
   opts: ResidenceDecisionOptions,
 ): Record<string, unknown> {
-  const tenantId = parseTenant(tenantArg);
+  const tenantId = resolveAccountArg(new SqliteAccountRepository(db), tenantArg);
   if (opts.operator === undefined) refuse("--operator is required");
   const operator = parseOperator(opts.operator, RESERVED_OPERATOR);
   if (opts.reason === undefined) refuse("--reason is required");
@@ -672,7 +672,7 @@ export function exceptResidence(
   tenantArg: string,
   opts: ResidenceExceptionOptions,
 ): Record<string, unknown> {
-  const tenantId = parseTenant(tenantArg);
+  const tenantId = resolveAccountArg(new SqliteAccountRepository(db), tenantArg);
   if (opts.country === undefined) refuse("--country is required");
   const place = residencePlaceOf(opts.country, opts.region);
   if (place === undefined)
@@ -794,7 +794,7 @@ export function registerResidenceCommands(program: Command): void {
   const decision = (name: string, description: string, confirm: string): Command =>
     program
       .command(name)
-      .argument("<tenantId>", TENANT_HELP)
+      .argument("<tenantId>", ACCOUNT_ARG_HELP)
       .description(`${description}. Rows are kept for ever: no personal data in the reason`)
       .requiredOption("--reason <text>", REASON_HELP)
       .requiredOption("--operator <name>", `who decides: ${OPERATOR_NAME.source}`)
@@ -824,7 +824,7 @@ export function registerResidenceCommands(program: Command): void {
   const exception = (name: string, description: string, confirm: string): Command =>
     program
       .command(name)
-      .argument("<tenantId>", TENANT_HELP)
+      .argument("<tenantId>", ACCOUNT_ARG_HELP)
       .description(
         `${description}. The place is printed on the operator's terminal only, never in an ops line. Rows are kept for ever: no personal data in the reason`,
       )

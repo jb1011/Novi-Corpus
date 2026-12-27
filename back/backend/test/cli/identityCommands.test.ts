@@ -374,6 +374,7 @@ function renewalBegun(
 
 describe("identity:record", () => {
   test("record without --yes writes nothing and prints the plan", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
 
     const { output, ops } = await run<{
@@ -397,6 +398,7 @@ describe("identity:record", () => {
   });
 
   test("record passed stores passed with expires_at three calendar years later (2026-11-10T12:00Z → 2029-11-10T12:00Z)", async () => {
+    seedLegacyAccount(db, guardian);
     vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 10, 10, 13) });
     human(guardian, "1001");
 
@@ -446,6 +448,7 @@ describe("identity:record", () => {
   });
 
   test("record refuses a completion time in the future, or one that is not a time with its zone", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const tomorrow = new Date(Date.now() + DAY).toISOString();
 
@@ -462,6 +465,7 @@ describe("identity:record", () => {
   });
 
   test('record with a watchlist hit stores needs_review with ["watchlist_hit"]', async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
 
     const output = await recorded(guardian, { "--watchlist": "hit" });
@@ -474,6 +478,7 @@ describe("identity:record", () => {
   });
 
   test("record with an expired document and a blocked country stores needs_review with both codes", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
 
     const output = await run<Recorded>(
@@ -488,6 +493,7 @@ describe("identity:record", () => {
   });
 
   test("record with --result needs_review stores the provider's flag", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
 
     const output = await recorded(guardian, { "--result": "needs_review" });
@@ -496,6 +502,7 @@ describe("identity:record", () => {
   });
 
   test('record with an all-capitals surname stores the title-cased name (identity:show prints "Dupont")', async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     await recorded(guardian, { "--name-full": "JEAN PIERRE DUPONT" });
 
@@ -512,6 +519,8 @@ describe("identity:record", () => {
   });
 
   test("an empty or blank --name-full keeps no full name, as the prompt does: record and correct-name", async () => {
+    seedLegacyAccount(db, guardian);
+    seedLegacyAccount(db, second);
     human(guardian, "1001");
     human(second, "1002");
     await recorded(guardian, { "--name-full": "" });
@@ -544,6 +553,7 @@ describe("identity:record", () => {
   });
 
   test('record with a CJK name stores needs_review with ["name_rule_failed"]', async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
 
     const output = await recorded(guardian, { "--name-first": "伟", "--name-last": "王" });
@@ -552,6 +562,7 @@ describe("identity:record", () => {
   });
 
   test('record with an empty first name stores needs_review with ["name_rule_failed"]', async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
 
     const output = await recorded(guardian, { "--name-first": "  " });
@@ -560,6 +571,8 @@ describe("identity:record", () => {
   });
 
   test('record with the same hmac and country as another tenant\'s passed row stores needs_review with ["duplicate_identity"]', async () => {
+    seedLegacyAccount(db, guardian);
+    seedLegacyAccount(db, second);
     human(guardian, "1001");
     human(second, "1002");
     const first = await recorded(guardian);
@@ -578,6 +591,8 @@ describe("identity:record", () => {
   });
 
   test("a PII key rotation changes no fingerprint: a pass sealed under the old key is found as a duplicate after it, the old key no longer configured", async () => {
+    seedLegacyAccount(db, guardian);
+    seedLegacyAccount(db, second);
     human(guardian, "1001");
     human(second, "1002");
     const first = await recorded(guardian);
@@ -600,6 +615,7 @@ describe("identity:record", () => {
   });
 
   test("record with --expect-latest none when a row exists refuses", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const first = await recorded(guardian, { "--watchlist": "hit" });
 
@@ -610,6 +626,7 @@ describe("identity:record", () => {
   });
 
   test("the same record line replayed after success refuses (expect-latest is stale)", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const line = recordLine(guardian);
     await run(line);
@@ -621,6 +638,7 @@ describe("identity:record", () => {
   });
 
   test("a renewal pass on a verified guardian is recorded, the guardian stays verified and the expiry moves", async () => {
+    seedLegacyAccount(db, guardian);
     vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2027, 5, 1, 13) });
     human(guardian, "1001");
     const first = await recorded(guardian, { "--completed-at": "2026-11-10T12:00Z" });
@@ -652,6 +670,7 @@ describe("identity:record", () => {
   });
 
   test("a renewal must complete after the current pass: the same time or an earlier one is refused", async () => {
+    seedLegacyAccount(db, guardian);
     vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2027, 5, 1, 13) });
     human(guardian, "1001");
     const first = await recorded(guardian, { "--completed-at": "2026-11-10T12:00Z" });
@@ -687,6 +706,7 @@ describe("identity:record", () => {
   });
 
   test("no pass is recorded already expired: a completion three years or more ago is refused", async () => {
+    seedLegacyAccount(db, guardian);
     vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2029, 10, 10, 12) });
     human(guardian, "1001");
     const EXPIRED = "refusing: --completed-at is so old that this pass would already be expired";
@@ -711,6 +731,8 @@ describe("identity:record", () => {
   });
 
   test("a renewal pass is held to every rule of a pass, the duplicate check included", async () => {
+    seedLegacyAccount(db, guardian);
+    seedLegacyAccount(db, second);
     vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2027, 5, 1, 13) });
     human(guardian, "1001");
     human(second, "1002");
@@ -736,6 +758,7 @@ describe("identity:record", () => {
   });
 
   test("a failed or needs_review result on a verified guardian is refused", async () => {
+    seedLegacyAccount(db, guardian);
     vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 10, 10, 13) });
     human(guardian, "1001");
     const first = await recorded(guardian, { "--completed-at": "2026-11-10T12:00Z" });
@@ -769,6 +792,7 @@ describe("identity:record", () => {
   });
 
   test("while a renewal is under way the guardian is still verified, and the refusal names the pass's expiry", async () => {
+    seedLegacyAccount(db, guardian);
     vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 10, 10, 13) });
     human(guardian, "1001");
     await recorded(guardian, { "--completed-at": "2026-11-10T12:00Z" });
@@ -789,6 +813,7 @@ describe("identity:record", () => {
   });
 
   test("record failed with --name-first refuses", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
 
     expect(
@@ -805,6 +830,7 @@ describe("identity:record", () => {
   });
 
   test("record failed stores failed without names, its reason code on the event; without --reason-code it refuses", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const failedLine = (over: Options) =>
       recordLine(guardian, {
@@ -831,16 +857,18 @@ describe("identity:record", () => {
   });
 
   test("record without a World row for the guardian action refuses", async () => {
+    seedLegacyAccount(db, guardian);
     expect(await refusal(recordLine(guardian))).toBe(
       "refusing: the account has no World ID verification",
     );
   });
 
   test("a tenant id that is not an address is refused; a lower-case one is recorded under its checksummed spelling", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
 
     expect(await refusal(recordLine("not-an-address"))).toBe(
-      "refusing: <tenantId> must be a wallet address",
+      "refusing: not-an-address is neither a wallet address nor an account id",
     );
     const { output } = await run<Recorded>(recordLine(guardian.toLowerCase()));
 
@@ -849,6 +877,7 @@ describe("identity:record", () => {
   });
 
   test("on a sandbox database record writes synthetic = 1", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     await recorded(guardian);
 
@@ -858,6 +887,7 @@ describe("identity:record", () => {
   });
 
   test("on production a tenant whose World row is a waiver is refused", () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001", "waiver");
     const production = config({ arcNetwork: "mainnet" });
 
@@ -868,6 +898,7 @@ describe("identity:record", () => {
   });
 
   test("on production a verified human's check is recorded as production, not synthetic; the sandbox provider is refused", () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const production = config({ arcNetwork: "mainnet" });
 
@@ -885,6 +916,7 @@ describe("identity:record", () => {
   });
 
   test("on production a passed check needs the sanctions search and the face match; a review does not", () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const production = config({ arcNetwork: "mainnet" });
     const NEEDS_SEARCH =
@@ -915,6 +947,7 @@ describe("identity:record", () => {
   });
 
   test("on a sandbox deployment a passed check needs neither", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
 
     const output = await recorded(guardian, { "--liveness": null, "--watchlist": "not_run" });
@@ -923,6 +956,7 @@ describe("identity:record", () => {
   });
 
   test("record failed takes only a failure reason code", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const failedLine = (reasonCode: string) =>
       recordLine(guardian, {
@@ -944,6 +978,7 @@ describe("identity:record", () => {
   });
 
   test("no operator may write under the name the sweep writes under", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
 
     expect(await refusal(recordLine(guardian, { "--operator": "system" }))).toBe(RESERVED_SYSTEM);
@@ -958,6 +993,7 @@ describe("identity:record", () => {
   });
 
   test("every command that encrypts or decrypts refuses without FORMATION_PII_KEY", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     await recorded(guardian, { "--watchlist": "hit" });
     Reflect.deleteProperty(process.env, "FORMATION_PII_KEY");
@@ -980,6 +1016,7 @@ describe("identity:record", () => {
 });
 
 test("the commands that fingerprint a name refuse without the fingerprint key in the configuration", () => {
+  seedLegacyAccount(db, guardian);
   human(guardian, "1001");
   // A configuration the boot would refuse: the PII key without the fingerprint key.
   const loaded = config();
@@ -995,6 +1032,7 @@ test("the commands that fingerprint a name refuse without the fingerprint key in
 
 describe("the decisions", () => {
   test("accept from needs_review appends passed and show reads verified", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const review = await recorded(guardian, { "--watchlist": "hit" });
 
@@ -1047,6 +1085,7 @@ describe("the decisions", () => {
   });
 
   test("accept refuses a reason code outside the list, and a latest row that is not a review", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const review = await recorded(guardian, { "--watchlist": "hit" });
 
@@ -1066,6 +1105,8 @@ describe("the decisions", () => {
   });
 
   test("accept is refused while another account's passed check holds the same name and document country", async () => {
+    seedLegacyAccount(db, guardian);
+    seedLegacyAccount(db, second);
     human(guardian, "1001");
     human(second, "1002");
     const review = await recorded(guardian, { "--watchlist": "hit" });
@@ -1087,6 +1128,7 @@ describe("the decisions", () => {
   });
 
   test("accept and refuse each take only their own decision codes", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const review = await recorded(guardian, { "--watchlist": "hit" });
 
@@ -1108,6 +1150,7 @@ describe("the decisions", () => {
   });
 
   test("accept after a key rotation seals the names under the new key, and the fingerprint is the same", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const review = await recorded(guardian, { "--watchlist": "hit" });
     const before = latestOf(guardian);
@@ -1133,6 +1176,8 @@ describe("the decisions", () => {
   });
 
   test("accept after a key rotation finds a pass sealed under the previous key as a duplicate: the fingerprint did not change", async () => {
+    seedLegacyAccount(db, second);
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     human(second, "1002");
     // The review comes first, so the other account's pass is recorded clean.
@@ -1158,6 +1203,7 @@ describe("the decisions", () => {
   });
 
   test("refuse appends failed without names", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const review = await recorded(guardian, { "--watchlist": "hit" });
 
@@ -1184,6 +1230,7 @@ describe("the decisions", () => {
   });
 
   test("revoke from passed appends revoked", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const passed = await recorded(guardian);
 
@@ -1209,6 +1256,7 @@ describe("the decisions", () => {
   });
 
   test("revoke during a renewal under way revokes the pass the renewal rule still counts: the state reads revoked", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const passed = await recorded(guardian);
     const begun = renewalBegun(guardian, "1001");
@@ -1240,6 +1288,8 @@ describe("the decisions", () => {
   });
 
   test("revoke during a renewal refuses when no pass counts: the pass expired, or the review found a sanctions hit", async () => {
+    seedLegacyAccount(db, guardian);
+    seedLegacyAccount(db, second);
     vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 10, 10, 13) });
     human(guardian, "1001");
     human(second, "1002");
@@ -1274,6 +1324,7 @@ describe("the decisions", () => {
   });
 
   test("a decision without --yes writes nothing", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const review = await recorded(guardian, { "--watchlist": "hit" });
 
@@ -1291,6 +1342,7 @@ describe("the decisions", () => {
 
 describe("identity:correct-name", () => {
   test("correct-name from a name_rule_failed review lands passed", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const review = await recorded(guardian, { "--name-first": "伟", "--name-last": "王" });
 
@@ -1317,6 +1369,7 @@ describe("identity:correct-name", () => {
   });
 
   test("correct-name keeps the review's other reasons, and refuses a name that breaks the rule", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const review = await recorded(guardian, {
       "--name-first": "伟",
@@ -1343,6 +1396,8 @@ describe("identity:correct-name", () => {
   });
 
   test("correct-name to a name another tenant's passed check holds lands needs_review with duplicate_identity", async () => {
+    seedLegacyAccount(db, guardian);
+    seedLegacyAccount(db, second);
     human(guardian, "1001");
     human(second, "1002");
     await recorded(guardian);
@@ -1362,6 +1417,8 @@ describe("identity:correct-name", () => {
   });
 
   test("a correction of a valid pass that lands in review ends the pass: show reads needs_review, and the refusal of that review reads failed", async () => {
+    seedLegacyAccount(db, guardian);
+    seedLegacyAccount(db, second);
     human(guardian, "1001");
     human(second, "1002");
     await recorded(guardian);
@@ -1395,6 +1452,8 @@ describe("identity:correct-name", () => {
   });
 
   test("correct-name after a key rotation finds a pass sealed under the old key as a duplicate, the old key no longer configured", async () => {
+    seedLegacyAccount(db, guardian);
+    seedLegacyAccount(db, second);
     human(guardian, "1001");
     human(second, "1002");
     await recorded(guardian);
@@ -1417,6 +1476,7 @@ describe("identity:correct-name", () => {
   });
 
   test("correct-name without --name-full keeps no full name", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const passed = await recorded(guardian, { "--name-full": "JEAN PIERRE DUPONT" });
 
@@ -1435,6 +1495,7 @@ describe("identity:correct-name", () => {
   });
 
   test("correct-name refuses a check whose names were erased", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const passed = await recorded(guardian);
     repo.eraseNames(passed.checkId, Date.now(), {
@@ -1462,6 +1523,9 @@ describe("identity:correct-name", () => {
 // ── no pass lands already expired ─────────────────────────────────────────────────────────────
 
 test("identity:accept and identity:correct-name never land a pass that is already expired; a correction that stays in review still goes through", async () => {
+  seedLegacyAccount(db, guardian);
+  seedLegacyAccount(db, second);
+  seedLegacyAccount(db, third);
   const RECORDED_AT = Date.UTC(2026, 10, 10, 12);
   /** Every check below is recorded at RECORDED_AT and expires three calendar years later. */
   const EXPIRY = Date.UTC(2029, 10, 10, 12);
@@ -1561,6 +1625,9 @@ test("identity:accept and identity:correct-name never land a pass that is alread
 
 describe("a name that differs from the document's", () => {
   test("record --name-mismatch stores needs_review with name_mismatch, for a pass or a review; a failed check refuses it", async () => {
+    seedLegacyAccount(db, guardian);
+    seedLegacyAccount(db, second);
+    seedLegacyAccount(db, third);
     human(guardian, "1001");
     human(second, "1002");
 
@@ -1600,6 +1667,7 @@ describe("a name that differs from the document's", () => {
   });
 
   test("on production identity:correct-name resolves a mismatch to passed when every other rule holds", () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const cfg = config({ arcNetwork: "mainnet" });
     recordIdentity(db, cfg, guardian, recordOpts({ nameMismatch: true }));
@@ -1630,6 +1698,8 @@ describe("a name that differs from the document's", () => {
   });
 
   test("identity:accept refuses a name_mismatch review on every environment, writing nothing; identity:correct-name settles it to passed", async () => {
+    seedLegacyAccount(db, guardian);
+    seedLegacyAccount(db, second);
     human(guardian, "1001");
     human(second, "1002");
     const settledElsewhere =
@@ -1681,6 +1751,8 @@ describe("a name that differs from the document's", () => {
   });
 
   test("identity:correct-name drops name_rule_failed and name_mismatch together, and keeps any other reason", async () => {
+    seedLegacyAccount(db, guardian);
+    seedLegacyAccount(db, second);
     human(guardian, "1001");
     human(second, "1002");
     const both = await run<Recorded>(
@@ -1714,6 +1786,7 @@ describe("a name that differs from the document's", () => {
   });
 
   test("on production identity:correct-name needs the sanctions search on the corrected name, --watchlist clear or hit; without it nothing is written", () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const cfg = config({ arcNetwork: "mainnet" });
     recordIdentity(db, cfg, guardian, recordOpts({ nameMismatch: true }));
@@ -1746,6 +1819,7 @@ describe("a name that differs from the document's", () => {
   });
 
   test("a hit on the corrected name lands the correction in review with watchlist_hit, the search written", () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const cfg = config({ arcNetwork: "mainnet" });
     recordIdentity(db, cfg, guardian, recordOpts({ nameMismatch: true, result: "needs_review" }));
@@ -1770,6 +1844,8 @@ describe("a name that differs from the document's", () => {
   });
 
   test("on a sandbox --watchlist is optional: without it the check's search is carried over, with it the search is written", async () => {
+    seedLegacyAccount(db, guardian);
+    seedLegacyAccount(db, second);
     human(guardian, "1001");
     human(second, "1002");
     const carried = await recorded(guardian, { "--watchlist": "not_run" });
@@ -1830,6 +1906,7 @@ describe("--names-prompt", () => {
   }
 
   test("identity:record reads the first, last and full names from standard input, one per line, and no ops line or output holds them", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     piped(`${FIRST}\n${LAST_PRINTED}\nJEAN PIERRE DUPONT\n`);
 
@@ -1849,6 +1926,7 @@ describe("--names-prompt", () => {
   });
 
   test("an empty or missing third line keeps no full name; fewer than two lines is refused", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     human(second, "1002");
     piped(`${FIRST}\n${LAST_PRINTED}\n\n`);
@@ -1907,6 +1985,7 @@ describe("--names-prompt", () => {
   });
 
   test("a configuration that refuses is reported before anything is read at the prompt", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const review = await recorded(guardian, { "--name-first": "伟", "--name-last": "王" });
     const stdin = vi.spyOn(process, "stdin", "get").mockImplementation(() => {
@@ -1940,6 +2019,7 @@ describe("--names-prompt", () => {
   });
 
   test("identity:correct-name reads the corrected names from standard input; without them or the prompt it refuses", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const review = await recorded(guardian, { "--name-first": "伟", "--name-last": "王" });
     const correctLine = (over: Options, extra: string[]) => [
@@ -1990,6 +2070,8 @@ describe("on production a passed row needs the face match, the sanctions search 
     "refusing: on production a passed check needs the sanctions search (--watchlist clear or hit), and this check has none: refuse it with identity:refuse and record a new check";
 
   test("accept of a production review recorded with --liveness not_run, or without the sanctions search, is refused", () => {
+    seedLegacyAccount(db, guardian);
+    seedLegacyAccount(db, second);
     human(guardian, "1001");
     human(second, "1002");
     const cfg = production();
@@ -2043,6 +2125,7 @@ describe("on production a passed row needs the face match, the sanctions search 
   });
 
   test("accept of a name_rule_failed review is refused until identity:correct-name", () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const cfg = production();
     recordIdentity(
@@ -2087,6 +2170,7 @@ describe("on production a passed row needs the face match, the sanctions search 
   });
 
   test("correct-name onto passed on production with liveness not_run is refused", () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const cfg = production();
     recordIdentity(
@@ -2127,6 +2211,7 @@ describe("on production a passed row needs the face match, the sanctions search 
   });
 
   test("on a sandbox nothing changes: a review without the face match or the search is accepted", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const review = await recorded(guardian, {
       "--result": "needs_review",
@@ -2274,6 +2359,7 @@ describe("identity:accept and identity:correct-name on an account Novi Corpus ad
 // ── identity:show ─────────────────────────────────────────────────────────────────────────────
 
 test("identity:show on a row whose key this deployment no longer holds prints names: null, the key id and a note", async () => {
+  seedLegacyAccount(db, guardian);
   human(guardian, "1001");
   await recorded(guardian);
   const oldKeyId = parsePiiKey(PII_KEY, "FORMATION_PII_KEY").id;
@@ -2295,6 +2381,7 @@ test("identity:show on a row whose key this deployment no longer holds prints na
 });
 
 test("identity:show says whether the record counts at the doors: after a second person verifies World ID on the account it reads verified, countsAtTheDoors false", async () => {
+  seedLegacyAccount(db, guardian);
   human(guardian, "1001");
   expect((await run(["identity:show", guardian])).output).toMatchObject({
     state: "none",
@@ -2321,6 +2408,7 @@ test("identity:show says whether the record counts at the doors: after a second 
 });
 
 test("identity:show reads the record the doors read: a pass under a renewal begun counts at the doors, a review that found a sanctions hit does not", async () => {
+  seedLegacyAccount(db, guardian);
   human(guardian, "1001");
   const passed = await recorded(guardian);
   const begun = renewalBegun(guardian, "1001");
@@ -2346,6 +2434,7 @@ test("identity:show reads the record the doors read: a pass under a renewal begu
 });
 
 test("identity:show reads the state as the deployment does: on production a record written on a sandbox reads none", async () => {
+  seedLegacyAccount(db, guardian);
   human(guardian, "1001");
   await recorded(guardian);
   expect(latestOf(guardian)).toMatchObject({ environment: "sandbox", synthetic: true });
@@ -2360,6 +2449,8 @@ test("identity:show reads the state as the deployment does: on production a reco
 
 describe("identity:sweep", () => {
   test("sweep erases a superseded row's names after 30 days, never the current verified row, never a needs_review row", async () => {
+    seedLegacyAccount(db, guardian);
+    seedLegacyAccount(db, second);
     human(guardian, "1001");
     human(second, "1002");
     const review = await recorded(guardian, { "--watchlist": "hit" });
@@ -2411,6 +2502,7 @@ describe("identity:sweep", () => {
   });
 
   test("the exported sweep reads the clock it is handed, as the scheduler hands it, and logs every run", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const review = await recorded(guardian, { "--watchlist": "hit" });
     await run(decisionLine("identity:refuse", guardian, review.checkId, "watchlist_confirmed"));
@@ -2492,6 +2584,7 @@ describe("identity:session", () => {
   }
 
   test("prints the open session's ids, dates, status, attempts and redaction fields; never a name or a ciphertext; writes no ops line", async () => {
+    seedLegacyAccount(db, guardian);
     const createdAt = Date.now() - DAY;
     const typed = opened(FIRST_SESSION, "vs_test_0011", createdAt);
     const started = latestOf(guardian);
@@ -2543,6 +2636,8 @@ describe("identity:session", () => {
   });
 
   test("with no open session it prints the newest closed one and says so; with none at all, none", async () => {
+    seedLegacyAccount(db, guardian);
+    seedLegacyAccount(db, second);
     const empty = await run(["identity:session", guardian]);
     expect(empty.output).toEqual({ tenantId: guardian, shown: "none", session: null });
 
@@ -2593,7 +2688,7 @@ describe("identity:session", () => {
 
   test("a tenant that is not a wallet address is refused", async () => {
     expect(await refusal(["identity:session", "not-a-wallet"])).toBe(
-      "refusing: <tenantId> must be a wallet address",
+      "refusing: not-a-wallet is neither a wallet address nor an account id",
     );
   });
 });
@@ -2775,6 +2870,7 @@ const shownDeclaration = (d: ResidenceDeclaration) => ({
 
 describe("identity:record and where the Guardian lives", () => {
   test("on a deployment that asks, a pass and a review are refused without a served declaration and with a held one, each with its own line, a dry run too; a failure is taken", () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const cfg = asking();
     const refused = (over: Record<string, unknown> = {}) =>
@@ -2820,6 +2916,8 @@ describe("identity:record and where the Guardian lives", () => {
   });
 
   test("where the deployment does not ask, nothing is read: a pass without any declaration is recorded", () => {
+    seedLegacyAccount(db, guardian);
+    seedLegacyAccount(db, second);
     human(guardian, "1001");
     expect(recordIdentity(db, config(), guardian, recordOpts())).toMatchObject({
       recorded: true,
@@ -2835,6 +2933,7 @@ describe("identity:record and where the Guardian lives", () => {
   });
 
   test("with a served declaration the dry run prints it, and --yes records the pass; a document of another country adds one warn line that names no country", async () => {
+    seedLegacyAccount(db, guardian);
     askingFromTheEnvironment();
     human(guardian, "1001");
     const home = declared(guardian, "USA", "TX");
@@ -2868,6 +2967,8 @@ describe("identity:record and where the Guardian lives", () => {
   });
 
   test("a document of the declared country writes no line, and neither does a tenant with no declaration", async () => {
+    seedLegacyAccount(db, guardian);
+    seedLegacyAccount(db, second);
     askingFromTheEnvironment();
     human(guardian, "1001");
     declared(guardian, "GBR");
@@ -2891,6 +2992,7 @@ describe("identity:record and where the Guardian lives", () => {
   });
 
   test("on a deployment that asks, a Guardian an operator's exception lets through is recordable; once it is withdrawn a pass is refused with the out-of-scope line", async () => {
+    seedLegacyAccount(db, guardian);
     human(guardian, "1001");
     const cfg = asking();
     const spain = declared(guardian, "ESP");
@@ -2939,6 +3041,8 @@ describe("identity:show and where the Guardian lives", () => {
   };
 
   test("prints the current declaration, whether it is held, the history oldest first and the decisions; with none, all empty", async () => {
+    seedLegacyAccount(db, guardian);
+    seedLegacyAccount(db, second);
     expect(await residenceOf(guardian)).toEqual({
       declaration: null,
       standing: "none",
@@ -3009,6 +3113,8 @@ describe("identity:show and where the Guardian lives", () => {
   });
 
   test("differsFromDocument: null without a document country, true for another country, false for the same", async () => {
+    seedLegacyAccount(db, guardian);
+    seedLegacyAccount(db, second);
     human(guardian, "1001");
     declared(guardian, "USA", "TX");
     expect((await residenceOf(guardian)).differsFromDocument).toBeNull();
@@ -3022,6 +3128,8 @@ describe("identity:show and where the Guardian lives", () => {
   });
 
   test("prints excepted, as the standing says it, and every exception of the tenant and every withdrawal, of every environment, oldest first, with its place, act, reason, operator, OS user and time", async () => {
+    seedLegacyAccount(db, guardian);
+    seedLegacyAccount(db, second);
     const spain = declared(guardian, "ESP");
     // Written on another environment: shown, and not read on this one.
     const elsewhere = recordException(residences, guardian, { country: "ESP" });
@@ -3088,6 +3196,8 @@ describe("identity:residences", () => {
   }
 
   test("--flagged lists each of the four flags from the rows, ids, codes and times only, and nothing for a tenant with none; it writes nothing and no ops line", async () => {
+    seedLegacyAccount(db, guardian);
+    seedLegacyAccount(db, third);
     // differs_from_document: a home in Texas, a document of France.
     human(guardian, "1001");
     const texas = declared(guardian, "USA", "TX");
@@ -3378,6 +3488,7 @@ describe("the addresses given for a filing, read against where the Guardian live
   };
 
   test("identity:show prints each address with its reading and the state's code, never a street, a city, a postal code or the typed state", async () => {
+    seedLegacyAccount(db, guardian);
     declared(guardian, "USA", "TX");
     const same = addressOf(guardian, "USA", "Texas");
     expect(parties.bindToCompany(same, "company-a", guardian)).toBe(true);
@@ -3408,6 +3519,7 @@ describe("the addresses given for a filing, read against where the Guardian live
   });
 
   test("identity:show's parties are empty without a current declaration in the scope, and read while the place is served, held or refused", async () => {
+    seedLegacyAccount(db, guardian);
     const otherState = addressOf(guardian, "USA", "California");
     expect(await partiesOf(guardian)).toEqual([]);
     declared(guardian, "FRA");
@@ -3475,6 +3587,7 @@ describe("the addresses given for a filing, read against where the Guardian live
   });
 
   test("a Guardian who declared Texas, typed a Texas address and then declared the United Kingdom is listed party_address_differs, though no line was written", async () => {
+    seedLegacyAccount(db, guardian);
     const texas = declared(guardian, "USA", "TX");
     const partyId = addressOf(guardian, "USA", "TX");
     // What the party door wrote then: nothing, the address being in the declared place.
@@ -3499,6 +3612,7 @@ describe("the addresses given for a filing, read against where the Guardian live
   });
 
   test("the addresses are read against a declaration an operator's exception lets through, an address in the declared place reading same, and --flagged reads them so; none once the exception is withdrawn", async () => {
+    seedLegacyAccount(db, guardian);
     const spain = declared(guardian, "ESP");
     const madrid = addressOf(guardian, "ESP", null);
     const paris = addressOf(guardian, "FRA", null);
@@ -3542,6 +3656,7 @@ describe("identity:residence-accept and identity:residence-refuse", () => {
   ] as const)(
     "%s without --yes prints what it would write and writes nothing",
     async (command, decision) => {
+      seedLegacyAccount(db, guardian);
       const held = heldAnswer(guardian);
 
       const { output, ops } = await run(
@@ -3569,6 +3684,7 @@ describe("identity:residence-accept and identity:residence-refuse", () => {
   );
 
   test("an acceptance writes one row with the operator and the OS user, and the start then passes", async () => {
+    seedLegacyAccount(db, guardian);
     const held = heldAnswer(guardian);
 
     const { output, ops } = await run(
@@ -3609,6 +3725,7 @@ describe("identity:residence-accept and identity:residence-refuse", () => {
   });
 
   test("a refusal writes one row, and the start then answers residence_not_served; an acceptance after it opens the gate", async () => {
+    seedLegacyAccount(db, guardian);
     const held = heldAnswer(guardian);
 
     const refused = await run(
@@ -3629,6 +3746,10 @@ describe("identity:residence-accept and identity:residence-refuse", () => {
   test.each(["identity:residence-accept", "identity:residence-refuse"] as const)(
     "%s refuses a tenant neither held nor refused, an --expect-latest that is not the latest declaration, a missing --reason and a missing --operator; nothing is written",
     async (command) => {
+      seedLegacyAccount(db, guardian);
+      seedLegacyAccount(db, second);
+      seedLegacyAccount(db, third);
+      seedLegacyAccount(db, invented(1));
       // Neither held nor refused: no declaration, a served one alone, one out of scope, one accepted.
       expect(await refusal(residenceDecisionLine(command, guardian, 1))).toBe(
         `refusing: the latest declaration of where ${guardian} lives is none, not 1: the Guardian has declared since, or this command came from the shell history. Run identity:show ${guardian} and decide again`,
@@ -3704,6 +3825,7 @@ describe("a refusal takes back an acceptance", () => {
   }
 
   test("a Guardian accepted after NC then TX: the refusal records, identity:show reads refused and the gate answers residence_not_served; an acceptance then records and the standing reads served", async () => {
+    seedLegacyAccount(db, guardian);
     const home = accepted(guardian);
     expect(await standingOf(guardian)).toBe("served");
 
@@ -3732,6 +3854,7 @@ describe("a refusal takes back an acceptance", () => {
   });
 
   test("the same Guardian after a later move from TX to GBR: the refusal with the GBR id records", async () => {
+    seedLegacyAccount(db, guardian);
     accepted(guardian);
     const london = declared(guardian, "GBR");
     expect(await standingOf(guardian)).toBe("served");
@@ -3749,6 +3872,7 @@ describe("a refusal takes back an acceptance", () => {
   });
 
   test("a Guardian whose first answer is TX was never held: the refusal is refused, and nothing is written", async () => {
+    seedLegacyAccount(db, guardian);
     const home = declared(guardian, ...TX);
     expect(
       await refusal(
@@ -3761,6 +3885,7 @@ describe("a refusal takes back an acceptance", () => {
   });
 
   test("an acceptance of a Guardian already accepted is refused, and nothing is written", async () => {
+    seedLegacyAccount(db, guardian);
     const home = accepted(guardian);
     expect(
       await refusal(
@@ -3773,6 +3898,7 @@ describe("a refusal takes back an acceptance", () => {
   });
 
   test("an account let through by an operator's exception is decided by neither command: each refuses, with --yes or without, naming the withdrawal, and nothing is written", async () => {
+    seedLegacyAccount(db, guardian);
     // TX, then ESP (not served), then TX held and accepted; then an exception for ESP, and ESP. The
     // hold of the last answer reads the acceptance, and the gate never reads it.
     declared(guardian, ...TX);
@@ -3798,6 +3924,7 @@ describe("a refusal takes back an acceptance", () => {
   });
 
   test("the refusal of an acceptance without --yes prints what it would write and writes nothing", async () => {
+    seedLegacyAccount(db, guardian);
     const home = accepted(guardian);
     const { output, ops } = await run(
       residenceDecisionLine("identity:residence-refuse", guardian, home.declarationId, {}, false),
@@ -3832,6 +3959,8 @@ describe("identity:residence-exception and identity:residence-exception-withdraw
   });
 
   test("a grant without --yes prints what it would write, whether the deployment asks and the account's standing now; it writes nothing and no ops line", async () => {
+    seedLegacyAccount(db, guardian);
+    seedLegacyAccount(db, second);
     askingFromTheEnvironment();
     const { output, ops } = await run(exceptionLine(GRANT, guardian, {}, false));
     expect(output).toEqual({
@@ -3859,6 +3988,7 @@ describe("identity:residence-exception and identity:residence-exception-withdraw
   });
 
   test("with --yes a grant writes one row with the operator and the OS user, and one ops line of ids; the account's declaration of that place then reads served and the start passes", async () => {
+    seedLegacyAccount(db, guardian);
     askingFromTheEnvironment();
     const spain = declared(guardian, "ESP");
     expect(startRefusal(guardian)).toEqual(["residence_not_served", 403]);
@@ -3909,6 +4039,9 @@ describe("identity:residence-exception and identity:residence-exception-withdraw
   });
 
   test("a grant refuses a missing --country, a place that is not one, a place the build serves, a country on the blocked list, a live exception for that place, the reserved operator name, and a missing reason or operator; nothing is written", async () => {
+    seedLegacyAccount(db, guardian);
+    seedLegacyAccount(db, second);
+    seedLegacyAccount(db, third);
     // A missing --country: commander's refusal on the command line, the command's own in the
     // function.
     expect(await commanderRefusal(exceptionLine(GRANT, guardian, { "--country": null }))).toBe(
@@ -4001,7 +4134,7 @@ describe("identity:residence-exception and identity:residence-exception-withdraw
       ),
     ).toBe("refusing: --reason is required");
     expect(await refusal(exceptionLine(GRANT, "0x1234"))).toBe(
-      "refusing: <tenantId> must be a wallet address",
+      "refusing: 0x1234 is neither a wallet address nor an account id",
     );
 
     // The two fixture rows, and nothing else.
@@ -4009,6 +4142,7 @@ describe("identity:residence-exception and identity:residence-exception-withdraw
   });
 
   test("a withdrawal: without --yes it writes nothing; with --yes one withdrawn row, one ops line of ids and a note of what stays, and the start then answers residence_not_served; granted again, served", async () => {
+    seedLegacyAccount(db, guardian);
     askingFromTheEnvironment();
     declared(guardian, "ESP");
     await run(exceptionLine(GRANT, guardian));
@@ -4074,6 +4208,7 @@ describe("identity:residence-exception and identity:residence-exception-withdraw
   });
 
   test("a withdrawal refuses where no exception is live for that place, saying whether one was withdrawn before, when and by whom; a country put on the blocked list since its grant is withdrawn", async () => {
+    seedLegacyAccount(db, guardian);
     // None on this environment for that place: one on another environment, and one for another
     // place, do not count.
     recordException(residences, guardian, { country: "ESP" });
@@ -4109,6 +4244,7 @@ describe("identity:residence-exception and identity:residence-exception-withdraw
   });
 
   test("where the deployment does not ask where the Guardian lives, both commands still write, and print asked: false", async () => {
+    seedLegacyAccount(db, guardian);
     // A sandbox with the switch off: the row can be ready before the deployment asks.
     const granted = await run(exceptionLine(GRANT, guardian));
     expect(granted.output).toEqual({
@@ -4135,6 +4271,7 @@ describe("identity:residence-exception and identity:residence-exception-withdraw
   });
 
   test("on a database the API of this build has not started on, both commands refuse with the sentence, with --yes or without, and nothing is written; the reads refuse the same", async () => {
+    seedLegacyAccount(db, guardian);
     const NOT_HERE =
       "refusing: the tables of where the Guardian lives are not here yet: start the API of this build once, then run this again";
     // Each of the three tables missing in turn: the exceptions' alone is a box between a pull of
@@ -4160,6 +4297,7 @@ describe("identity:residence-exception and identity:residence-exception-withdraw
 });
 
 test("no ops line holds where the Guardian declared they live, and the lines of where they live hold no country at all", async () => {
+  seedLegacyAccount(db, guardian);
   askingFromTheEnvironment();
   human(guardian, "1001");
   const held = heldAnswer(guardian);
@@ -4199,6 +4337,9 @@ test("no ops line holds where the Guardian declared they live, and the lines of 
 // ── personal data ─────────────────────────────────────────────────────────────────────────────
 
 test("no ops line of any command contains the name", async () => {
+  seedLegacyAccount(db, guardian);
+  seedLegacyAccount(db, third);
+  seedLegacyAccount(db, second);
   // Nullifiers no timestamp or id could contain, so a match is a leak.
   const nullifiers = ["0x5eed00a1", "0x5eed00b2", "0x5eed00c3"] as const;
   human(guardian, nullifiers[0]);

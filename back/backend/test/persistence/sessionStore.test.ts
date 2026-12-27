@@ -149,4 +149,28 @@ describe("the session store", () => {
     expect(sessions.find(other)).toMatchObject({ endedAt: null, endReason: null });
     expect(sessions.endAllOf(mine, "operator", S + 20)).toBe(0);
   });
+
+  test("countOpenOf counts the sessions endAllOf would end, and ends none", () => {
+    const mine = accountOf(W1);
+    const theirs = accountOf(W2);
+    const open = (accountId: AccountId, w: Address, expiresAt = S + HOUR) =>
+      sessions.open({ accountId, wallet: w, issuedAt: S, expiresAt }).sessionId;
+    open(mine, W1);
+    open(mine, W1);
+    // Expires exactly at the moment asked: no longer open then.
+    open(mine, W1, S + 10);
+    const signedOut = open(mine, W1);
+    sessions.end(signedOut, "signed_out", S + 5);
+    open(theirs, W2);
+
+    expect(sessions.countOpenOf(mine, S + 10)).toBe(2);
+    expect(sessions.countOpenOf(mine, S + 9)).toBe(3);
+    expect(sessions.countOpenOf(theirs, S + 10)).toBe(1);
+    expect(sessions.countOpenOf("not-an-account" as AccountId, S + 10)).toBe(0);
+    // Counting ends nothing.
+    expect(sessions.countOpenOf(mine, S + 10)).toBe(2);
+    expect(sessions.endAllOf(mine, "operator", S + 10)).toBe(2);
+    expect(sessions.countOpenOf(mine, S + 10)).toBe(0);
+    expect(sessions.countOpenOf(theirs, S + 10)).toBe(1);
+  });
 });

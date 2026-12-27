@@ -30,6 +30,7 @@ import {
 } from "../../src/cli/screening";
 import { type Config, loadConfig } from "../../src/config/env";
 import { parsePiiKey } from "../../src/formation/pii";
+import { SqliteAccountRepository } from "../../src/persistence/accountRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { SqliteIdentityRepository } from "../../src/persistence/identityRepository";
 import {
@@ -40,6 +41,7 @@ import type { MatchOutcome } from "../../src/screening/openSanctionsMatch";
 import { sealCheckedName } from "../../src/screening/sealedName";
 import { subjectKey } from "../../src/screening/subjects";
 import type { ScreeningDeps } from "../../src/screening/wiring";
+import { seedLegacyAccount } from "../helpers/accounts";
 import {
   ANVIL_ACCOUNT_2,
   ANVIL_ACCOUNT_3,
@@ -150,6 +152,16 @@ function screened(over: Partial<NewScreened> = {}) {
     at: Date.now(),
     ...over,
   });
+}
+
+/** A wallet no account holds or held. */
+const NO_ACCOUNT = getAddress("0x00000000000000000000000000000000000c0de9");
+
+/** The new-style account the first sign-in of `wallet` opens. */
+function newStyleAccount(wallet: string): string {
+  const opened = new SqliteAccountRepository(db).openForSignIn(getAddress(wallet), Date.now());
+  if ("refused" in opened) throw new Error(`${wallet} no longer signs in`);
+  return opened.account.accountId;
 }
 
 /** A company name no company of the account holds: the door refused the act before storing it. */
@@ -277,6 +289,8 @@ describe("screening:list", () => {
   });
 
   test("--open lists the hits that hold, and no identity check's hit", () => {
+    seedLegacyAccount(db, OTHER);
+    seedLegacyAccount(db, T);
     const open = screened();
     const cleared = screened({ key: getAddress("0x00000000000000000000000000000000000c0de2") });
     repo.appendDecision({
@@ -304,6 +318,31 @@ describe("screening:list", () => {
     expect(listScreenings(db, config(), { open: true }).screenings[0]).toMatchObject({
       partial: true,
     });
+  });
+
+  test("--tenant names an account of before by its address in any case and a new-style account by its id or its wallet, open or not", () => {
+    seedLegacyAccount(db, T);
+    const account = newStyleAccount(OTHER);
+    const mine = screened();
+    const theirs = screened({ tenantId: account });
+    const ids = (out: { screenings: Record<string, unknown>[] }) =>
+      out.screenings.map((r) => r.screeningId);
+
+    for (const tenant of [T, T.toLowerCase()]) {
+      expect(ids(listScreenings(db, config(), { tenant })), tenant).toEqual([mine.screeningId]);
+      expect(ids(listScreenings(db, config(), { open: true, tenant })), tenant).toEqual([
+        mine.screeningId,
+      ]);
+    }
+    for (const tenant of [account, OTHER]) {
+      expect(ids(listScreenings(db, config(), { tenant })), tenant).toEqual([theirs.screeningId]);
+      expect(ids(listScreenings(db, config(), { open: true, tenant })), tenant).toEqual([
+        theirs.screeningId,
+      ]);
+    }
+    expect(() => listScreenings(db, config(), { tenant: NO_ACCOUNT })).toThrow(
+      `refusing: no account holds the wallet ${NO_ACCOUNT}`,
+    );
   });
 });
 
@@ -654,6 +693,7 @@ describe("screening:clear and screening:confirm", () => {
 
 describe("screening:run", () => {
   test("run checks one wallet at the moment operator", async () => {
+    seedLegacyAccount(db, T);
     const out = await runScreening(db, config(), {
       tenant: T,
       wallet: WALLET,
@@ -681,6 +721,7 @@ describe("screening:run", () => {
   });
 
   test("run is never skipped for age: a verdict of a minute ago is asked again", async () => {
+    seedLegacyAccount(db, T);
     const screening = countingScreening();
     screened({ result: "clear", matches: [], at: Date.now() - 60_000 });
     const out = await runScreening(
@@ -694,6 +735,7 @@ describe("screening:run", () => {
   });
 
   test("run on a held subject calls nobody and prints its state", async () => {
+    seedLegacyAccount(db, T);
     const screening = countingScreening();
     const hit = screened();
     const opts = { tenant: T, wallet: WALLET, operator: "martin", yes: true };
@@ -715,6 +757,7 @@ describe("screening:run", () => {
   });
 
   test("run checks a company's names, and a hit holds the account with one CRITICAL line", async () => {
+    seedLegacyAccount(db, T);
     const companyId = customerCompany(s, T, { companyName: "Reviewtest Holdings LLC" });
     const from = printed.length;
 
@@ -748,6 +791,7 @@ describe("screening:run", () => {
   });
 
   test("a run with --yes writes one screening_run line with the operator and the OS user, never the subject or the account", async () => {
+    seedLegacyAccount(db, T);
     const from = printed.length;
     await runScreening(db, config(), { tenant: T, wallet: WALLET, operator: "martin", yes: true });
 
@@ -770,6 +814,7 @@ describe("screening:run", () => {
   });
 
   test("every verdict a run writes carries the operator and the OS user, and screening:show prints them", async () => {
+    seedLegacyAccount(db, T);
     // A formed company with two candidate names, both checked by the run.
     const companyId = s.companies.create({
       tenantId: T,
@@ -805,6 +850,7 @@ describe("screening:run", () => {
   });
 
   test("a run whose write fails still writes its screening_run line, then throws", async () => {
+    seedLegacyAccount(db, T);
     const screening = countingScreening();
     const failing = Object.create(repo, {
       appendScreened: {
@@ -836,6 +882,7 @@ describe("screening:run", () => {
   });
 
   test("run without --yes sends nothing and writes no line", async () => {
+    seedLegacyAccount(db, T);
     const screening = countingScreening();
     const from = printed.length;
     const out = await runScreening(
@@ -851,6 +898,7 @@ describe("screening:run", () => {
   });
 
   test("run refuses both or neither of --wallet and --company", async () => {
+    seedLegacyAccount(db, T);
     const companyId = customerCompany(s, T, { companyName: COMPANY_NAME });
     const both = { tenant: T, wallet: WALLET, company: companyId, operator: "martin", yes: true };
     const neither = { tenant: T, operator: "martin", yes: true };
@@ -863,6 +911,7 @@ describe("screening:run", () => {
   });
 
   test("run refuses a company of another account, and an address that is not one", async () => {
+    seedLegacyAccount(db, T);
     const companyId = customerCompany(s, OTHER, { companyName: COMPANY_NAME });
     await expect(
       runScreening(db, config(), { tenant: T, company: companyId, operator: "martin", yes: true }),
@@ -873,11 +922,61 @@ describe("screening:run", () => {
   });
 
   test("run refuses on a deployment that checks nothing", async () => {
+    seedLegacyAccount(db, T);
     process.env.SCREENING_ON_SANDBOX = "false";
     await expect(
       runScreening(db, config(), { tenant: T, wallet: WALLET, operator: "martin", yes: true }),
     ).rejects.toThrow(/^refusing: this deployment checks nothing$/);
     expect(repo.list({ limit: 10 })).toEqual([]);
+  });
+
+  test("--tenant names an account of before by its address and a new-style account by its id or its wallet; a wallet with no account is refused with the resolver's sentence", async () => {
+    seedLegacyAccount(db, T);
+    const account = newStyleAccount(OTHER);
+    const verdicts = (tenantId: string) =>
+      repo.list({ tenantId, limit: 10 }).filter((r) => r.act === "screened").length;
+    const opts = { wallet: WALLET, operator: "martin", yes: true };
+
+    await runScreening(db, config(), { ...opts, tenant: T.toLowerCase() });
+    expect(
+      repo.latestScreened({ tenantId: T, kind: "wallet", key: WALLET }, "sandbox"),
+    ).toMatchObject({ tenantId: T.toLowerCase(), moment: "operator" });
+    expect(verdicts(account)).toBe(0);
+
+    await runScreening(db, config(), { ...opts, tenant: account });
+    expect(verdicts(account)).toBe(1);
+    await cli([
+      "screening:run",
+      "--tenant",
+      OTHER,
+      "--wallet",
+      WALLET,
+      "--operator",
+      "martin",
+      "--yes",
+    ]);
+    expect(verdicts(account)).toBe(2);
+    expect(
+      repo.latestScreened({ tenantId: account, kind: "wallet", key: WALLET }, "sandbox"),
+    ).toMatchObject({ tenantId: account, moment: "operator" });
+    // A's verdict stays A's alone.
+    expect(verdicts(T)).toBe(1);
+
+    await expect(runScreening(db, config(), { ...opts, tenant: NO_ACCOUNT })).rejects.toThrow(
+      new RegExp(`^refusing: no account holds the wallet ${NO_ACCOUNT}$`),
+    );
+    expect(
+      await cliRefusal([
+        "screening:run",
+        "--tenant",
+        NO_ACCOUNT,
+        "--wallet",
+        WALLET,
+        "--operator",
+        "martin",
+      ]),
+    ).toBe(`refusing: no account holds the wallet ${NO_ACCOUNT}`);
+    expect(verdicts(T) + verdicts(account)).toBe(3);
   });
 });
 
@@ -1134,6 +1233,7 @@ describe("the sealed name on screening:show, clear and confirm", () => {
   });
 
   test("a check run by hand that hits keeps the name", async () => {
+    seedLegacyAccount(db, T);
     const companyName = "Reviewtest Holdings LLC";
     const companyId = customerCompany(s, T, { companyName });
     const from = printed.length;
@@ -1163,6 +1263,7 @@ describe("the sealed name on screening:show, clear and confirm", () => {
 
 describe("the commands", () => {
   test("each prints one JSON object", async () => {
+    seedLegacyAccount(db, T);
     const hit = screened();
     const id = String(hit.screeningId);
 

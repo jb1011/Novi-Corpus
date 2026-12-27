@@ -16,6 +16,7 @@ import { usdToUnits } from "../policy/units";
 import { runOnboarding } from "../workflow/onboarding";
 import { OnboardingRunner } from "../workflow/runner";
 import { registerAccessCommands } from "./access";
+import { registerAccountCommands } from "./account";
 import { registerCompanyCheckCommands } from "./companyChecks";
 import { type CliContext, buildContext } from "./context";
 import { registerDbRehearseCommand } from "./dbRehearse";
@@ -819,6 +820,10 @@ export function buildCli(
   // ── world-exception:*, the accounts Novi Corpus admits without World ID: add, remove, list ────
   // DB-only, like the access commands: each opens the configured database itself.
   registerWorldExceptionCommands(program);
+
+  // ── account:*, one account by its id or a wallet it holds or held: what it holds, and an end to
+  //    its sessions. DB-only, like the access commands: each opens the configured database itself.
+  registerAccountCommands(program);
 
   // pilot:agent: the Kleros pilot test agents' commands; two of them (register, point) send transactions.
   registerPilotCommands(program);

@@ -26,9 +26,11 @@ import { join } from "node:path";
 import type Database from "better-sqlite3";
 import { type Address, getAddress } from "viem";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { AccountId } from "../../src/accounts/accountId";
 import { FUNNEL_COLUMNS, funnelExport } from "../../src/cli/funnel";
 import { buildCli } from "../../src/cli/index";
 import { type Config, loadConfig, redact } from "../../src/config/env";
+import { SqliteAccountRepository } from "../../src/persistence/accountRepository";
 import { SqliteCompanyRepository } from "../../src/persistence/companyRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import {
@@ -42,7 +44,7 @@ import {
 } from "../../src/persistence/statementReadRepository";
 import { SqliteTenantFirstSeenRepository } from "../../src/persistence/tenantFirstSeenRepository";
 import { SqliteWorldStore } from "../../src/persistence/worldStore";
-import { acct } from "../helpers/accounts";
+import { acct, seedLegacyAccount } from "../helpers/accounts";
 import {
   ACTION,
   ANVIL_ACCOUNT_2,
@@ -700,6 +702,116 @@ describe("the counts", () => {
     const open = await exported(["--since", today]);
     expect(open.until).toBe(today);
     expect(open.weeks).toHaveLength(1);
+  });
+});
+
+describe("the accounts of the excluded wallets", () => {
+  /** A wallet nobody names, and a second key of the account that held X. */
+  const Y: Address = getAddress("0x000000000000000000000000000000000000b0b0");
+  const Z: Address = getAddress("0x000000000000000000000000000000000000c1c1");
+  const ARGS = [...WINDOW, "--include-sandbox"];
+
+  /** The new-style account a first sign-in of `wallet` opens, before the window. */
+  function signedIn(wallet: Address): AccountId {
+    const opened = new SqliteAccountRepository(db).openForSignIn(wallet, at("2026-10-01"));
+    if ("refused" in opened) throw new Error(`${wallet} no longer signs in`);
+    expect(opened.account.accountId).toMatch(/^acct_[0-9a-f]{32}$/);
+    return opened.account.accountId;
+  }
+
+  /** The account's first sign-in, a company for a legal body and its settled payment, all on
+   *  2026-10-14 (week 42). */
+  function activity(accountId: AccountId): void {
+    new SqliteTenantFirstSeenRepository(db).recordFirstSeen(accountId, at("2026-10-14"));
+    const companyId = new SqliteCompanyRepository(db).create({
+      tenantId: accountId,
+      status: "ready",
+      provider: "doola",
+      environment: "production",
+      synthetic: false,
+      nameOptions: [{ name: "Example Works", entityTypeEnding: "LLC", position: 1 }],
+      businessPurpose: "an example purpose",
+      industryLabel: "Software",
+      intakeSynthesized: false,
+      purposeKind: "legal_body",
+    });
+    db.prepare("UPDATE companies SET created_at = ? WHERE company_id = ?").run(
+      sqlTime("2026-10-14"),
+      companyId,
+    );
+    payment(companyId, "settled", "2026-10-14");
+  }
+
+  /** The weeks' counts, week 42 with what one more account's activity adds. */
+  const plusOne = (weeks: Week[]) =>
+    weeks.map((w, i) => {
+      const c = counts(w) as Record<string, number | null>;
+      if (i !== 1) return c;
+      const add = (k: string) => (c[k] as number) + 1;
+      return {
+        ...c,
+        signed_in: add("signed_in"),
+        company_requested: add("company_requested"),
+        company_requested_doola: add("company_requested_doola"),
+        paid: add("paid"),
+      };
+    });
+
+  test("a new-style account that holds a named wallet is left out of every count, and one that holds another wallet is counted", async () => {
+    seed();
+    const before = await exported(ARGS);
+    // The founder's wallet now opens an account of the new kind; Y is nobody's named wallet.
+    activity(signedIn(F));
+    activity(signedIn(Y));
+
+    const out = await exported(ARGS);
+    expect(out.weeks.map(counts)).toEqual(plusOne(before.weeks));
+    // Two wallets named, F by the setting and X by the flag, however many accounts they reach.
+    expect(out.excludedTenants).toBe(2);
+    expect(before.excludedTenants).toBe(2);
+  });
+
+  test("a new-style account that held a named wallet and no longer does is left out too, whatever the case of the stored wallet", async () => {
+    seed();
+    const before = await exported(ARGS);
+    const account = signedIn(Z);
+    // X was the account's too, stored in lower case, and was retired.
+    db.prepare(
+      `INSERT INTO account_wallets (account_id, wallet, kind, proven_by, started_at)
+       VALUES (?, ?, 'key', 'operator', ?)`,
+    ).run(account, X.toLowerCase(), at("2026-10-02"));
+    expect(new SqliteAccountRepository(db).endWallet(account, X, "retired", at("2026-10-03"))).toBe(
+      true,
+    );
+    activity(account);
+
+    const out = await exported(ARGS);
+    expect(out.weeks.map(counts)).toEqual(before.weeks.map(counts));
+    expect(out.excludedTenants).toBe(2);
+    // X not named: the account is counted, and so are X's own rows of before.
+    const named = await exported([
+      "--since",
+      "2026-10-05",
+      "--until",
+      "2026-10-25",
+      "--include-sandbox",
+    ]);
+    expect(named.excludedTenants).toBe(1);
+    expect(named.weeks[1]).toMatchObject({
+      signed_in: (before.weeks[1]?.signed_in as number) + 1,
+      company_requested: (before.weeks[1]?.company_requested as number) + 1,
+    });
+  });
+
+  test("an account of before is left out exactly as before, its account and wallet rows written or not", async () => {
+    seed();
+    const before = await exported(ARGS);
+    // The founder's account of before, as the backfill writes it: its id is its wallet.
+    expect(seedLegacyAccount(db, F)).toBe(acct(F));
+
+    const out = await exported(ARGS);
+    expect(out.weeks.map(counts)).toEqual(before.weeks.map(counts));
+    expect(out.excludedTenants).toBe(2);
   });
 });
 

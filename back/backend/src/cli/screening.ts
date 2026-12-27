@@ -1,11 +1,12 @@
 import type Database from "better-sqlite3";
 import type { Command } from "commander";
 import { getAddress, isAddress } from "viem";
-import { accountIdFromStored, sameAccount } from "../accounts/accountId";
+import { accountIdFromStored, accountIdLower, sameAccount } from "../accounts/accountId";
 import type { Config } from "../config/env";
 import { currentRecord } from "../identity/state";
 import { CUSTOMER_PROVIDER } from "../legalBody/provider";
 import { opsLog } from "../observability/opsLog";
+import { SqliteAccountRepository } from "../persistence/accountRepository";
 import { SqliteCompanyCheckRepository } from "../persistence/companyCheckRepository";
 import { SqliteCompanyDeclarationRepository } from "../persistence/companyDeclarationRepository";
 import { SqliteCompanyRepository } from "../persistence/companyRepository";
@@ -28,6 +29,7 @@ import {
   subjectKey,
 } from "../screening/subjects";
 import { type ScreeningDeps, screeningWiringOf } from "../screening/wiring";
+import { ACCOUNT_ARG_HELP, resolveAccountArg } from "./accountArg";
 import {
   CHECK_ID,
   OPERATOR_NAME,
@@ -36,7 +38,6 @@ import {
   osUser,
   parseOperator,
   parseReason,
-  parseTenant,
   print,
   refuse,
   withDatabase,
@@ -201,7 +202,11 @@ export function listScreenings(
   opts: { open?: boolean; tenant?: string },
 ): { screenings: Record<string, unknown>[] } {
   assertTable(db);
-  const tenant = opts.tenant === undefined ? undefined : parseTenant(opts.tenant).toLowerCase();
+  // The rows keep the account in lower case: a new id is already, a legacy one is lowered.
+  const tenant =
+    opts.tenant === undefined
+      ? undefined
+      : accountIdLower(resolveAccountArg(new SqliteAccountRepository(db), opts.tenant));
   const repo = new SqliteScreeningRepository(db);
   const rows =
     opts.open === true
@@ -467,7 +472,7 @@ export async function runScreening(
   screening?: ScreeningDeps,
 ): Promise<Record<string, unknown>> {
   assertTable(db);
-  const tenantId = parseTenant(opts.tenant);
+  const tenantId = resolveAccountArg(new SqliteAccountRepository(db), opts.tenant);
   const operator = parseOperator(opts.operator);
   if ((opts.wallet === undefined) === (opts.company === undefined))
     refuse("give exactly one of --wallet and --company");
@@ -533,7 +538,7 @@ export function registerScreeningCommands(program: Command): void {
       `list the checks of names and wallets and the decisions on them, newest first (the newest ${LIST_LIMIT}); with --open, the possible matches that hold an account, oldest first. Ids, kinds, moments, results, dates and decisions: never a name or an address. Writes no ops line`,
     )
     .option("--open", "only the possible matches that hold an account")
-    .option("--tenant <tenantId>", "only this account: the Guardian's wallet address")
+    .option("--tenant <tenantId>", ACCOUNT_ARG_HELP)
     .action((opts: { open?: boolean; tenant?: string }) =>
       withDatabase((db, _docStoreDir, cfg) => print(listScreenings(db, cfg, opts))),
     );
@@ -593,7 +598,7 @@ export function registerScreeningCommands(program: Command): void {
     .description(
       "check one wallet, or one company's names, now, at the moment operator, with this deployment's checks; a subject on hold is not sent. Prints the counts and the state, never the address or the name. With --yes, writes one screening_run ops line with the counts, the operator and the OS user. A wrong --tenant holds the wrong account: --wallet is recorded under --tenant, whatever the address",
     )
-    .requiredOption("--tenant <tenantId>", "the account: the Guardian's wallet address")
+    .requiredOption("--tenant <tenantId>", ACCOUNT_ARG_HELP)
     .option("--wallet <address>", "the wallet to check")
     .option("--company <companyId>", "the company of this account whose names to check")
     .requiredOption("--operator <name>", `who checks: ${OPERATOR_NAME.source}`)

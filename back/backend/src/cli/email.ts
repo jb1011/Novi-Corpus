@@ -19,8 +19,10 @@ import {
   identityLinkIdempotencyKey,
 } from "../email/templates/identityLink";
 import { opsLog } from "../observability/opsLog";
+import { SqliteAccountRepository } from "../persistence/accountRepository";
 import { SqliteCompanyRepository } from "../persistence/companyRepository";
 import { SqliteFormationPartyRepository } from "../persistence/formationPartyRepository";
+import { ACCOUNT_ARG_HELP, resolveAccountArg } from "./accountArg";
 import {
   OPERATOR_NAME,
   OTHER_CHARACTER,
@@ -29,7 +31,6 @@ import {
   operatorConfig,
   osUser,
   parseOperator,
-  parseTenant,
   print,
   refuse,
   withDatabase,
@@ -462,9 +463,10 @@ function latestLinkToday(
 }
 
 /**
- * The operator's identity-link email to a guardian, queued: kind `identity_link`, the tenant
- * (checksummed) as its subject, the key `identityLinkIdempotencyKey` (one per guardian per UTC
- * day). A second link for the same guardian the same day writes nothing and names the first.
+ * The operator's identity-link email to a guardian, queued: kind `identity_link`, the account id
+ * (a legacy one checksummed) as its subject, the key `identityLinkIdempotencyKey` (one per
+ * guardian per UTC day). A second link for the same guardian the same day writes nothing and
+ * names the first.
  *
  * With `--again`, a new link the same day, under the day's key and the next number (`:2`, `:3`,
  * ...), so the provider never answers it with an earlier send: only when the day's latest link
@@ -478,7 +480,7 @@ export function sendIdentityLink(
   opts: SendLinkOptions,
 ): Record<string, unknown> {
   const email = requireEmail(db, cfg);
-  const tenantId = parseTenant(tenantArg);
+  const tenantId = resolveAccountArg(new SqliteAccountRepository(db), tenantArg);
   const to = parseAddress(opts.to, opts.toSource ?? "--to");
   const link = parseLink(opts.url, to, tenantId);
   const operator = parseOperator(opts.operator, RESERVED_OPERATOR);
@@ -685,7 +687,7 @@ export function registerEmailCommands(program: Command): void {
 
   program
     .command("email:send-link")
-    .argument("<tenantId>", "the guardian's account: its wallet address")
+    .argument("<tenantId>", ACCOUNT_ARG_HELP)
     .description(
       "queue the identity-check email to a guardian: the link, and the request for their legal name exactly as printed on their document; the address with --to-prompt (or --to). One per guardian per UTC day (--again for a new one when the day's failed or was not delivered); without --yes, say what would be queued",
     )

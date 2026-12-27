@@ -36,6 +36,8 @@ export interface SessionStore {
   end(sessionId: string, reason: "signed_out" | "operator", atSec: number): boolean;
   /** Ends every open session of the account (not ended, not expired at `atSec`): their number. */
   endAllOf(accountId: AccountId, reason: "operator", atSec: number): number;
+  /** The number of the account's open sessions at `atSec`, the ones `endAllOf` would end. */
+  countOpenOf(accountId: AccountId, atSec: number): number;
 }
 
 /** How long a row is kept past its expiry, in seconds. */
@@ -80,6 +82,12 @@ export class SqliteSessionStore implements SessionStore {
         `UPDATE auth_sessions SET ended_at = ?, end_reason = ?
           WHERE account_id = ? AND ended_at IS NULL AND expires_at > ?`,
       ),
+      countOpen: db
+        .prepare(
+          `SELECT count(*) FROM auth_sessions
+            WHERE account_id = ? AND ended_at IS NULL AND expires_at > ?`,
+        )
+        .pluck(),
     };
   }
 
@@ -120,5 +128,11 @@ export class SqliteSessionStore implements SessionStore {
     const id = accountIdFromStored(accountId);
     if (id === null) return 0;
     return this.stmts.endAll.run(atSec, reason, id, atSec).changes;
+  }
+
+  countOpenOf(accountId: AccountId, atSec: number): number {
+    const id = accountIdFromStored(accountId);
+    if (id === null) return 0;
+    return this.stmts.countOpen.get(id, atSec) as number;
   }
 }

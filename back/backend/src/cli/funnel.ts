@@ -64,10 +64,14 @@ import { operatorConfig, print, refuse } from "./operator";
  * A database this build has not migrated (no funnel table) is refused in plain words: the API
  * makes the tables at its boot, and this command, read-only, makes none.
  *
- * Excluded everywhere: the accounts of FUNNEL_EXCLUDE_TENANTS and --exclude-tenants (the founders),
- * by the account a row belongs to (a company's, payment's, body's or read's by its company's or
- * body's tenant); and, unless --include-sandbox, every sandbox or synthetic row (a payment, a
- * filing, a link or a read by its company's). The founders are excluded with the flag too.
+ * Excluded everywhere: the accounts of the wallets FUNNEL_EXCLUDE_TENANTS and --exclude-tenants
+ * name (the founders'), by the account a row belongs to (a company's, payment's, body's or read's
+ * by its company's or body's tenant); and, unless --include-sandbox, every sandbox or synthetic row
+ * (a payment, a filing, a link or a read by its company's). The founders are excluded with the flag
+ * too. A named wallet's accounts are the account of before whose id is that address, and every
+ * account that holds or ever held the wallet (`account_wallets`, its current rows and its ended
+ * ones, in any letter case), so a founder whose wallet opened an account of the new kind is left
+ * out as well. `excludedTenants` counts the wallets named, never the accounts they reach.
  */
 
 /** The nine stages of §6.14, in the funnel's order. */
@@ -114,7 +118,8 @@ export interface FunnelExport {
   since: string;
   until: string;
   includeSandbox: boolean;
-  /** How many accounts were excluded: the count only, never which. */
+  /** How many wallets were named for exclusion: the count only, never which, and never how many
+   *  accounts they reach. */
   excludedTenants: number;
   stages: readonly string[];
   sources: Record<FunnelColumn, string>;
@@ -235,9 +240,37 @@ function sourcesOf(o: {
 
 /** A TEXT time as SQLite's CURRENT_TIMESTAMP writes it (UTC), in milliseconds. */
 const ms = (column: string) => `(CAST(strftime('%s', ${column}) AS INTEGER) * 1000)`;
-/** The row's account is not excluded. `@excluded` is a JSON array of lower-case addresses. */
+/** The row's account is not excluded. `@excluded` is a JSON array of lower-case account ids: the
+ *  named wallets themselves (the ids of their accounts of before) and the accounts that hold or
+ *  held one of them (`excludedAccountsOf`). */
 const notExcluded = (column: string) =>
   `lower(${column}) NOT IN (SELECT value FROM json_each(@excluded))`;
+
+/**
+ * The accounts the named wallets reach, in lower case: each wallet itself, the id of its account of
+ * before as it always was; and every account that holds or ever held one of them, read from
+ * `account_wallets` (current rows and ended ones, whatever the letter case the wallet was stored
+ * in). A database an earlier build migrated has no wallet table: every account there is of before,
+ * so the wallets alone are its accounts.
+ */
+function excludedAccountsOf(db: Database.Database, wallets: readonly string[]): string[] {
+  const hasWallets =
+    db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'account_wallets'")
+      .get() !== undefined;
+  const held =
+    hasWallets && wallets.length > 0
+      ? (db
+          .prepare(
+            `SELECT DISTINCT lower(account_id) FROM account_wallets
+              WHERE lower(wallet) IN (SELECT value FROM json_each(?))`,
+          )
+          .pluck()
+          .all(JSON.stringify(wallets)) as string[])
+      : [];
+  return [...new Set([...wallets, ...held])];
+}
+
 /** A company's row is counted: production and not synthetic, unless sandbox rows are included. */
 const companyCounted = (alias: string) =>
   `(@sandbox = 1 OR (${alias}.environment = 'production' AND ${alias}.synthetic = 0))`;
@@ -259,7 +292,8 @@ export function funnelExport(
   if (untilMs < fromMs) refuse("--until must not be before --since");
   const flagged = opts.excludeTenants === undefined ? [] : parseTenants(opts.excludeTenants);
   const configured = cfg.funnel?.excludeTenants ?? [];
-  const excluded = [...new Set([...configured, ...flagged].map((a) => a.toLowerCase()))];
+  /** The wallets named, in lower case, once each. */
+  const wallets = [...new Set([...configured, ...flagged].map((a) => a.toLowerCase()))];
   const includeSandbox = opts.includeSandbox === true;
   const signInsCounted = includeSandbox || legalBodyEnvironment(cfg) === "production";
   // The funnel's tables are made by the API's `migrate`: on a database without them, every query
@@ -274,7 +308,8 @@ export function funnelExport(
     refuse("the database has not been migrated by this build: start the API once first");
 
   const params = {
-    excluded: JSON.stringify(excluded),
+    // The accounts the wallets reach, read in the transaction of the counts (below).
+    excluded: "[]",
     sandbox: includeSandbox ? 1 : 0,
     from_ms: fromMs,
     to_ms: untilMs + DAY_MS,
@@ -360,7 +395,10 @@ export function funnelExport(
         .all(params) as { day: string }[]
     ).map((r) => Date.parse(`${r.day}T00:00:00.000Z`)),
   });
-  const rows = db.transaction(read)();
+  const rows = db.transaction(() => {
+    params.excluded = JSON.stringify(excludedAccountsOf(db, wallets));
+    return read();
+  })();
   const readsRecorded = rows.since.statement_reads !== undefined;
 
   // Every week of the window, a week cut by the window's ends shown as the days it counts.
@@ -421,7 +459,7 @@ export function funnelExport(
     since: opts.since,
     until,
     includeSandbox,
-    excludedTenants: excluded.length,
+    excludedTenants: wallets.length,
     stages: FUNNEL_STAGES,
     sources: sourcesOf({
       includeSandbox,
