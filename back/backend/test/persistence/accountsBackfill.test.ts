@@ -163,6 +163,7 @@ describe.each(EARLIER_SHAPES)("on the shape at %s, seeded, after migrate", (shap
       accountId: A.session,
       origin: "backfill",
       createdAt: SEED_MS,
+      closedAt: null,
     });
   });
 
@@ -361,6 +362,37 @@ describe("a value the backfill cannot read as an address", () => {
         }),
       ]);
       expect(db.pragma("foreign_key_check")).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("an email's subject is an account's only on an identity link", () => {
+  test("a tenant only an identity link names is an account; the subject of an email of another kind is not", () => {
+    const db = earlierShapeDb("fd12acea");
+    try {
+      seedEarlierShape(db);
+      const linked = getAddress(`0x${"1d".repeat(19)}a1`);
+      const invited = getAddress(`0x${"1d".repeat(19)}b2`);
+      const email = db.prepare(
+        `INSERT INTO email_outbox (email_id, kind, subject_ref, idempotency_key, to_address, subject,
+           text, html, status, attempts, next_attempt_at, created_at)
+         VALUES (?, ?, ?, ?, 'x@example.com', 's', 't', 'h', 'pending', 0, ?, ?)`,
+      );
+      email.run("em-link", "identity_link", linked, "identity_link:one", SEED_MS, SEED_MS);
+      email.run("em-invite", "invite_code", invited, "invite_code:one", SEED_MS, SEED_MS);
+
+      migrate(db);
+
+      expect(accountsOf(db, linked.toLowerCase())).toEqual([
+        { account_id: linked, origin: "backfill", created_at: expect.any(Number) },
+      ]);
+      expect(walletRowsOf(db, linked.toLowerCase())).toEqual([
+        expect.objectContaining({ account_id: linked, wallet: linked, ended_at: null }),
+      ]);
+      expect(accountsOf(db, invited.toLowerCase())).toEqual([]);
+      expect(walletRowsOf(db, invited.toLowerCase())).toEqual([]);
     } finally {
       db.close();
     }

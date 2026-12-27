@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import Database from "better-sqlite3";
 import { type Address, getAddress, isAddress } from "viem";
 import { legacyAccountIdOf } from "../accounts/accountId";
-import { ACCOUNT_TABLES } from "../accounts/accountTables";
+import { ACCOUNT_TABLES, accountRowsWhere } from "../accounts/accountTables";
 import { DEFAULT_DESCRIPTION, DEFAULT_INDUSTRY, companyNameOptions } from "../formation/intake";
 import { opsLog } from "../observability/opsLog";
 import { OUTBOX_KINDS } from "./emailOutboxRepository";
@@ -795,9 +795,13 @@ function planLegalBodySchema(db: Database.Database, expected: SchemaObject[]): L
  * as it was: never a table without its triggers. A refusal writes nothing.
  *
  * `migrate` runs it last, once the `meta` and `companies` tables exist. Answers true when this run
- * rebuilt `legal_bodies` (the migration from version 2), false otherwise.
+ * rebuilt `legal_bodies` (the migration from version 2), false otherwise. Its ops lines go to
+ * `lines`: at once, unless `migrate` holds them until its own transaction has committed.
  */
-export function applyLegalBodySchema(db: Database.Database): boolean {
+export function applyLegalBodySchema(
+  db: Database.Database,
+  lines: OpsLineSink = WRITE_AT_ONCE,
+): boolean {
   const expected = expectedLegalBodySchema();
   const storeVersion = () =>
     db
@@ -851,12 +855,9 @@ export function applyLegalBodySchema(db: Database.Database): boolean {
       }
     }
   };
-  const writes = (plan: LegalBodySchemaPlan) =>
-    plan.action !== "none" && plan.action !== "report_newer" && plan.action !== "refuse";
-
   // The first look is one read transaction: the objects and the version come from one snapshot.
   let plan = db.transaction(() => planLegalBodySchema(db, expected)).deferred();
-  if (writes(plan))
+  if (legalBodyPlanWrites(plan))
     plan = db
       .transaction(() => {
         const decided = planLegalBodySchema(db, expected);
@@ -866,20 +867,46 @@ export function applyLegalBodySchema(db: Database.Database): boolean {
       .immediate();
 
   if (plan.action === "refuse") throw new Error(plan.message);
-  if (plan.action === "report_newer")
-    opsLog("legal_body_schema_newer_than_code", {
-      storedVersion: plan.storedVersion,
-      codeVersion: LEGAL_BODIES_SCHEMA_VERSION,
-      differing: plan.differing,
-    });
-  if (plan.action === "restore_triggers" && plan.atSameVersion)
-    opsLog("legal_body_schema_triggers_restored", {
-      level: "warn",
-      version: LEGAL_BODIES_SCHEMA_VERSION,
-      triggers: plan.triggers,
-    });
+  if (plan.action === "report_newer") {
+    const { storedVersion, differing } = plan;
+    lines(() =>
+      opsLog("legal_body_schema_newer_than_code", {
+        storedVersion,
+        codeVersion: LEGAL_BODIES_SCHEMA_VERSION,
+        differing,
+      }),
+    );
+  }
+  if (plan.action === "restore_triggers" && plan.atSameVersion) {
+    const { triggers } = plan;
+    lines(() =>
+      opsLog("legal_body_schema_triggers_restored", {
+        level: "warn",
+        version: LEGAL_BODIES_SCHEMA_VERSION,
+        triggers,
+      }),
+    );
+  }
   return plan.action === "migrate";
 }
+
+/** Whether a plan writes: `none`, `report_newer` and `refuse` do not. */
+const legalBodyPlanWrites = (plan: LegalBodySchemaPlan): boolean =>
+  plan.action !== "none" && plan.action !== "report_newer" && plan.action !== "refuse";
+
+/** `applyLegalBodySchema`'s first look on its own, for `migrate`'s: whether the step writes. */
+function legalBodySchemaHasWork(db: Database.Database): boolean {
+  const expected = expectedLegalBodySchema();
+  return legalBodyPlanWrites(db.transaction(() => planLegalBodySchema(db, expected)).deferred());
+}
+
+/**
+ * Where a step of `migrate` hands an ops line: written at once (`WRITE_AT_ONCE`), or held by
+ * `migrate` and written once the transaction the step ran in has committed, so a start that fails
+ * writes no line about a change it undid.
+ */
+export type OpsLineSink = (write: () => void) => void;
+const WRITE_AT_ONCE: OpsLineSink = (write) => write();
 
 /**
  * FORMATION PAYMENTS (design 2026-08-26 §2/§6) — shipped in A1, WRITTEN by B1.
@@ -1515,10 +1542,13 @@ const EMAIL_DELIVERY_ORPHANS_DDL = `
 
 /**
  * THE GUARDIAN'S RECORDED EMAIL ADDRESS (see `guardianEmailRepository.ts`): one address per
- * Guardian, the Guardian being the tenant's wallet in lower case, recorded by the Guardian before
- * a grant is served for signature. The notice of a grant goes to it; when it replaced another
- * address, that previous address is told too until `previous_until`, so one change cannot
- * silence the notice. Times are unix SECONDS.
+ * Guardian, the Guardian being the account, its id in lower case (`tenant_id`), recorded by the
+ * Guardian before a grant is served for signature. The notice of a grant goes to it; when it
+ * replaced another address, that previous address is told too until `previous_until`, so one
+ * change cannot silence the notice. Times are unix SECONDS.
+ * The comment on `tenant_id` inside the table text below is of the build that made the table,
+ * when an account id was its wallet: it is kept as written, as an edit of it would make the
+ * stored text of every table made before differ from a fresh database's.
  *
  * The version is 1 at the first recording and moves by one at each change, never back: the key of
  * a notice carries it, and the outbox writes once per key, so a version used again could silence
@@ -1632,8 +1662,8 @@ const IDENTITY_SESSIONS_DDL = `
  * for each operator's decision on a held answer, and one row for each operator's exception for a
  * named account and each withdrawal of one. Beside the identity record, in its database.
  *
- * A declaration ties a wallet (in lower case) to a country and, for the United States, a state; no
- * personal name is in it. `served` is what the scope of the build that took it said of the place,
+ * A declaration ties an account (its id in lower case, `tenant_id`) to a country and, for the
+ * United States, a state; no personal name is in it. `served` is what the scope of the build that took it said of the place,
  * so what the Guardian was answered; the gate reads the scope of the running build, never the
  * flag. `nullifier` is the one of the tenant's World row when the Guardian declared, and a row
  * counts only while it is the current World row's. `notice_version` is the notice the screen
@@ -1644,9 +1674,9 @@ const IDENTITY_SESSIONS_DDL = `
  * `--expect-latest`), so whether it is newer than an answer is read from the ids, never from a
  * clock. Its reason holds ids and facts, never a person's data.
  *
- * An exception lets one wallet through for one exact place (a country and, for the United States,
- * a state) on one environment, a place the build's scope does not serve. It is live while the
- * latest row of that wallet, environment and place is `granted`; a `withdrawn` row ends it, and a
+ * An exception lets one account through for one exact place (a country and, for the United
+ * States, a state) on one environment, a place the build's scope does not serve. It is live while
+ * the latest row of that account, environment and place is `granted`; a `withdrawn` row ends it, and a
  * later `granted` row starts it again. Its reason holds ids and facts, never a person's data.
  *
  * The three tables are append-only, because a record an operator relies on must keep what was said
@@ -1655,6 +1685,10 @@ const IDENTITY_SESSIONS_DDL = `
  * next one.
  * The no-replace guard relies on `CHECK (… > 0)` for the reason given there; the id is the rowid,
  * and no other index is unique.
+ *
+ * The comments on `tenant_id` inside the table texts below are of the build that made the tables,
+ * when an account id was its wallet: they are kept as written, as an edit of them would make the
+ * stored text of every table made before differ from a fresh database's.
  */
 const GUARDIAN_RESIDENCE_DDL = `
   CREATE TABLE IF NOT EXISTS guardian_residence_declarations (
@@ -1917,11 +1951,12 @@ const AGREEMENT_ADOPTION_AMENDMENT_DELAY_COLUMN =
  *
  * The shapes are those of the legal-body tables: hashes `0x` and 64 LOWER-CASE hex digits, the
  * guardian an address, the times unix SECONDS. The signature is `0x` and lower-case hex, a whole
- * number of bytes from 65 to 2,048, and `signer_kind` says who made it: a `key` (r, s and v, 65
- * bytes, the only form the adoption accepts today), or a `contract`, a wallet that is a contract
- * and signs by its own rule, whose signature was checked on chain at `signature_checked_block`.
- * That block is set exactly on a contract's row (CHECKs). Nothing in this build writes a
- * contract's row, and every row written before the column was a key's.
+ * number of bytes from 65 to 65,536 (room for a post-quantum signature), and `signer_kind` says
+ * who made it: a `key` (r, s and v, 65 bytes, the only form the adoption accepts today), or a
+ * `contract`, a wallet that is a contract and signs by its own rule, whose signature was checked
+ * on chain at `signature_checked_block`. That block is set exactly on a contract's row (CHECKs).
+ * Nothing in this build writes a contract's row, and every row written before the column was a
+ * key's.
  *
  * `statement` holds the words, when the adoption was signed in the form that carries them, and is
  * null otherwise. `guardian_notice_version` holds the version of the Guardian's notice the screen
@@ -1944,7 +1979,7 @@ const AGREEMENT_ADOPTIONS_DDL = `
     issued_at     INTEGER NOT NULL CHECK (${sqlIsSeconds("issued_at")}),
     signature     TEXT NOT NULL CHECK (typeof(signature) = 'text' AND signature GLOB '0x*'
       AND length(CAST(signature AS BLOB)) = length(signature)
-      AND length(signature) BETWEEN 132 AND 4098 AND length(signature) % 2 = 0
+      AND length(signature) BETWEEN 132 AND 131074 AND length(signature) % 2 = 0
       AND substr(signature, 3) NOT GLOB '*[^0-9a-f]*'),
     digest        TEXT NOT NULL CHECK (${sqlIsHash("digest")}),
     adopted_at    INTEGER NOT NULL CHECK (${sqlIsSeconds("adopted_at")}),
@@ -2194,7 +2229,7 @@ const CHARTER_PUBLICATIONS_DDL = `
  * LOWER-CASE hex digits; `to_digest` is one for a narrowing and NULL for a revocation. The
  * Guardian is an address in lower case. The times are unix SECONDS. The signature, its signer's
  * kind and the block a contract's was checked at are held as `agreement_adoptions` holds them: 65
- * bytes for a key, 65 to 2,048 for a contract, which carries its block. The words are ASCII (their
+ * bytes for a key, 65 to 65,536 for a contract, which carries its block. The words are ASCII (their
  * length in bytes is their length in characters), of 1 to 2000 characters. A table made before the
  * signer's kind is rebuilt in place to this definition (`migrateGrantChangeSignerKind`), every row
  * a key's.
@@ -2212,7 +2247,7 @@ const CHARTER_GRANT_CHANGES_DDL = `
     issued_at     INTEGER NOT NULL CHECK (${sqlIsSeconds("issued_at")}),
     signature     TEXT NOT NULL CHECK (typeof(signature) = 'text' AND signature GLOB '0x*'
       AND length(CAST(signature AS BLOB)) = length(signature)
-      AND length(signature) BETWEEN 132 AND 4098 AND length(signature) % 2 = 0
+      AND length(signature) BETWEEN 132 AND 131074 AND length(signature) % 2 = 0
       AND substr(signature, 3) NOT GLOB '*[^0-9a-f]*'),
     signed_digest TEXT NOT NULL CHECK (${sqlIsHash("signed_digest")}),
     statement     TEXT NOT NULL CHECK (typeof(statement) = 'text'
@@ -2623,11 +2658,11 @@ const ACCESS_LIST_DDL = `
 `;
 
 /**
- * THE WORLD ID EXCEPTION LIST (see `worldIdExceptionRepository.ts`): the accounts Novi Corpus
- * admits without World ID, one row per account, keyed by the account id as `access_list` is.
- * `reference` is the nullifier of the account's human record (`guardian_verifications`, credential
- * `novi_exception`): drawn at random at the first add, never the address, and kept by the row
- * through a removal and a new add. `environment` and `label`, `reason`, `added_by` and
+ * THE WORLD ID EXCEPTION LIST (see `worldIdExceptionRepository.ts`): the wallets whose account Novi
+ * Corpus admits without World ID, one row per wallet, keyed by the wallet (`address`, never an
+ * account id) as `access_list` is. `reference` is the nullifier of the human record of the
+ * wallet's account (`guardian_verifications`, credential `novi_exception`): drawn at random at the
+ * first add, never the address, and kept by the row through a removal and a new add. `environment` and `label`, `reason`, `added_by` and
  * `added_os_user` are those of the latest add. A removal is kept, not deleted, as on the access
  * list: its four fields are set together or not at all, and a row is active while they are unset.
  *
@@ -2637,7 +2672,10 @@ const ACCESS_LIST_DDL = `
  *
  * Once a database holds these tables, an edit of this text changes nothing there
  * (`CREATE TABLE IF NOT EXISTS`): a change of a column or of a CHECK then needs a step of `migrate`
- * that rebuilds the table.
+ * that rebuilds the table. So the comment on `address` inside the table text below, which still
+ * calls it the account id, is of the build that made the table and is kept as written: an edit of
+ * it would make the stored text of every table made before differ from a fresh database's. The
+ * column holds the wallet.
  */
 const WORLD_ID_EXCEPTIONS_DDL = `
   CREATE TABLE IF NOT EXISTS world_id_exceptions (
@@ -3082,43 +3120,61 @@ const GRANT_PRESENCE_CHECKS_DDL = `
  * of its own, with an id that names it and never a wallet (`src/accounts/accountId.ts`), and each
  * wallet it holds or held is a row with a start and an end.
  *
- *  - `accounts`: one row per account, written once, never deleted. Its id is of one of the two
- *    shapes (`sqlIsAccountId`); an id of the address shape is a legacy account's, filled in from
- *    the tables that knew it (`backfillAccounts`), and only such a row has the origin `backfill`.
- *    An id has one spelling: no second row holds it in another letter case. A new account is
- *    opened by a sign-in (`sign_in`) or by an operator who names its wallet (`operator`).
- *    `created_at` is unix MILLISECONDS.
+ *  - `accounts`: one row per account, never deleted. Its id is of one of the two shapes
+ *    (`sqlIsAccountId`), never the zero address; an id of the address shape is a legacy account's,
+ *    filled in from the tables that knew it (`backfillAccounts`), and only such a row has the
+ *    origin `backfill`. An id has one spelling: no second row holds it in another letter case. A
+ *    new account is opened by a sign-in (`sign_in`) or by an operator who names its wallet
+ *    (`operator`). A row is written once, with one exception: `closed_at` is set once, from NULL
+ *    to the time the account was closed, no earlier than `created_at`, and nothing else moves with
+ *    it; it is never cleared. Closing an account ends every current wallet of it, at that time, as
+ *    `account_closed`. `created_at` and `closed_at` are unix MILLISECONDS.
  *  - `account_wallets`: one row per time a wallet was held by an account. `kind` says whether it
  *    signs as a key or as a contract, `proven_by` how it was shown to be the account's (a
- *    `contract_claim` proves only a contract wallet). A row only ends, once: `ended_at` and
- *    `end_reason` are set together and nothing else ever moves. A wallet is current in at most one
- *    row (a unique index on its lower-case form), and belongs to one account: its latest row (the
- *    highest `wallet_row_id`) decides. No row of it starts under another account while that latest
- *    row is current there, or ended there as `retired` or `recovery`; a latest row that ended as
- *    `account_closed`, because its empty account was closed, frees the wallet. A wallet's rows are
- *    written in order: no row of it is put in below a row of it that exists (a row id written out
- *    by hand), so its latest row is always the last one written. The rule is read AFTER the insert,
- *    where the row's id is its real one. An account keeps a current wallet of kind `key`, one that
- *    can sign in, unless the account itself is closed: the rule is read when a row ends. A wallet
- *    is stored checksummed and compared in lower case; the zero address is never one. Times are
- *    unix MILLISECONDS.
+ *    `contract_claim` proves only a contract wallet). A row is born current, and only ends, once:
+ *    `ended_at` and `end_reason` are set together and nothing else ever moves. It ends as
+ *    `account_closed` only when its account is closed, and no row starts under a closed account.
+ *    A wallet is current in at most one row (a unique index on its lower-case form), and belongs to
+ *    one account: its latest row (the highest `wallet_row_id`) decides. No row of it starts under
+ *    another account while that latest row is current there, or ended there as `retired` or
+ *    `recovery`; a latest row that ended as `account_closed`, because its account was closed,
+ *    frees the wallet. A wallet's rows are written in order: no row of it is put in below a row of
+ *    it that exists (a row id written out by hand), so its latest row is always the last one
+ *    written, and no row of it starts before the previous row of it ended, so its history never
+ *    shows it in two accounts at once. The rule is read AFTER the insert, where the row's id is its
+ *    real one. An account keeps a current wallet of kind `key`, one that can sign in, unless the
+ *    account itself is closed: the rule is read when a row ends. A wallet is stored checksummed and
+ *    compared in lower case; the zero address is never one. Times are unix MILLISECONDS.
  *  - `auth_sessions`: one row per session, naming its account and the wallet it was made with,
- *    its id 32 lower-case hex digits; a session only ends, once (signed out, or by an operator).
- *    Times are unix SECONDS, the unit of the session token's `exp`.
+ *    its id 32 lower-case hex digits; a session only ends, once (signed out, or by an operator),
+ *    never before it was issued. No session starts under a closed account; the sessions of an
+ *    account closed later stop counting with its wallets (`verifySession`). Times are unix
+ *    SECONDS, the unit of the session token's `exp`.
  *
  * No insert lands on a stored row, a REPLACE included: an account's id in any letter case or its
- * rowid, a wallet's row id, or a current wallet of the same account (REPLACE would delete the row
- * it collides with without firing the delete guard). A rowid is positive: for an automatic rowid
- * SQLite shows a BEFORE INSERT trigger a placeholder (-1), which must never match a stored row.
+ * rowid, a wallet's row id, a current row of the same wallet under any account, or a session's id
+ * (REPLACE would delete the row it collides with without firing the delete guard). A rowid is
+ * positive: for an automatic rowid SQLite shows a BEFORE INSERT trigger a placeholder (-1), which
+ * must never match a stored row.
+ *
+ * SQLite fires the triggers of one event in the reverse order they were created: the guards of an
+ * insert into `account_wallets` are created so that the born-current rule speaks first, then the
+ * rule of one account, then the closed account, then the guard of REPLACE; and the guards of an
+ * update so that the rule that a row only ends speaks before the rule of the last key wallet and
+ * the rule of `account_closed`. Which one speaks changes the sentence only, never whether the
+ * write is refused.
  *
  * A wallet's screening is not a column: it is read from `screenings` under the account, the kind
  * `wallet` and the address in lower case.
  */
 const ACCOUNTS_DDL = `
   CREATE TABLE IF NOT EXISTS accounts (
-    account_id TEXT PRIMARY KEY NOT NULL CHECK (${sqlIsAccountId("account_id")}),
+    account_id TEXT PRIMARY KEY NOT NULL CHECK (${sqlIsAccountId("account_id")}
+      AND lower(account_id) <> '0x0000000000000000000000000000000000000000'),
     origin     TEXT NOT NULL CHECK (origin IN ('backfill', 'sign_in', 'operator')),
     created_at INTEGER NOT NULL CHECK (${sqlIsMillis("created_at")}),
+    closed_at  INTEGER CHECK (closed_at IS NULL
+      OR (${sqlIsMillis("closed_at")} AND closed_at >= created_at)),
     CHECK (rowid > 0),
     CHECK ((substr(account_id, 1, 2) = '0x') = (origin = 'backfill'))
   );
@@ -3155,13 +3211,17 @@ const ACCOUNTS_DDL = `
     expires_at     INTEGER NOT NULL CHECK (${sqlIsSeconds("expires_at")} AND expires_at > issued_at),
     ended_at       INTEGER CHECK (ended_at IS NULL OR (${sqlIsSeconds("ended_at")})),
     end_reason     TEXT CHECK (end_reason IS NULL OR end_reason IN ('signed_out', 'operator')),
-    CHECK ((ended_at IS NULL) = (end_reason IS NULL))
+    CHECK ((ended_at IS NULL) = (end_reason IS NULL)),
+    CHECK (ended_at IS NULL OR ended_at >= issued_at)
   ) WITHOUT ROWID;
   CREATE INDEX IF NOT EXISTS idx_auth_sessions_account ON auth_sessions(account_id);
   CREATE INDEX IF NOT EXISTS idx_auth_sessions_expiry ON auth_sessions(expires_at);
 
   CREATE TRIGGER IF NOT EXISTS trg_accounts_written_once
-  BEFORE UPDATE ON accounts
+  BEFORE UPDATE ON accounts FOR EACH ROW
+  WHEN NOT (OLD.closed_at IS NULL AND NEW.closed_at IS NOT NULL
+        AND NEW.rowid IS OLD.rowid AND NEW.account_id IS OLD.account_id
+        AND NEW.origin IS OLD.origin AND NEW.created_at IS OLD.created_at)
   BEGIN
     SELECT RAISE(ABORT, 'accounts: a row is written once');
   END;
@@ -3177,7 +3237,30 @@ const ACCOUNTS_DDL = `
   BEGIN
     SELECT RAISE(ABORT, 'accounts: a row is written once');
   END;
+  CREATE TRIGGER IF NOT EXISTS trg_accounts_closed_ends_wallets
+  AFTER UPDATE OF closed_at ON accounts FOR EACH ROW
+  WHEN OLD.closed_at IS NULL AND NEW.closed_at IS NOT NULL
+  BEGIN
+    UPDATE account_wallets SET ended_at = NEW.closed_at, end_reason = 'account_closed'
+     WHERE account_id = NEW.account_id AND ended_at IS NULL;
+  END;
 
+  CREATE TRIGGER IF NOT EXISTS trg_account_wallets_no_replace
+  BEFORE INSERT ON account_wallets FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM account_wallets
+                WHERE wallet_row_id = NEW.wallet_row_id
+                   OR (NEW.ended_at IS NULL AND ended_at IS NULL
+                       AND lower(wallet) = lower(NEW.wallet)))
+  BEGIN
+    SELECT RAISE(ABORT, 'account_wallets: a row is never removed');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_account_wallets_open_account
+  BEFORE INSERT ON account_wallets FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM accounts
+                WHERE account_id = NEW.account_id AND closed_at IS NOT NULL)
+  BEGIN
+    SELECT RAISE(ABORT, 'account_wallets: the account is closed');
+  END;
   CREATE TRIGGER IF NOT EXISTS trg_account_wallets_one_account
   BEFORE INSERT ON account_wallets FOR EACH ROW
   WHEN EXISTS (SELECT 1 FROM (SELECT account_id, end_reason FROM account_wallets
@@ -3187,12 +3270,31 @@ const ACCOUNTS_DDL = `
   BEGIN
     SELECT RAISE(ABORT, 'account_wallets: a wallet belongs to one account');
   END;
+  CREATE TRIGGER IF NOT EXISTS trg_account_wallets_born_current
+  BEFORE INSERT ON account_wallets FOR EACH ROW
+  WHEN NEW.ended_at IS NOT NULL
+  BEGIN
+    SELECT RAISE(ABORT, 'account_wallets: a row is born current');
+  END;
   CREATE TRIGGER IF NOT EXISTS trg_account_wallets_in_order
   AFTER INSERT ON account_wallets FOR EACH ROW
   WHEN EXISTS (SELECT 1 FROM account_wallets
                 WHERE lower(wallet) = lower(NEW.wallet) AND wallet_row_id > NEW.wallet_row_id)
+    OR EXISTS (SELECT 1 FROM (SELECT ended_at FROM account_wallets
+                              WHERE lower(wallet) = lower(NEW.wallet)
+                                AND wallet_row_id < NEW.wallet_row_id
+                              ORDER BY wallet_row_id DESC LIMIT 1)
+                WHERE ended_at > NEW.started_at)
   BEGIN
     SELECT RAISE(ABORT, 'account_wallets: a wallet''s rows are written in order');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_account_wallets_closed_by_account
+  BEFORE UPDATE ON account_wallets FOR EACH ROW
+  WHEN NEW.end_reason IS 'account_closed'
+    AND NOT EXISTS (SELECT 1 FROM accounts
+                     WHERE account_id = OLD.account_id AND closed_at IS NOT NULL)
+  BEGIN
+    SELECT RAISE(ABORT, 'account_wallets: only a closed account ends a wallet as account_closed');
   END;
   CREATE TRIGGER IF NOT EXISTS trg_account_wallets_keeps_one
   BEFORE UPDATE ON account_wallets FOR EACH ROW
@@ -3218,16 +3320,20 @@ const ACCOUNTS_DDL = `
   BEGIN
     SELECT RAISE(ABORT, 'account_wallets: a row is never removed');
   END;
-  CREATE TRIGGER IF NOT EXISTS trg_account_wallets_no_replace
-  BEFORE INSERT ON account_wallets FOR EACH ROW
-  WHEN EXISTS (SELECT 1 FROM account_wallets
-                WHERE wallet_row_id = NEW.wallet_row_id
-                   OR (NEW.ended_at IS NULL AND ended_at IS NULL AND account_id = NEW.account_id
-                       AND lower(wallet) = lower(NEW.wallet)))
-  BEGIN
-    SELECT RAISE(ABORT, 'account_wallets: a row is never removed');
-  END;
 
+  CREATE TRIGGER IF NOT EXISTS trg_auth_sessions_open_account
+  BEFORE INSERT ON auth_sessions FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM accounts
+                WHERE account_id = NEW.account_id AND closed_at IS NOT NULL)
+  BEGIN
+    SELECT RAISE(ABORT, 'auth_sessions: the account is closed');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_auth_sessions_no_replace
+  BEFORE INSERT ON auth_sessions FOR EACH ROW
+  WHEN EXISTS (SELECT 1 FROM auth_sessions WHERE session_id = NEW.session_id)
+  BEGIN
+    SELECT RAISE(ABORT, 'auth_sessions: a session only ends, once');
+  END;
   CREATE TRIGGER IF NOT EXISTS trg_auth_sessions_only_ends
   BEFORE UPDATE ON auth_sessions FOR EACH ROW
   WHEN NOT (NEW.session_id IS OLD.session_id AND NEW.account_id IS OLD.account_id
@@ -3238,6 +3344,13 @@ const ACCOUNTS_DDL = `
     SELECT RAISE(ABORT, 'auth_sessions: a session only ends, once');
   END;
 `;
+
+/** Every object `ACCOUNTS_DDL` makes, as `type name`, read from its own statements. */
+const ACCOUNTS_OBJECTS: readonly string[] = [
+  ...ACCOUNTS_DDL.matchAll(
+    /\bCREATE\s+(?:UNIQUE\s+)?(TABLE|INDEX|TRIGGER)\s+IF\s+NOT\s+EXISTS\s+(\w+)/gi,
+  ),
+].map((m) => `${String(m[1]).toLowerCase()} ${String(m[2])}`);
 
 /**
  * ONE TABLE OF AN EARLIER SHAPE, REBUILT TO ITS DEFINITION (`rebuildTable`), in the house form: a
@@ -3284,6 +3397,22 @@ const hasColumn = (db: Database.Database, table: string, column: string): boolea
   );
 
 /**
+ * The look of each rebuild of an earlier shape: true while the table still has that shape. A
+ * missing table reads as one to make, so `migrate`'s own look, made before the tables are
+ * created, counts it as work.
+ */
+const REBUILD_LOOKS = {
+  agreement_adoptions: (db: Database.Database) =>
+    !hasColumn(db, "agreement_adoptions", "signer_kind"),
+  charter_grant_changes: (db: Database.Database) =>
+    !hasColumn(db, "charter_grant_changes", "signer_kind"),
+  tenant_first_seen: (db: Database.Database) => hasColumn(db, "tenant_first_seen", "address"),
+  pot_declarations: (db: Database.Database) => !hasColumn(db, "pot_declarations", "guardian"),
+  grant_presence_checks: (db: Database.Database) =>
+    !storedAs(db, GRANT_PRESENCE_CHECKS_DDL, "grant_presence_checks"),
+} as const;
+
+/**
  * The adoptions made before the signer's kind was kept, rebuilt to `AGREEMENT_ADOPTIONS_DDL`
  * (`rebuildEarlierShape`): each row comes back as a key's signature with no block, as every row
  * stored before was (65 bytes, the only length the table took). Run after every
@@ -3292,7 +3421,7 @@ const hasColumn = (db: Database.Database, table: string, column: string): boolea
 export function migrateAdoptionSignerKind(db: Database.Database): boolean {
   return rebuildEarlierShape(
     db,
-    () => !hasColumn(db, "agreement_adoptions", "signer_kind"),
+    () => REBUILD_LOOKS.agreement_adoptions(db),
     AGREEMENT_ADOPTIONS_DDL,
     "agreement_adoptions",
   );
@@ -3307,7 +3436,7 @@ export function migrateAdoptionSignerKind(db: Database.Database): boolean {
 export function migrateGrantChangeSignerKind(db: Database.Database): boolean {
   return rebuildEarlierShape(
     db,
-    () => !hasColumn(db, "charter_grant_changes", "signer_kind"),
+    () => REBUILD_LOOKS.charter_grant_changes(db),
     CHARTER_GRANT_CHANGES_DDL,
     "charter_grant_changes",
     { prelude: CHARTER_GRANTS_DDL },
@@ -3322,7 +3451,7 @@ export function migrateGrantChangeSignerKind(db: Database.Database): boolean {
 export function migrateFirstSeenAccountId(db: Database.Database): boolean {
   return rebuildEarlierShape(
     db,
-    () => hasColumn(db, "tenant_first_seen", "address"),
+    () => REBUILD_LOOKS.tenant_first_seen(db),
     FUNNEL_DDL,
     "tenant_first_seen",
     { fill: { account_id: "o.address" }, dropColumns: ["address"] },
@@ -3337,7 +3466,7 @@ export function migrateFirstSeenAccountId(db: Database.Database): boolean {
 export function migratePotGuardian(db: Database.Database): boolean {
   return rebuildEarlierShape(
     db,
-    () => !hasColumn(db, "pot_declarations", "guardian"),
+    () => REBUILD_LOOKS.pot_declarations(db),
     POT_DECLARATIONS_DDL,
     "pot_declarations",
     {
@@ -3353,12 +3482,13 @@ export function migratePotGuardian(db: Database.Database): boolean {
  * The presence checks made while an account was an address only, rebuilt to
  * `GRANT_PRESENCE_CHECKS_DDL` (`rebuildEarlierShape`): the account may be an id of either form.
  * The only change is that one CHECK, so the look compares the whole stored table with its
- * definition.
+ * definition. Any later edit of that definition, even of its spacing or a comment inside it,
+ * therefore makes this table rebuild once on every database the next start opens.
  */
 export function migratePresenceAccountId(db: Database.Database): boolean {
   return rebuildEarlierShape(
     db,
-    () => !storedAs(db, GRANT_PRESENCE_CHECKS_DDL, "grant_presence_checks"),
+    () => REBUILD_LOOKS.grant_presence_checks(db),
     GRANT_PRESENCE_CHECKS_DDL,
     "grant_presence_checks",
   );
@@ -3373,8 +3503,56 @@ export interface MigrationReport {
   rebuilt: string[];
 }
 
-/** Create tables if absent. Idempotent. */
-export function migrate(db: Database.Database): MigrationReport {
+/** The steps `migrate` runs in its one transaction, in their order. */
+export type MigrationSpanStep =
+  | "legal_bodies"
+  | "agreement_adoptions"
+  | "charter_grant_changes"
+  | "tenant_first_seen"
+  | "pot_declarations"
+  | "grant_presence_checks"
+  | "accounts"
+  | "accounts_backfill";
+
+export interface MigrateOptions {
+  /** A test's seam: called after each step of the one transaction with the step's name. A throw
+   *  there fails the start as a failure of the step's own would. */
+  afterStep?: (step: MigrationSpanStep) => void;
+}
+
+/**
+ * `migrate`'s look at the steps of its one transaction, which takes no write lock: true when any
+ * of them has something to do (the legal-body schema step, one of the five other rebuilds, an
+ * object or a column of the accounts' tables missing, or the accounts' backfill not yet run). Each
+ * step looks again once the transaction holds the lock.
+ */
+function migrationSpanHasWork(db: Database.Database): boolean {
+  if (legalBodySchemaHasWork(db)) return true;
+  if (Object.values(REBUILD_LOOKS).some((look) => look(db))) return true;
+  const present = db
+    .prepare(
+      "SELECT count(*) FROM sqlite_master WHERE type || ' ' || name IN (SELECT value FROM json_each(?))",
+    )
+    .pluck()
+    .get(JSON.stringify(ACCOUNTS_OBJECTS)) as number;
+  if (present !== ACCOUNTS_OBJECTS.length) return true;
+  if (ACCOUNT_WALLET_COLUMNS.some(([table, column]) => !hasColumn(db, table, column))) return true;
+  return !accountsBackfillDone(db);
+}
+
+/**
+ * Create tables if absent, and bring a database of an earlier build up to this one. Idempotent.
+ *
+ * The rebuilds of tables of an earlier shape (`legal_bodies` through `grant_presence_checks`), the
+ * accounts' tables and the accounts' backfill run in ONE IMMEDIATE transaction, with every step
+ * between them: a start that fails in any of them leaves the schema and every row as they were,
+ * and the next start makes the whole move. The transaction is opened only when a look that takes
+ * no write lock finds one of them with something to do (`migrationSpanHasWork`), so a start that
+ * finds the database in its shape never waits for another process's write; under the lock each
+ * step looks again, and a step another process made in between writes nothing. The ops lines of
+ * those steps are written once the transaction has committed.
+ */
+export function migrate(db: Database.Database, options: MigrateOptions = {}): MigrationReport {
   db.exec(`
     CREATE TABLE IF NOT EXISTS entities (
       idempotency_key TEXT PRIMARY KEY,
@@ -4219,119 +4397,137 @@ export function migrate(db: Database.Database): MigrationReport {
   const rebuiltWhen = (table: string, done: boolean) => {
     if (done) rebuilt.push(table);
   };
-  rebuiltWhen("legal_bodies", applyLegalBodySchema(db));
-  // The statement log references `legal_bodies`, so it comes once they exist. Outside the
-  // legal-body schema step, which compares and recreates only its own two tables.
-  db.exec(STATEMENT_LOG_DDL);
-  // The agreement adoptions reference `legal_bodies` too, and stand outside that step alike.
-  db.exec(AGREEMENT_ADOPTIONS_DDL);
-  addAdoptionStatementColumn(db);
-  addAdoptionNoticeColumn(db);
-  addAdoptionAgentIdColumn(db);
-  addAdoptionAgentKeyColumn(db);
-  addAdoptionStartVersionColumn(db);
-  addAdoptionImplementationColumn(db);
-  addAdoptionAmendmentDelayColumn(db);
-  // An adoption keeps its signer's kind: the table is rebuilt once to its definition, with every
-  // column the steps above added.
-  rebuiltWhen("agreement_adoptions", migrateAdoptionSignerKind(db));
-  // The grants of an order reference `legal_bodies` as well, and stand outside that step alike.
-  db.exec(CHARTER_GRANTS_DDL);
-  // The first publications of a Charter reference `legal_bodies` too, and stand outside that step
-  // alike.
-  db.exec(CHARTER_PUBLICATIONS_DDL);
-  // The changes of an order's grants reference `legal_bodies` too, and stand outside that step
-  // alike. After `charter_grants`, whose rows their triggers read and one of whose triggers they
-  // add.
-  db.exec(CHARTER_GRANT_CHANGES_DDL);
-  // …and so does a change of a grant, rebuilt once to its definition likewise.
-  rebuiltWhen("charter_grant_changes", migrateGrantChangeSignerKind(db));
-  // The funnel's tables: the statement reads reference `legal_bodies` as well. The sign-ins are
-  // recorded from the moment their table is created, and that moment is kept with it; the
-  // accounts the database already knows are filled in with it (`backfillTenantFirstSeen`).
-  // As the legal-body schema step does it: a look first, which takes no write lock, so a start
-  // that finds the tables in place never waits for another process's write; and when something is
-  // missing, an IMMEDIATE transaction that decides again under the write lock. Two processes may
-  // migrate on the same first boot (the API and an operator's command): a deferred transaction
-  // reads first, so both could find no table, and the second's write would then fail at once
-  // (SQLITE_BUSY: no wait helps a read made before the other's commit). An immediate one takes the
-  // lock before it reads: the second waits, then finds the table and writes nothing.
-  const funnelInPlace =
-    (
-      db
-        .prepare(
-          `SELECT COUNT(*) AS n FROM sqlite_master
-            WHERE (type = 'table' AND name IN ('tenant_first_seen', 'statement_reads'))
-               OR (type = 'index' AND name = 'idx_statement_reads_day')`,
-        )
-        .get() as { n: number }
-    ).n === 3;
-  if (!funnelInPlace)
-    db.transaction(() => {
-      const created =
+  const held: (() => void)[] = [];
+  const hold: OpsLineSink = (write) => {
+    held.push(write);
+  };
+  const after = options.afterStep ?? (() => {});
+  const span = (): AccountsBackfill | undefined => {
+    rebuiltWhen("legal_bodies", applyLegalBodySchema(db, hold));
+    after("legal_bodies");
+    // The statement log references `legal_bodies`, so it comes once they exist. Outside the
+    // legal-body schema step, which compares and recreates only its own two tables.
+    db.exec(STATEMENT_LOG_DDL);
+    // The agreement adoptions reference `legal_bodies` too, and stand outside that step alike.
+    db.exec(AGREEMENT_ADOPTIONS_DDL);
+    addAdoptionStatementColumn(db);
+    addAdoptionNoticeColumn(db);
+    addAdoptionAgentIdColumn(db);
+    addAdoptionAgentKeyColumn(db);
+    addAdoptionStartVersionColumn(db);
+    addAdoptionImplementationColumn(db);
+    addAdoptionAmendmentDelayColumn(db);
+    // An adoption keeps its signer's kind: the table is rebuilt once to its definition, with every
+    // column the steps above added.
+    rebuiltWhen("agreement_adoptions", migrateAdoptionSignerKind(db));
+    after("agreement_adoptions");
+    // The grants of an order reference `legal_bodies` as well, and stand outside that step alike.
+    db.exec(CHARTER_GRANTS_DDL);
+    // The first publications of a Charter reference `legal_bodies` too, and stand outside that step
+    // alike.
+    db.exec(CHARTER_PUBLICATIONS_DDL);
+    // The changes of an order's grants reference `legal_bodies` too, and stand outside that step
+    // alike. After `charter_grants`, whose rows their triggers read and one of whose triggers they
+    // add.
+    db.exec(CHARTER_GRANT_CHANGES_DDL);
+    // …and so does a change of a grant, rebuilt once to its definition likewise.
+    rebuiltWhen("charter_grant_changes", migrateGrantChangeSignerKind(db));
+    after("charter_grant_changes");
+    // The funnel's tables: the statement reads reference `legal_bodies` as well. The sign-ins are
+    // recorded from the moment their table is created, and that moment is kept with it; the
+    // accounts the database already knows are filled in with it (`backfillTenantFirstSeen`).
+    // As the legal-body schema step does it: a look first, which takes no write lock, so a start
+    // that finds the tables in place never waits for another process's write; and when something is
+    // missing, an IMMEDIATE transaction that decides again under the write lock. Two processes may
+    // migrate on the same first boot (the API and an operator's command): a deferred transaction
+    // reads first, so both could find no table, and the second's write would then fail at once
+    // (SQLITE_BUSY: no wait helps a read made before the other's commit). An immediate one takes the
+    // lock before it reads: the second waits, then finds the table and writes nothing.
+    const funnelInPlace =
+      (
         db
           .prepare(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tenant_first_seen'",
+            `SELECT COUNT(*) AS n FROM sqlite_master
+            WHERE (type = 'table' AND name IN ('tenant_first_seen', 'statement_reads'))
+               OR (type = 'index' AND name = 'idx_statement_reads_day')`,
           )
-          .get() === undefined;
-      db.exec(FUNNEL_DDL);
-      if (created) {
-        const earliest = backfillTenantFirstSeen(db);
-        const now = Date.now();
-        const keep = db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)");
-        keep.run(
-          "funnel_first_seen_since",
-          String(Math.min(earliest ?? Number.POSITIVE_INFINITY, now)),
-        );
-        // The sign-ins themselves are recorded from now: before it, the stage counts what the
-        // backfill found, each account's earliest stored row.
-        keep.run("funnel_first_seen_recorded_since", String(now));
-      }
-    }).immediate();
-  // A first sign-in made under `address` is kept under `account_id`, once.
-  rebuiltWhen("tenant_first_seen", migrateFirstSeenAccountId(db));
-  // The treasury of record references `legal_bodies` too, and stands outside that step likewise.
-  db.exec(TREASURY_DECLARATIONS_DDL);
-  // …and so do the notes of the company's pot.
-  db.exec(POT_DECLARATIONS_DDL);
-  // A note of the pot keeps its guardian: the table is rebuilt once to its definition, after the
-  // legal bodies whose guardians it reads.
-  rebuiltWhen("pot_declarations", migratePotGuardian(db));
-  // The screenings reference only their own rows.
-  db.exec(SCREENINGS_DDL);
-  // The access list references nothing.
-  db.exec(ACCESS_LIST_DDL);
-  // The World ID exception list and its history reference nothing either.
-  db.exec(WORLD_ID_EXCEPTIONS_DDL);
-  // The sealed names reference the screenings, and a clearance erases its hit's. No write lock
-  // when every object of the DDL is in place (`applyScreeningNamesSchema`).
-  applyScreeningNamesSchema(db);
-  // The links of the Guardian's notices reference `legal_bodies`, as the treasury of record and
-  // the pot's notes do.
-  db.exec(GRANT_NOTICE_LINKS_DDL);
-  // The cursor of the reader of the factory's changes references nothing.
-  db.exec(LEGAL_BODY_NOTICE_CURSOR_DDL);
-  // An outbox made before its latest kind is rebuilt with every kind; no write lock when they are
-  // all in place (`migrateEmailOutboxKinds`).
-  migrateEmailOutboxKinds(db);
-  // The Guardian's World ID session references its verification, created above with the rest of
-  // World's tables; the presence checks reference `legal_bodies`, as the links do.
-  db.exec(GUARDIAN_WORLD_SESSIONS_DDL);
-  db.exec(GRANT_PRESENCE_CHECKS_DDL);
-  // A presence check's account may be an id of either form: rebuilt once to its definition.
-  rebuiltWhen("grant_presence_checks", migratePresenceAccountId(db));
-  // The accounts, their wallets and their sessions reference only one another. Then the wallet
-  // each credential was made with and the payer each quote was made for, one guarded ADD COLUMN
-  // each, as every other column is added; and the accounts the database already knows, once
-  // (`backfillAccounts`), which fills those columns too.
-  db.exec(ACCOUNTS_DDL);
-  for (const [table, column] of ACCOUNT_WALLET_COLUMNS) {
-    const names = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map(
-      (c) => c.name,
-    );
-    if (!names.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
-  }
-  const accountsBackfill = backfillAccounts(db);
+          .get() as { n: number }
+      ).n === 3;
+    if (!funnelInPlace)
+      db.transaction(() => {
+        const created =
+          db
+            .prepare(
+              "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tenant_first_seen'",
+            )
+            .get() === undefined;
+        db.exec(FUNNEL_DDL);
+        if (created) {
+          const earliest = backfillTenantFirstSeen(db);
+          const now = Date.now();
+          const keep = db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)");
+          keep.run(
+            "funnel_first_seen_since",
+            String(Math.min(earliest ?? Number.POSITIVE_INFINITY, now)),
+          );
+          // The sign-ins themselves are recorded from now: before it, the stage counts what the
+          // backfill found, each account's earliest stored row.
+          keep.run("funnel_first_seen_recorded_since", String(now));
+        }
+      }).immediate();
+    // A first sign-in made under `address` is kept under `account_id`, once.
+    rebuiltWhen("tenant_first_seen", migrateFirstSeenAccountId(db));
+    after("tenant_first_seen");
+    // The treasury of record references `legal_bodies` too, and stands outside that step likewise.
+    db.exec(TREASURY_DECLARATIONS_DDL);
+    // …and so do the notes of the company's pot.
+    db.exec(POT_DECLARATIONS_DDL);
+    // A note of the pot keeps its guardian: the table is rebuilt once to its definition, after the
+    // legal bodies whose guardians it reads.
+    rebuiltWhen("pot_declarations", migratePotGuardian(db));
+    after("pot_declarations");
+    // The screenings reference only their own rows.
+    db.exec(SCREENINGS_DDL);
+    // The access list references nothing.
+    db.exec(ACCESS_LIST_DDL);
+    // The World ID exception list and its history reference nothing either.
+    db.exec(WORLD_ID_EXCEPTIONS_DDL);
+    // The sealed names reference the screenings, and a clearance erases its hit's. No write lock
+    // when every object of the DDL is in place (`applyScreeningNamesSchema`).
+    applyScreeningNamesSchema(db);
+    // The links of the Guardian's notices reference `legal_bodies`, as the treasury of record and
+    // the pot's notes do.
+    db.exec(GRANT_NOTICE_LINKS_DDL);
+    // The cursor of the reader of the factory's changes references nothing.
+    db.exec(LEGAL_BODY_NOTICE_CURSOR_DDL);
+    // An outbox made before its latest kind is rebuilt with every kind; no write lock when they are
+    // all in place (`migrateEmailOutboxKinds`).
+    migrateEmailOutboxKinds(db);
+    // The Guardian's World ID session references its verification, created above with the rest of
+    // World's tables; the presence checks reference `legal_bodies`, as the links do.
+    db.exec(GUARDIAN_WORLD_SESSIONS_DDL);
+    db.exec(GRANT_PRESENCE_CHECKS_DDL);
+    // A presence check's account may be an id of either form: rebuilt once to its definition.
+    rebuiltWhen("grant_presence_checks", migratePresenceAccountId(db));
+    after("grant_presence_checks");
+    // The accounts, their wallets and their sessions reference only one another. Then the wallet
+    // each credential was made with and the payer each quote was made for, one guarded ADD COLUMN
+    // each, as every other column is added; and the accounts the database already knows, once
+    // (`backfillAccounts`), which fills those columns too.
+    db.exec(ACCOUNTS_DDL);
+    for (const [table, column] of ACCOUNT_WALLET_COLUMNS) {
+      const names = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map(
+        (c) => c.name,
+      );
+      if (!names.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+    }
+    after("accounts");
+    const counts = backfillAccounts(db, hold);
+    after("accounts_backfill");
+    return counts;
+  };
+  const accountsBackfill = migrationSpanHasWork(db) ? db.transaction(span).immediate() : span();
+  for (const write of held) write();
 
   // Founding 5 applications. Additive and independent of formation: a row is a person who asked
   // to be considered, not a company. Nothing here mints an invite or waives a filing fee. It lives
@@ -4550,24 +4746,28 @@ export interface AccountsBackfill {
  * IMMEDIATE transaction that looks again under the write lock, so a second process that started
  * with the first waits, then finds it done and writes nothing. In that transaction:
  *
- *  1. every distinct value of every `ACCOUNT_TABLES` column, compared in lower case, that is an
- *     address in any spelling gets one `accounts` row (its id the address in EIP-55, the id the
- *     session gives it; origin `backfill`; created at its first sign-in's time where
- *     `tenant_first_seen` has one, else the time of this run) and one `account_wallets` row (the
- *     same address, a `key` proven by `backfill`, started at the same time);
+ *  1. every distinct value of every `ACCOUNT_TABLES` column (under the entry's condition, where it
+ *     has one), compared in lower case, that is an address in any spelling gets one `accounts`
+ *     row (its id the address in EIP-55, the id the session gives it; origin `backfill`; created
+ *     at its first sign-in's time where `tenant_first_seen` has one, else the time of this run)
+ *     and one `account_wallets` row (the same address, a `key` proven by `backfill`, started at
+ *     the same time);
  *  2. each API key, passkey and link code with no wallet is given its owner's address,
  *     checksummed, where the owner is an address;
  *  3. each formation quote with no payer is given its company's account, checksummed, where that
  *     is an address.
  *
- * Then one ops line, `accounts_backfilled`, with the three counts, unless all three are zero. A
- * value that is not an address is left out, never refused: the start must not fail on an old row's
- * shape. The zero address is left out with them, as no wallet row can hold it. Answers the counts,
- * undefined when it had already run.
+ * Then one ops line, `accounts_backfilled`, with the three counts, unless all three are zero,
+ * handed to `lines` (`migrate` writes it once its own transaction has committed). A value that is
+ * not an address is left out, never refused: the start must not fail on an old row's shape. The
+ * zero address is left out with them, as no wallet row can hold it. Answers the counts, undefined
+ * when it had already run.
  */
-export function backfillAccounts(db: Database.Database): AccountsBackfill | undefined {
-  const done = () =>
-    db.prepare("SELECT 1 FROM meta WHERE key = ?").get(ACCOUNTS_BACKFILL_KEY) !== undefined;
+export function backfillAccounts(
+  db: Database.Database,
+  lines: OpsLineSink = WRITE_AT_ONCE,
+): AccountsBackfill | undefined {
+  const done = () => accountsBackfillDone(db);
   if (done()) return undefined;
   const counts = db
     .transaction((): AccountsBackfill | undefined => {
@@ -4588,10 +4788,13 @@ export function backfillAccounts(db: Database.Database): AccountsBackfill | unde
 
       // 1. The accounts, and their first wallets.
       const selects: string[] = [];
-      for (const { table, column } of ACCOUNT_TABLES) {
-        const c = columnIn(table, column);
+      for (const entry of ACCOUNT_TABLES) {
+        const c = columnIn(entry.table, entry.column);
         if (c !== null)
-          selects.push(`SELECT lower("${c}") AS a FROM ${table} WHERE ${isWallet(`"${c}"`)}`);
+          selects.push(
+            `SELECT lower("${c}") AS a FROM ${entry.table}
+              WHERE ${isWallet(`"${c}"`)} AND ${accountRowsWhere(entry)}`,
+          );
       }
       const known = (
         selects.length === 0
@@ -4676,10 +4879,16 @@ export function backfillAccounts(db: Database.Database): AccountsBackfill | unde
   if (
     counts !== undefined &&
     (counts.accounts > 0 || counts.credentialsWithoutWallet > 0 || counts.quotesWithoutPayer > 0)
-  )
-    opsLog("accounts_backfilled", { ...counts });
+  ) {
+    const line = { ...counts };
+    lines(() => opsLog("accounts_backfilled", line));
+  }
   return counts;
 }
+
+/** Whether the accounts' backfill has run: its `meta` key is set. */
+const accountsBackfillDone = (db: Database.Database): boolean =>
+  db.prepare("SELECT 1 FROM meta WHERE key = ?").get(ACCOUNTS_BACKFILL_KEY) !== undefined;
 
 /** Marker for the one-shot 2026-08-26 re-key (design §2 steps 1-5). */
 const COMPANY_REKEY_MARKER = "formation_company_rekey_2026_08_26";

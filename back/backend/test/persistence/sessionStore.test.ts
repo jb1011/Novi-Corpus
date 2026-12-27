@@ -88,7 +88,7 @@ describe("the session store", () => {
 
   test("an update of anything else is refused by the trigger", () => {
     const id = accountOf(W1);
-    accountOf(W2);
+    const other = accountOf(W2);
     const { sessionId } = sessions.open({
       accountId: id,
       wallet: W1,
@@ -96,6 +96,7 @@ describe("the session store", () => {
       expiresAt: S + HOUR,
     });
     for (const [column, value] of [
+      ["account_id", other],
       ["wallet", W2],
       ["issued_at", S + 1],
       ["expires_at", S + 2 * HOUR],
@@ -107,7 +108,28 @@ describe("the session store", () => {
             .run(value, sessionId),
         column,
       ).toThrow("auth_sessions: a session only ends, once");
-    expect(sessions.find(sessionId)).toMatchObject({ wallet: W1, issuedAt: S, endedAt: null });
+    expect(sessions.find(sessionId)).toMatchObject({
+      accountId: id,
+      wallet: W1,
+      issuedAt: S,
+      endedAt: null,
+    });
+
+    // Ended once, a row is not ended again by plain SQL, at another time or for another reason.
+    expect(sessions.end(sessionId, "signed_out", S + 10)).toBe(true);
+    for (const [at, reason] of [
+      [S + 20, "operator"],
+      [S + 10, "operator"],
+      [S + 20, "signed_out"],
+    ] as const)
+      expect(
+        () =>
+          db
+            .prepare("UPDATE auth_sessions SET ended_at = ?, end_reason = ? WHERE session_id = ?")
+            .run(at, reason, sessionId),
+        `${at} ${reason}`,
+      ).toThrow("auth_sessions: a session only ends, once");
+    expect(sessions.find(sessionId)).toMatchObject({ endedAt: S + 10, endReason: "signed_out" });
   });
 
   test("open deletes a row that expired 25 hours before it, and keeps one that expired 23 hours before", () => {

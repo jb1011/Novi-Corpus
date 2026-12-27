@@ -6,7 +6,7 @@ import { type Config, legalBodyEnvironment } from "../config/env";
 import { truncateTenant } from "../formation";
 import { opsLog } from "../observability/opsLog";
 import { SqliteAccessListRepository } from "../persistence/accessListRepository";
-import { SqliteAccountRepository } from "../persistence/accountRepository";
+import { type Account, SqliteAccountRepository } from "../persistence/accountRepository";
 import { SqliteLegalBodyRepository } from "../persistence/legalBodyRepository";
 import { SqliteTenantFirstSeenRepository } from "../persistence/tenantFirstSeenRepository";
 import {
@@ -177,6 +177,26 @@ function removalNote(
   return note;
 }
 
+/**
+ * The account `openForOperator` finds for the wallet, without opening one: the account of the
+ * wallet's latest row while it is current, or ended as `retired` or `recovery`; none when that row
+ * ended as `account_closed` (its account was closed, and the opener opens a new one), as for a
+ * wallet never held. The rules and the dry run of an add read this, so they look at the account
+ * the write uses.
+ */
+function accountTheOpenerFinds(
+  accounts: SqliteAccountRepository,
+  wallet: string,
+): Account | undefined {
+  const known = accounts.findByWalletEver(wallet);
+  if (known === undefined) return undefined;
+  const latest = accounts
+    .wallets(known.accountId)
+    .filter((w) => w.wallet.toLowerCase() === wallet.toLowerCase())
+    .at(-1);
+  return latest?.endReason === "account_closed" ? undefined : known;
+}
+
 // ── world-exception:add ──────────────────────────────────────────────────────────────────────
 
 export function addWorldException(
@@ -199,11 +219,12 @@ export function addWorldException(
   const accounts = new SqliteAccountRepository(db);
 
   /** The rules of an add; the wallet's row, removed or none. The record looked at is that of the
-   *  account that holds or held the wallet; a wallet with no account has none. */
+   *  account the write below opens or finds (`accountTheOpenerFinds`); a wallet it would open an
+   *  account for has none. */
   const addable = (): WorldIdException | undefined => {
     const current = repo.find(account);
     if (current !== undefined && current.removed === null) alreadyListed(current);
-    const known = accounts.findByWalletEver(account);
+    const known = accountTheOpenerFinds(accounts, account);
     const served =
       known === undefined ? undefined : store.findByTenant(known.accountId, world.action);
     if (worldIdStands(served, environment))
@@ -219,7 +240,7 @@ export function addWorldException(
   const current = addable();
 
   if (opts.yes !== true) {
-    const known = accounts.findByWalletEver(account);
+    const known = accountTheOpenerFinds(accounts, account);
     const firstSeen =
       known === undefined
         ? undefined

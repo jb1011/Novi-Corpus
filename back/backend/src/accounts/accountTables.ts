@@ -3,8 +3,10 @@
  *
  * `ACCOUNT_TABLES` lists every column that holds an account id (`accountId.ts`), with the
  * spelling its rows keep: `session`, the id as the session gives it (a new id as it is, a legacy
- * one in EIP-55), or `lower`, a legacy id in lower case. The backfill of the accounts reads them
- * all, and so does anything that asks what an account holds.
+ * one in EIP-55), or `lower`, a legacy id in lower case. An entry with a `where` holds an account
+ * id only on the rows that condition keeps (`email_outbox.subject_ref`, on an identity link only):
+ * every reader of the list reads such a column under its condition. The backfill of the accounts
+ * reads them all, and so does anything that asks what an account holds.
  *
  * `WALLET_COLUMNS` lists the address columns that are wallets on purpose and never account ids:
  * a column there is compared with a wallet of the account, never with its id.
@@ -21,6 +23,9 @@ export interface AccountColumn {
   readonly table: string;
   readonly column: string;
   readonly spelling: AccountIdSpelling;
+  /** An SQL condition over the table's own columns: the rows that hold an account id in the
+   *  column. Absent, every row does. */
+  readonly where?: string;
 }
 
 /** One address column that holds a wallet. */
@@ -29,10 +34,11 @@ export interface WalletColumn {
   readonly column: string;
 }
 
-const session = (table: string, column: string): AccountColumn => ({
+const session = (table: string, column: string, where?: string): AccountColumn => ({
   table,
   column,
   spelling: "session",
+  ...(where === undefined ? {} : { where }),
 });
 const lower = (table: string, column: string): AccountColumn => ({
   table,
@@ -62,12 +68,18 @@ export const ACCOUNT_TABLES: readonly AccountColumn[] = Object.freeze([
   session("webauthn_challenges", "owner_tenant"),
   session("link_codes", "owner_tenant"),
   session("tenant_first_seen", "account_id"),
+  // The guardian an identity link was sent to; the other kinds hold our own ids and hashes there.
+  session("email_outbox", "subject_ref", "kind = 'identity_link'"),
   lower("guardian_emails", "tenant_id"),
   lower("guardian_residence_declarations", "tenant_id"),
   lower("guardian_residence_decisions", "tenant_id"),
   lower("guardian_residence_exceptions", "tenant_id"),
   lower("screenings", "tenant_id"),
 ]);
+
+/** SQL that keeps the rows of `entry`'s table that hold an account id: its condition, else true. */
+export const accountRowsWhere = (entry: AccountColumn): string =>
+  entry.where === undefined ? "1" : `(${entry.where})`;
 
 const wallet = (table: string, column: string): WalletColumn => ({ table, column });
 

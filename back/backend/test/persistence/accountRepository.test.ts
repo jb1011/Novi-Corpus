@@ -79,6 +79,11 @@ function addWallet(
   );
 }
 
+/** Closes `accountId` as plain SQL would: the table ends every current wallet of it as `account_closed`. */
+function closeAccount(accountId: string, at = T + HOUR): void {
+  db.prepare("UPDATE accounts SET closed_at = ? WHERE account_id = ?").run(at, accountId);
+}
+
 function endRow(rowId: number, reason: string, at = T + HOUR): void {
   db.prepare("UPDATE account_wallets SET ended_at = ?, end_reason = ? WHERE wallet_row_id = ?").run(
     at,
@@ -112,12 +117,14 @@ function legacyAccount(address: Address, createdAt = T): AccountId {
 
 /**
  * `w` held twice by a new account beside a second key wallet, `other`: retired, started again
- * there, then ended as `account_closed`. Its latest row frees it; an older row of it was retired.
+ * there, then the account closed, which ends both current wallets as `account_closed`. Its latest
+ * row frees it; an older row of it was retired.
  */
 function closedAfterRetired(w: Address, other: Address): AccountId {
   const id = accountWith(other);
   endRow(addWallet(id, w), "retired");
-  endRow(addWallet(id, w, { startedAt: T + 2 * HOUR }), "account_closed", T + 3 * HOUR);
+  addWallet(id, w, { startedAt: T + 2 * HOUR });
+  closeAccount(id, T + 3 * HOUR);
   return id;
 }
 
@@ -242,10 +249,10 @@ describe("account_wallets: one account per wallet", () => {
 
   test("a wallet ended as account_closed is free for another account; retired or recovery is not", () => {
     const closed = accountWith(W1);
-    endRow(rowOf(closed, W1), "account_closed");
+    closeAccount(closed);
     const next = newAccountId();
     addAccount(next, "sign_in");
-    addWallet(next, W1);
+    addWallet(next, W1, { startedAt: T + HOUR });
     expect(accounts.findByCurrentWallet(W1)?.accountId).toBe(next);
 
     for (const [reason, tied] of [
@@ -270,7 +277,7 @@ describe("account_wallets: one account per wallet", () => {
     expect(accounts.findByCurrentWallet(W1)?.accountId).toBe(next);
     expect(accounts.findByWalletEver(W1)?.accountId).toBe(next);
     expect(accounts.wallets(held).map((w) => [w.wallet, w.endReason])).toEqual([
-      [W2, null],
+      [W2, "account_closed"],
       [W1, "retired"],
       [W1, "account_closed"],
     ]);
@@ -282,7 +289,7 @@ describe("account_wallets: one account per wallet", () => {
       ["recovery", wallet(30), wallet(31)],
     ] as const) {
       const closed = accountWith(tied);
-      endRow(rowOf(closed, tied), "account_closed");
+      closeAccount(closed);
       const holder = accountWith(key);
       const row = addWallet(holder, tied, { startedAt: T + 2 * HOUR });
       // Current there, it is refused under the account it was closed in, as under any other.
@@ -466,8 +473,13 @@ describe("account_wallets: a row only ends, once, and is never removed", () => {
     const second = addWallet(id, W3);
     endRow(first, "retired");
     expect(() => endRow(second, "recovery")).toThrow(KEEPS_ONE);
-    endRow(second, "account_closed");
-    expect(accounts.currentWallets(id).map((w) => w.wallet)).toEqual([W2]);
+    closeAccount(id);
+    expect(accounts.currentWallets(id).map((w) => w.wallet)).toEqual([]);
+    expect(accounts.wallets(id).map((w) => [w.wallet, w.endReason])).toEqual([
+      [W1, "retired"],
+      [W2, "account_closed"],
+      [W3, "account_closed"],
+    ]);
   });
 });
 
@@ -498,7 +510,7 @@ describe("account_wallets: a wallet's rows are written in order", () => {
     // one account lets a row of it start elsewhere; below 20 it is still refused.
     const closed = accountWith(wallet(4));
     addWalletAt(20, closed, W3);
-    endRow(20, "account_closed");
+    closeAccount(closed);
     const next = accountWith(wallet(5));
     expect(() => addWalletAt(15, next, W3, T + 2 * HOUR)).toThrow(IN_ORDER);
     expect(rowIdsOf(W3)).toEqual([20]);
@@ -518,7 +530,7 @@ describe("account_wallets: a wallet's rows are written in order", () => {
   test("the repository's own rows are written as before", () => {
     const id = accountWith(W1);
     addWalletAt(10, id, W2);
-    endRow(10, "account_closed");
+    closeAccount(id);
     // A wallet freed at row 10 opens a new account at the next row; a new wallet opens one too.
     const reopened = accounts.openForSignIn(W2, T + 2 * HOUR);
     if (!("account" in reopened)) throw new Error("refused");
@@ -593,6 +605,7 @@ describe("openForSignIn", () => {
       accountId: first.account.accountId,
       origin: "sign_in",
       createdAt: T,
+      closedAt: null,
     });
     expect(accounts.currentWallets(first.account.accountId)).toEqual([
       {
@@ -622,7 +635,7 @@ describe("openForSignIn", () => {
     const legacy = legacyAccount(W1, T - HOUR);
     const found = accounts.openForSignIn(W1, T);
     expect(found).toEqual({
-      account: { accountId: legacy, origin: "backfill", createdAt: T - HOUR },
+      account: { accountId: legacy, origin: "backfill", createdAt: T - HOUR, closedAt: null },
       opened: false,
     });
     expect(count("accounts")).toBe(1);
@@ -654,9 +667,7 @@ describe("openForSignIn", () => {
 
   test("a wallet whose only row ended as account_closed opens a NEW account", () => {
     const closed = legacyAccount(W1);
-    db.prepare(
-      "UPDATE account_wallets SET ended_at = ?, end_reason = 'account_closed' WHERE account_id = ?",
-    ).run(T + HOUR, closed);
+    closeAccount(closed);
 
     const opened = accounts.openForSignIn(W1, T + 2 * HOUR);
     if (!("account" in opened)) throw new Error("refused");
@@ -678,7 +689,7 @@ describe("openForSignIn", () => {
     expect(accounts.findByWalletEver(W1)?.accountId).toBe(opened.account.accountId);
     expect(accounts.findByCurrentWallet(W1)?.accountId).toBe(opened.account.accountId);
     expect(accounts.wallets(held).map((w) => w.endReason)).toEqual([
-      null,
+      "account_closed",
       "retired",
       "account_closed",
     ]);
@@ -686,7 +697,7 @@ describe("openForSignIn", () => {
 
   test("the latest row decides: a wallet retired after it was once closed is refused", () => {
     const closed = legacyAccount(W1);
-    endRow(rowOf(closed, W1), "account_closed");
+    closeAccount(closed);
     const holder = accountWith(W2);
     addWallet(holder, W1, { startedAt: T + 2 * HOUR });
     expect(accounts.endWallet(holder, W1, "retired", T + 3 * HOUR)).toBe(true);
@@ -773,6 +784,7 @@ describe("openForOperator", () => {
       accountId: opened.account.accountId,
       origin: "operator",
       createdAt: T,
+      closedAt: null,
     });
     expect(opened.account.accountId).toMatch(NEW_ACCOUNT_ID);
     expect(accounts.wallets(opened.account.accountId)).toEqual([
@@ -800,9 +812,7 @@ describe("openForOperator", () => {
     });
 
     const closed = legacyAccount(W3);
-    db.prepare(
-      "UPDATE account_wallets SET ended_at = ?, end_reason = 'account_closed' WHERE account_id = ?",
-    ).run(T + HOUR, closed);
+    closeAccount(closed);
     const reopened = accounts.openForOperator(W3, T + 2 * HOUR);
     expect(reopened.opened).toBe(true);
     expect(reopened.account.origin).toBe("operator");
@@ -836,7 +846,7 @@ describe("isRetired", () => {
     expect(accounts.isRetired(W3)).toBe(true);
 
     const closed = accountWith(wallet(5));
-    endRow(rowOf(closed, wallet(5)), "account_closed");
+    closeAccount(closed);
     expect(accounts.isRetired(wallet(5))).toBe(false);
     // The latest row decides: closed after it was once retired, the wallet is free.
     closedAfterRetired(wallet(6), wallet(7));
@@ -868,7 +878,12 @@ describe("the finders", () => {
     const legacy = legacyAccount(W1);
     const fresh = accountWith(W2);
     expect(accounts.find(W1.toLowerCase())?.accountId).toBe(legacy);
-    expect(accounts.find(legacy)).toEqual({ accountId: legacy, origin: "backfill", createdAt: T });
+    expect(accounts.find(legacy)).toEqual({
+      accountId: legacy,
+      origin: "backfill",
+      createdAt: T,
+      closedAt: null,
+    });
     expect(accounts.find(fresh)?.accountId).toBe(fresh);
     expect(accounts.find(newAccountId())).toBeUndefined();
     expect(accounts.wallets(W1.toLowerCase()).map((w) => w.wallet)).toEqual([W1]);

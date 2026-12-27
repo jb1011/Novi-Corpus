@@ -449,7 +449,7 @@ describe("on a fresh database", () => {
       ["a key's 66 bytes", { signature: hexBytes(66), kind: "key" }, false],
       ["a contract's with no block", { signature: hexBytes(65), kind: "contract" }, false],
       ["a key's with a block", { signature: hexBytes(65), kind: "key", block: 1 }, false],
-      ["2,049 bytes", { signature: hexBytes(2049), kind: "contract", block: 7 }, false],
+      ["65,537 bytes", { signature: hexBytes(65_537), kind: "contract", block: 7 }, false],
       [
         "an odd number of hex digits",
         { signature: `${hexBytes(65)}a`, kind: "contract", block: 7 },
@@ -479,8 +479,8 @@ describe("on a fresh database", () => {
         true,
       ],
       [
-        "a contract's 2,048 bytes with its block",
-        { signature: hexBytes(2048), kind: "contract", block: 7 },
+        "a contract's 65,536 bytes with its block",
+        { signature: hexBytes(65_536), kind: "contract", block: 7 },
         true,
       ],
     ];
@@ -489,7 +489,7 @@ describe("on a fresh database", () => {
       ["agreement_adoptions", adopt],
       ["charter_grant_changes", revoke],
     ] as const)
-      test(`${table}: a key signs 65 bytes; a contract 65 to 2,048, with the block it was checked at`, () => {
+      test(`${table}: a key signs 65 bytes; a contract 65 to 65,536, with the block it was checked at`, () => {
         const stop = start();
         grants = 0;
         grantBody = "";
@@ -514,7 +514,7 @@ describe("on a fresh database", () => {
             { signer_kind: "key", signature_checked_block: null, n: 132 },
             { signer_kind: "key", signature_checked_block: null, n: 132 },
             { signer_kind: "contract", signature_checked_block: 7, n: 132 },
-            { signer_kind: "contract", signature_checked_block: 7, n: 4098 },
+            { signer_kind: "contract", signature_checked_block: 7, n: 131_074 },
           ]);
         } finally {
           stop();
@@ -639,7 +639,8 @@ describe("3.7 two connections start migrate together on a seeded shape", () => {
     return path;
   }
 
-  /** The transactions one migrate of the seeded shape asks for. */
+  /** The transactions one migrate of the seeded shape asks for while it holds none: the places
+   *  another process's migrate can come between two of its steps. */
   function transactionsOfOneMigrate(): number {
     const dir = mkdtempSync(join(tmpdir(), "schema-rebuilds-"));
     try {
@@ -648,7 +649,7 @@ describe("3.7 two connections start migrate together on a seeded shape", () => {
         let asked = 0;
         const transaction = db.transaction.bind(db);
         vi.spyOn(db, "transaction").mockImplementation(((fn: () => unknown) => {
-          asked += 1;
+          if (!db.inTransaction) asked += 1;
           return transaction(fn);
         }) as typeof db.transaction);
         quiet(() => migrate(db));
@@ -664,7 +665,8 @@ describe("3.7 two connections start migrate together on a seeded shape", () => {
   test("whichever step the other reaches first, both finish, and the schema is a fresh database's, every row kept", () => {
     const fresh = freshSchema();
     const asks = transactionsOfOneMigrate();
-    expect(asks).toBeGreaterThan(6);
+    // At least its look at the one transaction, and the transaction itself.
+    expect(asks).toBeGreaterThanOrEqual(2);
     vi.restoreAllMocks();
     for (let at = 1; at <= asks; at += 1) {
       const dir = mkdtempSync(join(tmpdir(), "schema-rebuilds-"));
@@ -679,7 +681,7 @@ describe("3.7 two connections start migrate together on a seeded shape", () => {
         let ran = false;
         const transaction = second.transaction.bind(second);
         vi.spyOn(second, "transaction").mockImplementation(((fn: () => unknown) => {
-          asked += 1;
+          if (!second.inTransaction) asked += 1;
           if (!ran && asked >= at && !second.inTransaction) {
             ran = true;
             migrate(first);

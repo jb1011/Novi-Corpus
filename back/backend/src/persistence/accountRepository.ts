@@ -3,6 +3,7 @@ import { type Address, getAddress } from "viem";
 import {
   type AccountId,
   accountIdFromStored,
+  accountIdLower,
   hasAddressShape,
   newAccountId,
 } from "../accounts/accountId";
@@ -19,12 +20,18 @@ import {
  * A wallet's standing is read from its LATEST row (the highest `wallet_row_id`): current, it is
  * that account's; ended as `retired` or `recovery`, it stays tied to that account for good; ended
  * as `account_closed`, or never held, it is free.
+ *
+ * An account is closed when its `closed_at` is set, once (the table refuses any other change of
+ * the row): the table then ends every current wallet of it as `account_closed`. This repository
+ * reads `closed_at` and never writes it.
  */
 
 export interface Account {
   accountId: AccountId;
   origin: "backfill" | "sign_in" | "operator";
   createdAt: number;
+  /** When the account was closed, unix milliseconds; null while it is open. */
+  closedAt: number | null;
 }
 export type WalletProof =
   | "backfill"
@@ -68,6 +75,12 @@ export interface AccountRepository {
   ): { account: Account; opened: boolean } | { refused: "wallet_retired" };
   /** The account of a wallet an operator names: found (ever), or opened. */
   openForOperator(wallet: Address, atMs: number): { account: Account; opened: boolean };
+  /**
+   * Ends a current wallet of the account, as `retired` or `recovery`: true once, false for a
+   * wallet the account does not hold now. For the last wallet of the account that can sign in (a
+   * current `key`) it throws the table's own error, `account_wallets: an account keeps one wallet
+   * that can sign in`, and ends nothing.
+   */
   endWallet(
     accountId: AccountId,
     wallet: Address,
@@ -80,6 +93,7 @@ interface AccountRow {
   account_id: string;
   origin: Account["origin"];
   created_at: number;
+  closed_at: number | null;
 }
 
 interface WalletRow {
@@ -97,6 +111,7 @@ const toAccount = (r: AccountRow): Account => ({
   accountId: r.account_id as AccountId,
   origin: r.origin,
   createdAt: r.created_at,
+  closedAt: r.closed_at,
 });
 
 const toWallet = (r: WalletRow): AccountWallet => ({
@@ -121,9 +136,14 @@ export class SqliteAccountRepository implements AccountRepository {
 
   constructor(private readonly db: Database.Database) {
     this.stmts = {
-      find: db.prepare("SELECT account_id, origin, created_at FROM accounts WHERE account_id = ?"),
+      // In lower case, which the index of one spelling serves: a legacy id is found whatever
+      // letter case its row keeps.
+      find: db.prepare(
+        `SELECT account_id, origin, created_at, closed_at FROM accounts
+          WHERE lower(account_id) = ?`,
+      ),
       current: db.prepare(
-        `SELECT a.account_id, a.origin, a.created_at
+        `SELECT a.account_id, a.origin, a.created_at, a.closed_at
            FROM account_wallets w JOIN accounts a ON a.account_id = w.account_id
           WHERE lower(w.wallet) = ? AND w.ended_at IS NULL`,
       ),
@@ -159,7 +179,7 @@ export class SqliteAccountRepository implements AccountRepository {
   find(accountId: string): Account | undefined {
     const id = accountIdFromStored(accountId);
     if (id === null) return undefined;
-    const row = this.stmts.find.get(id) as AccountRow | undefined;
+    const row = this.stmts.find.get(accountIdLower(id)) as AccountRow | undefined;
     return row === undefined ? undefined : toAccount(row);
   }
 
@@ -253,7 +273,7 @@ export class SqliteAccountRepository implements AccountRepository {
 
   /** The account a wallet row names: there is one, by the row's foreign key. */
   private accountOf(accountId: string): Account {
-    const row = this.stmts.find.get(accountId) as AccountRow | undefined;
+    const row = this.stmts.find.get(accountId.toLowerCase()) as AccountRow | undefined;
     if (row === undefined) throw new Error(`accounts: no account ${accountId}`);
     return toAccount(row);
   }
@@ -263,6 +283,6 @@ export class SqliteAccountRepository implements AccountRepository {
     const accountId = newAccountId();
     this.stmts.insertAccount.run(accountId, by, atMs);
     this.stmts.insertWallet.run(accountId, address, by, atMs);
-    return { accountId, origin: by, createdAt: atMs };
+    return { accountId, origin: by, createdAt: atMs, closedAt: null };
   }
 }

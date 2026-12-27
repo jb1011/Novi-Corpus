@@ -30,7 +30,7 @@ describe("seedLegacyAccount", () => {
     expect(id).toBe(CHECKSUMMED);
 
     expect(db.prepare("SELECT * FROM accounts").all()).toEqual([
-      { account_id: CHECKSUMMED, origin: "backfill", created_at: AT_MS },
+      { account_id: CHECKSUMMED, origin: "backfill", created_at: AT_MS, closed_at: null },
     ]);
     expect(
       db
@@ -52,7 +52,12 @@ describe("seedLegacyAccount", () => {
 
     // The repository reads the same rows back: the account, and the wallet as its one current one.
     const accounts = new SqliteAccountRepository(db);
-    expect(accounts.find(id)).toEqual({ accountId: id, origin: "backfill", createdAt: AT_MS });
+    expect(accounts.find(id)).toEqual({
+      accountId: id,
+      origin: "backfill",
+      createdAt: AT_MS,
+      closedAt: null,
+    });
     expect(accounts.currentWallets(id)).toEqual([
       {
         accountId: id,

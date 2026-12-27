@@ -11,6 +11,7 @@ import { type Address, type Hex, getAddress, keccak256, toHex } from "viem";
 import { beforeEach, describe, expect, test } from "vitest";
 import { newAccountId } from "../../src/accounts/accountId";
 import { ACCOUNT_TABLES, WALLET_COLUMNS } from "../../src/accounts/accountTables";
+import { SqliteEmailOutbox } from "../../src/email/outbox";
 import { SqliteJobRepository } from "../../src/jobs/jobRepository";
 import type { JobRecord } from "../../src/jobs/types";
 import { CUSTOMER_COMPANY_PLACEHOLDER } from "../../src/legalBody/customerCompany";
@@ -114,7 +115,7 @@ describe("the lists against the schema", () => {
     expect(new Set(wallets).size).toBe(wallets.length);
     for (const name of accounts) expect(wallets.includes(name), name).toBe(false);
     for (const e of ACCOUNT_TABLES) expect(["session", "lower"], nameOf(e)).toContain(e.spelling);
-    expect(accounts).toHaveLength(26);
+    expect(accounts).toHaveLength(27);
     expect(wallets).toHaveLength(15);
   });
 });
@@ -370,6 +371,18 @@ const WRITERS: Record<string, (id: Address) => unknown> = {
     // The column's name before the table's rebuild, and after it.
     const row = db.prepare("SELECT * FROM tenant_first_seen").get() as Record<string, unknown>;
     return row.account_id ?? row.address;
+  },
+  "email_outbox.subject_ref": (id) => {
+    new SqliteEmailOutbox(db).enqueue({
+      kind: "identity_link",
+      subjectRef: id,
+      idempotencyKey: "identity_link:one",
+      to: "x@example.com",
+      subject: "s",
+      text: "t",
+      html: "h",
+    });
+    return stored("email_outbox", "subject_ref");
   },
   "guardian_emails.tenant_id": (id) => {
     new SqliteGuardianEmailRepository(db).record(id, "guardian@example.test", SEC);
