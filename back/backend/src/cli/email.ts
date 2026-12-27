@@ -66,7 +66,7 @@ import { readAnswers } from "./prompt";
  * transaction, print ONE JSON object, and throw a refusal as `refusing: ...`. The first two are
  * the only commands that take an address, and never print it back: not in their output, not in a
  * refusal, not in their ops line (`email_requeued`, `identity_link_queued`), which carries ids,
- * the tenant's first ten characters, the operator and the OS user running the command
+ * the account's short tag (`accountTag`), the operator and the OS user running the command
  * (`operatorOsUser`: the outbox row has no column for them). The address is read at a prompt with
  * `--to-prompt` (prompt.ts: never on the command line, so never in the shell history), or given
  * with `--to`; one of the two, never both. A configuration without the email system is refused

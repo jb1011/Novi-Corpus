@@ -34,7 +34,8 @@ import { refusal } from "./sentences";
  *
  * Both doors start with the real-human check. The address is the Guardian's own entry; it is shown
  * to the signed-in Guardian and is not confirmed by a code. No ops line holds an address: a write
- * is one line, `guardian_email_recorded`, with the version and the tenant's first ten characters.
+ * is one line, `guardian_email_recorded`, with the version and the account's short tag
+ * (`accountTag`).
  */
 
 /** The address's deps beside the order doors': the record, the parties a formed company's

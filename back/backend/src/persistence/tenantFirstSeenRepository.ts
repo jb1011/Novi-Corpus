@@ -26,7 +26,7 @@ export interface TenantFirstSeenRepository {
    * a time in milliseconds.
    */
   recordFirstSeen(accountId: string, at: number): boolean;
-  find(address: string): TenantFirstSeen | undefined;
+  find(accountId: string): TenantFirstSeen | undefined;
 }
 
 /** The smallest time in milliseconds the table takes: past the largest the seconds columns do. */
@@ -59,8 +59,8 @@ export class SqliteTenantFirstSeenRepository implements TenantFirstSeenRepositor
     return this.stmts.insert.run(account, at).changes === 1;
   }
 
-  find(address: string): TenantFirstSeen | undefined {
-    const row = this.stmts.find.get(accountOf(address)) as
+  find(accountId: string): TenantFirstSeen | undefined {
+    const row = this.stmts.find.get(accountOf(accountId)) as
       | { address: string; first_seen_at: number }
       | undefined;
     return row === undefined

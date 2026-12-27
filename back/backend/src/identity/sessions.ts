@@ -100,7 +100,7 @@ import type { FailureReasonCode, IdentityState, Watchlist } from "./types";
  *
  * What never leaves this module: a name, a birth date, an email, a nullifier, the provider's
  * session id in an answer, or the provider's error sentence. An ops line carries our session id,
- * the tenant as its first ten characters, statuses and codes. A refusal is an `ApiError` whose
+ * the account's short tag (`accountTag`), statuses and codes. A refusal is an `ApiError` whose
  * message is one string literal in its throwing function. The rows carry `operator: null` and
  * their events `actor: system`.
  *

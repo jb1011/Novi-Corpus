@@ -4,8 +4,9 @@
  *
  *  - a wallet row is born current, so a current row is always a wallet's latest;
  *  - a wallet's history never overlaps: no row of it starts before the previous one ended;
- *  - an account is closed once, and that ends every current wallet of it as `account_closed`;
- *    only a closed account ends a wallet so, and a closed account takes no wallet and no session;
+ *  - an account is born open and closed once, never before one of its current wallets started,
+ *    and that ends every current wallet of it as `account_closed`; only a closed account ends a
+ *    wallet so, and a closed account takes no wallet and no session;
  *  - a session's id is never written again, and a session never ends before it was issued;
  *  - an account's id is never the zero address; the repository finds an id in any letter case.
  *
@@ -38,6 +39,9 @@ const WALLET_CLOSED = "account_wallets: the account is closed";
 const SESSION_CLOSED = "auth_sessions: the account is closed";
 const SESSION_ONLY_ENDS = "auth_sessions: a session only ends, once";
 const WRITTEN_ONCE = "accounts: a row is written once";
+const BORN_OPEN = "accounts: a row is born open";
+const CLOSED_BEFORE_A_WALLET =
+  "accounts: an account is not closed before one of its current wallets started";
 
 let db: Database.Database;
 
@@ -229,8 +233,12 @@ describe("closing an account", () => {
     account(X);
     account(Y);
     hold(X, W);
-    expect(() => close(X, T - 1)).toThrow(/CHECK constraint failed/);
-    expect(() => close(X, 1_798_300_000)).toThrow(/CHECK constraint failed/);
+    // X's wallet started at T: a close before it meets that rule first. Y holds no wallet, so its
+    // close meets the column's own check.
+    expect(() => close(X, T - 1)).toThrow(CLOSED_BEFORE_A_WALLET);
+    expect(() => close(X, 1_798_300_000)).toThrow(CLOSED_BEFORE_A_WALLET);
+    expect(() => close(Y, T - 1)).toThrow(/CHECK constraint failed/);
+    expect(() => close(Y, 1_798_300_000)).toThrow(/CHECK constraint failed/);
     expect(() =>
       db
         .prepare("UPDATE accounts SET closed_at = ?, origin = 'operator' WHERE account_id = ?")
@@ -263,6 +271,80 @@ describe("closing an account", () => {
     ).toThrow(WRITTEN_ONCE);
     expect(closedAtOf(X)).toBe(T + 1);
     expect(closedAtOf(Y)).toBeNull();
+  });
+
+  describe("is never done before one of its current wallets started, whatever the statement's conflict clause", () => {
+    /** X holds W from T and W2 from T + 100, in this row order or the other. */
+    function twoWallets(laterFirst = false): void {
+      account(X);
+      if (laterFirst) hold(X, W2, { startedAt: T + 100, provenBy: "statement" });
+      hold(X, W);
+      if (!laterFirst) hold(X, W2, { startedAt: T + 100, provenBy: "statement" });
+    }
+    const bothCurrent = () =>
+      db.prepare("SELECT wallet, ended_at, end_reason FROM account_wallets ORDER BY wallet").all();
+    const BOTH_CURRENT = [
+      { wallet: W, ended_at: null, end_reason: null },
+      { wallet: W2, ended_at: null, end_reason: null },
+    ];
+    const closeWith = (verb: string, at: number) =>
+      db.prepare(`${verb} accounts SET closed_at = ? WHERE account_id = ?`).run(at, X);
+
+    test.each([
+      ["UPDATE", false],
+      ["UPDATE OR IGNORE", false],
+      ["UPDATE OR FAIL", false],
+      ["UPDATE OR FAIL", true],
+      ["UPDATE OR REPLACE", false],
+      ["UPDATE OR ROLLBACK", false],
+      ["UPDATE OR ABORT", false],
+    ] as const)(
+      "%s, the later wallet first in row order: %s; the account stays open and both wallets current",
+      (verb, laterFirst) => {
+        twoWallets(laterFirst);
+        expect(() => closeWith(verb, T + 50)).toThrow(CLOSED_BEFORE_A_WALLET);
+        expect(closedAtOf(X)).toBeNull();
+        expect(bothCurrent()).toEqual(BOTH_CURRENT);
+      },
+    );
+
+    test("UPDATE OR FAIL inside a transaction that then commits keeps nothing of the close", () => {
+      twoWallets();
+      db.exec("BEGIN");
+      expect(() => closeWith("UPDATE OR FAIL", T + 50)).toThrow(CLOSED_BEFORE_A_WALLET);
+      db.exec("COMMIT");
+      expect(closedAtOf(X)).toBeNull();
+      expect(bothCurrent()).toEqual(BOTH_CURRENT);
+    });
+
+    test("a close at exactly the latest start is taken, and ends both wallets then", () => {
+      twoWallets();
+      closeWith("UPDATE OR IGNORE", T + 100);
+      expect(closedAtOf(X)).toBe(T + 100);
+      expect(bothCurrent()).toEqual([
+        { wallet: W, ended_at: T + 100, end_reason: "account_closed" },
+        { wallet: W2, ended_at: T + 100, end_reason: "account_closed" },
+      ]);
+    });
+  });
+
+  test("an account is born open: a row born closed is refused, by OR IGNORE and OR REPLACE too", () => {
+    for (const verb of ["INSERT", "INSERT OR IGNORE", "INSERT OR REPLACE", "INSERT OR ABORT"])
+      expect(
+        () =>
+          db
+            .prepare(
+              `${verb} INTO accounts (account_id, origin, created_at, closed_at) VALUES (?, 'sign_in', ?, ?)`,
+            )
+            .run(X, T, T),
+        verb,
+      ).toThrow(BORN_OPEN);
+    expect(db.prepare("SELECT count(*) FROM accounts").pluck().get()).toBe(0);
+    // Born open, with the column named: taken.
+    db.prepare(
+      "INSERT INTO accounts (account_id, origin, created_at, closed_at) VALUES (?, 'sign_in', ?, NULL)",
+    ).run(X, T);
+    expect(closedAtOf(X)).toBeNull();
   });
 
   test("in a live account with two wallets, one cannot end as account_closed, and so cannot join another account", () => {

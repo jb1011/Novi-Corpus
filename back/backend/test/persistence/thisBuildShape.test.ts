@@ -77,6 +77,9 @@ test("a migrate on the fixture of this build writes nothing: no row, no change o
   }
 });
 
+// Until this build has started on a deployment, a change to its schema text rewrites the fixture
+// with the script. From the first start on any deployment, the file is frozen: never dump it again.
+// Add `part-1a` to EARLIER_SHAPES with a seed, delete this test, and write the migration.
 test("the fixture is this build's: the script's dump of a fresh migrate reads the same, line for line, but for the times meta keeps", () => {
   const dir = mkdtempSync(join(tmpdir(), "dump-schema-"));
   try {

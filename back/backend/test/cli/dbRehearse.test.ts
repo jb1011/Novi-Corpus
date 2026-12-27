@@ -8,7 +8,7 @@
  * to a file. The live database is the one the configuration names, in its own data directory.
  *
  * And what the rehearsal looks at beyond the counts: the schema against a fresh database's, the
- * kept content of each rebuilt table, the account ids with no account and the values that are no
+ * kept content of every table but `meta`, the account ids with no account and the values that are no
  * account id, the rows the backfill left without a wallet or a payer, the integrity of the file,
  * and a second run, which must write nothing. A copy is made to show each one by plain SQL, or,
  * for what only a faulty migration could do, by a `migrate` that a test hands the rehearsal.
@@ -302,7 +302,7 @@ describe("what the rehearsal looks at", () => {
   }
 
   test.each(EARLIER_SHAPES)(
-    "on the seeded shape at %s: no object differs, each rebuilt table kept its content, every id has its account, and the second run writes nothing",
+    "on the seeded shape at %s: no object differs, every table but meta kept its content, rebuilt or not, every id has its account, and the second run writes nothing",
     async (shape) => {
       const copy = join(dir, "copy.db");
       seededFile(shape, copy);
@@ -311,7 +311,18 @@ describe("what the rehearsal looks at", () => {
 
       expect(process.exitCode).toBeUndefined();
       expect(report.schemaDiffers).toEqual([]);
-      expect(Object.keys(report.contentKept)).toEqual(report.rebuilt);
+      // Every table the copy had before, rebuilt or not, but `meta`.
+      expect(Object.keys(report.contentKept).sort()).toEqual(
+        Object.entries(report.tables)
+          .filter(([name, t]) => t.before !== undefined && name !== "meta")
+          .map(([name]) => name)
+          .sort(),
+      );
+      for (const table of [...report.rebuilt, "email_outbox", "access_list", "api_keys"])
+        expect(report.contentKept[table], table).toBeDefined();
+      // `meta` is reported and not compared; a table this build makes had nothing before.
+      expect(report.contentKept.meta).toBeUndefined();
+      expect(report.contentKept.accounts).toBeUndefined();
       for (const [table, kept] of Object.entries(report.contentKept)) {
         expect(kept.after, table).toBe(kept.before);
         expect(kept.before, table).toMatch(/^[0-9a-f]{64}$/);
@@ -418,7 +429,7 @@ describe("what the rehearsal looks at", () => {
   });
 
   test.each(EARLIER_SHAPES)(
-    "on the seeded shape at %s, every column a rebuilt table had before is compared, under its own name or renamed, or named as dropped: none goes uncompared unnamed",
+    "on the seeded shape at %s, every column of every table but meta is compared, under its own name or renamed, or named as dropped: none goes uncompared unnamed",
     (shape) => {
       const db = earlierShapeDb(shape);
       try {
@@ -446,7 +457,8 @@ describe("what the rehearsal looks at", () => {
         const report = rehearse(db);
 
         expect(report.rebuilt.length).toBeGreaterThan(0);
-        for (const table of report.rebuilt) {
+        expect(Object.keys(report.contentKept).sort()).toEqual(tables.filter((t) => t !== "meta"));
+        for (const table of tables.filter((t) => t !== "meta")) {
           const kept = report.contentKept[table];
           expect(kept, table).toBeDefined();
           const named = [
@@ -493,6 +505,69 @@ describe("what the rehearsal looks at", () => {
         if (table !== "tenant_first_seen") expect(k.after, table).toBe(k.before);
       expect(report.idsWithoutAccount).toEqual({});
       expect(report.schemaDiffers).toEqual([]);
+      expect(report.secondRunWrote).toBe(false);
+      expect(rehearsalFailed(report)).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("a faulty migration that changes one value of a table no rebuild names (the outbox, remade on the shape at fd12acea) fails, and the report names that table", () => {
+    /** The seeded shape at fd12acea with one sent email in its outbox, which that shape's kinds
+     *  make `migrate` remake. */
+    const withOneEmail = (): Database.Database => {
+      const db = earlierShapeDb("fd12acea");
+      seedEarlierShape(db);
+      db.prepare(
+        `INSERT INTO email_outbox (email_id, kind, subject_ref, idempotency_key, subject, status,
+           attempts, provider_message_id, created_at, sent_at)
+         VALUES ('email-seed-1', 'grant_change_notice', NULL, 'grant_change_notice:seed:1',
+           'A grant changed', 'sent', 1, 'message-seed-1', ?, ?)`,
+      ).run(SEED_MS, SEED_MS + 1000);
+      return db;
+    };
+    /** The tables whose kept content differs. */
+    const differing = (report: RehearsalReport): string[] =>
+      Object.entries(report.contentKept)
+        .filter(([, k]) => k.before !== k.after)
+        .map(([table]) => table);
+
+    // This build's own migrate remakes the outbox and keeps its row as it was.
+    const kept = withOneEmail();
+    try {
+      const report = rehearse(kept);
+      expect(report.rebuilt).not.toContain("email_outbox");
+      expect(report.contentKept.email_outbox?.columns).toContain("attempts");
+      expect(differing(report)).toEqual([]);
+      expect(rehearsalFailed(report)).toBe(false);
+    } finally {
+      kept.close();
+    }
+
+    const db = withOneEmail();
+    try {
+      let runs = 0;
+      // On its first run only: the email reads one more attempt than it had.
+      const faulty = (d: Database.Database): MigrationReport => {
+        const done = migrate(d);
+        runs += 1;
+        if (runs === 1)
+          expect(
+            d
+              .prepare(
+                "UPDATE email_outbox SET attempts = attempts + 1 WHERE email_id = 'email-seed-1'",
+              )
+              .run().changes,
+          ).toBe(1);
+        return done;
+      };
+
+      const report = rehearse(db, faulty);
+
+      expect(differing(report)).toEqual(["email_outbox"]);
+      expect(report.tables.email_outbox).toEqual({ before: 1, after: 1 });
+      expect(report.schemaDiffers).toEqual([]);
+      expect(report.idsWithoutAccount).toEqual({});
       expect(report.secondRunWrote).toBe(false);
       expect(rehearsalFailed(report)).toBe(true);
     } finally {

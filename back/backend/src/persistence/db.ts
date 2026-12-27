@@ -3125,10 +3125,14 @@ const GRANT_PRESENCE_CHECKS_DDL = `
  *    filled in from the tables that knew it (`backfillAccounts`), and only such a row has the
  *    origin `backfill`. An id has one spelling: no second row holds it in another letter case. A
  *    new account is opened by a sign-in (`sign_in`) or by an operator who names its wallet
- *    (`operator`). A row is written once, with one exception: `closed_at` is set once, from NULL
- *    to the time the account was closed, no earlier than `created_at`, and nothing else moves with
- *    it; it is never cleared. Closing an account ends every current wallet of it, at that time, as
- *    `account_closed`. `created_at` and `closed_at` are unix MILLISECONDS.
+ *    (`operator`). A row is born open and written once, with one exception: `closed_at` is set
+ *    once, from NULL to the time the account was closed, no earlier than `created_at` and no
+ *    earlier than the start of any current wallet of it, and nothing else moves with it; it is
+ *    never cleared. Closing an account ends every current wallet of it, at that time, as
+ *    `account_closed`. A close before a current wallet's start is refused before the row moves,
+ *    whatever the statement's conflict clause: the ending of that wallet would fail its own check,
+ *    and an `OR IGNORE` or `OR FAIL` would then leave it current under a closed account.
+ *    `created_at` and `closed_at` are unix MILLISECONDS.
  *  - `account_wallets`: one row per time a wallet was held by an account. `kind` says whether it
  *    signs as a key or as a contract, `proven_by` how it was shown to be the account's (a
  *    `contract_claim` proves only a contract wallet). A row is born current, and only ends, once:
@@ -3161,8 +3165,9 @@ const GRANT_PRESENCE_CHECKS_DDL = `
  * insert into `account_wallets` are created so that the born-current rule speaks first, then the
  * rule of one account, then the closed account, then the guard of REPLACE; and the guards of an
  * update so that the rule that a row only ends speaks before the rule of the last key wallet and
- * the rule of `account_closed`. Which one speaks changes the sentence only, never whether the
- * write is refused.
+ * the rule of `account_closed`. On `accounts`, the born-open rule speaks before the guard of
+ * REPLACE, and the rule of a close before a wallet's start before the rule that a row is written
+ * once. Which one speaks changes the sentence only, never whether the write is refused.
  *
  * A wallet's screening is not a column: it is read from `screenings` under the account, the kind
  * `wallet` and the address in lower case.
@@ -3236,6 +3241,19 @@ const ACCOUNTS_DDL = `
                 WHERE lower(account_id) = lower(NEW.account_id) OR rowid = NEW.rowid)
   BEGIN
     SELECT RAISE(ABORT, 'accounts: a row is written once');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_accounts_born_open
+  BEFORE INSERT ON accounts FOR EACH ROW
+  WHEN NEW.closed_at IS NOT NULL
+  BEGIN
+    SELECT RAISE(ABORT, 'accounts: a row is born open');
+  END;
+  CREATE TRIGGER IF NOT EXISTS trg_accounts_closed_after_wallets
+  BEFORE UPDATE OF closed_at ON accounts FOR EACH ROW
+  WHEN NEW.closed_at IS NOT NULL AND EXISTS (SELECT 1 FROM account_wallets
+        WHERE account_id = OLD.account_id AND ended_at IS NULL AND started_at > NEW.closed_at)
+  BEGIN
+    SELECT RAISE(ABORT, 'accounts: an account is not closed before one of its current wallets started');
   END;
   CREATE TRIGGER IF NOT EXISTS trg_accounts_closed_ends_wallets
   AFTER UPDATE OF closed_at ON accounts FOR EACH ROW
@@ -3399,7 +3417,10 @@ const hasColumn = (db: Database.Database, table: string, column: string): boolea
 /**
  * The look of each rebuild of an earlier shape: true while the table still has that shape. A
  * missing table reads as one to make, so `migrate`'s own look, made before the tables are
- * created, counts it as work.
+ * created, counts it as work; all but `tenant_first_seen`'s, which reads a missing table as nothing
+ * to rebuild (it looks for the `address` column). The look is true there anyway: a database
+ * without that table is older than the accounts' tables and has none of them, and a missing object
+ * of `ACCOUNTS_DDL` is work.
  */
 const REBUILD_LOOKS = {
   agreement_adoptions: (db: Database.Database) =>

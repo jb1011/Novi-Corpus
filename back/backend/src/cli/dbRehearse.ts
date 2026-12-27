@@ -23,11 +23,14 @@ import { operatorConfig, print, refuse } from "./operator";
  *    or an index's text normalised, `normalizeSchemaSql`; a trigger's exact), each with where it
  *    stands: `both` (another text), `copy` (only the copy has it) or `fresh` (only a fresh
  *    database has it);
- *  - `contentKept`: per rebuilt table, the columns it compared, a digest of their values in rowid
- *    or primary-key order `before` and `after`, and the columns it `dropped` on purpose. A column
- *    of before is kept under its own name (its rowid among them, where it has one before and
- *    after), renamed (`REBUILT_COLUMNS`: digested under its old name before and its new name
- *    after, and named `old→new`), or dropped on purpose (`REBUILT_COLUMNS`, named in `dropped`);
+ *  - `contentKept`: per table the copy had before but `meta`, rebuilt or not, the columns it
+ *    compared, a digest of their values `before` and `after`, and the columns it `dropped` on
+ *    purpose. A column of before is kept under its own name (its rowid among them, where it has
+ *    one before and after), renamed (`REBUILT_COLUMNS`: digested under its old name before and its
+ *    new name after, and named `old→new`), or dropped on purpose (`REBUILT_COLUMNS`, named in
+ *    `dropped`). What a column is after is read from a fresh database of this build. The rows are
+ *    read in rowid order where the table has a rowid before and after, else in the order of its
+ *    primary key, else in the order of all its compared columns;
  *  - `accountsBackfilled`: the accounts the backfill of the accounts (`backfillAccounts`) opened;
  *    `credentialsWithoutWallet`: the API keys, passkeys and link codes left with no wallet, their
  *    `total` and up to 20 of them by their row (an API key's or a passkey's id, a link code's
@@ -43,7 +46,7 @@ import { operatorConfig, print, refuse } from "./operator";
  *  - `secondRunWrote`: whether the second `migrate` wrote a row or changed the schema.
  *
  * It exits 1 when a table that existed before holds another number of rows after, when an object
- * of the schema differs, when a rebuilt table's kept content differs, when an account id has no
+ * of the schema differs, when a table's kept content differs, when an account id has no
  * account, when the foreign key check finds a row, when the integrity check is not `ok`, or when
  * the second run wrote. The rows of `meta` are reported and not compared: a healthy run adds a
  * key there for each one-shot step it takes. `valuesNotAnId` is reported and does not fail.
@@ -135,13 +138,16 @@ function rowCounts(db: Database.Database): Map<string, number> {
   );
 }
 
-/**
- * A digest of each column of each table, `rowid` among them where the table has one: every value
- * as SQLite's own literal (`quote`, so a value that changed its storage class reads differently),
- * in rowid order, or in primary-key order for a table without one.
- */
-function columnDigests(db: Database.Database): Map<string, Map<string, string>> {
-  const out = new Map<string, Map<string, string>>();
+/** A table's columns by name, whether it has a rowid, and its primary key in key order. */
+interface TableShape {
+  columns: Set<string>;
+  rowid: boolean;
+  primaryKey: string[];
+}
+
+/** The shape of every table but SQLite's own, by name. */
+function tableShapes(db: Database.Database): Map<string, TableShape> {
+  const out = new Map<string, TableShape>();
   for (const table of tableNames(db)) {
     const info = db.prepare(`PRAGMA table_info(${quoted(table)})`).all() as {
       name: string;
@@ -150,34 +156,107 @@ function columnDigests(db: Database.Database): Map<string, Map<string, string>> 
     const listed = db
       .prepare("SELECT wr FROM pragma_table_list WHERE schema = 'main' AND name = ?")
       .get(table) as { wr: number } | undefined;
-    const withRowid = listed !== undefined && Number(listed.wr) === 0;
-    const order = withRowid
-      ? "rowid"
-      : info
-          .filter((c) => Number(c.pk) > 0)
-          .sort((a, b) => Number(a.pk) - Number(b.pk))
-          .map((c) => quoted(c.name))
-          .join(", ");
-    const digests = new Map<string, string>();
-    for (const column of [...(withRowid ? ["rowid"] : []), ...info.map((c) => c.name)]) {
-      const hash = createHash("sha256");
-      const value = column === "rowid" ? "rowid" : quoted(column);
-      for (const literal of db
-        .prepare(
-          `SELECT quote(${value}) FROM ${quoted(table)}${order === "" ? "" : ` ORDER BY ${order}`}`,
-        )
-        .pluck()
-        .iterate() as IterableIterator<string>)
-        hash.update(`${literal}\n`);
-      digests.set(column, hash.digest("hex"));
-    }
-    out.set(table, digests);
+    out.set(table, {
+      columns: new Set(info.map((c) => c.name)),
+      rowid: listed !== undefined && Number(listed.wr) === 0,
+      primaryKey: info
+        .filter((c) => Number(c.pk) > 0)
+        .sort((a, b) => Number(a.pk) - Number(b.pk))
+        .map((c) => c.name),
+    });
   }
   return out;
 }
 
-/** One compared column of a rebuilt table: its label, its digest before and its digest after. */
-type Compared = [label: string, before: string | undefined, after: string | undefined];
+/** One compared column of a table: its label in the report, and its name before and after. */
+interface ComparedColumn {
+  label: string;
+  before: string;
+  after: string;
+}
+
+/** What the rehearsal compares of one table, and the order it reads the rows in on each side. */
+interface ContentPlan {
+  compared: ComparedColumn[];
+  dropped: string[];
+  order: { before: string[]; after: string[] };
+}
+
+/**
+ * The plan of one table, from its shape before (`was`) and the shape it will have (`will`: a fresh
+ * database's). A column of before is kept under its name where `will` has it, renamed or dropped
+ * where `REBUILT_COLUMNS` says so; one that is none of these is left out of the plan, and the
+ * rehearsal's test names it. The rows are read in rowid order where both shapes have a rowid; else
+ * in the order of `will`'s primary key where every column of it is compared; else in the order of
+ * all the compared columns.
+ */
+function contentPlan(table: string, was: TableShape, will: TableShape): ContentPlan {
+  const changes = REBUILT_COLUMNS[table] ?? {};
+  const kept = [...was.columns]
+    .filter((c) => will.columns.has(c))
+    .concat(was.rowid && will.rowid ? ["rowid"] : [])
+    .sort();
+  const renamed = Object.entries(changes.renamed ?? {}).filter(
+    ([old, now]) =>
+      was.columns.has(old) &&
+      !will.columns.has(old) &&
+      will.columns.has(now) &&
+      !was.columns.has(now),
+  );
+  const compared: ComparedColumn[] = [
+    ...kept.map((c) => ({ label: c, before: c, after: c })),
+    ...renamed.map(([old, now]) => ({ label: `${old}→${now}`, before: old, after: now })),
+  ];
+  const beforeOf = new Map(compared.map((c) => [c.after, c.before]));
+  const columns = compared.filter((c) => c.label !== "rowid");
+  const order =
+    was.rowid && will.rowid
+      ? { before: ["rowid"], after: ["rowid"] }
+      : will.primaryKey.length > 0 && will.primaryKey.every((c) => beforeOf.has(c))
+        ? { before: will.primaryKey.map((c) => beforeOf.get(c) as string), after: will.primaryKey }
+        : { before: columns.map((c) => c.before), after: columns.map((c) => c.after) };
+  return {
+    compared,
+    dropped: (changes.dropped ?? []).filter((c) => was.columns.has(c) && !will.columns.has(c)),
+    order,
+  };
+}
+
+/**
+ * A digest of each compared column of `table` on one side of the run, the table being of `shape`
+ * there: every value as SQLite's own literal (`quote`, so a value that changed its storage class
+ * reads differently), in the plan's order. A column the table lacks on that side, or a table that
+ * is not there, has no digest.
+ */
+function columnDigests(
+  db: Database.Database,
+  table: string,
+  shape: TableShape | undefined,
+  plan: ContentPlan,
+  side: "before" | "after",
+): (string | undefined)[] {
+  const has = (c: string) =>
+    shape !== undefined && (c === "rowid" ? shape.rowid : shape.columns.has(c));
+  const order = plan.order[side];
+  const ordered = order.every(has)
+    ? order.map((c) => (c === "rowid" ? "rowid" : quoted(c))).join(", ")
+    : "";
+  return plan.compared.map((column) => {
+    const name = column[side];
+    if (!has(name)) return undefined;
+    const hash = createHash("sha256");
+    for (const literal of db
+      .prepare(
+        `SELECT quote(${name === "rowid" ? "rowid" : quoted(name)}) FROM ${quoted(table)}${
+          ordered === "" ? "" : ` ORDER BY ${ordered}`
+        }`,
+      )
+      .pluck()
+      .iterate() as IterableIterator<string>)
+      hash.update(`${literal}\n`);
+    return hash.digest("hex");
+  });
+}
 
 /** One digest of a table's compared columns, from each column's label and its digest. */
 const digestOf = (columns: [label: string, digest: string | undefined][]): string =>
@@ -188,13 +267,14 @@ const digestOf = (columns: [label: string, digest: string | undefined][]): strin
 /**
  * What each rebuild of an earlier shape does to a column of before that it does not keep under its
  * own name: `renamed` (old → new, the value copied as it was) or `dropped` on purpose. The
- * rehearsal compares a renamed column under its old name before and its new name after. A rebuild
- * that renames or drops a column names it here in the same change: the rehearsal's test reads every
- * column of before against what the report names (`test/cli/dbRehearse.test.ts`).
+ * rehearsal compares a renamed column under its old name before and its new name after. A
+ * migration that renames or drops a column, of any table, names it here in the same change: the
+ * rehearsal's test reads every column of every table of before against what the report names
+ * (`test/cli/dbRehearse.test.ts`).
  *
- * No rebuild of this build changes the spelling of a value it keeps. One that did (an address
- * lowered, say) would have that column digested as `lower(value)` on both sides, said here with the
- * rebuild's name.
+ * No migration of this build changes the spelling of a value it keeps, in any table. One that did
+ * (an address lowered, say) would have that column digested as `lower(value)` on both sides, said
+ * here with the migration's name.
  */
 const REBUILT_COLUMNS: Readonly<
   Record<string, { renamed?: Readonly<Record<string, string>>; dropped?: readonly string[] }>
@@ -247,17 +327,6 @@ export function schemaDifferences(
     else if (b !== undefined) out.push({ type: b.type, name: b.name, in: "fresh" });
   }
   return out;
-}
-
-/** The objects of `db`'s schema that differ from what a fresh database of this build stores. */
-function freshSchemaDifferences(db: Database.Database): SchemaDifference[] {
-  const fresh = openDatabase(":memory:");
-  try {
-    migrate(fresh);
-    return schemaDifferences(db, fresh);
-  } finally {
-    fresh.close();
-  }
 }
 
 const ZERO_ADDRESS = `0x${"0".repeat(40)}`;
@@ -361,19 +430,51 @@ const writesOf = (db: Database.Database): [number, number] => [
   Number(db.pragma("schema_version", { simple: true })),
 ];
 
+/** The tables whose rows are reported and never compared: `meta` gains a key at each one-shot
+ *  step a healthy run takes. */
+const NOT_COMPARED = new Set(["meta"]);
+
 /**
  * `migrate` on `db`, with what it changed and what it left; then `migrate` again, which must
- * change nothing. `run` is `migrate`, unless a test hands another.
+ * change nothing. `run` is `migrate`, unless a test hands another. What `db` must come to is read
+ * from a fresh database of this build, made by `migrate` itself.
  */
 export function rehearse(
   db: Database.Database,
   run: (db: Database.Database) => MigrationReport = migrate,
 ): RehearsalReport {
+  const fresh = openDatabase(":memory:");
+  try {
+    migrate(fresh);
+    return rehearseAgainst(db, fresh, run);
+  } finally {
+    fresh.close();
+  }
+}
+
+/** `rehearse`, `fresh` being a database of this build that `migrate` made. */
+function rehearseAgainst(
+  db: Database.Database,
+  fresh: Database.Database,
+  run: (db: Database.Database) => MigrationReport,
+): RehearsalReport {
   const before = rowCounts(db);
-  const digestsBefore = columnDigests(db);
+  const freshShapes = tableShapes(fresh);
+  const shapesBefore = tableShapes(db);
+  // Every table of before but `meta`; one this build no longer defines is compared with itself.
+  const plans = new Map(
+    [...shapesBefore]
+      .filter(([table]) => !NOT_COMPARED.has(table))
+      .map(([table, was]) => [table, contentPlan(table, was, freshShapes.get(table) ?? was)]),
+  );
+  const digestsBefore = new Map(
+    [...plans].map(([table, plan]) => [
+      table,
+      columnDigests(db, table, shapesBefore.get(table), plan, "before"),
+    ]),
+  );
   const { accountsBackfill, rebuilt } = run(db);
   const after = rowCounts(db);
-  const digestsAfter = columnDigests(db);
 
   const tables: RehearsalReport["tables"] = {};
   for (const name of [...new Set([...before.keys(), ...after.keys()])].sort()) {
@@ -386,24 +487,16 @@ export function rehearse(
   }
 
   const contentKept: RehearsalReport["contentKept"] = {};
-  for (const table of rebuilt) {
-    const was = digestsBefore.get(table);
-    const is = digestsAfter.get(table);
-    if (was === undefined || is === undefined) continue;
-    const changes = REBUILT_COLUMNS[table] ?? {};
-    const kept = [...was.keys()].filter((c) => is.has(c)).sort();
-    const renamed = Object.entries(changes.renamed ?? {}).filter(
-      ([old, now]) => was.has(old) && !is.has(old) && is.has(now) && !was.has(now),
-    );
-    const compared: Compared[] = [
-      ...kept.map((c): Compared => [c, was.get(c), is.get(c)]),
-      ...renamed.map(([old, now]): Compared => [`${old}→${now}`, was.get(old), is.get(now)]),
-    ];
+  const shapesAfter = tableShapes(db);
+  for (const [table, plan] of plans) {
+    const was = digestsBefore.get(table) ?? [];
+    const is = columnDigests(db, table, shapesAfter.get(table), plan, "after");
+    const labels = plan.compared.map((c) => c.label);
     contentKept[table] = {
-      columns: compared.map(([label]) => label),
-      dropped: (changes.dropped ?? []).filter((c) => was.has(c) && !is.has(c)),
-      before: digestOf(compared.map(([label, before]) => [label, before])),
-      after: digestOf(compared.map(([label, , after]) => [label, after])),
+      columns: labels,
+      dropped: plan.dropped,
+      before: digestOf(labels.map((label, i) => [label, was[i]])),
+      after: digestOf(labels.map((label, i) => [label, is[i]])),
     };
   }
 
@@ -415,7 +508,7 @@ export function rehearse(
   const report: Omit<RehearsalReport, "secondRunWrote"> = {
     tables,
     rebuilt,
-    schemaDiffers: freshSchemaDifferences(db),
+    schemaDiffers: schemaDifferences(db, fresh),
     contentKept,
     accountsBackfilled: accountsBackfill?.accounts ?? null,
     credentialsWithoutWallet: left?.credentials ?? null,
@@ -434,13 +527,9 @@ export function rehearse(
   };
 }
 
-/** The tables whose rows are reported and never compared: `meta` gains a key at each one-shot
- *  step a healthy run takes. */
-const NOT_COMPARED = new Set(["meta"]);
-
 /**
- * The exit rule: a count that moved, an object of the schema that differs, a rebuilt table whose
- * kept content differs, an account id with no account, a dangling key, a file that is not intact,
+ * The exit rule: a count that moved, an object of the schema that differs, a table whose kept
+ * content differs, an account id with no account, a dangling key, a file that is not intact,
  * or a second run that wrote.
  */
 export function rehearsalFailed(report: RehearsalReport): boolean {
@@ -464,7 +553,7 @@ export function registerDbRehearseCommand(program: Command): void {
     .command("db:rehearse")
     .argument("<copy>", "a copy of the database file (SQLite's .backup), never the live file")
     .description(
-      "run this build's migrate on a COPY of a database file, then a second time, and print, per table, the rows before and after, the tables rebuilt, the objects of the schema that differ from a fresh database, a digest of each rebuilt table's kept columns before and after, the counts of the accounts' backfill with the rows it left without a wallet or a payer, the account ids with no account and the values that are no account id, the foreign key check, the integrity check and whether the second run wrote. Exits 1 when a count moved (meta's aside), an object differs, kept content differs, an account id has no account, a key dangles, the file is not intact or the second run wrote. Refuses the deployment's own database. Going back: a start that fails leaves the file as it was; once this build has started on the file, going back is the earlier build on the copy taken before the deploy, never on the migrated file, and what was written since the deploy is lost",
+      "run this build's migrate on a COPY of a database file, then a second time, and print, per table, the rows before and after, the tables rebuilt, the objects of the schema that differ from a fresh database, a digest of each table's kept columns before and after (meta's aside), the counts of the accounts' backfill with the rows it left without a wallet or a payer, the account ids with no account and the values that are no account id, the foreign key check, the integrity check and whether the second run wrote. Exits 1 when a count moved (meta's aside), an object differs, kept content differs, an account id has no account, a key dangles, the file is not intact or the second run wrote. Refuses the deployment's own database. Going back: a start that fails leaves the file as it was; once this build has started on the file, going back is the earlier build on the copy taken before the deploy, never on the migrated file, and what was written since the deploy is lost",
     )
     .action((copy: string) => {
       const cfg = operatorConfig();

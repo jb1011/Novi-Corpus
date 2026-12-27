@@ -1962,6 +1962,19 @@ CREATE TRIGGER trg_accounts_no_replace
   BEGIN
     SELECT RAISE(ABORT, 'accounts: a row is written once');
   END;
+CREATE TRIGGER trg_accounts_born_open
+  BEFORE INSERT ON accounts FOR EACH ROW
+  WHEN NEW.closed_at IS NOT NULL
+  BEGIN
+    SELECT RAISE(ABORT, 'accounts: a row is born open');
+  END;
+CREATE TRIGGER trg_accounts_closed_after_wallets
+  BEFORE UPDATE OF closed_at ON accounts FOR EACH ROW
+  WHEN NEW.closed_at IS NOT NULL AND EXISTS (SELECT 1 FROM account_wallets
+        WHERE account_id = OLD.account_id AND ended_at IS NULL AND started_at > NEW.closed_at)
+  BEGIN
+    SELECT RAISE(ABORT, 'accounts: an account is not closed before one of its current wallets started');
+  END;
 CREATE TRIGGER trg_accounts_closed_ends_wallets
   AFTER UPDATE OF closed_at ON accounts FOR EACH ROW
   WHEN OLD.closed_at IS NULL AND NEW.closed_at IS NOT NULL
@@ -2087,6 +2100,6 @@ CREATE INDEX idx_founding_applications_status
 INSERT INTO meta ("key", "value") VALUES ('formation_company_rekey_2026_08_26', '1');
 INSERT INTO meta ("key", "value") VALUES ('apikey_capability_provision_backfill', '1');
 INSERT INTO meta ("key", "value") VALUES ('legal_bodies_schema_version', '3');
-INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_since', '1798380011887');
-INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_recorded_since', '1798380011887');
-INSERT INTO meta ("key", "value") VALUES ('accounts_backfill_2026_12', '1798380011902');
+INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_since', '1798382537797');
+INSERT INTO meta ("key", "value") VALUES ('funnel_first_seen_recorded_since', '1798382537797');
+INSERT INTO meta ("key", "value") VALUES ('accounts_backfill_2026_12', '1798382537815');

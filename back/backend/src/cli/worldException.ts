@@ -6,7 +6,7 @@ import { type Config, legalBodyEnvironment } from "../config/env";
 import { truncateTenant } from "../formation";
 import { opsLog } from "../observability/opsLog";
 import { SqliteAccessListRepository } from "../persistence/accessListRepository";
-import { type Account, SqliteAccountRepository } from "../persistence/accountRepository";
+import type { Account, SqliteAccountRepository } from "../persistence/accountRepository";
 import { SqliteLegalBodyRepository } from "../persistence/legalBodyRepository";
 import { SqliteTenantFirstSeenRepository } from "../persistence/tenantFirstSeenRepository";
 import {
@@ -19,6 +19,7 @@ import {
   newExceptionReference,
 } from "../persistence/worldStore";
 import { ACCESS_LABEL, parseAccessAddress } from "./access";
+import { accountRepositoryOf } from "./accountArg";
 import {
   OPERATOR_NAME,
   hasTables,
@@ -38,13 +39,15 @@ import {
  * Built like the access list's commands (`cli/access.ts`). Every command opens the database
  * itself, through the configuration, prints ONE JSON object on success and throws on a refusal
  * (the entry point prints the message and exits non-zero). None migrates: on a database the API of
- * this build has not started on, each says so.
+ * this build has not started on, each says so: first that the exception list's tables are not
+ * there, then, for the two that write, that the accounts' tables are not (`accountRepositoryOf`,
+ * the sentence of every command that reads an account).
  *
  * - `world-exception:add` and `world-exception:remove` take `--operator` and record the OS user
  *   beside it. Without `--yes` they print what they would write, refused where the write would
  *   be, and write nothing. With it: the change, and one `world_id_exception_changed` line that
- *   names the account by its first ten characters and never carries the label, the reason or the
- *   reference.
+ *   names the account by its short tag (`accountTag`) and never carries the label, the reason or
+ *   the reference.
  * - The list names a sign-in wallet; the person's record is kept under the wallet's account. An
  *   add finds the account that holds or held the wallet, or opens one for it (origin `operator`),
  *   which the wallet's first sign-in then finds. It writes two rows: the account's human record
@@ -207,6 +210,7 @@ export function addWorldException(
   now: () => number = Date.now,
 ): Record<string, unknown> {
   assertTables(db);
+  const accounts = accountRepositoryOf(db);
   const world = requireWorld(cfg);
   const account = parseAccessAddress(address);
   const label = parseLabel(opts.label);
@@ -216,7 +220,6 @@ export function addWorldException(
   const repo = new SqliteWorldIdExceptionRepository(db);
   const store = new SqliteWorldStore(db);
   const accessList = new SqliteAccessListRepository(db);
-  const accounts = new SqliteAccountRepository(db);
 
   /** The rules of an add; the wallet's row, removed or none. The record looked at is that of the
    *  account the write below opens or finds (`accountTheOpenerFinds`); a wallet it would open an
@@ -326,6 +329,7 @@ export function removeWorldException(
   now: () => number = Date.now,
 ): Record<string, unknown> {
   assertTables(db);
+  const accounts = accountRepositoryOf(db);
   const account = parseAccessAddress(address);
   const reason = parseReason(opts.reason);
   const operator = parseOperator(opts.operator);
@@ -334,7 +338,7 @@ export function removeWorldException(
   if (current === undefined || current.removed !== null) notListed(account, current?.removed);
   // The account the person's record is kept under: the one that holds or held the wallet. A
   // wallet with no account has no record to remove.
-  const known = new SqliteAccountRepository(db).findByWalletEver(account);
+  const known = accounts.findByWalletEver(account);
   if (known === undefined) notListed(account, undefined);
   const { accountId } = known;
   const environment = legalBodyEnvironment(cfg);

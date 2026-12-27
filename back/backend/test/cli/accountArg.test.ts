@@ -6,11 +6,12 @@
  *
  * And the repository every such command resolves with (`accountRepositoryOf`): on a database of an
  * earlier build, which has no accounts tables until the API of this build starts on it, each of
- * those commands is refused with one sentence before anything else is read.
+ * those commands is refused with one sentence before anything else is read; and so are the two
+ * commands of the World ID exception list that write, after their own table check.
  *
  * Over a real database. Every address is a placeholder; none is anybody's wallet.
  */
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
@@ -35,7 +36,7 @@ import { type Config, loadConfig } from "../../src/config/env";
 import { SqliteAccountRepository } from "../../src/persistence/accountRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { seedLegacyAccount } from "../helpers/accounts";
-import { EARLIER_SHAPES, earlierShapeDb } from "../helpers/earlierShapeDb";
+import { EARLIER_SHAPES, earlierShapeDb, seedEarlierShape } from "../helpers/earlierShapeDb";
 
 /** A placeholder wallet with letters for the checksum to case. */
 const wallet = (n: number): Address =>
@@ -279,6 +280,53 @@ describe("accountRepositoryOf: a database without the accounts tables", () => {
         await refusalOf(() => buildCli(noChain).parseAsync(["node", "cli", ...args])),
         args.join(" "),
       ).toBe(NOT_HERE);
+  });
+
+  test("world-exception:add and world-exception:remove, on the data directory's file of the seeded shape at fd12acea, are refused with the one sentence, with and without --yes, and the file keeps its bytes", async () => {
+    const path = join(dir, "legalbody.db");
+    const earlier = earlierShapeDb("fd12acea");
+    const seeded = seedEarlierShape(earlier);
+    writeFileSync(path, earlier.serialize());
+    earlier.close();
+    // As the API leaves its file: in WAL mode, so that the commands' own open writes nothing.
+    openDatabase(path).close();
+    const bytes = readFileSync(path);
+    // World ID configured, so that an add reaches the accounts.
+    process.env.WORLD_APP_ID = "app_test";
+    process.env.WORLD_RP_ID = "rp_test";
+    process.env.WORLD_RP_SIGNING_KEY = `0x${"1".repeat(64)}`;
+    const lines: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    });
+    const noChain = () => {
+      throw new Error("this command must not build a chain context");
+    };
+    // E is on the shape's exception list; NOBODY is on no list.
+    const listed = seeded.wallets.E.session;
+    for (const yes of [[], ["--yes"]]) {
+      for (const args of [
+        ["world-exception:add", NOBODY, "--label", "entry-x", "--reason", "a reason"],
+        ["world-exception:add", listed, "--label", "entry-x", "--reason", "a reason"],
+        ["world-exception:remove", listed, "--reason", "a reason"],
+        ["world-exception:remove", NOBODY, "--reason", "a reason"],
+      ])
+        expect(
+          await refusalOf(() =>
+            buildCli(noChain).parseAsync([
+              "node",
+              "cli",
+              ...args,
+              "--operator",
+              "operator-one",
+              ...yes,
+            ]),
+          ),
+          [...args, ...yes].join(" "),
+        ).toBe(NOT_HERE);
+    }
+    expect(lines).toEqual([]);
+    expect(readFileSync(path).equals(bytes)).toBe(true);
   });
 
   test("the repository is built where the three tables are, and refused where one is missing", () => {

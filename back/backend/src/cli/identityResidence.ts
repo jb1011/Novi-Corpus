@@ -653,7 +653,7 @@ const utcMinute = (ms: number): string =>
  * list, so an exception for a country put on the list since its grant is withdrawn. Then the
  * repository's shape check, as a refusal, and with `--yes` one row in
  * `guardian_residence_exceptions`, with the operator's name and the OS user, on this deployment's
- * environment. Then one ops line: the id, the tenant's first ten characters and the operator,
+ * environment. Then one ops line: the id, the account's short tag (`accountTag`) and the operator,
  * never the place or the reason.
  *
  * The output prints `environment`, the row's: only a deployment of that environment reads it, so

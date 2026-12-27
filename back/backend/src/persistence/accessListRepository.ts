@@ -94,7 +94,7 @@ function addressOrUndefined(value: string): Address | undefined {
 /** The checksummed address; throws for a value that is not one. */
 function addressOf(value: string): Address {
   const address = addressOrUndefined(value);
-  if (address === undefined) throw new Error("access_list: the account must be a 0x address");
+  if (address === undefined) throw new Error("access_list: the wallet must be a 0x address");
   return address;
 }
 

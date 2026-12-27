@@ -3,6 +3,7 @@ import { bodyLimit } from "hono/body-limit";
 import type { Hex } from "viem";
 import { ZodError } from "zod";
 import { callerOf } from "../../accounts/caller";
+import { boundedLimiter } from "../../auth/boundedLimiter";
 import type { AuthVars } from "../../auth/middleware";
 import { adoptAgreement, adoptionMessage, orderGuardianNotice } from "../../legalBody/adoption";
 import { agreementNotice, readVerifiedAgreement } from "../../legalBody/agreement";
@@ -54,7 +55,7 @@ import { opsLog } from "../../observability/opsLog";
 import { withKeyedLock } from "../../payments/keyedMutex";
 import { screenAtDoor, withScreening } from "../../screening/screen";
 import { ApiError, readJson, readOptionalJson } from "../errors";
-import { TokenBucket } from "./agentBook";
+import type { TokenBucket } from "./agentBook";
 import { assertRealHuman } from "./worldId";
 
 /**
@@ -262,33 +263,17 @@ export const DOOR_BUCKET_MAX_KEYS = 10_000;
 
 /**
  * One token bucket per key, made on first use, for the doors' per-tenant and per-identity
- * throttles. At most `maxKeys` buckets are held: the least recently used is forgotten first, and a
- * forgotten key starts again with a full bucket. That costs a caller at most one more burst, and
- * keeps the memory bounded whatever keys callers bring.
+ * throttles: `boundedLimiter` (src/auth/boundedLimiter.ts) with the doors' bound. At most
+ * `maxKeys` buckets are held: the least recently used is forgotten first, and a forgotten key
+ * starts again with a full bucket. That costs a caller at most one more burst, and keeps the memory
+ * bounded whatever keys callers bring.
  */
 export function bucketsByKey(
   capacity: number,
   refillPerSecond: number,
   maxKeys: number = DOOR_BUCKET_MAX_KEYS,
 ): (key: string) => TokenBucket {
-  const buckets = new Map<string, TokenBucket>();
-  return (key) => {
-    const found = buckets.get(key);
-    // Re-inserted on every use, so the map's order is least recently used first.
-    if (found) {
-      buckets.delete(key);
-      buckets.set(key, found);
-      return found;
-    }
-    const fresh = new TokenBucket(capacity, refillPerSecond);
-    buckets.set(key, fresh);
-    while (buckets.size > maxKeys) {
-      const oldest = buckets.keys().next().value;
-      if (oldest === undefined) break;
-      buckets.delete(oldest);
-    }
-    return fresh;
-  };
+  return boundedLimiter(capacity, refillPerSecond, maxKeys);
 }
 
 /** The door's answer, or the 500 `internal_error` for anything it did not choose. The address's

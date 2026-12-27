@@ -3,7 +3,8 @@ import { TokenBucket } from "../api/routes/agentBook";
 /**
  * ONE BUCKET PER KEY, BOUNDED AND LEAST RECENTLY USED: the limiter the public doors share (the new
  * accounts', `accountLimiter.ts`; the founding form's, `founding/config.ts`; the public legal-body
- * reads', `createClientLimiter`), each with its own numbers.
+ * reads', `createClientLimiter`; the legal body doors' buckets, `bucketsByKey` in
+ * `api/routes/legalBodyOrders.ts`), each with its own numbers.
  *
  * A key seen for the first time gets a full bucket of `burst` tokens, refilled at
  * `refillPerSecond`. Every use of a key moves it to the back of the map, so its order is the order
