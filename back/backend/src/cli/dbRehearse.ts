@@ -1,46 +1,99 @@
+import { createHash } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type Database from "better-sqlite3";
 import type { Command } from "commander";
-import { migrate, openDatabase } from "../persistence/db";
+import { accountIdFromStored } from "../accounts/accountId";
+import { ACCOUNT_TABLES, accountRowsWhere } from "../accounts/accountTables";
+import { type MigrationReport, migrate, normalizeSchemaSql, openDatabase } from "../persistence/db";
 import { operatorConfig, print, refuse } from "./operator";
 
 /**
  * `db:rehearse <copy>`: THE MIGRATION OF THIS BUILD, RUN ON A COPY OF A DATABASE FILE before it
  * runs on the deployment's own. It opens the copy as the API opens its file (`openDatabase`:
- * foreign keys on), counts the rows of every table, runs `migrate`, counts them again, and prints
- * one JSON object:
+ * foreign keys on), counts the rows of every table and takes a digest of every column, runs
+ * `migrate`, looks at what it left, runs `migrate` a second time, and prints one JSON object:
  *
  *  - `tables`: per table, the rows it held `before` and holds `after`; a table `migrate` created
  *    has no `before`, one it dropped no `after`;
  *  - `rebuilt`: the tables `migrate` rebuilt in place (`tableRebuild.ts`), in the order it rebuilt
  *    them; empty when the copy was in this build's shape already;
- *  - `accountsBackfilled`, `credentialsWithoutWallet` and `quotesWithoutPayer`: the counts of the
- *    backfill of the accounts (`backfillAccounts`): the accounts it opened, the API keys, passkeys
- *    and link codes left with no wallet, and the formation quotes left with no payer. Null when the
- *    copy had been backfilled before;
+ *  - `schemaDiffers`: every table, index and trigger whose stored text differs from what a fresh
+ *    database of this build stores, compared as the earlier-shape tests compare them (a table's
+ *    or an index's text normalised, `normalizeSchemaSql`; a trigger's exact), each with where it
+ *    stands: `both` (another text), `copy` (only the copy has it) or `fresh` (only a fresh
+ *    database has it);
+ *  - `contentKept`: per rebuilt table, the columns it compared, a digest of their values in rowid
+ *    or primary-key order `before` and `after`, and the columns it `dropped` on purpose. A column
+ *    of before is kept under its own name (its rowid among them, where it has one before and
+ *    after), renamed (`REBUILT_COLUMNS`: digested under its old name before and its new name
+ *    after, and named `old→new`), or dropped on purpose (`REBUILT_COLUMNS`, named in `dropped`);
+ *  - `accountsBackfilled`: the accounts the backfill of the accounts (`backfillAccounts`) opened;
+ *    `credentialsWithoutWallet`: the API keys, passkeys and link codes left with no wallet, their
+ *    `total` and up to 20 of them by their row (an API key's or a passkey's id, a link code's
+ *    rowid: never a key, a code, a name or an email); `quotesWithoutPayer`: the formation quotes
+ *    left with no payer, their `total` and up to 20 payment ids. Null when the copy had been
+ *    backfilled before;
+ *  - `idsWithoutAccount`: per `ACCOUNT_TABLES` column (under its condition, where it has one)
+ *    that holds an account id with no `accounts` row, how many and up to 20 of them;
+ *  - `valuesNotAnId`: per such column that holds a value that is no account id at all (a test
+ *    value, the zero address), how many distinct values and up to 20 of them;
  *  - `foreignKeyCheck`: every row `PRAGMA foreign_key_check` finds after `migrate`;
- *  - `integrityCheck`: `ok`, or what `PRAGMA integrity_check` reports.
+ *  - `integrityCheck`: `ok`, or what `PRAGMA integrity_check` reports;
+ *  - `secondRunWrote`: whether the second `migrate` wrote a row or changed the schema.
  *
- * It exits 1 when a table that existed before holds another number of rows after, when the
- * foreign key check finds a row, or when the integrity check is not `ok`. The rows of `meta` are
- * reported and not compared: a healthy run adds a key there for each one-shot step it takes. The
- * copy is changed:
- * that is the point, and why the command refuses, before it opens anything, the path of the
- * deployment's own database (`cfg.dbPath`, or another name for the same file). It writes nothing
- * else and never opens the live database.
+ * It exits 1 when a table that existed before holds another number of rows after, when an object
+ * of the schema differs, when a rebuilt table's kept content differs, when an account id has no
+ * account, when the foreign key check finds a row, when the integrity check is not `ok`, or when
+ * the second run wrote. The rows of `meta` are reported and not compared: a healthy run adds a
+ * key there for each one-shot step it takes. `valuesNotAnId` is reported and does not fail.
+ *
+ * The copy is changed: that is the point, and why the command refuses, before it opens anything,
+ * the path of the deployment's own database (`cfg.dbPath`, or another name for the same file). It
+ * writes nothing else and never opens the live database.
+ *
+ * GOING BACK. A start of this build that fails leaves the file as it was: `migrate` changes the
+ * schema in one transaction, so a failed start leaves the earlier shape whole. Once this build has
+ * started on the deployment's file, going back is the earlier build on the copy taken before the
+ * deploy, never the earlier build on the migrated file: what was written since the deploy is lost.
  */
 
 export const LIVE_DATABASE_REFUSAL = "db:rehearse works on a copy: this path is the live database";
 
+/** How many rows, ids or values a list of the report names at most; its count is the whole. */
+const LISTED = 20;
+
+/** One object of the schema whose stored text differs from a fresh database's. */
+export interface SchemaDifference {
+  type: string;
+  name: string;
+  /** `both`: another text; `copy`: only the copy has it; `fresh`: only a fresh database does. */
+  in: "both" | "copy" | "fresh";
+}
+
+/** One credential left with no wallet, by its row: never its key, its code or its name. */
+export interface CredentialRow {
+  table: "api_keys" | "passkeys" | "link_codes";
+  /** An API key's or a passkey's id; a link code's rowid. */
+  id: string | number;
+}
+
 export type RehearsalReport = {
   tables: Record<string, { before?: number; after?: number }>;
   rebuilt: string[];
+  schemaDiffers: SchemaDifference[];
+  contentKept: Record<
+    string,
+    { columns: string[]; dropped: string[]; before: string; after: string }
+  >;
   accountsBackfilled: number | null;
-  credentialsWithoutWallet: number | null;
-  quotesWithoutPayer: number | null;
+  credentialsWithoutWallet: { total: number; ids: CredentialRow[] } | null;
+  quotesWithoutPayer: { total: number; ids: string[] } | null;
+  idsWithoutAccount: Record<string, { count: number; ids: string[] }>;
+  valuesNotAnId: Record<string, { count: number; values: unknown[] }>;
   foreignKeyCheck: unknown[];
   integrityCheck: "ok" | string[];
+  secondRunWrote: boolean;
 };
 
 /** True when `path` names the live database: the same path once resolved, or the same file. */
@@ -54,31 +107,274 @@ export function isLiveDatabase(path: string, livePath: string): boolean {
   return a.dev === b.dev && a.ino === b.ino;
 }
 
-/** The rows of every table but SQLite's own, by name. */
-function rowCounts(db: Database.Database): Map<string, number> {
-  const names = db
+const quoted = (name: string) => `"${name.replaceAll('"', '""')}"`;
+
+/** Every table but SQLite's own, by name. */
+function tableNames(db: Database.Database): string[] {
+  return db
     .prepare(
       `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'
         ORDER BY name`,
     )
     .pluck()
     .all() as string[];
+}
+
+/** The rows of every table but SQLite's own, by name. */
+function rowCounts(db: Database.Database): Map<string, number> {
   return new Map(
-    names.map((name) => [
+    tableNames(db).map((name) => [
       name,
-      db
-        .prepare(`SELECT count(*) FROM "${name.replaceAll('"', '""')}"`)
-        .pluck()
-        .get() as number,
+      Number(
+        db
+          .prepare(`SELECT count(*) FROM ${quoted(name)}`)
+          .pluck()
+          .get(),
+      ),
     ]),
   );
 }
 
-/** `migrate` on `db`, with what it changed and what it left. */
-export function rehearse(db: Database.Database): RehearsalReport {
+/**
+ * A digest of each column of each table, `rowid` among them where the table has one: every value
+ * as SQLite's own literal (`quote`, so a value that changed its storage class reads differently),
+ * in rowid order, or in primary-key order for a table without one.
+ */
+function columnDigests(db: Database.Database): Map<string, Map<string, string>> {
+  const out = new Map<string, Map<string, string>>();
+  for (const table of tableNames(db)) {
+    const info = db.prepare(`PRAGMA table_info(${quoted(table)})`).all() as {
+      name: string;
+      pk: number;
+    }[];
+    const listed = db
+      .prepare("SELECT wr FROM pragma_table_list WHERE schema = 'main' AND name = ?")
+      .get(table) as { wr: number } | undefined;
+    const withRowid = listed !== undefined && Number(listed.wr) === 0;
+    const order = withRowid
+      ? "rowid"
+      : info
+          .filter((c) => Number(c.pk) > 0)
+          .sort((a, b) => Number(a.pk) - Number(b.pk))
+          .map((c) => quoted(c.name))
+          .join(", ");
+    const digests = new Map<string, string>();
+    for (const column of [...(withRowid ? ["rowid"] : []), ...info.map((c) => c.name)]) {
+      const hash = createHash("sha256");
+      const value = column === "rowid" ? "rowid" : quoted(column);
+      for (const literal of db
+        .prepare(
+          `SELECT quote(${value}) FROM ${quoted(table)}${order === "" ? "" : ` ORDER BY ${order}`}`,
+        )
+        .pluck()
+        .iterate() as IterableIterator<string>)
+        hash.update(`${literal}\n`);
+      digests.set(column, hash.digest("hex"));
+    }
+    out.set(table, digests);
+  }
+  return out;
+}
+
+/** One compared column of a rebuilt table: its label, its digest before and its digest after. */
+type Compared = [label: string, before: string | undefined, after: string | undefined];
+
+/** One digest of a table's compared columns, from each column's label and its digest. */
+const digestOf = (columns: [label: string, digest: string | undefined][]): string =>
+  createHash("sha256")
+    .update(columns.map(([label, digest]) => `${label}=${digest}`).join("\n"))
+    .digest("hex");
+
+/**
+ * What each rebuild of an earlier shape does to a column of before that it does not keep under its
+ * own name: `renamed` (old → new, the value copied as it was) or `dropped` on purpose. The
+ * rehearsal compares a renamed column under its old name before and its new name after. A rebuild
+ * that renames or drops a column names it here in the same change: the rehearsal's test reads every
+ * column of before against what the report names (`test/cli/dbRehearse.test.ts`).
+ *
+ * No rebuild of this build changes the spelling of a value it keeps. One that did (an address
+ * lowered, say) would have that column digested as `lower(value)` on both sides, said here with the
+ * rebuild's name.
+ */
+const REBUILT_COLUMNS: Readonly<
+  Record<string, { renamed?: Readonly<Record<string, string>>; dropped?: readonly string[] }>
+> = {
+  // `migrateFirstSeenAccountId`: `address` is `account_id`, every value as it was.
+  tenant_first_seen: { renamed: { address: "account_id" } },
+};
+
+interface SchemaObject {
+  type: string;
+  name: string;
+  table: string;
+  sql: string | null;
+}
+
+/** Every row of `sqlite_master`, its text normalised for a table or an index, exact for a
+ *  trigger: as the earlier-shape tests read a schema. */
+function schemaObjects(db: Database.Database): Map<string, SchemaObject> {
+  const rows = db
+    .prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name")
+    .all() as { type: string; name: string; tbl_name: string; sql: string | null }[];
+  return new Map(
+    rows.map((o) => [
+      `${o.type} ${o.name}`,
+      {
+        type: o.type,
+        name: o.name,
+        table: o.tbl_name,
+        sql: o.sql === null || o.type === "trigger" ? o.sql : normalizeSchemaSql(o.sql),
+      },
+    ]),
+  );
+}
+
+/** The objects of `copy`'s schema that differ from `fresh`'s, by type and name. */
+export function schemaDifferences(
+  copy: Database.Database,
+  fresh: Database.Database,
+): SchemaDifference[] {
+  const ours = schemaObjects(copy);
+  const theirs = schemaObjects(fresh);
+  const out: SchemaDifference[] = [];
+  for (const key of [...new Set([...ours.keys(), ...theirs.keys()])].sort()) {
+    const a = ours.get(key);
+    const b = theirs.get(key);
+    if (a !== undefined && b !== undefined) {
+      if (a.table !== b.table || a.sql !== b.sql)
+        out.push({ type: a.type, name: a.name, in: "both" });
+    } else if (a !== undefined) out.push({ type: a.type, name: a.name, in: "copy" });
+    else if (b !== undefined) out.push({ type: b.type, name: b.name, in: "fresh" });
+  }
+  return out;
+}
+
+/** The objects of `db`'s schema that differ from what a fresh database of this build stores. */
+function freshSchemaDifferences(db: Database.Database): SchemaDifference[] {
+  const fresh = openDatabase(":memory:");
+  try {
+    migrate(fresh);
+    return schemaDifferences(db, fresh);
+  } finally {
+    fresh.close();
+  }
+}
+
+const ZERO_ADDRESS = `0x${"0".repeat(40)}`;
+
+/** True for a value that is an account id the accounts table could hold: a new id, or an address
+ *  in any spelling that is not the zero address. */
+const isAccountIdValue = (value: unknown): value is string => {
+  const id = accountIdFromStored(value);
+  return id !== null && id.toLowerCase() !== ZERO_ADDRESS;
+};
+
+/** A value as the report prints it. */
+const printable = (value: unknown): unknown =>
+  typeof value === "string" || typeof value === "number" ? value : String(value);
+
+/** The `ACCOUNT_TABLES` columns that hold an account id with no account, and those that hold a
+ *  value that is no account id at all. */
+function accountColumns(db: Database.Database): {
+  idsWithoutAccount: RehearsalReport["idsWithoutAccount"];
+  valuesNotAnId: RehearsalReport["valuesNotAnId"];
+} {
+  const idsWithoutAccount: RehearsalReport["idsWithoutAccount"] = {};
+  const valuesNotAnId: RehearsalReport["valuesNotAnId"] = {};
+  const tables = new Set(tableNames(db));
+  const accounts = new Set(
+    tables.has("accounts")
+      ? (db.prepare("SELECT lower(account_id) FROM accounts").pluck().all() as string[])
+      : [],
+  );
+  for (const entry of ACCOUNT_TABLES) {
+    if (!tables.has(entry.table)) continue;
+    const columns = (
+      db.prepare(`PRAGMA table_info(${quoted(entry.table)})`).all() as { name: string }[]
+    ).map((c) => c.name);
+    if (!columns.includes(entry.column)) continue;
+    const values = db
+      .prepare(
+        `SELECT DISTINCT ${quoted(entry.column)} FROM ${quoted(entry.table)}
+          WHERE ${quoted(entry.column)} IS NOT NULL AND ${accountRowsWhere(entry)}`,
+      )
+      .pluck()
+      .all() as unknown[];
+    const without = new Map<string, string>();
+    const notAnId: unknown[] = [];
+    for (const value of values) {
+      if (isAccountIdValue(value)) {
+        const lower = value.toLowerCase();
+        if (!accounts.has(lower) && !without.has(lower)) without.set(lower, value);
+      } else notAnId.push(printable(value));
+    }
+    const key = `${entry.table}.${entry.column}`;
+    if (without.size > 0)
+      idsWithoutAccount[key] = {
+        count: without.size,
+        ids: [...without.values()].sort().slice(0, LISTED),
+      };
+    if (notAnId.length > 0)
+      valuesNotAnId[key] = { count: notAnId.length, values: notAnId.slice(0, LISTED) };
+  }
+  return { idsWithoutAccount, valuesNotAnId };
+}
+
+/** The credentials and the quotes the backfill left without a wallet or a payer, by their row. */
+function leftWithout(db: Database.Database): {
+  credentials: { total: number; ids: CredentialRow[] };
+  quotes: { total: number; ids: string[] };
+} {
+  const ids: CredentialRow[] = [];
+  let total = 0;
+  for (const [table, id] of [
+    ["api_keys", "id"],
+    ["passkeys", "id"],
+    ["link_codes", "rowid"],
+  ] as const) {
+    total += Number(db.prepare(`SELECT count(*) FROM ${table} WHERE wallet IS NULL`).pluck().get());
+    const room = LISTED - ids.length;
+    if (room > 0)
+      for (const value of db
+        .prepare(`SELECT ${id} FROM ${table} WHERE wallet IS NULL ORDER BY ${id} LIMIT ?`)
+        .pluck()
+        .all(room) as (string | number)[])
+        ids.push({ table, id: typeof value === "number" ? value : String(value) });
+  }
+  const quotes = {
+    total: Number(
+      db.prepare("SELECT count(*) FROM formation_payments WHERE quote_payer IS NULL").pluck().get(),
+    ),
+    ids: db
+      .prepare(
+        "SELECT payment_id FROM formation_payments WHERE quote_payer IS NULL ORDER BY payment_id LIMIT ?",
+      )
+      .pluck()
+      .all(LISTED) as string[],
+  };
+  return { credentials: { total, ids }, quotes };
+}
+
+/** What a second run must leave as it found it: the rows written, and the schema's version. */
+const writesOf = (db: Database.Database): [number, number] => [
+  Number(db.prepare("SELECT total_changes()").pluck().get()),
+  Number(db.pragma("schema_version", { simple: true })),
+];
+
+/**
+ * `migrate` on `db`, with what it changed and what it left; then `migrate` again, which must
+ * change nothing. `run` is `migrate`, unless a test hands another.
+ */
+export function rehearse(
+  db: Database.Database,
+  run: (db: Database.Database) => MigrationReport = migrate,
+): RehearsalReport {
   const before = rowCounts(db);
-  const { accountsBackfill, rebuilt } = migrate(db);
+  const digestsBefore = columnDigests(db);
+  const { accountsBackfill, rebuilt } = run(db);
   const after = rowCounts(db);
+  const digestsAfter = columnDigests(db);
+
   const tables: RehearsalReport["tables"] = {};
   for (const name of [...new Set([...before.keys(), ...after.keys()])].sort()) {
     const counts: { before?: number; after?: number } = {};
@@ -88,18 +384,53 @@ export function rehearse(db: Database.Database): RehearsalReport {
     if (a !== undefined) counts.after = a;
     tables[name] = counts;
   }
+
+  const contentKept: RehearsalReport["contentKept"] = {};
+  for (const table of rebuilt) {
+    const was = digestsBefore.get(table);
+    const is = digestsAfter.get(table);
+    if (was === undefined || is === undefined) continue;
+    const changes = REBUILT_COLUMNS[table] ?? {};
+    const kept = [...was.keys()].filter((c) => is.has(c)).sort();
+    const renamed = Object.entries(changes.renamed ?? {}).filter(
+      ([old, now]) => was.has(old) && !is.has(old) && is.has(now) && !was.has(now),
+    );
+    const compared: Compared[] = [
+      ...kept.map((c): Compared => [c, was.get(c), is.get(c)]),
+      ...renamed.map(([old, now]): Compared => [`${old}→${now}`, was.get(old), is.get(now)]),
+    ];
+    contentKept[table] = {
+      columns: compared.map(([label]) => label),
+      dropped: (changes.dropped ?? []).filter((c) => was.has(c) && !is.has(c)),
+      before: digestOf(compared.map(([label, before]) => [label, before])),
+      after: digestOf(compared.map(([label, , after]) => [label, after])),
+    };
+  }
+
+  const left = accountsBackfill === undefined ? undefined : leftWithout(db);
   const integrity = db.pragma("integrity_check", { simple: false }) as {
     integrity_check: string;
   }[];
   const messages = integrity.map((r) => r.integrity_check);
-  return {
+  const report: Omit<RehearsalReport, "secondRunWrote"> = {
     tables,
     rebuilt,
+    schemaDiffers: freshSchemaDifferences(db),
+    contentKept,
     accountsBackfilled: accountsBackfill?.accounts ?? null,
-    credentialsWithoutWallet: accountsBackfill?.credentialsWithoutWallet ?? null,
-    quotesWithoutPayer: accountsBackfill?.quotesWithoutPayer ?? null,
+    credentialsWithoutWallet: left?.credentials ?? null,
+    quotesWithoutPayer: left?.quotes ?? null,
+    ...accountColumns(db),
     foreignKeyCheck: db.pragma("foreign_key_check") as unknown[],
     integrityCheck: messages.length === 1 && messages[0] === "ok" ? "ok" : messages,
+  };
+
+  const [changes, schemaVersion] = writesOf(db);
+  run(db);
+  const [changesAgain, schemaVersionAgain] = writesOf(db);
+  return {
+    ...report,
+    secondRunWrote: changesAgain !== changes || schemaVersionAgain !== schemaVersion,
   };
 }
 
@@ -107,12 +438,25 @@ export function rehearse(db: Database.Database): RehearsalReport {
  *  step a healthy run takes. */
 const NOT_COMPARED = new Set(["meta"]);
 
-/** The exit rule: a count that moved, a dangling key, or a file that is not intact. */
+/**
+ * The exit rule: a count that moved, an object of the schema that differs, a rebuilt table whose
+ * kept content differs, an account id with no account, a dangling key, a file that is not intact,
+ * or a second run that wrote.
+ */
 export function rehearsalFailed(report: RehearsalReport): boolean {
   const moved = Object.entries(report.tables).some(
     ([name, t]) => !NOT_COMPARED.has(name) && t.before !== undefined && t.after !== t.before,
   );
-  return moved || report.foreignKeyCheck.length > 0 || report.integrityCheck !== "ok";
+  const contentChanged = Object.values(report.contentKept).some((t) => t.before !== t.after);
+  return (
+    moved ||
+    report.schemaDiffers.length > 0 ||
+    contentChanged ||
+    Object.keys(report.idsWithoutAccount).length > 0 ||
+    report.foreignKeyCheck.length > 0 ||
+    report.integrityCheck !== "ok" ||
+    report.secondRunWrote
+  );
 }
 
 export function registerDbRehearseCommand(program: Command): void {
@@ -120,7 +464,7 @@ export function registerDbRehearseCommand(program: Command): void {
     .command("db:rehearse")
     .argument("<copy>", "a copy of the database file (SQLite's .backup), never the live file")
     .description(
-      "run this build's migrate on a COPY of a database file and print, per table, the rows before and after, the tables rebuilt, the counts of the accounts' backfill, the foreign key check and the integrity check. Exits 1 when a count moved (meta's aside), a key dangles or the file is not intact. Refuses the deployment's own database",
+      "run this build's migrate on a COPY of a database file, then a second time, and print, per table, the rows before and after, the tables rebuilt, the objects of the schema that differ from a fresh database, a digest of each rebuilt table's kept columns before and after, the counts of the accounts' backfill with the rows it left without a wallet or a payer, the account ids with no account and the values that are no account id, the foreign key check, the integrity check and whether the second run wrote. Exits 1 when a count moved (meta's aside), an object differs, kept content differs, an account id has no account, a key dangles, the file is not intact or the second run wrote. Refuses the deployment's own database. Going back: a start that fails leaves the file as it was; once this build has started on the file, going back is the earlier build on the copy taken before the deploy, never on the migrated file, and what was written since the deploy is lost",
     )
     .action((copy: string) => {
       const cfg = operatorConfig();

@@ -188,7 +188,9 @@ describe("rebuildTable", () => {
     const objects = storedObjects("legal_bodies");
     const before = everyTable();
 
-    expect(() => rebuildInTransaction(stricter)).toThrow();
+    expect(() => rebuildInTransaction(stricter)).toThrow(
+      "CHECK constraint failed: binding_state != 'abandoned'",
+    );
 
     expect(db.inTransaction).toBe(false);
     expect(storedObjects("legal_bodies")).toEqual(objects);
@@ -298,6 +300,45 @@ describe("rebuildTable", () => {
     rebuildInTransaction(ownSpec("legal_body_events"));
 
     expect(sequence()).toBe(before);
+  });
+
+  test("1.15 on a connection that reads its integers as bigints, a table is rebuilt the same: its rowids kept, a key of two columns in its order, its row count checked", () => {
+    db.exec(`
+      CREATE TABLE rebuild_probe (k TEXT NOT NULL, v INTEGER);
+      CREATE TABLE rebuild_probe_pairs (a TEXT NOT NULL, b TEXT NOT NULL, PRIMARY KEY (a, b))
+        WITHOUT ROWID;
+    `);
+    const add = db.prepare("INSERT INTO rebuild_probe (k, v) VALUES (?, ?)");
+    for (const [k, v] of [
+      ["one", 1],
+      ["two", 2],
+      ["three", 3],
+      ["four", 4],
+      ["five", 5],
+    ] as const)
+      add.run(k, v);
+    // Gaps in the rowids, which a rebuild that lost them would close.
+    db.exec("DELETE FROM rebuild_probe WHERE k IN ('two', 'four')");
+    db.exec(
+      "INSERT INTO rebuild_probe_pairs (a, b) VALUES ('b', 'y'), ('a', 'z'), ('a', 'x'), ('b', 'w')",
+    );
+    const probe = () =>
+      db.prepare("SELECT rowid, k, v FROM rebuild_probe ORDER BY rowid").raw().all() as unknown[][];
+    const pairs = () => db.prepare("SELECT a, b FROM rebuild_probe_pairs").raw().all();
+    const before = { probe: probe(), pairs: pairs() };
+    expect(before.probe.map((r) => r[0])).toEqual([1, 3, 5]);
+
+    db.defaultSafeIntegers(true);
+    try {
+      expect(rebuildInTransaction(ownSpec("rebuild_probe"))).toEqual({ rows: 3 });
+      expect(rebuildInTransaction(ownSpec("rebuild_probe_pairs"))).toEqual({ rows: 4 });
+    } finally {
+      db.defaultSafeIntegers(false);
+    }
+
+    expect(probe()).toEqual(before.probe);
+    expect(pairs()).toEqual(before.pairs);
+    expect(storedAs(db, ddlOf(ownSpec("rebuild_probe")), "rebuild_probe")).toBe(true);
   });
 
   test("1.9 storedAs is true after a rebuild from the same definition, false when one CHECK differs", () => {

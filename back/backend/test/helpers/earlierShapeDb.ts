@@ -5,7 +5,8 @@ import { type Address, getAddress } from "viem";
 import { openDatabase } from "../../src/persistence/db";
 
 /**
- * THE SCHEMAS OF THREE EARLIER BUILDS, and rows of every kind each could hold.
+ * THE SCHEMAS OF THREE EARLIER BUILDS, and rows of every kind each could hold; and the schema of
+ * this build, kept for the builds after it.
  *
  * `test/fixtures/schema/at-<commit>.sql` is what `migrate` of that commit made in an empty
  * database (`scripts/dump-schema.mts`, run on the commit's own source): every `sql` of
@@ -17,12 +18,19 @@ import { openDatabase } from "../../src/persistence/db";
  *  - `c51924dd`: the legal-body branch (the adoption's chain columns and the notice cursor, no
  *    exception list, no presence check).
  *  - `6470356c`: both merged, with the presence check: the base of this build.
+ *
+ * `part-1a` (`THIS_BUILD_SHAPE`) is this build's own schema: it is not one of `EARLIER_SHAPES`,
+ * since this build's migrations do not start from it, and the seed has no rows of its shape.
  */
 export const EARLIER_SHAPES = ["fd12acea", "c51924dd", "6470356c"] as const;
 export type EarlierShape = (typeof EARLIER_SHAPES)[number];
+/** The schema this build's `migrate` makes, as `dump-schema.mts` wrote it. */
+export const THIS_BUILD_SHAPE = "part-1a" as const;
+/** A shape the fixtures hold: an earlier build's, or this build's. */
+export type SchemaShape = EarlierShape | typeof THIS_BUILD_SHAPE;
 
 /** The file of a shape's schema, as `dump-schema.mts` wrote it. */
-export function earlierShapeSql(shape: EarlierShape): string {
+export function earlierShapeSql(shape: SchemaShape): string {
   return readFileSync(new URL(`../fixtures/schema/at-${shape}.sql`, import.meta.url), "utf8");
 }
 
@@ -37,7 +45,7 @@ const SQLITE_SEQUENCE = "CREATE TABLE sqlite_sequence(name,seq);\n";
  * An in-memory database holding exactly the schema and the `meta` rows of `shape`, opened as the
  * deployment opens its file (`openDatabase`: foreign keys on).
  */
-export function earlierShapeDb(shape: EarlierShape): Database.Database {
+export function earlierShapeDb(shape: SchemaShape): Database.Database {
   const sql = earlierShapeSql(shape);
   const at = sql.indexOf(SQLITE_SEQUENCE);
   if (at === -1 || sql.indexOf(SQLITE_SEQUENCE, at + 1) !== -1)

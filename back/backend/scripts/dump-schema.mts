@@ -36,9 +36,7 @@ if (target === undefined || process.argv.length !== 3)
 
 const db = new Database(":memory:");
 db.pragma("foreign_keys = ON");
-// Integers come back as bigints, so an INTEGER is written as one and a REAL is told apart by its
-// own literal (`1.0`), whatever its value.
-db.defaultSafeIntegers(true);
+// `migrate` runs as the API runs it, its integers read as numbers.
 migrate(db);
 
 const lines: string[] = [];
@@ -51,7 +49,13 @@ const columns = (db.prepare("PRAGMA table_info(meta)").all() as { name: string }
   (c) => c.name,
 );
 const names = columns.map((c) => `"${c.replaceAll('"', '""')}"`).join(", ");
-for (const row of db.prepare(`SELECT ${names} FROM meta ORDER BY rowid`).raw().all() as unknown[][])
+// The rows of `meta` only are read with their integers as bigints, so an INTEGER is written as one
+// and a REAL is told apart by its own literal (`1.0`), whatever its value.
+for (const row of db
+  .prepare(`SELECT ${names} FROM meta ORDER BY rowid`)
+  .safeIntegers(true)
+  .raw()
+  .all() as unknown[][])
   lines.push(`INSERT INTO meta (${names}) VALUES (${row.map(literal).join(", ")});`);
 
 db.close();

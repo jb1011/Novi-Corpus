@@ -6,22 +6,32 @@
  *
  * The copies are the three earlier shapes (`earlierShapeDb`), seeded (`seedEarlierShape`), written
  * to a file. The live database is the one the configuration names, in its own data directory.
+ *
+ * And what the rehearsal looks at beyond the counts: the schema against a fresh database's, the
+ * kept content of each rebuilt table, the account ids with no account and the values that are no
+ * account id, the rows the backfill left without a wallet or a payer, the integrity of the file,
+ * and a second run, which must write nothing. A copy is made to show each one by plain SQL, or,
+ * for what only a faulty migration could do, by a `migrate` that a test hands the rehearsal.
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { newAccountId } from "../../src/accounts/accountId";
 import {
   LIVE_DATABASE_REFUSAL,
   type RehearsalReport,
   rehearsalFailed,
+  rehearse,
+  schemaDifferences,
 } from "../../src/cli/dbRehearse";
 import { buildCli } from "../../src/cli/index";
-import { migrate, openDatabase } from "../../src/persistence/db";
+import { type MigrationReport, migrate, openDatabase } from "../../src/persistence/db";
 import {
   EARLIER_SHAPES,
   type EarlierShape,
+  SEED_MS,
   type SeededShape,
   earlierShapeDb,
   seedEarlierShape,
@@ -135,19 +145,24 @@ describe.each(EARLIER_SHAPES)("on a copy of the shape at %s, seeded", (shape) =>
     expect(Object.keys(report)).toEqual([
       "tables",
       "rebuilt",
+      "schemaDiffers",
+      "contentKept",
       "accountsBackfilled",
       "credentialsWithoutWallet",
       "quotesWithoutPayer",
+      "idsWithoutAccount",
+      "valuesNotAnId",
       "foreignKeyCheck",
       "integrityCheck",
+      "secondRunWrote",
     ]);
     // The six tables this build rebuilds, in the order `migrate` rebuilds them: those the shape
     // holds. A shape without the presence checks gets that table new, in its lasting shape.
     expect(report.rebuilt).toEqual(REBUILT.filter((t) => !tablesNewTo(shape).includes(t)));
     expect(report.rebuilt).toHaveLength(shape === "6470356c" ? 6 : 5);
     expect(report.accountsBackfilled).toBe(accountsOf(seeded));
-    expect(report.credentialsWithoutWallet).toBe(0);
-    expect(report.quotesWithoutPayer).toBe(0);
+    expect(report.credentialsWithoutWallet).toEqual({ total: 0, ids: [] });
+    expect(report.quotesWithoutPayer).toEqual({ total: 0, ids: [] });
     expect(report.foreignKeyCheck).toEqual([]);
     expect(report.integrityCheck).toBe("ok");
     // `meta` is reported, not compared: the backfill adds its key there.
@@ -178,11 +193,16 @@ describe("the exit rule", () => {
   const reportWith = (tables: RehearsalReport["tables"]): RehearsalReport => ({
     tables,
     rebuilt: [],
+    schemaDiffers: [],
+    contentKept: {},
     accountsBackfilled: 0,
-    credentialsWithoutWallet: 0,
-    quotesWithoutPayer: 0,
+    credentialsWithoutWallet: { total: 0, ids: [] },
+    quotesWithoutPayer: { total: 0, ids: [] },
+    idsWithoutAccount: {},
+    valuesNotAnId: {},
     foreignKeyCheck: [],
     integrityCheck: "ok",
+    secondRunWrote: false,
   });
 
   test("the rows of meta are reported and not compared; any other count that moved fails", () => {
@@ -240,6 +260,388 @@ describe("the exit rule", () => {
       expect.objectContaining({ table: "events", parent: "entities" }),
     ]);
     expect(process.exitCode).toBe(1);
+  });
+});
+
+describe("what the rehearsal looks at", () => {
+  /** A seeded copy of the shape at 6470356c, changed by `change` over a plain connection (foreign
+   *  keys off, as an old file could hold anything), then rehearsed through the command. */
+  async function rehearsedAfter(
+    change: (raw: Database.Database) => void,
+  ): Promise<RehearsalReport> {
+    const copy = join(dir, "copy.db");
+    seededFile("6470356c", copy);
+    const raw = new Database(copy);
+    raw.pragma("foreign_keys = OFF");
+    try {
+      change(raw);
+    } finally {
+      raw.close();
+    }
+    return rehearsed(copy);
+  }
+
+  /** A row of `table` copied under the values `changes` gives, by plain SQL. */
+  function copyRow(
+    raw: Database.Database,
+    table: string,
+    where: string,
+    changes: Record<string, unknown>,
+  ): void {
+    const columns = (raw.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map(
+      (c) => c.name,
+    );
+    const values = columns.map((c) => (c in changes ? `@${c}` : `"${c}"`));
+    const info = raw
+      .prepare(
+        `INSERT INTO ${table} (${columns.map((c) => `"${c}"`).join(", ")})
+         SELECT ${values.join(", ")} FROM ${table} WHERE ${where}`,
+      )
+      .run(changes);
+    expect(info.changes, table).toBe(1);
+  }
+
+  test.each(EARLIER_SHAPES)(
+    "on the seeded shape at %s: no object differs, each rebuilt table kept its content, every id has its account, and the second run writes nothing",
+    async (shape) => {
+      const copy = join(dir, "copy.db");
+      seededFile(shape, copy);
+
+      const report = await rehearsed(copy);
+
+      expect(process.exitCode).toBeUndefined();
+      expect(report.schemaDiffers).toEqual([]);
+      expect(Object.keys(report.contentKept)).toEqual(report.rebuilt);
+      for (const [table, kept] of Object.entries(report.contentKept)) {
+        expect(kept.after, table).toBe(kept.before);
+        expect(kept.before, table).toMatch(/^[0-9a-f]{64}$/);
+      }
+      // The first sign-ins keep their rowid and their time, and the renamed column its values.
+      expect(report.contentKept.tenant_first_seen?.columns).toEqual([
+        "first_seen_at",
+        "rowid",
+        "address→account_id",
+      ]);
+      for (const [table, kept] of Object.entries(report.contentKept))
+        expect(kept.dropped, table).toEqual([]);
+      expect(report.contentKept.legal_bodies?.columns).toContain("guardian");
+      expect(report.idsWithoutAccount).toEqual({});
+      expect(report.valuesNotAnId).toEqual({});
+      expect(report.credentialsWithoutWallet).toEqual({ total: 0, ids: [] });
+      expect(report.quotesWithoutPayer).toEqual({ total: 0, ids: [] });
+      expect(report.secondRunWrote).toBe(false);
+    },
+  );
+
+  test("an object of the copy's own, and one of this build stored with another definition, are named and exit 1", async () => {
+    const report = await rehearsedAfter((raw) => {
+      raw.exec("CREATE INDEX idx_rehearsal_own ON api_keys(label)");
+      raw.exec("DROP INDEX idx_api_keys_hash");
+      raw.exec("CREATE INDEX idx_api_keys_hash ON api_keys(hash, owner_tenant)");
+    });
+
+    expect(report.schemaDiffers).toEqual([
+      { type: "index", name: "idx_api_keys_hash", in: "both" },
+      { type: "index", name: "idx_rehearsal_own", in: "copy" },
+    ]);
+    expect(report.integrityCheck).toBe("ok");
+    expect(process.exitCode).toBe(1);
+  });
+
+  test("the schemas compare as the earlier-shape tests compare them: a table's spacing is no difference, a trigger's is, and an object a fresh database has and the copy lacks is named", () => {
+    const fresh = openDatabase(":memory:");
+    const copy = openDatabase(":memory:");
+    try {
+      migrate(fresh);
+      migrate(copy);
+      expect(schemaDifferences(copy, fresh)).toEqual([]);
+      // A table under another spacing: the same definition.
+      copy.exec("CREATE TABLE rehearsal_probe (a TEXT, b TEXT)");
+      fresh.exec("CREATE TABLE rehearsal_probe (\n  a TEXT ,\n  b TEXT\n)");
+      expect(schemaDifferences(copy, fresh)).toEqual([]);
+      // A trigger's text is compared as it is.
+      const trigger = fresh
+        .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name LIMIT 1")
+        .get() as { name: string; sql: string };
+      copy.exec(`DROP TRIGGER "${trigger.name}"`);
+      copy.exec(trigger.sql.replace(/\bBEGIN\b/, " BEGIN"));
+      copy.exec("DROP INDEX idx_api_keys_hash");
+      expect(schemaDifferences(copy, fresh)).toEqual([
+        { type: "index", name: "idx_api_keys_hash", in: "fresh" },
+        { type: "trigger", name: trigger.name, in: "both" },
+      ]);
+    } finally {
+      fresh.close();
+      copy.close();
+    }
+  });
+
+  test("a rebuilt table whose kept content a migration changed fails, and so does a second run that writes", () => {
+    const db = earlierShapeDb("6470356c");
+    try {
+      seedEarlierShape(db);
+      let runs = 0;
+      // A faulty migration: on its first run it moves one first sign-in by a millisecond, on its
+      // second it writes a key of its own.
+      const faulty = (d: Database.Database): MigrationReport => {
+        const done = migrate(d);
+        runs += 1;
+        if (runs === 1)
+          d.prepare(
+            "UPDATE tenant_first_seen SET first_seen_at = first_seen_at + 1 WHERE rowid = (SELECT min(rowid) FROM tenant_first_seen)",
+          ).run();
+        else d.prepare("INSERT INTO meta (key, value) VALUES ('rehearsal_probe', '1')").run();
+        return done;
+      };
+
+      const report = rehearse(db, faulty);
+
+      expect(runs).toBe(2);
+      const kept = report.contentKept.tenant_first_seen;
+      expect(kept?.after).not.toBe(kept?.before);
+      for (const [table, k] of Object.entries(report.contentKept))
+        if (table !== "tenant_first_seen") expect(k.after, table).toBe(k.before);
+      expect(report.secondRunWrote).toBe(true);
+      expect(rehearsalFailed(report)).toBe(true);
+      expect(rehearsalFailed({ ...report, secondRunWrote: false })).toBe(true);
+      expect(
+        rehearsalFailed({
+          ...report,
+          contentKept: {
+            tenant_first_seen: { columns: [], dropped: [], before: "a", after: "a" },
+          },
+        }),
+      ).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
+  test.each(EARLIER_SHAPES)(
+    "on the seeded shape at %s, every column a rebuilt table had before is compared, under its own name or renamed, or named as dropped: none goes uncompared unnamed",
+    (shape) => {
+      const db = earlierShapeDb(shape);
+      try {
+        seedEarlierShape(db);
+        /** The columns of `table` as the file holds it now, its rowid among them where it has one. */
+        const columnsOf = (table: string): string[] => {
+          const listed = db
+            .prepare("SELECT wr FROM pragma_table_list WHERE schema = 'main' AND name = ?")
+            .get(table) as { wr: number } | undefined;
+          const names = (
+            db.prepare(`PRAGMA table_info("${table}")`).all() as { name: string }[]
+          ).map((c) => c.name);
+          return [...(listed !== undefined && listed.wr === 0 ? ["rowid"] : []), ...names].sort();
+        };
+        const tables = (
+          db
+            .prepare(
+              "SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 7) != 'sqlite_'",
+            )
+            .pluck()
+            .all() as string[]
+        ).sort();
+        const before = new Map(tables.map((t) => [t, columnsOf(t)]));
+
+        const report = rehearse(db);
+
+        expect(report.rebuilt.length).toBeGreaterThan(0);
+        for (const table of report.rebuilt) {
+          const kept = report.contentKept[table];
+          expect(kept, table).toBeDefined();
+          const named = [
+            ...(kept?.columns ?? []).map((label) => label.split("→")[0] as string),
+            ...(kept?.dropped ?? []),
+          ].sort();
+          expect(named, table).toEqual(before.get(table));
+        }
+      } finally {
+        db.close();
+      }
+    },
+  );
+
+  test("a faulty migration that changes one value of the renamed column makes the content differ, and the rehearsal fails", () => {
+    const db = earlierShapeDb("6470356c");
+    try {
+      seedEarlierShape(db);
+      let runs = 0;
+      // On its first run only: one first sign-in's account id comes back in another spelling (the
+      // same account, so no other finding moves).
+      const faulty = (d: Database.Database): MigrationReport => {
+        const done = migrate(d);
+        runs += 1;
+        if (runs === 1) {
+          const changed = d
+            .prepare(
+              `UPDATE tenant_first_seen SET account_id = lower(account_id)
+                WHERE rowid = (SELECT min(rowid) FROM tenant_first_seen
+                                WHERE account_id <> lower(account_id))`,
+            )
+            .run().changes;
+          if (changed !== 1) throw new Error("the seed holds no first sign-in to change");
+        }
+        return done;
+      };
+
+      const report = rehearse(db, faulty);
+
+      const kept = report.contentKept.tenant_first_seen;
+      expect(kept?.columns).toContain("address→account_id");
+      expect(kept?.after).not.toBe(kept?.before);
+      for (const [table, k] of Object.entries(report.contentKept))
+        if (table !== "tenant_first_seen") expect(k.after, table).toBe(k.before);
+      expect(report.idsWithoutAccount).toEqual({});
+      expect(report.schemaDiffers).toEqual([]);
+      expect(report.secondRunWrote).toBe(false);
+      expect(rehearsalFailed(report)).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("an account id with no account fails, counted in full and named twenty at most; the rows it holds are named by their row", async () => {
+    const ids = Array.from({ length: 25 }, () => newAccountId()).sort();
+    const report = await rehearsedAfter((raw) => {
+      const add = raw.prepare(
+        "INSERT INTO link_codes (code, owner_tenant, issued_at, expires_at) VALUES (?, ?, ?, ?)",
+      );
+      ids.forEach((id, i) => add.run(`rehearsal-code-${i}`, id, SEED_MS, SEED_MS + 600_000));
+    });
+
+    expect(report.idsWithoutAccount).toEqual({
+      "link_codes.owner_tenant": { count: 25, ids: ids.slice(0, 20) },
+    });
+    expect(report.valuesNotAnId).toEqual({});
+    // No wallet for a code whose owner is no address: by its rowid, never its code.
+    expect(report.credentialsWithoutWallet?.total).toBe(25);
+    expect(report.credentialsWithoutWallet?.ids).toHaveLength(20);
+    for (const row of report.credentialsWithoutWallet?.ids ?? []) {
+      expect(row.table).toBe("link_codes");
+      expect(typeof row.id).toBe("number");
+    }
+    expect(JSON.stringify(report)).not.toContain("rehearsal-code-");
+    expect(process.exitCode).toBe(1);
+  });
+
+  test("a value that is no account id is reported and does not fail; a column read under its condition reads no other row", async () => {
+    let quotedPayment = "";
+    const report = await rehearsedAfter((raw) => {
+      const company = raw
+        .prepare("SELECT company_id FROM companies LIMIT 1")
+        .pluck()
+        .get() as string;
+      // A company of a test tenant, with a quote of its own.
+      copyRow(raw, "companies", `company_id = '${company}'`, {
+        company_id: "rehearsal-company",
+        tenant_id: "test-tenant",
+      });
+      quotedPayment = raw
+        .prepare("SELECT payment_id FROM formation_payments WHERE status = 'quoted'")
+        .pluck()
+        .get() as string;
+      copyRow(raw, "formation_payments", `payment_id = '${quotedPayment}'`, {
+        payment_id: "rehearsal-payment",
+        company_id: "rehearsal-company",
+        nonce: `0x${"ee".repeat(32)}`,
+      });
+      // An API key of the zero address.
+      const key = raw.prepare("SELECT id FROM api_keys LIMIT 1").pluck().get() as string;
+      copyRow(raw, "api_keys", `id = '${key}'`, {
+        id: "rehearsal-key",
+        owner_tenant: `0x${"0".repeat(40)}`,
+        hash: "ab".repeat(32),
+      });
+      // An identity link of a test value, and a notice whose subject is no account at all.
+      const email = (kind: string, ref: string, key: string) =>
+        raw
+          .prepare(
+            `INSERT INTO email_outbox (email_id, kind, subject_ref, idempotency_key, subject, text,
+               html, status, attempts, created_at, failed_at)
+             VALUES (?, ?, ?, ?, 's', 't', 'h', 'failed', 1, ?, ?)`,
+          )
+          .run(`rehearsal-${key}`, kind, ref, `rehearsal-${key}`, SEED_MS, SEED_MS);
+      email("identity_link", "guardian-test", "link");
+      email("invite_code", "not-an-account", "invite");
+    });
+
+    expect(report.valuesNotAnId).toEqual({
+      "companies.tenant_id": { count: 1, values: ["test-tenant"] },
+      "api_keys.owner_tenant": { count: 1, values: [`0x${"0".repeat(40)}`] },
+      "email_outbox.subject_ref": { count: 1, values: ["guardian-test"] },
+    });
+    expect(report.idsWithoutAccount).toEqual({});
+    expect(report.credentialsWithoutWallet).toEqual({
+      total: 1,
+      ids: [{ table: "api_keys", id: "rehearsal-key" }],
+    });
+    expect(report.quotesWithoutPayer).toEqual({ total: 1, ids: ["rehearsal-payment"] });
+    expect(JSON.stringify(report)).not.toContain("ab".repeat(32));
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  test("a copy that is not intact: the integrity check's words are printed, and it exits 1", async () => {
+    const report = await rehearsedAfter((raw) => {
+      raw.exec(
+        "CREATE TABLE rehearsal_probe (a INTEGER, b INTEGER); CREATE INDEX rehearsal_probe_a ON rehearsal_probe(a);",
+      );
+      raw.exec("INSERT INTO rehearsal_probe VALUES (1, 10), (2, 20), (3, 30)");
+      // The index's definition is changed under it: its entries no longer match the table. The
+      // stored schema is written only with the connection's defensive guard lifted.
+      raw.unsafeMode(true);
+      raw.pragma("writable_schema = ON");
+      raw
+        .prepare(
+          "UPDATE sqlite_master SET sql = 'CREATE INDEX rehearsal_probe_a ON rehearsal_probe(b)' WHERE name = 'rehearsal_probe_a'",
+        )
+        .run();
+      raw.pragma("writable_schema = OFF");
+    });
+
+    expect(Array.isArray(report.integrityCheck)).toBe(true);
+    expect((report.integrityCheck as string[]).join(" ")).toContain("rehearsal_probe_a");
+    expect(rehearsalFailed({ ...report, schemaDiffers: [] })).toBe(true);
+    expect(process.exitCode).toBe(1);
+  });
+
+  test("the exit rule, one finding at a time: each fails alone, and a value that is no account id does not", () => {
+    const passing: RehearsalReport = {
+      tables: { meta: { before: 5, after: 6 } },
+      rebuilt: ["tenant_first_seen"],
+      schemaDiffers: [],
+      contentKept: {
+        tenant_first_seen: { columns: ["rowid"], dropped: [], before: "a", after: "a" },
+      },
+      accountsBackfilled: 0,
+      credentialsWithoutWallet: { total: 3, ids: [] },
+      quotesWithoutPayer: { total: 2, ids: [] },
+      idsWithoutAccount: {},
+      valuesNotAnId: { "companies.tenant_id": { count: 1, values: ["test-tenant"] } },
+      foreignKeyCheck: [],
+      integrityCheck: "ok",
+      secondRunWrote: false,
+    };
+    expect(rehearsalFailed(passing)).toBe(false);
+    for (const [name, failing] of [
+      ["schemaDiffers", { schemaDiffers: [{ type: "index", name: "i", in: "copy" }] }],
+      [
+        "contentKept",
+        { contentKept: { t: { columns: ["rowid"], dropped: [], before: "a", after: "b" } } },
+      ],
+      ["idsWithoutAccount", { idsWithoutAccount: { "a.b": { count: 1, ids: ["x"] } } }],
+      ["foreignKeyCheck", { foreignKeyCheck: [{ table: "t" }] }],
+      ["integrityCheck", { integrityCheck: ["row 1 missing from index i"] }],
+      ["secondRunWrote", { secondRunWrote: true }],
+      ["tables", { tables: { api_keys: { before: 2, after: 1 } } }],
+    ] as [string, Partial<RehearsalReport>][])
+      expect(rehearsalFailed({ ...passing, ...failing }), name).toBe(true);
+  });
+
+  test("the command's description says how to go back", () => {
+    const command = buildCli(noChain).commands.find((c) => c.name() === "db:rehearse");
+    expect(command?.description()).toContain(
+      "Going back: a start that fails leaves the file as it was; once this build has started on the file, going back is the earlier build on the copy taken before the deploy, never on the migrated file, and what was written since the deploy is lost",
+    );
   });
 });
 

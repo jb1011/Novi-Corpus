@@ -199,8 +199,9 @@ function columnsOf(db: Database.Database, table: string): string[] {
 function hasRowid(db: Database.Database, table: string): boolean {
   const row = db
     .prepare("SELECT wr FROM pragma_table_list WHERE schema = 'main' AND name = ?")
-    .get(table) as { wr: number } | undefined;
-  return row !== undefined && row.wr === 0;
+    .get(table) as { wr: number | bigint } | undefined;
+  // Through `Number`: a connection that reads its integers as bigints gives `0n`.
+  return row !== undefined && Number(row.wr) === 0;
 }
 
 /** A column under one of these names hides the rowid from every query that names it. */
@@ -308,27 +309,36 @@ export function rebuildTable(db: Database.Database, spec: TableRebuildSpec): { r
     throw new Error(`rebuildTable: ${table} has a column named ${hidden}, which hides its rowid`);
   const oldByName = new Map(oldColumns.map((c) => [c.toLowerCase(), c]));
   const oldHasRowid = hasRowid(db, table);
+  // The numbers read here go through `Number`, so that a connection that reads its integers as
+  // bigints compares and orders them the same.
   const pk = (
-    db.prepare(`PRAGMA main.table_info(${quoted(table)})`).all() as { name: string; pk: number }[]
+    db.prepare(`PRAGMA main.table_info(${quoted(table)})`).all() as {
+      name: string;
+      pk: number | bigint;
+    }[]
   )
-    .filter((c) => c.pk > 0)
-    .sort((a, b) => a.pk - b.pk)
+    .filter((c) => Number(c.pk) > 0)
+    .sort((a, b) => Number(a.pk) - Number(b.pk))
     .map((c) => quoted(c.name));
-  const count = () =>
-    db
-      .prepare(`SELECT count(*) FROM main.${quoted(table)}`)
-      .pluck()
-      .get() as number;
+  const count = (): number =>
+    Number(
+      db
+        .prepare(`SELECT count(*) FROM main.${quoted(table)}`)
+        .pluck()
+        .get(),
+    );
   const hasSequenceTable =
     db
       .prepare("SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'")
       .get() !== undefined;
-  const sequence = () =>
-    hasSequenceTable
-      ? (db.prepare("SELECT seq FROM main.sqlite_sequence WHERE name = ?").pluck().get(table) as
-          | number
-          | undefined)
-      : undefined;
+  const sequence = (): number | undefined => {
+    if (!hasSequenceTable) return undefined;
+    const seq = db
+      .prepare("SELECT seq FROM main.sqlite_sequence WHERE name = ?")
+      .pluck()
+      .get(table) as number | bigint | undefined;
+    return seq === undefined ? undefined : Number(seq);
+  };
 
   const aside = `temp.${quoted(`rebuild_${table}`)}`;
   const main = `main.${quoted(table)}`;
