@@ -1,7 +1,8 @@
+import type Database from "better-sqlite3";
 import { checksumAddress } from "viem";
 import { type AccountId, NEW_ACCOUNT_ID, hasAddressShape } from "../accounts/accountId";
-import type { AccountRepository } from "../persistence/accountRepository";
-import { refuse } from "./operator";
+import { type AccountRepository, SqliteAccountRepository } from "../persistence/accountRepository";
+import { hasTables, refuse } from "./operator";
 
 /**
  * THE ACCOUNT AN OPERATOR NAMES, on every command that takes one: by its id, or by a wallet it
@@ -13,8 +14,26 @@ import { refuse } from "./operator";
  * spelling. A value in the shape of a new id (`acct_` and 32 lower-case hex digits) is read as an
  * id. Anything else is neither.
  *
- * The three refusals go through the commands' `refuse`, so they print as `refusing: ...`.
+ * The three refusals go through the commands' `refuse`, so they print as `refusing: ...`. A command
+ * builds the repository it resolves with through `accountRepositoryOf`, which refuses first, with
+ * one sentence, on a database the API of this build has not migrated yet.
  */
+
+/** The accounts' own tables, which `migrate` makes together. */
+const ACCOUNTS_OWN_TABLES = ["accounts", "account_wallets", "auth_sessions"] as const;
+
+/**
+ * The account repository of `db`, for a command that names an account. Before the repository is
+ * built (its statements read the accounts' tables), a database without those tables is refused:
+ * the operator's commands never migrate, and the API of this build makes them at its start.
+ */
+export function accountRepositoryOf(db: Database.Database): SqliteAccountRepository {
+  if (!hasTables(db, ACCOUNTS_OWN_TABLES))
+    refuse(
+      "the accounts tables are not here yet: start the API of this build once, then run this again",
+    );
+  return new SqliteAccountRepository(db);
+}
 
 /** The help of every option or argument that takes an account. */
 export const ACCOUNT_ARG_HELP = "the account: its id, or a wallet it holds or held";

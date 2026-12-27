@@ -497,7 +497,7 @@ describe("on production the declarant's name is written from the record, never t
         severity: "CRITICAL",
         checkId,
         keyId: TEST_PII_RING.current.id,
-        tenant: guardianAccount.slice(0, 10),
+        tenant: guardianAccount.slice(0, 13),
       });
     for (const line of [...printed, atStatement.text, atCreate.text]) {
       expect(line).not.toContain(FIRST);

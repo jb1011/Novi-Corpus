@@ -106,10 +106,11 @@ test("list() surfaces entityId + capability (per-agent and tenant-wide)", () => 
 });
 
 test("list() defaults a legacy NULL capability row to 'spend'", () => {
-  const tenant = "0xLEGACY";
+  // A row of before for TENANT's account of before, naming its wallet as the backfill fills it in.
+  const tenant = TENANT;
   db.prepare(
-    "INSERT INTO api_keys (id, owner_tenant, hash, label, created_at, entity_id, capability, expires_at) VALUES (?,?,?,?,?,?,?,?)",
-  ).run("legacy-1", tenant, "deadbeef", "legacy-key", Date.now(), null, null, null);
+    "INSERT INTO api_keys (id, owner_tenant, hash, label, created_at, entity_id, capability, expires_at, wallet) VALUES (?,?,?,?,?,?,?,?,?)",
+  ).run("legacy-1", tenant, "deadbeef", "legacy-key", Date.now(), null, null, null, TENANT);
 
   const rows = store.list(tenant);
   expect(rows).toHaveLength(1);

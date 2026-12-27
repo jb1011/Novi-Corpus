@@ -4,16 +4,38 @@
  * it; a value shaped as a new id is read as an id. Anything else, and a wallet or an id no account
  * answers to, is refused in one of three sentences, as every operator command refuses.
  *
+ * And the repository every such command resolves with (`accountRepositoryOf`): on a database of an
+ * earlier build, which has no accounts tables until the API of this build starts on it, each of
+ * those commands is refused with one sentence before anything else is read.
+ *
  * Over a real database. Every address is a placeholder; none is anybody's wallet.
  */
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type Database from "better-sqlite3";
 import { type Address, getAddress } from "viem";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { type AccountId, newAccountId } from "../../src/accounts/accountId";
-import { resolveAccountArg } from "../../src/cli/accountArg";
+import { endAccountSessions, showAccount } from "../../src/cli/account";
+import { accountRepositoryOf, resolveAccountArg } from "../../src/cli/accountArg";
+import { sendIdentityLink } from "../../src/cli/email";
+import {
+  correctIdentityName,
+  recordIdentity,
+  reviewIdentity,
+  revokeIdentity,
+  showIdentity,
+  showIdentitySession,
+} from "../../src/cli/identity";
+import { decideResidence, exceptResidence } from "../../src/cli/identityResidence";
+import { buildCli } from "../../src/cli/index";
+import { listScreenings, runScreening } from "../../src/cli/screening";
+import { type Config, loadConfig } from "../../src/config/env";
 import { SqliteAccountRepository } from "../../src/persistence/accountRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { seedLegacyAccount } from "../helpers/accounts";
+import { EARLIER_SHAPES, earlierShapeDb } from "../helpers/earlierShapeDb";
 
 /** A placeholder wallet with letters for the checksum to case. */
 const wallet = (n: number): Address =>
@@ -118,5 +140,156 @@ describe("resolveAccountArg", () => {
         thrown(() => resolveAccountArg(accounts, value)),
         JSON.stringify(value),
       ).toBe(`refusing: ${value} is neither a wallet address nor an account id`);
+  });
+});
+
+describe("accountRepositoryOf: a database without the accounts tables", () => {
+  const NOT_HERE =
+    "refusing: the accounts tables are not here yet: start the API of this build once, then run this again";
+  const savedEnv = { ...process.env };
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "account-arg-"));
+    process.env.DATA_DIR = dir;
+    process.env.ARC_TESTNET_RPC_URL = "https://rpc.example";
+    process.env.PLATFORM_PRIVATE_KEY = `0x${"a".repeat(64)}`;
+    // The email system, with the console sender, so that the link command reaches the account.
+    process.env.PUBLIC_APP_URL = "https://app.example";
+    process.env.EMAIL_FROM = "Novi Corpus <hello@example.com>";
+    process.env.EMAIL_POSTAL_ADDRESS = "1 Placeholder Street, Nowhere";
+    for (const name of [
+      "ARC_NETWORK",
+      "DOOLA_API_KEY",
+      "DOOLA_WEBHOOK_SECRET",
+      "DOOLA_ENVIRONMENT",
+      "EMAIL_PROVIDER",
+      "RESEND_API_KEY",
+      "RESEND_WEBHOOK_SECRET",
+      "SCREENING_ON_SANDBOX",
+      "SCREENING_WALLET_PROVIDER",
+    ])
+      Reflect.deleteProperty(process.env, name);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.env = { ...savedEnv };
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** The message a call throws or rejects with. */
+  async function refusalOf(fn: () => unknown): Promise<string> {
+    try {
+      await fn();
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+    throw new Error("expected a refusal");
+  }
+
+  /** Every command that resolves an account, as its function is called, on `db`. */
+  const commands = (
+    db: Database.Database,
+    cfg: Config,
+    value: string,
+  ): [string, () => unknown][] => {
+    const decision = {
+      operator: "operator-one",
+      expectLatest: "1",
+      reasonCode: "other",
+      reason: "a reason",
+      yes: true,
+    };
+    return [
+      ["account:show", () => showAccount(db, cfg, value)],
+      ["account:sessions-end", () => endAccountSessions(db, value, { reason: "a reason" })],
+      [
+        "email:send-link",
+        () =>
+          sendIdentityLink(db, cfg, value, {
+            url: "https://verify.example/session",
+            to: "guardian@example.com",
+            operator: "operator-one",
+          }),
+      ],
+      [
+        "identity:record",
+        () =>
+          recordIdentity(db, cfg, value, {
+            provider: "manual",
+            providerRef: "ref-1",
+            result: "verified",
+            operator: "operator-one",
+            expectLatest: "none",
+          }),
+      ],
+      ["identity:accept", () => reviewIdentity(db, cfg, "accept", value, decision)],
+      ["identity:revoke", () => revokeIdentity(db, cfg, value, decision)],
+      ["identity:correct-name", () => correctIdentityName(db, cfg, value, decision)],
+      ["identity:show", () => showIdentity(db, cfg, value)],
+      ["identity:session", () => showIdentitySession(db, cfg, value)],
+      ["identity:residence-accept", () => decideResidence(db, cfg, "accepted", value, {})],
+      ["identity:residence-exception", () => exceptResidence(db, cfg, "granted", value, {})],
+      ["screening:list --tenant", () => listScreenings(db, cfg, { tenant: value })],
+      ["screening:run", () => runScreening(db, cfg, { tenant: value, operator: "operator-one" })],
+    ];
+  };
+
+  test.each(EARLIER_SHAPES)(
+    "on the shape of %s, each of the thirteen commands is refused with the one sentence, by a wallet or by an id",
+    async (shape) => {
+      const db = earlierShapeDb(shape);
+      try {
+        const cfg = loadConfig();
+        for (const value of [W1, newAccountId()]) {
+          const all = commands(db, cfg, value);
+          expect(all).toHaveLength(13);
+          for (const [name, call] of all)
+            expect(await refusalOf(call), `${name} ${value}`).toBe(NOT_HERE);
+        }
+        // Nothing was made: the commands never migrate.
+        expect(
+          db
+            .prepare(
+              "SELECT name FROM sqlite_master WHERE name IN ('accounts', 'account_wallets', 'auth_sessions')",
+            )
+            .all(),
+        ).toEqual([]);
+      } finally {
+        db.close();
+      }
+    },
+  );
+
+  test("through the CLI, on the data directory's file of an earlier shape, as the operator types it", async () => {
+    const earlier = earlierShapeDb(EARLIER_SHAPES[0]);
+    writeFileSync(join(dir, "legalbody.db"), earlier.serialize());
+    earlier.close();
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const noChain = () => {
+      throw new Error("this command must not build a chain context");
+    };
+    for (const args of [
+      ["account:show", W1],
+      ["account:sessions-end", W1, "--reason", "a reason", "--yes"],
+      ["screening:list", "--tenant", W1],
+      ["identity:show", W1],
+    ])
+      expect(
+        await refusalOf(() => buildCli(noChain).parseAsync(["node", "cli", ...args])),
+        args.join(" "),
+      ).toBe(NOT_HERE);
+  });
+
+  test("the repository is built where the three tables are, and refused where one is missing", () => {
+    const db = openDatabase(":memory:");
+    try {
+      migrate(db);
+      expect(accountRepositoryOf(db)).toBeInstanceOf(SqliteAccountRepository);
+      db.exec("DROP TABLE auth_sessions");
+      expect(thrown(() => accountRepositoryOf(db))).toBe(NOT_HERE);
+    } finally {
+      db.close();
+    }
   });
 });

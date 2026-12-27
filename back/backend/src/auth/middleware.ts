@@ -10,12 +10,11 @@ import { AuthError } from "./siwe";
  *  the session's id. */
 export type AuthVars = { tenantId: AccountId; wallet: Address; sessionId: string };
 
-/** What `requireAuth` reads a session with: the secret, the stores, and the clock (unix
- *  milliseconds; `Date.now` unless given). */
+/** What `requireAuth` reads a session with: the secret and the stores. It reads it on the real
+ *  clock (`Date.now`), the one the token's `exp` is checked against (`hono/jwt`). */
 export interface SessionAuth {
   secret: string;
   stores: SessionStores;
-  now?: () => number;
 }
 
 /** The `SessionAuth` of an app's deps: its secret, and its accounts and sessions. A session is
@@ -39,7 +38,7 @@ export function requireAuth(session: SessionAuth): MiddlewareHandler<{ Variables
     const header = c.req.header("authorization") ?? "";
     const [scheme, token] = header.split(" ");
     if (scheme !== "Bearer" || !token) throw new AuthError("missing Bearer token");
-    const nowSec = Math.floor((session.now ?? Date.now)() / 1000);
+    const nowSec = Math.floor(Date.now() / 1000);
     const { tenantId, wallet, sessionId } = await verifySession(
       session.stores,
       token,

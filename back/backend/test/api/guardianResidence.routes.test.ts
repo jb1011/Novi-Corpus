@@ -589,7 +589,7 @@ describe("POST /guardian-residence, what it writes and answers", () => {
       },
     ]);
     expect(opsLines("guardian_residence_declared")).toEqual([
-      { tenant: ownerAccount.slice(0, 10), served: true },
+      { tenant: ownerAccount.slice(0, 13), served: true },
     ]);
   });
 
@@ -612,8 +612,8 @@ describe("POST /guardian-residence, what it writes and answers", () => {
       sentence: NOT_SERVED,
     });
     expect(opsLines("guardian_residence_declared")).toEqual([
-      { tenant: ownerAccount.slice(0, 10), served: false },
-      { tenant: ownerAccount.slice(0, 10), served: false },
+      { tenant: ownerAccount.slice(0, 13), served: false },
+      { tenant: ownerAccount.slice(0, 13), served: false },
     ]);
   });
 
@@ -650,7 +650,7 @@ describe("POST /guardian-residence, what it writes and answers", () => {
       {
         level: "error",
         severity: "CRITICAL",
-        tenant: ownerAccount.slice(0, 10),
+        tenant: ownerAccount.slice(0, 13),
         declarationId: 2,
       },
     ]);
@@ -730,7 +730,7 @@ describe("POST /guardian-residence, what it writes and answers", () => {
     });
     expect(rows()).toMatchObject([{ country: "ESP", region: null, served: false }]);
     expect(opsLines("guardian_residence_declared")).toStrictEqual([
-      { tenant: ownerAccount.slice(0, 10), served: false, excepted: true },
+      { tenant: ownerAccount.slice(0, 13), served: false, excepted: true },
     ]);
     expect(opsLines("guardian_residence_held")).toEqual([]);
     expect((await read(app)).body.declared).toMatchObject({
@@ -763,8 +763,8 @@ describe("POST /guardian-residence, what it writes and answers", () => {
     });
     expect(rows().map((r) => r.served)).toEqual([false, false]);
     expect(opsLines("guardian_residence_declared")).toStrictEqual([
-      { tenant: ownerAccount.slice(0, 10), served: false },
-      { tenant: ownerAccount.slice(0, 10), served: false, excepted: true },
+      { tenant: ownerAccount.slice(0, 13), served: false },
+      { tenant: ownerAccount.slice(0, 13), served: false, excepted: true },
     ]);
     expect(opsLines("guardian_residence_held")).toEqual([]);
   });
@@ -801,8 +801,8 @@ describe("POST /guardian-residence, what it writes and answers", () => {
       });
     }
     expect(opsLines("guardian_residence_declared")).toStrictEqual([
-      { tenant: ownerAccount.slice(0, 10), served: false },
-      { tenant: otherAccount.slice(0, 10), served: false },
+      { tenant: ownerAccount.slice(0, 13), served: false },
+      { tenant: otherAccount.slice(0, 13), served: false },
     ]);
     // A served place, with an exception for another place: as before, no key.
     clock += 60_000;
@@ -811,7 +811,7 @@ describe("POST /guardian-residence, what it writes and answers", () => {
       held: true,
     });
     expect(opsLines("guardian_residence_declared").at(-1)).toStrictEqual({
-      tenant: otherAccount.slice(0, 10),
+      tenant: otherAccount.slice(0, 13),
       served: true,
     });
   });
@@ -829,7 +829,7 @@ describe("POST /guardian-residence, what it writes and answers", () => {
       {
         level: "error",
         severity: "CRITICAL",
-        tenant: ownerAccount.slice(0, 10),
+        tenant: ownerAccount.slice(0, 13),
         declarationId: 2,
       },
     ]);

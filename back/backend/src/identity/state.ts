@@ -1,4 +1,4 @@
-import { parseAccountId } from "../accounts/accountId";
+import { accountTag, parseAccountId } from "../accounts/accountId";
 import type { WorldIdDeps } from "../api/routes/worldId";
 import { ApiError } from "../errors";
 import { type EncryptedText, type PiiKeyring, decryptText } from "../formation/pii";
@@ -332,7 +332,7 @@ export function namesOfRecordAtDoor(
       severity: "CRITICAL",
       checkId: record.checkId,
       keyId: record.names?.keyId ?? null,
-      tenant: record.tenantId.slice(0, 10),
+      tenant: accountTag(record.tenantId),
     });
     throw new ApiError(
       "identity_unavailable",

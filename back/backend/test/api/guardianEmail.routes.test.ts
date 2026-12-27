@@ -649,8 +649,8 @@ describe("the ops line", () => {
     await record(app, { email: "not an address" });
     await read(app);
     expect(opsLines("guardian_email_recorded")).toEqual([
-      { level: "info", tenant: ownerAccount.slice(0, 10), version: 1 },
-      { level: "info", tenant: ownerAccount.slice(0, 10), version: 2 },
+      { level: "info", tenant: ownerAccount.slice(0, 13), version: 1 },
+      { level: "info", tenant: ownerAccount.slice(0, 13), version: 2 },
     ]);
     expect(printed.length).toBeGreaterThan(0);
     for (const line of printed) {

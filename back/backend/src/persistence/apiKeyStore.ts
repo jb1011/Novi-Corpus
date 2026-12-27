@@ -4,6 +4,7 @@ import { type Address, getAddress } from "viem";
 import { type AccountId, accountIdFromStored } from "../accounts/accountId";
 import type { Caller } from "../accounts/caller";
 import { checksummed } from "./legalBodyInput";
+import { walletIsCurrent } from "./walletIsCurrent";
 
 export interface ApiKeyView {
   id: string;
@@ -37,23 +38,13 @@ export interface ApiKeyStore {
   /** The key's account and wallet, or null: unknown, revoked, expired, naming no wallet, or
    *  naming a wallet that is no longer a current wallet of its account. */
   verify(key: string): VerifiedKey | null;
+  /** The account's keys, revoked ones included, that name a wallet that is a current wallet of
+   *  the account now: a key of a wallet that left is not listed, as it no longer verifies. */
   list(tenantId: string): ApiKeyView[];
   revoke(tenantId: string, id: string): boolean;
 }
 
 const hashKey = (key: string): string => createHash("sha256").update(key).digest("hex");
-
-/**
- * SQL over a credential's row `t` (its `owner_tenant` and its `wallet`): the wallet it names is a
- * current wallet of its account in `account_wallets`. A row naming no wallet never is. The account
- * is compared in lower case, as `FIND_BY_TENANT_SQL` compares it, so a legacy id read in another
- * spelling than the wallet table's still finds its rows.
- */
-export const walletIsCurrent = (t: string): string =>
-  `EXISTS (SELECT 1 FROM account_wallets w
-            WHERE lower(w.wallet) = lower(${t}.wallet)
-              AND lower(w.account_id) = lower(${t}.owner_tenant)
-              AND w.ended_at IS NULL)`;
 
 /** Per-account API keys for the MCP server, each naming the wallet it was minted with. Only the
  *  sha-256 hash is stored; the plaintext (`mcp_<base64url(32 bytes)>`) is returned exactly once
@@ -120,7 +111,9 @@ export class SqliteApiKeyStore implements ApiKeyStore {
   list(tenantId: string): ApiKeyView[] {
     return this.db
       .prepare(
-        "SELECT id, label, entity_id AS entityId, COALESCE(capability, 'spend') AS capability, created_at AS createdAt, revoked_at AS revokedAt FROM api_keys WHERE owner_tenant = ? ORDER BY created_at",
+        `SELECT k.id, k.label, k.entity_id AS entityId, COALESCE(k.capability, 'spend') AS capability,
+                k.created_at AS createdAt, k.revoked_at AS revokedAt
+           FROM api_keys k WHERE k.owner_tenant = ? AND ${walletIsCurrent("k")} ORDER BY k.created_at`,
       )
       .all(tenantId) as ApiKeyView[];
   }

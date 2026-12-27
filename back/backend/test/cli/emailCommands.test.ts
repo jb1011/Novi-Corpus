@@ -30,6 +30,7 @@ import {
   identityLinkEmail,
   identityLinkIdempotencyKey,
 } from "../../src/email/templates/identityLink";
+import { SqliteAccountRepository } from "../../src/persistence/accountRepository";
 import { migrate, openDatabase } from "../../src/persistence/db";
 import { seedLegacyAccount } from "../helpers/accounts";
 import { ANVIL_ACCOUNT_2, ANVIL_ACCOUNT_3 } from "../helpers/customerCompanyFixtures";
@@ -898,6 +899,27 @@ describe("email:send-link", () => {
     expect(await refusal(sendLink(guardian, { url: `${LINK}${"a".repeat(2048)}` }))).toBe(
       "refusing: --url must be at most 2048 characters",
     );
+    expect(count()).toBe(0);
+  });
+
+  test("a new-style account's link that carries its id's 32 hex digits bare, in any case, is refused as the whole id is", async () => {
+    const opened = new SqliteAccountRepository(db).openForSignIn(second, Date.now());
+    if ("refused" in opened) throw new Error("the wallet was refused");
+    const { accountId } = opened.account;
+    const hex = accountId.slice("acct_".length);
+    expect(hex).toMatch(/^[0-9a-f]{32}$/);
+    const refusedFor =
+      "refusing: the link must not carry the account id (use the opaque reference)";
+    for (const bad of [
+      `${LINK}&ref=${accountId}`,
+      `${LINK}&ref=${hex}`,
+      `${LINK}&ref=${hex.toUpperCase()}`,
+      `https://verify.example.com/start/${hex}`,
+    ])
+      expect(await refusal(sendLink(accountId, { url: bad })), bad).toBe(refusedFor);
+    // The link of the check itself, with its own opaque reference, is taken.
+    const taken = await run(sendLink(accountId, {}, false));
+    expect(taken.output).toMatchObject({ queued: false, wouldQueue: { kind: "identity_link" } });
     expect(count()).toBe(0);
   });
 

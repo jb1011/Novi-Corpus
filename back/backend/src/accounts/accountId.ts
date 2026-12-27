@@ -65,6 +65,15 @@ export function requireAccountId(field: string, value: unknown): AccountId {
   return id;
 }
 
+/**
+ * The short tag of an account id that a log line or an operator's output carries in place of the
+ * whole id: a new id keeps its first 13 characters (`acct_` and 8 hex digits, 32 bits), anything
+ * else its first 10 (`0x` and 8 hex digits for an address, as before).
+ */
+export function accountTag(id: string): string {
+  return id.slice(0, NEW_ACCOUNT_ID.test(id) ? 13 : 10);
+}
+
 /** The spelling of the tables that keep lower case. A new id is already lower case. */
 export function accountIdLower(id: AccountId): string {
   return id.toLowerCase();

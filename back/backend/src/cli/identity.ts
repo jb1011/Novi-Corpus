@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import type { Command } from "commander";
+import { accountTag } from "../accounts/accountId";
 import { type WorldIdDeps, buildWorldIdDeps, realHumanState } from "../api/routes/worldId";
 import { type Config, legalBodyEnvironment } from "../config/env";
 import { type PiiKeyring, nameHmac } from "../formation/pii";
@@ -34,7 +35,6 @@ import {
   type Watchlist,
 } from "../identity/types";
 import { opsLog } from "../observability/opsLog";
-import { SqliteAccountRepository } from "../persistence/accountRepository";
 import {
   type GuardianIdentityCheck,
   type NewGuardianIdentityCheck,
@@ -43,7 +43,7 @@ import {
 } from "../persistence/identityRepository";
 import { SqliteIdentitySessionRepository } from "../persistence/identitySessionRepository";
 import { EXCEPTION_CREDENTIAL, SqliteWorldStore } from "../persistence/worldStore";
-import { ACCOUNT_ARG_HELP, resolveAccountArg } from "./accountArg";
+import { ACCOUNT_ARG_HELP, accountRepositoryOf, resolveAccountArg } from "./accountArg";
 import {
   assertResidenceRecordable,
   guardianScopeModeOf,
@@ -398,7 +398,7 @@ export function recordIdentity(
   tenantArg: string,
   opts: RecordOptions,
 ): Record<string, unknown> {
-  const tenantId = resolveAccountArg(new SqliteAccountRepository(db), tenantArg);
+  const tenantId = resolveAccountArg(accountRepositoryOf(db), tenantArg);
   const pii = requirePii(cfg);
   const fingerprintKey = requireNameHmacKey(cfg);
   const operator = parseOperator(opts.operator, RESERVED_OPERATOR);
@@ -520,7 +520,7 @@ export function recordIdentity(
   const check = found.check;
   opsLog("identity_recorded", {
     checkId: check.checkId,
-    tenant: tenantId.slice(0, 10),
+    tenant: accountTag(tenantId),
     provider: check.provider,
     status: check.status,
     watchlist: check.watchlist,
@@ -706,7 +706,7 @@ function decide(
   opsLog(d.opsEvent, {
     checkId: found.check.checkId,
     supersedes: found.decided.checkId,
-    tenant: tenantId.slice(0, 10),
+    tenant: accountTag(tenantId),
     status: found.check.status,
     reasonCode,
     operator,
@@ -732,7 +732,7 @@ export function reviewIdentity(
   tenantArg: string,
   opts: DecisionOptions,
 ): Record<string, unknown> {
-  const tenantId = resolveAccountArg(new SqliteAccountRepository(db), tenantArg);
+  const tenantId = resolveAccountArg(accountRepositoryOf(db), tenantArg);
   if (decision === "refuse")
     return decide(db, tenantId, opts, {
       kind: "refused",
@@ -812,7 +812,7 @@ export function revokeIdentity(
   tenantArg: string,
   opts: DecisionOptions,
 ): Record<string, unknown> {
-  const tenantId = resolveAccountArg(new SqliteAccountRepository(db), tenantArg);
+  const tenantId = resolveAccountArg(accountRepositoryOf(db), tenantArg);
   return decide(db, tenantId, opts, {
     kind: "revoked",
     opsEvent: "identity_revoked",
@@ -857,7 +857,7 @@ export function correctIdentityName(
   tenantArg: string,
   opts: CorrectNameOptions,
 ): Record<string, unknown> {
-  const tenantId = resolveAccountArg(new SqliteAccountRepository(db), tenantArg);
+  const tenantId = resolveAccountArg(accountRepositoryOf(db), tenantArg);
   const pii = requirePii(cfg);
   const fingerprintKey = requireNameHmacKey(cfg);
   if (opts.nameFirst === undefined || opts.nameLast === undefined)
@@ -973,7 +973,7 @@ export function showIdentity(
   cfg: Config,
   tenantArg: string,
 ): Record<string, unknown> {
-  const tenantId = resolveAccountArg(new SqliteAccountRepository(db), tenantArg);
+  const tenantId = resolveAccountArg(accountRepositoryOf(db), tenantArg);
   const pii = requirePii(cfg);
   const repo = new SqliteIdentityRepository(db);
   const world = cfg.world ? buildWorldIdDeps(cfg.world, new SqliteWorldStore(db)) : undefined;
@@ -1058,7 +1058,7 @@ export function showIdentitySession(
   cfg: Config,
   tenantArg: string,
 ): Record<string, unknown> {
-  const tenantId = resolveAccountArg(new SqliteAccountRepository(db), tenantArg);
+  const tenantId = resolveAccountArg(accountRepositoryOf(db), tenantArg);
   const sessions = new SqliteIdentitySessionRepository(db);
   const open = sessions.openForTenant(tenantId);
   const session = open ?? sessions.latestForTenant(tenantId);

@@ -45,8 +45,11 @@ export function mountAuthRoutes(app: Hono<{ Variables: AuthVars }>, deps: ApiDep
     // network's bucket (`newAccountLimiter`), and with none left nothing is written.
     if (deps.accounts.findByCurrentWallet(address) === undefined) {
       if (deps.accounts.isRetired(address)) throw new AuthError(RETIRED);
-      if (!deps.newAccountLimiter(callerKey(c.req.header("x-forwarded-for"))))
+      if (!deps.newAccountLimiter(callerKey(c.req.header("x-forwarded-for")))) {
+        // Counted, never named: no address, wallet or network in the line.
+        opsLog("new_account_limited", {});
         throw new ApiError("rate_limited", 429, "Too many new accounts from this network");
+      }
     }
     const signedIn = deps.accounts.openForSignIn(address, at);
     if ("refused" in signedIn) throw new AuthError(RETIRED);

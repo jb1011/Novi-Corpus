@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Hono } from "hono";
 import { accessView } from "../../access/access";
+import { accountTag } from "../../accounts/accountId";
 import {
   ACCEPTED_CREDENTIALS,
   type WorldIdConfig,
@@ -120,7 +121,7 @@ const REQUEST_TTL_MS = 10 * 60_000;
  */
 
 function logWorldRejection(kind: string, tenantId: string, detail: string): void {
-  console.warn(`world-id ${kind} refused for ${tenantId.slice(0, 10)}…: ${detail}`);
+  console.warn(`world-id ${kind} refused for ${accountTag(tenantId)}…: ${detail}`);
 }
 
 /**
@@ -351,7 +352,7 @@ export function mountWorldIdRoutes(app: Hono<{ Variables: AuthVars }>, deps: Api
       verifiedAt: Date.now(),
       expiresAtMin: null,
     });
-    console.warn(`world-id waiver redeemed by ${tenantId.slice(0, 10)}… (${redeemed.note})`);
+    console.warn(`world-id waiver redeemed by ${accountTag(tenantId)}… (${redeemed.note})`);
     return c.json({
       status: "verified",
       credential: "waiver",

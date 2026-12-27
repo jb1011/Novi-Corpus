@@ -13,6 +13,7 @@ import {
   NEW_ACCOUNT_ID,
   accountIdFromStored,
   accountIdLower,
+  accountTag,
   isLegacyAccountId,
   legacyAccountIdOf,
   newAccountId,
@@ -137,5 +138,24 @@ describe("the spellings and the comparisons", () => {
     expect(sameAccount(CHECKSUMMED, NEW_ID)).toBe(false);
     expect(sameAccount("x", "x")).toBe(false);
     expect(sameAccount("", "")).toBe(false);
+  });
+});
+
+describe("accountTag", () => {
+  test("a new id keeps its first 13 characters: acct_ and 8 hex digits", () => {
+    expect(accountTag(NEW_ID)).toBe("acct_01234567");
+    expect(accountTag(NEW_ID)).toHaveLength(13);
+    const fresh = newAccountId();
+    expect(accountTag(fresh)).toBe(fresh.slice(0, 13));
+  });
+
+  test("anything else keeps its first 10, as before: an address in any spelling, a value of neither shape", () => {
+    expect(accountTag(CHECKSUMMED)).toBe("0x5aAeb605");
+    expect(accountTag(LOWER)).toBe("0x5aaeb605");
+    // Shaped almost as a new id: not one, so 10.
+    expect(accountTag(`acct_${"A".repeat(32)}`)).toBe("acct_AAAAA");
+    expect(accountTag(`${NEW_ID}0`)).toBe("acct_01234");
+    expect(accountTag("short")).toBe("short");
+    expect(accountTag("")).toBe("");
   });
 });

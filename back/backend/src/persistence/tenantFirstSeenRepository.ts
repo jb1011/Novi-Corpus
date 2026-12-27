@@ -25,7 +25,7 @@ export interface TenantFirstSeenRepository {
    * this call wrote the row. Throws, before writing, for a value that is not an account id or not
    * a time in milliseconds.
    */
-  recordFirstSeen(address: string, at: number): boolean;
+  recordFirstSeen(accountId: string, at: number): boolean;
   find(address: string): TenantFirstSeen | undefined;
 }
 
@@ -52,8 +52,8 @@ export class SqliteTenantFirstSeenRepository implements TenantFirstSeenRepositor
     };
   }
 
-  recordFirstSeen(address: string, at: number): boolean {
-    const account = accountOf(address);
+  recordFirstSeen(accountId: string, at: number): boolean {
+    const account = accountOf(accountId);
     if (!Number.isSafeInteger(at) || at < MIN_MILLIS)
       throw new Error("tenant_first_seen: the time must be whole unix milliseconds");
     return this.stmts.insert.run(account, at).changes === 1;

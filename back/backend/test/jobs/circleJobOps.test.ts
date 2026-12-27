@@ -250,6 +250,16 @@ describe("circleJobOps — refIds stay inside Circle's 100-character ceiling", (
     for (const refId of refIds) expect(refId).not.toContain(TENANT);
   });
 
+  test("a new-style account's job key drops its account id the same way: every refId fits, the same as an account of before's", async () => {
+    const account = `acct_${"0f".repeat(16)}`;
+    const jobKey = `${account}:${ENTITY_UUID}:${RUN_A}`;
+    expect(jobRefIdParts(jobKey)).toEqual({ entity: ENTITY_UUID, run: RUN_A });
+    const refIds = await refIdsFor(jobKey);
+    expect(refIds).toEqual(await refIdsFor(MCP_JOB_KEY));
+    for (const refId of refIds) expect(refId.length).toBeLessThanOrEqual(CIRCLE_REF_ID_MAX);
+    for (const refId of refIds) expect(refId).not.toContain(account);
+  });
+
   test("distinct across steps AND across two jobs of the same entity", async () => {
     const a = await refIdsFor(MCP_JOB_KEY);
     const b = await refIdsFor(JOB_KEY_B);

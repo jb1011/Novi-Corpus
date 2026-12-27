@@ -3,6 +3,7 @@ import type { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { type Address, getAddress, toHex } from "viem";
 import { z } from "zod";
+import { accountTag } from "../../accounts/accountId";
 import { ContractRevertError } from "../../adapters/arc/relay";
 import {
   AGENTBOOK_ACTION,
@@ -175,7 +176,7 @@ export function mountAgentBookRoutes(app: Hono<{ Variables: AuthVars }>, deps: A
       });
     return { pocket: getAddress(rec.pocketAddress), agentId: rec.agentId };
   };
-  const tenantPrefix = (t: string) => t.slice(0, 10);
+  const tenantPrefix = (t: string) => accountTag(t);
 
   app.post("/entities/:id/agentbook/session", auth, limit, async (c) => {
     const { registrar, budget, world } = writeSide();

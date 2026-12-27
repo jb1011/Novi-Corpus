@@ -256,18 +256,29 @@ describe("a sign-in opens the account", () => {
     endWalletBySql(id, key.address, "retired");
     const accounts = count("accounts");
     const wallets = count("account_wallets");
-    const res = await signIn(appOf(), key);
+    const asked: string[] = [];
+    const res = await signIn(
+      appOf({
+        newAccountLimiter: (callerKey: string) => {
+          asked.push(callerKey);
+          return true;
+        },
+      }),
+      key,
+    );
     expect(res.status).toBe(401);
     expect(await res.json()).toMatchObject({ error: { code: "unauthorized", message: RETIRED } });
     expect(count("accounts")).toBe(accounts);
     expect(count("account_wallets")).toBe(wallets);
     expect(count("auth_sessions")).toBe(0);
+    // A retired wallet is refused before the new accounts' limiter is asked.
+    expect(asked).toEqual([]);
   });
 
   test("a wallet whose only row was ended as account_closed signs in and gets a NEW account, with another id than the closed one", async () => {
     const key = newKey();
     const closed = accountBySql(key.address);
-    endWalletBySql(closed, key.address, "account_closed");
+    db.prepare("UPDATE accounts SET closed_at = ? WHERE account_id = ?").run(Date.now(), closed);
     const res = await signIn(appOf(), key);
     expect(res.status).toBe(200);
     const body = await answerOf(res);
@@ -477,6 +488,28 @@ describe("new accounts are limited", () => {
     const again = await signIn(app, first, fromA);
     expect(again.status).toBe(200);
     expect(limiter.asked).toHaveLength(4);
+  });
+
+  test("each first sign-in the limit refuses writes one ops line, new_account_limited, with no address, wallet or key in it", async () => {
+    const limiter = burstOfTwo();
+    const app = appOf({ newAccountLimiter: limiter.take });
+    const from = { "x-forwarded-for": "192.0.2.10" };
+    expect((await signIn(app, newKey(), from)).status).toBe(200);
+    expect((await signIn(app, newKey(), from)).status).toBe(200);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const refused = [newKey(), newKey()];
+    for (const key of refused) expect((await signIn(app, key, from)).status).toBe(429);
+    const written = log.mock.calls.map((c) => String(c[0]));
+    log.mockRestore();
+    const lines = written
+      .filter((l) => l.startsWith('{"opslog"'))
+      .map((l) => JSON.parse(l) as Record<string, unknown>)
+      .filter((l) => l.opslog === "new_account_limited");
+    expect(lines).toHaveLength(2);
+    for (const line of lines) expect(Object.keys(line).sort()).toEqual(["at", "opslog"]);
+    const text = written.join("\n").toLowerCase();
+    for (const key of refused) expect(text).not.toContain(key.address.toLowerCase().slice(2));
+    expect(text).not.toContain("192.0.2.10");
   });
 
   test("the limiter of the deployment: a burst of 10 per caller key, another key apart, at most 10,000 keys with the least recently used dropped first", () => {

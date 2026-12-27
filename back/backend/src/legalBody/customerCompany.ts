@@ -1,6 +1,6 @@
 import type { Address, Hex } from "viem";
 import { type AccessDeps, assertListed } from "../access/access";
-import type { AccountId } from "../accounts/accountId";
+import { type AccountId, accountTag } from "../accounts/accountId";
 import type { Caller } from "../accounts/caller";
 import { type WorldIdDeps, assertRealHuman } from "../api/routes/worldId";
 import { ApiError } from "../errors";
@@ -580,7 +580,7 @@ export async function createCustomerCompany(
   if (result.created)
     opsLog("customer_company_created", {
       companyId: result.companyId,
-      tenantPrefix: tenantId.slice(0, 10),
+      tenantPrefix: accountTag(tenantId),
       environment: deps.environment,
       synthetic,
     });

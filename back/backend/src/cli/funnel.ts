@@ -61,8 +61,8 @@ import { operatorConfig, print, refuse } from "./operator";
  * label says so: "first sign-in per account; before <day> the earliest stored row of an account (a
  * lower bound)".
  *
- * A database this build has not migrated (no funnel table) is refused in plain words: the API
- * makes the tables at its boot, and this command, read-only, makes none.
+ * A database this build has not migrated (no funnel table, or no wallet table) is refused in plain
+ * words: the API makes the tables at its boot, and this command, read-only, makes none.
  *
  * Excluded everywhere: the accounts of the wallets FUNNEL_EXCLUDE_TENANTS and --exclude-tenants
  * name (the founders'), by the account a row belongs to (a company's, payment's, body's or read's
@@ -250,16 +250,11 @@ const notExcluded = (column: string) =>
  * The accounts the named wallets reach, in lower case: each wallet itself, the id of its account of
  * before as it always was; and every account that holds or ever held one of them, read from
  * `account_wallets` (current rows and ended ones, whatever the letter case the wallet was stored
- * in). A database an earlier build migrated has no wallet table: every account there is of before,
- * so the wallets alone are its accounts.
+ * in).
  */
 function excludedAccountsOf(db: Database.Database, wallets: readonly string[]): string[] {
-  const hasWallets =
-    db
-      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'account_wallets'")
-      .get() !== undefined;
   const held =
-    hasWallets && wallets.length > 0
+    wallets.length > 0
       ? (db
           .prepare(
             `SELECT DISTINCT lower(account_id) FROM account_wallets
@@ -296,15 +291,16 @@ export function funnelExport(
   const wallets = [...new Set([...configured, ...flagged].map((a) => a.toLowerCase()))];
   const includeSandbox = opts.includeSandbox === true;
   const signInsCounted = includeSandbox || legalBodyEnvironment(cfg) === "production";
-  // The funnel's tables are made by the API's `migrate`: on a database without them, every query
-  // below would fail with a database error that says nothing of what to do.
+  // The funnel's tables and the wallet table are made by the API's `migrate`, in one start: on a
+  // database without them (an earlier build's), the queries below would fail with a database
+  // error that says nothing of what to do.
   const funnelTables = db
     .prepare(
       `SELECT COUNT(*) AS n FROM sqlite_master
-        WHERE type = 'table' AND name IN ('tenant_first_seen', 'statement_reads')`,
+        WHERE type = 'table' AND name IN ('tenant_first_seen', 'statement_reads', 'account_wallets')`,
     )
     .get() as { n: number };
-  if (funnelTables.n !== 2)
+  if (funnelTables.n !== 3)
     refuse("the database has not been migrated by this build: start the API once first");
 
   const params = {

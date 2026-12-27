@@ -1,5 +1,5 @@
 import type { Address } from "viem";
-import type { AccountId } from "../accounts/accountId";
+import { type AccountId, accountTag } from "../accounts/accountId";
 import { type WorldIdDeps, assertRealHuman } from "../api/routes/worldId";
 import { assertDraftsServable } from "../legalBody/draftTextRefusal";
 import {
@@ -308,7 +308,7 @@ export function declareGuardianResidence(
     return { row: written, standing: declarationStanding(deps, written) };
   });
 
-  const tenant = tenantId.slice(0, 10);
+  const tenant = accountTag(tenantId);
   opsLog("guardian_residence_declared", {
     tenant,
     served: row.served,

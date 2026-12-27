@@ -76,6 +76,7 @@ export async function verifySession(
   if (tenantId === null) throw new AuthError(INVALID);
   if (!hasAddressShape(wal) || checksumAddress(wal) !== wal) throw new AuthError(INVALID);
   const wallet = wal as Address;
+  // No test of its own: the session store already finds nothing for an id that is not a string.
   if (typeof sid !== "string") throw new AuthError(INVALID);
   const row = stores.sessions.find(sid);
   if (

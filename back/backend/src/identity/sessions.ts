@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { type AccessDeps, assertListed } from "../access/access";
+import { accountTag } from "../accounts/accountId";
 import {
   type CreatedSession,
   type IdentityProviderClient,
@@ -249,7 +250,7 @@ const DECISIONS: ReadonlySet<NewIdentityEvent["kind"]> = new Set([
 ]);
 
 const clockOf = (deps: IdentitySessionDeps): number => (deps.now ?? Date.now)();
-const tenantTag = (tenantId: string): string => tenantId.slice(0, 10);
+const tenantTag = (tenantId: string): string => accountTag(tenantId);
 const days = (n: number): number => n * DAY_MS;
 /** The provider's mode a session of this deployment must read. */
 const livemodeOf = (deps: IdentitySessionDeps): boolean => deps.environment === "production";

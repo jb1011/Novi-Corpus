@@ -6,7 +6,6 @@ import type { Config } from "../config/env";
 import { currentRecord } from "../identity/state";
 import { CUSTOMER_PROVIDER } from "../legalBody/provider";
 import { opsLog } from "../observability/opsLog";
-import { SqliteAccountRepository } from "../persistence/accountRepository";
 import { SqliteCompanyCheckRepository } from "../persistence/companyCheckRepository";
 import { SqliteCompanyDeclarationRepository } from "../persistence/companyDeclarationRepository";
 import { SqliteCompanyRepository } from "../persistence/companyRepository";
@@ -29,7 +28,7 @@ import {
   subjectKey,
 } from "../screening/subjects";
 import { type ScreeningDeps, screeningWiringOf } from "../screening/wiring";
-import { ACCOUNT_ARG_HELP, resolveAccountArg } from "./accountArg";
+import { ACCOUNT_ARG_HELP, accountRepositoryOf, resolveAccountArg } from "./accountArg";
 import {
   CHECK_ID,
   OPERATOR_NAME,
@@ -206,7 +205,7 @@ export function listScreenings(
   const tenant =
     opts.tenant === undefined
       ? undefined
-      : accountIdLower(resolveAccountArg(new SqliteAccountRepository(db), opts.tenant));
+      : accountIdLower(resolveAccountArg(accountRepositoryOf(db), opts.tenant));
   const repo = new SqliteScreeningRepository(db);
   const rows =
     opts.open === true
@@ -472,7 +471,7 @@ export async function runScreening(
   screening?: ScreeningDeps,
 ): Promise<Record<string, unknown>> {
   assertTable(db);
-  const tenantId = resolveAccountArg(new SqliteAccountRepository(db), opts.tenant);
+  const tenantId = resolveAccountArg(accountRepositoryOf(db), opts.tenant);
   const operator = parseOperator(opts.operator);
   if ((opts.wallet === undefined) === (opts.company === undefined))
     refuse("give exactly one of --wallet and --company");

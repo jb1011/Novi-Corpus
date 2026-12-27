@@ -287,7 +287,7 @@ describe.each(["legalBodyOrders", "customerCompanies"] as const)(
           severity: "CRITICAL",
           checkId: repo.latest(accountOf(VERIFIED))?.checkId,
           keyId: RING.current.id,
-          tenant: accountOf(VERIFIED).slice(0, 10),
+          tenant: accountOf(VERIFIED).slice(0, 13),
         },
       ]);
       for (const line of [...printed, text]) {

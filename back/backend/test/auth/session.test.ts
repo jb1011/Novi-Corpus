@@ -145,6 +145,83 @@ describe("openSession and verifySession", () => {
   });
 });
 
+describe("each check of a token pinned on its own", () => {
+  /** A token signed with the session's secret and these claims. */
+  const forged = (claims: Record<string, unknown>) => sign(claims, SECRET, "HS256");
+  /** A wallet whose checksum has capitals, so its lower-case spelling is another string. */
+  const CASED = getAddress(`0x${"ab".repeat(18)}c0de`);
+
+  const refusedWith = async (token: string) =>
+    expect(verifySession(stores, token, SECRET, nowSec())).rejects.toMatchObject({
+      message: INVALID,
+      code: "unauthorized",
+      status: 401,
+    });
+
+  test("a wal that is another CURRENT wallet of the same account is refused by the row's wallet alone", async () => {
+    const { accountId, sessionId, expiresAt } = await sessionOf(W);
+    db.prepare(
+      `INSERT INTO account_wallets (account_id, wallet, kind, proven_by, started_at)
+       VALUES (?, ?, 'key', 'statement', ?)`,
+    ).run(accountId, OTHER, Date.now());
+    // The account holds both wallets now: only the row says the session was made with W.
+    expect(stores.accounts.holdsCurrent(accountId, OTHER)).toBe(true);
+    await refusedWith(
+      await forged({ sub: accountId, wal: OTHER, sid: sessionId, exp: expiresAt, v: 2 }),
+    );
+  });
+
+  test("a sub that is another account holding the session's wallet now is refused by the row's account alone", async () => {
+    const { accountId, sessionId, expiresAt } = await sessionOf(W);
+    // The account is closed, which frees its wallet; another account opens with it. The closed
+    // account's session row stays as it was.
+    db.prepare("UPDATE accounts SET closed_at = ? WHERE account_id = ?").run(Date.now(), accountId);
+    const other = accountOf(W);
+    expect(other).not.toBe(accountId);
+    expect(stores.accounts.holdsCurrent(other, W)).toBe(true);
+    expect(stores.sessions.find(sessionId)).toMatchObject({ accountId, endedAt: null });
+    await refusedWith(await forged({ sub: other, wal: W, sid: sessionId, exp: expiresAt, v: 2 }));
+  });
+
+  test("a session of an account closed by plain SQL counts for nothing", async () => {
+    const { accountId, token } = await sessionOf(W);
+    db.prepare("UPDATE accounts SET closed_at = ? WHERE account_id = ?").run(Date.now(), accountId);
+    await refusedWith(token);
+  });
+
+  test("a wal that is not checksummed, a sub that is not a strict account id, a sid that is not a string", async () => {
+    const opened = await sessionOf(CASED);
+    expect(CASED.toLowerCase()).not.toBe(CASED);
+    const claims = {
+      sub: opened.accountId,
+      wal: CASED,
+      sid: opened.sessionId,
+      exp: opened.expiresAt,
+      v: 2,
+    };
+    await expect(
+      verifySession(stores, await forged(claims), SECRET, nowSec()),
+    ).resolves.toMatchObject({
+      tenantId: opened.accountId,
+    });
+    await refusedWith(await forged({ ...claims, wal: CASED.toLowerCase() }));
+    await refusedWith(await forged({ ...claims, sub: opened.accountId.toUpperCase() }));
+    await refusedWith(await forged({ ...claims, sub: ` ${opened.accountId}` }));
+    await refusedWith(await forged({ ...claims, sid: 12345 }));
+    await refusedWith(await forged({ ...claims, sid: [opened.sessionId] }));
+  });
+
+  test("a row past its expiry under a token that has not expired", async () => {
+    const accountId = accountOf(W);
+    const past = nowSec() - 7200;
+    const old = await openSession(stores, { accountId, wallet: W }, SECRET, 3600, past);
+    expect(stores.sessions.find(old.sessionId)?.expiresAt).toBeLessThan(nowSec());
+    await refusedWith(
+      await forged({ sub: accountId, wal: W, sid: old.sessionId, exp: nowSec() + 3600, v: 2 }),
+    );
+  });
+});
+
 describe("requireAuth", () => {
   function appOf() {
     const app = new Hono<{ Variables: AuthVars }>();

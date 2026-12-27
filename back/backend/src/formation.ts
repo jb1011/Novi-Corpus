@@ -1,3 +1,4 @@
+import { accountTag } from "./accounts/accountId";
 import { type Config, canFormEntities } from "./config/env";
 import { describeIndustryLabels } from "./formation/naicsLabels";
 import { deriveFormationStatus, hasLivePayment } from "./formation/status";
@@ -514,10 +515,10 @@ export function formationDoorRefusal(
   return null;
 }
 
-/** Tenant ids are wallet addresses — pseudonymous, but still tenant identity. opsLog carries the
- *  same truncated form the World gate's rejection log uses. */
+/** An account id is pseudonymous, but still the account's identity: opsLog carries its short tag
+ *  (`accountTag`), the form the World gate's rejection log uses, and an ellipsis. */
 export function truncateTenant(tenantId: string): string {
-  return `${tenantId.slice(0, 10)}…`;
+  return `${accountTag(tenantId)}…`;
 }
 
 /**

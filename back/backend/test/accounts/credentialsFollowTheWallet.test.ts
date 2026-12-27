@@ -35,7 +35,7 @@ import { SqliteEntityRepository } from "../../src/persistence/entityRepository";
 import { SqliteLinkCodeStore } from "../../src/persistence/linkCodeStore";
 import { SqlitePasskeyStore } from "../../src/persistence/passkeyStore";
 import { EXCEPTION_CREDENTIAL, SqliteWorldStore } from "../../src/persistence/worldStore";
-import { seedLegacyAccount, sessionDepsOf, signInAs } from "../helpers/accounts";
+import { acct, seedLegacyAccount, sessionDepsOf, signInAs } from "../helpers/accounts";
 import { worldFor } from "../helpers/customerCompanyFixtures";
 import {
   EARLIER_SHAPES,
@@ -125,10 +125,10 @@ describe("the credentials follow the wallet they were made with", () => {
     expect(passkeys.list(A).map((p) => p.id)).toEqual([seed.passkeys.A]);
     expect(linkCodes.consume(A, seed.linkCodes.A, AT)).toBe(true);
     expect(linkCodes.consume(A, seed.linkCodes.A, AT)).toBe(false);
-    const fresh = linkCodes.issue({ accountId: A as string as AccountId, wallet: A }, AT, 600_000);
+    const fresh = linkCodes.issue({ accountId: acct(A), wallet: A }, AT, 600_000);
 
     const second = wallet(0xa2);
-    retireInFavourOf(A as string as AccountId, A, second);
+    retireInFavourOf(acct(A), A, second);
 
     expect(apiKeys.verify(seed.apiKeys.A.key)).toBeNull();
     expect(passkeys.get(A, seed.passkeys.A)).toBeNull();
@@ -147,6 +147,17 @@ describe("the credentials follow the wallet they were made with", () => {
     expect(res.status).toBe(201);
     const { key } = (await res.json()) as { key: string };
     expect(apiKeys.verify(key)).toMatchObject({ tenantId: A, wallet: second });
+  });
+
+  test("the account's API keys are listed only while the wallet each was minted with is current, as verify counts them", () => {
+    const A = seed.accounts.A.session;
+    expect(apiKeys.list(A).map((k) => k.id)).toEqual([seed.apiKeys.A.id]);
+    const second = wallet(0xa2);
+    retireInFavourOf(acct(A), A, second);
+    expect(apiKeys.verify(seed.apiKeys.A.key)).toBeNull();
+    expect(apiKeys.list(A)).toEqual([]);
+    const minted = apiKeys.mint({ accountId: acct(A), wallet: second }, { label: "second" });
+    expect(apiKeys.list(A).map((k) => [k.id, k.label])).toEqual([[minted.id, "second"]]);
   });
 
   test("C's credentials, with no other row, work the same way as A's did", () => {
@@ -406,6 +417,38 @@ describe("the World ID exception command finds or opens the wallet's account", (
     recordBySql(mine, reference);
     entryBySql(wallet(0x4e), reference);
     expect(new SqliteWorldStore(db).findByTenant(mine, SEED_WORLD_ACTION)).toBeUndefined();
+  });
+
+  test("add for a wallet whose account was closed reads no account, as for a wallet never held: its rules and its dry run agree with the write, which opens a NEW account", () => {
+    const accounts = new SqliteAccountRepository(db);
+    const w = wallet(0x7e);
+    const r = accounts.openForSignIn(w, Date.now());
+    if ("refused" in r) throw new Error("refused");
+    const closed = r.account.accountId;
+    // A verification that stands, under the account, then the account closed by plain SQL.
+    db.prepare(
+      `INSERT INTO guardian_verifications (nullifier, action, tenant_id, issuer_schema_id, credential, environment, verified_at, expires_at_min)
+       VALUES (?, ?, ?, NULL, 'orb', 'production', ?, NULL)`,
+    ).run(`0x${"7e".repeat(32)}`, SEED_WORLD_ACTION, closed, Date.now());
+    db.prepare("INSERT INTO tenant_first_seen (account_id, first_seen_at) VALUES (?, ?)").run(
+      closed,
+      Date.now(),
+    );
+    db.prepare("UPDATE accounts SET closed_at = ? WHERE account_id = ?").run(Date.now(), closed);
+
+    const dry = addWorldException(db, TESTNET, w, { ...OPTS, yes: false });
+    expect(dry).toMatchObject({ written: false, everSignedIn: false });
+    expect(dry).not.toHaveProperty("firstSeenAt");
+
+    addWorldException(db, TESTNET, w, OPTS);
+    const reopened = accounts.findByCurrentWallet(w);
+    expect(reopened?.origin).toBe("operator");
+    expect(reopened?.accountId).not.toBe(closed);
+    expect(
+      new SqliteWorldStore(db).findByTenant(reopened?.accountId as AccountId, SEED_WORLD_ACTION),
+    ).toMatchObject({
+      credential: EXCEPTION_CREDENTIAL,
+    });
   });
 
   test("the record is still served after the wallet its entry names was retired in its account", () => {

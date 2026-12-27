@@ -423,7 +423,7 @@ describe("the address typed for a filing", () => {
 
   /** The line of a reading, as the party doors write it: ids only. */
   const lineOf = (reading: "same" | "differs" | "not_served", partyId: string) => {
-    const tenant = account.slice(0, 10);
+    const tenant = account.slice(0, 13);
     if (reading === "same") return [];
     if (reading === "differs")
       return [

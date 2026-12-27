@@ -3,7 +3,7 @@ import type Database from "better-sqlite3";
 import { getAddress } from "viem";
 import type { Caller } from "../accounts/caller";
 import type { GuardianPasskey } from "../adapters/turnkey/provisioner";
-import { walletIsCurrent } from "./apiKeyStore";
+import { walletIsCurrent } from "./walletIsCurrent";
 
 export interface PasskeyView {
   id: string;

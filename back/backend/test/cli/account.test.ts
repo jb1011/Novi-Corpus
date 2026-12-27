@@ -178,6 +178,7 @@ describe("account:show on the seeded shape of an earlier build, migrated", () =>
       accountId: seedA.session,
       origin: "backfill",
       createdAt: SEED_MS,
+      closedAt: null,
       wallets: [
         {
           wallet: seedA.session,
@@ -280,6 +281,7 @@ describe("account:show on a new-style account", () => {
       accountId,
       origin: "sign_in",
       createdAt: expect.any(Number),
+      closedAt: null,
       wallets: [
         {
           wallet: A,
@@ -310,6 +312,101 @@ describe("account:show on a new-style account", () => {
     const text = JSON.stringify(byId.output);
     expect(text).not.toContain(ended.sessionId);
     expect(text).not.toContain(first.token);
+  });
+
+  test("an account closed by plain SQL shows when it was closed, right after when it was opened, and its wallet ended as account_closed", async () => {
+    const { accountId } = await signInAs(sessionDepsOf(db), { address: A });
+    const open = (await run(["account:show", accountId])).output;
+    expect(open.closedAt).toBeNull();
+    const closedAt = (open.createdAt as number) + 1;
+    db.prepare("UPDATE accounts SET closed_at = ? WHERE account_id = ?").run(closedAt, accountId);
+
+    const { output } = await run(["account:show", A]);
+    expect(Object.keys(output).slice(0, 4)).toEqual([
+      "accountId",
+      "origin",
+      "createdAt",
+      "closedAt",
+    ]);
+    expect(output).toMatchObject({
+      accountId,
+      closedAt,
+      wallets: [{ wallet: A, endedAt: closedAt, endReason: "account_closed" }],
+    });
+  });
+
+  /** A clear verdict of `wallet` under the account, on `environment`, at `at`. */
+  const clearOn = (
+    accountId: AccountId,
+    wallet: Address,
+    environment: "sandbox" | "production",
+    at: number,
+  ) =>
+    new SqliteScreeningRepository(db).appendScreened({
+      tenantId: accountId,
+      kind: "wallet",
+      key: wallet,
+      moment: "door",
+      provider: environment === "sandbox" ? "sandbox" : "opensanctions",
+      providerScope: null,
+      result: "clear",
+      matches: [],
+      partial: false,
+      environment,
+      at,
+    });
+  const DAY_MS = 86_400_000;
+
+  test("a clear verdict older than the wallets' max age reads pending, as the doors read it", async () => {
+    const { accountId } = await signInAs(sessionDepsOf(db), { address: A });
+    // This deployment's wallets: a re-check a day, and six days of grace.
+    clearOn(accountId, A, "sandbox", Date.now() - 8 * DAY_MS);
+    const { output } = await run(["account:show", accountId]);
+    expect(output.wallets).toEqual([expect.objectContaining({ wallet: A, screening: "pending" })]);
+  });
+
+  test("a wallet screened on the other environment only says none: nothing was written for it on this one", async () => {
+    const { accountId } = await signInAs(sessionDepsOf(db), { address: A });
+    clearOn(accountId, A, "production", Date.now());
+    const { output } = await run(["account:show", accountId]);
+    expect(output.wallets).toEqual([expect.objectContaining({ wallet: A, screening: "none" })]);
+  });
+
+  test("on a deployment whose wallet provider is the paid one, it reads the state without building or calling any screener", async () => {
+    const { accountId } = await signInAs(sessionDepsOf(db), { address: A });
+    clearOn(accountId, A, "production", Date.now());
+    // A production deployment naming the paid wallet provider, with no names' key: the wiring
+    // would refuse to build its screeners; the read needs none.
+    const cfg: Config = {
+      ...config(),
+      arcNetwork: "mainnet",
+      screening: undefined,
+      doorScreening: {
+        walletProvider: "trm",
+        nameRecheckDays: 30,
+        walletRecheckDays: 1,
+        onSandbox: false,
+      },
+    };
+    const fetched = vi.spyOn(globalThis, "fetch");
+    const out = showAccount(db, cfg, accountId) as { wallets: { screening: string }[] };
+    expect(out.wallets.map((w) => w.screening)).toEqual(["clear"]);
+    expect(fetched).not.toHaveBeenCalled();
+  });
+
+  test("an identity link names the account in its subject and is counted; an email of another kind with the same subject is not", async () => {
+    const { accountId } = await signInAs(sessionDepsOf(db), { address: A });
+    const email = db.prepare(
+      `INSERT INTO email_outbox (email_id, kind, subject_ref, idempotency_key, to_address, subject,
+         text, html, status, attempts, next_attempt_at, created_at)
+       VALUES (?, ?, ?, ?, 'x@example.com', 's', 't', 'h', 'pending', 0, ?, ?)`,
+    );
+    const now = Date.now();
+    email.run("em-link", "identity_link", accountId, "identity_link:one", now, now);
+    email.run("em-invite", "invite_code", accountId, "invite_code:one", now, now);
+
+    const { output } = await run(["account:show", accountId]);
+    expect(output.rows).toMatchObject({ "email_outbox.subject_ref": 1 });
   });
 
   test("a wallet no account holds is refused with the resolver's sentence", async () => {
@@ -390,14 +487,21 @@ describe("account:sessions-end", () => {
     expect(again.ops).toMatchObject([{ opslog: "account_sessions_ended", ended: 0 }]);
   });
 
-  test("a blank reason is refused, with --yes or without, and nothing is ended", async () => {
+  test("a reason is held to the operator commands' rule, then refused when blank, with --yes or without, and nothing is ended", async () => {
     const { a } = await signedIn();
-    for (const reason of ["", " ", "\t  "])
+    for (const [reason, sentence] of [
+      ["", "--reason must not be empty"],
+      ["x".repeat(301), "--reason must be at most 300 characters"],
+      ["\t  ", "--reason must not hold a control, format or other invisible character"],
+      ["wallet\u200blost", "--reason must not hold a control, format or other invisible character"],
+      [" ", "--reason must not be blank"],
+      ["   ", "--reason must not be blank"],
+    ] as const)
       for (const yes of [[], ["--yes"]])
         expect(
           await refusal(["account:sessions-end", A, "--reason", reason, ...yes]),
           JSON.stringify([reason, yes]),
-        ).toBe("refusing: --reason must not be blank");
+        ).toBe(`refusing: ${sentence}`);
     expect(openOf(a)).toHaveLength(2);
     expect(printed.filter(isOpsLine)).toEqual([]);
   });

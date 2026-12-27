@@ -1,6 +1,6 @@
 import type Database from "better-sqlite3";
 import type { Command } from "commander";
-import { accountIdFromStored } from "../accounts/accountId";
+import { accountIdFromStored, accountTag } from "../accounts/accountId";
 import { type WorldIdDeps, buildWorldIdDeps } from "../api/routes/worldId";
 import { type Config, legalBodyEnvironment } from "../config/env";
 import {
@@ -22,7 +22,6 @@ import { SYSTEM_ACTOR } from "../identity/sweep";
 import { type GuardianScopeMode, guardianScopeMode } from "../legalBody/guardianScope";
 import { legalTextsOf } from "../legalBody/texts/sets";
 import { opsLog } from "../observability/opsLog";
-import { SqliteAccountRepository } from "../persistence/accountRepository";
 import {
   type FormationPartyRepository,
   SqliteFormationPartyRepository,
@@ -38,7 +37,7 @@ import {
   validateResidenceException,
 } from "../persistence/residenceRepository";
 import { SqliteWorldStore } from "../persistence/worldStore";
-import { ACCOUNT_ARG_HELP, resolveAccountArg } from "./accountArg";
+import { ACCOUNT_ARG_HELP, accountRepositoryOf, resolveAccountArg } from "./accountArg";
 import {
   OPERATOR_NAME,
   hasTables,
@@ -546,7 +545,7 @@ export function decideResidence(
   tenantArg: string,
   opts: ResidenceDecisionOptions,
 ): Record<string, unknown> {
-  const tenantId = resolveAccountArg(new SqliteAccountRepository(db), tenantArg);
+  const tenantId = resolveAccountArg(accountRepositoryOf(db), tenantArg);
   if (opts.operator === undefined) refuse("--operator is required");
   const operator = parseOperator(opts.operator, RESERVED_OPERATOR);
   if (opts.reason === undefined) refuse("--reason is required");
@@ -613,7 +612,7 @@ export function decideResidence(
   opsLog(decision === "accepted" ? "guardian_residence_accepted" : "guardian_residence_refused", {
     decisionId: written.decisionId,
     declarationId: written.declarationId,
-    tenant: tenantId.slice(0, 10),
+    tenant: accountTag(tenantId),
     operator,
   });
   return {
@@ -672,7 +671,7 @@ export function exceptResidence(
   tenantArg: string,
   opts: ResidenceExceptionOptions,
 ): Record<string, unknown> {
-  const tenantId = resolveAccountArg(new SqliteAccountRepository(db), tenantArg);
+  const tenantId = resolveAccountArg(accountRepositoryOf(db), tenantArg);
   if (opts.country === undefined) refuse("--country is required");
   const place = residencePlaceOf(opts.country, opts.region);
   if (place === undefined)
@@ -753,7 +752,7 @@ export function exceptResidence(
     act === "granted"
       ? "guardian_residence_exception_granted"
       : "guardian_residence_exception_withdrawn",
-    { exceptionId: written.exceptionId, tenant: tenantId.slice(0, 10), operator },
+    { exceptionId: written.exceptionId, tenant: accountTag(tenantId), operator },
   );
   return {
     recorded: true,

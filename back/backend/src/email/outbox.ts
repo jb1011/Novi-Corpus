@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
+import { accountTag } from "../accounts/accountId";
 import type { Config } from "../config/env";
 import type { Secret } from "../formation/pii";
 import { opsLog } from "../observability/opsLog";
@@ -192,12 +193,12 @@ export const WARN_DELIVERY_STATES: ReadonlySet<DeliveryState> = new Set([
   "suppressed",
 ]);
 
-/** A tenant id is a wallet address: a line carries its first ten characters, as every line that
- *  names a tenant does (`truncateTenant`). The other refs are our own ids and hashes. Every line
- *  that names a row's subject prints it through this. */
+/** An identity link's subject is the guardian's account id: a line carries its short tag
+ *  (`accountTag`), as every line that names an account does. The other refs are our own ids and
+ *  hashes. Every line that names a row's subject prints it through this. */
 export function subjectRefForLog(row: Pick<OutboxRow, "kind" | "subjectRef">): string | null {
   return row.kind === "identity_link" && row.subjectRef !== null
-    ? `${row.subjectRef.slice(0, 10)}…`
+    ? `${accountTag(row.subjectRef)}…`
     : row.subjectRef;
 }
 

@@ -1,6 +1,7 @@
 import type { Readable, Writable } from "node:stream";
 import type Database from "better-sqlite3";
 import type { Command } from "commander";
+import { NEW_ACCOUNT_ID, accountTag } from "../accounts/accountId";
 import { type Config, PLAIN_ADDRESS } from "../config/env";
 import { checkFilingEmail, filingEmailDepsOf, queueFilingEmail } from "../email/filingEmail";
 import {
@@ -19,10 +20,9 @@ import {
   identityLinkIdempotencyKey,
 } from "../email/templates/identityLink";
 import { opsLog } from "../observability/opsLog";
-import { SqliteAccountRepository } from "../persistence/accountRepository";
 import { SqliteCompanyRepository } from "../persistence/companyRepository";
 import { SqliteFormationPartyRepository } from "../persistence/formationPartyRepository";
-import { ACCOUNT_ARG_HELP, resolveAccountArg } from "./accountArg";
+import { ACCOUNT_ARG_HELP, accountRepositoryOf, resolveAccountArg } from "./accountArg";
 import {
   OPERATOR_NAME,
   OTHER_CHARACTER,
@@ -219,11 +219,12 @@ function decoded(value: string): string {
  * The identity check's link, as the operator built it, normalised (`URL.href`): https, no user
  * name or password, at most 2048 characters, no address (neither a `prefilled_email` parameter,
  * its name in any case or escaped, nor the guardian's own address anywhere in it), not the
- * guardian's account id (with or without its 0x, in any case) and no wallet-shaped value at all
- * (`0x` and 40 hex characters, anyone's): the link carries an opaque reference, since the
- * provider must not hold an account id. Each part is compared decoded: the whole
- * link, and each path segment, query name and query value on its own, so one stray `%` that stops
- * the whole link from decoding hides nothing. Never echoed: it may hold what it is refused for.
+ * guardian's account id (its hex digits, so with or without its `0x` or `acct_`, in any case) and
+ * no wallet-shaped value at all (`0x` and 40 hex characters, anyone's): the link carries an opaque
+ * reference, since the provider must not hold an account id. Each part is compared decoded: the
+ * whole link, and each path segment, query name and query value on its own, so one stray `%` that
+ * stops the whole link from decoding hides nothing. Never echoed: it may hold what it is refused
+ * for.
  */
 function parseLink(value: string, address: string, tenantId: string): string {
   let url: URL;
@@ -249,8 +250,9 @@ function parseLink(value: string, address: string, tenantId: string): string {
   ].map((form) => decoded(form).toLowerCase());
   const holds = (needle: string) => forms.some((form) => form.includes(needle.toLowerCase()));
   if (holds(address)) refuse("the link must not carry the person's email address");
-  // The 40 hex characters, so the id is found with its 0x or without it.
-  if (holds(tenantId.slice(2)))
+  // The id's hex digits, so it is found with its prefix or without it: the 40 of an account of
+  // before (after `0x`), the 32 of a new id (after `acct_`).
+  if (holds(tenantId.slice(NEW_ACCOUNT_ID.test(tenantId) ? "acct_".length : 2)))
     refuse("the link must not carry the account id (use the opaque reference)");
   if (forms.some((form) => WALLET_SHAPED.test(form)))
     refuse("the link must not carry a wallet address (use the opaque reference)");
@@ -480,7 +482,7 @@ export function sendIdentityLink(
   opts: SendLinkOptions,
 ): Record<string, unknown> {
   const email = requireEmail(db, cfg);
-  const tenantId = resolveAccountArg(new SqliteAccountRepository(db), tenantArg);
+  const tenantId = resolveAccountArg(accountRepositoryOf(db), tenantArg);
   const to = parseAddress(opts.to, opts.toSource ?? "--to");
   const link = parseLink(opts.url, to, tenantId);
   const operator = parseOperator(opts.operator, RESERVED_OPERATOR);
@@ -573,7 +575,7 @@ export function sendIdentityLink(
   const emailId = done.emailId as string;
   opsLog("identity_link_queued", {
     emailId,
-    tenant: tenantId.slice(0, 10),
+    tenant: accountTag(tenantId),
     operator,
     operatorOsUser,
     ...(replaces === undefined ? {} : { replaces: replaces.emailId }),

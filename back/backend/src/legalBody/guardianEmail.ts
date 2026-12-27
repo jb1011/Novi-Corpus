@@ -1,5 +1,5 @@
 import type { Address } from "viem";
-import { type AccountId, sameAccount } from "../accounts/accountId";
+import { type AccountId, accountTag, sameAccount } from "../accounts/accountId";
 import { assertRealHuman } from "../api/routes/worldId";
 import { opsLog } from "../observability/opsLog";
 import type { FormationPartyRepository } from "../persistence/formationPartyRepository";
@@ -42,8 +42,8 @@ import { refusal } from "./sentences";
 export interface GuardianEmailDeps {
   emails: GuardianEmailRepository;
   parties: Pick<FormationPartyRepository, "findByCompanyId">;
-  /** The bucket of changes of the address of one Guardian, by the tenant's wallet in lower case:
-   *  a change takes one token; a first recording and the same address again take none. */
+  /** The bucket of changes of the address of one Guardian, by the account id in lower case: a
+   *  change takes one token; a first recording and the same address again take none. */
   changeBucket: (tenantId: string) => { take(): boolean };
 }
 
@@ -178,7 +178,7 @@ export function recordGuardianEmail(
   if (written)
     opsLog("guardian_email_recorded", {
       level: "info",
-      tenant: tenantId.slice(0, 10),
+      tenant: accountTag(tenantId),
       version: row.version,
     });
   return {

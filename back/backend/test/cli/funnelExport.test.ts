@@ -20,7 +20,7 @@
  * Every key is one of anvil's published test accounts, every other address a placeholder, and no
  * fixture holds a readable name.
  */
-import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
@@ -53,6 +53,7 @@ import {
   CHAIN_ID,
   FACTORY,
 } from "../helpers/customerCompanyFixtures";
+import { EARLIER_SHAPES, earlierShapeDb, seedEarlierShape } from "../helpers/earlierShapeDb";
 
 const SALT = "5a".repeat(32);
 const DAY = 86_400_000;
@@ -945,6 +946,32 @@ describe("refusals", () => {
       rmSync(empty, { recursive: true, force: true });
     }
   });
+
+  test.each(EARLIER_SHAPES)(
+    "the file of an earlier build (%s), seeded and not migrated, has the funnel's tables but no wallet table: refused in plain words, with or without --exclude-tenants, and the file keeps its bytes",
+    async (shape) => {
+      const earlier = earlierShapeDb(shape);
+      const seeded = seedEarlierShape(earlier);
+      const bytes = earlier.serialize();
+      earlier.close();
+      const earlierDir = mkdtempSync(join(tmpdir(), "funnel-earlier-shape-"));
+      try {
+        const file = join(earlierDir, "legalbody.db");
+        writeFileSync(file, bytes);
+        process.env.DATA_DIR = earlierDir;
+        for (const args of [
+          ["--since", "2026-09-14"],
+          ["--since", "2026-09-14", "--exclude-tenants", seeded.accounts.A.session],
+        ])
+          expect(await refusal(args), args.join(" ")).toBe(
+            "refusing: the database has not been migrated by this build: start the API once first",
+          );
+        expect(readFileSync(file).equals(bytes)).toBe(true);
+      } finally {
+        rmSync(earlierDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("the read-only open reads a database no other connection holds open", async () => {
     seed();

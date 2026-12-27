@@ -1,5 +1,6 @@
 import type { Context, Hono } from "hono";
 import { getAddress, isAddress } from "viem";
+import { boundedLimiter } from "../../auth/boundedLimiter";
 import type { AuthVars } from "../../auth/middleware";
 import type { FormationSummary } from "../../formation/status";
 import { type CharterBlock, charterOfStatement } from "../../legalBody/charterRecord";
@@ -21,7 +22,7 @@ import type {
 import type { CharterGrantChangeRepository } from "../../persistence/charterGrantChangeRepository";
 import type { EntityRecord } from "../../types";
 import type { ApiDeps } from "../app";
-import { TokenBucket } from "./agentBook";
+import type { TokenBucket } from "./agentBook";
 
 /**
  * GET /legal-bodies/:address — "is this address the payment address of a Novi legal body whose
@@ -443,27 +444,10 @@ export function createClientLimiter(deps: ApiDeps): (c: HeaderBearing) => TokenB
   const existing = clientLimiters.get(deps);
   if (existing) return existing;
 
-  /** One bucket per caller (R2), bounded and least-recently-used-first. */
-  const clients = new Map<string, TokenBucket>();
-  const limiter = (c: HeaderBearing): TokenBucket => {
-    const key = clientKeyOf(c);
-    const found = clients.get(key);
-    // Re-inserted on every use, so insertion order IS least-recently-used order and the entry
-    // evicted below is the coldest one — never the scanner's own exhausted bucket.
-    if (found) {
-      clients.delete(key);
-      clients.set(key, found);
-      return found;
-    }
-    const fresh = new TokenBucket(CLIENT_BURST, CLIENT_REFILL_PER_SECOND);
-    clients.set(key, fresh);
-    while (clients.size > CLIENT_MAX_KEYS) {
-      const oldest = clients.keys().next().value;
-      if (oldest === undefined) break;
-      clients.delete(oldest);
-    }
-    return fresh;
-  };
+  // One bucket per caller (R2), bounded and least recently used (`boundedLimiter`): the key
+  // dropped past the bound is the coldest one, never the scanner's own exhausted bucket.
+  const bucketOf = boundedLimiter(CLIENT_BURST, CLIENT_REFILL_PER_SECOND, CLIENT_MAX_KEYS);
+  const limiter = (c: HeaderBearing): TokenBucket => bucketOf(clientKeyOf(c));
   clientLimiters.set(deps, limiter);
   return limiter;
 }
